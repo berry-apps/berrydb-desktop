@@ -49,6 +49,7 @@ extension OwnSessionRole {
         case .diagram: "BerryDB diagram"
         case .aiReadOnly: "BerryDB AI (read-only)"
         case .privilegeCheck: "BerryDB privilege check"
+        case .backup: "BerryDB backup"
         case .mcpRelay, .mcpHelper: OwnServerSessions.mcpApplicationName
         }
     }

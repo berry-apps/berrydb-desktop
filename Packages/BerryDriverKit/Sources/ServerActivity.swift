@@ -59,6 +59,8 @@ public enum OwnSessionRole: Hashable, Sendable {
     /// Opened to look at what a saved profile's user may do, and closed
     /// after that.
     case privilegeCheck
+    /// Opened for one backup and closed after it.
+    case backup
     /// Opened by the MCP relay inside the app.
     case mcpRelay
     /// Opened by an MCP helper process, known only by the application name

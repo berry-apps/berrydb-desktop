@@ -74,7 +74,9 @@ struct ReadOnlyConnectionTests {
             await DataSourceWriteGate.applyDropUser(username: "ann", on: session, presenter: presenter),
         ]
         #expect(errors.allSatisfy { $0 != nil })
-        #expect(await DataSourceWriteGate.authorizeBundle(named: "backup.json", on: session, presenter: presenter) == nil)
+        #expect(await DataSourceWriteGate.authorizeBundle(
+            named: "backup.json", documents: 1, replacing: ["c"], on: session, presenter: presenter
+        ) == nil)
         #expect(presenter.prompts.isEmpty)
         #expect(await connection.writes.isEmpty)
         #expect(await connection.createdCollections.isEmpty)

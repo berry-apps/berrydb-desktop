@@ -75,20 +75,82 @@ public actor MongoConnection: DataSourceConnection {
         try await client.createCollection(database: database, collection: ref.name)
     }
 
+    public func definition(of collection: String) async throws -> BerryDocument? {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        return try await client.definition(database: database, collection: collection)
+    }
+
+    public func create(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        let options = MongoDefinition.options(of: definition)
+        return try await RefusedSetting.leavingOut(options.settings) { [client, database] settings in
+            try await client.createCollection(
+                database: database, collection: collection, options: options.required + settings.map { ($0.name, $0.value) }
+            )
+        }
+    }
+
+    /// Only a router knows that a collection is sharded
+    /// (https://www.mongodb.com/docs/manual/reference/command/hello/,
+    /// https://www.mongodb.com/docs/manual/reference/command/collStats/).
+    public func gaps(of collection: String, definition: BerryDocument) async throws -> [RefusedSetting] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        let hello = try? await client.runCommand(.object([("hello", .int(1))]), database: "admin")
+        guard hello?["msg"] == .string("isdbgrid"), definition["type"] != .string("view") else { return [] }
+        do {
+            let stats = try await client.runCommand(.object([("collStats", .string(collection))]), database: database)
+            return stats["sharded"] == .bool(true) ? [.shardKey] : []
+        } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
+            return [RefusedSetting(name: RefusedSetting.shardKey.name, reason: reason)]
+        }
+    }
+
+    public func replace(_ collection: String, with other: String) async throws {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        try await client.renameCollection(database: database, collection: other, newName: collection, dropsTarget: true)
+    }
+
+    public func complete(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        let client = client, database = database
+        var steps: [(name: String, run: @Sendable () async throws -> Void)] = []
+        let rules = MongoDefinition.validation(of: definition)
+        if !rules.isEmpty {
+            steps.append(("validator", {
+                try await client.changeCollection(database: database, collection: collection, options: rules)
+            }))
+        }
+        for index in MongoDefinition.indexes(of: definition) {
+            steps.append(("indexes.\(index.name)", {
+                try await client.createIndex(
+                    database: database, collection: collection, keys: index.keys, options: .object(index.options)
+                )
+            }))
+        }
+        var refused: [RefusedSetting] = []
+        for step in steps {
+            do { try await step.run() } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
+                refused.append(RefusedSetting(name: step.name, reason: reason))
+            }
+        }
+        return refused
+    }
+
  // MARK: - Query
 
     public nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
-        AsyncThrowingStream { continuation in
+        // Each item is a page of up to `batchSize` documents.
+        PacedStream.make(limit: 4) { continuation in
             let task = Task {
                 await self.run(request, continuation: continuation)
             }
             cancelBox.current = task
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination { _ in task.cancel() }
         }
     }
 
     private func run(
-        _ request: DataSourceQuery, continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
+        _ request: DataSourceQuery, continuation: PacedWriter<DataSourceEvent>
     ) async {
         guard !isClosed else {
             continuation.finish(throwing: DataSourceError.notConnected)
@@ -114,7 +176,7 @@ public actor MongoConnection: DataSourceConnection {
 
     private func runFind(
         collection: String, filter: BerryDocument, projection: BerryDocument?, limit: Int?,
-        continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
+        continuation: PacedWriter<DataSourceEvent>
     ) async {
         let clock = ContinuousClock()
         let started = clock.now
@@ -133,7 +195,7 @@ public actor MongoConnection: DataSourceConnection {
 
     private func runAggregate(
         collection: String, pipeline: [BerryDocument],
-        continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
+        continuation: PacedWriter<DataSourceEvent>
     ) async {
         let clock = ContinuousClock()
         let started = clock.now
@@ -150,7 +212,7 @@ public actor MongoConnection: DataSourceConnection {
     }
 
     private func runListIndexes(
-        collection: String, continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
+        collection: String, continuation: PacedWriter<DataSourceEvent>
     ) async {
         let clock = ContinuousClock()
         let started = clock.now
@@ -167,10 +229,10 @@ public actor MongoConnection: DataSourceConnection {
     /// Drains a Mongo cursor via `getMore` until it's exhausted
     /// (`cursorID == 0`) or `limit` is reached, yielding each page as one
     /// `.items` batch — server-side paging, never buffering the full result
-    /// set.
+    /// set. The next page waits until the reader has taken earlier ones.
     private func streamCursor(
         _ firstPage: MongoWireClient.CursorPage, collection: String, limit: Int?,
-        continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
+        continuation: PacedWriter<DataSourceEvent>
     ) async throws -> Int {
         var page = firstPage
         var total = 0
@@ -179,6 +241,7 @@ public actor MongoConnection: DataSourceConnection {
             if !page.documents.isEmpty {
                 continuation.yield(.items(page.documents))
                 total += page.documents.count
+                await continuation.room()
             }
             if let limit, total >= limit { break }
             guard page.cursorID != 0 else { break }
@@ -301,6 +364,14 @@ public actor MongoConnection: DataSourceConnection {
     public func ping() async -> Bool {
         guard !isClosed else { return false }
         return await client.ping()
+    }
+
+    public func serverVersion() async throws -> String? {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        // https://www.mongodb.com/docs/manual/reference/command/buildInfo/
+        guard case .string(let version)? = try await client.runCommand(.object([("buildInfo", .int(1))]), database: "admin")["version"]
+        else { return nil }
+        return version
     }
 
     public func close() async {

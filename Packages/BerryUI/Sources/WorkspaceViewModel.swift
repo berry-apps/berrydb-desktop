@@ -4261,7 +4261,7 @@ public final class WorkspaceViewModel {
     // MARK: - Backups (feature/04)
 
     /// Past backups for the active connection, newest first.
-    public private(set) var backupFiles: [BackupFile] = []
+    public internal(set) var backupFiles: [BackupFile] = []
 
     /// Per-connection key for the backups directory — stable across restarts
     /// (profile id) so a connection's backups persist, falling back to its name.
@@ -4273,12 +4273,20 @@ public final class WorkspaceViewModel {
             ?? "default"
     }
 
-    public var backupDirectory: URL { BackupsFolder.directory(forKey: backupKey) }
+    var backupLocations: BackupLocations { BackupLocations(key: backupKey) }
+
+    /// The folders of the listed backups. Holds the access to those that a
+    /// person chose, for a restore, a check or a move to the Trash.
+    private var listedBackupLocations: [BackupLocation] = []
 
     public func refreshBackups() {
-        let dir = backupDirectory
+        let locations = backupLocations.all
+        listedBackupLocations = locations
         Task {
-            let files = await Task.detached { BackupsFolder.list(in: dir) }.value
+            let files = await Task.detached {
+                locations.flatMap { BackupsFolder.list(in: $0.url, onlyRecognized: $0.isChosen) }
+                    .sorted { $0.modified > $1.modified }
+            }.value
             self.backupFiles = files
         }
     }

@@ -8,7 +8,8 @@ import SwiftUI
 struct DataSourceBackupSheet: View {
     let session: DataSourceSession
     let collections: [String]
-    let directory: URL
+    /// Nil when the folder is fixed.
+    let locations: BackupLocations?
     let running: RunningWorkList
     var onCreated: () -> Void
     var onCancel: () -> Void
@@ -19,19 +20,35 @@ struct DataSourceBackupSheet: View {
     @State private var work: RunningWorkList.Work?
     @State private var status: String?
     @State private var progress = BackupProgress()
+    /// What the finished backup lacks; empty until there is one.
+    @State private var missing: [BackupDetails.Missing] = []
 
-    init(session: DataSourceSession, collections: [String], directory: URL, running: RunningWorkList, onCreated: @escaping () -> Void, onCancel: @escaping () -> Void) {
+    @State private var isCompressed = false
+    @State private var location: BackupLocation
+
+    init(
+        session: DataSourceSession, database: String? = nil, collections: [String], location: BackupLocation,
+        locations: BackupLocations? = nil, running: RunningWorkList,
+        onCreated: @escaping () -> Void, onCancel: @escaping () -> Void
+    ) {
         self.session = session
         self.collections = collections
-        self.directory = directory
+        self.locations = locations
+        _location = State(initialValue: location)
         self.running = running
         self.onCreated = onCreated
         self.onCancel = onCancel
-        _name = State(initialValue: BackupsFolder.freeName(session.displayName, isBundle: true, in: directory))
+        _name = State(initialValue: BackupsFolder.freeName(
+            BackupsFolder.proposedName(database, connection: session.displayName), isBundle: true, in: location.url
+        ))
         _selected = State(initialValue: Set(collections))
     }
 
     var body: some View {
+        if missing.isEmpty { form } else { IncompleteBackupView(missing: missing, onDone: onCreated) }
+    }
+
+    private var form: some View {
         VStack(spacing: 0) {
             HStack {
                 Label(L("New Backup"), systemImage: "plus.rectangle.on.folder").font(.headline)
@@ -40,7 +57,8 @@ struct DataSourceBackupSheet: View {
             .padding(12)
             Divider()
 
-            Form { TextField(L("Name"), text: $name) }
+            Form { BackupDestinationFields(name: $name, isCompressed: $isCompressed, location: $location, locations: locations) }
+                .disabled(isRunning)
                 .padding(.horizontal, 12).padding(.top, 8)
 
             HStack {
@@ -76,7 +94,7 @@ struct DataSourceBackupSheet: View {
                         Text(label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 } else if let status {
-                    Text(status).font(.caption).foregroundStyle(.red).lineLimit(2)
+                    Text(status).font(.caption).foregroundStyle(.red).lineLimit(3)
                 }
                 Spacer()
                 Button(L("Cancel")) {
@@ -91,7 +109,7 @@ struct DataSourceBackupSheet: View {
             .padding(12)
         }
         .quittingAsks(while: isRunning)
-        .frame(width: 500, height: 460)
+        .frame(width: 500, height: 500)
     }
 
     private func binding(for name: String) -> Binding<Bool> {
@@ -103,22 +121,27 @@ struct DataSourceBackupSheet: View {
 
     func create() {
         let chosen = collections.filter { selected.contains($0) }
-        let url = BackupsFolder.url(for: name, isBundle: true, in: directory)
+        let url = BackupsFolder.url(for: name, isBundle: true, in: location.url)
+        let location = location, isCompressed = isCompressed
         let stamp = ISO8601DateFormatter().string(from: Date())
         isRunning = true
         status = nil
         progress.reset()
         let progress = progress
         work = running.start(.runningBackup(of: url.lastPathComponent)) { _ in
-            guard await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
+            // Keeps the folder open for the app.
+            defer { withExtendedLifetime(location) {} }
             do {
+                guard try await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
                 try await DataSourceBackupService.backup(
-                    session: session, collections: chosen, to: url, createdAt: stamp,
+                    session: session, collections: chosen, to: url, createdAt: stamp, isCompressed: isCompressed,
+                    makingRoom: BackupsFolder.makeRoom(at:),
                     progress: { done, total, label in
                         Task { @MainActor in progress.update(done: done, total: total, label: label) }
                     }
                 )
-                onCreated()
+                missing = DataSourceBackupService.details(of: url)?.missing ?? []
+                if missing.isEmpty { onCreated() }
             } catch is PartialFile.AlreadyBeingWritten {
                 status = L("Another backup is being written under this name. Choose another name.")
             } catch {

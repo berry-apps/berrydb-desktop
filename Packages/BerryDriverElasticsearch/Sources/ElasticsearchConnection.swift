@@ -43,6 +43,46 @@ public actor ElasticsearchConnection: DataSourceConnection {
         try await client.createIndex(name: ref.name)
     }
 
+    public func definition(of collection: String) async throws -> BerryDocument? {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        return try await client.definition(index: collection)
+    }
+
+    public func create(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        // A search through an alias that two indexes have finds the documents
+        // of both, and a write fails.
+        var inUse: [RefusedSetting] = []
+        for (alias, _) in (definition["aliases"] ?? .null).fields {
+            do {
+                if let owner = try await client.indexes(withAlias: alias).first { inUse.append(.aliasInUse(alias, by: owner)) }
+            } catch DataSourceError.notAllowed(let reason) {
+                inUse.append(RefusedSetting(name: "aliases." + alias, reason: reason))
+            }
+        }
+        let settings = ElasticsearchWire.settings(of: definition).filter { setting in !inUse.contains { $0.name == setting.name } }
+        return inUse + (try await RefusedSetting.leavingOut(settings) { [client] settings in
+            try await client.createIndex(name: collection, body: ElasticsearchWire.createBody(settings))
+        })
+    }
+
+    public func gaps(of collection: String, definition: BerryDocument) async throws -> [RefusedSetting] {
+        ElasticsearchWire.fieldsNotKept(by: definition)
+    }
+
+    public func complete(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        var refused: [RefusedSetting] = []
+        for setting in ElasticsearchWire.lateSettings(of: definition) {
+            do {
+                try await client.putSetting(index: collection, name: setting.name, value: setting.value)
+            } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
+                refused.append(RefusedSetting(name: "index." + setting.name, reason: reason))
+            }
+        }
+        return refused
+    }
+
  // MARK: - Query
 
     public nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
@@ -74,8 +114,8 @@ public actor ElasticsearchConnection: DataSourceConnection {
             ))
         case .esSearch(let index, let query, let from, let size):
             await runSearch(index: index, query: query, from: from, size: size, continuation: continuation)
-        case .esScroll(let index, let query, let pageToken):
-            await runScroll(index: index, query: query, pageToken: pageToken, continuation: continuation)
+        case .esScroll(let index, let query, let pageToken, let withVectors):
+            await runScroll(index: index, query: query, pageToken: pageToken, withVectors: withVectors, continuation: continuation)
         }
     }
 
@@ -104,13 +144,13 @@ public actor ElasticsearchConnection: DataSourceConnection {
     }
 
     private func runScroll(
-        index: String, query: BerryDocument, pageToken: String?,
+        index: String, query: BerryDocument, pageToken: String?, withVectors: Bool,
         continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
     ) async {
         let clock = ContinuousClock()
         let started = clock.now
         do {
-            let page = try await client.scroll(index: index, query: query, pageToken: pageToken, size: Self.batchSize)
+            let page = try await client.scroll(index: index, query: query, pageToken: pageToken, size: Self.batchSize, withVectors: withVectors)
             let docs = page.hits.map(ElasticsearchWire.document(fromHitJSON:))
             if !docs.isEmpty { continuation.yield(.items(docs)) }
             continuation.yield(.complete(
@@ -171,15 +211,23 @@ public actor ElasticsearchConnection: DataSourceConnection {
 
     /// Expects `document` shaped as `.object`, with an optional `"_id"` field
     /// (used verbatim if present, matching Mongo's own "_id"-if-supplied
-    /// convention) — the rest becomes the indexed `_source`.
+    /// convention) — the rest becomes the indexed `_source`. A document that
+    /// a search returned has its fields under `_source` instead, a name no
+    /// field of a document can have.
     private func insert(index: String, document: BerryDocument) async throws -> DataSourceWriteResult {
         guard case .object(var fields) = document else {
             throw DataSourceError.queryFailed("Insert requires a document object")
         }
         let explicitID: String? = if case .string(let s)? = document["_id"] { s } else { nil }
-        fields.removeAll { $0.0 == "_id" }
+        var routing: String?
+        if case .object(let found)? = document["_source"] {
+            fields = found
+            if case .string(let value)? = document["_routing"] { routing = value }
+        } else {
+            fields.removeAll { $0.0 == "_id" }
+        }
         let source = (BerryDocument.object(fields).jsonObject as? [String: Any]) ?? [:]
-        let insertedID = try await client.indexDocument(index: index, id: explicitID, source: source)
+        let insertedID = try await client.indexDocument(index: index, id: explicitID, routing: routing, source: source)
         return DataSourceWriteResult(affectedCount: 1, insertedID: .string(insertedID))
     }
 
@@ -215,6 +263,11 @@ public actor ElasticsearchConnection: DataSourceConnection {
     public func ping() async -> Bool {
         guard !isClosed else { return false }
         return await client.ping()
+    }
+
+    public func serverVersion() async throws -> String? {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        return try await client.serverVersion()
     }
 
     public func close() async {

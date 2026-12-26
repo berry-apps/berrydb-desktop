@@ -341,14 +341,13 @@ struct QdrantConnectionTests {
 
     // MARK: write — rejection of unsupported operations
 
-    @Test func dropCollectionIsRejectedAsUnsupported() async throws {
+    @Test func dropCollectionDeletesIt() async throws {
         let host = "qdrant-\(UUID().uuidString)".lowercased()
         let connection = try makeConnection(host: host) { request in
-            (stubResponse(request.url!, status: 200), Data())
+            let isDelete = request.httpMethod == "DELETE" && request.url?.path == "/collections/docs"
+            return (stubResponse(request.url!, status: isDelete ? 200 : 400), Data(#"{"result":true}"#.utf8))
         }
-        await #expect(throws: DataSourceError.self) {
-            _ = try await connection.write(.dropCollection(collection: "docs"))
-        }
+        _ = try await connection.write(.dropCollection(collection: "docs"))
     }
 
     @Test func createIndexIsRejectedAsUnsupported() async throws {

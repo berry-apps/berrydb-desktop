@@ -71,6 +71,11 @@ public indirect enum BerryDocument: Sendable, Hashable {
         return fields.first { $0.0 == field }?.1
     }
 
+    /// The fields of `.object`; empty for every other case.
+    public var fields: [(String, BerryDocument)] {
+        if case .object(let fields) = self { fields } else { [] }
+    }
+
     /// An `_id` for a new MongoDB document: the time in seconds and eight
     /// random bytes. The format has five random bytes that stay the same for
     /// a process and a counter in their place

@@ -76,7 +76,7 @@ struct RestoreReportTests {
 
     @Test func aRefusedBackupSaysThatNothingRan() throws {
         let english = try ExternalToolFixture.english()
-        for error in [BackupFileError.incomplete, .unknownFormat, .otherEngine(.mysql)] {
+        for error in [BackupFileError.incomplete, .damaged, .unknownFormat, .otherEngine(.mysql)] {
             #expect(RestoreDumpSheet.failureMessage(error, bundle: english).hasSuffix("Nothing was run."))
         }
     }

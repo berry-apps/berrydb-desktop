@@ -117,7 +117,7 @@ public final class CollectionTabState: @preconcurrency Identifiable {
             ))
         case let .qdrantScroll(collection, filter, _):
             return QdrantQueryScript.json(for: .scroll(collection: collection, filter: filter))
-        case let .esScroll(index, query, _):
+        case let .esScroll(index, query, _, _):
             return ElasticsearchQueryScript.json(for: .scroll(index: index, query: query))
         default:
             return "qdrant query"

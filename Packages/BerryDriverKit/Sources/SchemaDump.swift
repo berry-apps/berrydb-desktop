@@ -100,8 +100,8 @@ public struct SchemaDump: Sendable {
     }
 
     /// An object, or a part of one, that the backup does not hold.
-    public struct LeftOut: Sendable, Hashable {
-        public enum Reason: Sendable, Hashable {
+    public struct LeftOut: Sendable, Hashable, Codable {
+        public enum Reason: Sendable, Hashable, Codable {
             /// This app cannot write the object.
             case notSupported
             /// The file is for one database, and the object is in another.

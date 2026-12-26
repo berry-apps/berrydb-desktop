@@ -123,7 +123,11 @@ actor MongoWireClient {
                 try await authenticate(credentials, mechanism: MongoHandshake.mechanism(for: credentials, reply: reply))
             } catch {
                 await transport.close()
-                guard case DataSourceError.queryFailed(let reason) = error else { throw error }
+                let reason: String
+                switch error {
+                case DataSourceError.queryFailed(let message), DataSourceError.notAllowed(let message): reason = message
+                default: throw error
+                }
                 throw DataSourceError.connectionFailed(
                     "The server refused the sign-in with the authentication database “\(authDatabase)”, "
                         + "which has to be the one that holds the user. \(reason)"
@@ -484,7 +488,11 @@ actor MongoWireClient {
 
     func runCommand(_ body: BerryDocument, database: String) async throws -> BerryDocument {
         let answer = try await reply(to: body, database: database)
-        if let reason = Self.refusal(in: answer) { throw DataSourceError.queryFailed(reason) }
+        if let reason = Self.refusal(in: answer) {
+            // Unauthorized
+            // (https://www.mongodb.com/docs/manual/reference/error-codes/).
+            throw answer["code"]?.integer == 13 ? DataSourceError.notAllowed(reason) : .queryFailed(reason)
+        }
         return answer
     }
 
@@ -546,10 +554,37 @@ actor MongoWireClient {
 
     /// The `create` admin command — explicit collection creation, matching
     /// what a real Mongo admin UI would do rather than relying on Mongo's
-    /// implicit creation-via-insert. `options` from the protocol layer is
-    /// ignored for v1 (see `DataSourceConnection.createCollection`).
-    func createCollection(database: String, collection: String) async throws {
-        _ = try await runCommand(.object([("create", .string(collection))]), database: database)
+    /// implicit creation-via-insert. `options` are the other fields of the
+    /// command.
+    func createCollection(
+        database: String, collection: String, options: [(String, BerryDocument)] = []
+    ) async throws {
+        _ = try await runCommand(.object([("create", .string(collection))] + options), database: database)
+    }
+
+    /// The type, the options and the indexes of a collection. A view has no
+    /// indexes to ask for.
+    func definition(database: String, collection: String) async throws -> BerryDocument {
+        let filter = BerryDocument.object([("name", .string(collection))])
+        let reply = try await runCommand(.object([("listCollections", .int(1)), ("filter", filter)]), database: database)
+        guard let entry = try Self.cursorPage(from: reply).documents.first else {
+            throw DataSourceError.queryFailed("The collection does not exist")
+        }
+        let type = entry["type"] ?? .string("collection")
+        var indexes: [BerryDocument] = []
+        if type != .string("view") {
+            var page = try await listIndexes(database: database, collection: collection, batchSize: 100)
+            indexes = page.documents
+            while page.cursorID != 0 {
+                page = try await getMore(database: database, collection: collection, cursorID: page.cursorID, batchSize: 100)
+                indexes += page.documents
+            }
+        }
+        return .object([("type", type), ("options", entry["options"] ?? .object([])), ("indexes", .array(indexes))])
+    }
+
+    func changeCollection(database: String, collection: String, options: [(String, BerryDocument)]) async throws {
+        _ = try await runCommand(.object([("collMod", .string(collection))] + options), database: database)
     }
 
     // MARK: - find / aggregate (cursor iteration, batched)
@@ -716,15 +751,15 @@ actor MongoWireClient {
     /// `renameCollection` is an admin-level command — it must run against
     /// the `admin` database (not `database`) using fully-qualified names,
     /// per MongoDB's wire protocol, regardless of which database the
-    /// collection actually lives in. `dropTarget: false` always, so a name
-    /// collision fails loudly instead of silently destroying a pre-existing
-    /// target (this is what keeps the operation classifiable as `.safe` at
-    /// the danger-guard layer).
-    func renameCollection(database: String, collection: String, newName: String) async throws {
+    /// collection actually lives in. Without `dropsTarget` a name collision
+    /// fails loudly instead of silently destroying a pre-existing target
+    /// (this is what keeps a rename classifiable as `.safe` at the
+    /// danger-guard layer).
+    func renameCollection(database: String, collection: String, newName: String, dropsTarget: Bool = false) async throws {
         _ = try await runCommand(.object([
             ("renameCollection", .string("\(database).\(collection)")),
             ("to", .string("\(database).\(newName)")),
-            ("dropTarget", .bool(false)),
+            ("dropTarget", .bool(dropsTarget)),
         ]), database: "admin")
     }
 

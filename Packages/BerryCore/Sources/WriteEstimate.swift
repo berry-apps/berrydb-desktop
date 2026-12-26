@@ -10,6 +10,10 @@ public enum WriteEstimate: Equatable, Sendable {
     case archive(ArchiveEstimate)
     /// Rows of a data file, such as a CSV, inserted into one table.
     case rowImport(RowImportEstimate)
+    /// Documents of a backup, nil when it does not say how many, and the
+    /// collections that are dropped for them, before or after the new ones
+    /// are filled.
+    case bundle(documents: Int?, replacing: [String], dropsFirst: Bool)
 
     /// Whether what was counted removes objects or rows.
     public var isDestructive: Bool {
@@ -17,6 +21,7 @@ public enum WriteEstimate: Equatable, Sendable {
         case .script(let script): script.isDestructive
         case .archive(let archive): archive.dropsObjectsFirst
         case .rowImport(let rows): rows.mode == .replace && rows.tableContents != .empty
+        case .bundle(_, let replaced, _): !replaced.isEmpty
         }
     }
 }
@@ -153,9 +158,8 @@ public enum SQLScriptPrescan {
         of fileURL: URL, driver: DriverID, byteLimit: Int = defaultByteLimit, chunkSize: Int = 65536
     ) async -> ScriptEstimate {
         var estimate = ScriptEstimate()
-        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return estimate }
-        defer { try? handle.close() }
-        let header = try? BackupFileHeader.read(from: handle)
+        guard let file = try? ScriptFile(fileURL) else { return estimate }
+        let header = try? BackupFileHeader.read(from: file)
         var splitter = SQLScriptSplitter(
             syntax: .init(driver: driver), skipsClientInput: true, isFormat1Backup: header == .format1
         )
@@ -167,10 +171,10 @@ public enum SQLScriptPrescan {
                     // One more byte tells a file that ends at the limit from
                     // one that goes on. The statement cut off there is not
                     // counted.
-                    guard (try handle.read(upToCount: 1) ?? Data()).isEmpty else { return estimate }
+                    guard try file.read(upToCount: 1).isEmpty else { return estimate }
                     break
                 }
-                let chunk = try handle.read(upToCount: min(max(1, chunkSize), remaining)) ?? Data()
+                let chunk = try file.read(upToCount: min(max(1, chunkSize), remaining))
                 if chunk.isEmpty { break }
                 estimate.scannedBytes += Int64(chunk.count)
                 try splitter.feed(chunk, into: &statements)

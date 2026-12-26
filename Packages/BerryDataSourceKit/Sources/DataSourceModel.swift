@@ -35,7 +35,7 @@ public enum DataSourceQuery: Sendable {
  /// `.qdrantScroll`'s offset-token paging: one
     /// page per call, `pageToken` opaquely carries the open PIT id plus the
     /// last hit's sort values forward.
-    case esScroll(index: String, query: BerryDocument, pageToken: String?)
+    case esScroll(index: String, query: BerryDocument, pageToken: String?, withVectors: Bool = false)
 }
 
 /// Result stream event — mirrors `ResultEvent` (BerryDriverKit): batched

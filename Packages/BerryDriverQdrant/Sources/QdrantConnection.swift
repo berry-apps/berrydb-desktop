@@ -51,6 +51,60 @@ public actor QdrantConnection: DataSourceConnection {
         try await client.createCollection(name: ref.name, vectorSize: Int(size), distance: distance)
     }
 
+    public func definition(of collection: String) async throws -> BerryDocument? {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        return try await client.definition(name: collection)
+    }
+
+    /// The payload indexes come before the points: only then does the graph
+    /// of a vector get the links that filtered searches use
+    /// (https://qdrant.tech/documentation/manage-data/indexing/#payload-index).
+    public func create(_ collection: String, from definition: BerryDocument) async throws -> [RefusedSetting] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        // No point fits into a collection without its vectors.
+        let isRequired: (String) -> Bool = { $0 == "vectors" || $0 == "sparse_vectors" }
+        // With shard keys of its own, a collection refuses a point that does
+        // not name one.
+        let hasShardKeys = QdrantWire.hasShardKeys(definition)
+        let later = ["payload_schema", "aliases"] + (hasShardKeys ? ["sharding_method"] : [])
+        let fields = definition.fields.filter { !later.contains($0.0) }
+        let required = fields.filter { isRequired($0.0) }
+        let settings = fields.filter { !isRequired($0.0) }.map { (name: $0.0, value: $0.1) }
+        var refused = try await RefusedSetting.leavingOut(settings) { [client] settings in
+            let body = BerryDocument.object(required + settings.map { ($0.name, $0.value) })
+            try await client.createCollection(name: collection, body: body.jsonObject as? [String: Any] ?? [:])
+        }
+        if hasShardKeys { refused.append(.shardKeysOfPoints) }
+        for (field, schema) in (definition["payload_schema"] ?? .null).fields {
+            do {
+                try await client.createPayloadIndex(collection: collection, field: field, schema: schema)
+            } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
+                refused.append(RefusedSetting(name: "payload_schema.\(field)", reason: reason))
+            }
+        }
+        guard case .array(let aliases)? = definition["aliases"] else { return refused }
+        let taken = try await client.aliases()
+        for case .string(let alias) in aliases {
+            if let owner = taken.first(where: { $0.alias == alias })?.collection {
+                refused.append(.aliasInUse(alias, by: owner))
+                continue
+            }
+            do { try await client.createAlias(alias, of: collection) } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
+                refused.append(RefusedSetting(name: "aliases." + alias, reason: reason))
+            }
+        }
+        return refused
+    }
+
+    public func gaps(of collection: String, definition: BerryDocument) async throws -> [RefusedSetting] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        var gaps: [RefusedSetting] = QdrantWire.hasShardKeys(definition) ? [.shardKeysOfPoints] : []
+        do { _ = try await client.aliases() } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
+            gaps.append(RefusedSetting(name: "aliases", reason: reason))
+        }
+        return gaps
+    }
+
  // MARK: - Query
 
     public nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
@@ -159,8 +213,9 @@ public actor QdrantConnection: DataSourceConnection {
             return try await deleteAll(collection: collection)
         case .deleteByFilter:
             throw DataSourceError.unsupported("Qdrant does not support filter-based bulk delete — use the point's id.")
-        case .dropCollection:
-            throw DataSourceError.unsupported("Qdrant does not support dropping a collection through the shell.")
+        case .dropCollection(let collection):
+            try await client.dropCollection(name: collection)
+            return DataSourceWriteResult(affectedCount: 0)
         case .createIndex:
             throw DataSourceError.unsupported("Qdrant does not support index management through the shell.")
         case .dropIndex:
@@ -174,7 +229,7 @@ public actor QdrantConnection: DataSourceConnection {
     /// a required `"vector"` field, and an optional `"payload"` field — the
  /// point shape a caller builds for `.insert`.
     private func insert(collection: String, document: BerryDocument) async throws -> DataSourceWriteResult {
-        guard let vectorDoc = document["vector"], let vector = QdrantWire.vectorArray(from: vectorDoc) else {
+        guard let vectorDoc = document["vector"], let vector = QdrantWire.vectorValue(from: vectorDoc) else {
             throw DataSourceError.queryFailed("Insert requires a \"vector\" field")
         }
         let idDoc = document["id"] ?? .string(UUID().uuidString)
@@ -190,7 +245,7 @@ public actor QdrantConnection: DataSourceConnection {
     /// it can never accidentally wipe the point's vector.
     private func update(collection: String, id: BerryDocument, patch: BerryDocument) async throws -> DataSourceWriteResult {
         let pointID = QdrantWire.pointID(from: id)
-        if let vectorDoc = patch["vector"], let vector = QdrantWire.vectorArray(from: vectorDoc) {
+        if let vectorDoc = patch["vector"], let vector = QdrantWire.vectorValue(from: vectorDoc) {
             try await client.upsertPoint(
                 collection: collection, id: pointID, vector: vector, payload: Self.payloadDict(from: patch["payload"])
             )
@@ -233,6 +288,11 @@ public actor QdrantConnection: DataSourceConnection {
     public func ping() async -> Bool {
         guard !isClosed else { return false }
         return await client.ping()
+    }
+
+    public func serverVersion() async throws -> String? {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        return try await client.serverVersion()
     }
 
     public func close() async {

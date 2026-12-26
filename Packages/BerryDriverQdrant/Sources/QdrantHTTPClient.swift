@@ -88,7 +88,8 @@ struct QdrantHTTPClient: Sendable {
         }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard (200..<300).contains(http.statusCode) else {
-            throw DataSourceError.queryFailed(Self.errorMessage(status: http.statusCode, json: json))
+            let message = Self.errorMessage(status: http.statusCode, json: json)
+            throw http.statusCode == 403 ? DataSourceError.notAllowed(message) : .queryFailed(message)
         }
         guard let json else {
             throw DataSourceError.queryFailed("Qdrant returned a non-JSON response (HTTP \(http.statusCode))")
@@ -124,9 +125,50 @@ struct QdrantHTTPClient: Sendable {
     /// collection. Caller (`QdrantConnection.createCollection`) has already
     /// validated `vectorSize`/`distance`.
     func createCollection(name: String, vectorSize: Int, distance: String) async throws {
-        let body: [String: Any] = ["vectors": ["size": vectorSize, "distance": distance]]
+        try await createCollection(name: name, body: ["vectors": ["size": vectorSize, "distance": distance]])
+    }
+
+    func createCollection(name: String, body: [String: Any]) async throws {
         let req = try request(method: "PUT", path: "collections/\(name)", jsonBody: body)
         _ = try await send(req, .writesOnce)
+    }
+
+    func dropCollection(name: String) async throws {
+        _ = try await send(request(method: "DELETE", path: "collections/\(name)"), .writes)
+    }
+
+    /// See `QdrantWire.definition(fromInfoJSON:)`.
+    func definition(name: String) async throws -> BerryDocument {
+        let json = try await send(request(method: "GET", path: "collections/\(name)"), .reads)
+        // A user who may not list them gets the rest; `gaps` says so.
+        let own = ((try? await aliases()) ?? []).filter { $0.collection == name }.map(\.alias)
+        return QdrantWire.definition(fromInfoJSON: json["result"] as? [String: Any] ?? [:], aliases: own.sorted())
+    }
+
+    /// https://api.qdrant.tech/api-reference/aliases/get-collections-aliases
+    func aliases() async throws -> [(alias: String, collection: String)] {
+        let result = try await send(request(method: "GET", path: "aliases"), .reads)["result"] as? [String: Any]
+        return (result?["aliases"] as? [[String: Any]] ?? []).compactMap { entry in
+            guard let alias = entry["alias_name"] as? String, let collection = entry["collection_name"] as? String else { return nil }
+            return (alias, collection)
+        }
+    }
+
+    /// Takes the alias from a collection that has it
+    /// (https://api.qdrant.tech/api-reference/aliases/update-aliases).
+    func createAlias(_ alias: String, of collection: String) async throws {
+        let action = ["create_alias": ["collection_name": collection, "alias_name": alias]]
+        _ = try await send(request(method: "POST", path: "collections/aliases", jsonBody: ["actions": [action]]), .writesTheSame)
+    }
+
+    /// `schema` is the name of a type, or the type with its parameters
+    /// (https://qdrant.tech/documentation/manage-data/indexing/#payload-index).
+    func createPayloadIndex(collection: String, field: String, schema: BerryDocument) async throws {
+        let req = try request(
+            method: "PUT", path: "collections/\(collection)/index",
+            query: Self.waitForResult, jsonBody: ["field_name": field, "field_schema": schema.jsonObject]
+        )
+        _ = try await send(req, .writesTheSame)
     }
 
     func collectionInfo(name: String) async throws -> QdrantCollectionInfo {
@@ -240,7 +282,9 @@ struct QdrantHTTPClient: Sendable {
     /// (https://qdrant.tech/documentation/manage-data/points/#idempotence).
     private static let waitForResult = [URLQueryItem(name: "wait", value: "true")]
 
-    func upsertPoint(collection: String, id: Any, vector: [Double], payload: [String: Any]?) async throws {
+    /// `vector` is a list of numbers, or for a collection of named, sparse or
+    /// multiple vectors what `QdrantWire.vectorValue(from:)` makes of them.
+    func upsertPoint(collection: String, id: Any, vector: Any, payload: [String: Any]?) async throws {
         var point: [String: Any] = ["id": id, "vector": vector]
         if let payload { point["payload"] = payload }
         let req = try request(
@@ -284,6 +328,11 @@ struct QdrantHTTPClient: Sendable {
         return (try? await send(req, .reads)) != nil
     }
 
+    /// The root answers with the title and the version of the server.
+    func serverVersion() async throws -> String? {
+        try await send(request(method: "GET", path: ""), .reads)["version"] as? String
+    }
+
     // MARK: Page token encoding
 
     /// `next_page_offset` is a number or a string ID depending on the
@@ -296,7 +345,7 @@ struct QdrantHTTPClient: Sendable {
     }
 
     private static func decodeOffset(_ token: String) -> Any {
-        if token.hasPrefix("n:"), let n = Int64(token.dropFirst(2)) { return n }
+        if token.hasPrefix("n:"), let n = UInt64(token.dropFirst(2)) { return n }
         if token.hasPrefix("s:") { return String(token.dropFirst(2)) }
         return token
     }

@@ -22,3 +22,12 @@
 /* A search answered by only a part of the server */
 "Results are missing: %lld of %lld shards did not answer." = "Results are missing: %lld of %lld shards did not answer.";
 "Results are missing: the search reached the server's time limit." = "Results are missing: the search reached the server's time limit.";
+
+/* What a copy of a collection lacks */
+"“%@” has this alias." = "“%@” has this alias.";
+"The index does not keep these fields (_source leaves them out)." = "The index does not keep these fields (_source leaves them out).";
+"all fields except %@" = "all fields except %@";
+"shard keys" = "shard keys";
+"The points are copied, but not on which shard they are." = "The points are copied, but not on which shard they are.";
+"shard key" = "shard key";
+"The restored collection is not sharded." = "The restored collection is not sharded.";

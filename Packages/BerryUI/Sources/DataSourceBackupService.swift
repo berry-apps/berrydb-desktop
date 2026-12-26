@@ -6,8 +6,8 @@ import Foundation
 /// (Elasticsearch) connections — the datasource analogue
 /// of `BackupService` (SQL). A backup is a *bundle* directory: a
 /// `manifest.json` plus one NDJSON file per collection (one document/point
-/// per line). Restore recreates each collection and re-inserts its rows.
-/// Streamed so RAM stays flat.
+/// per line). Restore recreates each collection with its indexes and settings
+/// and re-inserts its rows. Streamed so RAM stays flat.
 enum DataSourceBackupService {
     /// `formatVersion` 2 holds MongoDB documents as Extended JSON, which
     /// keeps their types and the order of their fields. An app that knows
@@ -16,6 +16,11 @@ enum DataSourceBackupService {
     /// collections under another key: that app then fails to read the
     /// manifest and restores nothing. Qdrant and Elasticsearch hold plain
     /// JSON, and their bundles stay in the format every version reads.
+    ///
+    /// Format 3 is for compressed files, of any kind, and again has a key of
+    /// its own. The other fields are extra, and earlier versions pass over
+    /// them. With `hasChecksums`, the file `checksumFile` lists the SHA-256 of
+    /// each file, as `shasum -a 256 -c` reads it.
     struct Manifest: Codable {
         var formatVersion: Int?     // absent in the first format
         var kind: String            // "document" | "vector" | "search"
@@ -23,14 +28,40 @@ enum DataSourceBackupService {
         var createdAt: String
         var collections: [Entry]?
         var extendedJSONCollections: [Entry]?
+        var compressedCollections: [Entry]?
+        var database: String?
+        /// The version of the server.
+        var server: String?
+        var hasChecksums: Bool?
+        /// What this user could not read.
+        var missing: [Missing]?
+
+        var entries: [Entry]? {
+            switch formatVersion ?? 1 {
+            case compressedFormat: compressedCollections
+            case extendedJSONFormat: extendedJSONCollections
+            default: collections
+            }
+        }
+
+        var isExtendedJSON: Bool { formatVersion != nil && kind == DataSourceKind.document.rawValue }
+        var isCompressed: Bool { formatVersion == compressedFormat }
+
+        func file(of entry: Entry) -> String {
+            safeFileComponent(entry.file ?? entry.name) + (isCompressed ? ".ndjson.gz" : ".ndjson")
+        }
     }
 
     static let extendedJSONFormat = 2
+    static let compressedFormat = 3
+    static let checksumFile = "SHA256SUMS"
 
     enum BundleError: LocalizedError, Equatable {
         case newerFormat
         case noCollectionList
         case otherEngine(backup: String, connection: String)
+        case damaged
+        case noVectorSize
 
         var errorDescription: String? {
             switch self {
@@ -40,6 +71,10 @@ enum DataSourceBackupService {
                 return L("This backup cannot be restored: its manifest does not list the collections.")
             case .otherEngine(let backup, let connection):
                 return L("This backup was made from \(backup) and cannot be restored into \(connection).")
+            case .damaged:
+                return L("This backup is damaged: a file is missing or not as it was written. Nothing was restored.")
+            case .noVectorSize:
+                return L("The backup does not say how long the vectors of this collection are.")
             }
         }
     }
@@ -53,9 +88,42 @@ enum DataSourceBackupService {
         /// The name of the collection's file, without its extension, where
         /// it is not `safeFileComponent(name)`.
         var file: String?
+        var documents: Int?
+        /// The settings and the indexes as `DataSourceConnection.definition`
+        /// gives them, in Extended JSON: a JSON object would lose the order
+        /// of the fields of a compound index. Absent in bundles made before
+        /// they were asked for.
+        var definition: String?
+    }
+
+    struct Missing: Codable {
+        var name: String
+        /// Nil when nothing of the collection is in the bundle.
+        var part: Part?
+        var reason: String
+        /// What it is, for `other`.
+        var detail: String?
+
+        enum Part: String, Codable { case structure, documents, other }
+
+        var item: BackupDetails.Missing {
+            let name = switch part {
+            case .structure: L("Indexes and settings of \(name)")
+            case .documents: L("Documents of \(name)")
+            case .other: "\(name), \(detail ?? "")"
+            case nil: name
+            }
+            return BackupDetails.Missing(name: name, reason: reason)
+        }
+    }
+
+    /// What a restore does with a collection that is already there.
+    enum Existing: String, CaseIterable, Sendable {
+        case skip, add, replace
     }
 
     struct RestoreResult: Sendable, Equatable {
+        /// Collections that were created or added to.
         var collections: Int
         /// Documents the server accepted.
         var documents: Int
@@ -66,6 +134,29 @@ enum DataSourceBackupService {
         /// N: reason". Capped so a bundle that fails throughout does not
         /// hold one message per document in memory.
         var failures: [String] = []
+        var skipped = 0
+        /// Settings and indexes the server did not accept, and the first
+        /// `failureListLimit` of them as "collection, setting: reason".
+        var refusedCount = 0
+        var refused: [String] = []
+        /// Collections that were dropped and are not, or only in part, there
+        /// again.
+        var lost: [String] = []
+        /// Why the restore ended before the last collection.
+        var stopped: String?
+
+        var isClean: Bool { failed == 0 && refusedCount == 0 && lost.isEmpty && stopped == nil }
+
+        mutating func record(_ settings: [RefusedSetting], of collection: String) {
+            refusedCount += settings.count
+            refused += settings.prefix(DataSourceBackupService.failureListLimit - refused.count).map {
+                "\(collection), \($0.name): \($0.reason)"
+            }
+        }
+
+        mutating func recordFailure(collection: String, reason: String) {
+            record("\(collection): \(reason)")
+        }
 
         mutating func recordFailure(collection: String, line: Int, reason: String) {
             record(String(localized: "\(collection), line \(line): \(reason)", bundle: berryModuleBundle))
@@ -91,27 +182,38 @@ enum DataSourceBackupService {
         collections: [String]? = nil,
         to bundleURL: URL,
         createdAt: String,
+        isCompressed: Bool = false,
+        makingRoom: (@Sendable (URL) throws -> Void)? = nil,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> Int {
         // Writing into an existing bundle of the same name would, when it
         // fails half way, leave the old manifest over files in the new format.
-        try await PartialFile.write(to: bundleURL) { folder in
+        try await PartialFile.write(to: bundleURL, makingRoom: makingRoom) { folder in
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             return try await writeBundle(
-                session: session, collections: collections, in: folder, createdAt: createdAt, progress: progress
+                session: session, collections: collections, in: folder, createdAt: createdAt, isCompressed: isCompressed,
+                progress: progress
             )
         }
     }
 
     private static func writeBundle(
-        session: DataSourceSession, collections: [String]?, in bundleURL: URL, createdAt: String,
+        session: DataSourceSession, collections: [String]?, in bundleURL: URL, createdAt: String, isCompressed: Bool,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)?
     ) async throws -> Int {
         var refs = try await session.connection.listCollections()
         if let collections { let keep = Set(collections); refs = refs.filter { keep.contains($0.name) } }
         let total = refs.count
+        let isDocument = session.kind == .document
+        var manifest = Manifest(
+            formatVersion: isCompressed ? compressedFormat : isDocument ? extendedJSONFormat : nil,
+            kind: session.kind.rawValue, driver: session.driverDisplayName, createdAt: createdAt,
+            database: refs.first?.database, server: try? await session.connection.serverVersion(), hasChecksums: true
+        )
 
+        var checksums = ""
         var entries: [Entry] = []
+        var missing: [Missing] = []
         var usedFiles: Set<String> = []
         for ref in refs {
             progress?(entries.count, total, ref.name)
@@ -119,36 +221,159 @@ enum DataSourceBackupService {
             // the file; the manifest keeps the real name for restore's
             // database calls.
             let file = unusedFile(for: ref.name, among: &usedFiles)
-            let fileURL = bundleURL.appendingPathComponent("\(file).ndjson")
-            FileManager.default.createFile(atPath: fileURL.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: fileURL)
-            defer { try? handle.close() }
+            var entry = Entry(name: ref.name, file: file == safeFileComponent(ref.name) ? nil : file)
+            let fileName = manifest.file(of: entry)
+            let fileURL = bundleURL.appendingPathComponent(fileName)
+            let writer = try CheckedFileWriter(fileURL, isCompressed: isCompressed)
 
-            var vectorSize: Int?
-            try await forEachDocument(session: session, collection: ref.name) { doc in
-                if session.kind == .vector, vectorSize == nil { vectorSize = vectorLength(doc) }
-                try handle.write(contentsOf: Data(line(doc, kind: session.kind).utf8))
+            var definition: BerryDocument?
+            var unreadable: [Missing] = []
+            do {
+                definition = try await session.connection.definition(of: ref.name)
+                if let definition {
+                    unreadable += try await session.connection.gaps(of: ref.name, definition: definition).map {
+                        Missing(name: ref.name, part: .other, reason: $0.reason, detail: $0.name)
+                    }
+                }
+            } catch DataSourceError.notAllowed(let reason), DataSourceError.queryFailed(let reason) {
+                unreadable.append(Missing(name: ref.name, part: .structure, reason: reason))
             }
-            entries.append(Entry(
-                name: ref.name, vectorSize: vectorSize,
-                distance: session.kind == .vector ? try await distance(of: ref, on: session) : nil,
-                file: file == safeFileComponent(ref.name) ? nil : file
-            ))
+            var vectorSize: Int?
+            var documents = 0
+            var withoutFields = 0
+            do {
+                // The documents of a view are those of other collections.
+                if definition?["type"] != .string("view") {
+                    try await forEachDocument(session: session, collection: ref.name) { doc in
+                        if hasNoFields(doc, kind: session.kind) { return withoutFields += 1 }
+                        if session.kind == .vector, vectorSize == nil { vectorSize = vectorLength(doc) }
+                        documents += 1
+                        try writer.write(Data(line(doc, kind: session.kind).utf8))
+                    }
+                }
+                entry.distance = session.kind == .vector ? try await distance(of: ref, on: session) : nil
+            } catch DataSourceError.notAllowed(let reason) {
+                try FileManager.default.removeItem(at: fileURL)
+                missing.append(Missing(name: ref.name, reason: reason))
+                continue
+            }
+            // The stream of a cancelled task ends early without an error.
+            try Task.checkCancellation()
+            if withoutFields > 0 {
+                unreadable.append(Missing(name: ref.name, part: .documents, reason: NoFields().localizedDescription))
+            }
+            checksums += checksumLine(try writer.finish(), fileName)
+            entry.vectorSize = vectorSize
+            entry.documents = documents
+            entry.definition = definition.map { ExtendedJSON.text($0) }
+            entries.append(entry)
+            missing += unreadable
         }
+        if !missing.isEmpty { manifest.missing = missing }
 
-        let isExtendedJSON = session.kind == .document
-        let manifest = Manifest(
-            formatVersion: isExtendedJSON ? extendedJSONFormat : nil,
-            kind: session.kind.rawValue,
-            driver: session.driverDisplayName,
-            createdAt: createdAt,
-            collections: isExtendedJSON ? nil : entries,
-            extendedJSONCollections: isExtendedJSON ? entries : nil
-        )
+        if isCompressed {
+            manifest.compressedCollections = entries
+        } else if isDocument {
+            manifest.extendedJSONCollections = entries
+        } else {
+            manifest.collections = entries
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(manifest).write(to: bundleURL.appendingPathComponent("manifest.json"))
+        let manifestFile = bundleURL.appendingPathComponent("manifest.json")
+        try encoder.encode(manifest).write(to: manifestFile)
+        checksums += checksumLine(try CheckedFileWriter.checksum(of: manifestFile), "manifest.json")
+        try Data(checksums.utf8).write(to: bundleURL.appendingPathComponent(checksumFile))
         return entries.count
+    }
+
+    private static func checksumLine(_ checksum: String, _ file: String) -> String { "\(checksum)  \(file)\n" }
+
+    // MARK: - What a bundle says
+
+    private static func manifest(of bundleURL: URL) throws -> Manifest {
+        let data = try Data(contentsOf: bundleURL.appendingPathComponent("manifest.json"))
+        let version = try JSONDecoder().decode(FormatVersion.self, from: data).formatVersion ?? 1
+        guard version <= compressedFormat else { throw BundleError.newerFormat }
+        return try JSONDecoder().decode(Manifest.self, from: data)
+    }
+
+    /// Nil for a folder that is not a bundle this version reads.
+    static func details(of bundleURL: URL) -> BackupDetails? {
+        guard let manifest = try? Self.manifest(of: bundleURL), let entries = manifest.entries else { return nil }
+        var details = BackupDetails()
+        details.server = [manifest.driver, manifest.server].compactMap(\.self).joined(separator: " ")
+        details.database = manifest.database
+        details.hasData = true
+        details.objects = entries.count
+        details.hasStructure = entries.contains { $0.definition != nil }
+        details.missing = (manifest.missing ?? []).map(\.item)
+        details.missingCount = details.missing.count
+        let isThere = entries.allSatisfy {
+            FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent(manifest.file(of: $0)).path)
+        }
+        details.state = if !isThere { .cutOff } else if !details.missing.isEmpty { .incomplete } else {
+            manifest.hasChecksums == true ? .complete : .unknown
+        }
+        return details
+    }
+
+    /// The collections of the bundle, for `session` to choose from, and what
+    /// it lacks. Throws when it cannot be restored there.
+    static func contents(of bundleURL: URL, for session: DataSourceSession) throws -> (entries: [Entry], missing: [Missing]) {
+        let manifest = try Self.manifest(of: bundleURL)
+        return (try entries(of: manifest, for: session), manifest.missing ?? [])
+    }
+
+    /// Why `entry` may not take the place of a collection: what would be
+    /// dropped could not be made again. Nil when it may.
+    static func replaceProblem(of entry: Entry, kind: DataSourceKind, missing: [Missing]) -> String? {
+        if let documents = missing.first(where: { $0.name == entry.name && $0.part == .documents }) { return documents.reason }
+        if entry.definition != nil || kind != .vector { return nil }
+        return entry.vectorSize == nil ? BundleError.noVectorSize.localizedDescription : nil
+    }
+
+    /// Whether replacing a collection drops the old one before the new one is
+    /// filled. MongoDB can fill the new one first and rename it, except a
+    /// view and a time series
+    /// (https://www.mongodb.com/docs/manual/reference/command/renameCollection/).
+    static func dropsFirst(_ entry: Entry, kind: DataSourceKind) -> Bool {
+        guard kind == .document else { return true }
+        guard let definition = entry.definition.flatMap({ try? ExtendedJSON.parse($0) }) else { return false }
+        return ![nil, .string("collection")].contains(definition["type"])
+    }
+
+    private static func entries(of manifest: Manifest, for session: DataSourceSession) throws -> [Entry] {
+        guard let entries = manifest.entries else { throw BundleError.noCollectionList }
+        // A kind stands for one engine. Its documents mean something else in
+        // another one: points without a vector, an `_id` that is not allowed.
+        guard manifest.kind == session.kind.rawValue else {
+            throw BundleError.otherEngine(backup: manifest.driver, connection: session.driverDisplayName)
+        }
+        return entries
+    }
+
+    /// Reads every file of the bundle from start to end, a chunk at a time,
+    /// and compares it with its checksum. Ends with an error when its task is
+    /// cancelled. `progress` gets the part that was read, from 0 to 1.
+    static func check(_ bundleURL: URL, progress: @Sendable (Double) -> Void = { _ in }) async throws -> BackupCheck.Finding {
+        let manifest: Manifest
+        do { manifest = try self.manifest(of: bundleURL) } catch is DecodingError { return .damaged }
+        let files = (manifest.entries ?? []).map(manifest.file(of:)) + ["manifest.json"]
+        let sizes = files.map { try? bundleURL.appendingPathComponent($0).resourceValues(forKeys: [.fileSizeKey]).fileSize }
+        guard !sizes.contains(nil) else { return .damaged }
+        guard manifest.hasChecksums == true else { return .notRecorded }
+        let list = (try? String(contentsOf: bundleURL.appendingPathComponent(checksumFile), encoding: .utf8)) ?? ""
+        let total = max(1, sizes.reduce(0) { $0 + ($1 ?? 0) })
+        var done = 0
+        for file in files {
+            let found = try CheckedFileWriter.checksum(of: bundleURL.appendingPathComponent(file)) {
+                done += $0
+                progress(Double(done) / Double(total))
+            }
+            guard list.contains(checksumLine(found, file)) else { return .damaged }
+        }
+        return .whole
     }
 
     // MARK: - Restore
@@ -156,97 +381,275 @@ enum DataSourceBackupService {
     /// Restores every collection of the bundle after one approval for the
     /// bundle as a whole: on a production connection its name is typed
     /// first, and nothing is asked per document. Throws
-    /// `WriteNotApprovedError` when that is declined. A document the server
-    /// refuses does not stop the restore; it is counted and listed in the
-    /// result.
+    /// `WriteNotApprovedError` when that is declined. A document or a setting
+    /// the server refuses does not stop the restore; it is counted and listed
+    /// in the result. So is what ended it early, since by then the server has
+    /// changed.
+    ///
+    /// `choices` says by name what happens to a collection that is there. One
+    /// it does not name gets the documents and keeps its own settings.
     @discardableResult
     static func restore(
         session: DataSourceSession,
         from bundleURL: URL,
+        existing choices: [String: Existing] = [:],
         presenter: (any WritePrompter)? = QueryService.writePrompter,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> RestoreResult {
-        let manifestData = try Data(contentsOf: bundleURL.appendingPathComponent("manifest.json"))
-        let version = try JSONDecoder().decode(FormatVersion.self, from: manifestData).formatVersion ?? 1
-        guard version <= extendedJSONFormat else { throw BundleError.newerFormat }
-        let isExtendedJSON = version == extendedJSONFormat
-        let manifest = try JSONDecoder().decode(Manifest.self, from: manifestData)
-        guard let entries = isExtendedJSON ? manifest.extendedJSONCollections : manifest.collections else {
-            throw BundleError.noCollectionList
-        }
-        // A kind stands for one engine. Its documents mean something else in
-        // another one: points without a vector, an `_id` that is not allowed.
-        guard manifest.kind == session.kind.rawValue else {
-            throw BundleError.otherEngine(backup: manifest.driver, connection: session.driverDisplayName)
-        }
-        let total = entries.count
+        let manifest = try Self.manifest(of: bundleURL)
+        let entries = try Self.entries(of: manifest, for: session)
+        if manifest.hasChecksums == true, try await check(bundleURL) == .damaged { throw BundleError.damaged }
 
+        let there = Set(try await session.connection.listCollections().map(\.name))
+        func choice(for entry: Entry) -> Existing? { there.contains(entry.name) ? choices[entry.name] ?? .add : nil }
+        var result = RestoreResult(collections: 0, documents: 0)
+        var restored: [(entry: Entry, file: URL)] = []
+        for entry in entries {
+            let file = bundleURL.appendingPathComponent(manifest.file(of: entry))
+            let problem = replaceProblem(of: entry, kind: session.kind, missing: manifest.missing ?? [])
+            if choice(for: entry) == .skip {
+                result.skipped += 1
+            } else if !FileManager.default.fileExists(atPath: file.path) {
+                result.recordMissingFile(collection: entry.name)
+            } else if choice(for: entry) == .replace, let problem {
+                result.recordFailure(collection: entry.name, reason: kept(problem))
+            } else {
+                restored.append((entry, file))
+            }
+        }
+        guard !restored.isEmpty else { return result }
+
+        let counts = restored.compactMap(\.entry.documents)
+        let replaced = restored.map(\.entry).filter { choice(for: $0) == .replace }
         guard let authorization = await DataSourceWriteGate.authorizeBundle(
-            named: bundleURL.lastPathComponent, on: session, presenter: presenter
+            named: bundleURL.lastPathComponent, documents: counts.count == restored.count ? counts.reduce(0, +) : nil,
+            replacing: replaced.map(\.name), dropsFirst: replaced.contains { dropsFirst($0, kind: session.kind) },
+            on: session, presenter: presenter
         ) else { throw WriteNotApprovedError() }
         defer { authorization.finish() }
 
-        var result = RestoreResult(collections: total, documents: 0)
-        for (index, entry) in entries.enumerated() {
-            progress?(index, total, entry.name)
-            let ref = CollectionRef(name: entry.name)
-            var options = BerryDocument.object([])
-            if session.kind == .vector, let size = entry.vectorSize {
-                options = .object([
-                    ("vectorSize", .int(Int64(size))),
-                    ("distance", .string(entry.distance ?? "Cosine")),
-                ])
-            }
-            // Creating is expected to fail when the collection is already
-            // there, which a restore into an existing database always
-            // meets, so its error is not reported. Qdrant has no collection
-            // until one is created; when that fails for another reason,
-            // every insert below fails and is reported.
-            try? await DataSourceWriteGate.createCollection(
-                ref, options: options, on: session, authorization: authorization
-            )
-
-            // Stream the NDJSON line by line so a large collection never loads
-            // wholesale into RAM (the backup side already writes incrementally).
-            let fileURL = bundleURL.appendingPathComponent("\(safeFileComponent(entry.file ?? entry.name)).ndjson")
-            guard FileManager.default.fileExists(atPath: fileURL.path) else {
-                result.recordMissingFile(collection: entry.name)
-                continue
-            }
-            var lineNumber = 0
-            for try await line in fileURL.lines {
-                lineNumber += 1
+        let target = Target(session: session, authorization: authorization, isExtendedJSON: manifest.isExtendedJSON)
+        for (index, (entry, file)) in restored.enumerated() {
+            progress?(index, restored.count, entry.name)
+            do {
                 try Task.checkCancellation()
-                if line.allSatisfy(\.isWhitespace) { continue }
-                do {
-                    try await DataSourceWriteGate.insertBundleDocument(
-                        try document(line, isExtendedJSON: isExtendedJSON), into: entry.name,
-                        on: session, authorization: authorization
-                    )
-                    result.documents += 1
-                } catch {
-                    result.recordFailure(collection: entry.name, line: lineNumber, reason: error.localizedDescription)
+                switch choice(for: entry) {
+                case .replace where !dropsFirst(entry, kind: session.kind): try await swap(entry, from: file, in: target, &result)
+                case .replace: try await replace(entry, from: file, in: target, &result)
+                case nil: try await make(entry, from: file, in: target, &result)
+                case .add, .skip:
+                    result.collections += 1
+                    try await fill(entry.name, for: entry, from: file, in: target, &result)
                 }
+            } catch {
+                result.stopped = error is CancellationError ? L("It was stopped.") : error.localizedDescription
+                break
             }
         }
         return result
     }
 
-    /// What a restore did, in one line, and in a second one how many
-    /// documents were not restored when some were not.
+    private struct Target {
+        let session: DataSourceSession
+        let authorization: DataSourceWriteGate.BundleAuthorization
+        let isExtendedJSON: Bool
+
+        func change(
+            _ change: (any DataSourceConnection) async throws -> [RefusedSetting]
+        ) async throws -> [RefusedSetting] {
+            try await DataSourceWriteGate.changeForBundle(on: session, authorization: authorization, change)
+        }
+
+        func drop(_ collection: String, isReplaced: Bool) async throws {
+            try await DataSourceWriteGate.dropForBundle(collection, isReplaced: isReplaced, on: session, authorization: authorization)
+        }
+
+        /// Runs also when the restore was stopped, and says what stays when
+        /// the server does not answer.
+        func removeScratch(_ collection: String, _ result: inout RestoreResult) async {
+            let removal = Task { try await drop(collection, isReplaced: false) }
+            guard case .failure = await removal.result, await has(collection) != false else { return }
+            result.recordFailure(collection: collection, reason: L("This unfinished copy could not be removed."))
+        }
+
+        /// Nil when the server does not say.
+        func has(_ collection: String) async -> Bool? {
+            let names = try? await Task { try await session.connection.listCollections().map(\.name) }.value
+            return names?.contains(collection)
+        }
+    }
+
+    private static func kept(_ reason: String) -> String { L("The collection that is there was kept. \(reason)") }
+
+    /// The answer to a drop was lost, and the server does not say whether the
+    /// collection is still there.
+    private struct FateUnknown: LocalizedError {
+        let collection: String
+        let reason: String
+        var errorDescription: String? { L("It is not known whether “\(collection)” was dropped. \(reason)") }
+    }
+
+    /// A name that says what the collection is, should one stay behind.
+    private static func scratchName(for name: String) -> String {
+        var start = name
+        while start.utf8.count > 80 { start.removeLast() }
+        return "\(start)-berry-restore-\(UUID().uuidString.prefix(8).lowercased())"
+    }
+
+    /// Fills a new collection and then puts it in the place of the old one,
+    /// which stays when anything of that fails.
+    private static func swap(_ entry: Entry, from file: URL, in target: Target, _ result: inout RestoreResult) async throws {
+        let definition = try entry.definition.map(ExtendedJSON.parse)
+        let scratch = scratchName(for: entry.name)
+        let documents = result.documents, failed = result.failed
+        do {
+            var refused = try await target.change { try await create(entry, as: scratch, from: definition, kind: .document, on: $0) }
+            try await fill(scratch, for: entry, from: file, in: target, &result)
+            if let definition { refused += try await target.change { try await $0.complete(scratch, from: definition) } }
+            if result.failed == failed {
+                do {
+                    try await DataSourceWriteGate.replaceForBundle(
+                        entry.name, with: scratch, on: target.session, authorization: target.authorization
+                    )
+                } catch {
+                    // The answer can be lost after the server did it.
+                    guard let isStillApart = await target.has(scratch) else {
+                        throw FateUnknown(collection: entry.name, reason: error.localizedDescription)
+                    }
+                    if isStillApart { throw error }
+                }
+                result.record(refused, of: entry.name)
+                result.collections += 1
+                return
+            }
+            result.recordFailure(collection: entry.name, reason: kept(L("Not every document of the backup was accepted.")))
+        } catch {
+            result.documents = documents
+            await target.removeScratch(scratch, &result)
+            if error is FateUnknown { throw error }
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+        }
+        result.documents = documents
+        await target.removeScratch(scratch, &result)
+    }
+
+    /// Drops a collection and makes it again, once an empty one with the same
+    /// settings has shown that the server makes it.
+    private static func replace(_ entry: Entry, from file: URL, in target: Target, _ result: inout RestoreResult) async throws {
+        // Aliases can be with one collection only, which is still the old one.
+        let definition = try entry.definition.map(ExtendedJSON.parse).map { BerryDocument.object($0.fields.filter { $0.0 != "aliases" }) }
+        let scratch = scratchName(for: entry.name)
+        do {
+            _ = try await target.change { try await create(entry, as: scratch, from: definition, kind: target.session.kind, on: $0) }
+        } catch {
+            await target.removeScratch(scratch, &result)
+            try Task.checkCancellation()
+            return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+        }
+        await target.removeScratch(scratch, &result)
+        // A restore stopped by now has changed nothing of this collection.
+        try Task.checkCancellation()
+        do {
+            try await target.drop(entry.name, isReplaced: true)
+        } catch {
+            // The answer can be lost after the server did it.
+            switch await target.has(entry.name) {
+            case false?: break
+            case true?: return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+            case nil: throw FateUnknown(collection: entry.name, reason: error.localizedDescription)
+            }
+        }
+        let failed = result.failed
+        result.lost.append(entry.name)
+        try await make(entry, from: file, in: target, &result)
+        if result.failed == failed { result.lost.removeLast() }
+    }
+
+    private static func make(_ entry: Entry, from file: URL, in target: Target, _ result: inout RestoreResult) async throws {
+        let definition = try entry.definition.map(ExtendedJSON.parse)
+        do {
+            let refused = try await target.change {
+                try await create(entry, as: entry.name, from: definition, kind: target.session.kind, on: $0)
+            }
+            result.record(refused, of: entry.name)
+        } catch {
+            return result.recordFailure(collection: entry.name, reason: error.localizedDescription)
+        }
+        result.collections += 1
+        try await fill(entry.name, for: entry, from: file, in: target, &result)
+        guard let definition else { return }
+        do {
+            result.record(try await target.change { try await $0.complete(entry.name, from: definition) }, of: entry.name)
+        } catch {
+            result.recordFailure(collection: entry.name, reason: error.localizedDescription)
+        }
+    }
+
+    /// Inserts the documents of `file`, one line at a time, so that a large
+    /// collection is never in memory.
+    private static func fill(
+        _ collection: String, for entry: Entry, from file: URL, in target: Target, _ result: inout RestoreResult
+    ) async throws {
+        var lineNumber = 0
+        let file = try ScriptFile(file)
+        while let data = try file.nextLine() {
+            lineNumber += 1
+            try Task.checkCancellation()
+            let line = String(decoding: data, as: UTF8.self)
+            if line.allSatisfy(\.isWhitespace) { continue }
+            do {
+                let document = try Self.document(line, isExtendedJSON: target.isExtendedJSON)
+                if hasNoFields(document, kind: target.session.kind) { throw NoFields() }
+                try await DataSourceWriteGate.insertBundleDocument(
+                    document, into: collection, on: target.session, authorization: target.authorization
+                )
+                result.documents += 1
+            } catch {
+                result.recordFailure(collection: entry.name, line: lineNumber, reason: error.localizedDescription)
+            }
+        }
+    }
+
+    private static func create(
+        _ entry: Entry, as name: String, from definition: BerryDocument?, kind: DataSourceKind,
+        on connection: any DataSourceConnection
+    ) async throws -> [RefusedSetting] {
+        if let definition { return try await connection.create(name, from: definition) }
+        var options = BerryDocument.object([])
+        if kind == .vector {
+            guard let size = entry.vectorSize else { throw BundleError.noVectorSize }
+            options = .object([("vectorSize", .int(Int64(size))), ("distance", .string(entry.distance ?? "Cosine"))])
+        }
+        try await connection.createCollection(CollectionRef(name: name), options: options)
+        return []
+    }
+
+    /// What a restore did, in one line, and a line each for how much was not
+    /// restored, not accepted or skipped.
     static func headline(of result: RestoreResult) -> String {
         let restored = String(
             localized: "Restored \(result.documents) document(s) across \(result.collections) collection(s).",
             bundle: berryModuleBundle
         )
-        guard result.failed > 0 else { return restored }
-        let failed = String(localized: "\(result.failed) document(s) could not be restored.", bundle: berryModuleBundle)
-        return restored + "\n" + failed
+        var lines = [restored]
+        if result.failed > 0 {
+            lines.append(String(localized: "\(result.failed) document(s) could not be restored.", bundle: berryModuleBundle))
+        }
+        if result.refusedCount > 0 {
+            lines.append(L("The server did not accept \(result.refusedCount) setting(s) or index(es)."))
+        }
+        if !result.lost.isEmpty {
+            lines.append(L("Dropped, and not or only in part there again: \(result.lost.joined(separator: ", "))"))
+        }
+        if let reason = result.stopped { lines.append(L("The restore ended early. \(reason)")) }
+        if result.skipped > 0 { lines.append(L("Skipped \(result.skipped) collection(s) that were already there.")) }
+        return lines.joined(separator: "\n")
     }
 
     /// The headline followed by the failures the result kept, one a line.
     static func summary(of result: RestoreResult) -> String {
-        ([headline(of: result)] + result.failures).joined(separator: "\n")
+        ([headline(of: result)] + result.failures + result.refused).joined(separator: "\n")
     }
 
     // MARK: - Helpers
@@ -283,7 +686,7 @@ enum DataSourceBackupService {
             repeat {
                 let page: DataSourceQuery = session.kind == .vector
                     ? .qdrantScroll(collection: collection, filter: nil, pageToken: token)
-                    : .esScroll(index: collection, query: .null, pageToken: token)
+                    : .esScroll(index: collection, query: .null, pageToken: token, withVectors: true)
                 token = nil
                 for try await event in session.connection.query(page) {
                     switch event {
@@ -305,14 +708,23 @@ enum DataSourceBackupService {
         var errorDescription: String? { String(localized: "not a JSON document", bundle: berryModuleBundle) }
     }
 
+    private struct NoFields: LocalizedError {
+        var errorDescription: String? { L("The index does not keep the fields of its documents (_source is off).") }
+    }
+
+    private static func hasNoFields(_ doc: BerryDocument, kind: DataSourceKind) -> Bool {
+        kind == .search && doc.fields.allSatisfy { ["_id", "_routing", "_score"].contains($0.0) }
+    }
+
     private static func line(_ doc: BerryDocument, kind: DataSourceKind) throws -> String {
         if kind == .document { return ExtendedJSON.text(doc) + "\n" }
         let data = try JSONSerialization.data(withJSONObject: doc.jsonObject, options: [.withoutEscapingSlashes])
         return escapingLineSeparators(String(decoding: data, as: UTF8.self)) + "\n"
     }
 
-    /// `URL.lines`, which a restore reads with, also ends a line at these
-    /// three characters, and JSON allows them unescaped inside a string.
+    /// The versions up to 1.2.2 read a bundle with `URL.lines`, which also
+    /// ends a line at these three characters, and JSON allows them unescaped
+    /// inside a string.
     private static func escapingLineSeparators(_ json: String) -> String {
         guard json.unicodeScalars.contains(where: { "\u{85}\u{2028}\u{2029}".unicodeScalars.contains($0) }) else {
             return json

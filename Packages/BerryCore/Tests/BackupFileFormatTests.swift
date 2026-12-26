@@ -55,7 +55,7 @@ struct BackupHeaderTests {
 
     @Test func recordsConsistencyMode() {
         let header = BackupFileHeader.Format2(engine: .sqlserver, server: "16.0; x\n1", consistency: .none)
-        #expect(header.line == "-- BerryDB backup; format=2; engine=sqlserver; server=16.0  x 1; consistency=none\n")
+        #expect(header.line == "-- BerryDB backup; format=2; engine=sqlserver; server=16.0  x 1; consistency=none; checksum=sha256\n")
         #expect(BackupFileHeader(firstLine: header.line.dropLast()) == .format2(.init(engine: .sqlserver, server: "16.0  x 1", consistency: .none)))
     }
 

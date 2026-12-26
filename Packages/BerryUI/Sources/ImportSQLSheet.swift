@@ -258,7 +258,7 @@ public struct ImportSQLSheet: View {
 
     private func pickFile() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "sql")].compactMap(\.self)
+        panel.allowedContentTypes = [UTType(filenameExtension: "sql"), .gzip].compactMap(\.self)
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -377,6 +377,8 @@ public struct ImportSQLSheet: View {
                 localized: "This backup is not complete: its last line is missing. It may have been cut off. Nothing was run.",
                 bundle: bundle
             )
+        case .damaged:
+            String(localized: "This file is damaged or was cut off: it is not as it was written. Nothing was run.", bundle: bundle)
         }
     }
 
@@ -475,6 +477,9 @@ public struct ImportSQLSheet: View {
     ) async throws {
         do {
             try BackupFileHeader.check(fileURL, for: session.config.driver)
+            try await BackupCheck.beforeRestore(fileURL)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let refusal as BackupFileError {
             throw refusal
         } catch {
@@ -522,15 +527,6 @@ public struct ImportSQLSheet: View {
 
         let file = fileURL.lastPathComponent
         running.start(.runningImport(of: file, isUndone: importOptions.wrapInTransaction && session.undoesAll)) { work in
-            if let inspection = try? DumpInspector.inspect(url: fileURL), inspection.format == .gzippedSQL {
-                await MainActor.run {
-                    errorMessage = L("Gzip-compressed SQL files (.sql.gz) must be decompressed before importing.")
-                    isRunning = false
-                    isFinished = true
-                }
-                return
-            }
-
             if importOptions.useCLIIfAvailable, let (cliExe, exeURL) = cliClient,
                !BackupFileHeader.isUnsafeForClient(fileURL, of: session.config.driver) {
                 work.item = .runningClient(cliExe.binaryName, file: file)

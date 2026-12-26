@@ -39,7 +39,7 @@ public struct ProtectionPolicy: Equatable, Sendable {
     /// A script is asked about once, as a whole, before it starts. Where no
     /// level was chosen it is not, and its statements meet the rules one by
     /// one, without the soft deletion confirms.
-    var asksBeforeScripts: Bool {
+    package var asksBeforeScripts: Bool {
         protection.confirmation == .everyWrite || protection.chosenConfirmation == .destructive
     }
 

@@ -22,3 +22,12 @@
 /* A search answered by only a part of the server */
 "Results are missing: %lld of %lld shards did not answer." = "Kết quả bị thiếu: %1$lld trong %2$lld shard không trả lời.";
 "Results are missing: the search reached the server's time limit." = "Kết quả bị thiếu: lượt tìm kiếm đã hết thời gian mà server cho phép.";
+
+/* What a copy of a collection lacks */
+"“%@” has this alias." = "“%@” đang giữ alias này.";
+"The index does not keep these fields (_source leaves them out)." = "Index không lưu các trường này (_source bỏ chúng ra).";
+"all fields except %@" = "mọi trường trừ %@";
+"shard keys" = "shard key";
+"The points are copied, but not on which shard they are." = "Các point được sao chép, nhưng không kèm shard của chúng.";
+"shard key" = "shard key";
+"The restored collection is not sharded." = "Collection được khôi phục không chia shard.";

@@ -18,8 +18,10 @@ public enum PartialFile {
 
     /// `body` creates the item at the URL it is given. That name starts with a
     /// dot and has an extension of its own, so no list of backups shows it.
+    /// `makingRoom` gets what is at `url` in the end, to move it away or to
+    /// throw when it may not go. What it leaves there is replaced.
     public static func write<Output: Sendable>(
-        to url: URL, _ body: (URL) async throws -> Output
+        to url: URL, makingRoom: (@Sendable (URL) throws -> Void)? = nil, _ body: (URL) async throws -> Output
     ) async throws -> Output {
         let place = url.path.lowercased()
         guard places.withLock({ $0.insert(place).inserted }) else { throw AlreadyBeingWritten() }
@@ -33,6 +35,7 @@ public enum PartialFile {
         // A stream that is read in a cancelled task ends early without an
         // error, so the part can look complete.
         try Task.checkCancellation()
+        if files.fileExists(atPath: url.path) { try makingRoom?(url) }
         if files.fileExists(atPath: url.path) {
             _ = try files.replaceItemAt(url, withItemAt: partial)
         } else {
