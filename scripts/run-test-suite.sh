@@ -20,6 +20,16 @@
 # run, with nothing wrong in what they test. The first process has every test
 # that the filters below leave out, so a new test target needs no change here.
 #
+# BerryUITests has four processes of its own, besides the one of its suite
+# WindowFitTests. Most of its tests need the main actor, which a process has
+# once, and the time limit of a test runs while it waits for its turn. With
+# 2,379 of them in one process on slow cores, about 30 went over a limit of
+# 60 s with nothing wrong in what they test. The first three processes take
+# the suites by the first letter of their type. The last one has all that
+# these leave out, so a new suite or a test without a suite runs there
+# whatever its name begins with. A process has about 640 tests; one that comes
+# to more than 900 should be divided again.
+#
 # BerryMCPStdioTests has a process to itself. Its relay answers the helper
 # subprocess from a task on the test process's cooperative pool, and the
 # helper gives up after its shipped 30 s reply timeout.
@@ -217,7 +227,11 @@ set -m
     # time limits of the other tests of BerryUI leave no room.
     windows='BerryUITests\.WindowFitTests'
     part --skip "$stdio" --skip "$ui" --skip "$core" --skip "$ai" "$@"
-    part --skip-build --filter "$ui" --skip "$windows" "$@"
+    ui1='BerryUITests\.[A-D]' ui2='BerryUITests\.[E-L]' ui3='BerryUITests\.[M-R]'
+    part --skip-build --filter "$ui1" "$@"
+    part --skip-build --filter "$ui2" "$@"
+    part --skip-build --filter "$ui3" "$@"
+    part --skip-build --filter "$ui" --skip "$ui1" --skip "$ui2" --skip "$ui3" --skip "$windows" "$@"
     part --skip-build --filter "$windows" "$@"
     part --skip-build --filter "$core" "$@"
     part --skip-build --filter "$ai" --skip "$stdio" "$@"
