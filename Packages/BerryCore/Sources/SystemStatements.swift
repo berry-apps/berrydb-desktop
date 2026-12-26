@@ -2,21 +2,39 @@ import BerryDriverKit
 
 extension ListedStatementText {
     /// Whether `text` only reads the server's own tables or its settings,
-    /// changes a setting of its session, or asks for a plan without running
-    /// the statement. A server does not record which program sent a
-    /// statement, so BerryDB's own are told by what they do, and those of
-    /// other tools for servers count as well. In doubt it is not one.
-    static func isSystem(_ text: String, driver: DriverID) -> Bool {
+    /// changes a setting of its session, asks for a plan without running the
+    /// statement, or opens a transaction as BerryDB does for its reads. A
+    /// server does not record which program sent a statement, so BerryDB's own
+    /// are told by what they do, and those of other tools for servers count as
+    /// well. In doubt it is not one: every client sends COMMIT and ROLLBACK,
+    /// and the time of a COMMIT can matter. From 17 on PostgreSQL puts a
+    /// placeholder for the name of a savepoint
+    /// (https://www.postgresql.org/docs/17/release-17.html), so BerryDB's are
+    /// no longer told from others there. `sample` is a run of the statement
+    /// with its comments.
+    static func isSystem(_ text: String, sample: String? = nil, driver: DriverID) -> Bool {
+        if (sample ?? text).hasPrefix(ownComment) { return true }
         let read = SQLLexer.lex(text, driver: driver)
         let tokens = read.statements.flatMap(\.tokens)
         let words = tokens.map { $0.kind == .word ? $0.text(in: read.text).uppercased() : "" }
         switch words.first {
+        case "BEGIN", "START":
+            let own = [["BEGIN", "READ", "ONLY"], ["START", "TRANSACTION", "READ", "ONLY"]]
+            return own.contains(words.filter { !$0.isEmpty })
+        case "SAVEPOINT", "RELEASE", "ROLLBACK", "DEALLOCATE":
+            // MySQL puts quotes around every name.
+            guard let name = tokens.last(where: { $0.kind == .word || $0.kind == .quotedIdentifier }) else { return false }
+            return SQLStatementClassifier.unquoted(name.text(in: read.text)).hasPrefix("berrydb_")
         case "SET", "RESET", "SHOW", "USE", "DISCARD": return true
         case "EXPLAIN": return !words.prefix(12).contains("ANALYZE")
         case "SELECT", "WITH": return SystemTables(tokens: tokens, words: words, text: read.text, driver: driver).areAllThatIsRead
         default: return false
         }
     }
+
+    /// How the comment begins with which a connection of BerryDB's own names
+    /// its purpose on MySQL (`OwnSessionRole.applicationName`).
+    private static let ownComment = "/* BerryDB "
 }
 
 /// The tables and functions that a query names.

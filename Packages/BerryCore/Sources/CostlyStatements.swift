@@ -20,8 +20,9 @@ public struct CostlyStatement: Sendable, Equatable, Identifiable {
     public let total: Double
     public let average: Double
     public let rows: Double?
-    /// Whether it only reads the server's own tables, changes a setting of its
-    /// session or asks for a plan, as BerryDB does in the background.
+    /// Whether it is of a kind that BerryDB sends in the background: it only
+    /// reads the server's own tables, changes a setting of its session, asks
+    /// for a plan or opens a read-only transaction.
     public let isSystem: Bool
 }
 
@@ -173,7 +174,7 @@ public struct CostlyStatementReader: Sendable {
             id: place, key: key, text: text, source: sample ?? (driver == .postgres ? listed : text),
             isSourceCut: row.number("is_sample_cut") == 1, database: row.text("db"), login: row.text("login"),
             runs: row.number("runs") ?? 0, total: row.number("seconds") ?? 0, average: row.number("average") ?? 0,
-            rows: row.number("row_total"), isSystem: ListedStatementText.isSystem(text, driver: driver)
+            rows: row.number("row_total"), isSystem: ListedStatementText.isSystem(text, sample: sample, driver: driver)
         )
     }
 

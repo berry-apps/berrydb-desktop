@@ -244,6 +244,42 @@ struct CostlyStatementsTests {
     }
 
     @Test(arguments: [
+        (DriverID.postgres, "BEGIN READ ONLY"), (.postgres, "SAVEPOINT berrydb_state"), (.postgres, "RELEASE SAVEPOINT berrydb_columns"),
+        (.postgres, "ROLLBACK TO SAVEPOINT berrydb_plan_0a1b2c3d"), (.postgres, "DEALLOCATE berrydb_plan_0a1b2c3d"),
+        (.mysql, "START TRANSACTION READ ONLY"), (.mysql, "SAVEPOINT `berrydb_state`"),
+    ])
+    func theTransactionsBerryDBReadsInAreItsOwn(driver: DriverID, text: String) {
+        #expect(ListedStatementText.isSystem(text, driver: driver), "\(text)")
+    }
+
+    /// Any client sends these.
+    @Test(arguments: [
+        (DriverID.postgres, "COMMIT"), (.postgres, "ROLLBACK"), (.postgres, "BEGIN"), (.postgres, "SAVEPOINT $1"), (.postgres, "SAVEPOINT s1"),
+        (.postgres, "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY"), (.mysql, "COMMIT"), (.mysql, "ROLLBACK"), (.mysql, "START TRANSACTION"),
+        (.mysql, "SAVEPOINT `s1`"),
+    ])
+    func theTransactionsOfOthersAreShown(driver: DriverID, text: String) {
+        #expect(!ListedStatementText.isSystem(text, driver: driver), "\(text)")
+    }
+
+    /// MySQL leaves comments out of the text it groups by, not out of the
+    /// sample.
+    @Test(arguments: [(SideConnectionPurpose.metadata.applicationName, true), (SideConnectionPurpose.plan.readOnlyApplicationName, true), ("shop", false)])
+    func aStatementThatNamesItsPurposeIsBerryDBs(name: String, isSystem: Bool) async throws {
+        let script = ScriptedRecord(
+            .success([["state": .text("recording")]]), .success([["state": .text("recording")]]),
+            .success([[
+                "id": .text("a"), "statement": .text("SELECT COUNT ( * ) FROM `orders`"), "sample": .text("/* \(name) */ SELECT COUNT(*) FROM orders"),
+            ]])
+        )
+        guard case .listing(let listing) = try await Self.read(.mysql, script) else {
+            Issue.record("no list")
+            return
+        }
+        #expect(listing.statements.map(\.isSystem) == [isSystem])
+    }
+
+    @Test(arguments: [
         (DriverID.postgres, "SELECT * FROM orders"), (.postgres, "SELECT * FROM pg_class c, orders o"),
         (.postgres, "SELECT EXTRACT(year FROM day) FROM orders"), (.postgres, "SELECT refresh_totals()"),
         (.postgres, "SELECT a FROM pg_class WHERE EXISTS (SELECT 1 FROM orders)"), (.postgres, "EXPLAIN ANALYZE SELECT * FROM orders"),
