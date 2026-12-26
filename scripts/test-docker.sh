@@ -107,8 +107,12 @@ Activity on MySQL and MariaDB
 Activity on Postgres
 Activity on SQL Server
 Backup from libSQL
+Backup of one moment on a server
+Backup of one moment on SQL Server
 Backup round trip
 Client tools sign in with a password read from a file
+Collections of MongoDB copied on servers
+Collections of Qdrant copied on servers
 CSV file into DynamoDB
 CSV file into libSQL
 CSV file into MySQL and MariaDB
@@ -140,6 +144,7 @@ Grid filter on Postgres
 Grid save on MySQL
 Grid save on Postgres
 Grid save on SQL Server
+Indexes of Elasticsearch copied on servers
 KnownHosts over a real SSH connection
 libSQL driver conformance
 Load more rows from DynamoDB
