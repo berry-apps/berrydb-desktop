@@ -23,6 +23,9 @@ enum SchemaChangeOrigin: Equatable, Sendable {
         case unsettled
         /// Part of the period is not in the history.
         case incomplete
+        /// A statement did the same to another table, from which this one can
+        /// inherit it.
+        case inherited
         /// What a statement did cannot be read from its text.
         case unread
     }
@@ -134,6 +137,8 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         /// It can have made the change, and its text does not tell. It is not
         /// named.
         case unclear
+        /// It does so if the object inherits from the one it names.
+        case inherited
         case possible, exact
     }
 
@@ -141,10 +146,13 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         var fitting: [(statement: Statement, fit: Fit)] = []
         var isUnsettled = false
         var isUnread = false
+        var isInherited = false
         for statement in statements {
             guard let fit = statement.changes.compactMap({ match($0, of: statement, with: item, in: object) }).max() else { continue }
             if fit == .unclear {
                 isUnread = true
+            } else if fit == .inherited {
+                isInherited = true
             } else if statement.isSaved {
                 fitting.append((statement, fit))
             } else {
@@ -158,6 +166,7 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         }
         if isUnsettled { return .unknown(.unsettled) }
         if !isComplete { return .unknown(.incomplete) }
+        if isInherited { return .unknown(.inherited) }
         return isUnread ? .unknown(.unread) : .notFound
     }
 
@@ -165,7 +174,7 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         guard let opposite = Self.reversed(item) else { return false }
         return statements.contains { other in
             other.at > statement.at && other.changes.contains { change in
-                match(change, of: other, with: opposite, in: object).map { $0 > .unclear } ?? false
+                match(change, of: other, with: opposite, in: object).map { $0 >= .possible } ?? false
             }
         }
     }
@@ -232,12 +241,27 @@ struct SchemaChangeOrigins: Equatable, Sendable {
         if row.subject == .viewQuery {
             return (isSQLite || place.driver == .postgres) && refers(Self.texts(of: row), to: change.action, of: table) ? .possible : nil
         }
+        if object.kind == "table", place.driver == .postgres { return isPassedOn(change.action, row) ? .inherited : nil }
         // Here the columns of a view follow those of the tables it reads,
         // which are not known.
         guard object.kind == "view", isSQLite || place.driver == .mysql else { return nil }
         switch change.action {
         case .created, .dropped, .renamed, .redefined, .columnAdded, .columnDropped, .columnRenamed, .columnAltered: return .unclear
         default: return nil
+        }
+    }
+
+    /// Whether `action` makes the change of `row` in the tables that inherit
+    /// from the one it names. PostgreSQL carries on what is done to a column
+    /// and to a check
+    /// (https://www.postgresql.org/docs/current/ddl-inherit.html). Which
+    /// tables inherit is not recorded.
+    private func isPassedOn(_ action: SchemaStatement.Action, _ row: SchemaChangeRow) -> Bool {
+        switch (row.subject, action) {
+        case (.column, .columnAdded), (.column, .columnDropped), (.column, .columnRenamed), (.column, .columnAltered),
+             (.constraint(.check, _), .constraint):
+            return matchAction(action, with: .row(row)) != nil
+        default: return false
         }
     }
 

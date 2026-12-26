@@ -2290,6 +2290,7 @@
 "A statement that fits was sent from here, but it is not known whether its change was carried out and saved." = "Một câu lệnh phù hợp đã được gửi từ đây, nhưng không rõ thay đổi của nó có được thực hiện và lưu lại hay không.";
 "What a function or a procedure did is not read from its call. Scripts run from a file, other connections and other apps are not in this history." = "Lời gọi hàm hay thủ tục không cho biết hàm hay thủ tục đó đã làm gì. Tập lệnh chạy từ tệp, các kết nối khác và ứng dụng khác không có trong lịch sử này.";
 "What a statement did in this period cannot be read from its text, such as a call of a procedure or a block of code." = "Trong khoảng thời gian này có câu lệnh mà nội dung không cho biết nó đã làm gì, chẳng hạn lời gọi thủ tục hoặc một khối mã.";
+"A statement here changed another table in the same way. If this table inherits from it, it changed with it." = "Một câu lệnh tại đây đã thay đổi một bảng khác theo cùng cách. Nếu bảng này kế thừa từ bảng đó thì nó cũng thay đổi theo.";
 "The query history does not hold everything that ran in this period." = "Lịch sử truy vấn không có đủ mọi câu lệnh đã chạy trong khoảng thời gian này.";
 "The change happened between the readings of %@ and %@." = "Thay đổi xảy ra giữa hai lần đọc lúc %@ và %@.";
 "The change happened before the reading of %@." = "Thay đổi xảy ra trước lần đọc lúc %@.";

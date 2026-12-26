@@ -66,12 +66,28 @@ struct SchemaChangeOriginTests {
     @Test func anUnrelatedStatementIsNotNamed() {
         let others = [
             "ALTER TABLE public.orders ADD COLUMN other text", "CREATE INDEX i ON public.orders (id)", "ALTER TABLE public.orders DROP COLUMN note",
-            "ALTER TABLE archive.orders ADD COLUMN note text", "ALTER TABLE public.bills ADD COLUMN note text",
+            "ALTER TABLE public.bills ADD COLUMN other text", "ALTER TABLE archive.orders ADD CONSTRAINT note CHECK (id > 0)",
             "INSERT INTO public.orders VALUES (1)", "CREATE OR REPLACE VIEW public.v AS SELECT note FROM public.orders",
         ]
         #expect(origin(noteAdded, in: history(.postgres, others.map { ($0, "shop", .saved) })) == "not found")
         let elsewhere = "ALTER TABLE public.orders ADD COLUMN note text"
         #expect(origin(noteAdded, in: history(.postgres, [(elsewhere, "shop_test", .saved)])) == "not found")
+    }
+
+    /// PostgreSQL carries a change of a column or a check on to the tables
+    /// that inherit from the one that is named.
+    @Test func theSameChangeOfAnotherTableCanHaveBeenInherited() {
+        func found(_ row: SchemaChangeRow, _ sql: String, _ driver: DriverID = .postgres, _ schema: String = "public") -> String {
+            origin(row, schema: schema, in: history(driver, [(sql, "shop", .saved)]))
+        }
+        #expect(found(noteAdded, "ALTER TABLE public.bills ADD COLUMN note text") == "unknown, inherited")
+        #expect(found(noteAdded, "ALTER TABLE archive.orders ADD COLUMN note text") == "unknown, inherited")
+        let check = SchemaChangeRow(kind: .added, subject: .constraint(.check, "positive"))
+        #expect(found(check, "ALTER TABLE public.bills ADD CONSTRAINT positive CHECK (id > 0)") == "unknown, inherited")
+        let unique = SchemaChangeRow(kind: .added, subject: .constraint(.unique, "u"))
+        #expect(found(unique, "ALTER TABLE public.bills ADD CONSTRAINT u UNIQUE (id)") == "not found")
+        #expect(found(noteAdded, "ALTER TABLE dbo.bills ADD note text", .sqlserver, "dbo") == "not found")
+        #expect(found(noteAdded, "ALTER TABLE bills ADD note text", .mysql, "shop") == "not found")
     }
 
     @Test func whatIsNotCertainIsOnlyPossible() {
@@ -134,7 +150,7 @@ struct SchemaChangeOriginTests {
         #expect(added(.sqlserver, "ALTER TABLE shop.dbo.orders ADD note text", ranIn: "other", schema: "dbo") == "made 1")
         #expect(added(.sqlite, "ALTER TABLE ORDERS ADD Note text", ranIn: nil, schema: nil) == "made 1")
         #expect(added(.sqlite, "ALTER TABLE attached.orders ADD note text", ranIn: nil, schema: nil) == "not found")
-        #expect(added(.postgres, "ALTER TABLE \"Orders\" ADD note text", ranIn: "shop", schema: "public") == "not found")
+        #expect(added(.postgres, "ALTER TABLE \"Orders\" ADD note text", ranIn: "shop", schema: "public") == "unknown, inherited")
     }
 
     /// The server finds a temporary table before the recorded one.

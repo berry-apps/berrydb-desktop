@@ -2290,6 +2290,7 @@
 "A statement that fits was sent from here, but it is not known whether its change was carried out and saved." = "A statement that fits was sent from here, but it is not known whether its change was carried out and saved.";
 "What a function or a procedure did is not read from its call. Scripts run from a file, other connections and other apps are not in this history." = "What a function or a procedure did is not read from its call. Scripts run from a file, other connections and other apps are not in this history.";
 "What a statement did in this period cannot be read from its text, such as a call of a procedure or a block of code." = "What a statement did in this period cannot be read from its text, such as a call of a procedure or a block of code.";
+"A statement here changed another table in the same way. If this table inherits from it, it changed with it." = "A statement here changed another table in the same way. If this table inherits from it, it changed with it.";
 "The query history does not hold everything that ran in this period." = "The query history does not hold everything that ran in this period.";
 "The change happened between the readings of %@ and %@." = "The change happened between the readings of %@ and %@.";
 "The change happened before the reading of %@." = "The change happened before the reading of %@.";
