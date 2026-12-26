@@ -17,7 +17,7 @@ final class FakeKeyChannels: @unchecked Sendable {
     private var replies: [String: KeyValueReply] = [:]
     private var failures: [String: any Error] = [:]
     private var held: Set<String> = []
-    private var openFailure: (any Error)?
+    private var databases = 16
 
     var sent: [String] { lock.withLock { sentCommands } }
     var opened: [Int] { lock.withLock { openedDatabases } }
@@ -25,11 +25,12 @@ final class FakeKeyChannels: @unchecked Sendable {
     func answer(_ command: String, _ reply: KeyValueReply) { lock.withLock { replies[command] = reply; failures[command] = nil } }
     func fail(_ command: String, _ error: any Error) { lock.withLock { failures[command] = error } }
     func hold(_ command: String) { lock.withLock { _ = held.insert(command) } }
-    func failOpening(_ error: (any Error)?) { lock.withLock { openFailure = error } }
+    /// As after a restart with fewer databases.
+    func keepDatabases(_ count: Int) { lock.withLock { databases = count } }
 
     func open(_ database: Int) throws -> any KeyValueChannel {
         try lock.withLock {
-            if let openFailure { throw openFailure }
+            guard database < databases else { throw KeyValueServerError(message: "ERR DB index is out of range") }
             openedDatabases.append(database)
         }
         return Channel(server: self)
@@ -302,15 +303,38 @@ struct KeyConsoleTests {
         #expect(console.entries.last?.outcome == .failed(L("Connection lost")), "a read leaves nothing behind")
         #expect(console.state.prompt == "DB 3>")
         server.answer("FLUSHDB", .status("OK"))
-        server.failOpening(KeyValueServerError(message: "ERR DB index is out of range"))
+        server.keepDatabases(1)
         await run("FLUSHDB", in: console)
         #expect(server.sent.count == 3, "nothing runs where the number was refused")
-        #expect(console.entries.last?.outcome == .failed("ERR DB index is out of range"))
-        server.failOpening(nil)
+        guard case .failed(let refusal)? = console.entries.last?.outcome else {
+            Issue.record("the refusal is not shown"); return
+        }
+        #expect(refusal.hasPrefix("ERR DB index is out of range. "))
+        #expect(refusal.contains("SELECT 0"))
+        server.keepDatabases(16)
         await run("FLUSHDB", in: console)
         #expect(server.opened == [0, 3, 3])
         #expect(server.sent.last == "FLUSHDB")
         #expect(prompter.prompts.flatMap(\.operations).map(\.display) == Array(repeating: "DB 3> FLUSHDB", count: 3))
+    }
+
+    /// Every command would open the connection on the database that is gone,
+    /// the SELECT that leaves it too.
+    @Test func selectLeavesADatabaseThatIsGone() async {
+        let console = makeConsole()
+        await run("SELECT 3", in: console)
+        server.keepDatabases(2)
+        server.fail("GET k", KeyValueConnectionError.lost)
+        await run("GET k", in: console)
+        for line in ["GET k", "SELECT 7", "SELECT abc"] {
+            await run(line, in: console)
+            #expect(server.opened == [0], "\(line)")
+            #expect(console.state.prompt == "DB 3>", "\(line)")
+        }
+        await run("SELECT 1\nSET k v", in: console)
+        #expect(server.opened == [0, 1])
+        #expect(server.sent.suffix(2) == ["SELECT 1", "SET k v"])
+        #expect(console.state.prompt == "DB 1>")
     }
 
     @Test func nothingIsWrittenWhileTheStateIsNotKnown() async {

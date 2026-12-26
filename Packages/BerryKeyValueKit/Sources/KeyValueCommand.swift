@@ -12,6 +12,13 @@ public struct KeyValueCommand: Sendable, Equatable {
 
     public var takesConnection: Bool { info?.kind == .takesConnection }
 
+    /// The database that `SELECT` asks for; nil for any other command and
+    /// where the server would refuse what stands for the number.
+    public var selectedDatabase: Int? {
+        guard info?.name == "SELECT", arguments.count == 2, let number = arguments[1].text.flatMap({ Int($0) }), number >= 0 else { return nil }
+        return number
+    }
+
     /// Upper case words, to look for options.
     private var words: [String] { arguments.map { $0.text?.uppercased() ?? "" } }
 

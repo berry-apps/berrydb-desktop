@@ -231,7 +231,9 @@ final class KeyConsoleModel {
             if let open = self.channel {
                 channel = open
             } else {
-                channel = try await access.open(state.database, nil)
+                // The number chosen before can be gone, as after a restart
+                // with fewer databases, and a SELECT leaves it anyway.
+                channel = try await open(command.selectedDatabase ?? state.database)
                 self.channel = channel
             }
             wasSent = true
@@ -277,6 +279,16 @@ final class KeyConsoleModel {
             let message = sentences.count == 1 ? sentences[0] : sentences.map(KeyValueWriteGate.sentence).joined(separator: " ")
             set(id) { $0.outcome = .failed(command.withoutSecrets(message)) }
             return false
+        }
+    }
+
+    /// Says how to go on when the server does not take the number.
+    private func open(_ database: Int) async throws -> any KeyValueChannel {
+        do {
+            return try await access.open(database, nil)
+        } catch let refusal as KeyValueServerError where database != 0 {
+            let reason = KeyValueWriteGate.sentence(refusal.message)
+            throw KeyValueServerError(message: reason + " " + L("The console could not be opened on database \(database). SELECT with another number, such as SELECT 0, opens it there."))
         }
     }
 
