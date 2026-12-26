@@ -86,10 +86,14 @@ public struct AccountInfo: Sendable, Hashable, Identifiable {
 
 extension AccountInfo {
     /// An account of MySQL or MariaDB whose host is the empty text. It is not
-    /// the one at `%`, but a server may read `'app'@''` as that: whether it
-    /// does is not documented for `DROP USER`, `SET PASSWORD` and `REVOKE`, so
-    /// no statement is made for one. A role of MariaDB has no host and is
-    /// named without.
+    /// the one at `%`, but MariaDB reads `'app'@''` in a statement as
+    /// `'app'@'%'`, so no statement there can name it (`user_maybe_role` in
+    /// https://github.com/MariaDB/server/blob/11.4/sql/sql_yacc.yy). MySQL
+    /// keeps the empty text (`LEX_USER::init` in
+    /// https://github.com/mysql/mysql-server/blob/8.4/sql/table.cc). The
+    /// statements for both write `%` for an empty host and would change the
+    /// other account, so none is made for one. A role of MariaDB has no host
+    /// and is named without.
     public var hasEmptyHost: Bool { kind != .role && !name.isEveryone && name.host?.isEmpty == true }
 }
 
