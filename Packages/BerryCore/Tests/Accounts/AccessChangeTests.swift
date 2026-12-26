@@ -329,6 +329,14 @@ struct AccessChangeTests {
         #expect(both.staying.certain.isEmpty && both.staying.doubtful.map(\.entry.grant) == [byLead])
         let another = Self.sqlServer([byOwner], memberships: [Self.appIsUser], isOwner: false).change(.noAccess, in: Self.sales)
         #expect(another.statements == [revoke] && another.staying.doubtful.map(\.entry.grant) == [byOwner])
+        // One of the two may be passed on, and it is not the first.
+        let passable = AccessGrant(user, ["INSERT"], on: Self.orders, isGrantable: true)
+        let mixed = Self.sqlServer([byLead, passable], memberships: [Self.appIsUser]).change(.noAccess, in: Self.sales)
+        #expect(mixed.statements == [revoke + " CASCADE"])
+        // Another permission on the same table is no reason for it.
+        let reading = AccessGrant(user, ["SELECT"], on: Self.orders, isGrantable: true)
+        let apart = Self.sqlServer([byOwner, reading], memberships: [Self.appIsUser]).change(.readOnly, in: Self.sales)
+        #expect(apart.statements.first == revoke)
     }
 
     // MARK: MySQL and MariaDB

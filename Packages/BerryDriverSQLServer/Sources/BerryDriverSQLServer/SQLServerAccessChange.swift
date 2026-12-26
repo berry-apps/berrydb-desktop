@@ -136,7 +136,13 @@ extension SQLServerDialect: AccessChanging {
                 // What was given with GRANT OPTION is only taken together
                 // with what its holder gave on
                 // (https://learn.microsoft.com/en-us/sql/t-sql/statements/revoke-transact-sql).
-                let cascade = grant.isGrantable ? " CASCADE" : ""
+                // The same permission from another grantor counts too: the
+                // statement does not say whose is meant.
+                let isPassedOn = own.contains { other in
+                    guard other.isGrantable, other.kind == .granted, other.object == grant.object else { return false }
+                    return !Set(other.privileges).isDisjoint(with: part.privileges)
+                }
+                let cascade = isPassedOn ? " CASCADE" : ""
                 // The permission is kept once for each grantor. What `dbo`
                 // granted, `dbo` takes back. For another grantor the
                 // documentation gives two rules for the AS clause: any
