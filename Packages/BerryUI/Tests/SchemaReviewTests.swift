@@ -434,7 +434,8 @@ struct SchemaReviewTests {
         #expect(step.hasPrefix("Step 1 of 1") && step.contains("older transactions"))
         #expect(step != SchemaReviewText.step(1, of: planned, bundle: vietnamese))
         let stopping = SchemaReviewText.stopping(planned, bundle: english)
-        #expect(stopping.contains("incomplete index") && stopping != SchemaReviewText.stopping(planned, bundle: vietnamese))
+        #expect(stopping.contains("incomplete index") && stopping.contains("not checked against all rows"))
+        #expect(stopping != SchemaReviewText.stopping(planned, bundle: vietnamese))
         let note = SchemaReviewText.online(build, cost: nil, engine: .postgres, bundle: english).first?.text
         #expect(note?.contains("\"Processes\" shows them") == true)
 
@@ -459,6 +460,37 @@ struct SchemaReviewTests {
             #expect(!model.canStop)
             gate.release()
             await usual.value
+        }
+    }
+
+    /// The server reads every row to check a constraint, which takes long on
+    /// a large table.
+    @Test func theCheckOfAConstraintCanBeStopped() async throws {
+        let change = SchemaChange.addCheck(Self.orders, CheckSpec(name: "c", condition: "id > 0"))
+        let planned = [
+            PlannedStatement(sql: "SET lock_timeout = '5s'", online: .lockLimit),
+            PlannedStatement(sql: "x", changes: [change], online: .unvalidated),
+            PlannedStatement(sql: "y", changes: [change], online: .validation(name: "c")),
+        ]
+        // It waits for nobody.
+        let step = SchemaReviewText.step(2, of: planned, bundle: try bundle("en"))
+        #expect(step.hasPrefix("Step 2 of 2") && !step.contains("older transactions"))
+
+        try await SQLiteGridFixture.with(["CREATE TABLE t (id INTEGER PRIMARY KEY)"]) { fixture in
+            let gate = HeldStatement()
+            let choice = ReviewChangesSheetModel.OnlineChoice(change: .postgres, isOn: true) { _ in
+                .init(statements: planned) { _ in
+                    await gate.hold("")
+                    return Task.isCancelled ? "stopped" : nil
+                }
+            }
+            let model = ReviewChangesSheetModel(choice: choice, session: fixture.session)
+            model.typedName = model.expectedName ?? ""
+            let work = try #require(model.commit())
+            #expect(model.canStop)
+            model.stop()
+            await work.value
+            #expect(model.error == "stopped" && !model.canStop)
         }
     }
 

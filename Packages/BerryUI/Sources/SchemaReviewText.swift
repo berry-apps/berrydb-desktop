@@ -225,8 +225,12 @@ enum SchemaReviewText {
         copiesTable([statement]) && statement.sql.hasPrefix("INSERT OR ABORT")
     }
 
-    /// Whether a run can take as long as somebody else's transaction.
-    static func waitsForOthers(_ statements: [PlannedStatement]) -> Bool { statements.contains { isWaiting($0) } }
+    /// Whether a run has a step that others write past: it can take as long
+    /// as somebody else's transaction, or reads every row to check a
+    /// constraint.
+    static func runsBesideWrites(_ statements: [PlannedStatement]) -> Bool {
+        statements.contains { $0.online?.standsAlone == true }
+    }
 
     private static func isWaiting(_ statement: PlannedStatement) -> Bool {
         if case .concurrentIndex? = statement.online { true } else { false }
@@ -236,7 +240,7 @@ enum SchemaReviewText {
     static func stopping(_ statements: [PlannedStatement], bundle: Bundle = berryModuleBundle) -> String {
         copiesTable(statements)
             ? String(localized: "Undoes what has run and leaves the table as it was.", bundle: bundle)
-            : String(localized: "Stops the statement that runs. The ones before it stay applied, and an incomplete index can be left behind.", bundle: bundle)
+            : String(localized: "Stops the statement that runs. The ones before it stay applied, and an incomplete index or a constraint that was not checked against all rows can be left behind.", bundle: bundle)
     }
 
     /// The number of a statement among those that change something, which is

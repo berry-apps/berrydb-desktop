@@ -187,9 +187,10 @@ final class ReviewChangesSheetModel: Identifiable {
 
     /// Copying a large table takes long enough to change one's mind, and up
     /// to its end nothing is permanent. An index that others write past waits
-    /// for their transactions without a limit.
+    /// for their transactions without a limit, and a new constraint is checked
+    /// against every row.
     var canStop: Bool {
-        isCommitting && (SchemaReviewText.copiesTable(statements) || SchemaReviewText.waitsForOthers(statements))
+        isCommitting && (SchemaReviewText.copiesTable(statements) || SchemaReviewText.runsBesideWrites(statements))
     }
 
     func stop() {
