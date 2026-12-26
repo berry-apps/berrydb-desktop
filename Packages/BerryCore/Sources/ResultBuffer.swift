@@ -23,6 +23,9 @@ public final class ResultBuffer {
     /// position by then.
     @ObservationIgnored public private(set) var arrangement = 0
     public private(set) var stats: QueryStats?
+    /// Whether a moment is among the rows of `consume`. For a read that was
+    /// stopped or still runs, since `showsTimestampsInUTC` comes with `stats`.
+    @ObservationIgnored private var hasMoments = false
     public private(set) var state: State = .running
     /// What is known of the stopped statement while `state` is `.cancelled`.
     public private(set) var cancellation = ExecutedStatement.Status.cancelled
@@ -71,6 +74,10 @@ public final class ResultBuffer {
 
     public var rowCount: Int { rows.count }
 
+    /// Whether a MySQL `TIMESTAMP` is shown as a moment in UTC. All columns of
+    /// that type in one result are of one kind, so any moment tells it of all.
+    public var showsTimestampsInUTC: Bool { stats?.showsTimestampsInUTC ?? hasMoments }
+
     /// Seed column metadata for a result that finished with ZERO rows — network
     /// drivers (Postgres/MySQL) only emit columns alongside the first row, so an
     /// empty table's SELECT arrives with no columns. The caller supplies them
@@ -98,6 +105,7 @@ public final class ResultBuffer {
         arrangement += 1
         savedKeys = []
         stats = nil
+        hasMoments = false
         isCutShort = false
         isAppending = false
         appendError = nil
@@ -129,6 +137,7 @@ public final class ResultBuffer {
                         }
                         self.columns = metas
                     case .rows(let batch):
+                        if !self.hasMoments { self.hasMoments = batch.contains(where: \.hasMoment) }
                         self.rows.append(contentsOf: intake.take(batch))
                         self.isCutShort = intake.isFull
                         if intake.isFull { run?.fill() }
@@ -398,6 +407,13 @@ private struct RowIntake {
 }
 
 extension [BerryValue] {
+    fileprivate var hasMoment: Bool {
+        for value in self {
+            if case .timestamp(_, hasTimezone: true) = value { return true }
+        }
+        return false
+    }
+
     /// The bytes held outside the row itself, which only a few kinds of value
     /// have.
     var payloadBytes: Int {

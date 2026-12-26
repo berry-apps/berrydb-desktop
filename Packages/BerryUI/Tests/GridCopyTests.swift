@@ -159,7 +159,7 @@ struct GridCopyTests {
     @Test func aTimestampIsEnteredInTheZoneItIsShownIn() async throws {
         let time = Date(timeIntervalSince1970: 1_704_164_645)
         let input = ColumnInput(catalogType: "timestamp", driver: .mysql, isNullable: true)
-        func grid(_ rows: [[BerryValue]], inUTC: Bool) async -> (GridEditStaging, ResultBuffer) {
+        func grid(_ rows: [[BerryValue]], inUTC: Bool, isStopped: Bool = false) async -> (GridEditStaging, ResultBuffer) {
             let buffer = ResultBuffer(), staging = GridEditStaging()
             var stats = QueryStats(rowsAffected: nil, duration: .zero)
             stats.showsTimestampsInUTC = inUTC
@@ -171,7 +171,7 @@ struct GridCopyTests {
                     continuation.yield(.columns(columns))
                     continuation.yield(.rows(rows))
                 }
-                continuation.yield(.complete(end))
+                if !isStopped { continuation.yield(.complete(end)) }
                 continuation.finish()
             })
             await buffer.waitUntilFinished()
@@ -198,6 +198,17 @@ struct GridCopyTests {
             let typed = FilterBuilder.Condition(column: "at", op: .greater, value: "2024-05-06 07:08")
             let filter = FilterBuilder.whereClause([typed], dialect: MySQLDialect(), inputs: empty.inputs(of: none.columns))
             #expect(filter.contains("CONVERT_TZ") == inUTC, "\(filter)")
+
+            // What a read says of its times comes last, so one that was
+            // stopped has only its rows.
+            let rows: [[BerryValue]] = [[.int(1), .null], [.int(2), .timestamp(time, hasTimezone: inUTC)]]
+            let (stopped, shown) = await grid(rows, inUTC: inUTC, isStopped: true)
+            #expect(shown.stats == nil)
+            stopped.stageEdit(row: 0, column: 1, text: "2024-05-06 07:08")
+            #expect(stopped.displayValue(row: 0, column: 1) == .text(sent), "\(inUTC)")
+            let stoppedFilter = FilterBuilder.whereClause([typed], dialect: MySQLDialect(), inputs: stopped.inputs(of: shown.columns))
+            #expect(stoppedFilter == filter)
+            #expect(stopped.combinedChangeSet()?.timestampZones == [""])
         }
     }
 

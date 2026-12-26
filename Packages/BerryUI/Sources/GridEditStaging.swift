@@ -228,11 +228,10 @@ final class GridEditStaging {
 
     /// How a column is entered. A time without a zone is read as the driver
     /// read those on screen: in UTC, or in the time zone of the connection
-    /// where that is not known. The values do not tell, since a column can
-    /// have none.
+    /// where that is not known.
     func input(of column: ColumnMeta) -> ColumnInput? {
         let input = inputs[column.name.lowercased()]
-        return buffer?.stats?.showsTimestampsInUTC == true ? input?.shownInUTC : input
+        return buffer?.showsTimestampsInUTC == true ? input?.shownInUTC : input
     }
 
     /// By the name each column has in the grid.
