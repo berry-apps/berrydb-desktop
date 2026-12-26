@@ -174,10 +174,18 @@ struct ObjectTabView: View {
                 tryAgain
             }
         } else if let failure = state.failure, !state.isReading {
-            QueryErrorView(
-                failure: failure,
-                title: state.section == .overview ? L("The columns could not be read") : L("The definition could not be read")
-            )
+            VStack(spacing: 0) {
+                QueryErrorView(
+                    failure: failure,
+                    title: state.section == .overview ? L("The columns could not be read") : L("The definition could not be read")
+                )
+                HStack {
+                    tryAgain
+                    Spacer(minLength: 0)
+                }
+                .controlSize(.small)
+                .padding(BerryTheme.Space.md)
+            }
         } else if let waiting = state.waiting, !state.isReading {
             ContentUnavailableView {
                 Label(L("Not read yet"), systemImage: "hourglass")

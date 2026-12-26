@@ -104,13 +104,30 @@ extension WorkspaceViewModel {
             showObject(self.object(at: table, beside: object), at: .overview)
         case .editTable:
             Task {
-                guard let design = await tableDesign(of: object) else { return }
-                open(from: WorkspaceTab.object(state).id) { openAlterTable(design) }
+                do {
+                    let design = try await readTableDesign(of: object)
+                    open(from: WorkspaceTab.object(state).id) { openAlterTable(design) }
+                } catch {
+                    state.say(Self.noDesign(of: object, error), isFailure: true)
+                }
             }
         case .openDefinitionInQueryTab:
             guard let text = state.definition.value else { return }
             newEditorTab(text: text, title: object.name)
         }
+    }
+
+    /// Opens the designer from the sidebar, or says why it cannot be.
+    func editTable(_ object: SchemaObject) async {
+        do {
+            openAlterTable(try await readTableDesign(of: object))
+        } catch {
+            quickActionError = Self.noDesign(of: object, error)
+        }
+    }
+
+    private static func noDesign(of object: SchemaObject, _ error: any Error) -> String {
+        L("The columns of “\(object.name)” could not be read: \(QueryFailure(error).message)")
     }
 
     /// The table of a foreign key, also one in a schema that the sidebar does

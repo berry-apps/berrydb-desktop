@@ -94,7 +94,7 @@ public final class ObjectTabState {
     var section: Section {
         didSet {
             guard section != oldValue else { return }
-            message = nil
+            said.clear()
             readIfNeeded()
         }
     }
@@ -113,10 +113,13 @@ public final class ObjectTabState {
     private var includingOpenChanges: Set<Section> = []
     /// Why the rows were not counted the last time.
     private(set) var uncounted: Uncounted?
-    /// What the last copy or save did.
-    private(set) var message: String?
+    /// What was just done, or why it could not be.
+    var message: String? { said.text }
+    private let said = PassingMessage()
     /// One-shot: the definition takes the keyboard.
     var wantsFocus = false
+    /// The text that had the keyboard when the definition was asked for.
+    @ObservationIgnored private var textWithKeyboard: ObjectIdentifier?
     /// Counts up when the schema was listed again and what is shown may be
     /// out of date. The view that shows the tab then reads it again.
     private(set) var revision = 0
@@ -126,6 +129,7 @@ public final class ObjectTabState {
     @ObservationIgnored private let reader: ObjectReader
     @ObservationIgnored private let pasteboard: NSPasteboard
     @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private let typedIn: @MainActor () -> ObjectIdentifier?
     private let isTransactionOpen: @MainActor () -> Bool
     @ObservationIgnored private var readings: [Section: Task<Void, Never>] = [:]
     /// The size and the number of rows. Apart from the readings, so that a
@@ -137,7 +141,8 @@ public final class ObjectTabState {
     init(
         _ object: SchemaObject, at section: Section, driver: DriverID, database: String, reader: ObjectReader,
         isTransactionOpen: @escaping @MainActor () -> Bool = { false }, pasteboard: NSPasteboard = .general,
-        now: @escaping @MainActor () -> Date = { Date() }
+        now: @escaping @MainActor () -> Date = { Date() },
+        typedIn: @escaping @MainActor () -> ObjectIdentifier? = { ObjectTabState.textWithKeyboardNow() }
     ) {
         self.object = object
         self.driver = driver
@@ -146,6 +151,7 @@ public final class ObjectTabState {
         self.isTransactionOpen = isTransactionOpen
         self.pasteboard = pasteboard
         self.now = now
+        self.typedIn = typedIn
         self.section = object.kind.isRelational ? section : .definition
     }
 
@@ -222,7 +228,10 @@ public final class ObjectTabState {
         // Through `section` it would be read twice.
         let isShown = self.section == wanted
         if !isShown { self.section = wanted }
-        if wanted == .definition { wantsFocus = true }
+        if wanted == .definition {
+            wantsFocus = true
+            textWithKeyboard = typedIn()
+        }
         if isShown || !isReading { read() }
     }
 
@@ -256,7 +265,7 @@ public final class ObjectTabState {
         let section = section, withStats = withStats && readsStats
         outdated.remove(section)
         stopReading(section, withStats: withStats)
-        message = nil
+        said.clear()
         switch section {
         case .overview:
             detail.begin()
@@ -407,6 +416,9 @@ public final class ObjectTabState {
             if found.isEmpty, await noteIfGone(.definition, access) { return }
             guard !Task.isCancelled else { return }
             noteRead(.definition, access)
+            // Somebody types elsewhere by now: a slow server must not take the
+            // keyboard from there.
+            if let other = typedIn(), other != textWithKeyboard { wantsFocus = false }
             lineCount = Self.lines(in: found)
             definition.finish(found, at: now())
         case .failure(let failure):
@@ -478,6 +490,12 @@ public final class ObjectTabState {
         }
     }
 
+    /// The text view that has the keyboard, or that of the field that has it.
+    private static func textWithKeyboardNow() -> ObjectIdentifier? {
+        guard let text = NSApp?.keyWindow?.firstResponder as? NSTextView else { return nil }
+        return ObjectIdentifier(text)
+    }
+
     /// As the editor numbers them.
     static func lines(in text: String) -> Int { LineStartIndex(text as NSString).lineCount }
 
@@ -504,12 +522,10 @@ public final class ObjectTabState {
             try Data(script.utf8).write(to: url, options: .atomic)
             say(L("Saved as \(url.lastPathComponent)."))
         } catch {
-            say(error.localizedDescription)
+            say(error.localizedDescription, isFailure: true)
         }
     }
 
-    private func say(_ text: String) {
-        message = text
-        NSAccessibility.announce(text)
-    }
+    /// Says it at the bottom of the tab for a time.
+    func say(_ text: String, isFailure: Bool = false) { said.say(text, isFailure: isFailure) }
 }

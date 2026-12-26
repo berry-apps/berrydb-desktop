@@ -958,6 +958,7 @@
 "The database does not list it any more: it was dropped or renamed." = "The database does not list it any more: it was dropped or renamed.";
 "The database does not list it any more: it was dropped or renamed. What is shown was read before." = "The database does not list it any more: it was dropped or renamed. What is shown was read before.";
 "The connection to the server was lost. What is shown was read before." = "The connection to the server was lost. What is shown was read before.";
+"The columns of “%@” could not be read: %@" = "The columns of “%@” could not be read: %@";
 "Key Attributes" = "Key Attributes";
 "Estimate for all partitions (%@)" = "Estimate for all partitions (%@)";
 "With its indexes, all partitions (%@)" = "With its indexes, all partitions (%@)";

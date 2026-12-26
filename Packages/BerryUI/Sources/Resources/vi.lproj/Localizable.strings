@@ -958,6 +958,7 @@
 "The database does not list it any more: it was dropped or renamed." = "Cơ sở dữ liệu không còn liệt kê đối tượng này: nó đã bị xóa hoặc đổi tên.";
 "The database does not list it any more: it was dropped or renamed. What is shown was read before." = "Cơ sở dữ liệu không còn liệt kê đối tượng này: nó đã bị xóa hoặc đổi tên. Nội dung bên dưới được đọc từ trước.";
 "The connection to the server was lost. What is shown was read before." = "Đã mất kết nối tới máy chủ. Nội dung bên dưới được đọc từ trước.";
+"The columns of “%@” could not be read: %@" = "Không đọc được các cột của “%@”: %@";
 "Key Attributes" = "Thuộc tính khóa";
 "Estimate for all partitions (%@)" = "Ước lượng cho mọi phân vùng (%@)";
 "With its indexes, all partitions (%@)" = "Gồm chỉ mục, mọi phân vùng (%@)";

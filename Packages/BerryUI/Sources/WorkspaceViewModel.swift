@@ -2941,9 +2941,15 @@ public final class WorkspaceViewModel {
     /// The current design of an existing table, as the ALTER designer's
     /// starting point.
     public func tableDesign(of object: SchemaObject) async -> TableDesign? {
-        guard let catalog else { return nil }
+        try? await readTableDesign(of: object)
+    }
+
+    /// The same with the reason when it cannot be read. A failure does not
+    /// cost the transaction that is open.
+    func readTableDesign(of object: SchemaObject) async throws -> TableDesign {
+        guard let catalog else { throw DriverError.notConnected }
         let ref = object.ref
-        guard let detail = try? await catalog.tableDetail(ref) else { return nil }
+        let detail = try await catalog.keepingTransaction { try await catalog.tableDetail(ref) }
         var design = TableDesign(detail: detail)
         design.catalog = object.catalog
         return design

@@ -262,6 +262,17 @@ struct ChartTabTests {
         #expect(ChartText.rows(of: one.source) == "1 row")
     }
 
+    /// It stands where the origin of the rows is said, which has to come back.
+    @Test func aMessageGoesAfterATime() async throws {
+        let message = PassingMessage()
+        message.say("Picture copied.")
+        #expect(message.text == "Picture copied.")
+        try await wait { message.text == nil }
+        message.say("No room", isFailure: true)
+        message.clear()
+        #expect(message.text == nil)
+    }
+
     @Test func theCopyCommandTakesThePicture() async throws {
         let state = await ChartSamples.tab()
         let provider = try #require(state.model.pictureToCopy().first)

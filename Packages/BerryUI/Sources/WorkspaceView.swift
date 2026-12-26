@@ -1821,11 +1821,7 @@ public struct WorkspaceView: View {
             }
             if object.kind == .table {
                 Button(L("Edit Table…")) {
-                    Task {
-                        if let design = await viewModel.tableDesign(of: object) {
-                            viewModel.openAlterTable(design)
-                        }
-                    }
+                    Task { await viewModel.editTable(object) }
                 }
                 .startsWrite()
             }

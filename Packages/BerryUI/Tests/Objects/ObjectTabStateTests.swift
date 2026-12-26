@@ -464,6 +464,31 @@ struct ObjectTabStateTests {
 
     // MARK: The definition
 
+    /// On a slow server the text arrives while somebody types elsewhere.
+    @Test(arguments: [true, false])
+    func theDefinitionTakesTheKeyboardOnlyWhereItStillIs(_ hasMoved: Bool) async {
+        final class Text {}
+        let first = Text(), second = Text()
+        let server = ObjectServer(), keyboard = Keyboard(ObjectIdentifier(first))
+        let state = ObjectTabState(
+            ObjectSamples.object(), at: .definition, driver: .postgres, database: "shop", reader: server.reader,
+            pasteboard: .withUniqueName(), typedIn: { keyboard.text }
+        )
+        state.show(.definition)
+        #expect(state.wantsFocus)
+        if hasMoved { keyboard.text = ObjectIdentifier(second) }
+        await state.waitUntilRead()
+        #expect(state.wantsFocus == !hasMoved)
+        withExtendedLifetime((first, second)) {}
+    }
+
+    @MainActor
+    private final class Keyboard {
+        var text: ObjectIdentifier?
+
+        init(_ text: ObjectIdentifier?) { self.text = text }
+    }
+
     @Test func theDefinitionIsCopiedAndSaved() async throws {
         let server = ObjectServer(), pasteboard = NSPasteboard.withUniqueName()
         let state = makeState(at: .definition, server, pasteboard: pasteboard)

@@ -239,6 +239,27 @@ struct WorkspaceObjectTabTests {
         }
     }
 
+    /// Without the columns there is nothing to edit, and the click must not
+    /// end in silence.
+    @Test func editTableSaysWhyItCannotOpen() async throws {
+        try await withWorkspace { vm, _ in
+            let orders = try listed("orders", in: vm)
+            vm.showObject(orders, at: .overview)
+            let state = try shown(vm), tabs = vm.tabs.count
+            await state.waitUntilRead()
+            vm.catalog = nil
+            vm.perform(.editTable, on: state)
+            let deadline = ContinuousClock.now + hangLimit
+            while state.message == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+            #expect(state.message?.hasPrefix("The columns of “orders” could not be read: ") == true)
+            #expect(vm.tabs.count == tabs)
+
+            #expect(vm.quickActionError == nil)
+            await vm.editTable(orders)
+            #expect(vm.quickActionError?.hasPrefix("The columns of “orders” could not be read: ") == true)
+        }
+    }
+
     @Test func theDefinitionOpensInAQueryTab() async throws {
         try await withWorkspace { vm, _ in
             vm.showObject(try listed("names", in: vm), at: .definition)
