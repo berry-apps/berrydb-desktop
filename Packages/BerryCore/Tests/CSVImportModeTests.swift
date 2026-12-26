@@ -458,10 +458,15 @@ struct LibSQLCSVImportModeTests {
 
 @Suite("CSV import over existing rows, answers of the server")
 struct RecordedCSVImportModeTests {
-    private func update(_ replies: [RecordedConnection.Reply]) async throws -> CSVImporter.Result {
+    /// Imports one row by `mode`, with a transaction of the user's open when
+    /// `isJoining`.
+    private func importing(
+        _ mode: CSVImporter.Mode, isJoining: Bool = false, _ replies: [RecordedConnection.Reply]
+    ) async throws -> CSVImporter.Result {
+        let state: [RecordedConnection.Reply] = isJoining ? [] : [.noTransactionIsOpen(.postgres)]
         let session = Session(
             id: UUID(), profileID: UUID(), isProduction: false, config: ConnectionConfig(driver: .postgres, name: "Shop"),
-            connection: RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)] + replies),
+            connection: RecordedConnection(matching: .contains, replies: state + replies),
             capabilities: Capabilities(transactions: true), dialect: PostgresDialect(), driverDisplayName: "Recorded",
             tunnel: nil, recordHistory: false
         )
@@ -469,8 +474,12 @@ struct RecordedCSVImportModeTests {
         return try await CSVImporter.import(
             records: [CSVParser.Record(line: 2, fields: ["1", "x"])], into: TableRef(name: "t"),
             mapping: [.init(csvIndex: 0, tableColumn: "id"), .init(csvIndex: 1, tableColumn: "v")],
-            mode: .update(key: ["id"]), on: session, presenter: nil
+            mode: mode, on: session, presenter: RecordingPrompter(.typeExpectedName)
         )
+    }
+
+    private func update(_ replies: [RecordedConnection.Reply]) async throws -> CSVImporter.Result {
+        try await importing(.update(key: ["id"]), replies)
     }
 
     private static let noneKnown = RecordedConnection.Reply.rows("SELECT COUNT(*)", columns: ["n"], rows: [[.int(0)]])
@@ -483,6 +492,34 @@ struct RecordedCSVImportModeTests {
         ])
         #expect(result.failure?.cause == .failed)
         #expect(result.failure?.line == nil)
+    }
+
+    private static let lost = DriverError.connectionLost("gone")
+    /// Nothing reaches the server any more, the ROLLBACK neither.
+    private static let noRollback = RecordedConnection.Reply.fails("ROLLBACK", with: DriverError.notConnected)
+
+    /// The server undoes the DELETE, and the user has to be told so.
+    @Test func aConnectionLostWhileTheRowsAreDeletedSavedNothing() async throws {
+        let result = try await importing(.replace, [.fails("DELETE FROM", with: Self.lost), Self.noRollback])
+        #expect(result.insertedRows == 0)
+        #expect(result.changes == nil)
+        #expect(result.failure?.cause == .failed)
+        #expect(result.failure?.line == nil)
+        #expect(result.failure?.kind == .reported)
+    }
+
+    /// What the user had changed before the import is gone too, wherever the
+    /// import was.
+    @Test(arguments: [
+        (CSVImporter.Mode.replace, "DELETE FROM"), (.replace, "INSERT INTO"), (.add, "INSERT INTO"), (.add, "RELEASE"),
+        (.update(key: ["id"]), #"ORDER BY "berrydb_line""#),
+    ] as [(CSVImporter.Mode, String)])
+    func aConnectionLostInsideAnOpenTransactionEndsIt(mode: CSVImporter.Mode, statement: String) async throws {
+        let replies = [Self.noneKnown, .fails(statement, with: Self.lost), Self.noRollback]
+        let result = try await importing(mode, isJoining: true, replies)
+        #expect(result.insertedRows == 0)
+        #expect(result.failure?.cause == .failed)
+        #expect(result.failure?.kind == .endedOpenTransaction)
     }
 
     @Test func anUnreadableAnswerAboutDuplicatesStopsTheImport() async throws {

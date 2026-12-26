@@ -216,6 +216,19 @@ struct WriteFailureMessageTests {
             """)
     }
 
+    /// No COMMIT was sent, so the rows are there for certain.
+    @Test func importMessageSaysThatALostConnectionLeftTheRows() throws {
+        let failure = CSVImporter.Failure(line: nil, message: "connection lost")
+        let text = try WorkspaceViewModel.importMessage(
+            for: .init(insertedRows: 0, failure: failure), mode: .replace, bundle: ExternalToolFixture.english()
+        )
+        #expect(text == """
+            Import failed: connection lost
+            Nothing was imported.
+            The rows that were in the table before are unchanged.
+            """)
+    }
+
     @Test func importMessageNamesTheOneLineOfARolledBackImport() throws {
         let bundle = try vietnamese()
         let failure = CSVImporter.Failure(line: 5, message: "refused")
