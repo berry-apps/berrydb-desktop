@@ -105,9 +105,32 @@ struct StatementParametersTests {
     @Test func aTypeIsWrittenWhereTheServerWouldGuessAnother() throws {
         let day = text(":d", "2026-01-02", .date), time = text(":t", "2026-01-02 03:04+07", .timestamp)
         #expect(try StatementParameters.bind("SELECT :d, :t", to: [day, time], driver: .postgres).sql == "SELECT $1::date, $2::timestamptz")
+        let numbers = [
+            TypedParameter(name: ":i", type: .integer, value: .int(7)),
+            TypedParameter(name: ":l", type: .integer, value: .int(3_000_000_000)),
+            TypedParameter(name: ":n", type: .decimal, value: .null),
+            TypedParameter(name: ":b", type: .boolean, value: .bool(true)), text(":t", "x"),
+        ]
+        #expect(try StatementParameters.bind("SELECT :i + :l, :n, :b, :t, :i", to: numbers, driver: .postgres).sql
+            == "SELECT $1::integer + $2::bigint, $3::numeric, $4::boolean, $5, $1::integer")
         #expect(try StatementParameters.bind("SELECT :d", to: [text(":d", "1.250", .decimal)], driver: .mysql).sql
             == "SELECT CAST(? AS DECIMAL(65, 3))")
         #expect(try StatementParameters.bind("SELECT :d", to: [text(":d", "1.25", .decimal)], driver: .sqlite).values[0].value == .double(1.25))
+    }
+
+    /// PostgreSQL gives a parameter the type of its first place, and this
+    /// place has none.
+    @Test func aTextThatIsAskedForNullIsAPlaceOfItsOwn() throws {
+        let given = [text(":id", "x"), text(":n", "7", .integer)]
+        let bound = try StatementParameters.bind(
+            "SELECT 1 FROM t WHERE (:id IS NULL OR id = :id) AND (:id is not null OR id = :id) AND :n IS NULL",
+            to: given, driver: .postgres
+        )
+        #expect(bound.sql
+            == "SELECT 1 FROM t WHERE ($1::text IS NULL OR id = $2) AND ($1::text is not null OR id = $2) AND $3::integer IS NULL")
+        #expect(bound.values.map(\.value) == [.text("x"), .text("x"), .text("7")])
+        #expect(bound.values.map(\.name) == ["$1", "$2", "$3"])
+        #expect(try StatementParameters.bind("SELECT :id IS NULL, :id", to: given, driver: .sqlite).sql == "SELECT ?1 IS NULL, ?1")
     }
 
     @Test func nothingIsSentWithoutAValueOrForAStatementThatTakesNone() {

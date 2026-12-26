@@ -211,18 +211,27 @@ public enum StatementParameters {
         let taken = driver == .sqlserver ? variables(in: statement) : []
         for use in uses(in: statement, driver: driver) {
             guard let value = values[use.name] else { throw ParameterMissing(name: use.name) }
+            var key = use.name
+            // PostgreSQL gives a parameter the type of the first place that
+            // has one, and refuses it when an earlier place had none
+            // (`check_parameter_resolution_walker` in
+            // https://github.com/postgres/postgres/blob/master/src/backend/parser/parse_param.c).
+            // `$1 IS NULL OR city = $1` is such a case, so the question for
+            // NULL is a parameter of its own there.
+            let hasNoType = driver == .postgres && value.type == .text && isAskedForNull(after: use, in: statement)
+            if hasNoType { key += " IS NULL" }
             // MySQL counts its placeholders, so there each place is one.
-            let number = driver == .mysql ? sent.count + 1 : numbers[use.name] ?? sent.count + 1
+            let number = driver == .mysql ? sent.count + 1 : numbers[key] ?? sent.count + 1
             if number > sent.count {
                 sent.append(value)
                 sent[number - 1].name = driver == .sqlserver
                     ? variable(for: use.name, number: number, besides: taken.union(sent.dropLast().map { $0.name.lowercased() }))
                     : (driver == .postgres ? "$" : "?") + String(number)
                 sent[number - 1].value = stored(value, driver: driver)
-                numbers[use.name] = number
+                numbers[key] = number
             }
             sql += statement[end..<use.range.lowerBound]
-            let place = placeholder(for: sent[number - 1], number: number, driver: driver)
+            let place = placeholder(for: sent[number - 1], number: number, driver: driver) + (hasNoType ? "::text" : "")
             let start = sql.utf8.count
             sql += place
             let written = statement.utf8.distance(from: statement.startIndex, to: use.range.lowerBound)
@@ -236,16 +245,27 @@ public enum StatementParameters {
         return Bound(sql: sql, values: sent, edits: edits, source: statement)
     }
 
+    private static func isAskedForNull(after use: Use, in statement: String) -> Bool {
+        statement[use.range.upperBound...].prefixMatch(of: /\s+is\s+(not\s+)?null\b/.ignoresCase()) != nil
+    }
+
     /// A type is written only where the value alone would be read as another
     /// one: `$1 + interval '1 day'` takes an untyped value for an interval,
-    /// and MySQL compares a decimal sent as text as a double.
+    /// and MySQL compares a decimal sent as text as a double. A text stays
+    /// untyped on PostgreSQL, like a literal in quotes, so that it can be
+    /// compared with a column of any type. A whole number has the type of
+    /// the same number written in the statement
+    /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-CONSTANTS-NUMERIC).
     private static func placeholder(for value: TypedParameter, number: Int, driver: DriverID) -> String {
         switch driver {
         case .postgres:
             switch value.type {
             case .date: "$\(number)::date"
             case .timestamp: "$\(number)::" + (hasOffset(value.value) ? "timestamptz" : "timestamp")
-            default: "$\(number)"
+            case .integer: "$\(number)::" + (isLong(value.value) ? "bigint" : "integer")
+            case .decimal: "$\(number)::numeric"
+            case .boolean: "$\(number)::boolean"
+            case .text: "$\(number)"
             }
         case .mysql:
             if value.type == .decimal, case .text(let text) = value.value {
@@ -256,6 +276,11 @@ public enum StatementParameters {
         case .sqlserver: value.name
         default: "?\(number)"
         }
+    }
+
+    private static func isLong(_ value: SQLParameter) -> Bool {
+        guard case .int(let number) = value else { return false }
+        return Int32(exactly: number) == nil
     }
 
     private static func hasOffset(_ value: SQLParameter) -> Bool {
