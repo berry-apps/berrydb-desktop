@@ -332,6 +332,27 @@ struct KeyBrowserModelTests {
         #expect(store.scanned.count == 1)
     }
 
+    /// The page that was on its way belongs to the scan before, and the keys
+    /// of that one say nothing about how the new one is shown.
+    @Test func aNewScanTakesNothingFromTheOneItEnds() async {
+        let model = browser()
+        store.scans = pages(["old:1", "old:2"])
+        var next: Task<Void, Never>?
+        store.duringScan = { [store] in
+            guard store.scanned.count == 1 else { return }
+            store.scans = [KeyValueScanPage(entries: [KeyValueEntry(key: "new", type: .string)], nextCursor: nil)]
+            next = Task { await model.startScan() }
+            await next?.value
+        }
+        await model.startScan()
+        #expect(store.scanned.count == 2)
+        #expect(names(model) == ["new"])
+        #expect(model.count == 1)
+        #expect(!model.isTree)
+        #expect(!model.isScanning)
+        #expect(!model.hasMore)
+    }
+
     /// The keys that were on their way belong to the database that was left.
     @Test func aSwitchEndsTheScan() async {
         let model = browser()
