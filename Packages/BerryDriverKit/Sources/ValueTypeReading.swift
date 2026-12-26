@@ -30,6 +30,24 @@ public protocol TableTriggerReading: Introspector {
     /// with. Throws where the server says that it can hide some from the
     /// account.
     func triggers(of table: TableRef) async throws -> [TableTrigger]
+
+    /// `tables` are those with a foreign key to `table`.
+    func rowLimits(of table: TableRef, referredToBy tables: [TableRef]) async throws -> RowLimits
+}
+
+extension TableTriggerReading {
+    public func rowLimits(of table: TableRef, referredToBy tables: [TableRef]) async throws -> RowLimits { RowLimits() }
+}
+
+/// What keeps a row of a table from being written back as it was read.
+public struct RowLimits: Sendable, Equatable {
+    /// Columns the server fills in and refuses a value for, beside those of
+    /// `TableInsertRules`: a backup writes these into ordinary columns.
+    public var refusedColumns: Set<String> = []
+    /// Columns whose values the server changes before the account sees them.
+    public var maskedColumns: Set<String> = []
+
+    public init() {}
 }
 
 /// The type whose values a column holds, where the type `tableDetail` names

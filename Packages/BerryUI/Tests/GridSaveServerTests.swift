@@ -348,6 +348,75 @@ private struct GridOnServer {
         try await behindTheGrid("DROP FUNCTION \(table)_f()")
     }
 
+    /// `SELECT *` leaves out the column `secret`, whose default is 0.
+    func aColumnThatIsNotShownCounts(_ secret: String) async throws {
+        try await withTable("_h", "name VARCHAR(20) NULL, secret \(secret)") { table in
+            try await behindTheGrid("INSERT INTO \(table) (id, name, secret) VALUES (1, 'one', 42)")
+            let read = "SELECT id, name, secret FROM \(table) ORDER BY id", before = try await behindTheGrid(read)
+            #expect(try await behindTheGrid("SELECT * FROM \(table)") == [[.int(1), .text("one")]])
+            let grid = try await open(table)
+            grid.stageDeleteRows([0])
+            await grid.save(on: session)
+            #expect(try await behindTheGrid(read).isEmpty)
+            try await undo(grid)
+            #expect(try await behindTheGrid(read) == before)
+
+            grid.addInsertRow()
+            grid.stageEdit(row: grid.buffer.rowCount, column: 0, text: "2")
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            try await behindTheGrid("UPDATE \(table) SET secret = 7 WHERE id = 2")
+            await grid.openUndo(session: session)?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(review.leftOut.first?.cells.map(\.column) == ["secret"])
+            grid.staging.review = nil
+        }
+    }
+
+    /// The server fills in the period of a row and refuses a value for it.
+    func aRowWithAPeriodComesBack() async throws {
+        let period = """
+            name VARCHAR(20) NULL, since DATETIME2 GENERATED ALWAYS AS ROW START HIDDEN NOT NULL,
+            until DATETIME2 GENERATED ALWAYS AS ROW END HIDDEN NOT NULL, PERIOD FOR SYSTEM_TIME (since, until)
+            """
+        try await withTable("_h", period) { table in
+            try await behindTheGrid("INSERT INTO \(table) (id, name) VALUES (1, 'one')")
+            let grid = try await open(table)
+            grid.stageDeleteRows([0])
+            await grid.save(on: session)
+            try await undo(grid)
+            #expect(try await behindTheGrid("SELECT id, name FROM \(table)") == [[.int(1), .text("one")]])
+        }
+    }
+
+    /// Who may not see the value would put back its mask.
+    func aMaskedValueIsNotPutBack() async throws {
+        let user = texts + "_user"
+        try await behindTheGrid("CREATE USER \(user) WITHOUT LOGIN")
+        do {
+            try await withTable("_h", "name VARCHAR(20) MASKED WITH (FUNCTION = 'default()') NULL") { table in
+                try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one')")
+                try await behindTheGrid("GRANT SELECT, INSERT, UPDATE, DELETE ON \(table) TO \(user)")
+                try await behindTheGrid("GRANT VIEW DEFINITION TO \(user)")
+                _ = try await Self.rows(session.connection.execute("EXECUTE AS USER = '\(user)'"))
+                let grid = try await open(table)
+                grid.stageDeleteRows([0])
+                await grid.save(on: session)
+                #expect(grid.applyError == nil)
+                await grid.openUndo(session: session)?.value
+                let review = try #require(grid.staging.review)
+                #expect(review.statements.isEmpty)
+                #expect(review.leftOut.first?.reason.contains("name") == true)
+                _ = try await Self.rows(session.connection.execute("REVERT"))
+            }
+        } catch {
+            _ = try? await behindTheGrid("DROP USER \(user)")
+            throw error
+        }
+        try await behindTheGrid("DROP USER \(user)")
+    }
+
     /// 02:30 came twice in Berlin on that day, and 04:30 once.
     func anHourThatCameTwiceIsNotPutBack() async throws {
         try await withTable("_z", "seen_at TIMESTAMP NULL") { table in
@@ -1253,6 +1322,11 @@ struct GridSaveMySQLTests {
     }
 
     @Test(arguments: TestServer.mysqlFamily)
+    func anInvisibleColumnCounts(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aColumnThatIsNotShownCounts("INT INVISIBLE DEFAULT 0") }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
     func aRowThatRefersMeanwhileStopsTheUndo(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aRowThatRefersMeanwhileStopsTheUndo() }
     }
@@ -1448,6 +1522,16 @@ struct GridSaveSQLServerTests {
     @Test(arguments: TestServer.sqlServerFamily)
     func whoMayNotSeeTheWholeCatalogUndoesNothing(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.whoMayNotSeeTheWholeCatalogUndoesNothing() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aRowWithAPeriodComesBack(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowWithAPeriodComesBack() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aMaskedValueIsNotPutBack(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aMaskedValueIsNotPutBack() }
     }
 
     @Test(arguments: TestServer.sqlServerFamily)

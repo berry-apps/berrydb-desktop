@@ -7,15 +7,24 @@ public struct UndoFacts: Sendable {
     let table: TableRef
     let triggers: [TableTrigger]
     let rules: TableInsertRules
+    /// Every column, also those that `SELECT *` leaves out: an invisible one
+    /// of MySQL (https://dev.mysql.com/doc/refman/8.4/en/invisible-columns.html)
+    /// and a hidden one of SQL Server
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-transact-sql).
+    /// Nil where the rows of a table differ in their columns.
+    let columns: [String]?
+    let limits: RowLimits
 
     init(
         table: TableRef, keys: [ForeignKeyConstraint] = [], triggers: [TableTrigger] = [],
-        rules: TableInsertRules = TableInsertRules()
+        rules: TableInsertRules = TableInsertRules(), columns: [String]? = nil, limits: RowLimits = RowLimits()
     ) {
         self.table = table
         self.keys = keys
         self.triggers = triggers
         self.rules = rules
+        self.columns = columns
+        self.limits = limits
     }
 
     /// The names of the triggers that run for any of `events`.
@@ -24,6 +33,12 @@ public struct UndoFacts: Sendable {
     }
 
     private var incoming: [ForeignKeyConstraint] { keys.filter { $0.isEnforced != false && isTable($0.target) } }
+
+    /// The columns to write that `row` does not have.
+    func columns(missingIn row: [String]) -> [String] {
+        let known = Set(row.map { $0.lowercased() })
+        return (columns ?? []).filter { !known.contains($0.lowercased()) && !rules.generatedColumns.contains($0) }
+    }
 
     private func isTable(_ ref: TableRef) -> Bool {
         guard ref.name.caseInsensitiveCompare(table.name) == .orderedSame else { return false }
@@ -162,9 +177,15 @@ extension SchemaCatalog {
             guard let triggers = introspector as? any TableTriggerReading, let dump = introspector as? any SchemaDumping
             else { return nil }
             let keys = try await introspector.foreignKeyConstraints(.touching([TableRef(database: table.database, name: table.name)]))
+            let named = try await introspector.tableDetail(table).columns.map(\.name)
+            guard !named.isEmpty else { return nil }
+            let limits = try await triggers.rowLimits(of: table, referredToBy: keys.map(\.source))
+            var rules = try await dump.insertRules(for: table)
+            rules.generatedColumns.formUnion(limits.refusedColumns)
             return UndoFacts(
-                table: table, keys: keys, triggers: try await triggers.triggers(of: table),
-                rules: try await dump.insertRules(for: table)
+                table: table, keys: keys, triggers: try await triggers.triggers(of: table), rules: rules,
+                // SQLite describes a table without its generated columns.
+                columns: named + rules.generatedColumns.subtracting(named).sorted(), limits: limits
             )
         }
     }

@@ -67,8 +67,6 @@ public enum SavedRowReader {
         /// referring to them, as the UPDATE itself does not
         /// (https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS).
         var coversKey = true
-        /// The columns to read, nil for all.
-        var columns: [String]?
     }
 
     /// The rows with `keys`, by position in `keys`. A row that is not found
@@ -78,11 +76,12 @@ public enum SavedRowReader {
     public static func rows(
         withKeys keys: [ChangeSet.RowKey], of changes: ChangeSet, on session: Session
     ) async throws -> [Int: Row] {
-        try await rows(withKeys: keys, of: changes, on: session, lock: nil)
+        try await rows(withKeys: keys, of: changes, on: session, columns: nil)
     }
 
+    /// `columns` are those to read, nil for what `SELECT *` returns.
     static func rows(
-        withKeys keys: [ChangeSet.RowKey], of changes: ChangeSet, on session: Session, lock: Lock?
+        withKeys keys: [ChangeSet.RowKey], of changes: ChangeSet, on session: Session, columns: [String]?, lock: Lock? = nil
     ) async throws -> [Int: Row] {
         guard !keys.isEmpty else { return [:] }
         let session = session.requiring(database: changes.table.catalog)
@@ -94,7 +93,7 @@ public enum SavedRowReader {
             var found: [Int: Row] = [:]
             for start in stride(from: 0, to: keys.count, by: size) {
                 let chunk = Array(start..<min(start + size, keys.count))
-                try await read(chunk, of: keys, changes: changes, on: session, lock: lock, into: &found)
+                try await read(chunk, of: keys, changes: changes, on: session, columns: columns, lock: lock, into: &found)
             }
             return found
         }
@@ -138,10 +137,10 @@ public enum SavedRowReader {
     /// key explains, the keys still without one are read one by one, where
     /// the row that comes back is the one asked for.
     private static func read(
-        _ chunk: [Int], of keys: [ChangeSet.RowKey], changes: ChangeSet, on session: Session, lock: Lock?,
+        _ chunk: [Int], of keys: [ChangeSet.RowKey], changes: ChangeSet, on session: Session, columns: [String]?, lock: Lock?,
         into found: inout [Int: Row]
     ) async throws {
-        let rows = try await select(chunk.map { keys[$0] }, changes: changes, on: session, lock: lock)
+        let rows = try await select(chunk.map { keys[$0] }, changes: changes, on: session, columns: columns, lock: lock)
         if chunk.count == 1 {
             if rows.count == 1 { found[chunk[0]] = rows[0] }
             return
@@ -157,7 +156,7 @@ public enum SavedRowReader {
         }
         guard hasUnexplainedRow else { return }
         for position in chunk where found[position] == nil {
-            let rows = try await select([keys[position]], changes: changes, on: session, lock: lock)
+            let rows = try await select([keys[position]], changes: changes, on: session, columns: columns, lock: lock)
             if rows.count == 1 { found[position] = rows[0] }
         }
     }
@@ -173,26 +172,27 @@ public enum SavedRowReader {
     }
 
     private static func select(
-        _ keys: [ChangeSet.RowKey], changes: ChangeSet, on session: Session, lock: Lock?
+        _ keys: [ChangeSet.RowKey], changes: ChangeSet, on session: Session, columns: [String]?, lock: Lock?
     ) async throws -> [Row] {
         let dialect = session.dialect
         let conditions = keys.map { changes.whereClause(pk: $0, dialect: dialect) }
         let condition = conditions.count == 1 ? conditions[0] : conditions.map { "(\($0))" }.joined(separator: " OR ")
-        guard let lock else {
+        guard columns != nil || lock != nil else {
             return try await query(dialect.select(from: changes.table, whereClause: condition, orderBy: nil, limit: nil), on: session)
         }
         // SQLite has one writer at a time, and refuses a write on a snapshot
         // that is not the latest one
         // (https://www.sqlite.org/rescode.html#busy_snapshot).
         let (hint, end) = switch session.config.driver {
-        case .postgres: ("", lock.coversKey ? " FOR UPDATE" : " FOR NO KEY UPDATE")
+        case _ where lock == nil: ("", "")
+        case .postgres: ("", lock?.coversKey == true ? " FOR UPDATE" : " FOR NO KEY UPDATE")
         case .mysql: ("", " FOR UPDATE")
         case .sqlserver: (" WITH (UPDLOCK)", "")
         default: ("", "")
         }
-        let columns = lock.columns?.map(dialect.quoteIdentifier).joined(separator: ", ") ?? "*"
+        let columns = columns?.map(dialect.quoteIdentifier).joined(separator: ", ") ?? "*"
         let sql = "SELECT \(columns) FROM \(dialect.qualifiedName(of: changes.table))\(hint) WHERE \(condition)\(end)"
-        return try await query(sql, on: session, approval: lock.approval)
+        return try await query(sql, on: session, approval: lock?.approval)
     }
 
     /// `approval` is that of the statements `sql` reads for, when it locks.

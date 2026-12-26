@@ -13,7 +13,9 @@ import Testing
 struct SaveRecorderTests {
     private static let table = TableRef(name: "t")
 
-    private func readsBefore(_ changes: ChangeSet, on driver: DriverID, _ dialect: any SQLDialect) async -> [String] {
+    private func readsBefore(
+        _ changes: ChangeSet, on driver: DriverID, _ dialect: any SQLDialect, columns: [String]? = nil
+    ) async -> [String] {
         let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(dialect.transactions)])
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "recorded"),
@@ -22,7 +24,7 @@ struct SaveRecorderTests {
         )
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         // No row is there, so the save fails after its first statement.
-        _ = try? await changes.apply(on: session, recorder: SaveRecorder(facts: UndoFacts(table: Self.table)))
+        _ = try? await changes.apply(on: session, recorder: SaveRecorder(facts: UndoFacts(table: Self.table, columns: columns)))
         let first = connection.statements.firstIndex { $0.hasPrefix("UPDATE") || $0.hasPrefix("DELETE") }
         return connection.statements.prefix(first ?? 0).filter { $0.hasPrefix("SELECT") && $0.contains(" WHERE ") }
     }
@@ -45,7 +47,32 @@ struct SaveRecorderTests {
         #expect(await readsBefore(move, on: .postgres, PostgresDriver.dialect) == [#"SELECT "id" FROM "t" WHERE "id" = 1 FOR UPDATE"#])
         var delete = ChangeSet(table: Self.table, pkColumns: ["id"])
         delete.stageDelete(pk: ["id": .int(1)])
-        #expect(await readsBefore(delete, on: .postgres, PostgresDriver.dialect) == [#"SELECT * FROM "t" WHERE "id" = 1 FOR UPDATE"#])
+        // `SELECT *` leaves out an invisible column.
+        #expect(await readsBefore(delete, on: .mysql, MySQLDriver.dialect, columns: ["id", "secret"])
+            == ["SELECT `id`, `secret` FROM `t` WHERE `id` = 1 FOR UPDATE"])
+    }
+
+    /// The server masks one, and does not say the type of the other's value.
+    @Test func aValueThatIsNotReadAsItIsIsNotOffered() async throws {
+        var limits = RowLimits()
+        limits.maskedColumns = ["mail"]
+        for (column, type) in [("mail", "nvarchar"), ("any", "sql_variant"), ("name", "nvarchar")] {
+            var edit = ChangeSet(table: Self.table, pkColumns: ["id"], catalogTypes: ["id": "int", column: type])
+            edit.stageUpdate(pk: ["id": .int(1)], column: column, value: .text("new"), original: .text("old"))
+            let connection = RecordedConnection(matching: .contains, replies: [
+                .rows("SELECT", columns: ["id", column], rows: [[.int(1), .text("new")]]),
+            ])
+            let session = Session(
+                id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "recorded"),
+                connection: connection, capabilities: Capabilities(transactions: true), dialect: SQLiteDialect(),
+                driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+            )
+            defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+            let recorder = SaveRecorder(facts: UndoFacts(table: Self.table, limits: limits))
+            _ = try await edit.apply(on: session, recorder: recorder)
+            let expected: LastSave.Obstacle? = column == "name" ? nil : .unwritable([column])
+            #expect(await recorder.lastSave(first: 1)?.rows.map(\.obstacle) == [expected])
+        }
     }
 
     /// Without the facts nobody knows what else the save changed.

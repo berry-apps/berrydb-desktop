@@ -106,6 +106,29 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         ))
     }
 
+    /// Both came with SQL Server 2016. A period column takes no value
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/tables/temporal-tables),
+    /// and an account without UNMASK reads a masked one in another form
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/dynamic-data-masking).
+    public func rowLimits(of table: TableRef, referredToBy tables: [TableRef]) async throws -> RowLimits {
+        var limits = RowLimits()
+        guard try await queryAll("SELECT OBJECT_ID('sys.masked_columns')").first?.first?.isNull == false else { return limits }
+        let id = "OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))"
+        let rows = try await queryAll(
+            """
+            SELECT 'period', c.name FROM sys.columns c WHERE c.object_id = \(id) AND c.generated_always_type <> 0
+            UNION ALL
+            SELECT 'mask', c.name FROM sys.masked_columns c
+            WHERE c.object_id = \(id) AND c.is_masked = 1 AND COALESCE(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'UNMASK'), 0) = 0
+            """
+        )
+        for row in rows {
+            guard let kind = row.text(0), let name = row.text(1) else { continue }
+            if kind == "period" { limits.refusedColumns.insert(name) } else { limits.maskedColumns.insert(name) }
+        }
+        return limits
+    }
+
     /// The base type of an alias type, and the digits a type keeps, which
     /// `tableDetail` does not name. A column whose base type has no name is
     /// left out.

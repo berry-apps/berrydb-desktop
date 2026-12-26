@@ -122,9 +122,9 @@ public actor SaveRecorder: SaveObserver {
         }
         // An item of DynamoDB says by its columns which it has.
         let read = session.supportsTransactions ? columns : nil
-        let edits = SavedRowReader.Lock(approval: approval, coversKey: changesKey, columns: read)
-        guard let changed = try await earlierRows(edited, lock: edits),
-              let gone = try await earlierRows(deleted, lock: SavedRowReader.Lock(approval: approval))
+        let edits = SavedRowReader.Lock(approval: approval, coversKey: changesKey)
+        guard let changed = try await earlierRows(edited, columns: read, lock: edits),
+              let gone = try await earlierRows(deleted, columns: facts?.columns, lock: SavedRowReader.Lock(approval: approval))
         else { return }
         before = changed.merging(gone) { row, _ in row }
         guard let facts else { return }
@@ -134,13 +134,17 @@ public actor SaveRecorder: SaveObserver {
 
     /// The rows of the changes at `positions`, by position. Nil when a read
     /// failed, or when they are more than is kept: the rest is then not read.
-    private func earlierRows(_ positions: [Int], lock: SavedRowReader.Lock) async throws -> [Int: SavedRowReader.Row]? {
+    private func earlierRows(
+        _ positions: [Int], columns: [String]?, lock: SavedRowReader.Lock
+    ) async throws -> [Int: SavedRowReader.Row]? {
         guard let changes, let session else { return nil }
         var rows: [Int: SavedRowReader.Row] = [:], size = 0
         for start in stride(from: 0, to: positions.count, by: SavedRowReader.keysPerStatement) {
             let chunk = Array(positions[start..<min(start + SavedRowReader.keysPerStatement, positions.count)])
             let keys = chunk.compactMap { changes.changes[$0].key }
-            let read = try await attempt { try await SavedRowReader.rows(withKeys: keys, of: changes, on: session, lock: lock) }
+            let read = try await attempt {
+                try await SavedRowReader.rows(withKeys: keys, of: changes, on: session, columns: columns, lock: lock)
+            }
             guard let read else { return nil }
             for (index, row) in read {
                 rows[chunk[index]] = row
@@ -177,8 +181,9 @@ public actor SaveRecorder: SaveObserver {
             keys[index] = changes.key(key, after: cells)
         }
         let wanted = keys.sorted { $0.key < $1.key }
+        let columns = facts?.columns
         let read = try await attempt {
-            try await SavedRowReader.rows(withKeys: wanted.map(\.value), of: changes, on: session)
+            try await SavedRowReader.rows(withKeys: wanted.map(\.value), of: changes, on: session, columns: columns)
         }
         guard let read else { return }
         after = Dictionary(uniqueKeysWithValues: read.map { (wanted[$0.key].key, $0.value) })
@@ -225,7 +230,7 @@ public actor SaveRecorder: SaveObserver {
             case .delete(let key):
                 // Another client had deleted it.
                 if let before, before[index] == nil { continue }
-                rows.append(deleted(index, key, on: session))
+                rows.append(deleted(index, key, in: changes, on: session))
             }
         }
         guard !rows.isEmpty else { return nil }
@@ -271,7 +276,7 @@ public actor SaveRecorder: SaveObserver {
             return row
         }
         let names = facts.keysChanged(by: cells.map(\.column))
-        let inexact = unwritable(row.cells, on: session) ?? indistinct(row.cells, on: session)
+        let inexact = unwritable(row.cells, in: changes, on: session) ?? indistinct(row.cells, in: changes, on: session)
         row.obstacle = names.isEmpty ? inexact : .changedOtherTables(names)
         return row
     }
@@ -282,7 +287,7 @@ public actor SaveRecorder: SaveObserver {
         guard session.supportsTransactions else {
             let cells = values.map { LastSave.Cell(column: $0.key, earlier: nil, saved: $0.value) }
             let key = SavedRowReader.key(ofInserted: values, in: changes, driver: session.config.driver)
-            return LastSave.Row(kind: .added, key: key, cells: cells, obstacle: key == nil ? .keyUnknown : indistinct(cells, on: session))
+            return LastSave.Row(kind: .added, key: key, cells: cells, obstacle: key == nil ? .keyUnknown : indistinct(cells, in: changes, on: session))
         }
         guard let key = keys[index] else { return LastSave.Row(kind: .added, key: nil, cells: [], obstacle: .keyUnknown) }
         guard let row = after?[index] else { return LastSave.Row(kind: .added, key: key, cells: [], obstacle: .notRead) }
@@ -292,10 +297,10 @@ public actor SaveRecorder: SaveObserver {
             return LastSave.Row(kind: .added, key: nil, cells: [], obstacle: .keyUnknown)
         }
         let cells = zip(row.columns, row.values).map { LastSave.Cell(column: $0, earlier: nil, saved: $1) }
-        return LastSave.Row(kind: .added, key: changes.key(of: row) ?? key, cells: cells, obstacle: indistinct(cells, on: session))
+        return LastSave.Row(kind: .added, key: changes.key(of: row) ?? key, cells: cells, obstacle: indistinct(cells, in: changes, on: session))
     }
 
-    private func deleted(_ index: Int, _ key: ChangeSet.RowKey, on session: Session) -> LastSave.Row {
+    private func deleted(_ index: Int, _ key: ChangeSet.RowKey, in changes: ChangeSet, on session: Session) -> LastSave.Row {
         var row = LastSave.Row(kind: .deleted, key: key, cells: [])
         guard let earlier = before?[index] else {
             row.obstacle = .notRead
@@ -312,19 +317,32 @@ public actor SaveRecorder: SaveObserver {
         } else if let names = followers[index] {
             row.obstacle = .changedOtherTables(names)
         } else {
-            row.obstacle = unwritable(row.cells.filter { !facts.rules.generatedColumns.contains($0.column) }, on: session)
+            let written = row.cells.filter { !facts.rules.generatedColumns.contains($0.column) }
+            row.obstacle = unwritable(written, in: changes, on: session)
         }
         return row
     }
 
-    private func unwritable(_ cells: [LastSave.Cell], on session: Session) -> LastSave.Obstacle? {
-        let columns = cells.filter { cell in cell.earlier.map(session.canPutBack) != true }.map(\.column)
+    private func unwritable(_ cells: [LastSave.Cell], in changes: ChangeSet, on session: Session) -> LastSave.Obstacle? {
+        let columns = cells.filter { cell in
+            isReadInexactly(cell.column, in: changes) || cell.earlier.map(session.canPutBack) != true
+        }.map(\.column)
         return columns.isEmpty ? nil : .unwritable(columns)
     }
 
-    private func indistinct(_ cells: [LastSave.Cell], on session: Session) -> LastSave.Obstacle? {
-        let columns = cells.filter { cell in cell.saved.map(session.canCompare) != true }.map(\.column)
+    private func indistinct(_ cells: [LastSave.Cell], in changes: ChangeSet, on session: Session) -> LastSave.Obstacle? {
+        let columns = cells.filter { cell in
+            isReadInexactly(cell.column, in: changes) || cell.saved.map(session.canCompare) != true
+        }.map(\.column)
         return columns.isEmpty ? nil : .indistinct(columns)
+    }
+
+    /// A `sql_variant` of SQL Server keeps the type of each value, which the
+    /// value as it is read does not say
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/sql-variant-transact-sql).
+    private func isReadInexactly(_ column: String, in changes: ChangeSet) -> Bool {
+        let isMasked = facts?.limits.maskedColumns.contains { $0.caseInsensitiveCompare(column) == .orderedSame } == true
+        return isMasked || changes.catalogType(of: column)?.lowercased() == "sql_variant"
     }
 }
 

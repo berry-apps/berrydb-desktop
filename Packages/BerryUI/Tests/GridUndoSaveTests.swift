@@ -253,7 +253,26 @@ struct GridUndoSaveTests {
             let review = try #require(grid.staging.review)
             #expect(review.statements.isEmpty)
             #expect(!review.canCommit)
-            #expect(review.leftOut.first?.cells.map(\.column) == ["score"])
+            #expect(review.leftOut.first?.cells.map(\.column) == ["score", "twice"])
+        }
+    }
+
+    /// Neither the deleted row nor what was saved of the added one has it.
+    @Test func aColumnThatIsNewerThanTheSaveCounts() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageDeleteRows([0])
+            grid.addInsertRow()
+            grid.stageEdit(row: 3, column: 1, text: "four")
+            await grid.save(on: fixture.session)
+            try await fixture.behindTheGrid("ALTER TABLE t ADD COLUMN paid TEXT")
+            try await fixture.behindTheGrid("UPDATE t SET paid = 'yes' WHERE id = 4")
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(review.leftOut.map(\.name) == ["id = 1", "id = 4"])
+            #expect(review.leftOut.first?.reason.contains("paid") == true)
+            #expect(review.leftOut.last?.cells.map(\.column) == ["paid"])
         }
     }
 

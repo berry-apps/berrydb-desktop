@@ -30,8 +30,9 @@ extension LastSave {
                 changes: table, leftOut: rows, ranTriggers: [], runsTriggers: [], rows: [], facts: UndoFacts(table: table.table)
             )
         }
+        for index in rows.indices where rows[index].obstacle == nil { rows[index].obstacle = Self.obstacle(to: rows[index], facts: now) }
         try await findRepeatedHours(in: &rows, on: session)
-        let current = try await currentRows(of: rows, on: session)
+        let current = try await currentRows(of: rows, columns: now.columns, on: session)
         try await findReferences(of: &rows, current: current, facts: now, on: session)
 
         var changes = table
@@ -55,10 +56,21 @@ extension LastSave {
         )
     }
 
+    /// What the table as it is now says against taking `row` back.
+    private static func obstacle(to row: Row, facts now: UndoFacts) -> Obstacle? {
+        switch row.kind {
+        case .changed, .added: return nil
+        case .deleted:
+            // One that is newer than the row was not read with it.
+            let missing = now.columns(missingIn: row.cells.map(\.column))
+            return missing.isEmpty ? nil : .unwritable(missing)
+        }
+    }
+
     /// By the position of the row.
-    private func currentRows(of rows: [Row], on session: Session) async throws -> [Int: SavedRowReader.Row] {
+    private func currentRows(of rows: [Row], columns: [String]?, on session: Session) async throws -> [Int: SavedRowReader.Row] {
         let known = rows.indices.filter { rows[$0].obstacle == nil && rows[$0].key != nil }
-        let read = try await SavedRowReader.rows(withKeys: known.compactMap { rows[$0].key }, of: table, on: session)
+        let read = try await SavedRowReader.rows(withKeys: known.compactMap { rows[$0].key }, of: table, on: session, columns: columns)
         return Dictionary(uniqueKeysWithValues: read.map { (known[$0.key], $0.value) })
     }
 
@@ -182,13 +194,18 @@ extension LastSave.Kind {
 }
 
 extension LastSave.Row {
-    /// The cells that `current` no longer has as they were saved.
+    /// The cells that `current` no longer has as they were saved. Of an added
+    /// row, which would be deleted, also those of columns that are newer.
     fileprivate func changes(in current: SavedRowReader.Row) -> [LastSave.CurrentCell] {
-        cells.compactMap { cell in
+        let changed: [LastSave.CurrentCell] = cells.compactMap { cell in
             let now = current.value(of: cell.column)
             guard let saved = cell.saved, !saved.isIdentical(to: now) else { return nil }
             return LastSave.CurrentCell(column: cell.column, earlier: cell.earlier, saved: saved, current: now)
         }
+        guard kind == .added else { return changed }
+        let known = Set(cells.map { $0.column.lowercased() })
+        let newer = zip(current.columns, current.values).filter { !known.contains($0.lowercased()) && !$1.isNull }
+        return changed + newer.map { LastSave.CurrentCell(column: $0, earlier: nil, saved: .null, current: $1) }
     }
 }
 
@@ -244,7 +261,7 @@ private struct UndoCheck: SaveObserver {
             row.kind == .added || row.cells.contains { changes.isKey($0.column) }
         }
         let read = try await SavedRowReader.rows(
-            withKeys: rows.compactMap(\.key), of: changes, on: session,
+            withKeys: rows.compactMap(\.key), of: changes, on: session, columns: undo.facts.columns,
             lock: SavedRowReader.Lock(approval: approval, coversKey: coversKey)
         )
         var added: [Int: SavedRowReader.Row] = [:]
@@ -274,7 +291,7 @@ private struct UndoCheck: SaveObserver {
             let earlier = row.cells.map { ChangeSet.Cell(column: $0.column, value: $0.earlier ?? .null) }
             return changes.key(row.key ?? [:], after: earlier)
         }
-        let read = try await SavedRowReader.rows(withKeys: keys, of: changes, on: session)
+        let read = try await SavedRowReader.rows(withKeys: keys, of: changes, on: session, columns: undo.facts.columns)
         for (index, row) in rows.enumerated() {
             let wrong = row.cells.filter { cell in
                 if changes.insertRules.generatedColumns.contains(cell.column) { return false }
