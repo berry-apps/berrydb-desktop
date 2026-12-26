@@ -38,6 +38,18 @@ struct PlanResultView: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Whatever became of the plan.
+            if let warning = plan.warning {
+                MeasurementWarning(notice: warning)
+                Divider()
+            }
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch buffer.state {
         case .running: PlanWaitingView(since: plan.requestedAt, work: plan.work, onStop: onStop)
         case .cancelled: stopped
@@ -45,7 +57,7 @@ struct PlanResultView: View {
             QueryErrorView(
                 failure: buffer.failure ?? QueryFailure(message: message), place: failurePlace, goToPlace: goToFailure,
                 title: plan.failureTitle(for: message),
-                notes: failureNotes + (plan.leftNoChanges ? [L("The statement left no changes.")] : [])
+                notes: failureNotes + (plan.isRolledBack ? [L("Its changes to rows were rolled back.")] : [])
             )
         case .complete:
             switch plan.reading {
@@ -56,10 +68,6 @@ struct PlanResultView: View {
                     // The table comes first; with less room its words are cut.
                     let showsDetails = self.showsDetails ?? (geometry.size.width >= 800)
                     VStack(alignment: .leading, spacing: 0) {
-                        if let warning = plan.warning {
-                            MeasurementWarning(notice: warning)
-                            Divider()
-                        }
                         header(PlanSummaryText(summary, engine: plan.engineName), outline, showsDetails: showsDetails)
                         Divider()
                         if showsOriginal {
@@ -250,6 +258,7 @@ struct PlanWaitingView: View {
                     }
                     Button(isUndoing ? L("Stop Waiting") : L("Stop"), action: onStop)
                 }
+                .padding(.horizontal, BerryTheme.Space.md)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }

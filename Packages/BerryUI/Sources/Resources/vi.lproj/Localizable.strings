@@ -2237,7 +2237,7 @@
 "The server rolls back when a connection ends, but it did not confirm that. Check the data before you try again." = "Máy chủ hoàn tác khi kết nối kết thúc, nhưng chưa xác nhận việc đó. Hãy kiểm tra dữ liệu trước khi thử lại.";
 "The statement was not tried again." = "Câu lệnh không được chạy lại.";
 "The server did not confirm that the changes were rolled back." = "Máy chủ chưa xác nhận đã hoàn tác các thay đổi.";
-"The connection was closed, which rolls them back as well. Check the data to be sure." = "Kết nối đã đóng, việc này cũng hoàn tác các thay đổi. Hãy kiểm tra dữ liệu để chắc chắn.";
+"The connection was closed. That rolls back a transaction that is still open. Check the data to be sure." = "Kết nối đã được đóng. Việc đó hoàn tác giao dịch còn đang mở. Hãy kiểm tra dữ liệu để chắc chắn.";
 "Only one statement at a time can be measured." = "Mỗi lần chỉ đo được một câu lệnh.";
 "Only SELECT, INSERT, UPDATE, DELETE and MERGE can be measured." = "Chỉ đo được SELECT, INSERT, UPDATE, DELETE và MERGE.";
 "It already asks for a plan. Take that part out to measure the statement." = "Câu lệnh đã yêu cầu kế hoạch. Hãy bỏ phần đó để đo câu lệnh.";
@@ -2319,7 +2319,7 @@
 "Unchanged" = "Không đổi";
 "Many joins or partitions make planning slow." = "Nhiều phép join hoặc phân vùng làm việc lập kế hoạch chậm.";
 "These are estimates." = "Đây là ước tính.";
-"The statement left no changes." = "Câu lệnh không để lại thay đổi nào.";
+"Its changes to rows were rolled back." = "Các thay đổi trên dòng đã được hoàn tác.";
 "Undoing the changes… %@" = "Đang hoàn tác các thay đổi… %@";
 "Ending the statement… %@" = "Đang kết thúc câu lệnh… %@";
 "This can take as long as the statement itself ran. The rows stay locked until then." = "Việc này có thể lâu bằng thời gian câu lệnh đã chạy. Các dòng vẫn bị khoá cho đến khi xong.";
@@ -2327,7 +2327,12 @@
 "The server finishes that by itself. Until then the rows stay locked." = "Máy chủ tự làm nốt việc này. Các dòng vẫn bị khoá cho đến khi xong.";
 "A trigger committed the changes, so they were not rolled back." = "Một trigger đã commit các thay đổi, nên chúng không được hoàn tác.";
 "Check the data, and undo the changes yourself if you do not want them." = "Hãy kiểm tra dữ liệu và tự hoàn tác các thay đổi nếu không muốn giữ.";
-"The server is still undoing the changes." = "Máy chủ vẫn đang hoàn tác các thay đổi.";
+"The server had not finished undoing the changes." = "Máy chủ chưa hoàn tác xong các thay đổi.";
+"The transaction ended before BerryDB rolled it back." = "Giao dịch đã kết thúc trước khi BerryDB hoàn tác.";
+"The changes of the statement are undone. If a trigger changed something after that, it stays. Check the data to be sure." = "Các thay đổi của câu lệnh đã được hoàn tác. Nếu sau đó một trigger thay đổi gì, thay đổi đó vẫn còn. Hãy kiểm tra dữ liệu để chắc chắn.";
+"Not all changes could be rolled back." = "Không hoàn tác được mọi thay đổi.";
+"A table without transactions keeps its changes, also those a trigger made. Check the data." = "Bảng không hỗ trợ giao dịch vẫn giữ thay đổi, kể cả thay đổi do trigger tạo ra. Hãy kiểm tra dữ liệu.";
+"MySQL measures how the rows are found. The time to change them, and an error in doing so, are not reported." = "MySQL đo cách tìm các dòng. Thời gian thay đổi các dòng và lỗi khi thay đổi không được báo.";
 "The statement failed: %@" = "Câu lệnh bị lỗi: %@";
 "BerryDB cannot tell for certain what this statement does, so it does not run it to measure it." = "BerryDB không xác định chắc chắn được câu lệnh này làm gì, nên không chạy nó để đo.";
 "It runs a procedure or a text with EXEC, which can do more than a rollback undoes." = "Câu lệnh chạy một thủ tục hoặc một đoạn văn bản bằng EXEC, có thể làm nhiều hơn những gì việc hoàn tác xoá được.";

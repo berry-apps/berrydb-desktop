@@ -16,6 +16,10 @@ public struct StatementMeasurement: Sendable {
     public let isWrite: Bool
     /// What the session holds and the connection of the run will not see.
     public let unseen: Unseen
+    /// MySQL finds the rows and does not change them, so it reports neither the
+    /// time of the change nor its errors, and fires no trigger (observed on
+    /// 8.4.13, 9.7.4 and 26.10.0). MariaDB changes them.
+    public var leavesOutTheChange: Bool { isWrite && text.hasPrefix("EXPLAIN ANALYZE FORMAT=JSON") }
     /// The one text that is approved and sent.
     let text: String
     let format: PlanFormat
@@ -32,7 +36,7 @@ public struct StatementMeasurement: Sendable {
     }
 
     public static let defaultLimit: Duration = .seconds(60)
-    /// How long opening the connection may take.
+    /// How long opening the connection and setting it up may take.
     private static let patience: Duration = .seconds(15)
 
     /// Whether the engine measures statements at all. SQLite and libSQL
@@ -76,8 +80,10 @@ public enum MeasurementRefused: Error, Sendable, Equatable {
 /// How a run ended that has no plan to show, when it was not the statement
 /// that failed.
 public enum MeasurementEnded: Error, Sendable, Equatable {
-    /// The user stopped it. It was rolled back, or never sent.
+    /// The user stopped it, and it was rolled back.
     case stopped
+    /// The user stopped it before it was sent.
+    case neverSent
     case timeLimit(Duration)
     /// No connection was to be had in time, so nothing was sent.
     case noConnection
@@ -96,6 +102,11 @@ public enum Unconfirmed: Error, Sendable, Equatable {
     case connectionLost
     /// A trigger committed them.
     case committed
+    /// They are undone, but not by the rollback at the end, so what a trigger
+    /// did after that is not.
+    case endedEarly
+    /// The server undid only a part, for the reason it gave.
+    case partly(String)
     /// The server was still at it when the user stopped waiting.
     case notWaitedFor
 }
@@ -116,18 +127,25 @@ package struct MeasuredStatement: Sendable {
 public final class MeasurementStop: Sendable {
     fileprivate enum Reason { case user, timeLimit, isOver }
 
-    fileprivate let run = StatementRun()
+    let run = StatementRun()
     private let asked = FirstAnswer<Reason>()
     private let taken = Mutex<Reason?>(nil)
     private let left = FirstAnswer<Void>()
+    private let hasLeft = Atomic(false)
     /// How the statement ended, once it did.
     fileprivate let result = Mutex<Result<RawPlan, any Error>?>(nil)
 
     public init() {}
 
     /// Ends the statement on the server. The run then ends once it was rolled
-    /// back.
-    public func stop() { ask(.user) }
+    /// back, or at once when nothing was sent, and the answer is false then.
+    @discardableResult
+    public func stop() -> Bool {
+        ask(.user)
+        return wasSent
+    }
+
+    public var wasSent: Bool { !run.isUnsent }
 
     fileprivate func ask(_ reason: Reason) {
         let isFirst = taken.withLock { current in
@@ -138,13 +156,25 @@ public final class MeasurementStop: Sendable {
         guard isFirst else { return }
         if reason != .isOver { _ = run.stop() }
         asked.give(reason)
+        // Nothing to undo, so nothing to wait for.
+        if !wasSent { left.give(()) }
     }
 
     fileprivate var reason: Reason? { taken.withLock { $0 } }
 
     /// Ends the wait for a server that takes long to undo the statement. It
     /// goes on by itself.
-    public func leave() { left.give(()) }
+    public func leave() {
+        hasLeft.store(true, ordering: .sequentiallyConsistent)
+        left.give(())
+    }
+
+    public var isLeft: Bool { hasLeft.load(ordering: .sequentiallyConsistent) }
+
+    fileprivate func end() {
+        ask(.isOver)
+        left.give(())
+    }
 
     fileprivate func waitUntilLeft() async { await left.value() }
 
@@ -244,7 +274,7 @@ extension StatementMeasurement {
             default: throw MeasurementRefused.otherStatement
             }
         }
-        let isWrite = !SQLReadProof.isPortablyReadOnly(statement, driver: driver)
+        let isWrite = !SQLReadProof.isReadOnly(readings, driver: driver)
         if isWrite, driver == .sqlserver, namesFourParts(readings[0]) { throw MeasurementRefused.otherServer }
         return isWrite
     }
@@ -320,6 +350,9 @@ extension StatementMeasurement {
         })
         let list = names.sorted().map(session.dialect.stringLiteral).joined(separator: ", ")
         guard !list.isEmpty else { return }
+        // SQL Server before 2016 has no such tables. To name the view there is
+        // an error, which can end the open transaction of the session.
+        if driver == .sqlserver, try await value(of: "SELECT COUNT(OBJECT_ID('sys.external_tables'))", on: session) == "0" { return }
         let query = switch driver {
         // The changes of a table of `postgres_fdw` are undone with the
         // transaction
@@ -339,13 +372,7 @@ extension StatementMeasurement {
             AND (t.TABLE_TYPE = 'VIEW' OR COALESCE(e.TRANSACTIONS, 'NO') <> 'YES') ORDER BY 1 LIMIT 1
             """
         }
-        let found: String
-        do {
-            found = try await value(of: query, on: session)
-        } catch DriverError.queryFailed(_, 208, _) where driver == .sqlserver {
-            // Before SQL Server 2016, which has no such tables.
-            return
-        }
+        let found = try await value(of: query, on: session)
         let name = String(found.dropFirst())
         switch found.first {
         case nil: return
@@ -390,38 +417,34 @@ extension StatementMeasurement {
         driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)? = DriverRegistry.driverType
     ) async throws -> MeasuredStatement {
         defer { authorization.finish() }
-        defer {
-            stop.ask(.isOver)
-            stop.leave()
-        }
-        let connection = try await Self.open(for: session, within: Self.patience, driverType: driverType)
-        let mark = marksTransaction(of: session) ? ["CREATE TABLE \(Self.mark) (id int)"] : []
-        do {
-            for text in setup + [begin(for: session)] + mark { try await Self.send(text, on: connection) }
-        } catch {
-            await connection.close()
-            throw error
-        }
-        let first = FirstAnswer<(result: Result<RawPlan, any Error>, unconfirmed: Unconfirmed?)>()
+        defer { stop.end() }
+        let first = FirstAnswer<Result<MeasuredStatement, any Error>>()
         // Not cancelled with the caller. The connection stays open until the
         // server has answered: a ROLLBACK that is cut off can be told to stop
         // as any statement, and a MySQL connection that closes under one can
         // stop the process (`MySQLDriverConnection.close()`).
         Task {
+            let connection: any DriverConnection
+            do {
+                connection = try await open(for: session, stop: stop, driverType: driverType)
+            } catch {
+                first.give(.failure(error))
+                return
+            }
+            Task { if await stop.reaches(limit), stop.wasSent { undoing() } }
             let result = await capture(on: session, connection, authorization: authorization, stop: stop)
             stop.result.withLock { $0 = result }
-            undoing()
+            if stop.wasSent { undoing() }
             let unconfirmed = Self.isLost(result) ? nil : await undo(on: session, connection)
-            first.give((result, unconfirmed))
+            first.give(Result { try conclude(result, unconfirmed, stop: stop, limit: limit) })
             await connection.close()
         }
-        Task { if await stop.reaches(limit) { undoing() } }
         Task {
             await stop.waitUntilLeft()
-            first.give((stop.result.withLock { $0 } ?? .failure(DriverError.cancelled), .notWaitedFor))
+            let result = stop.result.withLock { $0 } ?? .failure(DriverError.cancelled)
+            first.give(Result { try conclude(result, stop.wasSent ? .notWaitedFor : nil, stop: stop, limit: limit) })
         }
-        let (result, unconfirmed) = await first.value()
-        return try conclude(result, unconfirmed, stop: stop, limit: limit)
+        return try await first.value().get()
     }
 
     /// The server keeps a transaction for a proven read from writing, also
@@ -472,6 +495,7 @@ extension StatementMeasurement {
     /// Made in the transaction of the statement, so it is there afterwards only
     /// if that was committed.
     private static let mark = "#berrydb_measured"
+    private static let savepoint = "berrydb_measured"
 
     /// A trigger of SQL Server can end the transaction either way, and the
     /// server answers with error 3609 for both (observed on SQL Server 2022).
@@ -481,21 +505,48 @@ extension StatementMeasurement {
 
     /// Rolls the transaction back. Nil once its changes are known to be gone.
     private func undo(on session: Session, _ connection: any DriverConnection) async -> Unconfirmed? {
-        let transactions = session.dialect.transactions
-        if await transactions.hasEnded(asking: { connection.execute($0) }) {
-            guard marksTransaction(of: session) else { return nil }
-            switch await firstNumber(of: connection.execute("SELECT COUNT(OBJECT_ID('tempdb..\(Self.mark)'))")) {
-            case 0: return nil
-            case nil: return .refused("")
-            default: return .committed
-            }
-        }
+        let transactions = session.dialect.transactions, isMarked = marksTransaction(of: session)
+        var isWhole = false
         do {
-            try await Self.send(transactions.rollback ?? "ROLLBACK", on: connection)
-            return nil
+            if await !transactions.hasEnded(asking: { connection.execute($0) }) {
+                // Fails in a transaction that a trigger began after it had
+                // ended the first one. The server reports no error for such a
+                // trigger (observed on SQL Server 2022).
+                if isMarked, let toSavepoint = transactions.rollbackToSavepoint(Self.savepoint) {
+                    isWhole = (try? await Self.send(toSavepoint, on: connection)) != nil
+                }
+                try await Self.send(transactions.rollback ?? "ROLLBACK", on: connection)
+            }
+            if isMarked { return await outcome(isWhole: isWhole, on: connection) }
+            guard isWrite, session.config.driver == .mysql else { return nil }
+            return try await Self.keptChanges(on: connection).map(Unconfirmed.partly)
         } catch {
             return error.isLostConnection ? .connectionLost : .refused(QueryFailure(error).message)
         }
+    }
+
+    /// Without the savepoint the transaction ended before. After that a
+    /// trigger goes on, and what it does then stays
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/rollback-transaction-transact-sql#remarks).
+    /// The error does not tell whether it did something.
+    private func outcome(isWhole: Bool, on connection: any DriverConnection) async -> Unconfirmed? {
+        switch await firstNumber(of: connection.execute("SELECT COUNT(OBJECT_ID('tempdb..\(Self.mark)'))")) {
+        case 0: isWhole ? nil : .endedEarly
+        case nil: isWhole ? nil : .refused("")
+        default: .committed
+        }
+    }
+
+    /// What MySQL and MariaDB warn of after a ROLLBACK when tables without
+    /// transactions were changed too, as by a trigger. The rollback itself
+    /// succeeds
+    /// (https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html#error_er_warning_not_complete_rollback).
+    private static func keptChanges(on connection: any DriverConnection) async throws -> String? {
+        for try await event in connection.execute("SHOW WARNINGS") {
+            guard case .rows(let rows) = event else { continue }
+            for row in rows where row.count > 2 && row[1].displayString == "1196" { return row[2].displayString }
+        }
+        return nil
     }
 
     private func conclude(
@@ -512,7 +563,7 @@ extension StatementMeasurement {
             }
             guard error.isCancellation else { throw error }
             switch stop.reason {
-            case .user: throw MeasurementEnded.stopped
+            case .user: throw stop.wasSent ? MeasurementEnded.stopped : .neverSent
             case .timeLimit: throw MeasurementEnded.timeLimit(limit)
             // Somebody else ended it on the server.
             case .isOver, nil: throw error
@@ -524,11 +575,15 @@ extension StatementMeasurement {
         for try await _ in connection.execute(text) {}
     }
 
-    /// A new connection in the database the session is in.
-    private static func open(
-        for session: Session, within patience: Duration,
-        driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?
+    /// A new connection in the database the session is in, set up and with the
+    /// transaction begun. Closed again when `stop` was asked for meanwhile.
+    private func open(
+        for session: Session, stop: MeasurementStop, driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     ) async throws -> any DriverConnection {
+        var steps = setup + [begin(for: session)]
+        if marksTransaction(of: session) {
+            steps += ["CREATE TABLE \(Self.mark) (id int)", session.dialect.transactions.savepoint(Self.savepoint)].compactMap { $0 }
+        }
         let config = session.effectiveConfig
         let database = session.requiredDatabase
             ?? (session.connection as? any CurrentDatabaseAnnouncing)?.announcedDatabase
@@ -542,13 +597,17 @@ extension StatementMeasurement {
             do {
                 let current = (connection as? any CurrentDatabaseAnnouncing)?.announcedDatabase ?? config.database
                 if let database, database != current { try await connection.setDatabase(database) }
+                for step in steps {
+                    guard stop.reason == nil else { throw DriverError.cancelled }
+                    try await Self.send(step, on: connection)
+                }
             } catch {
                 await connection.close()
                 throw error
             }
             return connection
         }
-        guard let opened = await boundedAnswer(within: patience, of: { await opening.result }) else {
+        guard let opened = await boundedAnswer(within: Self.patience, of: { await opening.result }) else {
             Task { if case .success(let connection) = await opening.result { await connection.close() } }
             throw MeasurementEnded.noConnection
         }

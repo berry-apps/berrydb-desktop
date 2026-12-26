@@ -111,13 +111,15 @@ struct EditorMeasurementTests {
             presenter: Answers(isApproved: true)
         )
         try await until { await document.results.last?.plan?.work == .undoing(isWrite: true) }
+        // As a double click does. The second one does not end the reading.
+        document.stop()
         document.stop()
         let plan = try #require(try await finish(document).plan)
         guard case .plan? = plan.reading else {
             Issue.record("not read")
             return
         }
-        #expect(plan.warning?.title == "The server is still undoing the changes.")
+        #expect(plan.warning?.title == "The server had not finished undoing the changes.")
     }
 
     @Test func anErrorOfTheStatementSaysThatNothingIsLeft() async throws {
@@ -131,7 +133,7 @@ struct EditorMeasurementTests {
             try #require(document.measurementToReview), within: .seconds(60), on: plans.session, presenter: Answers(isApproved: true)
         )
         try await until { await !document.isRunning }
-        #expect(document.failedResult?.failure?.message == "duplicate key" && document.failedResult?.plan?.leftNoChanges == true)
+        #expect(document.failedResult?.failure?.message == "duplicate key" && document.failedResult?.plan?.isRolledBack == true)
     }
 
     /// Typed and not left, as it is when the button is clicked.
@@ -185,6 +187,27 @@ struct EditorMeasurementTests {
         #expect(document.failedResult == nil)
     }
 
+    /// Before the server has the statement there is nothing to undo.
+    @Test func stopBeforeTheStatementIsSentUndoesNothing() async throws {
+        let isBegun = FirstAnswer<Void>()
+        defer { isBegun.give(()) }
+        let side = RecordedConnection(matching: .contains, replies: [Self.plan]) { sql in
+            if sql == "BEGIN" { await isBegun.value() }
+        }
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = self.document(Self.write)
+        document.measure(on: plans.session)
+        try await until { await document.measurementToReview != nil }
+        document.measure(
+            try #require(document.measurementToReview), within: .seconds(3_600), on: plans.session,
+            presenter: Answers(isApproved: true)
+        )
+        try await until { side.statements == ["BEGIN"] }
+        document.stop()
+        #expect(document.results.last?.plan?.work == .measuring)
+        let notice = try #require(try await self.notice(finish(document)))
+        #expect(notice.title == "Stopped before the statement was measured." && notice.detail == "The statement did not run.")
+    }
+
     // MARK: Words
 
     private func measurement(isWrite: Bool, unseen: StatementMeasurement.Unseen = []) -> StatementMeasurement {
@@ -203,7 +226,8 @@ struct EditorMeasurementTests {
             MeasurementRefused.runsProcedure, MeasurementRefused.otherServer, MeasurementRefused.foreignTable("t"), MeasurementEnded.stopped,
             MeasurementEnded.timeLimit(.seconds(90)), MeasurementEnded.noConnection, MeasurementEnded.lost,
             MeasurementEnded.notUndone(.refused("no"), cause: "x"), MeasurementEnded.notUndone(.connectionLost, cause: nil),
-            MeasurementEnded.notUndone(.committed, cause: "x"), MeasurementEnded.notUndone(.notWaitedFor, cause: nil),
+            MeasurementEnded.notUndone(.committed, cause: "x"), MeasurementEnded.neverSent,
+            MeasurementEnded.notUndone(.endedEarly, cause: "x"), MeasurementEnded.notUndone(.partly("no"), cause: nil), MeasurementEnded.notUndone(.notWaitedFor, cause: nil),
         ]
         let english = try PlanPicture.bundle("en"), vietnamese = try PlanPicture.bundle("vi")
         for error in errors {
@@ -224,6 +248,11 @@ struct EditorMeasurementTests {
         #expect(notes[2].contains("locked"))
         #expect(zip(notes, MeasurementSheet.notes(on: write, bundle: vietnamese)).allSatisfy { $0 != $1 })
         #expect(MeasurementSheet.notes(on: measurement(isWrite: false)).count == 1)
+        let mySQL = StatementMeasurement(
+            statement: Self.write, isWrite: true, unseen: [], text: "EXPLAIN ANALYZE FORMAT=JSON " + Self.write, format: .mysqlJSON, setup: []
+        )
+        let more = [english, vietnamese].compactMap { MeasurementSheet.notes(on: mySQL, bundle: $0).last }
+        #expect(more.count == 2 && more[0].contains("how the rows are found") && more[0] != more[1])
     }
 
     // MARK: Pictures
@@ -259,6 +288,19 @@ struct EditorMeasurementTests {
             let warning = MeasurementNotice(.connectionLost)
             try await ViewSnapshot.write(
                 "measure-warning-\(Int(width))", size: NSSize(width: width, height: 80), MeasurementWarning(notice: warning)
+            )
+        }
+        // The warning stands above whatever became of the plan.
+        var plan = PlanResult(statement: Self.write, session: plans.session)
+        plan.warning = MeasurementNotice(.endedEarly)
+        for (name, reading) in [("steps", PlanResult.Reading.noSteps), ("stopped", .stopped)] {
+            plan.reading = reading
+            let buffer = ResultBuffer()
+            buffer.consume(AsyncThrowingStream { $0.finish() })
+            await buffer.waitUntilFinished()
+            try await ViewSnapshot.write(
+                "measure-warning-\(name)", size: NSSize(width: 560, height: 300),
+                PlanResultView(plan: plan, buffer: buffer, showsOriginal: false)
             )
         }
         for (name, server, engine) in [

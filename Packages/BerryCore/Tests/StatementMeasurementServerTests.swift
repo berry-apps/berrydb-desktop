@@ -117,8 +117,7 @@ struct StatementMeasurementServerTests {
             case .postgres: ("UPDATE \(place.table) SET amount = 1 / (id - 10)", "division by zero")
             default: ("UPDATE \(place.table) t JOIN \(place.other) o ON o.id = t.id SET t.id = 1", "Duplicate entry")
             }
-            // MySQL answers with a plan and drops the error, for which SHOW
-            // WARNINGS has nothing either (observed on 8.4.13).
+            // MySQL does not come to the change, so there is no error.
             if place.session.config.driver == .mysql,
                try await run("SELECT VERSION()", on: place.session).first?.first?.contains("MariaDB") == false {
                 _ = try await measure(failing, on: place.session)
@@ -126,33 +125,91 @@ struct StatementMeasurementServerTests {
                 #expect(left == "50")
                 return
             }
-            let error = await #expect(throws: DriverError.self) { try await measure(failing, on: place.session) }
-            #expect(error.map { QueryFailure($0).message.contains(message) } == true, "\(String(describing: error))")
+            let error = await #expect(throws: (any Error).self) { try await measure(failing, on: place.session) }
+            // SQL Server ends the transaction with this error, as it does when
+            // a trigger ended it.
+            if case MeasurementEnded.notUndone(.endedEarly, let cause?)? = error, place.session.config.driver == .sqlserver {
+                #expect(cause.contains(message))
+            } else {
+                #expect(error is DriverError && error.map { QueryFailure($0).message.contains(message) } == true, "\(String(describing: error))")
+            }
             let left = try await sum(place)
             #expect(left == "50")
         }
     }
 
-    /// Error 3609 comes whichever way the trigger ended the transaction.
+    /// What the tab says matches what is in the tables afterwards.
     @Test(arguments: TestServer.sqlServerFamily)
     func aTriggerThatEndsTheTransactionIsToldApart(server: TestServer) async throws {
         try await withPlace(on: server) { place in
-            func trigger(_ body: String) async throws {
+            let audit = place.table + "_a"
+            try await run("CREATE TABLE \(audit) (n INT)", on: place.session)
+            let note = "INSERT INTO \(audit) VALUES (1);"
+            for (body, expected, sum, notes) in [
+                (note, nil, "50", "0"),
+                ("BEGIN TRANSACTION; \(note)", nil, "50", "0"),
+                ("ROLLBACK;", Unconfirmed.endedEarly, "50", "0"),
+                ("ROLLBACK; \(note)", .endedEarly, "50", "1"),
+                ("ROLLBACK; \(note) THROW 50001, 'no', 1;", .endedEarly, "50", "1"),
+                ("ROLLBACK; \(note) BEGIN TRANSACTION;", .endedEarly, "50", "1"),
+                ("COMMIT;", .committed, "60", "0"),
+                ("COMMIT; BEGIN TRANSACTION; \(note)", .committed, "60", "0"),
+            ] {
                 try await run(
-                    "CREATE OR ALTER TRIGGER \(place.table)_tr ON \(place.table) AFTER UPDATE AS BEGIN \(body) END", on: place.session
+                    "CREATE OR ALTER TRIGGER \(place.table)_tr ON \(place.table) AFTER UPDATE AS BEGIN SET NOCOUNT ON; \(body) END",
+                    on: place.session
                 )
+                #expect(try await unconfirmed(after: place.write, on: place.session) == expected, "\(body)")
+                #expect(try await self.sum(place) == sum, "\(body)")
+                #expect(try await run("SELECT COUNT(*) FROM \(audit)", on: place.session) == [[notes]], "\(body)")
+                try await run("DROP TRIGGER \(place.table)_tr", on: place.session)
+                try await run("UPDATE \(place.table) SET amount = 5", on: place.session)
+                try await run("DELETE FROM \(audit)", on: place.session)
             }
-            try await trigger("ROLLBACK")
-            let error = await #expect(throws: DriverError.self) { try await measure(place.write, on: place.session) }
-            #expect(error.map { QueryFailure($0).message.contains("trigger") } == true, "\(String(describing: error))")
+            try await run("DROP TABLE \(audit)", on: place.session)
+        }
+    }
+
+    /// Nil also for a write that ended with an error of its own.
+    private func unconfirmed(after statement: String, on session: Session) async throws -> Unconfirmed? {
+        let measurement = try await StatementMeasurement.prepare(statement, on: session)
+        let authorization = try #require(await measurement.authorize(on: session, presenter: Approves()))
+        do {
+            return try await measurement.run(on: session, authorization: authorization).unconfirmed
+        } catch MeasurementEnded.notUndone(let unconfirmed, _) {
+            return unconfirmed
+        }
+    }
+
+    /// A trigger of a table with transactions writes to one without.
+    @Test(arguments: TestServer.mysqlFamily)
+    func whatATriggerKeepsAfterTheRollbackIsSaid(server: TestServer) async throws {
+        try await withPlace(on: server) { place in
+            let audit = place.table + "_a"
+            try await run("CREATE TABLE \(audit) (n INT) ENGINE=MyISAM", on: place.session)
+            try await run(
+                "CREATE TRIGGER \(place.table)_tr AFTER UPDATE ON \(place.table) FOR EACH ROW INSERT INTO \(audit) VALUES (1)",
+                on: place.session
+            )
+            let unconfirmed = try await unconfirmed(after: place.write, on: place.session)
+            let isMariaDB = try await run("SELECT VERSION()", on: place.session).first?.first?.contains("MariaDB") == true
+            if isMariaDB {
+                guard case .partly(let message)? = unconfirmed, !message.isEmpty else {
+                    Issue.record("\(String(describing: unconfirmed))")
+                    return
+                }
+            } else {
+                // The trigger is not fired. A change that is carried out shows
+                // that the server warns all the same.
+                #expect(unconfirmed == nil)
+                try await run("BEGIN", on: place.session)
+                try await run(place.write, on: place.session)
+                try await run("ROLLBACK", on: place.session)
+                #expect(try await run("SHOW WARNINGS", on: place.session).contains { $0.contains("1196") })
+            }
             #expect(try await sum(place) == "50")
-            try await trigger("COMMIT")
-            let ended = await #expect(throws: MeasurementEnded.self) { try await measure(place.write, on: place.session) }
-            guard case .notUndone(.committed, _?)? = ended else {
-                Issue.record("\(String(describing: ended))")
-                return
-            }
-            #expect(try await sum(place) == "60")
+            #expect(try await run("SELECT COUNT(*) FROM \(audit)", on: place.session) == [["10"]])
+            try await run("DROP TABLE \(audit)", on: place.session)
         }
     }
 
@@ -173,6 +230,8 @@ struct StatementMeasurementServerTests {
             try await until {
                 await OwnServerSessions.shared.roles(sessionID: session.id, profileID: nil).values.contains(.plan)
             }
+            // The server has it then, and the lock keeps it there.
+            try await until { stop.run.wasSent }
             stop.stop()
             await #expect(throws: MeasurementEnded.stopped) { _ = try await running.value }
 

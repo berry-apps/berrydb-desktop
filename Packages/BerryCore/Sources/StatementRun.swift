@@ -75,6 +75,10 @@ public final class StatementRun: Sendable {
 
     var wasSent: Bool { turn.wasSent }
 
+    /// Whether the server has not got the statement. After a stop it does not
+    /// get it any more either.
+    var isUnsent: Bool { state.withLock { $0.statement == nil } || turn.isUnsent }
+
     /// Stops the statement for a reader that does not wait for its end.
     func leave() {
         turn.cancel()

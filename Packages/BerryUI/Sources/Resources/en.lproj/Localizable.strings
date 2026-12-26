@@ -2237,7 +2237,7 @@
 "The server rolls back when a connection ends, but it did not confirm that. Check the data before you try again." = "The server rolls back when a connection ends, but it did not confirm that. Check the data before you try again.";
 "The statement was not tried again." = "The statement was not tried again.";
 "The server did not confirm that the changes were rolled back." = "The server did not confirm that the changes were rolled back.";
-"The connection was closed, which rolls them back as well. Check the data to be sure." = "The connection was closed, which rolls them back as well. Check the data to be sure.";
+"The connection was closed. That rolls back a transaction that is still open. Check the data to be sure." = "The connection was closed. That rolls back a transaction that is still open. Check the data to be sure.";
 "Only one statement at a time can be measured." = "Only one statement at a time can be measured.";
 "Only SELECT, INSERT, UPDATE, DELETE and MERGE can be measured." = "Only SELECT, INSERT, UPDATE, DELETE and MERGE can be measured.";
 "It already asks for a plan. Take that part out to measure the statement." = "It already asks for a plan. Take that part out to measure the statement.";
@@ -2319,7 +2319,7 @@
 "Unchanged" = "Unchanged";
 "Many joins or partitions make planning slow." = "Many joins or partitions make planning slow.";
 "These are estimates." = "These are estimates.";
-"The statement left no changes." = "The statement left no changes.";
+"Its changes to rows were rolled back." = "Its changes to rows were rolled back.";
 "Undoing the changes… %@" = "Undoing the changes… %@";
 "Ending the statement… %@" = "Ending the statement… %@";
 "This can take as long as the statement itself ran. The rows stay locked until then." = "This can take as long as the statement itself ran. The rows stay locked until then.";
@@ -2327,7 +2327,12 @@
 "The server finishes that by itself. Until then the rows stay locked." = "The server finishes that by itself. Until then the rows stay locked.";
 "A trigger committed the changes, so they were not rolled back." = "A trigger committed the changes, so they were not rolled back.";
 "Check the data, and undo the changes yourself if you do not want them." = "Check the data, and undo the changes yourself if you do not want them.";
-"The server is still undoing the changes." = "The server is still undoing the changes.";
+"The server had not finished undoing the changes." = "The server had not finished undoing the changes.";
+"The transaction ended before BerryDB rolled it back." = "The transaction ended before BerryDB rolled it back.";
+"The changes of the statement are undone. If a trigger changed something after that, it stays. Check the data to be sure." = "The changes of the statement are undone. If a trigger changed something after that, it stays. Check the data to be sure.";
+"Not all changes could be rolled back." = "Not all changes could be rolled back.";
+"A table without transactions keeps its changes, also those a trigger made. Check the data." = "A table without transactions keeps its changes, also those a trigger made. Check the data.";
+"MySQL measures how the rows are found. The time to change them, and an error in doing so, are not reported." = "MySQL measures how the rows are found. The time to change them, and an error in doing so, are not reported.";
 "The statement failed: %@" = "The statement failed: %@";
 "BerryDB cannot tell for certain what this statement does, so it does not run it to measure it." = "BerryDB cannot tell for certain what this statement does, so it does not run it to measure it.";
 "It runs a procedure or a text with EXEC, which can do more than a rollback undoes." = "It runs a procedure or a text with EXEC, which can do more than a rollback undoes.";

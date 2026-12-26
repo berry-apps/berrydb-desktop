@@ -29,9 +29,9 @@ struct PlanResult {
     var kept: KeptPlan?
     /// What is not known about the changes of the statement that was measured.
     var warning: MeasurementNotice?
-    /// Whether the statement failed while it was measured, and changed
-    /// nothing.
-    var leftNoChanges = false
+    /// Whether the statement failed while it was measured, and the server
+    /// confirmed the rollback.
+    var isRolledBack = false
     /// Whether measuring the statement is offered here.
     var canBeMeasured = false
 

@@ -179,12 +179,6 @@ private enum PlanText {
     private static let plannedLeads: Set<String> = [
         "SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "EXEC", "EXECUTE",
     ]
-    /// These hand a text to another data source
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/openquery-transact-sql),
-    /// and what that one does with it while the plan is made is not known. A
-    /// procedure called by a name of four parts is let through: SQL Server
-    /// 2022 plans the call without connecting to the linked server.
-    private static let remoteCalls: Set<String> = ["OPENQUERY", "OPENROWSET", "OPENDATASOURCE"]
 
     /// Refuses a text that holds more than one statement as any server reads
     /// it: the second one would run, not be planned. One that can be read in
@@ -226,7 +220,11 @@ private enum PlanText {
             if token.depth == 0, word == "EXEC" || word == "EXECUTE" { runsProcedure = true }
             let name = token.kind == .quotedIdentifier
                 ? SQLStatementClassifier.unquoted(token.text(in: source)).uppercased() : word
-            if let name, remoteCalls.contains(name) { throw PlanRequestRefused.readsAnotherServer }
+            // What the other data source does with the text while the plan is
+            // made is not known. A procedure called by a name of four parts is
+            // let through: SQL Server 2022 plans the call without connecting to
+            // the linked server.
+            if let name, SQLReadProof.remoteCalls.contains(name) { throw PlanRequestRefused.readsAnotherServer }
             // `EXEC ('…') AT linked_server`.
             if runsProcedure, word == "AT", token.depth == 0 { throw PlanRequestRefused.readsAnotherServer }
         }
