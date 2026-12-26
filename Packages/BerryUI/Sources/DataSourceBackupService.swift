@@ -107,13 +107,13 @@ enum DataSourceBackupService {
         enum Part: String, Codable { case structure, documents, other }
 
         var item: BackupDetails.Missing {
-            let name = switch part {
+            let title = switch part {
             case .structure: L("Indexes and settings of \(name)")
             case .documents: L("Documents of \(name)")
             case .other: "\(name), \(detail ?? "")"
             case nil: name
             }
-            return BackupDetails.Missing(name: name, reason: reason)
+            return BackupDetails.Missing(name: title, reason: reason)
         }
     }
 
@@ -326,11 +326,13 @@ enum DataSourceBackupService {
     }
 
     /// Why `entry` may not take the place of a collection: what would be
-    /// dropped could not be made again. Nil when it may.
-    static func replaceProblem(of entry: Entry, kind: DataSourceKind, missing: [Missing]) -> String? {
-        if let documents = missing.first(where: { $0.name == entry.name && $0.part == .documents }) { return documents.reason }
-        if entry.definition != nil || kind != .vector { return nil }
-        return entry.vectorSize == nil ? BundleError.noVectorSize.localizedDescription : nil
+    /// dropped is on the server only and could not be made again. Nil when it
+    /// may. A bundle of an earlier version has no definitions.
+    static func replaceProblem(of entry: Entry, missing: [Missing]) -> String? {
+        let lines = missing.filter { $0.name == entry.name }
+        if let documents = lines.first(where: { $0.part == .documents }) { return documents.reason }
+        guard entry.definition == nil || lines.contains(where: { $0.part == .structure }) else { return nil }
+        return L("The backup does not hold its indexes and settings, so the ones here would be lost for good. Restore it where there is no collection of this name.")
     }
 
     /// Whether replacing a collection drops the old one before the new one is
@@ -406,7 +408,7 @@ enum DataSourceBackupService {
         var restored: [(entry: Entry, file: URL)] = []
         for entry in entries {
             let file = bundleURL.appendingPathComponent(manifest.file(of: entry))
-            let problem = replaceProblem(of: entry, kind: session.kind, missing: manifest.missing ?? [])
+            let problem = replaceProblem(of: entry, missing: manifest.missing ?? [])
             if choice(for: entry) == .skip {
                 result.skipped += 1
             } else if !FileManager.default.fileExists(atPath: file.path) {

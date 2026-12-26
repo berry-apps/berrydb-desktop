@@ -46,7 +46,7 @@ struct BundleRestoreChoices {
 
     /// Why the bundle cannot take the place of what is there.
     func replaceProblem(of entry: DataSourceBackupService.Entry) -> String? {
-        DataSourceBackupService.replaceProblem(of: entry, kind: kind, missing: missing)
+        DataSourceBackupService.replaceProblem(of: entry, missing: missing)
     }
 
     /// What the copy of a collection will lack.
@@ -66,12 +66,14 @@ struct BundleRestoreChoices {
             return names.count > 5 ? first + " " + L("and \(names.count - 5) more") : first
         }
         let replaced = names(.replace), added = names(.add)
+        let lost = missing.filter { $0.part == .other && replaced.contains($0.name) }.map(\.item.name)
         let dropsFirst = entries.contains { choices[$0.name] == .replace && DataSourceBackupService.dropsFirst($0, kind: kind) }
         var lines: [String] = []
         if !replaced.isEmpty { lines.append(L("Drop with everything in them: \(list(replaced))")) }
         if !replaced.isEmpty, dropsFirst {
             lines.append(L("They are dropped before the new ones are filled. If the restore is cut off then, their data is gone."))
         }
+        if !lost.isEmpty { lines.append(L("Lost for good, because the backup does not hold it: \(list(lost))")) }
         if !added.isEmpty { lines.append(L("Add documents to: \(list(added))")) }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }

@@ -2296,7 +2296,7 @@
 "The earlier backup stays until the new one is complete, and is then moved to the Trash. On a disk without a Trash it is deleted." = "Backup cũ được giữ đến khi backup mới hoàn tất, sau đó chuyển vào Thùng rác. Trên ổ đĩa không có Thùng rác, backup cũ bị xoá.";
 "Another session has locked a table, as while it changes it. Nothing was written. Try again when it is done." = "Một phiên khác đang khoá một bảng, ví dụ khi đang sửa bảng đó. Chưa ghi gì. Hãy thử lại khi phiên đó xong.";
 "Others can read and write meanwhile, but emptying, changing or dropping a table waits until the backup is done." = "Trong lúc đó, nơi khác vẫn đọc và ghi được; lệnh làm trống, sửa hoặc xoá bảng phải chờ đến khi backup xong.";
-"and %lld more" = "và %lld collection khác";
+"and %lld more" = "và %lld mục khác";
 "Drop with everything in them: %@" = "Xoá cùng mọi dữ liệu bên trong: %@";
 "Add documents to: %@" = "Thêm tài liệu vào: %@";
 "Replace drops the old collection before the new one is filled. If the restore is cut off then, the old data is gone." = "“Thay thế” xoá collection cũ trước khi ghi dữ liệu vào collection mới. Nếu lượt khôi phục bị ngắt lúc đó, dữ liệu cũ sẽ mất.";
@@ -2304,6 +2304,8 @@
 "A view or a time series is dropped first; if the restore is cut off then, its data is gone." = "View và time series bị xoá trước; nếu lượt khôi phục bị ngắt lúc đó, dữ liệu của chúng sẽ mất.";
 "Every collection is skipped, so there is nothing to restore." = "Mọi collection đều bị bỏ qua, nên không có gì để khôi phục.";
 "It cannot be replaced. %@" = "Không thể thay thế. %@";
+"The backup does not hold its indexes and settings, so the ones here would be lost for good. Restore it where there is no collection of this name." = "Backup không có chỉ mục và thiết lập của collection này, nên những gì đang có ở đây sẽ mất hẳn. Hãy khôi phục vào nơi chưa có collection cùng tên.";
+"Lost for good, because the backup does not hold it: %@" = "Mất hẳn, vì backup không có: %@";
 "The collection that is there was kept. %@" = "Collection đang có được giữ nguyên. %@";
 "Not every document of the backup was accepted." = "Máy chủ không nhận hết tài liệu của backup.";
 "This unfinished copy could not be removed." = "Không xoá được bản sao dở dang này.";

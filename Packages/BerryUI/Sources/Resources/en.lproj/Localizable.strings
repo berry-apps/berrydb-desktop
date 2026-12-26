@@ -2304,6 +2304,8 @@
 "A view or a time series is dropped first; if the restore is cut off then, its data is gone." = "A view or a time series is dropped first; if the restore is cut off then, its data is gone.";
 "Every collection is skipped, so there is nothing to restore." = "Every collection is skipped, so there is nothing to restore.";
 "It cannot be replaced. %@" = "It cannot be replaced. %@";
+"The backup does not hold its indexes and settings, so the ones here would be lost for good. Restore it where there is no collection of this name." = "The backup does not hold its indexes and settings, so the ones here would be lost for good. Restore it where there is no collection of this name.";
+"Lost for good, because the backup does not hold it: %@" = "Lost for good, because the backup does not hold it: %@";
 "The collection that is there was kept. %@" = "The collection that is there was kept. %@";
 "Not every document of the backup was accepted." = "Not every document of the backup was accepted.";
 "This unfinished copy could not be removed." = "This unfinished copy could not be removed.";
