@@ -75,11 +75,17 @@ struct KeyValueCommandPreviewTests {
             "HSET h f \"\"\n# HPEXPIREAT h <expiry> FIELDS 1 f, if the field has an expiry"
         ),
         (.sortedSetScore(key: "z", member: "m", score: 2, expected: 1), "ZADD z XX 2.0 m"),
-        (.expireAt(key: "k", date: Date(timeIntervalSince1970: 1_800_000_000)), "EXPIREAT k 1800000000"),
         (.persist(key: "k"), "PERSIST k"),
     ])
     func aChangeOfWhatIsThere(_ change: KeyValueChangeSet, _ command: String) {
         #expect(KeyValueCommandPreview.render(change) == command)
+    }
+
+    /// The number alone says nothing to a person.
+    @Test func aMomentIsAlsoWrittenAsADate() {
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let lines = KeyValueCommandPreview.render(.expireAt(key: "k", date: date)).split(separator: "\n").map(String.init)
+        #expect(lines == ["EXPIREAT k 1800000000", "# " + date.formatted(date: .abbreviated, time: .standard)])
     }
 
     @Test func aNameWithSpacesAndBytesThatAreNoTextIsQuoted() {

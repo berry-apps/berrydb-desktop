@@ -20,7 +20,8 @@ enum KeyValueCommandPreview {
         case .expire(let key, let ttl):
             return command("EXPIRE", key, "\(Int(ttl))")
         case .expireAt(let key, let date):
-            return command("EXPIREAT", key, "\(Int(date.timeIntervalSince1970))")
+            let moment = date.formatted(date: .abbreviated, time: .standard)
+            return command("EXPIREAT", key, "\(Int(date.timeIntervalSince1970))") + "\n# \(moment)"
         case .persist(let key):
             return command("PERSIST", key)
         case .hashFieldSet(let key, let field, let value):

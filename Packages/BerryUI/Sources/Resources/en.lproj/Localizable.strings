@@ -2980,7 +2980,7 @@
 "After" = "After";
 "At" = "At";
 "Never" = "Never";
-"Seconds" = "Seconds";
+"Unit" = "Unit";
 "Set" = "Set";
 "The key stays until it is deleted." = "The key stays until it is deleted.";
 "Enter a time to come. At a time that is over, the server deletes the key." = "Enter a time to come. At a time that is over, the server deletes the key.";
@@ -3008,6 +3008,9 @@
 "a closing } is missing" = "a closing } is missing";
 "the document has ended before this" = "the document has ended before this";
 "seconds" = "seconds";
+"minutes" = "minutes";
+"hours" = "hours";
+"days" = "days";
 
 /* The tree of keys and the scan */
 "Tree" = "Tree";
@@ -3030,6 +3033,7 @@
 "closed" = "closed";
 "Measure Memory" = "Measure Memory";
 "Asks the server how much memory each of the scanned keys takes" = "Asks the server how much memory each of the scanned keys takes";
+"With this pattern a folder cannot be scanned by itself." = "With this pattern a folder cannot be scanned by itself.";
 "%@ in %@ keys" = "%@ in %@ keys";
 "%@ in %@ of %@ keys" = "%@ in %@ of %@ keys";
 "MEMORY USAGE did not work: %@" = "MEMORY USAGE did not work: %@";

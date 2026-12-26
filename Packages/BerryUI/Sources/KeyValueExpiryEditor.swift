@@ -57,20 +57,38 @@ struct KeyValueExpiryButton: View {
 struct KeyValueExpiryEditor: View {
     enum Choice: Hashable { case after, at, never }
 
+    /// By the seconds it has.
+    enum TimeUnit: Int, CaseIterable {
+        case seconds = 1, minutes = 60, hours = 3600, days = 86_400
+
+        var title: String {
+            switch self {
+            case .seconds: L("seconds")
+            case .minutes: L("minutes")
+            case .hours: L("hours")
+            case .days: L("days")
+            }
+        }
+    }
+
     let model: KeyValueDetailModel
     let onClose: () -> Void
 
     @State private var choice = Choice.after
-    @State private var seconds = ""
+    @State private var amount = ""
+    @State private var unit = TimeUnit.seconds
     @State private var moment = Date.now.addingTimeInterval(3600)
 
     /// Nil when the time is over already: the server would delete the key.
     nonisolated static func change(
-        _ choice: Choice, key: KeyValueBytes, seconds: String, moment: Date, now: Date = .now
+        _ choice: Choice, key: KeyValueBytes, amount: String, unit: TimeUnit, moment: Date, now: Date = .now
     ) -> KeyValueChangeSet? {
         switch choice {
         case .after:
-            guard let time = NewKeyValueSheet.seconds(seconds), time >= 1 else { return nil }
+            guard let number = NewKeyValueSheet.seconds(amount) else { return nil }
+            let time = number * Double(unit.rawValue)
+            // The command takes a whole number.
+            guard time >= 1, Int(exactly: time.rounded(.towardZero)) != nil else { return nil }
             return .expire(key: key, ttl: time)
         case .at:
             guard moment.timeIntervalSince(now) >= 1 else { return nil }
@@ -81,7 +99,7 @@ struct KeyValueExpiryEditor: View {
     }
 
     var body: some View {
-        let change = Self.change(choice, key: model.key, seconds: seconds, moment: moment)
+        let change = Self.change(choice, key: model.key, amount: amount, unit: unit, moment: moment)
         VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
             Picker(L("Expires"), selection: $choice) {
                 Text(L("After")).tag(Choice.after)
@@ -93,8 +111,12 @@ struct KeyValueExpiryEditor: View {
             switch choice {
             case .after:
                 HStack {
-                    TextField(L("Seconds"), text: $seconds).textFieldStyle(.roundedBorder).frame(width: 120)
-                    Text(L("seconds")).foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField(L("Time"), text: $amount).textFieldStyle(.roundedBorder).frame(width: 120)
+                    Picker(L("Unit"), selection: $unit) {
+                        ForEach(TimeUnit.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 }
             case .at:
                 DatePicker(L("At"), selection: $moment).labelsHidden()
@@ -125,10 +147,10 @@ struct KeyValueExpiryEditor: View {
         .frame(width: 320)
         .onAppear {
             if let end = model.expiresAt {
-                seconds = String(Int(max(end.timeIntervalSinceNow, 1).rounded(.up)))
+                amount = String(Int(max(end.timeIntervalSinceNow, 1).rounded(.up)))
                 moment = end
             } else {
-                seconds = "3600"
+                (amount, unit) = ("1", .hours)
             }
         }
     }

@@ -2980,7 +2980,7 @@
 "After" = "Sau";
 "At" = "Vào lúc";
 "Never" = "Không bao giờ";
-"Seconds" = "Số giây";
+"Unit" = "Đơn vị";
 "Set" = "Đặt";
 "The key stays until it is deleted." = "Key còn đó cho đến khi bị xóa.";
 "Enter a time to come. At a time that is over, the server deletes the key." = "Nhập một thời điểm trong tương lai. Với thời điểm đã qua, máy chủ sẽ xóa key.";
@@ -3008,6 +3008,9 @@
 "a closing } is missing" = "thiếu dấu } đóng";
 "the document has ended before this" = "tài liệu đã kết thúc trước chỗ này";
 "seconds" = "giây";
+"minutes" = "phút";
+"hours" = "giờ";
+"days" = "ngày";
 
 /* The tree of keys and the scan */
 "Tree" = "Cây";
@@ -3030,6 +3033,7 @@
 "closed" = "đang đóng";
 "Measure Memory" = "Đo bộ nhớ";
 "Asks the server how much memory each of the scanned keys takes" = "Hỏi máy chủ mỗi key đã quét chiếm bao nhiêu bộ nhớ";
+"With this pattern a folder cannot be scanned by itself." = "Với mẫu này thì không quét riêng một thư mục được.";
 "%@ in %@ keys" = "%@ trong %@ key";
 "%@ in %@ of %@ keys" = "%@ trong %@ trên %@ key";
 "MEMORY USAGE did not work: %@" = "Không chạy được MEMORY USAGE: %@";

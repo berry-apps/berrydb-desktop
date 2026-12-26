@@ -450,11 +450,16 @@ struct KeyValueDetailTests {
 
     @Test func anExpiryOfNowOrBeforeIsNotOffered() {
         let now = Date(timeIntervalSince1970: 1000)
-        func change(_ choice: KeyValueExpiryEditor.Choice, _ seconds: String = "", at moment: Double = 0) -> KeyValueChangeSet? {
-            KeyValueExpiryEditor.change(choice, key: "k", seconds: seconds, moment: Date(timeIntervalSince1970: moment), now: now)
+        func change(
+            _ choice: KeyValueExpiryEditor.Choice, _ amount: String = "", _ unit: KeyValueExpiryEditor.TimeUnit = .seconds, at moment: Double = 0
+        ) -> KeyValueChangeSet? {
+            KeyValueExpiryEditor.change(choice, key: "k", amount: amount, unit: unit, moment: Date(timeIntervalSince1970: moment), now: now)
         }
         for text in ["0", "-5", "0.5", "", "soon"] { #expect(change(.after, text) == nil) }
         #expect(change(.after, "90") == .expire(key: "k", ttl: 90))
+        #expect(change(.after, "1.5", .hours) == .expire(key: "k", ttl: 5400))
+        #expect(change(.after, "7", .days) == .expire(key: "k", ttl: 604_800))
+        #expect(change(.after, "9000000000000000000", .days) == nil, "more than the command can say")
         #expect(change(.at, at: 1000) == nil)
         #expect(change(.at, at: 2000) == .expireAt(key: "k", date: Date(timeIntervalSince1970: 2000)))
         #expect(change(.never) == .persist(key: "k"))

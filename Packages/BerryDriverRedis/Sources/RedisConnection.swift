@@ -57,7 +57,7 @@ public actor RedisConnection: KeyValueConnection {
         // without shortening the breaker that an open session relies on to
         // ride out a brief outage.
         do {
-            try await ping(client, within: connectTimeout, stopping: runTask) { await refusal(at: address, single) }
+            try await ping(client, within: connectTimeout, stopping: runTask) { await Self.refusal(at: address, single) }
             // The client sends SELECT itself on every connection it opens and
             // ignores the reply (valkey-swift 1.4.0, ValkeyChannelHandler.swift),
             // so with a number the server refuses it stays on database 0

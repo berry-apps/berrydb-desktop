@@ -153,8 +153,13 @@ private struct KeySelectionBar: View {
             Button(L("Measure Memory")) { Task { await model.measure(selection) } }
                 .help(L("Asks the server how much memory each of the scanned keys takes"))
         }
-        if case .folder(let folder) = selection, !isComplete, !model.isScanning, model.pattern(for: folder) != nil {
-            Button(L("Scan This Folder")) { Task { await model.scanFolder(folder) } }
+        if case .folder(let folder) = selection, !isComplete, !model.isScanning {
+            if model.pattern(for: folder) != nil {
+                Button(L("Scan This Folder")) { Task { await model.scanFolder(folder) } }
+            } else {
+                Text(L("With this pattern a folder cannot be scanned by itself."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
