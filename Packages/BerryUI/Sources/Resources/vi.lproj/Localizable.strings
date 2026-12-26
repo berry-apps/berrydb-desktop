@@ -2636,6 +2636,7 @@
 "Stopped. The changes were rolled back." = "Đã dừng. Các thay đổi đã được hoàn tác.";
 "Stopped before the statement was measured." = "Đã dừng trước khi đo xong câu lệnh.";
 "Stopped at the time limit of %@." = "Đã dừng vì hết giới hạn %@.";
+"Explain shows the plan without running the statement. With a narrower filter the statement may finish in time." = "Explain hiển thị kế hoạch mà không chạy câu lệnh. Với bộ lọc hẹp hơn, câu lệnh có thể chạy xong kịp.";
 "The changes were rolled back." = "Các thay đổi đã được hoàn tác.";
 "No connection could be opened for the measurement." = "Không mở được kết nối để đo.";
 "The statement did not run." = "Câu lệnh chưa chạy.";

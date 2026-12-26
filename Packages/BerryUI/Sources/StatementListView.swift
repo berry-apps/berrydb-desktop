@@ -87,7 +87,8 @@ struct StatementListView: View {
             }
             if listing.isPaused {
                 notice(
-                    L("The \(source) is read-only now, so the latest runs are not in this list. It may be full. An administrator can give it more space."), symbol: "pause.circle", color: .orange
+                    L("The \(source) is read-only now, so the latest runs are not in this list. It may be full. An administrator can give it more space."),
+                    symbol: "pause.circle", color: .orange
                 ) {}
             }
         }

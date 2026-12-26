@@ -160,7 +160,10 @@ struct MongoPlanViewTests {
             Issue.record("no notice")
             return
         }
-        #expect(notice.isAtLimit)
+        #expect(notice.isAtLimit && notice.detail != nil)
+        #expect(state.hasText)
+        state.text = " \n"
+        #expect(!state.hasText)
     }
 
     @Test func stopEndsWaiting() async {

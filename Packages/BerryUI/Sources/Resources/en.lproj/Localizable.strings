@@ -2636,6 +2636,7 @@
 "Stopped. The changes were rolled back." = "Stopped. The changes were rolled back.";
 "Stopped before the statement was measured." = "Stopped before the statement was measured.";
 "Stopped at the time limit of %@." = "Stopped at the time limit of %@.";
+"Explain shows the plan without running the statement. With a narrower filter the statement may finish in time." = "Explain shows the plan without running the statement. With a narrower filter the statement may finish in time.";
 "The changes were rolled back." = "The changes were rolled back.";
 "No connection could be opened for the measurement." = "No connection could be opened for the measurement.";
 "The statement did not run." = "The statement did not run.";

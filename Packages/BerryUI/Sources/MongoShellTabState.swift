@@ -208,6 +208,8 @@ public final class MongoShellTabState: Identifiable {
         return DataSourceWriteGate.operations(for: query, on: session).isEmpty ? nil : .mayWrite
     }
 
+    var hasText: Bool { text.contains { !$0.isWhitespace } }
+
     /// Why the statement at the cursor is not offered to be measured. This is
     /// asked at every key press, so a long text and one without an aggregation
     /// are not looked into. `explain` asks again.
@@ -263,7 +265,8 @@ public final class MongoShellTabState: Identifiable {
                 events = [.columns(raw.columns), .rows(raw.rows)]
                 reading = await PlanResult.read(raw, statement: script, objects: [], driver: .mongodb)
             } catch ExplainEnded.timeLimit(let limit) {
-                if let notice = MeasurementNotice(MeasurementEnded.timeLimit(limit), of: nil, engine: engine) {
+                if var notice = MeasurementNotice(MeasurementEnded.timeLimit(limit), of: nil, engine: engine) {
+                    notice.detail = L("Explain shows the plan without running the statement. With a narrower filter the statement may finish in time.")
                     reading = .notMeasured(notice)
                 }
             } catch {

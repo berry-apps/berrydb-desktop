@@ -129,11 +129,11 @@ private struct MongoPlanButtons: View {
         button(L("Explain"), "chart.bar.doc.horizontal", .command, help: Text(L("Explain")) + Text(verbatim: "  ⌘E")) {
             state.explain(on: session)
         }
-        .disabled(state.isRunning)
+        .disabled(state.isRunning || !state.hasText)
         button(L("Run and Measure"), "stopwatch", [.command, .option], help: measureHelp(refusal)) {
             state.explain(on: session, measuring: MongoShellTabState.measureLimit)
         }
-        .disabled(state.isRunning || refusal != nil)
+        .disabled(state.isRunning || !state.hasText || refusal != nil)
     }
 
     private func measureHelp(_ refusal: MongoShellTabState.MeasureRefusal?) -> Text {
