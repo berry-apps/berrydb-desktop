@@ -145,6 +145,22 @@ struct EditorParameterTests {
         #expect(parameters.inputs[":a"]?.text == "y")
     }
 
+    /// An open quote or a lost connection hides the places for a while.
+    @Test func bareValuesComeBackWithTheirPlaces() {
+        let parameters = EditorParameters()
+        let text = "SELECT ?, ?"
+        parameters.show(EditorParameters.places(in: text, driver: .sqlite))
+        let filled = ["?1": ParameterInput(text: "x"), "?2": ParameterInput(text: "y")]
+        parameters.inputs = filled
+        let edits: [(String, DriverID?)] = [("SELECT ', ?", .sqlite), (text, nil), ("SELECT ?, ?, ?", .sqlite)]
+        for (passing, driver) in edits {
+            parameters.show(EditorParameters.places(in: passing, driver: driver))
+            #expect(parameters.inputs.isEmpty, "\(passing)")
+            parameters.show(EditorParameters.places(in: text, driver: .sqlite))
+            #expect(parameters.inputs == filled, "\(passing)")
+        }
+    }
+
     /// The list of tables is read again after a run that changed it.
     @Test func aRunWithValuesCanChangeTheSchema() async throws {
         try await withSession { session in

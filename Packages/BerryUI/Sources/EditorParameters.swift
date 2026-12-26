@@ -19,6 +19,8 @@ final class EditorParameters {
     /// The field the keyboard goes to after such a run.
     var fieldToFill: String?
     @ObservationIgnored private var bareCount = 0
+    /// The values for the bare `?` of a text, by how many it has.
+    @ObservationIgnored private var bareInputs: [Int: [String: ParameterInput]] = [:]
 
     /// What a run is sent with, taken when it starts.
     struct Values: Sendable {
@@ -51,10 +53,15 @@ final class EditorParameters {
 
     func show(_ places: Places) {
         if places.names != names { names = places.names }
-        // Another `?` in the text can have moved each value to the next one.
+        // Another `?` in the text can have moved each value to the next one,
+        // so the values are shown again only beside as many as before.
         if places.bareCount != bareCount {
+            let bare = inputs.filter { Places.isBare($0.key) }
+            bareInputs[bareCount] = bare.isEmpty ? nil : bare
             bareCount = places.bareCount
-            inputs = inputs.filter { !Places.isBare($0.key) }
+            var shown = inputs.filter { !Places.isBare($0.key) }
+            for (name, input) in bareInputs[bareCount] ?? [:] { shown[name] = input }
+            inputs = shown
         }
     }
 
