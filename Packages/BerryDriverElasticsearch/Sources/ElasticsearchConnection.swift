@@ -56,7 +56,9 @@ public actor ElasticsearchConnection: DataSourceConnection {
         for (alias, _) in (definition["aliases"] ?? .null).fields {
             do {
                 if let owner = try await client.indexes(withAlias: alias).first { inUse.append(.aliasInUse(alias, by: owner)) }
-            } catch DataSourceError.notAllowed(let reason) {
+            } catch DataSourceError.notAllowed(let reason), DataSourceError.queryFailed(let reason) {
+                // The index is worth more than its alias, which can be set
+                // later.
                 inUse.append(RefusedSetting(name: "aliases." + alias, reason: reason))
             }
         }

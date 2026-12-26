@@ -23,9 +23,24 @@ private actor CollectionStore: DataSourceConnection {
         func inferredSchema(of collection: CollectionRef, sampleSize: Int) async throws -> [String: String] { [:] }
     }
 
+    /// What goes wrong with a collection that is no unfinished copy.
+    enum Fault {
+        /// A drop is carried out after the app has given up on the answer.
+        case dropIsLate
+        /// It is made, and the answer does not arrive.
+        case createIsNotAnswered
+        /// Another program has made one by that name since the drop.
+        case nameIsTaken
+        /// From the first document on nothing is answered.
+        case goesAwayAtInsert
+    }
+
     nonisolated let id = UUID()
     private(set) var collections: [String: Collection]
     private(set) var dropped: [String] = []
+    /// The documents it was asked to take.
+    private(set) var inserts = 0
+    private let faults: Set<Fault>
     private let refusing: Set<String>
     private let forbidden: Set<String>
     private let withoutSettings: Set<String>
@@ -43,9 +58,10 @@ private actor CollectionStore: DataSourceConnection {
     init(
         _ collections: [String: Collection] = [:], refusing: Set<String> = [], forbidden: Set<String> = [],
         createsNothing: Bool = false, losesTheAnswer: Bool = false, staysSilent: Bool = false, isStoppedAtCreate: Bool = false,
-        lacking: [String: RefusedSetting] = [:], withoutSettings: Set<String> = []
+        lacking: [String: RefusedSetting] = [:], withoutSettings: Set<String> = [], faults: Set<Fault> = []
     ) {
         self.withoutSettings = withoutSettings
+        self.faults = faults
         self.staysSilent = staysSilent
         self.isStoppedAtCreate = isStoppedAtCreate
         self.lacking = lacking
@@ -54,6 +70,10 @@ private actor CollectionStore: DataSourceConnection {
         self.collections = collections
         self.refusing = refusing
         self.forbidden = forbidden
+    }
+
+    private func has(_ fault: Fault, at collection: String) -> Bool {
+        faults.contains(fault) && !collection.contains("-berry-restore-")
     }
 
     func listCollections() async throws -> [CollectionRef] {
@@ -87,8 +107,13 @@ private actor CollectionStore: DataSourceConnection {
         guard collections[collection] == nil else { throw DataSourceError.queryFailed("it exists") }
         if createsNothing { throw DataSourceError.queryFailed("too many collections") }
         if isStoppedAtCreate { withUnsafeCurrentTask { $0?.cancel() } }
+        if has(.nameIsTaken, at: collection) {
+            collections[collection] = Collection(definition: .object([("special", .bool(false))]))
+            throw DataSourceError.queryFailed("it exists")
+        }
         let taken = definition.fields.filter { !refusing.contains($0.0) }
         collections[collection] = Collection(definition: .object(taken))
+        if has(.createIsNotAnswered, at: collection) { throw DataSourceError.connectionLost("cut") }
         return definition.fields.filter { refusing.contains($0.0) }.map { RefusedSetting(name: $0.0, reason: "no such setting") }
     }
 
@@ -99,6 +124,7 @@ private actor CollectionStore: DataSourceConnection {
     }
 
     func replace(_ collection: String, with other: String) async throws {
+        if has(.dropIsLate, at: collection) { throw DataSourceError.connectionLost("cut") }
         guard let filled = collections.removeValue(forKey: other) else { throw DataSourceError.queryFailed("no \(other)") }
         collections[collection] = filled
         try answerDrop(of: collection)
@@ -130,9 +156,13 @@ private actor CollectionStore: DataSourceConnection {
     func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
         switch change {
         case .insert(let name, let document):
+            inserts += 1
+            if faults.contains(.goesAwayAtInsert) { isSilent = true }
+            if isSilent { throw DataSourceError.connectionLost("cut") }
             if document["reject"] != nil { throw DataSourceError.queryFailed("refused") }
             collections[name, default: Collection()].documents.append(document)
         case .dropCollection(let name):
+            if has(.dropIsLate, at: name) { throw DataSourceError.connectionLost("cut") }
             collections[name] = nil
             try answerDrop(of: name)
         default: throw DataSourceError.unsupported("this change")
@@ -419,6 +449,67 @@ struct BundleRestoreTests {
             #expect(await store.dropped.contains("users"))
             #expect(!result.isClean && result.stopped?.contains("users") == true)
             #expect(!result.failures.contains { $0.hasPrefix("users:") }, "\(result.failures)")
+        }
+    }
+
+    /// The collection is there when the app asks, and gone a moment later.
+    @Test(arguments: [DataSourceKind.document, .search])
+    func aDropThatCanStillHappenIsNotCalledKept(kind: DataSourceKind) async throws {
+        let source = CollectionStore(["users": .init(definition: Self.settings, documents: [Self.ann])])
+        try await withBundle(of: source, kind: kind) { bundle in
+            let old = CollectionStore.Collection(documents: [Self.bob]), store = CollectionStore(["users": old], faults: [.dropIsLate])
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false, kind: kind), from: bundle,
+                existing: ["users": .replace], presenter: GateTestPrompter(.approve)
+            )
+            #expect(await store.collections == ["users": old])
+            #expect(result.stopped?.contains("users") == true && result.collections == 0 && result.documents == 0)
+            #expect(result.failures.isEmpty, "\(result.failures)")
+        }
+    }
+
+    /// After the drop its documents are in the backup only, so they are not
+    /// given up because one answer is missing.
+    @Test func aCollectionWhoseCreationIsNotAnsweredIsFilled() async throws {
+        let source = CollectionStore(["users": .init(definition: Self.settings, documents: [Self.ann])])
+        try await withBundle(of: source, kind: .search) { bundle in
+            let store = CollectionStore(["users": .init(documents: [Self.bob])], faults: [.createIsNotAnswered])
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false, kind: .search), from: bundle,
+                existing: ["users": .replace], presenter: GateTestPrompter(.approve)
+            )
+            #expect(result == DataSourceBackupService.RestoreResult(collections: 1, documents: 1))
+            #expect(await store.collections["users"]?.documents.count == 1)
+        }
+    }
+
+    /// Elasticsearch makes an index by itself when a program writes to a name
+    /// that has none.
+    @Test func aCollectionThatAnotherProgramMadeIsNotFilled() async throws {
+        let source = CollectionStore(["users": .init(definition: Self.settings, documents: [Self.ann])])
+        try await withBundle(of: source, kind: .search) { bundle in
+            let store = CollectionStore(["users": .init(documents: [Self.bob])], faults: [.nameIsTaken])
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false, kind: .search), from: bundle,
+                existing: ["users": .replace], presenter: GateTestPrompter(.approve)
+            )
+            #expect(result.lost == ["users"] && result.failed == 1 && result.collections == 0)
+            #expect(await store.inserts == 0)
+        }
+    }
+
+    /// Each document that is left would fail after a wait of its own.
+    @Test(arguments: [DataSourceKind.document, .search])
+    func aServerThatIsGoneEndsTheRestore(kind: DataSourceKind) async throws {
+        let full = CollectionStore.Collection(definition: Self.settings, documents: [Self.ann, Self.bob])
+        try await withBundle(of: CollectionStore(["users": full, "visits": full]), kind: kind) { bundle in
+            let store = CollectionStore(faults: [.goesAwayAtInsert])
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false, kind: kind), from: bundle, presenter: nil
+            )
+            #expect(await store.inserts == 1)
+            #expect(await Set(store.collections.keys) == ["users"])
+            #expect(result.failed == 1 && result.stopped != nil)
         }
     }
 

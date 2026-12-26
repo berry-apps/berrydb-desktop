@@ -462,16 +462,21 @@ enum DataSourceBackupService {
             try await DataSourceWriteGate.changeForBundle(on: session, authorization: authorization, change)
         }
 
+        /// In a task of its own, so that it also runs when the restore was
+        /// stopped. Stopping it on its way would leave open whether the server
+        /// carries it out.
         func drop(_ collection: String, isReplaced: Bool) async throws {
-            try await DataSourceWriteGate.dropForBundle(collection, isReplaced: isReplaced, on: session, authorization: authorization)
+            try await Task {
+                try await DataSourceWriteGate.dropForBundle(collection, isReplaced: isReplaced, on: session, authorization: authorization)
+            }.value
         }
 
-        /// Runs also when the restore was stopped, and says what stays when
-        /// the server does not answer.
+        /// Says what stays when the server does not answer.
         func removeScratch(_ collection: String, _ result: inout RestoreResult) async {
-            let removal = Task { try await drop(collection, isReplaced: false) }
-            guard case .failure = await removal.result, await has(collection) != false else { return }
-            result.recordFailure(collection: collection, reason: L("This unfinished copy could not be removed."))
+            do { try await drop(collection, isReplaced: false) } catch {
+                guard await has(collection) != false else { return }
+                result.recordFailure(collection: collection, reason: L("This unfinished copy could not be removed."))
+            }
         }
 
         /// Nil when the server does not say.
@@ -479,12 +484,34 @@ enum DataSourceBackupService {
             let names = try? await Task { try await session.connection.listCollections().map(\.name) }.value
             return names?.contains(collection)
         }
+
+        /// Nil when there is none or the server does not say.
+        func definition(of collection: String) async -> BerryDocument? {
+            try? await Task { try await session.connection.definition(of: collection) }.value
+        }
+
+        /// Throws `error` when the server does not answer any more. What is
+        /// left would fail as well, each document after a wait of its own.
+        func goOn(after error: any Error) async throws {
+            switch error as? DataSourceError {
+            case .connectionLost?, .connectionFailed?, .notConnected?: if await has("") == nil { throw error }
+            default: break
+            }
+        }
     }
 
     private static func kept(_ reason: String) -> String { L("The collection that is there was kept. \(reason)") }
 
-    /// The answer to a drop was lost, and the server does not say whether the
-    /// collection is still there.
+    /// Whether the server can still carry out a request that ended this way.
+    private static func leavesDoubt(_ error: any Error) -> Bool {
+        switch error as? DataSourceError {
+        case .connectionLost?, .cancelled?: true
+        default: false
+        }
+    }
+
+    /// The answer to a drop was lost. The collection is still there, and can
+    /// go a moment later, or the server does not say whether it is.
     private struct FateUnknown: LocalizedError {
         let collection: String
         let reason: String
@@ -514,8 +541,9 @@ enum DataSourceBackupService {
                         entry.name, with: scratch, on: target.session, authorization: target.authorization
                     )
                 } catch {
-                    // The answer can be lost after the server did it.
-                    guard let isStillApart = await target.has(scratch) else {
+                    // The answer can be lost after the server did it, or
+                    // before.
+                    guard let isStillApart = await target.has(scratch), !(isStillApart && leavesDoubt(error)) else {
                         throw FateUnknown(collection: entry.name, reason: error.localizedDescription)
                     }
                     if isStillApart { throw error }
@@ -530,7 +558,8 @@ enum DataSourceBackupService {
             await target.removeScratch(scratch, &result)
             if error is FateUnknown { throw error }
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
-            return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+            result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+            return try await target.goOn(after: error)
         }
         result.documents = documents
         await target.removeScratch(scratch, &result)
@@ -540,14 +569,20 @@ enum DataSourceBackupService {
     /// settings has shown that the server makes it.
     private static func replace(_ entry: Entry, from file: URL, in target: Target, _ result: inout RestoreResult) async throws {
         // Aliases can be with one collection only, which is still the old one.
-        let definition = try entry.definition.map(ExtendedJSON.parse).map { BerryDocument.object($0.fields.filter { $0.0 != "aliases" }) }
+        func isAlias(_ field: (String, BerryDocument)) -> Bool { field.0 == "aliases" }
+        let fields = try entry.definition.map(ExtendedJSON.parse)?.fields ?? []
+        let definition = entry.definition == nil ? nil : BerryDocument.object(fields.filter { !isAlias($0) })
         let scratch = scratchName(for: entry.name)
         do {
             _ = try await target.change { try await create(entry, as: scratch, from: definition, kind: target.session.kind, on: $0) }
         } catch {
             await target.removeScratch(scratch, &result)
             try Task.checkCancellation()
-            return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+            result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+            return try await target.goOn(after: error)
+        }
+        let trial = await target.definition(of: scratch).map { found in
+            BerryDocument.object(found.fields.filter { !isAlias($0) } + fields.filter(isAlias))
         }
         await target.removeScratch(scratch, &result)
         // A restore stopped by now has changed nothing of this collection.
@@ -555,20 +590,38 @@ enum DataSourceBackupService {
         do {
             try await target.drop(entry.name, isReplaced: true)
         } catch {
-            // The answer can be lost after the server did it.
+            // The answer can be lost after the server did it, or before.
             switch await target.has(entry.name) {
             case false?: break
-            case true?: return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
-            case nil: throw FateUnknown(collection: entry.name, reason: error.localizedDescription)
+            case true? where !leavesDoubt(error):
+                return result.recordFailure(collection: entry.name, reason: kept(error.localizedDescription))
+            default: throw FateUnknown(collection: entry.name, reason: error.localizedDescription)
             }
         }
         let failed = result.failed
         result.lost.append(entry.name)
-        try await make(entry, from: file, in: target, &result)
+        try await make(entry, from: file, in: target, like: trial, &result)
         if result.failed == failed { result.lost.removeLast() }
     }
 
-    private static func make(_ entry: Entry, from file: URL, in target: Target, _ result: inout RestoreResult) async throws {
+    /// What `found` lacks of `trial`, nil when it is another collection. A
+    /// server that has answered nothing can have made it all the same, and a
+    /// program that goes on writing makes Elasticsearch create an index of its
+    /// own under the name that was just dropped.
+    private static func lacking(_ found: BerryDocument, of trial: BerryDocument) -> [String]? {
+        // Plain JSON keeps no order of the fields.
+        func value(_ definition: BerryDocument, _ name: String) -> NSObject? { (definition[name] ?? .null).jsonObject as? NSObject }
+        let names = Set((found.fields + trial.fields).map { $0.0 })
+        let other = names.filter { value(found, $0) != value(trial, $0) }
+        // Qdrant sets these once the collection is there.
+        return other.isSubset(of: ["payload_schema", "aliases"]) ? other.sorted() : nil
+    }
+
+    /// `trial` is how the server describes a collection made from the same
+    /// definition.
+    private static func make(
+        _ entry: Entry, from file: URL, in target: Target, like trial: BerryDocument? = nil, _ result: inout RestoreResult
+    ) async throws {
         let definition = try entry.definition.map(ExtendedJSON.parse)
         do {
             let refused = try await target.change {
@@ -576,7 +629,11 @@ enum DataSourceBackupService {
             }
             result.record(refused, of: entry.name)
         } catch {
-            return result.recordFailure(collection: entry.name, reason: error.localizedDescription)
+            guard let trial, let found = await target.definition(of: entry.name), let missing = lacking(found, of: trial) else {
+                result.recordFailure(collection: entry.name, reason: error.localizedDescription)
+                return try await target.goOn(after: error)
+            }
+            result.record(missing.map { RefusedSetting(name: $0, reason: error.localizedDescription) }, of: entry.name)
         }
         result.collections += 1
         try await fill(entry.name, for: entry, from: file, in: target, &result)
@@ -609,6 +666,7 @@ enum DataSourceBackupService {
                 result.documents += 1
             } catch {
                 result.recordFailure(collection: entry.name, line: lineNumber, reason: error.localizedDescription)
+                try await target.goOn(after: error)
             }
         }
     }
