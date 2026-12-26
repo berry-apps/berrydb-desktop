@@ -37,7 +37,7 @@ public enum ExtendedJSON {
         }
     }
 
-    static func read(_ text: String, as input: Input) throws -> BerryDocument {
+    public static func read(_ text: String, as input: Input) throws -> BerryDocument {
         var parser = input.parser(of: text)
         let plain = try parser.parse()
         return input == .plainJSON ? plain : try typed(plain, field: "")

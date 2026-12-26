@@ -7,11 +7,11 @@ import Testing
 struct MongoDocumentEditTests {
     /// The filter and the update as text, for documents given as text.
     private func edit(_ opened: String, _ edited: String) throws -> (filter: String, update: String)? {
-        let change = try MongoDocumentEdit.change(
-            collection: "c", opened: ExtendedJSON.parse(opened), edited: ExtendedJSON.parse(edited)
+        let edit = try DocumentEdit(
+            of: ExtendedJSON.parse(opened), to: ExtendedJSON.parse(edited), in: "c", kind: .document
         )
-        guard let change else { return nil }
-        guard case .updateByFilter("c", let filter, let update, multi: false) = change else {
+        guard let edit else { return nil }
+        guard case .updateByFilter("c", let filter, let update, multi: false) = edit.command else {
             Issue.record("expected an update of one document")
             return nil
         }
@@ -38,13 +38,21 @@ struct MongoDocumentEditTests {
         #expect(change.filter == #"{"_id":1,"new":{"$exists":false},"$expr":{"$and":[{"$eq":["$old",{"$literal":1}]}]}}"#)
     }
 
-    @Test func aNestedChangeIsAPathAndAnArrayIsOneValue() throws {
+    @Test func aNestedChangeIsAPath() throws {
         let nested = try #require(try edit(
             #"{"_id":1,"a":{"b":{"c":1,"d":2,"e":3}}}"#, #"{"_id":1,"a":{"b":{"c":1,"d":5}}}"#
         ))
         #expect(nested.update == #"{"$set":{"a.b.d":5},"$unset":{"a.b.e":""}}"#)
-        let array = try #require(try edit(#"{"_id":1,"a":[{"b":1},2]}"#, #"{"_id":1,"a":[{"b":3},2]}"#))
-        #expect(array.update == #"{"$set":{"a":[{"b":3},2]}}"#)
+    }
+
+    /// The filter asks for the whole list, so its positions are the ones that
+    /// were edited. A list that got longer or shorter is one value.
+    @Test func anItemOfAListIsAPathToo() throws {
+        let item = try #require(try edit(#"{"_id":1,"a":[{"b":1},2]}"#, #"{"_id":1,"a":[{"b":3},2]}"#))
+        #expect(item.update == #"{"$set":{"a.0.b":3}}"#)
+        #expect(item.filter == #"{"_id":1,"$expr":{"$and":[{"$eq":["$a",{"$literal":[{"b":1},2]}]}]}}"#)
+        let longer = try #require(try edit(#"{"_id":1,"a":[1,2]}"#, #"{"_id":1,"a":[1,2,3]}"#))
+        #expect(longer.update == #"{"$set":{"a":[1,2,3]}}"#)
     }
 
     /// The same number in another type is a change: the person typed it.
@@ -73,17 +81,34 @@ struct MongoDocumentEditTests {
         #expect(change.filter.contains("$exists"))
     }
 
-    /// `$set: {"a.b": 1}` would write into the field `a` instead.
+    /// `$set: {"a.b": 1}` would write into the field `a` instead. The other
+    /// fields of the document are not in the update.
     @Test(arguments: [
-        (#"{"_id":1,"a.b":1}"#, #"{"_id":1,"a.b":2}"#),
-        (#"{"_id":1,"a.b":1}"#, #"{"_id":1}"#),
-        (#"{"_id":1,"$x":1}"#, #"{"_id":1,"$x":2}"#),
-        (#"{"_id":1,"in":{"$x":1}}"#, #"{"_id":1,"in":{"$x":2}}"#),
-        (#"{"_id":1}"#, #"{"_id":1,"":2}"#),
+        (#"{"_id":1,"a.b":1,"z":0}"#, #"{"_id":1,"a.b":2,"z":0}"#, "a.b", #"{"$literal":2}"#),
+        (#"{"_id":1,"a.b":1,"z":0}"#, #"{"_id":1,"z":0}"#, "a.b", #""$$REMOVE""#),
+        (#"{"_id":1,"$x":1}"#, #"{"_id":1,"$x":2}"#, "$x", #"{"$literal":2}"#),
+        (#"{"_id":1,"in":{"$x":1,"y":3}}"#, #"{"_id":1,"in":{"$x":2,"y":3}}"#, "in", #"{"$literal":{"$x":2,"y":3}}"#),
+        (#"{"_id":1}"#, #"{"_id":1,"":2}"#, "", #"{"$literal":2}"#),
+    ]) func aNameNoPathCanSayIsSetByItsName(opened: String, edited: String, name: String, value: String) throws {
+        let change = try #require(try edit(opened, edited))
+        let field = #"{"field":{"$literal":"\#(name)"},"input":"$$ROOT","value":\#(value)}"#
+        #expect(change.update == #"[{"$replaceWith":{"$setField":\#(field)}}]"#)
+    }
+
+    @Test func aNameNoPathCanSayMustStillHoldTheOpenedValue() throws {
+        let changed = try #require(try edit(#"{"_id":1,"a.b":1}"#, #"{"_id":1,"a.b":2}"#))
+        #expect(changed.filter
+            == #"{"_id":1,"$expr":{"$and":[{"$eq":[{"$getField":{"$literal":"a.b"}},{"$literal":1}]}]}}"#)
+        let added = try #require(try edit(#"{"_id":1}"#, #"{"_id":1,"a.b":2}"#))
+        #expect(added.filter
+            == #"{"_id":1,"$expr":{"$and":[{"$eq":[{"$type":{"$getField":{"$literal":"a.b"}}},"missing"]}]}}"#)
+    }
+
+    @Test(arguments: [
         (#"{"_id":1,"a":1,"a":2}"#, #"{"_id":1,"a":1,"a":3}"#),
         (#"{"_id":1,"a":1,"b":2}"#, #"{"_id":1,"b":2,"a":1}"#),
         (#"{"_id":1,"in":{"a":1,"b":2}}"#, #"{"_id":1,"in":{"b":2,"a":1}}"#),
-    ]) func aChangeNoPathCanSayReplacesTheDocumentAsOpened(opened: String, edited: String) throws {
+    ]) func anotherOrderReplacesTheDocumentAsOpened(opened: String, edited: String) throws {
         let change = try #require(try edit(opened, edited))
         #expect(change.update == #"[{"$replaceWith":{"$literal":\#(edited)}}]"#)
         #expect(change.filter == #"{"_id":1,"$expr":{"$eq":["$$ROOT",{"$literal":\#(opened)}]}}"#)
@@ -95,7 +120,7 @@ struct MongoDocumentEditTests {
 
     @Test func theIDCannotChange() {
         for edited in [#"{"_id":2,"a":1}"#, #"{"a":1}"#] {
-            #expect(throws: MongoDocumentEdit.Problem.changedID) { try edit(#"{"_id":1,"a":1}"#, edited) }
+            #expect(throws: DocumentEdit.Problem.changedID) { try edit(#"{"_id":1,"a":1}"#, edited) }
         }
     }
 }

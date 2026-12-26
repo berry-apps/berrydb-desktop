@@ -1022,14 +1022,16 @@ struct UnsavedDocumentTests {
             ref: CollectionRef(database: "shop", name: "users"), kind: .document, connection: GateTestDataSourceConnection()
         )
         var sent: [BerryDocument] = []
-        func attempt(_ refusal: String) async -> String? {
-            await state.save(.object([("name", .string("An"))]), opened: nil) { changes in
+        func attempt(_ refusal: String) async throws -> String? {
+            let result = try await state.save(.object([("name", .string("An"))]), opened: nil) { changes in
                 for case .insert(_, let document) in changes { sent.append(document) }
                 return DataSourceBatchOutcome(succeeded: 0, outcome: .failed(refusal))
             }
+            if case .refused(let reason)? = result { return reason }
+            return nil
         }
-        #expect(await attempt("connection lost") == "connection lost")
-        #expect(await attempt("connection lost") == "connection lost")
+        #expect(try await attempt("connection lost") == "connection lost")
+        #expect(try await attempt("connection lost") == "connection lost")
         let id = try #require(sent[0]["_id"])
         #expect(sent[1] == sent[0])
         guard case .objectID(let hex) = id else {
@@ -1037,21 +1039,21 @@ struct UnsavedDocumentTests {
             return
         }
         #expect(hex.count == 24)
-        #expect(await attempt("E11000 duplicate key error dup key: { _id: ObjectId('\(hex)') }")?.contains("E11000") == false)
-        #expect(await attempt("E11000 duplicate key error dup key: { email: \"a\" }")?.contains("E11000") == true)
+        #expect(try await attempt("E11000 duplicate key error dup key: { _id: ObjectId('\(hex)') }")?.contains("E11000") == false)
+        #expect(try await attempt("E11000 duplicate key error dup key: { email: \"a\" }")?.contains("E11000") == true)
 
         // The next document typed is another one.
         state.documentSheetClosed()
-        _ = await attempt("connection lost")
+        _ = try await attempt("connection lost")
         #expect(sent.last?["_id"] != id)
     }
 
-    @Test func aTypedIDIsKept() async {
+    @Test func aTypedIDIsKept() async throws {
         let state = CollectionTabState(
             ref: CollectionRef(database: "shop", name: "users"), kind: .document, connection: GateTestDataSourceConnection()
         )
         var sent: [BerryDocument] = []
-        _ = await state.save(.object([("_id", .int(7))]), opened: nil) { changes in
+        _ = try await state.save(.object([("_id", .int(7))]), opened: nil) { changes in
             for case .insert(_, let document) in changes { sent.append(document) }
             return DataSourceBatchOutcome(succeeded: 1, outcome: .succeeded)
         }

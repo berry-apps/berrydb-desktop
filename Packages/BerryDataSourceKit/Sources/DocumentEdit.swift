@@ -1,0 +1,293 @@
+import Foundation
+
+/// An edit of one document: what a person reviews, and the write that does
+/// just that.
+public struct DocumentEdit: Sendable {
+    public enum Problem: Error, Equatable {
+        case changedID
+        /// Qdrant has no way to write the name in a request that removes it.
+        case cannotRemove(String)
+        case repeatedName
+        case noVector
+    }
+
+    /// Named from the document on, or from its payload or `_source` in the
+    /// stores that keep the fields there.
+    public let changes: [DocumentChange]
+    /// The vector of a Qdrant point, when it was changed as well.
+    public let vector: DocumentChange?
+    /// Whether the document is written as a whole, see
+    /// `DocumentDifference.isReordered`.
+    public let isReordered: Bool
+    public let command: DataSourceChangeSet
+
+    public init(inserting document: BerryDocument, into collection: String) {
+        var fields: [(String, BerryDocument)] = []
+        if case .object(let all) = document { fields = all }
+        changes = fields.map { DocumentChange(path: [$0.0], old: nil, new: $0.1) }
+        vector = nil
+        isReordered = false
+        command = .insert(collection: collection, document: document)
+    }
+
+    /// Nil when nothing changed.
+    public init?(of opened: BerryDocument, to edited: BerryDocument, in collection: String, kind: DataSourceKind) throws {
+        let idName = kind == .vector ? "id" : "_id"
+        let id = opened[idName] ?? .null
+        guard id.isStored(like: edited[idName] ?? .null) else { throw Problem.changedID }
+        let after = Self.fields(of: edited, kind: kind)
+        let difference = DocumentDifference(from: Self.fields(of: opened, kind: kind), to: after, kind: kind)
+        vector = kind == .vector ? try Self.vectorChange(from: opened, to: edited) : nil
+        guard !difference.isEmpty || vector != nil else { return nil }
+        changes = difference.changes
+        isReordered = difference.isReordered
+        switch kind {
+        case .document:
+            command = MongoDocumentEdit.command(for: difference, from: opened, to: edited, in: collection)
+        case .search:
+            guard !difference.isReordered else { throw Problem.repeatedName }
+            command = .update(collection: collection, id: id, patch: Self.partial(difference.changes[...], in: after))
+        case .vector:
+            guard !difference.isReordered else { throw Problem.repeatedName }
+            // A vector that changed is written with the whole point. Without
+            // one only the payload is written, field by field.
+            var patch: [(String, BerryDocument)] = [("payload", after)]
+            if let new = vector?.new {
+                patch.append(("vector", new))
+            } else {
+                patch = try Self.payload(difference.changes, in: after)
+            }
+            command = .update(collection: collection, id: id, patch: .object(patch))
+        }
+    }
+
+    // MARK: Fields
+
+    /// The part of a document that holds the fields a person edits. The rest
+    /// is what the store adds, such as the score of a search.
+    public static func fields(of document: BerryDocument, kind: DataSourceKind) -> BerryDocument {
+        switch kind {
+        case .document: document
+        case .search: document["_source"] ?? .object([])
+        case .vector: document["payload"] ?? .object([])
+        }
+    }
+
+    private static func vectorChange(from opened: BerryDocument, to edited: BerryDocument) throws -> DocumentChange? {
+        let new = numbers(in: edited["vector"] ?? .null)
+        guard !DocumentDifference(from: numbers(in: opened["vector"] ?? .null), to: new, kind: .vector).isEmpty else { return nil }
+        guard isVector(new) else { throw Problem.noVector }
+        return DocumentChange(path: ["vector"], old: opened["vector"], new: new)
+    }
+
+    /// Vectors as a text gives them back: lists of numbers, under their names
+    /// when a point has several.
+    private static func numbers(in value: BerryDocument) -> BerryDocument {
+        switch value {
+        case .vector(let floats): .array(floats.map { .double(Double($0)) })
+        case .array(let items): .array(items.map { numbers(in: $0) })
+        case .object(let named): .object(named.map { ($0.0, numbers(in: $0.1)) })
+        default: value
+        }
+    }
+
+    private static func isVector(_ value: BerryDocument) -> Bool {
+        switch value {
+        case .array(let items):
+            return !items.isEmpty && items.allSatisfy { item in
+                switch item {
+                case .int, .double: true
+                default: isVector(item)
+                }
+            }
+        case .object(let named): return !named.isEmpty && named.allSatisfy { isVector($0.1) }
+        default: return false
+        }
+    }
+
+    /// What has to happen to one field so that a document holds some changes.
+    enum Step {
+        case set(BerryDocument), remove
+        case inside(ArraySlice<DocumentChange>)
+    }
+
+    /// `changes`, which are alike down to `depth`, by the field they are in.
+    /// A list counts as one value: not every update can name an item of it.
+    static func steps(
+        _ changes: ArraySlice<DocumentChange>, in edited: BerryDocument, depth: Int = 0
+    ) -> [(name: String, step: Step)] {
+        var steps: [(name: String, step: Step)] = []
+        var rest = changes
+        while let first = rest.first {
+            let name = first.path[depth]
+            let group = rest.prefix { $0.path[depth].utf8.elementsEqual(name.utf8) }
+            rest = rest.dropFirst(group.count)
+            guard let value = edited.field(named: name) else {
+                steps.append((name, .remove))
+                continue
+            }
+            if case .object = value, first.path.count > depth + 1 {
+                steps.append((name, .inside(group)))
+            } else {
+                steps.append((name, .set(value)))
+            }
+        }
+        return steps
+    }
+
+    /// What changed, inside of the documents it is in. A field to remove
+    /// holds `removed`.
+    private static func partial(
+        _ changes: ArraySlice<DocumentChange>, in edited: BerryDocument, depth: Int = 0
+    ) -> BerryDocument {
+        var fields: [(String, BerryDocument)] = []
+        for (name, step) in steps(changes, in: edited, depth: depth) {
+            switch step {
+            case .set(let value): fields.append((name, value))
+            case .inside(let inner):
+                fields.append((name, partial(inner, in: edited.field(named: name) ?? .null, depth: depth + 1)))
+            case .remove: fields.append((name, removed))
+            }
+        }
+        return .object(fields)
+    }
+
+    /// Stands in a patch for Elasticsearch where a field goes. JSON has no
+    /// such value, so no field of a document can hold it.
+    static let removed = BerryDocument.bson(.undefined)
+
+    /// The request body that makes `patch` of a document. Elasticsearch
+    /// merges the documents inside of a partial one with those it has, but
+    /// cannot remove a field that way: that takes a script. This one is always
+    /// the same, and names and values only go into its parameters
+    /// (https://www.elastic.co/guide/en/elasticsearch/reference/current/docs-update.html).
+    public static func elasticsearchBody(_ patch: BerryDocument) -> BerryDocument {
+        var changes: [(path: [BerryDocument], value: BerryDocument)] = []
+        func collect(_ value: BerryDocument, at path: [BerryDocument]) {
+            // An empty document is a value of its own.
+            guard case .object(let fields) = value, !fields.isEmpty else {
+                changes.append((path, value))
+                return
+            }
+            for (name, inner) in fields { collect(inner, at: path + [.string(name)]) }
+        }
+        collect(patch, at: [])
+        guard changes.contains(where: { $0.value == removed }) else { return .object([("doc", patch)]) }
+        let steps = changes.map { change -> BerryDocument in
+            let path = ("path", BerryDocument.array(change.path))
+            return .object(change.value == removed ? [path] : [path, ("value", change.value)])
+        }
+        return .object([("script", .object([
+            ("lang", .string("painless")), ("source", .string(script)), ("params", .object([("changes", .array(steps))])),
+        ]))])
+    }
+
+    /// Makes the documents on the way to a field when they are not there, as
+    /// a partial document does.
+    private static let script = """
+    for (def change : params.changes) { \
+    def at = ctx._source; int last = change.path.size() - 1; \
+    for (int i = 0; i < last; i++) { \
+    if (!(at[change.path[i]] instanceof Map)) { at[change.path[i]] = new HashMap(); } \
+    at = at[change.path[i]]; } \
+    if (change.containsKey('value')) { at[change.path[last]] = change.value; } \
+    else { at.remove(change.path[last]); } }
+    """
+
+    /// Qdrant sets and removes whole fields of a payload and leaves the
+    /// others and the vector
+    /// (https://qdrant.tech/documentation/concepts/payload/#set-payload).
+    private static func payload(_ changes: [DocumentChange], in edited: BerryDocument) throws -> [(String, BerryDocument)] {
+        var set: [(String, BerryDocument)] = []
+        var removed: [BerryDocument] = []
+        for (name, step) in steps(changes[...], in: edited) {
+            if case .remove = step {
+                guard DocumentFilter.payloadKey(name) != nil else { throw Problem.cannotRemove(name) }
+                removed.append(.string(name))
+            } else {
+                set.append((name, edited.field(named: name) ?? .null))
+            }
+        }
+        var patch: [(String, BerryDocument)] = []
+        if !set.isEmpty { patch.append(("payload", .object(set))) }
+        if !removed.isEmpty { patch.append(("removedPayload", .array(removed))) }
+        return patch
+    }
+
+    // MARK: Another version on the server
+
+    /// Whether `stored` already holds these changes, as after an attempt
+    /// whose answer was lost.
+    public func isApplied(to stored: BerryDocument, kind: DataSourceKind) -> Bool {
+        guard !isReordered, vector == nil else { return false }
+        let fields = Self.fields(of: stored, kind: kind)
+        return changes.allSatisfy { change in
+            let current = fields.value(at: change.path)
+            guard let new = change.new, let held = current else { return change.new == nil && current == nil }
+            return DocumentDifference(from: held, to: new, kind: kind).isEmpty
+        }
+    }
+
+    /// `stored` with these changes made to it. Nil when it has no place for
+    /// one of them, or when it is not certain which item of a list one was
+    /// made to.
+    public func applied(to stored: BerryDocument, kind: DataSourceKind) -> BerryDocument? {
+        guard !isReordered else { return nil }
+        var fields = Self.fields(of: stored, kind: kind)
+        for change in changes {
+            guard let name = change.path.last, let parent = fields.position(of: Array(change.path.dropLast())),
+                  let changed = Self.applying(change, named: name, to: fields.value(at: parent))
+            else { return nil }
+            fields = fields.changing(at: parent) { _ in changed }
+        }
+        guard kind != .document else { return fields }
+        guard case .object(var parts) = stored else { return nil }
+        let name = kind == .search ? "_source" : "payload"
+        parts.removeAll { $0.0 == name || ($0.0 == "vector" && vector != nil) }
+        parts.append((name, fields))
+        if let vector { parts.append(("vector", vector.new ?? .null)) }
+        return .object(parts)
+    }
+
+    private static func applying(_ change: DocumentChange, named name: String, to parent: BerryDocument?) -> BerryDocument? {
+        switch parent {
+        case .object(var fields)?:
+            let index = fields.firstIndex { $0.0.utf8.elementsEqual(name.utf8) }
+            if let index, let new = change.new {
+                fields[index].1 = new
+            } else if let index {
+                fields.remove(at: index)
+            } else if let new = change.new {
+                fields.append((name, new))
+            }
+            return .object(fields)
+        case .array(var items)?:
+            guard let index = Int(name), items.indices.contains(index), let new = change.new, let old = change.old,
+                  items[index].isStored(like: old)
+            else { return nil }
+            items[index] = new
+            return .array(items)
+        default: return nil
+        }
+    }
+}
+
+extension DocumentEdit.Problem: LocalizedError {
+    public var errorDescription: String? { message(in: dataSourceKitModuleBundle) }
+
+    func message(in bundle: Bundle) -> String {
+        switch self {
+        case .changedID:
+            String(localized: "The _id of a document cannot change. Put it back, or insert a new document.", bundle: bundle)
+        case .cannotRemove(let name):
+            String(
+                localized: "Qdrant cannot remove “\(name)”, because its name holds a quote or a backslash. Keep the field, or give it an empty value.",
+                bundle: bundle
+            )
+        case .repeatedName:
+            String(localized: "Two fields have the same name. Rename or remove one of them.", bundle: bundle)
+        case .noVector:
+            String(localized: "The vector of a point is a list of numbers. Put it back, or write another one.", bundle: bundle)
+        }
+    }
+}

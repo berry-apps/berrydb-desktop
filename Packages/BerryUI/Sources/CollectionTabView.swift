@@ -36,7 +36,7 @@ struct CollectionTabView: View {
                 kind: state.kind,
                 collection: state,
                 onSave: target.editable ? { edited in
-                    await state.save(edited, opened: target.document, write: onWrite)
+                    await save(edited, of: target.document)
                 } : nil
             )
         }
@@ -46,8 +46,25 @@ struct CollectionTabView: View {
                 document: .object([]),
                 kind: state.kind,
                 collection: state,
-                onSave: { document in await state.save(document, opened: nil, write: onWrite) }
+                onSave: { document in await save(document, of: nil) }
             )
+        }
+    }
+
+    /// Nil when the document was saved or did not change, else the reason.
+    private func save(_ edited: BerryDocument, of opened: BerryDocument?) async -> String? {
+        do {
+            guard let edit = try state.edit(edited, of: opened) else { return nil }
+            switch await state.save(edit, of: opened, write: onWrite) {
+            case .saved: return nil
+            case .refused(let reason): return reason
+            case .changedMeanwhile:
+                return L("Someone else changed this document after you opened it, so nothing was saved.")
+            case .deletedMeanwhile:
+                return L("This document was deleted after you opened it. It was not created again.")
+            }
+        } catch {
+            return error.localizedDescription
         }
     }
 

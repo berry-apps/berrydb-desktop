@@ -6,6 +6,19 @@ import Testing
 
 @testable import BerryDriverElasticsearch
 
+extension BerryDocument {
+    /// The fields of a JSON document come in no order.
+    fileprivate var sortedByName: BerryDocument {
+        switch self {
+        case .array(let items): return .array(items.map(\.sortedByName))
+        case .object(let fields):
+            let sorted = fields.sorted { $0.0 < $1.0 }
+            return .object(sorted.map { ($0.0, $0.1.sortedByName) })
+        default: return self
+        }
+    }
+}
+
 /// Runs against a real Elasticsearch from `BERRYDB_TEST_ELASTICSEARCH`
 /// (`host:port`, see Tests/docker/compose.yml); skipped when the env var is
 /// unset (see Tests/docker/compose.yml).
@@ -111,6 +124,9 @@ struct ElasticsearchConformanceTests {
             collection: name, id: .string(ids[0]), patch: .object([("label", .string("updated"))])
         ))
         #expect(updateResult.affectedCount == 1)
+        let updated = try await connection.document(.string(ids[0]), in: name)
+        #expect(updated?["_source"]?["label"] == .string("updated"))
+        #expect(updated?["_source"]?["n"] == .int(0))
 
         // Delete a single document by id.
         let deleteResult = try await connection.write(.delete(collection: name, id: .string(ids[0])))
@@ -118,6 +134,33 @@ struct ElasticsearchConformanceTests {
 
         let remaining = try await scrollAll(connection, index: name)
         #expect(remaining.count == 2)
+        #expect(try await connection.document(.string(ids[0]), in: name) == nil)
+    }
+
+    /// The edits a partial document can say, and those that take a script.
+    @Test func anEditSetsAndRemovesFieldsAndLeavesTheOthers() async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8).lowercased())"
+        let connection = try makeConnection()
+        defer { Task { await connection.close(); await deleteIndex(name) } }
+        try await connection.createCollection(CollectionRef(name: name), options: .object([]))
+        let id = BerryDocument.string("edited")
+        let first = #"{"keep":{"b":1},"a":{"b":1,"c":"x"},"list":[1,{"y":2}],"n":5,"old":"gone"}"#
+        guard case .object(let fields) = try ExtendedJSON.read(first, as: .plainJSON) else { return }
+        _ = try await connection.write(.insert(collection: name, document: .object([("_id", id)] + fields)))
+
+        for text in [
+            #"{"keep":{"b":1},"a":{"b":7,"c":"x"},"list":[1,{"y":3}],"n":5,"old":"gone","new":{"in":{"deep":2}}}"#,
+            #"{"keep":{"b":1},"a":{"b":8},"list":[],"n":6,"new":{"in":{}}}"#,
+        ] {
+            let opened = try #require(try await connection.document(id, in: name))
+            let source = try ExtendedJSON.read(text, as: .plainJSON)
+            let edited = BerryDocument.object([("_id", id), ("_source", source)])
+            let edit = try #require(try DocumentEdit(of: opened, to: edited, in: name, kind: .search))
+            _ = try await connection.write(edit.command)
+            let stored = try #require(try await connection.document(id, in: name))
+            #expect(stored["_source"]?.sortedByName == source.sortedByName)
+            #expect(edit.isApplied(to: stored, kind: .search))
+        }
     }
 
     @Test func deleteWithoutIDDeletesWholeIndex() async throws {

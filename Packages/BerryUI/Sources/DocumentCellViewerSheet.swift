@@ -147,15 +147,11 @@ struct DocumentCellViewerSheet: View {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private struct InvalidJSON: LocalizedError {
-        var errorDescription: String? { L("Invalid JSON") }
-    }
-
     /// `opened` is the document the text was made from.
     static func parse(_ text: String, kind: DataSourceKind, replacing opened: BerryDocument) throws -> BerryDocument {
         if kind == .document { return try ExtendedJSON.parseTyped(text, replacing: opened) }
-        guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) else { throw InvalidJSON() }
-        guard json is [String: Any] else { throw ExtendedJSONError.notADocument }
-        return BerryDocument(jsonObject: json)
+        let document = try ExtendedJSON.read(text, as: .plainJSON)
+        guard case .object = document else { throw ExtendedJSONError.notADocument }
+        return document
     }
 }

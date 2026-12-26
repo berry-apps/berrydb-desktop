@@ -261,6 +261,20 @@ struct QdrantHTTPClient: Sendable {
         _ = try await send(req, .writesTheSame)
     }
 
+    /// Sets and removes fields of a payload in one request
+    /// (https://api.qdrant.tech/api-reference/points/batch-update).
+    func changePayload(collection: String, id: Any, set: [String: Any]?, removed: [String]) async throws {
+        var operations: [[String: Any]] = []
+        if let set { operations.append(["set_payload": ["payload": set, "points": [id]] as [String: Any]]) }
+        let keys = removed.compactMap(DocumentFilter.payloadKey)
+        operations.append(["delete_payload": ["keys": keys, "points": [id]] as [String: Any]])
+        let req = try request(
+            method: "POST", path: "collections/\(collection)/points/batch",
+            query: Self.waitForResult, jsonBody: ["operations": operations]
+        )
+        _ = try await send(req, .writesTheSame)
+    }
+
     func deleteByIDs(collection: String, ids: [Any]) async throws {
         let req = try request(
             method: "POST", path: "collections/\(collection)/points/delete",

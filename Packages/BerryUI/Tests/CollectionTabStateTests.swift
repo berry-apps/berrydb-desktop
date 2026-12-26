@@ -25,8 +25,12 @@ private struct StubIntrospector: DataSourceIntrospector {
 
 private actor RecordingConnection: DataSourceConnection {
     nonisolated let id = UUID()
+    /// What every read answers with.
+    private nonisolated let stored: [BerryDocument]
     private nonisolated let box = QueryBox()
     var lastQuery: DataSourceQuery? { box.current }
+
+    init(stored: [BerryDocument] = []) { self.stored = stored }
 
     func listCollections() async throws -> [CollectionRef] { [] }
     func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws {}
@@ -34,7 +38,8 @@ private actor RecordingConnection: DataSourceConnection {
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
         box.current = request
         return AsyncThrowingStream { continuation in
-            continuation.yield(.complete(DataSourceStats(itemsReturned: 0, duration: .zero)))
+            if !stored.isEmpty { continuation.yield(.items(stored)) }
+            continuation.yield(.complete(DataSourceStats(itemsReturned: stored.count, duration: .zero)))
             continuation.finish()
         }
     }
@@ -49,9 +54,20 @@ private actor RecordingConnection: DataSourceConnection {
     func close() async {}
 }
 
+extension CollectionTabState {
+    /// What the document sheet does once the edit was reviewed. Nil when
+    /// nothing changed.
+    func save(
+        _ edited: BerryDocument, opened: BerryDocument?,
+        write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
+    ) async throws -> SaveResult? {
+        guard let change = try edit(edited, of: opened) else { return nil }
+        return await save(change, of: opened, write: write)
+    }
+}
+
 /// Pure text→query-param parsing, `run()`'s query-construction branching, and
-/// edit-in-place id/patch stripping — no Docker,
-/// always runs.
+/// the edits of a document — no Docker, always runs.
 @MainActor
 @Suite("CollectionTabState parsing")
 struct CollectionTabStateTests {
@@ -74,20 +90,6 @@ struct CollectionTabStateTests {
         #expect(CollectionTabState.id(of: doc, kind: .vector) == .int(7))
     }
 
-    @Test func patchStripsQdrantIDAndScoreKeepingVectorAndPayload() {
-        let edited = BerryDocument.object([
-            ("id", .int(1)),
-            ("score", .double(0.9)),
-            ("vector", .vector([1, 0])),
-            ("payload", .object([("label", .string("x"))])),
-        ])
-        let patch = CollectionTabState.patch(from: edited, kind: .vector)
-        #expect(patch == .object([
-            ("vector", .vector([1, 0])),
-            ("payload", .object([("label", .string("x"))])),
-        ]))
-    }
-
     // MARK: - Editing one field of a MongoDB document
 
     private static let opened = BerryDocument.object([
@@ -98,19 +100,22 @@ struct CollectionTabStateTests {
         ("photo", .binary(Data([0xFF, 0xFF]))),
     ])
 
-    /// Saves `edited` the way the document sheet does and returns what the
-    /// sheet shows, with the changes that reached the server.
+    /// Saves `edited` the way the document sheet does and returns what came
+    /// of it, with the changes that reached the server, which holds `stored`
+    /// by then.
     private func save(
         _ edited: BerryDocument, opened: BerryDocument? = opened, kind: DataSourceKind = .document,
+        stored: BerryDocument? = opened,
         answer: DataSourceBatchOutcome = DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded)
-    ) async -> (problem: String?, changes: [DataSourceChangeSet]) {
-        let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: kind, connection: RecordingConnection())
+    ) async throws -> (result: CollectionTabState.SaveResult?, changes: [DataSourceChangeSet]) {
+        let connection = RecordingConnection(stored: stored.map { [$0] } ?? [])
+        let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: kind, connection: connection)
         var sent: [DataSourceChangeSet] = []
-        let problem = await state.save(edited, opened: opened) { changes in
+        let result = try await state.save(edited, opened: opened) { changes in
             sent += changes
             return answer
         }
-        return (problem, sent)
+        return (result, sent)
     }
 
     private func edited(replacing text: String, with new: String) throws -> BerryDocument {
@@ -121,8 +126,8 @@ struct CollectionTabStateTests {
     /// The date, the ObjectId and the bytes beside a changed name are not
     /// part of the update, and so cannot come back as strings.
     @Test func editingOneFieldSendsOnlyThatField() async throws {
-        let result = await save(try edited(replacing: "ann", with: "bob"))
-        #expect(result.problem == nil)
+        let result = try await save(try edited(replacing: "ann", with: "bob"))
+        #expect(result.result == .saved)
         guard case .updateByFilter("users", let filter, let update, multi: false)? = result.changes.first else {
             Issue.record("expected an update of one document")
             return
@@ -132,7 +137,7 @@ struct CollectionTabStateTests {
     }
 
     @Test func aDateIsEditedAsADate() async throws {
-        let result = await save(try edited(replacing: "2012-12-24T12:15:30.501Z", with: "2026-01-31T09:30:00Z"))
+        let result = try await save(try edited(replacing: "2012-12-24T12:15:30.501Z", with: "2026-01-31T09:30:00Z"))
         guard case .updateByFilter(_, _, let update, _)? = result.changes.first else {
             Issue.record("expected an update")
             return
@@ -141,30 +146,69 @@ struct CollectionTabStateTests {
     }
 
     @Test func savingAnUntouchedDocumentWritesNothing() async throws {
-        let result = await save(try edited(replacing: "nothing in it", with: ""))
-        #expect(result.problem == nil)
+        let result = try await save(try edited(replacing: "nothing in it", with: ""))
+        #expect(result.result == nil)
         #expect(result.changes.isEmpty)
     }
 
-    /// Each of these keeps the sheet open with the typed text.
+    /// Each of these keeps the sheet open with what was edited.
     @Test func whatWasNotSavedIsSaid() async throws {
         let bob = try edited(replacing: "ann", with: "bob")
-        let conflict = await save(bob, answer: DataSourceBatchOutcome(succeeded: 1, affected: 0, outcome: .succeeded))
-        #expect(conflict.problem?.contains("changed or deleted on the server") == true)
-        let refused = await save(bob, answer: DataSourceBatchOutcome(succeeded: 0, outcome: .failed("no")))
-        #expect(refused.problem == "no")
-        let declined = await save(bob, answer: DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled))
-        #expect(declined.problem == WriteNotApprovedError().localizedDescription)
-        let otherID = await save(try edited(replacing: "56e1fc72e0c917e9c4714161", with: "56e1fc72e0c917e9c4714169"))
-        #expect(otherID.problem?.contains("_id") == true)
-        #expect(otherID.changes.isEmpty)
+        let refused = try await save(bob, answer: DataSourceBatchOutcome(succeeded: 0, outcome: .failed("no")))
+        #expect(refused.result == .refused("no"))
+        let declined = try await save(bob, answer: DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled))
+        #expect(declined.result == .refused(WriteNotApprovedError().localizedDescription))
+        let otherID = try edited(replacing: "56e1fc72e0c917e9c4714161", with: "56e1fc72e0c917e9c4714169")
+        await #expect(throws: DocumentEdit.Problem.changedID) { try await self.save(otherID) }
+    }
+
+    /// The update found no document that still holds the opened values.
+    @Test func aDocumentThatIsNotAsOpenedIsReadAgain() async throws {
+        let bob = try edited(replacing: "ann", with: "bob"), eve = try edited(replacing: "ann", with: "eve")
+        let missed = DataSourceBatchOutcome(succeeded: 1, affected: 0, outcome: .succeeded)
+        #expect(try await save(bob, stored: eve, answer: missed).result == .changedMeanwhile(eve))
+        #expect(try await save(bob, stored: nil, answer: missed).result == .deletedMeanwhile)
+        // The answer to an earlier attempt was lost on the way.
+        #expect(try await save(bob, stored: bob, answer: missed).result == .saved)
+        guard case .refused? = try await save(bob, answer: missed).result else {
+            Issue.record("a document that looks as it was opened was taken for saved")
+            return
+        }
+    }
+
+    /// Elasticsearch and Qdrant have no update that asks for the old values,
+    /// so nothing is sent before the document was read again.
+    @Test(arguments: [DataSourceKind.search, .vector])
+    func theOtherStoresAreAskedBeforeTheWrite(kind: DataSourceKind) async throws {
+        func document(_ name: String) -> BerryDocument {
+            let fields = BerryDocument.object([("name", .string(name)), ("n", .int(1))])
+            return kind == .search
+                ? .object([("_id", .string("1")), ("_source", fields)])
+                : .object([("id", .int(1)), ("payload", fields), ("vector", .vector([1, 0.1]))])
+        }
+        let ann = document("ann"), bob = document("bob"), eve = document("eve")
+        let changed = try await save(bob, opened: ann, kind: kind, stored: eve)
+        #expect(changed.result == .changedMeanwhile(eve))
+        #expect(changed.changes.isEmpty)
+        let deleted = try await save(bob, opened: ann, kind: kind, stored: nil)
+        #expect(deleted.result == .deletedMeanwhile)
+        #expect(deleted.changes.isEmpty)
+
+        let saved = try await save(bob, opened: ann, kind: kind, stored: ann)
+        #expect(saved.result == .saved)
+        guard case .update("users", _, let patch)? = saved.changes.first else {
+            Issue.record("expected an update by id")
+            return
+        }
+        let name = BerryDocument.object([("name", .string("bob"))])
+        #expect(patch == (kind == .search ? name : .object([("payload", name)])))
     }
 
     @Test func aNewDocumentIsInsertedWithItsTypes() async throws {
         let document = try DocumentCellViewerSheet.parse(
             #"{"at": {"$date": "2026-01-31T09:30:00Z"}}"#, kind: .document, replacing: .object([])
         )
-        let result = await save(document, opened: nil)
+        let result = try await save(document, opened: nil)
         guard case .insert("users", let inserted)? = result.changes.first else {
             Issue.record("expected an insert")
             return
@@ -180,14 +224,14 @@ struct CollectionTabStateTests {
     /// Qdrant and Elasticsearch hold plain JSON, where `$date` is a name.
     @Test func otherStoresStayPlainJSON() async throws {
         let opened = BerryDocument.object([("id", .int(1)), ("payload", .object([("$date", .string("x"))]))])
-        let typed = DocumentCellViewerSheet.text(of: opened, kind: .vector)
+        let typed = DocumentCellViewerSheet.text(of: opened, kind: .vector).replacingOccurrences(of: "\"x\"", with: "\"y\"")
         let parsed = try DocumentCellViewerSheet.parse(typed, kind: .vector, replacing: opened)
-        let result = await save(parsed, opened: opened, kind: .vector)
+        let result = try await save(parsed, opened: opened, kind: .vector, stored: opened)
         guard case .update("users", .int(1), let patch)? = result.changes.first else {
             Issue.record("expected an update by id")
             return
         }
-        #expect(patch == .object([("payload", .object([("$date", .string("x"))]))]))
+        #expect(patch == .object([("payload", .object([("$date", .string("y"))]))]))
         #expect(throws: ExtendedJSONError.notADocument) {
             try DocumentCellViewerSheet.parse("[1]", kind: .vector, replacing: opened)
         }

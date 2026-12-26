@@ -187,10 +187,10 @@ public actor ElasticsearchConnection: DataSourceConnection {
         guard case .string(let docID) = id, !docID.isEmpty else {
             throw DataSourceError.queryFailed("Update requires a document _id")
         }
-        guard let patchObject = patch.jsonObject as? [String: Any] else {
+        guard case .object = patch, let body = DocumentEdit.elasticsearchBody(patch).jsonObject as? [String: Any] else {
             throw DataSourceError.queryFailed("Update patch must be an object")
         }
-        try await client.updateDocument(index: index, id: docID, patch: patchObject)
+        try await client.updateDocument(index: index, id: docID, body: body)
         return DataSourceWriteResult(affectedCount: 1)
     }
 
@@ -228,5 +228,13 @@ extension Array {
         return stride(from: 0, to: count, by: size).map {
             Array(self[$0..<Swift.min($0 + size, count)])
         }
+    }
+}
+
+extension ElasticsearchConnection: DocumentLookup {
+    public func document(_ id: BerryDocument, in collection: String) async throws -> BerryDocument? {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        guard case .string(let docID) = id else { return nil }
+        return try await client.document(index: collection, id: docID)
     }
 }

@@ -95,20 +95,23 @@ struct WorkspaceMongoDataSourceTests {
         let state = CollectionTabState(
             ref: CollectionRef(name: name), kind: .document, connection: session.connection
         )
-        func save(_ newName: String) async throws -> String? {
+        func save(_ newName: String) async throws -> CollectionTabState.SaveResult? {
             let text = DocumentCellViewerSheet.text(of: opened, kind: .document)
                 .replacingOccurrences(of: "ann", with: newName)
             let edited = try DocumentCellViewerSheet.parse(text, kind: .document, replacing: opened)
-            return await state.save(edited, opened: opened) { await vm.applyCollectionWrites($0, presenter: nil) }
+            return try await state.save(edited, opened: opened) { await vm.applyCollectionWrites($0, presenter: nil) }
         }
-        #expect(try await save("bob") == nil)
+        let bob = try ExtendedJSON.parse(#"{"_id": 1, "name": "bob", "at": {"$date": "2026-01-31T09:30:00Z"}}"#)
+        #expect(try await save("bob") == .saved)
         await state.buffer.waitUntilFinished()
-        #expect(state.buffer.items == [try ExtendedJSON.parse(
-            #"{"_id": 1, "name": "bob", "at": {"$date": "2026-01-31T09:30:00Z"}}"#
-        )])
-        #expect(try await save("eve")?.contains("changed or deleted on the server") == true)
+        #expect(state.buffer.items == [bob])
+        #expect(try await save("eve") == .changedMeanwhile(bob))
         await state.buffer.waitUntilFinished()
         #expect(state.buffer.items.first?["name"] == .string("bob"))
+        #expect(await vm.applyDataSourceWrite(.delete(collection: name, id: .int(1)), presenter: nil) == nil)
+        #expect(try await save("eve") == .deletedMeanwhile)
+        await state.buffer.waitUntilFinished()
+        #expect(state.buffer.itemCount == 0)
 
         #expect(await vm.applyDataSourceWrite(.dropCollection(collection: name), presenter: nil) == nil)
         vm.disconnect()
@@ -132,18 +135,22 @@ struct WorkspaceMongoDataSourceTests {
         let state = CollectionTabState(
             ref: CollectionRef(name: name), kind: .document, connection: session.connection
         )
-        func save() async -> String? {
-            await state.save(.object([("name", .string("ann"))]), opened: nil) {
+        func save() async throws -> CollectionTabState.SaveResult? {
+            try await state.save(.object([("name", .string("ann"))]), opened: nil) {
                 await vm.applyCollectionWrites($0, presenter: nil)
             }
         }
-        #expect(await save() == nil)
-        #expect(await save()?.contains("has already saved this document") == true)
+        #expect(try await save() == .saved)
+        guard case .refused(let reason)? = try await save() else {
+            Issue.record("the document was inserted twice")
+            return
+        }
+        #expect(reason.contains("has already saved this document"))
         state.run()
         await state.buffer.waitUntilFinished()
         #expect(state.buffer.itemCount == 1)
         state.documentSheetClosed()
-        #expect(await save() == nil)
+        #expect(try await save() == .saved)
 
         #expect(await vm.applyDataSourceWrite(.dropCollection(collection: name), presenter: nil) == nil)
         vm.disconnect()

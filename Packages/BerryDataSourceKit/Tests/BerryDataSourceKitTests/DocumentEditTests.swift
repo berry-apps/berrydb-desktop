@@ -1,0 +1,252 @@
+import Foundation
+import Testing
+
+@testable import BerryDataSourceKit
+
+@Suite("Edit of a document")
+struct DocumentEditTests {
+    private func read(_ text: String, _ kind: DataSourceKind) throws -> BerryDocument {
+        try ExtendedJSON.read(text, as: kind == .document ? .document : .plainJSON)
+    }
+
+    private func edit(_ opened: String, _ edited: String, _ kind: DataSourceKind) throws -> DocumentEdit? {
+        try DocumentEdit(of: read(opened, kind), to: read(edited, kind), in: "c", kind: kind)
+    }
+
+    /// The patch as text.
+    private func patch(_ opened: String, _ edited: String, _ kind: DataSourceKind) throws -> String {
+        let edit = try #require(try edit(opened, edited, kind))
+        guard case .update("c", _, let patch) = edit.command else {
+            Issue.record("expected an update by id")
+            return ""
+        }
+        return ExtendedJSON.text(patch)
+    }
+
+    // MARK: What a person reviews
+
+    @Test func theReviewNamesEachChangedField() throws {
+        let edit = try #require(try edit(
+            #"{"_id":1,"a":{"b":1,"c.d":2},"list":[1,{"x":1}],"old":true}"#,
+            #"{"_id":1,"a":{"b":{"$numberLong":"1"},"c.d":3},"list":[1,{"x":2}],"new":null}"#, .document
+        ))
+        #expect(edit.changes == [
+            DocumentChange(path: ["a", "b"], old: .int(1), new: .int64(1)),
+            DocumentChange(path: ["a", "c.d"], old: .int(2), new: .int(3)),
+            DocumentChange(path: ["list", "1", "x"], old: .int(1), new: .int(2)),
+            DocumentChange(path: ["new"], old: nil, new: .null),
+            DocumentChange(path: ["old"], old: .bool(true), new: nil),
+        ])
+        #expect(edit.changes.map(\.name) == ["a.b", #"a."c.d""#, "list.1.x", "new", "old"])
+        #expect(!edit.isReordered)
+    }
+
+    @Test func aNewDocumentIsAddedFieldByField() {
+        let document = BerryDocument.object([("_id", .int(1)), ("a", .null)])
+        let edit = DocumentEdit(inserting: document, into: "c")
+        #expect(edit.changes == [
+            DocumentChange(path: ["_id"], old: nil, new: .int(1)), DocumentChange(path: ["a"], old: nil, new: .null),
+        ])
+        guard case .insert("c", let inserted) = edit.command, inserted == document else {
+            Issue.record("expected the insert of the document")
+            return
+        }
+    }
+
+    // MARK: Elasticsearch
+
+    @Test func elasticsearchGetsTheChangedFieldsOnly() throws {
+        let opened = #"{"_id":"1","_score":1.5,"_source":{"a":{"b":1,"c":2},"list":[1,2],"n":5}}"#
+        #expect(try patch(opened, opened.replacingOccurrences(of: #""b":1"#, with: #""b":7"#), .search) == #"{"a":{"b":7}}"#)
+        #expect(try patch(opened, opened.replacingOccurrences(of: "[1,2]", with: "[1,3]"), .search) == #"{"list":[1,3]}"#)
+        // JSON has one kind of numbers, and no order of the fields.
+        #expect(try edit(opened, #"{"_id":"1","_source":{"n":5.0,"list":[1,2],"a":{"c":2,"b":1}}}"#, .search) == nil)
+    }
+
+    @Test func aFieldElasticsearchKeepsIsSentAsAPartOfTheDocument() throws {
+        let patch = BerryDocument.object([("a", .object([("b", .int(7))]))])
+        #expect(DocumentEdit.elasticsearchBody(patch) == .object([("doc", patch)]))
+    }
+
+    /// A partial document cannot take a field away.
+    @Test func aFieldElasticsearchRemovesTakesAScript() throws {
+        let edit = try #require(try edit(
+            #"{"_id":"1","_source":{"a":{"b":1,"c.d":2},"n":5}}"#, #"{"_id":"1","_source":{"a":{"b":1},"n":{"x":[1]}}}"#,
+            .search
+        ))
+        guard case .update(_, .string("1"), let patch) = edit.command else {
+            Issue.record("expected an update by id")
+            return
+        }
+        let script = try #require(DocumentEdit.elasticsearchBody(patch)["script"])
+        #expect(script["lang"] == .string("painless"))
+        let changes = try #require(script["params"]?["changes"])
+        #expect(ExtendedJSON.text(changes) == #"[{"path":["a","c.d"]},{"path":["n","x"],"value":[1]}]"#)
+        // The text of the script holds nothing of the document.
+        guard case .string(let source)? = script["source"] else {
+            Issue.record("the script has no source")
+            return
+        }
+        #expect(!source.contains("c.d"))
+    }
+
+    // MARK: Qdrant
+
+    private static let point = #"{"id":7,"score":0.5,"vector":[0.25,1],"payload":{"a":{"b":1},"tag":"x"}}"#
+
+    /// A payload edit names no vector, so the point keeps the one it has.
+    @Test func qdrantGetsTheChangedFieldsOfThePayload() throws {
+        let edited = Self.point.replacingOccurrences(of: #""b":1"#, with: #""b":2"#)
+        #expect(try patch(Self.point, edited, .vector) == #"{"payload":{"a":{"b":2}}}"#)
+        let removed = Self.point.replacingOccurrences(of: #","tag":"x""#, with: "")
+        #expect(try patch(Self.point, removed, .vector) == #"{"removedPayload":["tag"]}"#)
+        let score = Self.point.replacingOccurrences(of: "0.5", with: "0.7")
+        #expect(try edit(Self.point, score, .vector) == nil)
+    }
+
+    /// The server hands vectors out as 32-bit numbers, a text gives them back
+    /// as others.
+    @Test func aVectorThatWasNotEditedIsNoChange() throws {
+        let opened = BerryDocument.object([("id", .int(1)), ("vector", .vector([0.1, 1])), ("payload", .object([]))])
+        let typed = BerryDocument(jsonObject: opened.jsonObject)
+        #expect(try DocumentEdit(of: opened, to: typed, in: "c", kind: .vector) == nil)
+    }
+
+    @Test func aChangedVectorIsWrittenWithTheWholePayload() throws {
+        let edited = Self.point.replacingOccurrences(of: "0.25", with: "0.75")
+        #expect(try patch(Self.point, edited, .vector) == #"{"payload":{"a":{"b":1},"tag":"x"},"vector":[0.75,1]}"#)
+        #expect(try edit(Self.point, edited, .vector)?.vector != nil)
+        for wrong in ["[]", #"["a"]"#, "null", #""x""#] {
+            let edited = Self.point.replacingOccurrences(of: "[0.25,1]", with: wrong)
+            #expect(throws: DocumentEdit.Problem.noVector) { try self.edit(Self.point, edited, .vector) }
+        }
+    }
+
+    @Test func aNameQdrantCannotReadIsRefusedBeforeItIsSent() throws {
+        let opened = #"{"id":1,"payload":{"a\"b":1,"c":1}}"#
+        #expect(throws: DocumentEdit.Problem.cannotRemove("a\"b")) {
+            try self.edit(opened, #"{"id":1,"payload":{"c":1}}"#, .vector)
+        }
+        #expect(DocumentFilter.payloadKey("a_b-9") == "a_b-9")
+        #expect(DocumentFilter.payloadKey("a.b") == #""a.b""#)
+        #expect(DocumentFilter.payloadKey("") == #""""#)
+        #expect(DocumentFilter.payloadKey(#"a\b"#) == nil)
+    }
+
+    @Test(arguments: [DataSourceKind.search, .vector])
+    func aNameThatIsThereTwiceIsRefused(kind: DataSourceKind) {
+        let id = kind == .search ? "_id" : "id", fields = kind == .search ? "_source" : "payload"
+        #expect(throws: DocumentEdit.Problem.repeatedName) {
+            try self.edit(#"{"\#(id)":"1","\#(fields)":{"a":1}}"#, #"{"\#(id)":"1","\#(fields)":{"a":1,"a":2}}"#, kind)
+        }
+        #expect(throws: DocumentEdit.Problem.changedID) {
+            try self.edit(#"{"\#(id)":"1","\#(fields)":{}}"#, #"{"\#(id)":"2","\#(fields)":{}}"#, kind)
+        }
+    }
+
+    // MARK: Another version on the server
+
+    @Test func theSameEditIsMadeToAnotherVersion() throws {
+        let edit = try #require(try edit(
+            #"{"_id":1,"a":1,"b":{"c":1},"list":[1,2],"old":1}"#, #"{"_id":1,"a":2,"b":{"c":1,"d":3},"list":[1,5]}"#, .document
+        ))
+        let theirs = try read(#"{"_id":1,"a":9,"b":{"c":4},"list":[7,2],"old":1,"more":true}"#, .document)
+        let both = try read(#"{"_id":1,"a":2,"b":{"c":4,"d":3},"list":[7,5],"more":true}"#, .document)
+        #expect(edit.applied(to: theirs, kind: .document) == both)
+        #expect(!edit.isApplied(to: theirs, kind: .document))
+        #expect(edit.isApplied(to: both, kind: .document))
+    }
+
+    /// Another item may be at the position now.
+    @Test(arguments: [#"{"_id":1,"list":[2,1]}"#, #"{"_id":1,"list":[1]}"#, #"{"_id":1,"list":3}"#, #"{"_id":1}"#])
+    func anItemThatIsNoLongerThereIsNotGuessed(theirs: String) throws {
+        let edit = try #require(try edit(#"{"_id":1,"list":[1,2]}"#, #"{"_id":1,"list":[1,5]}"#, .document))
+        #expect(try edit.applied(to: read(theirs, .document), kind: .document) == nil)
+    }
+
+    @Test func theVersionOfAPointKeepsItsVector() throws {
+        let edited = Self.point.replacingOccurrences(of: #""b":1"#, with: #""b":2"#)
+        let edit = try #require(try edit(Self.point, edited, .vector))
+        let theirs = try read(#"{"id":7,"vector":[3,4],"payload":{"a":{"b":1},"tag":"y"}}"#, .vector)
+        let both = try #require(edit.applied(to: theirs, kind: .vector))
+        #expect(both["vector"] == theirs["vector"])
+        #expect(both["payload"] == (try read(#"{"a":{"b":2},"tag":"y"}"#, .vector)))
+    }
+
+    @Test func eachReasonIsTranslated() throws {
+        let path = try #require(dataSourceKitModuleBundle.path(forResource: "vi", ofType: "lproj"))
+        let vietnamese = try #require(Bundle(path: path))
+        for problem in [DocumentEdit.Problem.changedID, .cannotRemove("a"), .repeatedName, .noVector] {
+            #expect(problem.message(in: vietnamese) != problem.localizedDescription)
+        }
+    }
+}
+
+@Suite("Types of the values in a document")
+struct DocumentValueTypeTests {
+    private static let values: [BerryDocument] = [
+        .string("a\nb"), .string(""), .int(-5), .int(5_000_000_000), .int64(5), .double(5), .double(0.1), .double(-0.0),
+        .double(.infinity), .bson(.decimal128(Decimal128("19.90")!)), .bool(true), .date(milliseconds: 1_769_851_800_123),
+        .date(milliseconds: -1), .date(milliseconds: 9_000_000_000_000_000), .objectID("56e1fc72e0c917e9c4714161"), .null, .object([("a", .int64(1))]),
+        .array([.int(1), .double(1)]), .bson(.regularExpression(pattern: "^a", options: "i")), .bson(.minKey),
+    ]
+
+    /// What a field shows is what it is, so opening an editor and closing it
+    /// again changes nothing.
+    @Test(arguments: values) func aTextIsReadBackAsTheSameValue(value: BerryDocument) throws {
+        let type = DocumentValueType(of: value, kind: .document)
+        let read = try #require(type.value(of: DocumentValueType.text(of: value), kind: .document))
+        #expect(read.isStored(like: value), "\(value)")
+        // `5` as Int64 stays one, though Int32 has room for it.
+        #expect(DocumentValueType(of: read, kind: .document) == type)
+    }
+
+    @Test(arguments: [
+        (DocumentValueType.int32, "5000000000"), (.int32, "1.5"), (.int32, "abc"), (.int32, ""), (.int64, "9223372036854775808"),
+        (.double, "abc"), (.decimal128, "1.2.3"), (.boolean, "yes"), (.date, "yesterday"), (.objectID, "56e1"),
+        (.object, "[1]"), (.array, "{}"), (.object, "{"), (.null, ""),
+    ]) func aTextOfAnotherKindIsRefused(type: DocumentValueType, text: String) {
+        #expect(type.value(of: text, kind: .document) == nil)
+    }
+
+    @Test func aTypeChangesOnlyWhenTheValueStaysTheSame() {
+        func converted(_ value: BerryDocument, _ type: DocumentValueType) -> BerryDocument? {
+            type.converted(value, kind: .document)
+        }
+        #expect(converted(.int(5), .int64) == .int64(5))
+        #expect(converted(.int(5), .double) == .double(5))
+        #expect(converted(.double(5), .int32) == .int(5))
+        #expect(converted(.double(2.5), .int32) == nil)
+        #expect(converted(.int(5_000_000_000), .int32) == nil)
+        // A double has no room for each whole number.
+        #expect(converted(.int(9_007_199_254_740_993), .double) == nil)
+        #expect(converted(.string("007"), .int32) == .int(7))
+        #expect(converted(.string("abc"), .int32) == nil)
+        #expect(converted(.string("true"), .boolean) == .bool(true))
+        #expect(converted(.bool(true), .string) == .string("true"))
+        #expect(converted(.string("2026-01-31T09:30:00Z"), .date) == .date(milliseconds: 1_769_851_800_000))
+        #expect(converted(.object([]), .string) == nil)
+        #expect(converted(.string("x"), .null) == .null)
+        #expect(converted(.null, .array) == .array([]))
+    }
+
+    @Test func jsonHasOneKindOfNumbers() {
+        for kind in [DataSourceKind.search, .vector] {
+            #expect(DocumentValueType(of: .int(5), kind: kind) == .double)
+            #expect(DocumentValueType.title(of: .int(5), kind: kind) == "Number")
+            // A whole number is sent as one.
+            #expect(DocumentValueType.double.value(of: "9007199254740993", kind: kind) == .int(9_007_199_254_740_993))
+            #expect(DocumentValueType.double.value(of: "1.5", kind: kind) == .double(1.5))
+            #expect(DocumentValueType.double.value(of: "NaN", kind: kind) == nil)
+            #expect(!DocumentValueType.choices(for: kind).contains(.objectID))
+        }
+    }
+
+    @Test func eachChoiceHasAValueOfItsType() {
+        for kind in [DataSourceKind.document, .search, .vector] {
+            for type in DocumentValueType.choices(for: kind) {
+                #expect(DocumentValueType(of: type.newValue(for: kind), kind: kind) == type)
+            }
+        }
+    }
+}

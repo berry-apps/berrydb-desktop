@@ -1204,9 +1204,7 @@
 "View Document…" = "Xem tài liệu…";
 "Insert…" = "Thêm…";
 "Insert Document" = "Thêm tài liệu";
-"Invalid JSON" = "JSON không hợp lệ";
 "Date" = "Ngày giờ";
-"This document was changed or deleted on the server after you opened it, so nothing was saved. Copy the part you edited, close this window and open the document again. Pasting the whole text back would undo the other change." = "Document này đã bị sửa hoặc xoá trên máy chủ sau khi được mở, nên chưa có gì được lưu. Hãy sao chép phần đã sửa, đóng cửa sổ này rồi mở lại document. Dán lại toàn bộ nội dung sẽ làm mất thay đổi kia.";
 "Pick a collection from the sidebar" = "Chọn một collection từ thanh bên";
 "Collections (%lld)" = "Collections (%lld)";
 "%lld items" = "%lld mục";
@@ -2989,3 +2987,8 @@
 "Choose the order of the records" = "Chọn thứ tự của các bản ghi";
 "%@, ascending" = "%@, tăng dần";
 "%@, descending" = "%@, giảm dần";
+
+/* Editing a document */
+"The server did not find the document as it was opened, so nothing was saved. Close this window, reload the collection and open the document again." = "Máy chủ không tìm thấy document như lúc được mở, nên chưa có gì được lưu. Hãy đóng cửa sổ này, tải lại collection rồi mở lại document.";
+"Someone else changed this document after you opened it, so nothing was saved." = "Có người khác đã sửa document này sau khi được mở, nên chưa có gì được lưu.";
+"This document was deleted after you opened it. It was not created again." = "Document này đã bị xoá sau khi được mở. Document không được tạo lại.";

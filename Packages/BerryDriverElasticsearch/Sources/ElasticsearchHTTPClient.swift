@@ -273,6 +273,20 @@ struct ElasticsearchHTTPClient: Sendable {
         return (pitID, searchAfter)
     }
 
+    /// Reads one document past the search index, which a write reaches only
+    /// with the next refresh. The id is in the body, so that one with a slash
+    /// is no other path
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-mget).
+    func document(index: String, id: String) async throws -> BerryDocument? {
+        let req = try request(method: "POST", path: "\(index)/_mget", jsonBody: ["ids": [id]])
+        let json = try await send(req, .reads)
+        guard let answer = (json["docs"] as? [[String: Any]])?.first else { return nil }
+        if let error = answer["error"] as? [String: Any] {
+            throw DataSourceError.queryFailed(error["reason"] as? String ?? "Elasticsearch could not read the document")
+        }
+        return answer["found"] as? Bool == true ? ElasticsearchWire.document(fromHitJSON: answer) : nil
+    }
+
  // MARK: Write
 
     /// `id` nil lets Elasticsearch auto-generate one; the response's `_id`
@@ -289,14 +303,13 @@ struct ElasticsearchHTTPClient: Sendable {
         return insertedID
     }
 
-    /// `POST /{index}/_update/{id}` with `{"doc": patch}` — a partial merge,
-    /// matching `DataSourceChangeSet.update`'s "leaves every field not in
-    /// patch untouched" contract. The same patch a second time changes
-    /// nothing, and Elasticsearch answers `noop`
+    /// `POST /{index}/_update/{id}` with the body of
+    /// `DocumentEdit.elasticsearchBody`, which leaves every field that is not
+    /// in the patch as it is. The same patch a second time changes nothing
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-update).
-    func updateDocument(index: String, id: String, patch: [String: Any]) async throws {
+    func updateDocument(index: String, id: String, body: [String: Any]) async throws {
         let req = try request(
-            method: "POST", path: "\(index)/_update/\(id)", query: Self.refreshTrue, jsonBody: ["doc": patch]
+            method: "POST", path: "\(index)/_update/\(id)", query: Self.refreshTrue, jsonBody: body
         )
         _ = try await send(req, .writesTheSame)
     }

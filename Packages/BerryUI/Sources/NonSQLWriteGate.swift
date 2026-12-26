@@ -96,6 +96,14 @@ enum DataSourceWriteGate {
         )
     }
 
+    /// What `authorize` asks before `change`, for a sheet that puts the
+    /// question itself and answers with `ReviewAnswer`.
+    static func question(for change: DataSourceChangeSet, on session: DataSourceSession) -> DangerLevel {
+        ProtectionGate.level(
+            for: operations(for: change, kind: session.kind).map { [$0] }, policy: policy(for: session), target: target(for: session)
+        )
+    }
+
     // MARK: Approval
 
     /// One approval for `operations` as a whole. Nil when refused.

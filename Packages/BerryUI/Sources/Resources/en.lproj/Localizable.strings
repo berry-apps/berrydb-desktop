@@ -1204,9 +1204,7 @@
 "View Document…" = "View Document…";
 "Insert…" = "Insert…";
 "Insert Document" = "Insert Document";
-"Invalid JSON" = "Invalid JSON";
 "Date" = "Date";
-"This document was changed or deleted on the server after you opened it, so nothing was saved. Copy the part you edited, close this window and open the document again. Pasting the whole text back would undo the other change." = "This document was changed or deleted on the server after you opened it, so nothing was saved. Copy the part you edited, close this window and open the document again. Pasting the whole text back would undo the other change.";
 "Pick a collection from the sidebar" = "Pick a collection from the sidebar";
 "Collections (%lld)" = "Collections (%lld)";
 "%lld items" = "%lld items";
@@ -2989,3 +2987,8 @@
 "Choose the order of the records" = "Choose the order of the records";
 "%@, ascending" = "%@, ascending";
 "%@, descending" = "%@, descending";
+
+/* Editing a document */
+"The server did not find the document as it was opened, so nothing was saved. Close this window, reload the collection and open the document again." = "The server did not find the document as it was opened, so nothing was saved. Close this window, reload the collection and open the document again.";
+"Someone else changed this document after you opened it, so nothing was saved." = "Someone else changed this document after you opened it, so nothing was saved.";
+"This document was deleted after you opened it. It was not created again." = "This document was deleted after you opened it. It was not created again.";

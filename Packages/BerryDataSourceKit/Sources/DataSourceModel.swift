@@ -77,6 +77,8 @@ public struct DataSourceStats: Sendable {
 public enum DataSourceChangeSet: Sendable {
     case insert(collection: String, document: BerryDocument)
     /// Grid-driven edit: the row's exact `_id`/point-id is already known.
+    /// `DocumentEdit` makes the patches of the document editor and says how
+    /// one removes a field.
     case update(collection: String, id: BerryDocument, patch: BerryDocument)
     /// Grid-driven delete: the row's exact `_id`/point-id is already known.
     case delete(collection: String, id: BerryDocument)

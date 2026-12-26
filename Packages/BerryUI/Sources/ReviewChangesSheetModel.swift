@@ -73,18 +73,10 @@ final class ReviewChangesSheetModel: Identifiable {
     }
 
     /// The question of the gate, in the words its own dialog uses.
-    var question: String? {
-        switch level {
-        case .safe: nil
-        case .confirm(let reason), .typedConfirm(_, let reason): AlertWritePrompter.message(for: reason)
-        }
-    }
+    var question: String? { level.question }
 
     /// What has to be typed, when a click is not enough.
-    var expectedName: String? {
-        if case .typedConfirm(let name, _) = level { return name }
-        return nil
-    }
+    var expectedName: String? { level.expectedName }
 
     /// How far a save without a transaction got.
     var progress: ApplyProgress? { isCommitting ? savedSoFar() : nil }
@@ -127,6 +119,21 @@ final class ReviewChangesSheetModel: Identifiable {
         // warning before deletions was switched on meanwhile.
         if authorization == nil { level = QueryService.level(of: sql, on: session) }
         return authorization
+    }
+}
+
+extension DangerLevel {
+    /// The question of the gate, in the words its own dialog uses.
+    var question: String? {
+        switch self {
+        case .safe: nil
+        case .confirm(let reason), .typedConfirm(_, let reason): AlertWritePrompter.message(for: reason)
+        }
+    }
+
+    var expectedName: String? {
+        if case .typedConfirm(let name, _) = self { return name }
+        return nil
     }
 }
 

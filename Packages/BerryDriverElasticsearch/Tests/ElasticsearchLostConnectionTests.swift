@@ -52,6 +52,29 @@ struct ElasticsearchLostConnectionTests {
         #expect(server.requests(to: "/i/").last?.connection == 2)
     }
 
+    @Test func aDocumentIsReadByItsID() async throws {
+        let answers = [
+            "/i/": #"{"docs":[{"_index":"i","_id":"1","found":true,"_source":{"a":1}}]}"#,
+            "/gone/": #"{"docs":[{"_index":"gone","_id":"1","found":false}]}"#,
+            "/closed/": #"{"docs":[{"_index":"closed","_id":"1","error":{"type":"x","reason":"index is closed"}}]}"#,
+        ]
+        let server = try LoopbackHTTPStub { request in
+            .answer(answers.first { request.line.contains($0.key) }?.value ?? Self.answer)
+        }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+
+        let stored = try await within { try await connection.document(.string("1"), in: "i") }
+        #expect(stored?["_source"] == .object([("a", .int(1))]))
+        let request = try #require(server.requests(to: "/i/_mget").first)
+        #expect(String(decoding: request.body, as: UTF8.self) == #"{"ids":["1"]}"#)
+        let gone = try await within { try await connection.document(.string("1"), in: "gone") }
+        #expect(gone == nil)
+        await #expect(throws: DataSourceError.self) {
+            try await within { try await connection.document(.string("1"), in: "closed") }
+        }
+    }
+
     /// Sent again, the insert would add a second document under another id,
     /// and the deletes would take what was written in between.
     @Test("Other writes are sent once and say that their outcome is unknown", arguments: [

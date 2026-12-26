@@ -232,8 +232,7 @@ struct CollectionPagesTests {
         state.filterText = "{ active: "
         let opened = state.buffer.items[0]
         let edited = BerryDocument.object([("_id", .int(0)), ("name", .string("An")), ("address", opened["address"] ?? .null)])
-        let refusal = await state.save(edited, opened: opened) { _ in Self.written }
-        #expect(refusal == nil)
+        #expect(try await state.save(edited, opened: opened) { _ in Self.written } == .saved)
         await state.buffer.waitUntilFinished()
         let request = try #require(connection.requests.last)
         #expect(request.filter == .object([("active", .bool(true))]))

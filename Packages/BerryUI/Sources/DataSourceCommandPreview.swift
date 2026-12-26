@@ -66,7 +66,7 @@ public enum DataSourceCommandPreview {
         case .insert(let collection, let document):
             return "PUT /collections/\(collection)/points\n\(json(document))"
         case .update(let collection, let id, let patch):
-            return "PUT /collections/\(collection)/points (or .../payload)\nid: \(json(id))\n\(json(patch))"
+            return qdrantUpdate(collection, id, patch)
         case .delete(let collection, let id):
             return "POST /collections/\(collection)/points/delete\n{ \"points\": [\(json(id))] }"
         case .updateByFilter(let collection, let filter, let update, _):
@@ -82,12 +82,34 @@ public enum DataSourceCommandPreview {
         }
     }
 
+    /// The request `QdrantConnection` makes of a patch: the whole point with
+    /// its vector, or only fields of its payload.
+    private static func qdrantUpdate(_ collection: String, _ id: BerryDocument, _ patch: BerryDocument) -> String {
+        if patch["vector"] != nil, case .object(let fields) = patch {
+            let point = BerryDocument.object([("id", id)] + fields)
+            return "PUT /collections/\(collection)/points\n\(json(.object([("points", .array([point]))])))"
+        }
+        let points = ("points", BerryDocument.array([id]))
+        let set = patch["payload"].map { BerryDocument.object([("payload", $0), points]) }
+        guard case .array(let names)? = patch["removedPayload"] else {
+            return "POST /collections/\(collection)/points/payload\n\(json(set ?? .null))"
+        }
+        let keys = names.compactMap { name -> BerryDocument? in
+            guard case .string(let text) = name else { return nil }
+            return DocumentFilter.payloadKey(text).map { .string($0) }
+        }
+        var operations: [BerryDocument] = []
+        if let set { operations.append(.object([("set_payload", set)])) }
+        operations.append(.object([("delete_payload", .object([("keys", .array(keys)), points]))]))
+        return "POST /collections/\(collection)/points/batch\n\(json(.object([("operations", .array(operations))])))"
+    }
+
     private static func elasticsearch(_ change: DataSourceChangeSet) -> String {
         switch change {
         case .insert(let index, let document):
             return "POST /\(index)/_doc\n\(json(document))"
         case .update(let index, let id, let patch):
-            return "POST /\(index)/_update/\(idString(id))\n{ \"doc\": \(json(patch)) }"
+            return "POST /\(index)/_update/\(idString(id))\n\(json(DocumentEdit.elasticsearchBody(patch)))"
         case .delete(let index, let id):
             return "DELETE /\(index)/_doc/\(idString(id))"
         case .updateByFilter:

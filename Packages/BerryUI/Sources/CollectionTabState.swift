@@ -313,49 +313,93 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         newDocumentID = .newObjectID()
     }
 
-    /// Writes what a person typed in the document sheet: `edited` as a new
-    /// document, or as the new state of `opened`. Nil when there is nothing
-    /// more to do; otherwise why the document was not saved.
-    func save(
-        _ edited: BerryDocument, opened: BerryDocument?,
-        write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
-    ) async -> String? {
-        let change: DataSourceChangeSet
-        do {
-            guard let changed = try self.change(to: edited, from: opened) else { return nil }
-            change = changed
-        } catch {
-            return error.localizedDescription
+    enum SaveResult: Equatable {
+        case saved
+        /// Nothing was saved, and why.
+        case refused(String)
+        /// Someone else changed the document after it was opened, to this.
+        case changedMeanwhile(BerryDocument)
+        case deletedMeanwhile
+    }
+
+    /// The write that makes a new document of `edited`, or `edited` of
+    /// `opened`. Nil when nothing changed.
+    func edit(_ edited: BerryDocument, of opened: BerryDocument?) throws -> DocumentEdit? {
+        if let opened { return try DocumentEdit(of: opened, to: edited, in: ref.name, kind: kind) }
+        guard kind == .document, case .object(let fields) = edited, edited["_id"] == nil else {
+            return DocumentEdit(inserting: edited, into: ref.name)
         }
-        let batch = await write([change])
+        return DocumentEdit(inserting: .object([("_id", newDocumentID)] + fields), into: ref.name)
+    }
+
+    /// Sends a reviewed edit. `opened` is the document it was made on, nil
+    /// for a new one.
+    func save(
+        _ edit: DocumentEdit, of opened: BerryDocument?,
+        write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
+    ) async -> SaveResult {
+        if kind != .document, let opened, let meanwhile = await changedMeanwhile(opened, edit) {
+            readAgain()
+            return meanwhile
+        }
+        let batch = await write([edit.command])
         switch batch.outcome {
         case .cancelled:
-            return WriteNotApprovedError().localizedDescription
+            return .refused(WriteNotApprovedError().localizedDescription)
         case .failed(let message):
-            return insertsSecondTime(change, refusal: message)
-                ? L("An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it.")
-                : message
+            guard insertsSecondTime(edit.command, refusal: message) else { return .refused(message) }
+            return .refused(L("An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it."))
         case .succeeded:
+            var result = SaveResult.saved
+            if kind == .document, let opened, batch.affected == 0 {
+                result = await changedMeanwhile(opened, edit)
+                    ?? .refused(L("The server did not find the document as it was opened, so nothing was saved. Close this window, reload the collection and open the document again."))
+            }
             readAgain()
-            guard kind == .document, opened != nil, batch.affected == 0 else { return nil }
-            return L("This document was changed or deleted on the server after you opened it, so nothing was saved. Copy the part you edited, close this window and open the document again. Pasting the whole text back would undo the other change.")
+            return result
         }
     }
 
-    /// Nil when a MongoDB document was not changed.
-    private func change(to edited: BerryDocument, from opened: BerryDocument?) throws -> DataSourceChangeSet? {
-        guard let opened else {
-            guard kind == .document, case .object(let fields) = edited, edited["_id"] == nil else {
-                return .insert(collection: ref.name, document: edited)
-            }
-            return .insert(collection: ref.name, document: .object([("_id", newDocumentID)] + fields))
+    /// What became of `opened` on the server; nil when it is as it was
+    /// opened. MongoDB is only asked once its update found no document with
+    /// the values that were opened. The other stores have no such update here,
+    /// so they are asked before each write, and a change in the moment
+    /// between the two goes unseen.
+    private func changedMeanwhile(_ opened: BerryDocument, _ edit: DocumentEdit) async -> SaveResult? {
+        let current: BerryDocument?
+        do {
+            current = try await readStored(opened)
+        } catch {
+            return .refused(error.localizedDescription)
         }
+        guard let stored = current else { return .deletedMeanwhile }
+        // An earlier attempt whose answer was lost.
+        if edit.isApplied(to: stored, kind: kind) { return .saved }
+        let before = DocumentEdit.fields(of: opened, kind: kind), now = DocumentEdit.fields(of: stored, kind: kind)
+        let isSame = DocumentDifference(from: before, to: now, kind: kind).isEmpty
+        // The vector counts only for an edit that would replace it.
+        let isSameVector = edit.vector == nil || stored["vector"] == opened["vector"]
+        return isSame && isSameVector ? nil : .changedMeanwhile(stored)
+    }
+
+    /// The document with the id of `opened` as the server has it now.
+    private func readStored(_ opened: BerryDocument) async throws -> BerryDocument? {
+        let id = Self.id(of: opened, kind: kind)
+        if let store = connection as? any DocumentLookup { return try await store.document(id, in: ref.name) }
+        let query: DataSourceQuery
         if kind == .document {
-            return try MongoDocumentEdit.change(collection: ref.name, opened: opened, edited: edited)
+            query = .mongoFind(collection: ref.name, filter: .object([("_id", id)]), projection: nil, limit: 1)
+        } else {
+            guard let filter = DocumentFilter.matching([kind == .vector ? "id" : "_id"], id, kind: kind) else { return nil }
+            query = kind == .vector
+                ? .qdrantScroll(collection: ref.name, filter: filter, pageToken: nil)
+                : .esScroll(index: ref.name, query: filter, pageToken: nil)
         }
-        return .update(
-            collection: ref.name, id: Self.id(of: opened, kind: kind), patch: Self.patch(from: edited, kind: kind)
-        )
+        var found: [BerryDocument] = []
+        for try await event in connection.query(query) {
+            if case .items(let documents) = event { found += documents }
+        }
+        return found.first
     }
 
     /// Whether the server refused an insert because it holds a document with
@@ -368,31 +412,5 @@ public final class CollectionTabState: @preconcurrency Identifiable {
               case .objectID(let id) = newDocumentID
         else { return false }
         return refusal.contains("E11000") && refusal.contains(id)
-    }
-
-    /// Builds an `.update` patch from a fully-edited document, stripping
-    /// fields the write model doesn't accept as part of a patch, such as
-    /// Qdrant's server-computed `score` (present on search results, never
-    /// settable — `QdrantConnection.update` only reads `vector`/`payload`).
-    /// A MongoDB edit is a `MongoDocumentEdit` instead.
-    static func patch(from edited: BerryDocument, kind: DataSourceKind) -> BerryDocument {
-        guard case .object(let fields) = edited else { return edited }
-        switch kind {
-        case .document:
-            return edited
-        case .vector:
-            return .object(fields.filter { $0.0 != "id" && $0.0 != "score" })
-        case .search:
-            // The read shape nests real fields under "_source"
-            // (`ElasticsearchWire.document(fromHitJSON:)`) alongside
-            // top-level "_id"/"_score" metadata — unwrap it so the patch
-            // sent to `ElasticsearchConnection.update` is the flat field
-            // set ES's `_update` API expects, not a document containing a
-            // literal "_source" field.
-            if case .object(let sourceFields)? = edited["_source"] {
-                return .object(sourceFields)
-            }
-            return .object(fields.filter { $0.0 != "_id" && $0.0 != "_score" && $0.0 != "_source" })
-        }
     }
 }

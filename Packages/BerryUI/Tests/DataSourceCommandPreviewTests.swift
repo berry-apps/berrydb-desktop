@@ -55,6 +55,30 @@ struct DataSourceCommandPreviewTests {
         #expect(preview.hasPrefix("PUT /collections/vecs/points"))
     }
 
+    /// Names stand in quotes where the driver sends them so.
+    @Test func qdrantUpdateRendersTheRequestThatIsSent() {
+        func render(_ patch: BerryDocument) -> String {
+            DataSourceCommandPreview.render(.update(collection: "vecs", id: .int(5), patch: patch), kind: .vector)
+        }
+        let payload = ("payload", BerryDocument.object([("a", .int(1))]))
+        #expect(render(.object([payload]))
+            == "POST /collections/vecs/points/payload\n" + #"{"payload":{"a":1},"points":[5]}"#)
+        #expect(render(.object([("removedPayload", .array([.string("tag"), .string("a b")]))]))
+            == "POST /collections/vecs/points/batch\n"
+            + #"{"operations":[{"delete_payload":{"keys":["tag","\"a b\""],"points":[5]}}]}"#)
+        #expect(render(.object([payload, ("removedPayload", .array([.string("tag")]))])).contains(
+            #"{"set_payload":{"payload":{"a":1},"points":[5]}},{"delete_payload""#
+        ))
+        #expect(render(.object([payload, ("vector", .array([.int(1)]))]))
+            == "PUT /collections/vecs/points\n" + #"{"points":[{"id":5,"payload":{"a":1},"vector":[1]}]}"#)
+    }
+
+    @Test func elasticsearchUpdateRendersTheRequestThatIsSent() {
+        let patch = BerryDocument.object([("a", .int(1))])
+        let update = DataSourceChangeSet.update(collection: "logs", id: .string("7"), patch: patch)
+        #expect(DataSourceCommandPreview.render(update, kind: .search) == "POST /logs/_update/7\n" + #"{"doc":{"a":1}}"#)
+    }
+
     @Test func qdrantDeleteByIDRendersPointsDeleteWithIDList() {
         let change = DataSourceChangeSet.delete(collection: "vecs", id: .int(5))
         let preview = DataSourceCommandPreview.render(change, kind: .vector)

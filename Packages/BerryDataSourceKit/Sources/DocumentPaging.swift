@@ -49,3 +49,10 @@ public protocol DocumentPaging: Actor {
     /// count them, so the number can be off. Nil when it takes long to tell.
     func estimatedCount(of collection: String) async -> Int64?
 }
+
+/// A store whose searches do not see the latest writes, and which reads one
+/// document by its id as it is now.
+public protocol DocumentLookup: Actor {
+    /// Nil when there is no document with this id.
+    func document(_ id: BerryDocument, in collection: String) async throws -> BerryDocument?
+}

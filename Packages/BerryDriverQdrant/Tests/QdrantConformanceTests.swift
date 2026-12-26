@@ -107,6 +107,21 @@ struct QdrantConformanceTests {
         ))
         #expect(updateResult.affectedCount == 1)
 
+        // An edit that sets one field, adds one and removes two.
+        let opened = try #require(try await scrollAll(connection, collection: name).first { $0["id"] == .int(1) })
+        _ = try await connection.write(.update(
+            collection: name, id: .int(1), patch: .object([("payload", .object([("a b.c", .int(1)), ("old", .int(2))]))])
+        ))
+        let filled = try #require(try await scrollAll(connection, collection: name).first { $0["id"] == .int(1) })
+        let payload = BerryDocument.object([("label", .string("edited")), ("new", .object([("deep", .null)]))])
+        let edited = BerryDocument.object([("id", .int(1)), ("vector", filled["vector"] ?? .null), ("payload", payload)])
+        let edit = try #require(try DocumentEdit(of: filled, to: edited, in: name, kind: .vector))
+        _ = try await connection.write(edit.command)
+        let stored = try #require(try await scrollAll(connection, collection: name).first { $0["id"] == .int(1) })
+        #expect(edit.isApplied(to: stored, kind: .vector))
+        #expect(stored["payload"]?["a b.c"] == nil && stored["payload"]?["old"] == nil)
+        #expect(stored["vector"] == opened["vector"])
+
         // Delete a single point by id.
         let deleteResult = try await connection.write(.delete(collection: name, id: .int(0)))
         #expect(deleteResult.affectedCount == 1)

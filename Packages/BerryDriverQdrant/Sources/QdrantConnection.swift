@@ -187,12 +187,20 @@ public actor QdrantConnection: DataSourceConnection {
 
     /// `patch` supplying `"vector"` does a full upsert (replaces the point);
     /// a payload-only patch uses the dedicated set-payload endpoint instead so
-    /// it can never accidentally wipe the point's vector.
+    /// it can never accidentally wipe the point's vector. `"removedPayload"`
+    /// names the payload fields to remove.
     private func update(collection: String, id: BerryDocument, patch: BerryDocument) async throws -> DataSourceWriteResult {
         let pointID = QdrantWire.pointID(from: id)
         if let vectorDoc = patch["vector"], let vector = QdrantWire.vectorArray(from: vectorDoc) {
             try await client.upsertPoint(
                 collection: collection, id: pointID, vector: vector, payload: Self.payloadDict(from: patch["payload"])
+            )
+        } else if case .array(let names)? = patch["removedPayload"] {
+            let removed = names.compactMap { name -> String? in
+                if case .string(let text) = name { text } else { nil }
+            }
+            try await client.changePayload(
+                collection: collection, id: pointID, set: Self.payloadDict(from: patch["payload"]), removed: removed
             )
         } else if let payload = Self.payloadDict(from: patch["payload"]) {
             try await client.setPayload(collection: collection, id: pointID, payload: payload)

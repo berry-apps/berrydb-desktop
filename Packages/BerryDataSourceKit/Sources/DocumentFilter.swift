@@ -94,7 +94,9 @@ public enum DocumentFilter {
 
     private static func mongo(_ path: [String], _ value: BerryDocument?) -> BerryDocument? {
         if case .bson(.code)? = value { return nil }
-        guard path.allSatisfy(isPathName) else { return path.count == 1 ? mongoByExpression(path[0], value) : nil }
+        guard path.allSatisfy(isPathName) else {
+            return path.count == 1 ? .object([("$expr", comparison(ofField: path[0], with: value))]) : nil
+        }
         let name = path.joined(separator: ".")
         func field(_ condition: BerryDocument) -> BerryDocument { .object([(name, condition)]) }
         guard let value else { return field(.object([("$exists", .bool(false))])) }
@@ -112,16 +114,16 @@ public enum DocumentFilter {
 
     /// A path cannot name a field with a dot or a `$`, while `$getField` can
     /// (https://www.mongodb.com/docs/manual/reference/operator/aggregation/getField/,
-    /// MongoDB 5.0 and later).
-    private static func mongoByExpression(_ name: String, _ value: BerryDocument?) -> BerryDocument {
+    /// MongoDB 5.0 and later). `value` is nil for a missing field.
+    static func comparison(ofField name: String, with value: BerryDocument?) -> BerryDocument {
         let field = BerryDocument.object([("$getField", .object([("$literal", .string(name))]))])
-        let comparison: [BerryDocument]
+        let sides: [BerryDocument]
         if let value {
-            comparison = [field, .object([("$literal", value)])]
+            sides = [field, .object([("$literal", value)])]
         } else {
-            comparison = [.object([("$type", field)]), .string("missing")]
+            sides = [.object([("$type", field)]), .string("missing")]
         }
-        return .object([("$expr", .object([("$eq", .array(comparison))]))])
+        return .object([("$eq", .array(sides))])
     }
 
     /// Whether a path can name the field
@@ -151,14 +153,30 @@ public enum DocumentFilter {
         }
     }
 
+    /// `name` as Qdrant reads it in a path: one with other characters than
+    /// these stands in quotes, and none can hold a quote or a backslash
+    /// (https://github.com/qdrant/qdrant/blob/master/lib/segment/src/json_path/parse.rs).
+    public static func payloadKey(_ name: String) -> String? {
+        let isPlain = !name.isEmpty && name.utf8.allSatisfy { byte in
+            switch byte {
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                 UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "_"), UInt8(ascii: "-"): return true
+            default: return false
+            }
+        }
+        if isPlain { return name }
+        return name.contains("\"") || name.contains("\\") ? nil : "\"\(name)\""
+    }
+
     /// https://qdrant.tech/documentation/concepts/filtering/
     private static func vector(_ path: [String], _ value: BerryDocument?) -> BerryDocument? {
         let condition: [(String, BerryDocument)]
         if path == ["id"], let value {
             condition = [("has_id", .array([value]))]
         } else {
-            guard path.count > 1, path[0] == "payload" else { return nil }
-            let key = ("key", BerryDocument.string(path.dropFirst().joined(separator: ".")))
+            let names = path.dropFirst().compactMap(payloadKey)
+            guard path.count > 1, path[0] == "payload", names.count == path.count - 1 else { return nil }
+            let key = ("key", BerryDocument.string(names.joined(separator: ".")))
             switch value {
             case .null?: condition = [("is_null", .object([key]))]
             case nil: condition = [("is_empty", .object([key]))]
