@@ -147,6 +147,11 @@ final class KeyConsoleModel {
         isStopping = false
         task = Task {
             await run(commands)
+            if isStopping, channel != nil {
+                // Stop came behind the last reply and closed the connection.
+                forgetConnection()
+                problem = L("Stopped. The next command opens a new connection.")
+            }
             isRunning = false
         }
     }

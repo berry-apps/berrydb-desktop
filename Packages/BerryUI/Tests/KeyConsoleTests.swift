@@ -18,11 +18,14 @@ final class FakeKeyChannels: @unchecked Sendable {
     private var failures: [String: any Error] = [:]
     private var held: Set<String> = []
     private var databases = 16
+    private var behindReply: (@MainActor @Sendable () -> Void)?
 
     var sent: [String] { lock.withLock { sentCommands } }
     var opened: [Int] { lock.withLock { openedDatabases } }
 
     func answer(_ command: String, _ reply: KeyValueReply) { lock.withLock { replies[command] = reply; failures[command] = nil } }
+    /// Runs once the server has answered, before the app has the reply.
+    func runBehindReply(_ action: (@MainActor @Sendable () -> Void)?) { lock.withLock { behindReply = action } }
     func fail(_ command: String, _ error: any Error) { lock.withLock { failures[command] = error } }
     func hold(_ command: String) { lock.withLock { _ = held.insert(command) } }
     /// As after a restart with fewer databases.
@@ -56,6 +59,7 @@ final class FakeKeyChannels: @unchecked Sendable {
                 for await _ in closed.stream {}
                 throw KeyValueConnectionError.lost
             }
+            if let action = server.lock.withLock({ server.behindReply }) { await action() }
             return reply
         }
 
@@ -231,6 +235,21 @@ struct KeyConsoleTests {
         await run("PING", in: console)
         #expect(server.opened == [0, 3], "a new connection on the same database")
         #expect(server.sent.last == "PING")
+    }
+
+    /// The connection is closed all the same, and the next command would meet
+    /// the closed one.
+    @Test func stopBehindTheLastReplyOpensANewConnection() async {
+        let console = makeConsole()
+        server.runBehindReply { console.stop() }
+        await run("MULTI", in: console)
+        server.runBehindReply(nil)
+        #expect(console.entries.last?.outcome == .reply)
+        #expect(console.problem == L("Stopped. The next command opens a new connection."))
+        #expect(console.state.prompt == "DB 0>", "the server ended the transaction with the connection")
+        await run("PING", in: console)
+        #expect(server.opened == [0, 0])
+        #expect(console.entries.last?.outcome == .reply)
     }
 
     @Test func aLostConnectionIsSaidAndNothingRepeated() async {
