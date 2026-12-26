@@ -544,6 +544,44 @@ struct BackupRoundTripServerTests {
         }
     }
 
+    /// The rows of a grid, read before `SET time_zone` and exported after it.
+    @Test(arguments: TestServer.mysqlFamily)
+    func anSQLExportOfLoadedRowsNamesTheirZone(server: TestServer) async throws {
+        let createTable = "CREATE TABLE visits (id int NOT NULL PRIMARY KEY, at timestamp(3) NULL)"
+        let setup = [
+            "SET SESSION time_zone = '+00:00'", createTable,
+            "INSERT INTO visits VALUES (1, '2026-01-15 10:00:00.250'), (2, '2026-07-15 10:00:00'), (3, NULL)",
+        ]
+        try await BackupRoundTrip.run(.mysql, server, setup: setup, copy: { source, target in
+            try await Self.useOtherZones(source, target)
+            var columns: [ColumnMeta] = [], rows: [[BerryValue]] = [], zones: Set<String> = [""]
+            for try await event in QueryService.execute("SELECT * FROM visits ORDER BY id", on: source, autoLimit: nil, recordHistory: false) {
+                switch event {
+                case .columns(let metas): columns = metas
+                case .rows(let batch): rows += batch
+                case .complete(let stats): zones = stats.timestampZones
+                }
+            }
+            let zone = try #require(zones.first)
+            #expect(zones.count == 1 && !zone.isEmpty, "\(zones)")
+            _ = try await BackupRoundTrip.rows("SET SESSION time_zone = '+00:00'", on: source)
+
+            let table = TableRef(name: "visits")
+            let rules = try await SchemaCatalog(session: source).insertRules(for: table, rowsIn: zones)
+            #expect(rules.opening.last == "SET SESSION time_zone = '\(zone)';", "\(rules.opening)")
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-export-\(UUID().uuidString).sql")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let format = ExportFormat.sqlInsert(table: table, dialect: source.dialect, ddlHeader: createTable + ";", rules: rules)
+            _ = try await ExportEngine.export(columns: columns, rows: rows, to: file, format: format)
+            let report = try await SQLScriptRunner.run(file, on: target, options: .restore(on: target))
+            #expect(report.isComplete, "\(report)")
+            return try String(contentsOf: file, encoding: .utf8)
+        }) { trip in
+            try await trip.expectSameRows(["SELECT id, UNIX_TIMESTAMP(at) FROM visits ORDER BY id"])
+            #expect(try await trip.target("SELECT @@SESSION.time_zone") == [[.text("-05:00")]])
+        }
+    }
+
     /// Read as version 1.2.2 wrote it, which marks no end of a body.
     @Test(arguments: TestServer.mysqlFamily)
     func aMySQLBackupOfAnEarlierVersionComesBack(server: TestServer) async throws {

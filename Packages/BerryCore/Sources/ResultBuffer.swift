@@ -78,6 +78,10 @@ public final class ResultBuffer {
     /// that type in one result are of one kind, so any moment tells it of all.
     public var showsTimestampsInUTC: Bool { stats?.showsTimestampsInUTC ?? hasMoments }
 
+    /// The time zones of the times without one (`QueryStats.timestampZones`).
+    /// A read that was stopped does not tell them.
+    public var timestampZones: Set<String> { stats?.timestampZones ?? [""] }
+
     /// Seed column metadata for a result that finished with ZERO rows — network
     /// drivers (Postgres/MySQL) only emit columns alongside the first row, so an
     /// empty table's SELECT arrives with no columns. The caller supplies them

@@ -613,11 +613,7 @@ final class GridEditStaging {
         // Where the times are moments, one without a zone is of a row that a
         // save read back after the session's zone had changed. A read that
         // was stopped has no statistics.
-        if let stats = buffer.stats, !stats.showsTimestampsInUTC {
-            combined.timestampZones = stats.timestampZones
-        } else {
-            combined.timestampZones = [""]
-        }
+        combined.timestampZones = buffer.showsTimestampsInUTC ? [""] : buffer.timestampZones
         for row in newRows {
             var values: ChangeSet.RowKey = [:]
             for (index, cell) in row.cells.enumerated() {

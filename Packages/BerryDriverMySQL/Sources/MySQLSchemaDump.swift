@@ -80,7 +80,9 @@ extension MySQLIntrospector: SchemaDumping {
         return dump
     }
 
-    public func insertRules(for table: TableRef) async throws -> TableInsertRules {
+    public func insertRules(for table: TableRef) async throws -> TableInsertRules { try await insertRules(for: table, rowsIn: []) }
+
+    public func insertRules(for table: TableRef, rowsIn zones: Set<String>) async throws -> TableInsertRules {
         let schema = try await currentSchema(of: [SchemaObject(kind: .table, name: table.name, database: table.database)])
         let found = try await columns(of: [table.name], in: schema)[table.name.spelledOut] ?? Columns()
         var rules = TableInsertRules(generatedColumns: found.generated)
@@ -91,8 +93,8 @@ extension MySQLIntrospector: SchemaDumping {
             """
         ).first?.integer(0)
         guard let timestamps, timestamps > 0 else { return rules }
-        let zones = try await connection.queryAll("SELECT @@SESSION.time_zone, @@system_time_zone").first
-        (rules.opening, rules.closing) = Self.zoneLines(session: zones?.text(0) ?? "", system: zones?.text(1) ?? "")
+        let now = try await connection.queryAll("SELECT @@SESSION.time_zone, @@system_time_zone").first
+        (rules.opening, rules.closing) = Self.zoneLines(rowsIn: zones, session: now?.text(0) ?? "", system: now?.text(1) ?? "")
         rules.wholeTable = Self.wholeTable(found.selected)
         let object = SchemaObject(kind: .table, name: table.name, database: schema)
         if let printed = try? await ddl(of: object), !Self.zonedDefaults(in: printed).isEmpty {
@@ -107,6 +109,17 @@ extension MySQLIntrospector: SchemaDumping {
     static func wholeTable(_ columns: [String]) -> TableInsertRules.WholeTable {
         let lines = zoneLines(session: utc, system: "")
         return .init(columns: columns.joined(separator: ", "), opening: lines.opening, closing: lines.closing)
+    }
+
+    /// `SET time_zone` can have run since the rows were read, so `zones` goes
+    /// before the zone the session has now. Rows of more than one have none
+    /// that a file could name.
+    static func zoneLines(
+        rowsIn zones: Set<String>, session: String, system: String
+    ) -> (opening: [String], closing: [String]) {
+        guard let zone = zones.first else { return zoneLines(session: session, system: system) }
+        let isKnown = zones.count == 1 && !zone.isEmpty
+        return isKnown ? zoneLines(session: zone, system: system) : zoneLines(session: "", system: "")
     }
 
     /// Rows that are in a grid have a TIMESTAMP as a moment, which is the same

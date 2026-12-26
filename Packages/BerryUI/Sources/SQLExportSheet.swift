@@ -11,7 +11,8 @@ struct SQLExportSheet: View {
         var ddl: String?
         var rules = TableInsertRules()
 
-        static func read(of object: SchemaObject, on session: Session?) async -> Definition {
+        /// `zones` are those of the rows that are loaded.
+        static func read(of object: SchemaObject, rowsIn zones: Set<String> = [], on session: Session?) async -> Definition {
             guard let session else { return .init() }
             let catalog = SchemaCatalog(session: session)
             var definition = Definition()
@@ -19,7 +20,7 @@ struct SQLExportSheet: View {
             if session.config.driver.schemaChangeEmitter != nil, let ddl = try? await createTable(object, on: session, catalog) {
                 definition.ddl = ddl.hasSuffix(";") ? ddl : ddl + ";"
             }
-            if let rules = try? await catalog.insertRules(for: object.ref) { definition.rules = rules }
+            if let rules = try? await catalog.insertRules(for: object.ref, rowsIn: zones) { definition.rules = rules }
             return definition
         }
 

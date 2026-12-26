@@ -59,7 +59,7 @@ struct TableTabView: View {
         .sheet(isPresented: $showSQLExport) {
             SQLExportSheet(
                 source: state.exportSource(session: session),
-                load: { await .read(of: state.object, on: session) },
+                load: { await .read(of: state.object, rowsIn: state.buffer.timestampZones, on: session) },
                 chooseDestination: { batchSize, definition in
                     guard let session else { return nil }
                     return ExportPanel.chooseSQLDestination(
