@@ -252,6 +252,10 @@ struct CrashDetailsTests {
         reports.receive([crash, later])
         #expect(reports.details == nil)
         #expect(CrashReports(defaults: defaults).isOn)
+        // All that stays is a hash of each crash, and nothing of the report.
+        let hashes = try #require(defaults.stringArray(forKey: AppPreference.receivedCrashes))
+        #expect(hashes == [crash.id, later.id])
+        #expect(hashes.allSatisfy { $0.count == 64 && $0.allSatisfy(\.isHexDigit) })
     }
 
     // MARK: The screen

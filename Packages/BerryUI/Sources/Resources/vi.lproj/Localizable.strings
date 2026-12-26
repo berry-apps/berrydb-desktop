@@ -2964,7 +2964,7 @@
 "Shows the details, to read, copy or save them. Nothing is sent." = "Hiện chi tiết để đọc, sao chép hoặc lưu. Không có gì được gửi đi.";
 "Deletes the details of this crash." = "Xóa chi tiết của sự cố này.";
 "Crash Details" = "Chi tiết sự cố";
-"This is everything BerryDB kept about the crash: the time, versions, the model of the Mac and the place in the code. It holds no SQL, results, connection details, user names or passwords. Nothing is sent. To report the crash, add this text to an issue on GitHub." = "Đây là tất cả những gì BerryDB giữ lại về sự cố: thời điểm, các phiên bản, kiểu máy Mac và vị trí trong mã. Nội dung không có SQL, kết quả, thông tin kết nối, tên người dùng hay mật khẩu. Không có gì được gửi đi. Để báo sự cố, thêm nội dung này vào một issue trên GitHub.";
+"This is the whole report: the time, versions, the model of the Mac and the place in the code. It holds no SQL, results, connection details, user names or passwords. Nothing is sent. To report the crash, add this text to an issue on GitHub." = "Đây là toàn bộ báo cáo: thời điểm, các phiên bản, kiểu máy Mac và vị trí trong mã. Nội dung không có SQL, kết quả, thông tin kết nối, tên người dùng hay mật khẩu. Không có gì được gửi đi. Để báo sự cố, thêm nội dung này vào một issue trên GitHub.";
 "Save…" = "Lưu…";
 "Details copied." = "Đã sao chép chi tiết.";
 "Details saved." = "Đã lưu chi tiết.";

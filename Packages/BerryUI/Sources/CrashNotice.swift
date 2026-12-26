@@ -33,7 +33,9 @@ public final class CrashReports {
         MXMetricManager.shared.add(subscriber)
     }
 
-    /// Off keeps nothing: neither what is there nor what arrives.
+    /// Off deletes the report that is there and keeps none that arrives. What
+    /// stays, as after a dismissal, is a hash of each crash that arrived, so
+    /// that the same one is not offered later. It cannot be read back.
     var isOn: Bool {
         get {
             access(keyPath: \.isOn)
@@ -169,7 +171,7 @@ struct CrashDetailsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L("Crash Details")).font(.headline).accessibilityAddTraits(.isHeader)
-            Text(L("This is everything BerryDB kept about the crash: the time, versions, the model of the Mac and the place in the code. It holds no SQL, results, connection details, user names or passwords. Nothing is sent. To report the crash, add this text to an issue on GitHub."))
+            Text(L("This is the whole report: the time, versions, the model of the Mac and the place in the code. It holds no SQL, results, connection details, user names or passwords. Nothing is sent. To report the crash, add this text to an issue on GitHub."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
