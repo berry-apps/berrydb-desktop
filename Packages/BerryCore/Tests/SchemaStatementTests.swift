@@ -354,10 +354,12 @@ struct SchemaStatementTests {
 /// What the history is told of the transaction a statement ran in.
 @Suite("Transaction of a statement in the history")
 struct StatementTransactionTests {
-    private func makeSession(_ connection: RecordedConnection, _ driver: DriverID) -> Session {
+    private func makeSession(
+        _ connection: RecordedConnection, _ driver: DriverID, dialect: any SQLDialect = PostgresDialect()
+    ) -> Session {
         Session(
             id: UUID(), profileID: UUID(), isProduction: false, config: ConnectionConfig(driver: driver, name: "recorded", database: "shop"),
-            connection: connection, capabilities: Capabilities(transactions: true), dialect: PostgresDialect(),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: dialect,
             driverDisplayName: "Recorded", tunnel: nil, recordHistory: true
         )
     }
@@ -415,6 +417,38 @@ struct StatementTransactionTests {
         #expect(ends.all == expected)
         #expect(recorded.map(\.status) == [.success, .success, .unconfirmed])
         #expect(recorded.map(\.transaction) == [.open, .open, nil])
+    }
+
+    /// What ends a transaction, and whether that saved it. A stopped COMMIT
+    /// can have gone through, and MySQL commits before DDL that then fails;
+    /// an UPDATE that fails in a deadlock undoes it.
+    private static let endings: [(DriverID, String, DriverError, Bool?)] = [
+        (.postgres, "COMMIT", .cancelled, nil),
+        (.mysql, "ALTER TABLE t ADD a int", .queryFailed(message: "Duplicate column name 'a'", code: 1060), nil),
+        (.mysql, "UPDATE t SET a = 1", .queryFailed(message: "Deadlock found", code: 1213), false),
+    ]
+
+    @Test(arguments: endings)
+    func aTransactionIsUndoneOnlyWhereThatIsKnown(
+        driver: DriverID, last: String, error: DriverError, isSaved: Bool?
+    ) async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails(last, with: error)])
+        let dialect: any SQLDialect = driver == .mysql ? MySQLDialect() : PostgresDialect()
+        let session = makeSession(connection, driver, dialect: dialect)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let ends = RecordedHistory.Ends(of: session)
+        _ = try await RecordedHistory.statements(of: session, ends: ends) {
+            ends.clear()
+            await connection.reportServerTransactionState(.open)
+            for sql in ["START TRANSACTION", "INSERT INTO t VALUES (1)"] {
+                for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+            }
+            await connection.reportServerTransactionState(.none)
+            await #expect(throws: DriverError.self) {
+                for try await _ in QueryService.execute(last, on: session, autoLimit: nil) {}
+            }
+        }
+        #expect(ends.all == [isSaved])
     }
 
     /// The server can go on with a statement whose connection is gone, which

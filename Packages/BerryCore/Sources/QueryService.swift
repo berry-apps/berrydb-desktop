@@ -413,6 +413,9 @@ public enum QueryService {
                 // Set for a statement without an answer that can have saved
                 // the transaction it ran in.
                 var isTransactionEndUnknown = false
+                // Set for a stopped or failed one that can have saved it
+                // before. It matters only when the transaction is gone.
+                var mayHaveCommitted = false
 
                 func report(
                     _ status: ExecutedStatement.Status, error: String? = nil, transaction: ExecutedStatement.Transaction? = nil
@@ -457,6 +460,10 @@ public enum QueryService {
                     }
                     let tracker = SessionStateTracker.shared
                     let isUndone = tracker.rollbackCount(for: sessionID) != before.rollbacks
+                    if before.isOpen, isUndone, mayHaveCommitted {
+                        (history ?? historySink)?.transactionEndedUnknown(sessionID: sessionID)
+                        return nil
+                    }
                     let isOpen = tracker.openTransactionOrigin(for: sessionID) != nil
                     let isSavedByServer = succeeded && !isUndone && session.dialect.transactions.savesSchemaChange(sql)
                     if isUndone || before.isOpen && (!isOpen || isSavedByServer) {
@@ -465,6 +472,14 @@ public enum QueryService {
                     // A change behind the ROLLBACK is not undone by it.
                     if isUndone { return SchemaStatement.changes(in: sql, driver: driver).isEmpty ? .undone : nil }
                     return isOpen && !isSavedByServer ? .open : .saved
+                }
+
+                /// Whether the text can end a transaction itself: MySQL
+                /// commits the open one before DDL
+                /// (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html),
+                /// and a COMMIT can be stopped after it went through.
+                func canEndTransaction() -> Bool {
+                    SingleQuery(sql, driver: driver, leads: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"])?.mayLeadOn != false
                 }
 
                 func recordServerTransactionState(afterFailure: Bool) async {
@@ -480,12 +495,8 @@ public enum QueryService {
                         serverState = await session.probedTransactionState()
                     }
                     tracker.recordServerTransactionState(serverState, sessionID: sessionID, afterFailure: afterFailure)
-                    // Not of a text that can end a transaction itself: MySQL
-                    // commits the open one before DDL
-                    // (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html),
-                    // and a COMMIT can be stopped after it went through.
-                    let isOne = SingleQuery(sql, driver: driver, leads: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"])?.mayLeadOn == false
-                    run.hasUndoneTransaction.store(isOne && tracker.undoneCount(for: sessionID) != undone, ordering: .relaxed)
+                    let isGone = tracker.undoneCount(for: sessionID) != undone
+                    run.hasUndoneTransaction.store(isGone && !canEndTransaction(), ordering: .relaxed)
                 }
 
                 // A statement copied from history holds the mask instead of
@@ -606,6 +617,7 @@ public enum QueryService {
                     let error = bound?.translated(sent) ?? sent
                     if case .cancelled = error {
                         report(run.cancellation())
+                        mayHaveCommitted = canEndTransaction()
                     } else {
                         let status = ExecutedStatement.Status(endedBy: error)
                         let isLost = if case .connectionLost = error { true } else { false }
@@ -617,6 +629,7 @@ public enum QueryService {
                         // A driver reports this inside a transaction only for
                         // a text that can end it.
                         isTransactionEndUnknown = error.isWriteOutcomeUnknown
+                        mayHaveCommitted = session.dialect.transactions.mayCommitImplicitly(sql)
                     }
                     if tracksSessionState, case .commitRolledBack = error {
                         // The answer itself says what became of the
