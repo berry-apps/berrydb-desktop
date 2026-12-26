@@ -12,6 +12,8 @@ extension TableRules {
         func masked(_ text: String) -> String { SQLSecretRedactor.redact(text, driver: nil) }
         var rules = self
         rules.viewText = viewText.map(masked)
+        // Those of a virtual table are the arguments of its module.
+        rules.options = options.map { $0.map(masked) }
         for place in rules.columns.indices {
             rules.columns[place].expression = rules.columns[place].expression.map(masked)
         }
@@ -56,7 +58,7 @@ extension GraphReader.ChangeEntry {
 }
 
 extension SchemaDefinition.Column {
-    fileprivate func withoutPasswords() -> Self {
+    func withoutPasswords() -> Self {
         Self(
             name: name, type: type, nullable: nullable,
             defaultValue: defaultValue.map { SQLSecretRedactor.redact($0, driver: nil) }, primaryKey: primaryKey

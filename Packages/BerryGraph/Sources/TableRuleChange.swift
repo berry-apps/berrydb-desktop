@@ -2,12 +2,14 @@ import BerryDriverKit
 import Foundation
 
 /// One constraint, foreign key, index, column or view query that differs
-/// between two readings of the rules of a table or view.
+/// between two readings of the rules of a table or view, or the options of
+/// the table or view itself.
 public struct TableRuleChange: Codable, Equatable, Sendable {
     public enum Part: String, Codable, Sendable, CaseIterable {
         case primaryKey = "primary_key", unique, check, exclusion
         case foreignKey = "foreign_key", index, column
         case viewQuery = "view_query"
+        case table
     }
 
     /// Raw values are snake_case, as every enumerated value the MCP tools
@@ -47,17 +49,58 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// them is not compared: the account lost or got the right to see it,
     /// which is no change of the schema. It is listed as unreadable beside
     /// something that did change.
-    static func all(from old: TableRules, to new: TableRules) -> [TableRuleChange] {
+    ///
+    /// Two databases can differ in what one database does not count as a
+    /// change: with `names`, that a constraint or an index of the same shape
+    /// has another name, with `comments`, the comment of a column, with
+    /// `validity`, that the server does not use an index, and with `options`,
+    /// those of the table or view. In one database an unused index is mostly
+    /// one that is being built, and rules stored by an earlier version of the
+    /// app have no options. `made` has the names each server chose: two of
+    /// them are no difference, and are given beside another one. `options`
+    /// also takes in the type of a column that only the rules have.
+    /// `readsBackslashes` is for the queries of MySQL and MariaDB, as in
+    /// `CatalogToken`, and `nameCase` for names the engine takes for one,
+    /// which are those that `folded` makes equal.
+    static func all(
+        from old: TableRules, to new: TableRules, names: Bool = false, comments: Bool = false, validity: Bool = false,
+        options: Bool = false, made: (old: ServerNames, new: ServerNames) = (ServerNames(), ServerNames()),
+        readsBackslashes: Bool = false, nameCase: NameCase = .counts,
+        folded: @escaping (String) -> String = { $0.lowercased() }
+    ) -> [TableRuleChange] {
+        func constraints(_ rules: TableRules, _ names: ServerNames) -> [Item] {
+            rules.constraints.map { Item($0).named(names.constraints) }
+        }
+        func indexes(_ rules: TableRules, _ names: ServerNames) -> [Item] {
+            rules.indexes.map { Item($0, validity: validity).named(names.constraints) }
+        }
+        func keys(_ rules: TableRules, _ names: ServerNames) -> [Item] { rules.foreignKeys.map { Item($0).named(names.foreignKeys) } }
         let hidden = Set((old.unknown ?? []) + (new.unknown ?? []))
         var changes: [TableRuleChange] = []
         if !hidden.contains("constraints") {
-            changes += compare(old.constraints.map(Item.init), new.constraints.map(Item.init))
+            changes += compare(constraints(old, made.old), constraints(new, made.new), names: names, nameCase, folded)
         }
-        changes += compare(old.foreignKeys.map(Item.init), new.foreignKeys.map(Item.init))
-        changes += compare(old.indexes.map(Item.init), new.indexes.map(Item.init))
-        if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns) }
-        changes += compareQueries(old, new)
+        changes += compare(keys(old, made.old), keys(new, made.new), names: names, nameCase, folded)
+        changes += compare(indexes(old, made.old), indexes(new, made.new), names: names, nameCase, folded)
+        if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments, declared: options) }
+        changes += compareQueries(old, new, readsBackslashes: readsBackslashes)
+        if options, !hidden.contains("options"), old.options != new.options {
+            let fact = Fact(
+                name: "options", before: old.options?.joined(separator: ", "), after: new.options?.joined(separator: ", "),
+                isUnreadable: nil
+            )
+            changes.append(TableRuleChange(part: .table, kind: .changed, name: nil, relation: nil, facts: [fact]))
+        }
         return changes.contains(where: \.isChange) ? changes : []
+    }
+
+    /// What it means that two names differ in upper and lower case only.
+    enum NameCase {
+        /// They are the names of two things.
+        case counts
+        /// They are one name, and the difference is listed.
+        case listed
+        case ignored
     }
 
     /// The facts whose values are texts of the schema's author.
@@ -86,15 +129,18 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// Two items are the same one when they have the same name and shape, else
     /// the same shape, else the same name: a constraint is often changed by
     /// dropping it and adding another, under a name the server may choose.
-    private static func compare(_ old: [Item], _ new: [Item]) -> [TableRuleChange] {
+    private static func compare(
+        _ old: [Item], _ new: [Item], names: Bool, _ nameCase: NameCase, _ folded: @escaping (String) -> String
+    ) -> [TableRuleChange] {
         var before = old
         var pairs: [(old: Item, new: Item)] = []
         var after = new
-        let keys: [(Item) -> String?] = [
-            { item in item.name.map { "\(item.part) \($0) \(item.shape)" } },
+        var keys: [(Item) -> String?] = [
+            { item in item.pairing.map { "\(item.part) \($0) \(item.shape)" } },
             { $0.shape.isEmpty ? nil : "\($0.part) \($0.shape)" },
-            { item in item.name.map { "\(item.part) \($0)" } },
+            { item in item.pairing.map { "\(item.part) \($0)" } },
         ]
+        if nameCase != .counts { keys.append { item in item.pairing.map { "\(item.part) \(folded($0))" } } }
         for key in keys {
             after = after.filter { item in
                 guard let text = key(item), let place = before.firstIndex(where: { key($0) == text }) else { return true }
@@ -102,26 +148,46 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
                 return false
             }
         }
-        return pairs.compactMap { $0.new.change(from: $0.old) } + after.map { $0.whole(.added) } + before.map { $0.whole(.removed) }
+        let changed = pairs.compactMap { pair -> TableRuleChange? in
+            let change = pair.new.change(from: pair.old)
+            guard names, pair.old.name != pair.new.name else { return change }
+            if pair.old.isNamedByServer, pair.new.isNamedByServer, change?.isChange != true { return change }
+            if nameCase == .ignored, pair.old.name.map(folded) == pair.new.name.map(folded) { return change }
+            let name = Fact(name: "name", before: pair.old.name, after: pair.new.name, isUnreadable: nil)
+            return TableRuleChange(
+                part: pair.new.part, kind: .changed, name: pair.new.name, relation: pair.new.relation,
+                facts: [name] + (change?.facts ?? [])
+            )
+        }
+        return changed + after.map { $0.whole(.added) } + before.map { $0.whole(.removed) }
     }
 
     /// Only columns with something to tell are listed, so one that is missing
     /// on a side has none of the facts there.
-    private static func compareColumns(_ old: [TableRules.Column], _ new: [TableRules.Column]) -> [TableRuleChange] {
-        let before = Dictionary(old.map { ($0.name, Item($0)) }, uniquingKeysWith: { first, _ in first })
-        let after = Dictionary(new.map { ($0.name, Item($0)) }, uniquingKeysWith: { first, _ in first })
+    private static func compareColumns(
+        _ old: [TableRules.Column], _ new: [TableRules.Column], comments: Bool, declared: Bool
+    ) -> [TableRuleChange] {
+        func comment(_ name: String, _ columns: [TableRules.Column]) -> String? { columns.first { $0.name == name }?.comment }
+        let before = Dictionary(old.map { ($0.name, Item($0, declared: declared)) }, uniquingKeysWith: { first, _ in first })
+        let after = Dictionary(new.map { ($0.name, Item($0, declared: declared)) }, uniquingKeysWith: { first, _ in first })
         let names = new.map(\.name) + old.map(\.name).filter { after[$0] == nil }
         return names.compactMap { name in
-            let plain = Item(TableRules.Column(name: name))
-            return (after[name] ?? plain).change(from: before[name] ?? plain)
+            let plain = Item(TableRules.Column(name: name), declared: declared)
+            let change = (after[name] ?? plain).change(from: before[name] ?? plain)
+            guard comments else { return change }
+            let (was, now) = (comment(name, old), comment(name, new))
+            guard was != now else { return change }
+            let fact = Fact(name: "comment", before: was, after: now, isUnreadable: nil)
+            return TableRuleChange(part: .column, kind: .changed, name: name, relation: nil, facts: (change?.facts ?? []) + [fact])
         }
     }
 
     /// A query that is written with other spaces or line breaks is the same.
-    private static func compareQueries(_ old: TableRules, _ new: TableRules) -> [TableRuleChange] {
+    private static func compareQueries(_ old: TableRules, _ new: TableRules, readsBackslashes: Bool) -> [TableRuleChange] {
+        func words(_ query: String) -> [String] { CatalogToken.all(in: query, readsBackslashes: readsBackslashes).map(\.text) }
         guard let before = old.viewText else { return [] }
         if let after = new.viewText {
-            guard CatalogToken.all(in: before).map(\.text) != CatalogToken.all(in: after).map(\.text) else { return [] }
+            guard words(before) != words(after) else { return [] }
         } else if new.unknown?.contains("view_text") != true {
             return []
         }
@@ -139,6 +205,9 @@ private struct Item {
 
     let part: TableRuleChange.Part
     let name: String?
+    /// The name it is found by on the other side.
+    private(set) var pairing: String?
+    private(set) var isNamedByServer = false
     var relation: String?
     /// What makes it another item than its neighbours, apart from its name.
     let shape: String
@@ -150,7 +219,7 @@ private struct Item {
 
     /// Nil in these also means that the engine has nothing of the kind, which
     /// is not worth a word.
-    private static let quiet: Set<String> = ["enforced", "validated", "method"]
+    private static let quiet: Set<String> = ["enforced", "validated", "method", "valid"]
 
     init(_ constraint: TableRules.Constraint) {
         part = switch constraint.kind {
@@ -179,7 +248,7 @@ private struct Item {
         unknown = Self.unknown(["references", "on_delete", "on_update"], in: facts)
     }
 
-    init(_ index: TableRules.Index) {
+    init(_ index: TableRules.Index, validity: Bool) {
         part = .index
         name = index.name
         shape = Self.list(index.parts.map { [$0.text, $0.options].compactMap { $0 }.joined(separator: " ") })
@@ -191,10 +260,11 @@ private struct Item {
         ]
         isOnExpression = index.parts.contains { $0.isExpression == true }
         unknown = Self.unknown(index.unknown, in: facts)
+        if validity { facts.append(("valid", String(index.isValid != false))) }
     }
 
     /// Without the comment, which does not change what the column means.
-    init(_ column: TableRules.Column) {
+    init(_ column: TableRules.Column, declared: Bool) {
         part = .column
         name = column.name
         shape = ""
@@ -202,7 +272,16 @@ private struct Item {
             ("collation", column.collation), ("generation", column.generation?.rawValue), ("expression", column.expression),
             ("identity", column.identity), ("on_update", column.onUpdate), ("invisible", column.isInvisible == true ? "true" : nil),
         ]
+        if declared { facts.append(("type", column.declared)) }
         unknown = Self.unknown(column.unknown, in: facts)
+    }
+
+    /// - Parameter made: the names the server chose, as in `ServerNames`.
+    func named(_ made: [String: String]) -> Item {
+        var item = self
+        item.pairing = ServerNames.pairing(name, made)
+        item.isNamedByServer = name.map { made[$0] != nil } ?? false
+        return item
     }
 
     private static func list(_ names: [String]) -> String { names.joined(separator: ", ") }
@@ -231,7 +310,7 @@ private struct Item {
 
     func whole(_ kind: TableRuleChange.Kind) -> TableRuleChange {
         make(kind, facts.compactMap { fact in
-            // Enforced and validated is what everybody expects.
+            // Enforced, validated and used is what everybody expects.
             if Self.quiet.contains(fact.name), fact.value == nil || fact.value == "true" { return nil }
             let isUnreadable = unknown.contains(fact.name)
             guard fact.value != nil || isUnreadable && kind == .added else { return nil }

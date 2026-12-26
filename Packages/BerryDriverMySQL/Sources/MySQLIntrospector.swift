@@ -126,7 +126,7 @@ public struct MySQLIntrospector: TableTriggerReading {
 
         let columnRows = try await connection.queryAll(
             """
-            SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY
+            SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA, VERSION()
             FROM information_schema.COLUMNS
             WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = \(table)
             ORDER BY ORDINAL_POSITION
@@ -140,7 +140,8 @@ public struct MySQLIntrospector: TableTriggerReading {
             let pk = row[4].displayString == "PRI"
             return ColumnInfo(
                 name: name, declaredType: type, isNullable: nullable,
-                defaultValue: defaultValue, isPrimaryKey: pk
+                defaultValue: defaultValue, isPrimaryKey: pk,
+                exactDefault: Self.exactDefault(defaultValue, type: type, extra: row[5].displayString, version: row[6].displayString)
             )
         }
 
@@ -493,6 +494,25 @@ public struct MySQLIntrospector: TableTriggerReading {
         return refs.compactMap { ref in (ref.database ?? current).map { (ref, TableRef(database: $0, name: ref.name)) } }
     }
 
+    /// The default of a MySQL column as SQL. `EXTRA` says which one is an
+    /// expression, and the server gives a text without its quotes
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html).
+    /// Nil for no default and on MariaDB, which gives SQL.
+    ///
+    /// Before 8.0 `CURRENT_TIMESTAMP` of a date is not marked. It stays as it
+    /// is, or it would differ from the same default on a newer server.
+    static func exactDefault(_ value: String?, type: String, extra: String?, version: String?) -> String? {
+        guard let value, version?.range(of: "mariadb", options: .caseInsensitive) == nil else { return nil }
+        let kind = type.lowercased()
+        let isDate = kind.hasPrefix("datetime") || kind.hasPrefix("timestamp")
+        if isDate, value.uppercased().hasPrefix("CURRENT_TIMESTAMP") { return value }
+        if extra?.uppercased().contains("DEFAULT_GENERATED") == true { return "(\(unescaped(value, isMariaDB: false)))" }
+        // `b'101'`
+        if kind.hasPrefix("bit") { return value }
+        let escaped = value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''")
+        return "'\(escaped)'"
+    }
+
     /// The rows of `tables`, and on MariaDB also those of a table whose name
     /// differs from one of theirs only in case or accents: it compares names
     /// that way even where `p` and `P` are two tables. The reader of the rows
@@ -544,7 +564,7 @@ public struct MySQLIntrospector: TableTriggerReading {
 
         let columnRows = try await connection.queryAll(
             """
-            SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY
+            SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA, VERSION()
             FROM information_schema.COLUMNS
             WHERE \(condition)
             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
@@ -555,12 +575,15 @@ public struct MySQLIntrospector: TableTriggerReading {
             guard case .text(let schema) = row[0],
                   case .text(let table) = row[1],
                   case .text(let name) = row[2] else { continue }
+            let type = row[3].displayString ?? ""
+            let defaultValue = row[5].isNull ? nil : row[5].displayString
             columnsByRef[TableRef(database: schema, name: table), default: []].append(ColumnInfo(
                 name: name,
-                declaredType: row[3].displayString ?? "",
+                declaredType: type,
                 isNullable: row[4].displayString == "YES",
-                defaultValue: row[5].isNull ? nil : row[5].displayString,
-                isPrimaryKey: row[6].displayString == "PRI"
+                defaultValue: defaultValue,
+                isPrimaryKey: row[6].displayString == "PRI",
+                exactDefault: Self.exactDefault(defaultValue, type: type, extra: row[7].displayString, version: row[8].displayString)
             ))
         }
 

@@ -25,6 +25,11 @@ public struct TableRules: Codable, Sendable, Hashable {
         /// What an update of the row sets the column to.
         public var onUpdate: String?
         public var isInvisible: Bool?
+        /// The type, and NOT NULL, of a column that `TableDetail` leaves out:
+        /// on SQLite `PRAGMA table_info` has no generated ones
+        /// (https://www.sqlite.org/pragma.html#pragma_table_info). It is not
+        /// written to the JSON.
+        public var declared: String?
         public var unknown: [String]?
 
         public init(name: String) { self.name = name }
@@ -90,7 +95,7 @@ public struct TableRules: Codable, Sendable, Hashable {
             }
         }
 
-        public let name: String
+        public var name: String
         public var method: String?
         public let isUnique: Bool
         public var parts: [Part]
@@ -117,12 +122,12 @@ public struct TableRules: Codable, Sendable, Hashable {
     }
 
     public struct ForeignKey: Codable, Sendable, Hashable {
-        public let name: String?
-        public let columns: [String]
-        public let referencedSchema: String?
+        public var name: String?
+        public var columns: [String]
+        public var referencedSchema: String?
         /// Nil when the account may not see the table.
-        public let referencedTable: String?
-        public let referencedColumns: [String]
+        public var referencedTable: String?
+        public var referencedColumns: [String]
         public let onDelete: String?
         public let onUpdate: String?
         /// Nil when it depends on the connection, as on SQLite.
@@ -157,6 +162,17 @@ public struct TableRules: Codable, Sendable, Hashable {
     public var foreignKeys: [ForeignKey]
     /// The query of a view.
     public var viewText: String?
+    /// What the table or view as a whole is declared with and decides which
+    /// rows it takes or shows, in the words of the engine: `STRICT`,
+    /// `ROW LEVEL SECURITY`, `WITH CASCADED CHECK OPTION`. In one order, so
+    /// equal options are equal lists.
+    public var options: [String]?
+    /// The names of constraints and indexes that the server chose. Nil when
+    /// it does not say. It is not written to the JSON.
+    public var systemNames: Set<String>?
+    /// The collation of columns that name none, where a table has one of its
+    /// own, as on MySQL and MariaDB.
+    public var collation: String?
     public var unknown: [String]?
 
     public init(
@@ -185,7 +201,7 @@ public struct TableRules: Codable, Sendable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case columns, constraints, indexes, unknown
+        case columns, constraints, indexes, options, collation, unknown
         case foreignKeys = "foreign_keys", viewText = "view_text"
     }
 }

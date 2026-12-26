@@ -465,6 +465,9 @@ struct SQLServerBulkIntrospectionTests {
         #expect(childDetail.columns.first { $0.name == "y" }?.isNullable == false)
         #expect(childDetail.indexes.contains { $0.name == "bd_bulk_c_ax" && $0.isUnique && $0.columns == ["a", "x"] })
         let parentDetail = try #require(details.first { $0.ref == parent })
+        // `declaredType` has no length there.
+        #expect(parentDetail.columns.map(\.exactType) == ["int", "int", "varchar(20)"])
+        #expect(details.first { $0.ref == query }?.columns.map(\.exactType) == ["int", "decimal(10, 2)"])
         #expect(parentDetail.columns.filter(\.isPrimaryKey).map(\.name) == ["x", "y"])
         #expect(parentDetail.columns.first { $0.name == "note" }?.defaultValue == "('it''s')")
         #expect(try await introspector.tableDetails([]).isEmpty)

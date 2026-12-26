@@ -92,14 +92,23 @@ public struct ColumnInfo: Sendable, Hashable {
     public let isNullable: Bool
     public let defaultValue: String?
     public let isPrimaryKey: Bool
+    /// The type with its length, precision and scale from an engine whose
+    /// `declaredType` leaves them out, as SQL Server's does; nil elsewhere.
+    public let exactType: String?
+    /// The default as SQL from a server whose `defaultValue` gives a text
+    /// without its quotes and an expression without its parentheses, so that
+    /// `'uuid()'` and `(uuid())` look the same, as MySQL does; nil elsewhere.
+    public let exactDefault: String?
 
     public init(name: String, declaredType: String, isNullable: Bool,
-                defaultValue: String?, isPrimaryKey: Bool) {
+                defaultValue: String?, isPrimaryKey: Bool, exactType: String? = nil, exactDefault: String? = nil) {
         self.name = name
         self.declaredType = declaredType
         self.isNullable = isNullable
         self.defaultValue = defaultValue
         self.isPrimaryKey = isPrimaryKey
+        self.exactType = exactType
+        self.exactDefault = exactDefault
     }
 }
 

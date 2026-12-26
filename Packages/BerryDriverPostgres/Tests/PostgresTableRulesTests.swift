@@ -5,6 +5,35 @@ import Testing
 
 @testable import BerryDriverPostgres
 
+@Suite("Options of a Postgres table or view")
+struct PostgresTableOptionsTests {
+    private func options(_ kind: String, _ written: [String] = [], isUnlogged: Bool = false, isSecured: Bool = false) -> [String] {
+        PostgresIntrospector.options(of: PostgresCatalog.Relation(
+            oid: 1, schema: "s", name: "r", kind: kind, isUnlogged: isUnlogged, options: written, hasRowSecurity: isSecured
+        ))
+    }
+
+    @Test func aFlagOfAViewReadsTheSameHoweverItWasTyped() {
+        #expect(options("v", ["security_invoker=on"]) == options("v", ["security_invoker=TRUE"]))
+        #expect(options("v", ["security_invoker=off", "check_option=local"]) == ["check_option=local"])
+        #expect(options("v").isEmpty)
+    }
+
+    @Test func aDefaultCollationNamesItsProvider() {
+        func collation(_ provider: String?, _ collate: String, _ ctype: String, _ locale: String? = nil) -> String? {
+            PostgresIntrospector.collation(provider: provider, collate: collate, ctype: ctype, locale: locale, rules: nil)
+        }
+        #expect(collation("c", "en_US.utf8", "en_US.utf8") == collation(nil, "en_US.UTF-8", "en_US.UTF-8"))
+        #expect(collation("c", "C", "en_US.UTF-8") == "C, LC_CTYPE en_US.UTF-8")
+        #expect(collation("i", "C", "C", "de") == "ICU de, C" && collation("b", "C", "C", "C.UTF-8") == "builtin C.UTF-8, C")
+    }
+
+    @Test func howATableIsStoredIsNoOption() {
+        #expect(options("r", ["fillfactor=70"]).isEmpty && options("m", ["fillfactor=70"]).isEmpty)
+        #expect(options("r", isUnlogged: true, isSecured: true) == ["UNLOGGED", "ROW LEVEL SECURITY"])
+    }
+}
+
 /// Runs on every PostgreSQL server that is set; skipped when none is.
 @Suite("Rules of a table on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
 struct PostgresTableRulesTests {
@@ -37,12 +66,21 @@ struct PostgresTableRulesTests {
                 "ALTER TABLE t ADD CONSTRAINT positive CHECK (y > 0) NOT VALID",
                 "COMMENT ON COLUMN t.x IS 'it''s'",
                 "CREATE INDEX parts ON t (lower(x) text_pattern_ops, y DESC, z NULLS FIRST, x COLLATE \"POSIX\") INCLUDE (id) WHERE z > 1",
+                "CREATE VIEW checked WITH (security_barrier = on) AS SELECT id FROM t WHERE id > 1 WITH CASCADED CHECK OPTION",
+                "ALTER TABLE p ENABLE ROW LEVEL SECURITY",
                 "CREATE VIEW v AS SELECT id FROM t", "CREATE MATERIALIZED VIEW m AS SELECT id FROM t",
             ])
             let introspector = PostgresIntrospector(connection: connection)
             let all = try await introspector.tableRules([ref("t"), ref("v"), ref("m"), ref("p"), ref("gone")])
             #expect(Set(all.keys) == Set(["t", "v", "m", "p"].map(ref)))
             #expect(all[ref("v")]?.viewText?.contains("SELECT") == true && all[ref("m")]?.viewText?.contains("SELECT") == true)
+
+            #expect(all[ref("v")]?.options == nil && all[ref("t")]?.options == nil && all[ref("p")]?.options == ["ROW LEVEL SECURITY"])
+            let checked = try await introspector.tableRules([ref("checked")])
+            #expect(checked[ref("checked")]?.options == ["check_option=cascaded", "security_barrier=true"])
+
+            let facts = try await introspector.catalogFacts(scope: .allUserSchemas)
+            #expect(facts.database == server.database && facts.collation?.isEmpty == false && facts.seesEverything)
 
             let table = try #require(all[ref("t")])
             let columns = Dictionary(uniqueKeysWithValues: table.columns.map { ($0.name, $0) })

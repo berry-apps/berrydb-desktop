@@ -97,6 +97,7 @@ public struct WorkspaceMenuActions {
     public var showGraphExplorer: () -> Void
  /// Time Machine Timeline.
     public var showTimeline: () -> Void
+    public var compareSchemas: () -> Void
     public var unlockIntelligence: () -> Void
     public var newTable: () -> Void
     public var importCSV: () -> Void
@@ -167,6 +168,7 @@ public struct WorkspaceMenuActions {
         showInsights: @escaping () -> Void,
         showGraphExplorer: @escaping () -> Void,
         showTimeline: @escaping () -> Void,
+        compareSchemas: @escaping () -> Void = {},
         unlockIntelligence: @escaping () -> Void,
         newTable: @escaping () -> Void,
         importCSV: @escaping () -> Void,
@@ -218,6 +220,7 @@ public struct WorkspaceMenuActions {
         self.showInsights = showInsights
         self.showGraphExplorer = showGraphExplorer
         self.showTimeline = showTimeline
+        self.compareSchemas = compareSchemas
         self.unlockIntelligence = unlockIntelligence
         self.newTable = newTable
         self.importCSV = importCSV
@@ -415,6 +418,8 @@ public struct WorkspaceCommands: Commands {
             Button(L("Restore Database from File…")) { actions?.restoreDump() }
                 .disabled(actions?.hasAnySession != true || actions?.canWrite != true)
             Divider()
+            Button(L("Compare Schemas…")) { actions?.compareSchemas() }
+                .disabled(actions?.hasSession != true)
             Button(L("Refresh Schema")) { actions?.refreshSchema() }
                 .keyboardShortcut(combo(.refreshSchema))
                 .disabled(actions?.hasSession != true)

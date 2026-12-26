@@ -23,7 +23,7 @@ extension SchemaChangeOrigins {
                 guard case .text(let after) = attribute.after else { return false }
                 return written.isQuery(after)
             }
-        case .column, .columnOrder, .earlierDefinitionGone, .unspecified: return true
+        case .column, .options, .columnOrder, .earlierDefinitionGone, .unspecified: return true
         }
     }
 

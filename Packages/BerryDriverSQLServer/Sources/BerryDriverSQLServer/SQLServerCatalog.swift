@@ -19,6 +19,8 @@ struct SQLServerCatalog: Sendable {
         var usesANSINulls = true
         var isDisabled = false
         var dataCompression: String?
+        /// The server keeps the earlier versions of its rows.
+        var isVersioned = false
 
         var isTable: Bool { type == "U" }
         var isView: Bool { type == "V" }
@@ -320,12 +322,16 @@ struct SQLServerCatalogReader: Sendable {
         let isWritten = objects != nil ? "" : unwrittenTables.map {
             "AND NOT EXISTS (SELECT 1 FROM sys.tables s WHERE s.object_id = o.object_id AND \($0.condition))"
         }.joined(separator: "\n              ")
+        // It came with SQL Server 2016; 2 is the table and 1 its history
+        // (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-tables-transact-sql).
+        let isVersioned = version >= 13
+            ? "CASE WHEN EXISTS (SELECT 1 FROM sys.tables h WHERE h.object_id = o.object_id AND h.temporal_type = 2) THEN 1 ELSE 0 END" : "0"
         return try await queryAll(
             """
             SELECT o.object_id, SCHEMA_NAME(o.schema_id), o.name, RTRIM(o.type), CONVERT(int, o.parent_object_id),
                    m.uses_quoted_identifier, m.uses_ansi_nulls, t.is_disabled,
                    (SELECT TOP (1) p.data_compression_desc FROM sys.partitions p
-                    WHERE p.object_id = o.object_id AND p.index_id = 0 AND p.data_compression > 0)
+                    WHERE p.object_id = o.object_id AND p.index_id = 0 AND p.data_compression > 0), \(isVersioned)
             FROM sys.objects o
             LEFT JOIN sys.sql_modules m ON m.object_id = o.object_id
             LEFT JOIN sys.triggers t ON t.object_id = o.object_id
@@ -338,7 +344,7 @@ struct SQLServerCatalogReader: Sendable {
             return SQLServerCatalog.Object(
                 id: id, schema: schema, name: name, type: type, parent: row.integer(4) ?? 0, definition: texts["m\(id)"],
                 usesQuotedIdentifier: row[5] != .bool(false), usesANSINulls: row[6] != .bool(false), isDisabled: row.flag(7),
-                dataCompression: row.text(8)
+                dataCompression: row.text(8), isVersioned: row.integer(9) == 1
             )
         }
     }

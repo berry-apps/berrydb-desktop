@@ -81,7 +81,10 @@ struct SQLServerTableRulesTests {
             #expect(columns["twice"]?.expression == "([y]*(2))" && columns["twice"]?.generation == .stored)
 
             let constraints = Dictionary(uniqueKeysWithValues: table.constraints.map { ($0.name ?? "", $0) })
-            #expect(Set(constraints.keys) == ["t_key", "positive", "pair"])
+            #expect(Set(constraints.keys) == ["t_key", "positive", "pair"] && table.systemNames == [])
+            // `p` has a primary key without a name.
+            let made = try #require(all[ref("p")]?.constraints.first?.name)
+            #expect(all[ref("p")]?.systemNames == [made])
             #expect(constraints["pair"]?.columns == ["y", "x"] && constraints["t_key"]?.kind == .primaryKey)
             #expect(constraints["positive"]?.definition == "([y]>(0))" && constraints["positive"]?.isEnforced == false)
 
@@ -96,12 +99,37 @@ struct SQLServerTableRulesTests {
             // SELECT alone shows the tables and hides the definitions.
             let limited = try await connect(server, as: reader, password: password)
             let hidden = try await #require(limited.introspector as? any TableRulesReading).tableRules([ref("t"), ref("v")])
+            let theirs = try await #require(limited.introspector as? any CatalogFactsReading).catalogFacts(scope: .allUserSchemas)
             await limited.close()
+            let own = try await #require(connection.introspector as? any CatalogFactsReading).catalogFacts(scope: .allUserSchemas)
+            #expect(own.seesEverything && !theirs.seesEverything && own.collation?.isEmpty == false)
+            #expect(own.database == Self.database && theirs.database == own.database)
             #expect(hidden[ref("v")]?.viewText == nil && hidden[ref("v")]?.unknown == ["view_text"])
             let twice = hidden[ref("t")]?.columns.first { $0.name == "twice" }
             #expect(twice?.expression == nil && twice?.unknown == ["expression"])
             let filtered = hidden[ref("t")]?.indexes.first { $0.name == "parts" }
             #expect(filtered?.filter == nil && filtered?.unknown == ["filter"])
+        } catch {
+            try? await exec(drops, on: connection)
+            await connection.close()
+            throw error
+        }
+        try await exec(drops, on: connection)
+        await connection.close()
+    }
+
+    /// The type came with SQL Server 2025.
+    @Test(arguments: TestServer.sqlServerFamily.filter { $0.label == "BERRYDB_TEST_MSSQL2025" })
+    func theDimensionsOfAVectorAreRead(server: TestServer) async throws {
+        let connection = try await connect(server)
+        let drops = ["DROP TABLE IF EXISTS bd_rules_vector"]
+        do {
+            try await exec(drops + ["CREATE TABLE bd_rules_vector (id int, small vector(3), large vector(768))"], on: connection)
+            let table = ref("bd_rules_vector")
+            let one = try await connection.introspector.tableDetail(table).columns
+            let many = try #require(try await connection.introspector.tableDetails([table]).first).columns
+            #expect(one.map(\.exactType) == ["int", "vector(3)", "vector(768)"] && one == many)
+            #expect(one.map(\.declaredType) == ["int", "vector", "vector"])
         } catch {
             try? await exec(drops, on: connection)
             await connection.close()

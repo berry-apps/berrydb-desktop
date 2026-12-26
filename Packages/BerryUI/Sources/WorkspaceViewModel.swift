@@ -35,6 +35,8 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
  /// Time Machine Timeline — a tab, not a
     /// modal, same reasoning as `.insights`.
     case timeline
+    /// The schemas of two connections side by side.
+    case compareSchemas
  /// User & permission management — a tab,
     /// not a modal, same reasoning as `.insights`.
     case users
@@ -52,6 +54,7 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .insights: "lightbulb"
         case .graphExplorer: "point.3.connected.trianglepath.dotted"
         case .timeline: "clock.arrow.2.circlepath"
+        case .compareSchemas: "square.split.2x1"
         case .users: "person.2"
         }
     }
@@ -69,6 +72,7 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .insights: L("Database Insights")
         case .graphExplorer: L("Graph Explorer")
         case .timeline: L("Time Machine")
+        case .compareSchemas: L("Compare Schemas")
         case .users: L("Users")
         }
     }
@@ -4057,6 +4061,15 @@ public final class WorkspaceViewModel {
         return Task { await monitor.close() }
     }
 
+    /// The comparison of schemas, while its tab is open.
+    private(set) var schemaCompare: SchemaCompareModel?
+
+    /// Stops its readings, which are on connections of their own.
+    private func closeSchemaCompare() {
+        schemaCompare?.cancel()
+        schemaCompare = nil
+    }
+
     public var processListSupported: Bool {
         if let dataSourceSession {
             return dataSourceSession.openAnother != nil && dataSourceSession.connection is any OperationMonitoring
@@ -4554,6 +4567,7 @@ public final class WorkspaceViewModel {
             if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
             if kind == .importCSV { csvImport = makeCSVImport() }
             if kind == .processes { processes = makeProcessList() }
+            if kind == .compareSchemas { schemaCompare = makeSchemaCompare() }
             if kind == .statements { statements = session.map(makeStatementList) }
             tabs.append(.tool(kind))
         }
@@ -4754,6 +4768,8 @@ public final class WorkspaceViewModel {
             csvImport = nil
         case .tool(.processes):
             closeProcessList()
+        case .tool(.compareSchemas):
+            closeSchemaCompare()
         case .tool(.statements):
             closeStatementList()
         case .diagram(let state):
@@ -4805,6 +4821,7 @@ public final class WorkspaceViewModel {
         newTableDraft = nil
         csvImport = nil
         closeProcessList()
+        closeSchemaCompare()
         closeStatementList()
     }
 

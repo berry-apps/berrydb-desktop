@@ -2,22 +2,40 @@ import SwiftUI
 
 /// Two texts of one thing side by side, with what only one of them has
 /// marked: struck through before, underlined after, so the difference does
-/// not rest on a colour.
+/// not rest on a colour. Where neither is the older one both are underlined.
 struct TextComparisonView: View, Equatable {
     let before: String
     let after: String
+    /// What stands above each text where it is not a matter of time.
+    var beforeTitle: String?
+    var afterTitle: String?
+    /// For two texts of which none came before the other.
+    var marksAlike = false
 
     /// With `equatable()` the texts are compared once, not at each redraw of
     /// what is around them.
-    nonisolated static func == (one: Self, other: Self) -> Bool { one.before == other.before && one.after == other.after }
+    nonisolated static func == (one: Self, other: Self) -> Bool {
+        guard one.before == other.before, one.after == other.after else { return false }
+        guard one.beforeTitle == other.beforeTitle, one.afterTitle == other.afterTitle else { return false }
+        return one.marksAlike == other.marksAlike
+    }
 
     var body: some View {
         let comparison = TextComparison(before, after)
         HStack(alignment: .top, spacing: BerryTheme.Space.md) {
-            side(L("Before"), comparison.before) { $0.strikethroughStyle = .single; $0.backgroundColor = Color.red.opacity(0.15) }
+            side(beforeTitle ?? L("Before"), comparison.before) { text in
+                if marksAlike { return Self.underline(&text, .yellow) }
+                text.strikethroughStyle = .single
+                text.backgroundColor = Color.red.opacity(0.15)
+            }
             Divider()
-            side(L("After"), comparison.after) { $0.underlineStyle = .single; $0.backgroundColor = Color.green.opacity(0.15) }
+            side(afterTitle ?? L("After"), comparison.after) { text in Self.underline(&text, marksAlike ? .yellow : .green) }
         }
+    }
+
+    private static func underline(_ text: inout AttributedString, _ color: Color) {
+        text.underlineStyle = .single
+        text.backgroundColor = color.opacity(0.15)
     }
 
     private func side(_ title: String, _ pieces: [TextComparison.Piece], mark: (inout AttributedString) -> Void) -> some View {

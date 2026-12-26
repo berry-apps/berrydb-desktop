@@ -19,6 +19,8 @@ struct SchemaChangeRow: Identifiable, Equatable, Sendable {
         /// A primary key, a unique constraint, a check or an exclusion.
         case constraint(TableRuleChange.Part, String)
         case viewQuery
+        /// The options of the table or view itself.
+        case options
         case columnOrder
         /// Retention deleted the version before this one, so there is nothing
         /// to compare the new definition with.
@@ -136,12 +138,13 @@ struct SchemaChangeGroups: Equatable, Sendable {
         case .index: .index(name)
         case .column: .column(name)
         case .viewQuery: .viewQuery
+        case .table: .options
         case .primaryKey, .unique, .check, .exclusion: .constraint(change.part, name)
         }
         // What the row of a foreign key is called by.
         let named: Set<String> = change.part == .foreignKey && kind != .changed ? ["columns", "references"] : []
         var attributes = change.facts.filter { !named.contains($0.name) }.map { fact in
-            let isFlag = ["unique", "enforced", "validated", "invisible"].contains(fact.name)
+            let isFlag = ["unique", "enforced", "validated", "invisible", "valid"].contains(fact.name)
             func value(_ text: String?) -> SchemaChangeRow.Attribute.Value {
                 text.map { isFlag ? .flag($0 == "true") : .text($0) } ?? .none
             }
@@ -316,7 +319,7 @@ enum SchemaChangeText {
     static func name(of row: SchemaChangeRow) -> String? {
         switch row.subject {
         case let .column(name), let .index(name), let .foreignKey(name), let .constraint(_, name): name
-        case .viewQuery, .columnOrder, .earlierDefinitionGone, .unspecified: nil
+        case .viewQuery, .options, .columnOrder, .earlierDefinitionGone, .unspecified: nil
         }
     }
 
@@ -333,6 +336,7 @@ enum SchemaChangeText {
         case (.foreignKey, .removed): L("Foreign key removed")
         case let (.constraint(part, _), kind): caption(of: part, kind)
         case (.viewQuery, _): L("Query of the view changed")
+        case (.options, _): L("Options changed")
         case (.columnOrder, _): L("Column order changed")
         case (.earlierDefinitionGone, _): L("The definition before this change is no longer kept, so the difference cannot be shown.")
         case (.unspecified, _): L("The definition changed. The difference is not in its columns or indexes.")
@@ -371,11 +375,15 @@ enum SchemaChangeText {
     static func ruleName(_ name: String) -> String {
         switch name {
         case "definition": L("Definition")
+        case "name": L("Name")
+        case "type": L("Type")
+        case "comment": L("Comment")
         case "references": L("Refers to")
         case "on_delete": "ON DELETE"
         case "on_update": "ON UPDATE"
         case "enforced": L("Enforced")
         case "validated": L("Existing rows checked")
+        case "valid": L("Used by the server")
         case "method": L("Index type")
         case "included": L("Included columns")
         case "filter": L("Condition")
@@ -386,6 +394,7 @@ enum SchemaChangeText {
         case "identity": L("Identity")
         case "invisible": L("Invisible")
         case "view_text": L("View query")
+        case "options": L("Options")
         case "default": L("Default")
         case "columns": L("Columns")
         case "constraints": L("Constraints")

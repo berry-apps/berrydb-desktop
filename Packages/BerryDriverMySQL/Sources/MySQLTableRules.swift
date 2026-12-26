@@ -14,14 +14,23 @@ extension MySQLIntrospector: TableRulesReading {
 
         let condition = Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME")
         for row in try await connection.queryAll(
-            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES WHERE \(condition)"
+            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_COLLATION, TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE \(condition)"
         ) {
             guard let table = Self.table(row) else { continue }
-            rules[table] = TableRules()
+            var facts = TableRules()
+            facts.collation = row.text(2)
+            // Of MariaDB (https://mariadb.com/kb/en/system-versioned-tables/).
+            var options = row.text(3)?.uppercased() == "SYSTEM VERSIONED" ? ["WITH SYSTEM VERSIONING"] : []
+            // Another one than the usual can lack foreign keys and
+            // transactions (https://dev.mysql.com/doc/refman/8.4/en/storage-engines.html).
+            // A view has none.
+            if let engine = row.text(4), engine.uppercased() != "INNODB" { options.append("ENGINE = \(engine)") }
+            facts.options = options.isEmpty ? nil : options
+            rules[table] = facts
             collations[table] = row.text(2)
         }
         for row in try await connection.queryAll(
-            "SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS WHERE \(condition)"
+            "SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION, CHECK_OPTION, SECURITY_TYPE FROM information_schema.VIEWS WHERE \(condition)"
         ) {
             guard let table = Self.table(row) else { continue }
             // Empty for an account without SHOW VIEW
@@ -29,6 +38,8 @@ extension MySQLIntrospector: TableRulesReading {
             let text = row.text(2) ?? ""
             rules[table]?.viewText = text.isEmpty ? nil : text
             if text.isEmpty { rules[table]?.unknown = ["view_text"] }
+            let options = Self.viewOptions(check: row.text(3), security: row.text(4))
+            rules[table]?.options = options.isEmpty ? nil : options
         }
         let expression = shape.contains("COLUMNS.GENERATION_EXPRESSION") ? "GENERATION_EXPRESSION" : "NULL"
         for row in try await connection.queryAll(

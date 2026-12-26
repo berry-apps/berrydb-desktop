@@ -12,7 +12,10 @@ extension PostgresIntrospector: TableRulesReading {
         if CatalogReadScope.current != nil { _ = try await connection.queryAll("SET LOCAL search_path = ''") }
         let reader = try await PostgresCatalogReader(connection: connection, relations: asked.map(\.oid))
         var rules = Dictionary(asked.map { ($0.oid, TableRules()) }, uniquingKeysWith: { first, _ in first })
-        for relation in try await reader.relations() where relation.isView {
+        for relation in try await reader.relations() {
+            let options = Self.options(of: relation)
+            rules[relation.oid]?.options = options.isEmpty ? nil : options
+            guard relation.isView else { continue }
             rules[relation.oid]?.viewText = relation.viewDefinition
             if relation.viewDefinition == nil { rules[relation.oid]?.unknown = ["view_text"] }
         }
