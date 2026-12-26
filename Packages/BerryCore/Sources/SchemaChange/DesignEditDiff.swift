@@ -32,7 +32,7 @@ public enum DesignEditDiff {
                 BlockedEdit(subject: .table, name: (originals[$0.id] ?? $0).name, reason: .unsupportedEngine)
             })
         }
-        let names = TableNames(original: original, edited: edited)
+        let names = DesignNames(original: original, edited: edited)
         let existing = edited.tables.compactMap { table in originals[table.id].map { ($0, table) } }
         var parts = existing.map { before, table in
             var comparison = Comparison(original: before, edited: table, driver: driver, names: names)
@@ -82,7 +82,7 @@ public enum DesignEditDiff {
     /// (https://www.sqlite.org/foreignkeys.html#fk_schemacommands), so there
     /// each key stays in its CREATE TABLE.
     private static func creations(
-        of tables: [TableDesign], beside existing: Set<TableRef>, driver: DriverID, names: TableNames
+        of tables: [TableDesign], beside existing: Set<TableRef>, driver: DriverID, names: DesignNames
     ) -> [TableChanges] {
         let keepsKeys = driver == .sqlite || driver == .libsql
         let byRef = Dictionary(tables.map { ($0.plainRef, $0) }, uniquingKeysWith: { first, _ in first })
@@ -162,7 +162,7 @@ private struct Comparison {
     let original: TableDesign
     let edited: TableDesign
     let driver: DriverID
-    private let names: TableNames
+    private let names: DesignNames
     /// The table by the name it has, and by the one it gets.
     private let table: TableRef
     private let renamedTable: TableRef
@@ -174,7 +174,7 @@ private struct Comparison {
     private var blocked: [BlockedEdit] = []
     private var converted: Set<String> = []
 
-    init(original: TableDesign, edited: TableDesign, driver: DriverID, names: TableNames) {
+    init(original: TableDesign, edited: TableDesign, driver: DriverID, names: DesignNames) {
         self.names = names
         self.original = original
         self.edited = edited
