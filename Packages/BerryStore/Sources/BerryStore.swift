@@ -2095,11 +2095,13 @@ public final class BerryStore: Sendable {
     }
 
     /// Records that statements of the profile ran up to now that are not in
-    /// its history.
-    public func noteHistoryGap(profileID: UUID) throws {
+    /// its history. With `goesOn` more of them can follow without the app,
+    /// which then counts them for a day, or until this is called again.
+    public func noteHistoryGap(profileID: UUID, goesOn: Bool = false) throws {
+        let end = goesOn ? Date().addingTimeInterval(Self.unknownEndReach) : Date()
         try write { db in
             try db.execute(
-                sql: "UPDATE schema_graph_state SET historyFrom = ? WHERE profileID = ?", arguments: [Date(), profileID]
+                sql: "UPDATE schema_graph_state SET historyFrom = ? WHERE profileID = ?", arguments: [end, profileID]
             )
         }
     }

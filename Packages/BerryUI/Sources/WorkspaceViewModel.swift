@@ -867,23 +867,22 @@ public final class WorkspaceViewModel {
     }
 
     /// The statements of a script that runs from a file are not in the
-    /// history, so a change that is read later can be theirs. Noted as it
-    /// starts for a client that outlives the app, and again by what this
-    /// returns, since the schema can be read in between.
+    /// history, so a change that is read later can be theirs. A command-line
+    /// client outlives the app, so the gap is left open as the work starts,
+    /// and what this returns closes it.
     private func historyGap(of item: UnsavedWork.Item) -> (@MainActor () async -> Void)? {
         if case .runningBackup = item { return nil }
         guard let store, let profileID = activeProfileID else { return nil }
-        let start = Task { await Self.noteHistoryGap(of: profileID, in: store) }
+        let start = Task { await Self.noteHistoryGap(of: profileID, in: store, goesOn: true) }
         return {
-            // The later date has to be the one that stays.
             await start.value
             await Self.noteHistoryGap(of: profileID, in: store)
         }
     }
 
     /// Off the main actor: the store can be busy with what a pass writes.
-    private static func noteHistoryGap(of profileID: UUID, in store: BerryStore) async {
-        await Task.detached { () -> Void in try? store.noteHistoryGap(profileID: profileID) }.value
+    private static func noteHistoryGap(of profileID: UUID, in store: BerryStore, goesOn: Bool = false) async {
+        await Task.detached { () -> Void in try? store.noteHistoryGap(profileID: profileID, goesOn: goesOn) }.value
     }
 
     /// Bounded recent-actions log for the AI `get_ui_state` tool

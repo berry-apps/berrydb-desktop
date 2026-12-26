@@ -784,6 +784,18 @@ struct StatementOriginStoreTests {
         #expect(try store.statements(profileID: profileID, from: Date().addingTimeInterval(1), through: Date()).isComplete)
     }
 
+    /// A command-line client goes on when the app quits, and nothing tells the
+    /// app later how long it ran.
+    @Test func aScriptThatOutlivesTheAppLeavesTheGapOpen() throws {
+        let nextHour = Date().addingTimeInterval(3_600)
+        try store.updateSchemaGraphState(profileID: profileID) { $0.lastCheckedAt = Date() }
+        try store.noteHistoryGap(profileID: profileID, goesOn: true)
+        #expect(try !store.statements(profileID: profileID, from: nextHour, through: nextHour).isComplete)
+        // It ended while the app was there.
+        try store.noteHistoryGap(profileID: profileID)
+        #expect(try store.statements(profileID: profileID, from: nextHour, through: nextHour).isComplete)
+    }
+
     @Test func aPageCanBeReadAroundAnEntry() throws {
         for index in 0..<40 { try record("s\(index)", at: Double(index)) }
         let entry = try #require(try store.history(for: .profile(profileID)).first { $0.sql == "s20" })
