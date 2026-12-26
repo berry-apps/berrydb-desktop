@@ -157,6 +157,75 @@ struct PlanAfterFailureTests {
         vm.disconnect()
     }
 
+    /// The limit on waiting stands first and counts for nothing.
+    @Test func theGentlerFormLeavesWhatDidNotRun() async throws {
+        let (t, u) = (Server.table("t", ["a"]), Server.table("u", ["b"]))
+        let server = Server([[t, u], [Server.table("t", ["a", "c"]), u]], failure: .init(statement: 2))
+        let vm = try await server.workspace()
+        let edits = try await plan(for: ["t", "u"], in: vm)
+        edits.change { edited, _ in
+            for place in edited.tables.indices { edited.tables[place].columns.append(ColumnDesign(name: "c", type: "integer")) }
+        }
+        confirm(edits)
+        let review = try #require(vm.review(edits.alteration, isPlanned: true) {})
+        review.setOnline(true)
+        #expect(review.statements.map(\.online) == [.lockLimit, .onlineOrRefused, .onlineOrRefused])
+        await review.commit()?.value
+        let sent = await server.sent
+        #expect(sent.count == 2 && sent.filter { $0.contains("LOCK=NONE") }.count == 2)
+        #expect(review.error?.contains("refused by the test") == true)
+        #expect(review.isPartlyApplied && !review.canCommit && review.partialNote != nil)
+        #expect(edits.tables.map(\.name) == ["u"])
+        #expect(edits.tables.flatMap(\.edits).map(\.name) == ["c"])
+        vm.disconnect()
+    }
+
+    /// The build of an index on PostgreSQL ended early and left an index that
+    /// no query uses. The planned one stays planned, and so does what did not
+    /// run. With the incomplete one removed, both can run.
+    @Test func aStoppedIndexBuildLeavesThePlan() async throws {
+        let (t, u) = (Server.table("t", ["a"]), Server.table("u", ["b"]))
+        let left = TableDetail(
+            ref: t.ref, columns: t.columns, indexes: [IndexInfo(name: "i", isUnique: false, columns: ["a"])], foreignKeys: []
+        )
+        let server = Server(
+            [[t, u], [left, u]], failure: .init(statement: 1, isApplied: true), driver: .postgres, incompleteIndexes: ["i"]
+        )
+        let vm = try await server.workspace()
+        vm.openDiagram(.schema("shop", name: "shop", catalog: nil))
+        let state = try diagram(vm.activeTab)
+        try await DiagramServer.wait { state.reading != nil }
+        let edits = try await plan(for: ["t", "u"], in: vm)
+        edits.change { edited, _ in
+            edited.tables[0].indexes = [IndexDesign(name: "i", columns: ["a"])]
+            edited.tables[1].indexes = [IndexDesign(name: "j", columns: ["b"])]
+        }
+        let review = try #require(vm.review(edits.alteration, isPlanned: true) {})
+        review.setOnline(true)
+        #expect(review.statements.count == 3)
+        await review.commit()?.value
+        let sent = await server.sent
+        #expect(sent.count == 1 && sent.first?.contains("CONCURRENTLY") == true)
+        #expect(review.error?.contains("refused by the test") == true)
+        #expect(edits.tables.map(\.name) == ["t", "u"])
+        #expect(edits.tables.flatMap(\.edits).map(\.name) == ["i", "j"])
+
+        // The next review finds the index that nobody planned.
+        await vm.reviewPlannedSchema(on: state)
+        #expect(state.schemaReview == nil)
+        let conflict = try #require(edits.conflicts.first, "\(edits.failure ?? "no conflict")")
+        #expect(conflict.name == "t")
+        await vm.settle(conflict, keepingPlan: true, in: edits)
+        let draft = try #require(edits.drafts.first { $0.original.name == "t" })
+        #expect(draft.design.indexes.map(\.name) == ["i", "i"])
+        #expect(draft.design.indexes.filter(\.isIncomplete).count == 1)
+
+        draft.design.indexes.removeAll(where: \.isIncomplete)
+        let next = try edits.alteration.plannedStatements(dialect: PostgresDialect()).map(\.sql)
+        #expect(next.count == 3 && next.first?.hasPrefix("DROP INDEX") == true)
+        vm.disconnect()
+    }
+
     /// What was confirmed was the plan as a whole.
     @Test func whatIsStillToBeRemovedHasToBeConfirmedAgain() async throws {
         let (first, second, third) = (Server.table("t", ["a"]), Server.table("u", ["b"]), Server.table("v", ["c"]))

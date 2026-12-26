@@ -754,3 +754,37 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         }
     }
 }
+
+extension SQLServerIntrospector: ColumnTypeReading {
+    /// The types as `tableDetails` gives them in `exactType`. A pass reads the
+    /// rules of every table, and the details only of those that changed.
+    public func columnTypes(of refs: [TableRef]) async throws -> [TableRef: [TableRules.Column]] {
+        guard !refs.isEmpty else { return [:] }
+        let ids = refs.map { "OBJECT_ID(\(objectName(schema: $0.database ?? "dbo", name: $0.name)))" }.joined(separator: ", ")
+        let rows = try await queryAll(
+            """
+            SELECT c.object_id, s.name, o.name, c.name, t.name, \(Self.typeColumns)
+            FROM sys.columns c
+            JOIN sys.types t ON t.user_type_id = c.user_type_id
+            JOIN sys.objects o ON o.object_id = c.object_id
+            JOIN sys.schemas s ON s.schema_id = o.schema_id
+            WHERE c.object_id IN (\(ids)) AND o.type IN ('U', 'V')
+            ORDER BY c.object_id, c.column_id
+            """
+        )
+        let hasVectors = rows.contains { $0.text(4) == Self.vector }
+        let vectors = try await hasVectors ? vectorTypes("c.object_id IN (\(ids))") : [:]
+        var columns: [TableRef: [TableRules.Column]] = [:]
+        for row in rows {
+            guard let id = row.integer(0), let schema = row.text(1), let table = row.text(2), let name = row.text(3),
+                  let type = row.text(4) else { continue }
+            let exact = vectors[id]?[name] ?? Self.exactType(type, row, from: 5)
+            var column = TableRules.Column(name: name)
+            if exact != type { column.exactType = exact }
+            columns[TableRef(database: schema, name: table), default: []].append(column)
+        }
+        var result: [TableRef: [TableRules.Column]] = [:]
+        for ref in refs { result[ref] = columns[TableRef(database: ref.database ?? "dbo", name: ref.name)] }
+        return result
+    }
+}

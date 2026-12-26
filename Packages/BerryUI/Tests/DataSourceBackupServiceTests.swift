@@ -60,6 +60,27 @@ struct DataSourceBackupServiceTests {
         for failure in result.failures { #expect(summary.contains(failure)) }
     }
 
+    /// The new connection would take the rest, and leave a gap in the middle.
+    @Test func aRestoreEndsWithTheConnectionItBeganOn() async throws {
+        let bundle = try makeBundle(lines: (1...4).map { #"{"n": \#($0)}"# })
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let (lost, fresh) = (LosingStore(), GateTestDataSourceConnection())
+        let session = DataSourceSession(
+            profileID: nil, connection: lost, kind: .document, capabilities: DataSourceCapabilities(write: true),
+            driverDisplayName: "MongoDB", displayName: "shop", openAnother: { fresh })
+        await lost.loseConnection(of: session)
+
+        let result = try await DataSourceBackupService.restore(session: session, from: bundle, presenter: nil)
+
+        #expect(result.documents == 1)
+        // The reason is said once, as that of the end.
+        #expect(result.failed == 0)
+        #expect(result.stopped != nil)
+        #expect(!result.isClean)
+        #expect(await fresh.writes.isEmpty)
+        #expect(DataSourceBackupService.headline(of: result).components(separatedBy: "\n").count == 2)
+    }
+
     /// A bundle that fails throughout is counted in full while only the
     /// first failures are kept.
     @Test func restoreKeepsOnlyTheFirstFailureMessages() async throws {
@@ -415,6 +436,42 @@ actor BundleTestConnection: DataSourceConnection {
 
     nonisolated func cancelCurrentQuery() {}
     nonisolated var introspector: any DataSourceIntrospector { Introspector(schema: schema) }
+    func ping() async -> Bool { true }
+    func close() async {}
+}
+
+/// Is replaced by a new connection during the second write.
+private actor LosingStore: DataSourceConnection {
+    private struct Introspector: DataSourceIntrospector {
+        func collections() async throws -> [CollectionRef] { [] }
+        func inferredSchema(of collection: CollectionRef, sampleSize: Int) async throws -> [String: String] { [:] }
+    }
+
+    nonisolated let id = UUID()
+    private var written = 0
+    private var session: DataSourceSession?
+
+    func loseConnection(of session: DataSourceSession) { self.session = session }
+
+    func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
+        if written == 1, let session {
+            session.live.suspend()
+            try await session.reopen()
+            throw DriverError.connectionLost("reset by peer")
+        }
+        written += 1
+        return DataSourceWriteResult(affectedCount: 1)
+    }
+
+    func listCollections() async throws -> [CollectionRef] { [] }
+    func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws {}
+    nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    func createUser(username: String, password: String, roles: [String]) async throws {}
+    func dropUser(username: String) async throws {}
+    nonisolated func cancelCurrentQuery() {}
+    nonisolated var introspector: any DataSourceIntrospector { Introspector() }
     func ping() async -> Bool { true }
     func close() async {}
 }

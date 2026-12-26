@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverPostgres
 import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
@@ -493,6 +494,29 @@ struct SchemaChangeHistoryTests {
         // Every view model a suite creates replaces the sink.
         QueryService.historySink = StoreHistorySink(store: store)
         for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+    }
+
+    /// The session goes on with a new connection, and its next COMMIT saves
+    /// nothing of what went with the old one.
+    @Test func aLostTransactionIsNotSavedByTheNextCommit() async throws {
+        let store = try BerryStore(path: ":memory:")
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
+            connection: RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)]),
+            capabilities: Capabilities(transactions: true), dialect: PostgresDialect(), driverDisplayName: "PostgreSQL",
+            tunnel: nil, recordHistory: true
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        try await run("BEGIN", on: session, store)
+        try await run("CREATE TABLE lost (id int)", on: session, store)
+        func state() throws -> QueryHistoryEntry.TransactionState? {
+            try #require(try store.history(for: .all, search: "CREATE TABLE lost").first).transactionState
+        }
+        #expect(try state() == .open)
+        QueryService.historySink = StoreHistorySink(store: store)
+        #expect(session.suspend().hadTransaction)
+        StoreHistorySink(store: store).transactionEnded(sessionID: session.id, isSaved: true)
+        #expect(try state() == nil)
     }
 
     /// The origin of each part of all recorded changes, by its name.

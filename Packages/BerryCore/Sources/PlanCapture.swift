@@ -31,7 +31,9 @@ extension QueryService {
     /// statement, before it waits for its turn. A request that switches the
     /// session does not: the server runs nothing between the two switches,
     /// and `PlanText` lets through only the text of one statement that a
-    /// server plans.
+    /// server plans. With values for parameters the driver can ask in another
+    /// way, which does not run the statement either
+    /// (`PlanCapturing.capturePlan`).
     ///
     /// On the session's own connection the request has a turn of its own
     /// (`SessionGate`). Where a transaction is open it runs behind a
@@ -52,6 +54,9 @@ extension QueryService {
     ) async throws -> RawPlan {
         guard session.capabilities.explain else { throw PlanRequestRefused.unsupported(steps.kind) }
         guard steps.kind == .estimated || runner != nil else { throw PlanRequestRefused.wouldRunTheStatement }
+        guard runner != nil || !steps.needsReadOnlyConnection || session.isConnectedReadOnly else {
+            throw PlanRequestRefused.needsReconnect
+        }
         try PlanText.check(steps, driver: session.config.driver)
         guard steps.switchesSession else {
             let answer = try await plan(
@@ -61,6 +66,7 @@ extension QueryService {
             // An approval covers one text, so the gate looks at this one anew.
             var next = PlanSteps(plan: fallback, format: steps.format, kind: steps.kind)
             next.binding = steps.binding
+            next.needsReadOnlyConnection = steps.needsReadOnlyConnection
             return try await capturePlan(next, on: session, via: runner, isBackground: isBackground)
         }
         guard runner == nil, let connection = session.connection as? any PlanCapturing else {

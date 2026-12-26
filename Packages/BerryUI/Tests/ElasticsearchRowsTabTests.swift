@@ -1,3 +1,4 @@
+import BerryAI
 import BerryDataSourceKit
 import BerryDriverKit
 import BerryDriverTestKit
@@ -115,6 +116,27 @@ struct ElasticsearchRowsTabTests {
         #expect(tab.rows.stats?.notices == [.partial(reason: nil)])
         #expect(tab.failure == nil)
         #expect(!tab.isRunning)
+    }
+
+    @Test func nothingIsSentWhileTheSSHConnectionIsDown() async throws {
+        let connection = SearchConnection()
+        let session = GateTestSessions.dataSource(connection, kind: .search)
+        session.live.suspend()
+        let rows = try #require(await DataSourceWriteGate.rows(of: read, on: session, presenter: nil))
+        let error = await #expect(throws: DriverError.self) { for try await _ in rows {} }
+        #expect(error?.localizedDescription == DriverError.notSent(.connectionDown).localizedDescription)
+        #expect(connection.queries.isEmpty)
+    }
+
+    @Test func theAssistantReadsTheRowsOfTheLastRun() async throws {
+        let tab = try await run(read, on: SearchConnection())
+        func said(_ access: TabAccess) -> String {
+            TabFacts(tab, TabReader(names: ["logs"], language: .script, access: access)).part(limit: 200_000).text
+        }
+        let kept = said(TabAccess()), all = said(TabAccess(givesRows: true, keepsOwnText: true))
+        #expect(kept.contains("written in ES|QL") && kept.contains("Loaded: 2 rows."), "\(kept)")
+        #expect(!kept.contains("service") && !kept.contains("api"), "\(kept)")
+        #expect(all.contains("Row 1: service = api; n = 2"), "\(all)")
     }
 
     /// The next search shows its documents, not the rows of the query before.

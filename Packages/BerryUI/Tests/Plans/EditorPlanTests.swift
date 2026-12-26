@@ -15,14 +15,14 @@ import Testing
 @MainActor
 @Suite("Plans in an editor tab")
 struct EditorPlanTests {
-    private func sqlite(on connection: any DriverConnection, driver: DriverID = .sqlite) -> Session {
+    private func sqlite(on connection: any DriverConnection, driver: DriverID = .sqlite, isReadOnly: Bool = false) -> Session {
         let dialect: any SQLDialect = switch driver {
         case .postgres: PostgresDialect()
         case .mysql: MySQLDialect()
         default: SQLiteDialect()
         }
         return Session(
-            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "shop"),
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "shop", isReadOnly: isReadOnly),
             connection: connection, capabilities: Capabilities(transactions: true, explain: true),
             dialect: dialect, driverDisplayName: "SQLite", tunnel: nil, recordHistory: false
         )
@@ -71,6 +71,74 @@ struct EditorPlanTests {
             document.explain(on: sqlite(on: answering([])))
             let plan = try #require(try await finish(document).plan)
             #expect(plan.missingRowLimit == nil)
+        }
+    }
+
+    /// With `isConnectedSo` false the mode was turned on after it connected.
+    private func readOnlyMySQL(on connection: any DriverConnection, isConnectedSo: Bool = true) -> Session {
+        let session = sqlite(on: connection, driver: .mysql, isReadOnly: isConnectedSo)
+        session.tightenProtection(by: ConnectionProtection(isReadOnly: true))
+        return session
+    }
+
+    /// MySQL and MariaDB plan no write in read-only mode. The plan that is
+    /// shown says that it is of a query, wherever it is shown or copied.
+    @Test func aWriteOnAReadOnlyConnectionShowsThePlanOfItsQuery() async throws {
+        let document = try PlanPicture.document("scan-filter", in: "mysql84")
+        let connection = answering([[.text(document)]], columns: ["EXPLAIN"])
+        let editor = EditorDocument(title: "Plan", text: "UPDATE orders SET note = 'x' WHERE product_id = 7")
+        editor.explain(on: readOnlyMySQL(on: connection), objects: [SchemaObject(kind: .table, name: "orders")])
+        let result = try await finish(editor)
+
+        let read = "SELECT * FROM orders WHERE product_id = 7"
+        #expect(connection.statements.filter { $0.contains("orders") } == ["EXPLAIN FORMAT=JSON \(read)"])
+        let plan = try #require(result.plan)
+        #expect(plan.standsForWrite && plan.statement == read && plan.kept?.statement == read)
+        #expect(plan.kept?.standsForWrite == true)
+        #expect(plan.missingRowLimit == nil && !plan.canBeMeasured)
+        #expect(plan.differencesFromRun == [L("Plan of the SELECT only")])
+        #expect(plan.substituteNotice?.title == L("This is the plan of the SELECT that finds the rows."))
+        guard case .plan(let summary, let outline) = plan.reading else {
+            Issue.record("not read")
+            return
+        }
+        let copied = plan.markdown(summary, outline)
+        #expect(copied.contains(L("Plan of the SELECT only")))
+        #expect(try copied.contains(#require(plan.substituteNotice?.detail)))
+    }
+
+    @Test func aWriteThatFindsNoRowsSaysWhyThereIsNoPlan() async throws {
+        let connection = answering([])
+        let editor = EditorDocument(title: "Plan", text: "INSERT INTO orders VALUES (1)")
+        editor.explain(on: readOnlyMySQL(on: connection))
+        let result = try await finish(editor)
+        #expect(connection.statements.isEmpty)
+        #expect(result.plan?.standsForWrite == false)
+        #expect(result.failure?.message == PlanRequestRefused.onlyWrites.localizedDescription)
+    }
+
+    /// The server would let a function that the query calls write there.
+    @Test func aWriteIsNotPlannedBeforeTheReconnect() async throws {
+        let connection = answering([])
+        let editor = EditorDocument(title: "Plan", text: "DELETE FROM orders WHERE product_id = 7")
+        editor.explain(on: readOnlyMySQL(on: connection, isConnectedSo: false))
+        let result = try await finish(editor)
+        #expect(!connection.statements.contains { $0.contains("orders") })
+        #expect(result.failure?.message == PlanRequestRefused.needsReconnect.localizedDescription)
+        let plan = try #require(result.plan)
+        #expect(plan.standsForWrite && plan.substituteNotice == nil)
+    }
+
+    /// Saved only on request (`ViewSnapshot`).
+    @Test func pictureOfAPlanInPlaceOfAWrite() async throws {
+        for language in ["en", "vi"] {
+            let notice = MeasurementNotice(plannedByQuery: "MySQL", bundle: try PlanPicture.bundle(language))
+            for width in [900.0, 420] {
+                try await ViewSnapshot.write(
+                    "plan-of-select-\(language)-\(Int(width))", size: NSSize(width: width, height: 110),
+                    MeasurementWarning(notice: notice, symbol: "info.circle", color: .secondary)
+                )
+            }
         }
     }
 

@@ -86,6 +86,9 @@ public struct PlanSteps: Sendable, Equatable {
     public var kind: PlanKind
     /// The values of the parameters in `plan` and `fallback`.
     public var binding: [TypedParameter] = []
+    /// Whether they go only to a connection that the server keeps from
+    /// writing.
+    public var needsReadOnlyConnection = false
 
     public init(
         setup: [String] = [], plan: String, fallback: String? = nil, cleanup: [String] = [], format: PlanFormat,
@@ -162,6 +165,9 @@ public struct RawPlan: Sendable, Equatable {
     public var rows: [[BerryValue]]
     /// How long the server took to answer.
     public var duration: Duration
+    /// Whether the request had values for parameters and the server planned
+    /// the statement without them.
+    public var leavesOutValues = false
 
     public init(format: PlanFormat, columns: [ColumnMeta], rows: [[BerryValue]], duration: Duration = .zero) {
         self.format = format
@@ -179,6 +185,10 @@ public protocol PlanCapturing: DriverConnection {
     /// (`DatabaseSwitching.execute(_:in:)`). Nothing is sent for a caller
     /// that was cancelled before its turn came. After `PlanCleanupFailed`
     /// every later call fails with `DriverError.notConnected`.
+    ///
+    /// The plan of `steps.binding` can be asked for in another way first, as
+    /// long as the server does not run the statement for it either. A plan
+    /// without the values says so (`RawPlan.leavesOutValues`).
     func capturePlan(_ steps: PlanSteps, in database: String?) async throws -> RawPlan
 }
 
@@ -195,6 +205,12 @@ public enum PlanRequestRefused: Error, Sendable, Equatable {
     /// A plan that runs the statement, asked for on a connection that can
     /// write.
     case wouldRunTheStatement
+    /// A write of MySQL or MariaDB on a read-only connection, and no query
+    /// that is known to find its rows.
+    case onlyWrites
+    /// `PlanSteps.needsReadOnlyConnection`, and the session's own connection
+    /// was opened before its read-only mode was turned on.
+    case needsReconnect
 }
 
 /// Why no plan was asked for on this session now. A session that cannot be

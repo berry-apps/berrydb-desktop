@@ -586,7 +586,8 @@ struct MySQLReadOnlyTests {
 
         #expect(ran.first?.map(\.displayString) == ["0", "7"])
         #expect(sent.first?.first?.displayString == "8")
-        #expect(lastTwo == ["EXECUTE", "COMMIT"] + MySQLDriverConnection.readOnlyPreamble + ["EXECUTE", "COMMIT"], "\(order)")
+        let read = ["EXECUTE", "COMMIT AND NO CHAIN NO RELEASE"]
+        #expect(lastTwo == read + MySQLDriverConnection.readOnlyPreamble + read, "\(order)")
     }
 
     /// Stop in the editor sends KILL QUERY for the session's own connection

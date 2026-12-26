@@ -88,15 +88,20 @@ public enum KeychainService {
     }
 
     /// Deleting a profile must also delete its secrets — no orphaned entries.
-    public static func deleteSecrets(profileID: UUID) {
-        for kind in SecretKind.allCases {
+    /// False when one of `kinds` could not be removed.
+    @discardableResult
+    public static func deleteSecrets(_ kinds: [SecretKind] = SecretKind.allCases, profileID: UUID) -> Bool {
+        var isGone = true
+        for kind in kinds {
             let service = service(kind, profileID)
             do {
                 try MigratingKeychain.standard.delete(KeychainItem(service: service))
             } catch {
                 logFailure("delete", service: service, error: error)
+                isGone = false
             }
         }
+        return isGone
     }
 }
 

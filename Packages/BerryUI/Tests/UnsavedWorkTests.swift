@@ -520,6 +520,8 @@ struct UnsavedWorkQuestionTests {
             let session = try #require(fixture.workspace.session)
             #expect(await fixture.workspace.transaction.begin(session: session))
             #expect(fixture.workspace.unsavedWork(before: .disconnecting).items == [.openTransaction])
+            #expect(fixture.workspace.unsavedWork(before: .connecting).items == [.openTransaction])
+            #expect(fixture.workspace.unsavedWork(before: .reconnecting).items == [.openTransaction])
             #expect(fixture.workspace.unsavedWork(before: .closingTabs).items.isEmpty)
         }
     }

@@ -26,6 +26,10 @@ struct SSHLegacyAlgorithmConsentTests {
             "This server only offers an outdated algorithm, and allowing it weakens the connection to this server only.")))
         #expect(message.contains("old.example:2222"))
         #expect(message.contains("ssh-rsa"))
+        // A right-to-left override would make another server of it.
+        let hidden = WorkspaceViewModel.LegacyAlgorithmRequest(
+            host: "old\u{202E}.example", port: 22, algorithms: ["ssh-rsa"])
+        #expect(hidden.message.contains("old\\u{202E}.example:22"))
     }
 
     /// SHA-1 sign-in is asked about in its own words: the server accepts

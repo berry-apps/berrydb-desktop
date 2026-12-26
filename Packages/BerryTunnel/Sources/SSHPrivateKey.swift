@@ -68,20 +68,8 @@ struct SSHPrivateKey: Sendable, Equatable {
         }
     }
 
-    /// The public key in SSH wire format, as in `authorized_keys` and
-    /// `.pub` files (RFC 4253 section 6.6, RFC 5656 section 3.1, RFC 8709 section 4).
-    var publicKeyBlob: [UInt8] {
-        var blob = SSHWire.string(Array(keyType.utf8))
-        switch material {
-        case .ed25519(_, let publicKey):
-            blob += SSHWire.string(publicKey)
-        case .rsa(let rsa):
-            blob += SSHWire.mpint(rsa.publicExponent) + SSHWire.mpint(rsa.modulus)
-        case .ecdsa(let curve, _, let point):
-            blob += SSHWire.string(Array(curve.identifier.utf8)) + SSHWire.string(point)
-        }
-        return blob
-    }
+    /// The public key in SSH wire format.
+    var publicKeyBlob: [UInt8] { OpenSSHPrivateKeyFile.publicKey(of: self).blob }
 
     // MARK: Validating constructors
 

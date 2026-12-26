@@ -19,7 +19,7 @@ struct NIOSSHEngineEventLoopGroupTests {
         let hop = SSHHop(
             host: "127.0.0.1", port: server.port, username: LoopbackSSHServer.username,
             credential: .password(LoopbackSSHServer.password), knownHosts: makeIsolatedKnownHosts())
-        let transport = try await NIOSSHEngine(eventLoopGroup: group).connect(
+        let transport = try await AgreeingEngine(NIOSSHEngine(eventLoopGroup: group)).connect(
             to: hop, forwardingTo: SSHForwardTarget(host: "db.internal", port: 5432))
         #expect(transport.isConnected)
 

@@ -186,6 +186,13 @@ struct CostlyStatementsPostgresTests {
             let own = try await scene.listing().statements.filter { $0.text.contains("pg_stat_statements_info") }
             #expect(!own.isEmpty && own.allSatisfy(\.isSystem))
 
+            // The server puts a placeholder for the name of the savepoint.
+            for step in ["BEGIN", "SAVEPOINT s1", "RELEASE SAVEPOINT s1", "COMMIT"] { try await StatementScene.execute(step, on: scene.owner) }
+            let steps = try await scene.listing().statements.filter { statement in
+                statement.database == scene.name && ["SAVEPOINT $1", "COMMIT"].contains(statement.text)
+            }
+            #expect(Set(steps.map(\.text)).count == 2 && steps.allSatisfy(\.isSystem), "\(steps)")
+
             let plan = try await scene.planDoesNotRun(load.short, in: load.listing)
             #expect(plan.contains(scene.table) && plan.contains("$1"), "\(plan)")
         }
@@ -245,6 +252,11 @@ struct CostlyStatementsMySQLTests {
             } else {
                 let plan = try await scene.planDoesNotRun(load.short, in: load.listing)
                 #expect(plan.contains(scene.table), "\(plan)")
+                // The connection for plans opens a transaction for each one.
+                let ends = try await scene.listing().statements.filter { statement in
+                    statement.database == scene.name && statement.text.hasPrefix("COMMIT AND NO CHAIN")
+                }
+                #expect(!ends.isEmpty && ends.allSatisfy(\.isSystem), "\(ends)")
             }
         }
     }

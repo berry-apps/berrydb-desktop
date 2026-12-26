@@ -81,6 +81,23 @@ struct ReadOnlyConnectionsTests {
         }
     }
 
+    /// An open that failed while the SSH connection was down says nothing
+    /// about the one that is back, and neither does a connection from before.
+    @Test func anAbandonedSessionIsOpenedAgainAtOnce() async throws {
+        let script = ROScript(failingConnects: 1)
+        let session = await Self.session(script: script)
+        try await Self.withPool { pool in
+            #expect(await Self.reason(pool, session) != nil)
+            await pool.abandon(sessionID: session.id)
+            let first = try await pool.lease(for: session)
+            await first.finish(failed: false)
+            await pool.abandon(sessionID: session.id)
+            let second = try await pool.lease(for: session)
+            #expect(second.connection.id != first.connection.id)
+            await second.finish(failed: false)
+        }
+    }
+
     /// A connection that cannot be opened is not tried again for five
     /// minutes, so every auto-run in that time shows its card at once
     /// instead of waiting on a connect that will fail the same way.

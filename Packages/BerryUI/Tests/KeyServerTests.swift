@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import BerryKeyValueKit
 import Foundation
 import Testing
@@ -265,6 +266,26 @@ struct KeyServerTests {
         await model.read()
         #expect(model.reading?.isClusterNode == false)
         #expect(model.nodeID == nil)
+    }
+
+    /// Nobody has to press Try Again once the SSH connection is back.
+    @Test func theFiguresGoOnAfterALostSSHConnection() async throws {
+        answerAll()
+        let session = GateTestSessions.reopenableKeyValue()
+        let model = KeyServerModel(database: 0, access: server.access(on: session, prompter: nil))
+        model.appear()
+        await model.waitUntilRead()
+        session.live.suspend()
+        model.reload()
+        await model.waitUntilRead()
+        #expect(model.problem == DriverError.notSent(.connectionDown).localizedDescription)
+        #expect(server.opened == [0], "nothing is opened while there is no connection")
+        try await session.reopen()
+        model.goOnAfterLoss()
+        await model.waitUntilRead()
+        #expect(model.problem == nil)
+        #expect(server.opened == [0, 0])
+        model.close()
     }
 
     @Test func aLostConnectionKeepsTheFiguresAndStops() async throws {

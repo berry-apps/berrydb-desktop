@@ -16,7 +16,7 @@ struct SystemSSHConfigTests {
         host: String = "bastion.example.com", port: Int = 2222, username: String = "deploy",
         target: SSHForwardTarget = SSHForwardTarget(host: "db.internal", port: 5432),
         forwardSocketPath: String = "/tmp/bs-test/f",
-        hostKeyCheck: SystemSSHConfig.HostKeyCheck = .firstUse,
+        hostKeyCheck: SystemSSHConfig.HostKeyCheck = .unknown,
         agentSocketPath: String = "/tmp/bs-test/a", publicKeyPath: String = "/tmp/bs-test/id.pub",
         knownHostsPath: String = "/tmp/bs-test/known_hosts", tcpForwardPort: Int? = nil,
         jumps: [SystemSSHConfig.Jump] = []
@@ -30,7 +30,7 @@ struct SystemSSHConfigTests {
 
     private func jump(
         host: String = "edge.example.com", port: Int = 22, username: String = "hop",
-        hostKeyCheck: SystemSSHConfig.HostKeyCheck = .firstUse, agentSocketPath: String = "./a0",
+        hostKeyCheck: SystemSSHConfig.HostKeyCheck = .unknown, agentSocketPath: String = "./a0",
         publicKeyPath: String = "/tmp/bs-test/id0.pub"
     ) -> SystemSSHConfig.Jump {
         SystemSSHConfig.Jump(
@@ -140,7 +140,7 @@ struct SystemSSHConfigTests {
         #expect(pinned.knownHosts == "hop0 \(Self.ed25519Key.openSSHString)\n")
     }
 
-    @Test(arguments: [SystemSSHConfig.HostKeyCheck.firstUse, .pinnedFingerprint("SHA256:abc")])
+    @Test(arguments: [SystemSSHConfig.HostKeyCheck.unknown, .pinnedFingerprint("SHA256:abc")])
     func anythingElseAsksTheAskpassProgram(check: SystemSSHConfig.HostKeyCheck) throws {
         let asking = config(hostKeyCheck: check)
         let options = try parsed(asking)
@@ -354,12 +354,12 @@ struct SystemSSHConfigTests {
 
     @Test func theCheckFollowsWhatTheStorePins() {
         let store = makeIsolatedKnownHosts()
-        #expect(SystemSSHConfig.HostKeyCheck.from(store, host: "bastion", port: 22) == .firstUse)
+        #expect(SystemSSHConfig.HostKeyCheck.from(store, host: "bastion", port: 22) == .unknown)
 
-        _ = store.evaluate(host: "bastion", port: 22, fingerprint: "SHA256:only")
+        store.record(host: "bastion", port: 22, fingerprint: "SHA256:only")
         #expect(SystemSSHConfig.HostKeyCheck.from(store, host: "bastion", port: 22) == .pinnedFingerprint("SHA256:only"))
 
-        _ = store.evaluate(host: "keyed", port: 22, key: Self.ed25519Key)
+        store.record(host: "keyed", port: 22, key: Self.ed25519Key)
         #expect(SystemSSHConfig.HostKeyCheck.from(store, host: "keyed", port: 22) == .pinnedKey(Self.ed25519Key))
     }
 
@@ -367,7 +367,7 @@ struct SystemSSHConfigTests {
         let store = makeIsolatedKnownHosts()
         let unknownType = SSHHostPublicKey(
             wireBlob: Data(SSHWire.string(Array("ssh-future".utf8)) + SSHWire.string([1, 2, 3])))!
-        _ = store.evaluate(host: "bastion", port: 22, key: unknownType)
+        store.record(host: "bastion", port: 22, key: unknownType)
         #expect(
             SystemSSHConfig.HostKeyCheck.from(store, host: "bastion", port: 22)
                 == .pinnedFingerprint(unknownType.fingerprint))
@@ -386,7 +386,7 @@ extension SystemSSHConfigTests {
         let defaults = try parsed(SystemSSHConfig(
             host: "x", port: 22, username: "x", target: SSHForwardTarget(host: "x", port: 1),
             forwardSocketPath: "/tmp/bs-test/f", keepAlive: SSHKeepAlive(interval: .seconds(15), maxMissed: 3),
-            hostKeyCheck: .firstUse, agentSocketPath: "/tmp/bs-test/a", publicKeyPath: "/tmp/bs-test/id.pub",
+            hostKeyCheck: .unknown, agentSocketPath: "/tmp/bs-test/a", publicKeyPath: "/tmp/bs-test/id.pub",
             knownHostsPath: "/tmp/bs-test/known_hosts"))
         for name in ["kexalgorithms", "hostkeyalgorithms", "ciphers"] {
             #expect(try list(plain, name) == list(defaults, name))

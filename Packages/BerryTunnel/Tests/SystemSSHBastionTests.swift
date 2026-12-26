@@ -9,10 +9,10 @@ import Testing
 /// The system SSH engine against the public-key bastions of
 /// Tests/docker/compose.yml, with the built supervisor and the ssh of this
 /// Mac. Each tunnel reaches the bastion's own sshd by its service name.
-private func systemEngine(log: URL) -> SystemSSHEngine {
-    SystemSSHEngine(
+private func systemEngine(log: URL) -> AgreeingEngine {
+    AgreeingEngine(SystemSSHEngine(
         supervisor: SystemSSHEngineTests.supervisor, processLog: SystemSSHProcessLog(fileURL: log),
-        readinessTimeout: .seconds(30))
+        readinessTimeout: .seconds(30)))
 }
 
 private func greetingOnSystemSSH(
@@ -33,13 +33,13 @@ private func greetingOnSystemSSH(
     }
 }
 
-/// The error `body` throws, or nil.
+/// The error `body` throws, or nil, without `SSHUnreachable` around it.
 private func failure(_ body: () async throws -> Void) async -> (any Error)? {
     do {
         try await body()
         return nil
     } catch {
-        return error
+        return SSHUnreachable.reason(of: error)
     }
 }
 
@@ -81,7 +81,7 @@ struct SystemSSHRSABastionTests {
         let server = TestServer.sshRSAHost!
         let knownHosts = makeIsolatedKnownHosts()
         let pinned = try fixtureHostKey("host/ssh_host_ed25519_key.pub")
-        _ = knownHosts.evaluate(host: server.host, port: server.port, key: pinned)
+        knownHosts.record(host: server.host, port: server.port, key: pinned)
 
         let error = await failure {
             _ = try await greetingOnSystemSSH(
@@ -100,7 +100,7 @@ struct SystemSSHRSABastionTests {
     @Test func anotherPinnedFingerprintIsRefusedAsAChangedKey() async throws {
         let server = TestServer.sshRSAHost!
         let knownHosts = makeIsolatedKnownHosts()
-        _ = knownHosts.evaluate(host: server.host, port: server.port, fingerprint: SSHKeyFixtures.ecdsaHostFingerprint)
+        knownHosts.record(host: server.host, port: server.port, fingerprint: SSHKeyFixtures.ecdsaHostFingerprint)
 
         let error = await failure {
             _ = try await greetingOnSystemSSH(
@@ -133,14 +133,14 @@ struct SystemSSHRSABastionTests {
         let config = SystemSSHConfig(
             host: hop.host, port: hop.port, username: hop.username,
             target: SSHForwardTarget(host: "ssh-rsa-host", port: 2222), forwardSocketPath: files.forwardSocket,
-            keepAlive: .standard, hostKeyCheck: .firstUse, agentSocketPath: SupervisorOptions.agentSocketName(0),
+            keepAlive: .standard, hostKeyCheck: .pinnedFingerprint(SSHKeyFixtures.rsaHostFingerprint), agentSocketPath: SupervisorOptions.agentSocketName(0),
             publicKeyPath: files.publicKey(at: 0), knownHostsPath: files.knownHosts)
         try files.write(config.render(), to: files.config)
         try files.write("", to: files.knownHosts)
         try files.write("ssh-rsa \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey(at: 0))
         let options = SupervisorOptions(
             configPath: files.config, alias: SystemSSHConfig.alias(0),
-            askpass: .init(hosts: [AskpassHost(alias: "hop0")], reportDirectory: directory))
+            askpass: .init(hosts: [AskpassHost(alias: "hop0", pin: SSHKeyFixtures.rsaHostFingerprint)], reportDirectory: directory))
 
         let started = try ShellParentedSupervisor(
             key: key, username: hop.username, directory: directory, options: options)

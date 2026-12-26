@@ -703,8 +703,9 @@ public actor LibSQLConnection: TransactionStateReporting, ParameterBinding {
                 return .queryFailed(message: "Query cancelled. \(notice)", code: nil)
             case .unsupported(let detail):
                 return .unsupported("\(detail) \(notice)")
-            case .notConnected, .passwordMasked, .sshHostKeyChanged, .sshLegacyAlgorithmsRequired, .readOnlyUnavailable,
-                 .databaseChanged, .commitRolledBack, .changeRunning, .transactionUndone, .refusedReadOnly:
+            case .notConnected, .passwordMasked, .sshHostKeyChanged, .sshHostKeyUnknown, .sshHostKeyRevoked,
+                 .sshLegacyAlgorithmsRequired, .readOnlyUnavailable,
+                 .databaseChanged, .commitRolledBack, .changeRunning, .transactionUndone, .notSent, .refusedReadOnly:
                 return .queryFailed(message: "\(driverError.detail) \(notice)", code: nil)
             }
         }

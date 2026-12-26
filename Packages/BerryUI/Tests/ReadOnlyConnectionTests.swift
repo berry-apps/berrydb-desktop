@@ -290,7 +290,7 @@ struct ReadOnlyPictures {
             profile.isReadOnly = true
             let sheet = ConnectionSheet(
                 profile: profile, availableDrivers: [driver],
-                onTest: { _ in ConnectionTestReport(steps: [], errorMessage: nil) }, onSave: { _, _ in }, tab: .advanced
+                onTest: { _, _ in ConnectionTestReport(steps: [], errorMessage: nil) }, onSave: { _, _ in true }, tab: .advanced
             )
             try await ViewSnapshot.write("read-only-editor-\(driver.rawValue)", size: CGSize(width: 540, height: 900), sheet)
         }

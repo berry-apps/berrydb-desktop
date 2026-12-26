@@ -87,31 +87,4 @@ enum DiagramModelBuilder {
         }
         return model
     }
-
-    /// The table with its column marked as never NULL when it is the ID of
-    /// the row. SQLite's catalog says that such a column may be NULL, as it
-    /// was not declared NOT NULL.
-    ///
-    /// That is a primary key of the one type INTEGER, unless it was declared
-    /// as INTEGER PRIMARY KEY DESC, which makes it an ordinary column that
-    /// can hold NULL, like a primary key of any other type
-    /// (https://www.sqlite.org/lang_createtable.html#rowid). Only an ordinary
-    /// column needs an index to be a key. With UNIQUE beside it the row's ID
-    /// has such an index too and stays as the catalog says.
-    static func markingRowID(in table: TableDetail) -> TableDetail {
-        let keys = table.columns.filter(\.isPrimaryKey)
-        guard keys.count == 1, let key = keys.first, key.declaredType.caseInsensitiveCompare("INTEGER") == .orderedSame,
-              !table.indexes.contains(where: { $0.name.hasPrefix("sqlite_autoindex_") && $0.columns == [key.name] })
-        else { return table }
-        let columns = table.columns.map { column in
-            guard column.isPrimaryKey else { return column }
-            return ColumnInfo(
-                name: column.name, declaredType: column.declaredType, isNullable: false, defaultValue: column.defaultValue,
-                isPrimaryKey: true
-            )
-        }
-        return TableDetail(
-            ref: table.ref, columns: columns, indexes: table.indexes, foreignKeys: table.foreignKeys, uniqueKeys: table.uniqueKeys
-        )
-    }
 }

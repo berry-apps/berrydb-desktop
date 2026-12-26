@@ -1,5 +1,6 @@
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -445,6 +446,55 @@ struct SQLiteRebuildTests {
             }
             #expect(moved.plan.blocked.map(\.reason).contains(.keyReferenced(by: ["lines"])))
         }
+    }
+
+    /// The key of the copy follows the table that gets another name.
+    @Test func aCopyAndARenamedParentRunAtOnce() async throws {
+        try await onFile { fixture, _ in
+            let introspector = fixture.session.connection.introspector
+            let lines = try await TableDesign.load(TableRef(name: "lines"), from: introspector)
+            let orders = try await TableDesign.load(Self.orders, from: introspector)
+            let original = SchemaDesign(tables: [lines, orders])
+            var edited = original
+            try update("order_id", in: &edited.tables[0]) { $0.type = "BIGINT" }
+            edited.tables[1].name = "sales"
+            let both = TableAlteration(original: original, edited: edited, driver: .sqlite)
+            #expect(both.plan.blocked.isEmpty)
+            try await both.apply(on: fixture.session, namesFailure: true)
+            let keys = try await fixture.rows("SELECT \"table\" FROM pragma_foreign_key_list('lines')")
+            #expect(keys == [[.text("sales")]])
+            let joined = try await fixture.rows("SELECT count(*) FROM lines JOIN sales ON order_id = sales.id")
+            #expect(joined == [[.int(2)]])
+            let broken = try await fixture.rows("PRAGMA foreign_key_check")
+            #expect(broken.isEmpty)
+        }
+    }
+
+    /// Nobody knows whether the copy is there, unless the COMMIT was refused.
+    @Test(arguments: [
+        (DriverError.connectionLost("gone"), true), (DriverError.cancelled, true),
+        (DriverError.queryFailed(message: "disk full", code: 13), false),
+    ])
+    func aCommitWithoutAnAnswerIsSaidToBeOne(_ failure: DriverError, isOpen: Bool) async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .rows("foreign_keys", columns: ["foreign_keys"], rows: [[.int(0)]]),
+            .rows("legacy_alter_table", columns: ["legacy_alter_table"], rows: [[.int(1)]]),
+            .fails("COMMIT", with: failure),
+        ])
+        await connection.reportServerTransactionState(.none)
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "recorded"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: SQLiteDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let planned = [PlannedStatement(sql: "CREATE TABLE a (x TEXT)")]
+        let approval = try await QueryService.authorization(for: planned.map(\.sql), on: session, given: nil)
+        defer { approval.finish() }
+        let run = SQLiteRebuildRun(session: session, planned: planned, approval: approval, check: {}, onStep: nil, namesFailure: true)
+        let error = await #expect(throws: (any Error).self) { _ = try await run.run() }
+        #expect((error is UnconfirmedApplyError) == isOpen)
+        #expect(connection.statements.contains("BEGIN IMMEDIATE"))
     }
 
     // MARK: The review

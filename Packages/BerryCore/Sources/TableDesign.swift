@@ -12,6 +12,8 @@ public struct ColumnDesign: Sendable, Equatable, Identifiable {
     /// The column as it was read from its server; nil for a new one. An edit
     /// leaves it as it is.
     public var definition: ColumnDefinition?
+    /// As in `ColumnSpec`, for a new column.
+    public var placement: String?
 
     public init(
         id: UUID = UUID(),
@@ -39,10 +41,16 @@ public struct IndexDesign: Sendable, Equatable, Identifiable {
     /// filter, in the words of SQL. Built again from what is shown, it would
     /// lose that. Nil when the server did not give all of it.
     public var extras: [String]? = []
+    /// As in `IndexSpec`. The designer leaves it empty and has `extras`.
+    public var wording: IndexWording?
     /// Nil for an index of its own.
     public var constraint: IndexConstraint?
 
-    var isComplete: Bool { !name.isBlank && columns.contains { !$0.isBlank } }
+    var isComplete: Bool { !name.isBlank && (wording != nil || columns.contains { !$0.isBlank }) }
+
+    /// Whether its build on PostgreSQL did not end: the server keeps the index
+    /// up to date and uses it for no query.
+    public var isIncomplete: Bool { extras?.contains(TableRules.Index.incomplete) == true }
 
     public init(id: UUID = UUID(), name: String = "", columns: [String] = [], isUnique: Bool = false) {
         self.id = id
@@ -171,6 +179,11 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
     /// designer. Nil when the server did not give it. An edit leaves it as it
     /// is.
     public var dependents: [ColumnDependent]? = []
+    /// Of a new table.
+    public var options = TableOptions()
+    /// Constraints of a new table that are written out whole, beside `keys`
+    /// and those of `indexes`.
+    public var writtenKeys: [KeySpec] = []
     /// What making the table again takes, for a table of a SQLite file. An
     /// edit leaves it as it is.
     package var rebuildSource: SQLiteTableSource?
@@ -224,7 +237,7 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
 
     /// The table as it is now, with what its changes have to know. Every
     /// comparison of two reads of one table goes through this.
-    static func load(_ ref: TableRef, from introspector: any Introspector) async throws -> TableDesign {
+    package static func load(_ ref: TableRef, from introspector: any Introspector) async throws -> TableDesign {
         var design = TableDesign(detail: try await introspector.tableDetail(ref))
         if let reader = introspector as? any ColumnDefinitionReading {
             design.take(try await orNil { try await reader.columnDefinitions(of: ref) } ?? [])

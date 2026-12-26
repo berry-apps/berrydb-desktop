@@ -30,6 +30,12 @@ public struct TableRules: Codable, Sendable, Hashable {
         /// (https://www.sqlite.org/pragma.html#pragma_table_info). It is not
         /// written to the JSON.
         public var declared: String?
+        /// The type with its length, precision and scale, or with its schema,
+        /// where the declared type of `TableDetail` leaves that out, as on SQL
+        /// Server. Only the rules a pass stores have it, from
+        /// `ColumnTypeReading`. Nil where nothing is left out, and in the
+        /// rules of an earlier version of the app.
+        public var exactType: String?
         public var unknown: [String]?
 
         public init(name: String) { self.name = name }
@@ -39,7 +45,7 @@ public struct TableRules: Codable, Sendable, Hashable {
 
         enum CodingKeys: String, CodingKey {
             case name, collation, comment, expression, generation, identity, unknown
-            case onUpdate = "on_update", isInvisible = "invisible"
+            case onUpdate = "on_update", isInvisible = "invisible", exactType = "exact_type"
         }
     }
 
@@ -128,11 +134,22 @@ public struct TableRules: Codable, Sendable, Hashable {
         /// Nil when the account may not see the table.
         public var referencedTable: String?
         public var referencedColumns: [String]
-        public let onDelete: String?
-        public let onUpdate: String?
+        public var onDelete: String?
+        public var onUpdate: String?
         /// Nil when it depends on the connection, as on SQLite.
-        public let isEnforced: Bool?
-        public let isValidated: Bool?
+        public var isEnforced: Bool?
+        public var isValidated: Bool?
+        /// What the server did not give, in the words of the JSON. Each of
+        /// these exists for every key, so nil says it.
+        public var missing: [String] {
+            [
+                referencedTable == nil ? "referenced_table" : nil,
+                onDelete == nil ? "on_delete" : nil, onUpdate == nil ? "on_update" : nil,
+            ].compactMap { $0 }
+        }
+        /// `missing` for a reader of the JSON, see
+        /// `TableRules.namingWhatKeysLack`. Nil in what is stored.
+        public var unknown: [String]?
 
         public init(_ key: ForeignKeyConstraint) {
             name = key.name
@@ -152,6 +169,7 @@ public struct TableRules: Codable, Sendable, Hashable {
             case referencedSchema = "referenced_database", referencedTable = "referenced_table"
             case referencedColumns = "referenced_columns"
             case onDelete = "on_delete", onUpdate = "on_update", isEnforced = "enforced", isValidated = "validated"
+            case unknown
         }
     }
 
@@ -173,7 +191,13 @@ public struct TableRules: Codable, Sendable, Hashable {
     /// The collation of columns that name none, where a table has one of its
     /// own, as on MySQL and MariaDB.
     public var collation: String?
+    /// `checks` where the server gave the other constraints, as MariaDB does
+    /// to an account with rights on single tables. Rules stored by an earlier
+    /// version of the app have `constraints` there.
     public var unknown: [String]?
+
+    /// False when the table can have a check that is not in `constraints`.
+    public var hasEveryCheck: Bool { Set(unknown ?? []).isDisjoint(with: ["constraints", "checks"]) }
 
     public init(
         columns: [Column] = [], constraints: [Constraint] = [], indexes: [Index] = [], foreignKeys: [ForeignKey] = [],
@@ -229,13 +253,22 @@ public protocol TableRulesReading: Introspector {
     func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]?
 }
 
+/// An introspector whose `TableDetail.declaredType` is less than the type.
+/// The schema history compares tables by that shorter form, so it takes the
+/// whole one with the rules.
+public protocol ColumnTypeReading: Sendable {
+    /// Every column of `refs`, tables and views, in the order of the table and
+    /// with nothing but `exactType`. A table that is gone is left out.
+    func columnTypes(of refs: [TableRef]) async throws -> [TableRef: [TableRules.Column]]
+}
+
 public extension TableRulesReading {
     func indexProperties(of table: TableRef) async throws -> [String: [String]]? { [:] }
 
     func foreignKeyProperties(of table: TableRef) async throws -> [String: [String]]? { [:] }
 
     func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
-        guard let rules, rules.unknown?.contains("constraints") != true else { return nil }
+        guard let rules, rules.hasEveryCheck else { return nil }
         return rules.dependents(of: columns)
     }
 

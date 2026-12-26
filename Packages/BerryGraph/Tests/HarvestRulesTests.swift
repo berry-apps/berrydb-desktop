@@ -7,7 +7,7 @@ import Testing
 @testable import BerryGraph
 
 /// The scripted catalog of the harvest tests with rules beside it.
-final class RulesIntrospector: TableRulesReading, CatalogReadScoping, @unchecked Sendable {
+final class RulesIntrospector: TableRulesReading, ColumnTypeReading, CatalogReadScoping, @unchecked Sendable {
     let catalog = ScriptedIntrospector()
     private let lock = NSLock()
     private var stored: [TableRef: TableRules] = [:]
@@ -16,6 +16,8 @@ final class RulesIntrospector: TableRulesReading, CatalogReadScoping, @unchecked
         set { lock.withLock { stored = newValue } }
     }
     var failure: (any Error)?
+    /// The types that the details name without their length.
+    var types: [TableRef: [TableRules.Column]] = [:]
     /// Runs before the rules of some tables are given, and may throw.
     var onRules: (@Sendable (_ refs: [TableRef]) throws -> Void)?
     /// Closed, it keeps a pass at its first read of rules.
@@ -45,6 +47,8 @@ final class RulesIntrospector: TableRulesReading, CatalogReadScoping, @unchecked
         let known = rules
         return Dictionary(uniqueKeysWithValues: refs.map { ($0, known[$0] ?? TableRules()) })
     }
+
+    func columnTypes(of refs: [TableRef]) async throws -> [TableRef: [TableRules.Column]] { types.filter { refs.contains($0.key) } }
 
     func beginCatalogReads() async throws -> CatalogReadScope? { try await catalog.beginCatalogReads() }
     func endCatalogReads(_ scope: CatalogReadScope, commit: Bool) async { await catalog.endCatalogReads(scope, commit: commit) }
@@ -189,6 +193,41 @@ struct HarvestRulesTests {
         #expect(fake.ruleReads == [2, 2, 2])
     }
 
+    /// Rules of an earlier version of the app have no lengths. Reading them
+    /// for the first time changes no table; a wider column does.
+    @Test("Case 21: the first reading of lengths is no change, and a widened column is one")
+    func aWidenedColumnIsAChangeOnceItsLengthIsKnown() async throws {
+        func typed(_ type: String) -> [TableRef: [TableRules.Column]] {
+            var name = TableRules.Column(name: "name")
+            name.exactType = type
+            return [first: [TableRules.Column(name: "id"), name]]
+        }
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 2)
+        await fake.gate.open()
+        let (store, coordinator, landings) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        try await waitUntil { await landings.count == 1 }
+        fake.types = typed("nvarchar(50)")
+        _ = await coordinator.request(.ownDDL, for: profile)
+        try await waitUntil { await landings.count == 2 }
+        #expect(try store.schemaChangeMarks(profileID: profile).count == 1)
+        #expect(try GraphReader(store: store).rules(profileID: profile, of: first)?.columns.map(\.exactType) == ["nvarchar(50)"])
+
+        fake.types = typed("nvarchar(100)")
+        _ = await coordinator.request(.ownDDL, for: profile)
+        try await waitUntil { await landings.count == 3 }
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        try #require(marks.count == 2)
+        #expect(marks[0].rulesChanged == 1)
+        let mark = try #require(marks[0].id)
+        let change = try #require(try store.schemaRulesChanges(profileID: profile, changeID: mark, limit: 5).first)
+        let texts = try #require(try store.schemaRulesTexts(ids: [change.id])[change.id])
+        let (before, after) = (try #require(TableRules(json: texts.before)), try #require(TableRules(json: texts.after)))
+        let facts = TableRuleChange.all(from: before, to: after).flatMap(\.facts)
+        #expect(facts == [.init(name: "exact_type", before: "nvarchar(50)", after: "nvarchar(100)", isUnreadable: nil)])
+    }
+
     /// What is stored also reaches the assistant and MCP clients.
     @Test func thePasswordInTheQueryOfAViewIsNotStored() async throws {
         let fake = RulesIntrospector()
@@ -198,8 +237,11 @@ struct HarvestRulesTests {
             let source = "dblink('host=db password=\(password)', 'SELECT 1')"
             var index = TableRules.Index(name: "i", method: nil, isUnique: false, parts: [.init("id"), .init(source, isExpression: true)])
             index.filter = "id > 0"
+            index.properties = ["COMMENT \(source)"]
+            var column = TableRules.Column(name: "id")
+            column.comment = "from \(source)"
             return TableRules(
-                constraints: [.init(name: "c", kind: .check, definition: "id > 0")], indexes: [index],
+                columns: [column], constraints: [.init(name: "c", kind: .check, definition: "id > 0")], indexes: [index],
                 viewText: "SELECT * FROM \(source) AS r (a int)"
             )
         }
@@ -356,6 +398,7 @@ struct HarvestRulesTests {
         }
         let found = findings(rules([]))
         #expect(found.map(\.id) == ["index.unindexed_fk.shop.t0.a-b"] && found.first?.targetName == "t0")
+        #expect(found.first?.targetSchema == "shop")
         for covered in [[index(["b", "a", "c"])], [index(["a", "b"], method: nil)]] { #expect(findings(rules(covered)).isEmpty) }
         #expect(findings(rules([], primaryKey: ["a", "b"])).isEmpty)
         let useless = [
@@ -364,5 +407,80 @@ struct HarvestRulesTests {
         ]
         #expect(findings(rules(useless)).count == 1)
         #expect(findings(rules([]), .mongodb).isEmpty)
+        // The primary key of a SQLite table may be among what is not known.
+        var unread = rules([])
+        unread.unknown = ["columns", "constraints", "options"]
+        #expect(findings(unread, .sqlite).isEmpty)
+        // MariaDB can keep back the checks alone.
+        unread.unknown = ["checks"]
+        #expect(findings(unread, .mysql).count == 1)
+    }
+
+    /// Every text of the rules holds the word "secret", and nothing else does.
+    @Test func theRulesWithoutTheirTextsKeepTheirFacts() throws {
+        var column = TableRules.Column(name: "email")
+        column.collation = "C"
+        column.comment = "secret comment"
+        column.expression = "lower(secret)"
+        column.generation = .stored
+        column.identity = "AUTO_INCREMENT"
+        column.onUpdate = "CURRENT_TIMESTAMP"
+        column.isInvisible = true
+        column.unknown = ["default"]
+        var check = TableRules.Constraint(name: "vip", kind: .check, columns: ["email"], definition: "secret > 1")
+        check.isEnforced = false
+        check.isValidated = false
+        let hidden = TableRules.Constraint(name: "gone", kind: .check)
+        var index = TableRules.Index(name: "open", method: "btree", isUnique: true)
+        index.parts = [.init("id", options: "DESC"), .init("left(secret)", isExpression: true, options: "DESC")]
+        index.included = ["note"]
+        index.filter = "state = 'secret'"
+        index.properties = ["NULLS NOT DISTINCT", "COMMENT 'secret'"]
+        index.isValid = false
+        let key = ForeignKeyConstraint(
+            source: first, target: TableRef(database: "shop", name: "p"), name: "k", ordinal: 0,
+            pairs: [.init(column: "a", referencedColumn: "x")], onDelete: .cascade, isEnforced: true, isValidated: false
+        )
+        var rules = TableRules(
+            columns: [column], constraints: [check, hidden], indexes: [index], foreignKeys: [.init(key)], viewText: "SELECT secret",
+            unknown: ["options"]
+        )
+        rules.options = ["STRICT", "using fts5(secret)"]
+        rules.collation = "utf8mb4_bin"
+
+        let given = rules.withoutTexts
+        #expect(try !given.json().contains("secret"))
+        let kept = TableRules.keptBack
+        #expect(given.viewText == kept && given.options == ["STRICT", kept] && given.collation == "utf8mb4_bin")
+        #expect(given.unknown == ["options"] && given.foreignKeys == rules.foreignKeys)
+        column.comment = kept
+        column.expression = kept
+        #expect(given.columns == [column])
+        // One the server did not give is not among those kept back.
+        check.definition = kept
+        #expect(given.constraints == [check, hidden])
+        index.parts[1] = .init(kept, isExpression: true, options: "DESC")
+        index.filter = kept
+        index.properties = ["NULLS NOT DISTINCT", kept]
+        #expect(given.indexes == [index])
+
+        // What a key says beside its columns is no value.
+        let keys: [TableRules.Constraint] = [
+            .init(name: "PRIMARY", kind: .primaryKey, columns: ["id"]),
+            .init(name: "p", kind: .primaryKey, columns: ["id"], definition: "PRIMARY KEY (id)"),
+            .init(name: "u", kind: .unique, columns: ["a"], definition: #"UNIQUE ("it's") DEFERRABLE INITIALLY DEFERRED"#),
+        ]
+        #expect(TableRules(constraints: keys).withoutTexts.constraints == keys)
+        let texts: [TableRules.Constraint] = [
+            .init(name: "u", kind: .unique, columns: ["a"], definition: "UNIQUE (a /* secret */)"),
+            .init(name: "u", kind: .unique, columns: ["a"], definition: "UNIQUE (a) -- secret"),
+            .init(name: "e", kind: .exclusion, definition: "EXCLUDE USING gist (a WITH =)"),
+            .init(name: "c", kind: .check, definition: "a > 1"),
+        ]
+        #expect(TableRules(constraints: texts).withoutTexts.constraints.map(\.definition) == [kept, kept, kept, kept])
+
+        let named = given.namingWhatKeysLack
+        #expect(named.foreignKeys.map(\.unknown) == [["on_update"]] && rules.foreignKeys.map(\.unknown) == [nil])
+        #expect(try named.json().contains(#""unknown":["on_update"]"#))
     }
 }

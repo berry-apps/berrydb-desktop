@@ -148,19 +148,21 @@ struct SQLServerPlanWordingTests {
         ])
     }
 
-    /// The server plans no statement with values apart from its text.
-    @Test func aPlanWithParametersSaysThatItIsForAnyValue() {
-        func differences(_ statement: String, _ driver: DriverID) -> [String] {
-            let session = Session(
-                id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "Shop"),
-                connection: RecordedConnection(matching: .contains), capabilities: Capabilities(explain: true),
-                dialect: TestSQLDialect(), driverDisplayName: "Engine", tunnel: nil, recordHistory: false
-            )
-            return PlanResult(statement: statement, session: session).differencesFromRun
-        }
-        #expect(differences("SELECT * FROM t WHERE id = :id", .sqlserver) == ["Planned for any parameter values"])
-        #expect(differences("SELECT * FROM t WHERE id = :id", .postgres).isEmpty)
-        #expect(differences("SELECT * FROM t WHERE id = 1", .sqlserver).isEmpty)
+    /// Measuring is named only where it is offered.
+    @Test func aPlanWithoutTheValuesNamesWhatHasThem() {
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlserver, name: "Shop"),
+            connection: RecordedConnection(matching: .contains), capabilities: Capabilities(explain: true),
+            dialect: TestSQLDialect(), driverDisplayName: "SQL Server", tunnel: nil, recordHistory: false
+        )
+        var plan = PlanResult(statement: "SELECT * FROM t WHERE id = :id", session: session)
+        #expect(plan.differencesFromRun.isEmpty && plan.valuesNote == nil)
+        plan.isForAnyValue = true
+        #expect(plan.differencesFromRun == ["Estimated without the parameter values"])
+        #expect(plan.valuesNote?.contains("VIEW SERVER STATE") == true)
+        #expect(plan.valuesNote?.contains("Run and Measure") == false)
+        plan.canBeMeasured = true
+        #expect(plan.valuesNote?.contains("Run and Measure") == true)
     }
 
     /// The tools of SQL Server open the file by its name.
@@ -179,7 +181,8 @@ struct SQLServerPlanWordingTests {
         ] {
             let document = try PlanPicture.document(name, in: "mssql2022")
             try await PlanPicture.write(
-                "mssql-\(name)", document, of: statement, format: .sqlServerShowplanXML, driver: .sqlserver, engine: "SQL Server"
+                "mssql-\(name)", document, of: statement, format: .sqlServerShowplanXML, driver: .sqlserver, engine: "SQL Server",
+                leavesOutValues: name == "converted"
             )
         }
     }

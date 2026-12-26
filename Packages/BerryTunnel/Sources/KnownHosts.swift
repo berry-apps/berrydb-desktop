@@ -1,6 +1,7 @@
 import BerryAppGroup
 import Crypto
 import Foundation
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOSSH
 
@@ -51,6 +52,18 @@ public struct SSHHostPublicKey: Hashable, Sendable {
     /// The fingerprint `KnownHostsStore` pins, in the `SHA256:<base64>` form
     /// `ssh-keygen -l` prints.
     public var fingerprint: String { KnownHostsStore.fingerprint(ofWireBlob: wireBlob) }
+
+    /// The key's type as `ssh-keygen -l` prints it in parentheses
+    /// (`sshkey_type()` in sshkey.c of OpenSSH); the algorithm for a type
+    /// that has no such name here.
+    public var typeName: String {
+        switch algorithm {
+        case "ssh-ed25519": "ED25519"
+        case "ssh-rsa": "RSA"
+        case _ where algorithm.hasPrefix("ecdsa-sha2-"): "ECDSA"
+        default: algorithm
+        }
+    }
 
     /// `<algorithm> <base64>`, as in an OpenSSH public key or known_hosts line.
     public var openSSHString: String { "\(algorithm) \(wireBlob.base64EncodedString())" }
@@ -138,7 +151,9 @@ extension SSHHostPublicKey {
     }
 }
 
-/// Trust-on-first-use store of SSH host keys, keyed by `host:port`.
+/// The SSH host keys the person agreed to, keyed by `host:port`. Nothing is
+/// added here without that, or without a setting or a file of theirs that says
+/// so (`SSHTunnel.settlingHostKeys`).
 /// Host public keys are not secret, so this is a plain file like OpenSSH's
 /// `known_hosts`, never the Keychain. Each host is pinned by its SHA-256
 /// fingerprint; the full key is kept beside it so the pins can be exported as
@@ -148,25 +163,37 @@ public struct KnownHostsStore: Sendable {
     public enum Decision: Equatable, Sendable {
         /// Presented key matches the stored one.
         case trusted
-        /// No prior record — recorded now and accepted (TOFU first use).
-        case recordedFirstUse
+        /// Nothing is pinned for the server. Rejected and not recorded.
+        case unknown
         /// A DIFFERENT key than stored — rejected (possible MITM). Not recorded.
         case mismatch(stored: String)
     }
 
     private let fileURL: URL
+    var path: String { fileURL.path }
+    /// Reads the person's own `known_hosts`, nil without access to it.
+    private let readUserFile: @Sendable () -> SSHUserKnownHosts?
     /// Serializes the read-modify-write in `evaluate` across concurrent opens.
     private static let lock = NSLock()
 
-    public init(fileURL: URL) {
+    public init(fileURL: URL, userFile: @escaping @Sendable () -> SSHUserKnownHosts? = { nil }) {
         self.fileURL = fileURL
+        readUserFile = userFile
+    }
+
+    /// Where the stores made by `standard()` read the person's own
+    /// `known_hosts`. Set once, at launch.
+    private static let standardUserFile = NIOLockedValueBox<@Sendable () -> SSHUserKnownHosts?>({ nil })
+    public static func readUserFile(with read: @escaping @Sendable () -> SSHUserKnownHosts?) {
+        standardUserFile.withLockedValue { $0 = read }
     }
 
     /// Default store at `known_hosts` in `DataDirectory.current()`.
     public static func standard() -> KnownHostsStore {
         let dir = DataDirectory.current()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return KnownHostsStore(fileURL: dir.appendingPathComponent("known_hosts"))
+        return KnownHostsStore(
+            fileURL: dir.appendingPathComponent("known_hosts"), userFile: { standardUserFile.withLockedValue { $0 }() })
     }
 
     /// OpenSSH-style SHA-256 fingerprint of a host key: `SHA256:<base64>` over
@@ -181,24 +208,7 @@ public struct KnownHostsStore: Sendable {
         return "SHA256:\(base64)"
     }
 
-    /// TOFU decision for a presented fingerprint. On first use the fingerprint
-    /// is recorded and accepted; a differing fingerprint is rejected WITHOUT
-    /// overwriting the trusted one.
-    public func evaluate(host: String, port: Int, fingerprint: String) -> Decision {
-        Self.lock.lock()
-        defer { Self.lock.unlock() }
-        var entries = readEntries()
-        let id = Self.key(host: host, port: port)
-        if let stored = entries[id] {
-            return stored.fingerprint == fingerprint ? .trusted : .mismatch(stored: stored.fingerprint)
-        }
-        entries[id] = Entry(host: host, port: port, fingerprint: fingerprint, key: nil)
-        writeEntries(entries)
-        return .recordedFirstUse
-    }
-
-    /// TOFU decision for a presented key, pinned by its fingerprint exactly as
-    /// `evaluate(host:port:fingerprint:)` pins it. A pin recorded before full
+    /// Compares a presented key with the pin. A pin recorded before full
     /// keys were stored gains the key here, when the presented key hashes to
     /// the pinned fingerprint. The fingerprint is a SHA-256 over these exact
     /// bytes, so storing the key during host-key validation, before the
@@ -220,25 +230,88 @@ public struct KnownHostsStore: Sendable {
             }
             return .trusted
         }
-        entries[id] = Entry(host: host, port: port, fingerprint: presented, key: key)
-        writeEntries(entries)
-        return .recordedFirstUse
+        return .unknown
     }
 
-    /// Overwrites the stored fingerprint — the explicit "trust the changed key"
-    /// action after the user confirms the new key out of band. A stored full
-    /// key is kept only if it is the key this fingerprint names; otherwise the
-    /// export would still pin the replaced key. The next connect stores the new
-    /// key in full.
-    public func trust(host: String, port: Int, fingerprint: String) {
+    /// Pins `fingerprint` for a server without a pin, or in place of
+    /// `replaced`: the person agreed to a new or a changed key, or a setting
+    /// or file of theirs did. False, with nothing changed, when another key
+    /// has been pinned meanwhile, which is not the one they were asked about.
+    ///
+    /// A stored full key is kept only if it is the key this fingerprint
+    /// names; otherwise the export would still pin the replaced key. The next
+    /// connect stores the new key in full.
+    @discardableResult
+    public func trust(
+        host: String, port: Int, fingerprint: String, replacing replaced: String? = nil, on date: Date = .now
+    ) -> Bool {
         Self.lock.lock()
         defer { Self.lock.unlock() }
-        var entries = readEntries()
+        let file = readFile()
+        var entries = file.entries
         let id = Self.key(host: host, port: port)
+        if let pinned = entries[id]?.fingerprint, pinned != fingerprint, pinned != replaced { return false }
         let kept = entries[id].flatMap { $0.fingerprint == fingerprint ? $0.key : nil }
-        entries[id] = Entry(host: host, port: port, fingerprint: fingerprint, key: kept)
-        writeEntries(entries)
+        entries[id] = Entry(
+            host: host, port: port, fingerprint: fingerprint, key: kept,
+            added: Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down)))
+        writeEntries(entries, removed: file.removed.subtracting([Server(host: host, port: port)]))
+        return true
     }
+
+    /// A server of the list, for a person to look through.
+    public struct TrustedServer: Sendable, Hashable, Identifiable {
+        public let host: String
+        public let port: Int
+        /// Nil until a connection has shown the whole key.
+        public let keyType: String?
+        public let fingerprint: String
+        /// Nil for a server trusted before dates were kept.
+        public let added: Date?
+
+        public var id: String { "\(host):\(port)" }
+
+        public init(host: String, port: Int, keyType: String?, fingerprint: String, added: Date?) {
+            self.host = host
+            self.port = port
+            self.keyType = keyType
+            self.fingerprint = fingerprint
+            self.added = added
+        }
+    }
+
+    public func trustedServers() -> [TrustedServer] {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        return Self.sorted(readEntries()).map {
+            TrustedServer(host: $0.host, port: $0.port, keyType: $0.key?.typeName, fingerprint: $0.fingerprint, added: $0.added)
+        }
+    }
+
+    /// Forgets the server: the next connection to it asks about its key, and
+    /// about an outdated algorithm it needs. That it was removed is kept until
+    /// its key is trusted again (`wasRemoved`).
+    public func remove(host: String, port: Int) {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        let file = readFile()
+        let id = Self.key(host: host, port: port)
+        writeEntries(
+            file.entries.filter { $0.key != id }, legacy: file.legacy.filter { $0.key != id },
+            removed: file.removed.union([Server(host: host, port: port)]))
+    }
+
+    /// Whether the person took the server off the list and has not trusted a
+    /// key of it since. Its key is then a question for them, also where a
+    /// setting or their own `known_hosts` would answer for a new server.
+    func wasRemoved(host: String, port: Int) -> Bool {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        return readFile().removed.contains(Server(host: host, port: port))
+    }
+
+    /// The person's own `known_hosts` as it is now.
+    func userFile() -> SSHUserKnownHosts? { readUserFile() }
 
     public func storedFingerprint(host: String, port: Int) -> String? {
         Self.lock.lock()
@@ -325,7 +398,7 @@ public struct KnownHostsStore: Sendable {
     /// lines are left out above. `ssh-keygen -F` does
     /// not fall back, so only `ssh` itself shows the behaviour. As a result,
     /// a port the store has never pinned is held to the port-22 key by `ssh`,
-    /// which is stricter than the trust on first use of `evaluate`.
+    /// where this app asks.
     public func openSSHKnownHostsLines() -> [String] {
         Self.lock.lock()
         defer { Self.lock.unlock() }
@@ -384,11 +457,18 @@ public struct KnownHostsStore: Sendable {
     // a host by itself. Lines that parse as neither are skipped, as before, and
     // every write replaces the whole file atomically.
     //
-    // The outdated algorithms allowed for a server are a third kind of line,
+    // When the person agreed to the key is a line
+    // "host\tadded\tport\tseconds-since-1970", with the same consequences for
+    // earlier builds. A pin without one has no date.
+    //
+    // The outdated algorithms allowed for a server are another kind of line,
     // "host\tlegacy\tport\tname,name", which earlier builds skip for the same
     // reason and drop when they rewrite the file; the next connect then asks
     // again. It stands without a pin, since a server that shares no algorithm
     // with ssh fails before it shows a host key, and it pins nothing.
+    //
+    // A server that was taken off the list is a line "host\tremoved\tport",
+    // with the same consequences for earlier builds.
 
     private struct Entry {
         let host: String
@@ -396,10 +476,18 @@ public struct KnownHostsStore: Sendable {
         let fingerprint: String
         /// Set only when `key.fingerprint == fingerprint`.
         var key: SSHHostPublicKey?
+        var added: Date?
     }
 
     private static let keyLineMarker = "key"
+    private static let addedLineMarker = "added"
     private static let legacyLineMarker = "legacy"
+    private static let removedLineMarker = "removed"
+
+    private struct Server: Hashable {
+        let host: String
+        let port: Int
+    }
 
     /// The outdated algorithms allowed for one server, at most one per
     /// family, in the order of `SSHLegacyAlgorithmFamily.allCases`.
@@ -423,11 +511,13 @@ public struct KnownHostsStore: Sendable {
 
     private func readEntries() -> [String: Entry] { readFile().entries }
 
-    private func readFile() -> (entries: [String: Entry], legacy: [String: LegacyRecord]) {
-        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return ([:], [:]) }
+    private func readFile() -> (entries: [String: Entry], legacy: [String: LegacyRecord], removed: Set<Server>) {
+        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return ([:], [:], []) }
         var out: [String: Entry] = [:]
         var keys: [String: SSHHostPublicKey] = [:]
         var legacy: [String: LegacyRecord] = [:]
+        var dates: [String: Date] = [:]
+        var removed: Set<Server> = []
         for line in text.split(separator: "\n") {
             if let (id, key) = Self.parseKeyLine(line) {
                 keys[id] = key
@@ -437,7 +527,15 @@ public struct KnownHostsStore: Sendable {
                 legacy[Self.key(host: record.host, port: record.port)] = record
                 continue
             }
+            if let (id, date) = Self.parseAddedLine(line) {
+                dates[id] = date
+                continue
+            }
             let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            if parts.count == 3, parts[1] == Self.removedLineMarker, let port = Int(parts[2]) {
+                removed.insert(Server(host: String(parts[0]), port: port))
+                continue
+            }
             guard parts.count == 3, let port = Int(parts[1]) else { continue }
             let host = String(parts[0])
             out[Self.key(host: host, port: port)] = Entry(host: host, port: port, fingerprint: String(parts[2]), key: nil)
@@ -445,7 +543,8 @@ public struct KnownHostsStore: Sendable {
         for (id, key) in keys where out[id]?.fingerprint == key.fingerprint {
             out[id]?.key = key
         }
-        return (out, legacy)
+        for (id, date) in dates { out[id]?.added = date }
+        return (out, legacy, removed)
     }
 
     /// "host\tlegacy\tport\tname,name". Names outside
@@ -457,6 +556,13 @@ public struct KnownHostsStore: Sendable {
         let record = LegacyRecord(
             host: String(parts[0]), port: port, algorithms: parts[3].split(separator: ",").map(String.init))
         return record.algorithms.isEmpty ? nil : record
+    }
+
+    private static func parseAddedLine(_ line: Substring) -> (id: String, date: Date)? {
+        let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[1] == addedLineMarker, let port = Int(parts[2]), let seconds = Int(parts[3])
+        else { return nil }
+        return (Self.key(host: String(parts[0]), port: port), Date(timeIntervalSince1970: Double(seconds)))
     }
 
     private static func parseKeyLine(_ line: Substring) -> (id: String, key: SSHHostPublicKey)? {
@@ -491,13 +597,22 @@ public struct KnownHostsStore: Sendable {
         return port == 22 ? host : "[\(host)]:\(port)"
     }
 
-    /// Writes `entries`, keeping the outdated-algorithm records the file
-    /// holds unless `legacy` replaces them.
-    private func writeEntries(_ entries: [String: Entry], legacy: [String: LegacyRecord]? = nil) {
-        let legacy = legacy ?? readFile().legacy
+    /// Writes `entries`, keeping the outdated-algorithm records and the
+    /// removed servers the file holds unless `legacy` and `removed` replace
+    /// them.
+    private func writeEntries(
+        _ entries: [String: Entry], legacy: [String: LegacyRecord]? = nil, removed: Set<Server>? = nil
+    ) {
+        let file = readFile()
+        let legacy = legacy ?? file.legacy
+        let removed = removed ?? file.removed
         var lines: [String] = []
         for entry in Self.sorted(entries) {
             lines.append("\(entry.host)\t\(entry.port)\t\(entry.fingerprint)")
+            if let added = entry.added, Self.canWriteKeyLine(host: entry.host) {
+                let seconds = String(Int(added.timeIntervalSince1970))
+                lines.append([entry.host, Self.addedLineMarker, String(entry.port), seconds].joined(separator: "\t"))
+            }
             if let key = entry.key, Self.canWriteKeyLine(host: entry.host) {
                 let fields = [entry.host, Self.keyLineMarker, String(entry.port), key.algorithm,
                               key.wireBlob.base64EncodedString()]
@@ -509,14 +624,18 @@ public struct KnownHostsStore: Sendable {
             lines.append([record.host, Self.legacyLineMarker, String(record.port),
                           record.algorithms.joined(separator: ",")].joined(separator: "\t"))
         }
+        for server in removed.sorted(by: { ($0.host, $0.port) < ($1.host, $1.port) })
+        where Self.canWriteKeyLine(host: server.host) {
+            lines.append([server.host, Self.removedLineMarker, String(server.port)].joined(separator: "\t"))
+        }
         try? (lines.joined(separator: "\n") + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
     }
 }
 
-/// SwiftNIO SSH host key delegate implementing trust on first use against
-/// a `KnownHostsStore`. Captures a mismatch so the caller can raise a
-/// precise `DriverError.sshHostKeyChanged`.
-final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
+/// SwiftNIO SSH host key delegate that accepts only the key pinned in a
+/// `KnownHostsStore`. Keeps what it refused so the caller can raise a precise
+/// `DriverError.sshHostKeyChanged` or `sshHostKeyUnknown`.
+final class PinnedHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
     private let store: KnownHostsStore
     private let host: String
     private let port: Int
@@ -530,6 +649,14 @@ final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unc
     }
 
     private var capturedUnreadableKey = false
+    private var capturedUnknown: SSHHostPublicKey?
+
+    /// The key of a server that has none pinned.
+    var unknownKey: SSHHostPublicKey? {
+        lock.lock()
+        defer { lock.unlock() }
+        return capturedUnknown
+    }
 
     /// Whether the server presented a host key whose wire encoding could
     /// not be read, which fails the check.
@@ -551,8 +678,8 @@ final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unc
 
     /// The check of a presented key, nil when its wire encoding could not
     /// be read. Such a key fails the check without touching the store: a
-    /// fingerprint of no bytes would be recorded as a first-use pin, or
-    /// reported as a changed key, for a key that was never seen.
+    /// fingerprint of no bytes would be asked about, or reported as a changed
+    /// key, for a key that was never seen.
     func validate(_ key: SSHHostPublicKey?, promise validationCompletePromise: EventLoopPromise<Void>) {
         guard let key else {
             lock.lock()
@@ -562,8 +689,13 @@ final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unc
             return
         }
         switch store.evaluate(host: host, port: port, key: key) {
-        case .trusted, .recordedFirstUse:
+        case .trusted:
             validationCompletePromise.succeed(())
+        case .unknown:
+            lock.lock()
+            capturedUnknown = key
+            lock.unlock()
+            validationCompletePromise.fail(HostKeyMismatch())
         case let .mismatch(stored):
             lock.lock()
             capturedMismatch = (stored, key.fingerprint)

@@ -53,11 +53,11 @@ struct UnsavedWork {
         }
 
         /// Whether the server rolls an open transaction back. A tab can close
-        /// without ending it, and the one of a dead connection is gone.
+        /// without ending it.
         var endsTransaction: Bool {
             switch self {
-            case .closingTabs, .reconnecting, .rereading, .replacingResults: false
-            case .closingWindow, .disconnecting, .connecting, .deletingConnection, .resettingSample, .quitting, .resetting: true
+            case .closingTabs, .rereading, .replacingResults: false
+            case .closingWindow, .disconnecting, .connecting, .reconnecting, .deletingConnection, .resettingSample, .quitting, .resetting: true
             }
         }
     }

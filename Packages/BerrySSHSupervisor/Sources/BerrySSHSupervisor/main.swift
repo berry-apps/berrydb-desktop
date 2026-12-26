@@ -56,7 +56,7 @@ private func runAskpass(environment: [String: String]) -> Never {
         let report = folder + "/" + Askpass.reportFileName(alias: presented.alias)
         let descriptor = open(report, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0o600)
         if descriptor >= 0 {
-            writeString(descriptor, presented.fingerprint + "\n")
+            writeString(descriptor, presented.key.report)
             close(descriptor)
         }
     }

@@ -49,6 +49,18 @@ struct SSHJumpHostDraftTests {
             == L(String.LocalizationValue(problem)))
     }
 
+    /// Where the secrets are asked for at each connection, none is needed
+    /// here and one that was typed before is not kept.
+    @Test func aConnectionThatAsksNeedsNoSecretOfTheJumpHost() {
+        var asking = draft()
+        asking.asksForSecrets = true
+        #expect(asking.problem == nil)
+        asking.password = "typed"
+        asking.keyPath = "/keys/edge"
+        asking.passphrase = "typed"
+        #expect(asking.typedSecret == SSHJumpHostSecret())
+    }
+
     /// A new jump host needs a way to sign in; an edited one keeps the
     /// password stored for it when the field is left empty.
     @Test func aNewJumpHostNeedsAPasswordOrAKey() {
@@ -56,6 +68,8 @@ struct SSHJumpHostDraftTests {
         #expect(draft(keyPath: "/keys/id_ed25519").problem == nil)
         let existing = SSHJumpHostProfile(host: "edge.example", username: "hop")
         #expect(draft(existing: existing, hasStoredPassword: true).problem == nil)
+        let moved = draft(host: "other.example", existing: existing, hasStoredPassword: true)
+        #expect(moved.problem == L("Enter a password or choose a private key."))
         #expect(draft(existing: existing, hasStoredPassword: true).typedSecret == SSHJumpHostSecret())
     }
 

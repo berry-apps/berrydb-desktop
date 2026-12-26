@@ -16,15 +16,17 @@ struct DocumentCellViewerSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isReadOnlyConnection) private var isReadOnly
-    @State private var asksToDiscard = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
             page.frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            footer.padding(12)
+            // The comparison has its own.
+            if !isComparing {
+                Divider()
+                footer.padding(12)
+            }
         }
         .frame(width: 720, height: 520)
         .interactiveDismissDisabled(editor.isSaving || editor.hasChanges)
@@ -59,7 +61,7 @@ struct DocumentCellViewerSheet: View {
     }
 
     private var title: String {
-        if editor.isDeleted || editor.conflict != nil { return editor.collection.ref.name }
+        if editor.isDeleted || isComparing { return editor.collection.ref.name }
         if editor.review != nil { return L("Review Changes") }
         return editor.isNew ? L("Insert Document") : editor.collection.ref.name
     }
@@ -69,7 +71,11 @@ struct DocumentCellViewerSheet: View {
     }
 
     /// Whether the document is shown, and not what became of a save.
-    private var isEditing: Bool { !editor.isDeleted && editor.conflict == nil && editor.review == nil }
+    private var isEditing: Bool { !editor.isDeleted && !editor.isComparing && editor.review == nil }
+
+    /// Whether the versions are shown. The review of what was chosen comes on
+    /// top of them.
+    private var isComparing: Bool { !editor.isDeleted && editor.isComparing && editor.review == nil }
 
     // MARK: Page
 
@@ -77,10 +83,14 @@ struct DocumentCellViewerSheet: View {
     private var page: some View {
         if editor.isDeleted {
             deleted
-        } else if let conflict = editor.conflict {
-            DocumentConflictView(conflict: conflict)
         } else if let review = editor.review {
             DocumentReviewView(review: review)
+        } else if isComparing {
+            if let conflict = editor.conflict {
+                DocumentConflictView(editor: editor, conflict: conflict, session: session)
+            } else {
+                ProgressView(L("Comparing the versions…"))
+            }
         } else if editor.mode == .fields {
             DocumentFieldTree(editor: editor)
         } else {
@@ -98,9 +108,13 @@ struct DocumentCellViewerSheet: View {
         ContentUnavailableView {
             Label(L("This document was deleted"), systemImage: "trash")
         } description: {
-            Text(L("Someone deleted it after you opened it, so nothing was saved, and it was not created again. Copy your version if you still need it."))
+            Text(L("It was deleted on the server after you opened it, so nothing was saved, and it was not created again. You can copy your version, or insert it as a new document with the same id."))
         } actions: {
             Button(L("Copy as Text")) { copy(Self.text(of: editor.document, kind: editor.kind)) }
+            if canWrite {
+                Button(L("Insert as New Document…")) { editor.insertAsNew(on: session) }
+                    .accessibilityHint(L("Shows what will be saved, before anything is sent."))
+            }
         }
     }
 
@@ -145,14 +159,10 @@ struct DocumentCellViewerSheet: View {
         }
     }
 
-    private var isReviewing: Bool { editor.review != nil && editor.conflict == nil && !editor.isDeleted }
+    private var isReviewing: Bool { editor.review != nil && !editor.isDeleted }
 
     /// What the page needs to have said.
     private var note: String? {
-        if editor.conflict != nil {
-            return editor.conflict?.merged == nil
-                ? L("Your changes do not fit into the new version, because a field or an item you changed is no longer there as it was.") : nil
-        }
         guard isEditing else { return nil }
         if isReadOnly { return ReadOnlyText.reason }
         if editor.mode == .text { return editor.canWrite && editor.kind == .document ? Self.typeHint : nil }
@@ -167,22 +177,6 @@ struct DocumentCellViewerSheet: View {
     private var buttons: some View {
         if editor.isDeleted {
             Button(L("Close"), action: close).keyboardShortcut(.cancelAction)
-        } else if let conflict = editor.conflict {
-            Button(L("Keep Editing")) { editor.keepEditing() }
-                .keyboardShortcut(.cancelAction)
-                .accessibilityHint(L("Your changes stay, and nothing is saved."))
-            // Nothing brings them back: the undo history belongs to the
-            // version that was opened.
-            Button(L("Discard My Changes…")) { asksToDiscard = true }
-                .accessibilityHint(L("Shows the document as it is on the server."))
-                .confirmationDialog(L("Discard your changes to this document?"), isPresented: $asksToDiscard) {
-                    Button(L("Discard"), role: .destructive) { editor.takeTheirs() }
-                    Button(L("Cancel"), role: .cancel) {}
-                }
-            Button(L("Apply My Changes…")) { editor.applyToTheirs(on: session) }
-                .buttonStyle(.borderedProminent)
-                .disabled(conflict.merged == nil || !canWrite)
-                .accessibilityHint(L("Makes your changes to the version on the server and shows them for review."))
         } else if editor.review != nil {
             Button(L("Back")) { editor.endReview() }
                 .keyboardShortcut(.cancelAction)

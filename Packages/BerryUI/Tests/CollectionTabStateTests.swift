@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDataSourceKit
 import Foundation
 import Testing
@@ -28,15 +29,20 @@ private actor RecordingConnection: DataSourceConnection {
     /// What every read answers with.
     private nonisolated let stored: [BerryDocument]
     private nonisolated let box = QueryBox()
+    private nonisolated let onQuery: @Sendable () -> Void
     var lastQuery: DataSourceQuery? { box.current }
 
-    init(stored: [BerryDocument] = []) { self.stored = stored }
+    init(stored: [BerryDocument] = [], onQuery: @escaping @Sendable () -> Void = {}) {
+        self.stored = stored
+        self.onQuery = onQuery
+    }
 
     func listCollections() async throws -> [CollectionRef] { [] }
     func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws {}
 
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
         box.current = request
+        onQuery()
         return AsyncThrowingStream { continuation in
             if !stored.isEmpty { continuation.yield(.items(stored)) }
             continuation.yield(.complete(DataSourceStats(itemsReturned: stored.count, duration: .zero)))
@@ -100,11 +106,11 @@ extension CollectionTabState {
     /// What the document sheet does once the edit was reviewed. Nil when
     /// nothing changed.
     func save(
-        _ edited: BerryDocument, opened: BerryDocument?,
+        _ edited: BerryDocument, opened: BerryDocument?, wasCompared: Bool = false,
         write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     ) async throws -> SaveResult? {
         guard let change = try edit(edited, of: opened) else { return nil }
-        return await save(change, of: opened, write: write)
+        return await save(change, of: opened, wasCompared: wasCompared, write: write)
     }
 }
 
@@ -204,25 +210,161 @@ struct CollectionTabStateTests {
         await #expect(throws: DocumentEdit.Problem.changedID) { _ = try await self.save(otherID) }
     }
 
-    /// The update found no document that still holds the opened values.
+    /// The server is asked before anything is sent.
     @Test func aDocumentThatIsNotAsOpenedIsReadAgain() async throws {
         let bob = try edited(replacing: "ann", with: "bob"), eve = try edited(replacing: "ann", with: "eve")
         let missed = DataSourceBatchOutcome(succeeded: 1, affected: 0, outcome: .succeeded)
-        #expect(try await save(bob, stored: eve, answer: missed).result == .changedMeanwhile(eve))
-        #expect(try await save(bob, stored: nil, answer: missed).result == .deletedMeanwhile)
+        let changed = try await save(bob, stored: eve)
+        #expect(changed.result == .changedMeanwhile(eve) && changed.changes.isEmpty)
+        let deleted = try await save(bob, stored: nil)
+        #expect(deleted.result == .deletedMeanwhile && deleted.changes.isEmpty)
         // The answer to an earlier attempt was lost on the way.
-        #expect(try await save(bob, stored: bob, answer: missed).result == .saved)
+        let own = try await save(bob, stored: bob)
+        #expect(own.result == .saved && own.changes.isEmpty)
         guard case .refused? = try await save(bob, answer: missed).result else {
             Issue.record("a document that looks as it was opened was taken for saved")
             return
         }
     }
 
+    // MARK: Changes between the read and the write
+
+    /// A document of any store, with one field that is edited and one that
+    /// is not.
+    private static func counted(
+        _ name: String, _ count: Int64, _ kind: DataSourceKind, version: Int64 = 1, nested: Bool = false
+    ) -> BerryDocument {
+        let edited = nested ? BerryDocument.array([.object([("a", .string(name)), ("b", .int(1))])]) : .string(name)
+        let fields: [(String, BerryDocument)] = [("name", edited), ("count", .int(count))]
+        switch kind {
+        case .document: return .object([("_id", .int(1))] + fields)
+        case .search:
+            return .object([
+                ("_id", .string("1")), ("_source", .object(fields)), ("_seq_no", .int(version)), ("_primary_term", .int(1)),
+            ])
+        case .vector: return .object([("id", .int(1)), ("payload", .object(fields)), ("vector", .vector([1, 0]))])
+        }
+    }
+
+    /// Saves in a store that hands out `versions` in turn, and that takes a
+    /// write only from the attempt `matching` on.
+    private func save(
+        _ edited: BerryDocument, opened: BerryDocument, _ kind: DataSourceKind, versions: [BerryDocument?],
+        wasCompared: Bool = false, matching: Int = 1, isConnectionLost: Bool = false
+    ) async throws -> (result: CollectionTabState.SaveResult?, changes: [DataSourceChangeSet]) {
+        let connection = VersionsConnection(versions)
+        let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: kind, connection: connection)
+        var sent: [DataSourceChangeSet] = []
+        let result = try await state.save(edited, opened: opened, wasCompared: wasCompared) { changes in
+            sent += changes
+            if isConnectionLost {
+                return DataSourceBatchOutcome(succeeded: 0, outcome: .failed("lost"), isConnectionLost: true)
+            }
+            return DataSourceBatchOutcome(succeeded: 1, affected: sent.count >= matching ? 1 : 0, outcome: .succeeded)
+        }
+        return (result, sent)
+    }
+
+    /// A counter that goes on stops the save once, so that it is seen, and
+    /// not again after the versions were compared.
+    @Test(arguments: [DataSourceKind.document, .search, .vector])
+    func anotherFieldStopsTheSaveOnlyOnce(kind: DataSourceKind) async throws {
+        let ann = Self.counted("ann", 1, kind), bob = Self.counted("bob", 1, kind)
+        let next = Self.counted("ann", 2, kind)
+        let first = try await save(bob, opened: ann, kind, versions: [next])
+        let shown = kind == .search ? ElasticsearchDocumentID.withoutVersion(next) : next
+        #expect(first.result == .changedMeanwhile(shown) && first.changes.isEmpty)
+
+        let merged = Self.counted("bob", 2, kind)
+        let again = try await save(merged, opened: next, kind, versions: [Self.counted("ann", 3, kind)], wasCompared: true)
+        #expect(again.result == .saved && again.changes.count == 1)
+        // The edited field itself is another one than was compared.
+        let eve = try await save(merged, opened: next, kind, versions: [Self.counted("eve", 3, kind)], wasCompared: true)
+        guard case .changedMeanwhile? = eve.result, eve.changes.isEmpty else {
+            Issue.record("a value that was not compared was replaced: \(String(describing: eve.result))")
+            return
+        }
+    }
+
+    /// Each attempt asks for the version that was read for it.
+    @Test func elasticsearchTriesAgainWhenTheVersionChanged() async throws {
+        let ann = Self.counted("ann", 1, .search), bob = Self.counted("bob", 1, .search)
+        func versions(_ count: Int64) -> [BerryDocument?] { (1...count).map { Self.counted("ann", $0, .search, version: $0) } }
+        let third = try await save(bob, opened: ann, .search, versions: versions(9), wasCompared: true, matching: 3)
+        #expect(third.result == .saved)
+        let numbers = third.changes.compactMap { change -> Int64? in
+            guard case .update(_, let id, _) = change, case .version(let version)? = ElasticsearchDocumentID(id)?.condition
+            else { return nil }
+            return version?.sequenceNumber
+        }
+        #expect(numbers == [1, 2, 3])
+
+        let never = try await save(bob, opened: ann, .search, versions: versions(9), wasCompared: true, matching: 100)
+        guard case .refused? = never.result else {
+            Issue.record("a document that was never written was taken for saved")
+            return
+        }
+        #expect(never.changes.count == 5)
+    }
+
+    /// The filter of MongoDB compares a list with the order of the fields in it.
+    /// The next one has to be made from the version with the new order.
+    @Test func anotherOrderInMongoDBIsShownWhenTheUpdateDidNotMatch() async throws {
+        let ann = Self.counted("ann", 1, .document, nested: true), bob = Self.counted("bob", 1, .document, nested: true)
+        let name = BerryDocument.array([.object([("b", .int(1)), ("a", .string("ann"))])])
+        let moved = BerryDocument.object([("_id", .int(1)), ("name", name), ("count", .int(1))])
+        let missed = try await save(bob, opened: ann, .document, versions: [moved], matching: 100)
+        #expect(missed.result == .changedMeanwhile(moved) && missed.changes.count == 1)
+        // It is no reason to stop when the update matches.
+        #expect(try await save(bob, opened: ann, .document, versions: [moved]).result == .saved)
+    }
+
+    /// The server can have saved the document before the connection was lost.
+    @Test(arguments: [DataSourceKind.document, .search, .vector])
+    func aLostConnectionIsLookedAtAndNothingIsSentAgain(kind: DataSourceKind) async throws {
+        let ann = Self.counted("ann", 1, kind), bob = Self.counted("bob", 1, kind)
+        let written = Self.counted("bob", 1, kind, version: 2)
+        let saved = try await save(bob, opened: ann, kind, versions: [ann, written], isConnectionLost: true)
+        #expect(saved.result == .saved && saved.changes.count == 1)
+        let gone = try await save(bob, opened: ann, kind, versions: [ann, nil], isConnectionLost: true)
+        #expect(gone.result == .deletedMeanwhile && gone.changes.count == 1)
+        let open = try await save(bob, opened: ann, kind, versions: [ann, ann], isConnectionLost: true)
+        guard case .refused(let reason)? = open.result else {
+            Issue.record("a document that is as it was was taken for saved")
+            return
+        }
+        #expect(reason != "lost" && open.changes.count == 1)
+    }
+
+    @Test func aNewDocumentIsLookedForAfterALostConnection() async throws {
+        let bob = BerryDocument.object([("_id", .int(7)), ("name", .string("bob"))])
+        func insert(_ stored: BerryDocument?) async throws -> CollectionTabState.SaveResult? {
+            let connection = VersionsConnection([stored])
+            let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .document, connection: connection)
+            return try await state.save(bob, opened: nil) { _ in
+                DataSourceBatchOutcome(succeeded: 0, outcome: .failed("lost"), isConnectionLost: true)
+            }
+        }
+        #expect(try await insert(bob) == .saved)
+        for other in [BerryDocument.object([("_id", .int(7)), ("name", .string("ann"))]), nil] {
+            guard case .refused(let reason)? = try await insert(other) else {
+                Issue.record("a document that is not there was taken for saved")
+                return
+            }
+            #expect(reason != "lost")
+        }
+    }
+
     @Test func aMongoDeleteIsForExactlyTheChosenIDs() async {
         func delete(affected: Int) async -> (changes: [DataSourceChangeSet], error: String?) {
-            let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .document, connection: RecordingConnection())
+            let shown = [BerryDocument.object([("_id", .string("ann"))]), .object([("_id", .int(1))])]
+            // The collection takes "ANN" for the same, and finds it as well.
+            let stored = [BerryDocument.object([("_id", .string("ANN")), ("a", .int(1))])] + shown
+            let state = CollectionTabState(
+                ref: CollectionRef(name: "users"), kind: .document, connection: RecordingConnection(stored: stored)
+            )
             var sent: [DataSourceChangeSet] = []
-            await state.delete([.object([("_id", .string("ann"))]), .object([("_id", .int(1))])]) { changes in
+            await state.delete(shown, askedBy: nil) { changes, _ in
                 sent += changes
                 return DataSourceBatchOutcome(succeeded: changes.count, affected: affected, outcome: .succeeded)
             }
@@ -236,6 +378,116 @@ struct CollectionTabStateTests {
         // One of them was gone, or is another document by now.
         let one = await delete(affected: 1)
         #expect(one.error != nil)
+    }
+
+    /// A delete by the id alone would take along what nobody here has seen.
+    @Test(arguments: [DataSourceKind.document, .vector])
+    func whatChangedSinceItWasReadIsNotDeleted(kind: DataSourceKind) async {
+        func delete(from stored: [BerryDocument]) async -> (count: Int, error: String?) {
+            let connection = RecordingConnection(stored: stored)
+            let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: kind, connection: connection)
+            var sent = 0
+            await state.delete([Self.counted("ann", 1, kind)], askedBy: nil) { changes, _ in
+                sent += changes.count
+                return DataSourceBatchOutcome(succeeded: changes.count, affected: changes.count, outcome: .succeeded)
+            }
+            return (sent, state.writeError)
+        }
+        let same = await delete(from: [Self.counted("ann", 1, kind)])
+        #expect(same.count == 1 && same.error == nil)
+        for stored in [[Self.counted("ann", 2, kind)], []] {
+            let refused = await delete(from: stored)
+            #expect(refused.count == 0 && refused.error != nil)
+        }
+    }
+
+    private static func many(_ kind: DataSourceKind, changed: Int? = nil) -> [BerryDocument] {
+        (0..<150).map { index -> BerryDocument in
+            let fields: [(String, BerryDocument)] = [("name", .string(index == changed ? "eve" : "ann"))]
+            let id = BerryDocument.int(Int64(index))
+            if kind == .document { return .object([("_id", id)] + fields) }
+            return .object([("id", id), ("payload", .object(fields))])
+        }
+    }
+
+    /// They are read in parts of 100.
+    @Test(arguments: [DataSourceKind.document, .vector])
+    func eachOfManyDocumentsIsComparedBeforeTheDelete(kind: DataSourceKind) async {
+        for (changed, expected) in [(nil, 150), (0, 0), (120, 0), (149, 0)] as [(Int?, Int)] {
+            let connection = RecordingConnection(stored: Self.many(kind, changed: changed))
+            let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: kind, connection: connection)
+            var sent = 0
+            await state.delete(Self.many(kind), askedBy: nil) { changes, _ in
+                sent += changes.count
+                return DataSourceBatchOutcome(succeeded: changes.count, affected: changes.count, outcome: .succeeded)
+            }
+            #expect(sent == expected && (state.writeError == nil) == (changed == nil))
+            #expect(state.comparisonBeforeDelete == nil)
+        }
+    }
+
+    @Test func aSecondDeleteWaitsForTheFirst() async {
+        let connection = RecordingConnection(stored: Self.many(.document))
+        let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .document, connection: connection)
+        let done = DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded)
+        let one = [Self.many(.document)[0]], other = [Self.many(.document)[1]]
+        var sent: [String] = []
+        await state.delete(one, askedBy: nil) { _, _ in
+            sent.append("first")
+            await state.delete(other, askedBy: nil) { _, _ in
+                sent.append("second")
+                return done
+            }
+            #expect(state.writeError != nil)
+            return done
+        }
+        #expect(sent == ["first"] && state.writeError == nil)
+        await state.delete(other, askedBy: nil) { _, _ in
+            sent.append("third")
+            return done
+        }
+        #expect(sent == ["first", "third"])
+    }
+
+    @MainActor
+    private final class Progress {
+        var state: CollectionTabState?
+        var seen: [CollectionTabState.ComparisonProgress?] = []
+    }
+
+    private struct Yes: WritePrompter {
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer { .approved(typed: prompt.expectedTypedName) }
+    }
+
+    /// At the second read of the comparison before the question, or of the
+    /// one after it.
+    @Test(arguments: [2, 4]) func theComparisonOfManyIsShownAndCanBeStopped(at read: Int) async {
+        let progress = Progress()
+        let connection = RecordingConnection(stored: Self.many(.document)) {
+            // The state asks from the main actor; its page is read elsewhere.
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated {
+                progress.seen.append(progress.state?.comparisonBeforeDelete)
+                if progress.seen.count == read { progress.state?.stopComparing() }
+            }
+        }
+        let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .document, connection: connection)
+        progress.state = state
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        var sent = 0
+        await state.delete(Self.many(.document), askedBy: Yes()) { changes, prompter in
+            let batch = await DataSourceWriteGate.apply(changes, on: session, presenter: prompter)
+            sent += batch.succeeded
+            return batch
+        }
+        for index in 0..<read {
+            let expected = CollectionTabState.ComparisonProgress(compared: index % 2 * 100, total: 150)
+            let seen = progress.seen.indices.contains(index) ? progress.seen[index] : nil
+            #expect(seen == expected)
+        }
+        #expect(sent == 0 && state.writeError == nil && state.comparisonBeforeDelete == nil)
+        #expect(state.wasDeleteStopped)
+        progress.state = nil
     }
 
     /// Elasticsearch and Qdrant have no update that asks for the old values,
@@ -398,7 +650,7 @@ struct CollectionTabStateTests {
             let connection = VersionsConnection(stored)
             let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .search, connection: connection)
             var sent: [DataSourceChangeSet] = []
-            await state.delete(shown) { changes in
+            await state.delete(shown, askedBy: nil) { changes, _ in
                 sent += changes
                 return DataSourceBatchOutcome(succeeded: changes.count, affected: affected, outcome: .succeeded)
             }

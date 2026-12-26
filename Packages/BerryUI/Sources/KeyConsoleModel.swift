@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import BerryKeyValueKit
 import Foundation
 import Observation
@@ -11,6 +12,9 @@ struct KeyChannelAccess {
     /// Nil when it was not approved.
     var authorize: @MainActor ([KeyCommandStep]) async -> WriteAuthorization?
     var send: @MainActor (KeyCommandStep, any KeyValueChannel, WriteAuthorization) async throws -> KeyValueReply
+    /// `ReopenableConnection.line`: a channel opened while it was another
+    /// number has ended with its SSH connection.
+    var line: @MainActor () -> Int? = { 0 }
 }
 
 /// Commands typed by hand, and their replies, on a connection of their own:
@@ -70,6 +74,11 @@ final class KeyConsoleModel {
     private(set) var state: KeyConsoleState
 
     @ObservationIgnored private var channel: (any KeyValueChannel)?
+    /// `KeyChannelAccess.line` when `channel` was opened.
+    @ObservationIgnored private var line: Int?
+    /// The commands that set something on the connection that `state` does
+    /// not follow, which the next connection does not have.
+    @ObservationIgnored private var settings: Set<String> = []
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var isStopping = false
     /// Lines without passwords, only in memory.
@@ -149,8 +158,9 @@ final class KeyConsoleModel {
             await run(commands)
             if isStopping, channel != nil {
                 // Stop came behind the last reply and closed the connection.
+                let sentences = [L("Stopped. The next command opens a new connection.")] + goneWithConnection
                 forgetConnection()
-                problem = L("Stopped. The next command opens a new connection.")
+                problem = sentences.joined(separator: " ")
             }
             isRunning = false
         }
@@ -189,6 +199,17 @@ final class KeyConsoleModel {
 
     private func run(_ commands: [KeyValueCommand]) async {
         let typed = input
+        guard let current = access.line() else {
+            return problem = DriverError.notSent(.connectionDown).localizedDescription
+        }
+        if channel != nil, line != current {
+            let hasLostState = !settings.isEmpty || state != KeyConsoleState(database: state.database)
+            forgetConnection()
+            // The lines were written for what the lost connection had.
+            if hasLostState {
+                return problem = L("The SSH connection dropped. A transaction that was open is gone, and so is what AUTH, WATCH or CLIENT had set. Nothing was run. Run it again to go on with a new connection.")
+            }
+        }
         let steps: [KeyCommandStep]
         do throws(Refusal) {
             steps = try state.steps(for: commands)
@@ -233,6 +254,9 @@ final class KeyConsoleModel {
         do {
             if isStopping { throw KeyValueConnectionError.lost }
             let channel: any KeyValueChannel
+            guard let current = access.line(), self.channel == nil || line == current else {
+                throw DriverError.notSent(.connectionDown)
+            }
             if let open = self.channel {
                 channel = open
             } else {
@@ -241,6 +265,7 @@ final class KeyConsoleModel {
                 let database = command.selectedDatabase ?? state.database
                 channel = try await open(database)
                 self.channel = channel
+                line = current
                 // That is where it is, whatever becomes of the command.
                 state = KeyConsoleState(database: database)
             }
@@ -252,6 +277,7 @@ final class KeyConsoleModel {
                 set(id) { $0.outcome = .failed(command.withoutSecrets(message)) }
                 return false
             }
+            followSettings(of: command)
             if command.info?.name == "EXEC", reply == .null {
                 set(id) { $0.outcome = .failed(L("A watched key was changed meanwhile, so the server carried out nothing of the transaction.")) }
                 return false
@@ -276,7 +302,7 @@ final class KeyConsoleModel {
             set(id) { $0.outcome = .failed(error.localizedDescription) }
             return false
         } catch {
-            let lost = state
+            let (lost, gone) = (state, goneWithConnection)
             forgetConnection()
             var sentences = [isStopping ? L("Stopped. The next command opens a new connection.") : KeyValueWriteGate.message(for: error)]
             if lost.queued != nil || !lost.isTransactionKnown {
@@ -285,9 +311,7 @@ final class KeyConsoleModel {
             } else if wasSent, command.changesData {
                 sentences.append(L("Whether the command was carried out is not known."))
             }
-            if let user = lost.user {
-                sentences.append(L("AUTH had signed in as \(user). The new connection is signed in as the settings of the connection say."))
-            }
+            sentences += gone
             let message = sentences.count == 1 ? sentences[0] : sentences.map(KeyValueWriteGate.sentence).joined(separator: " ")
             set(id) { $0.outcome = .failed(command.withoutSecrets(message)) }
             return false
@@ -322,9 +346,39 @@ final class KeyConsoleModel {
         channel?.close()
     }
 
+    /// EXEC, DISCARD and UNWATCH end what WATCH began:
+    /// https://valkey.io/commands/watch/
+    private func followSettings(of command: KeyValueCommand) {
+        guard let name = command.info?.name else { return }
+        switch name {
+        case "WATCH", "READONLY", "CLIENT SETNAME", "CLIENT SETINFO", "CLIENT NO-EVICT", "CLIENT NO-TOUCH":
+            settings.insert(name)
+        case "EXEC", "DISCARD", "UNWATCH":
+            settings.remove("WATCH")
+        case "READWRITE":
+            settings.remove("READONLY")
+        default:
+            break
+        }
+    }
+
+    /// What the next connection does not have, apart from an open transaction.
+    private var goneWithConnection: [String] {
+        var sentences: [String] = []
+        if let user = state.user {
+            sentences.append(L("AUTH had signed in as \(user). The new connection is signed in as the settings of the connection say."))
+        }
+        if !settings.isEmpty {
+            let names = settings.sorted().formatted(.list(type: .and))
+            sentences.append(L("The new connection has nothing of what \(names) had set. Run that again if the next commands need it."))
+        }
+        return sentences
+    }
+
     private func forgetConnection() {
         channel?.close()
         channel = nil
+        settings = []
         // The next one is opened on this database, without a transaction.
         state = KeyConsoleState(database: state.database)
     }

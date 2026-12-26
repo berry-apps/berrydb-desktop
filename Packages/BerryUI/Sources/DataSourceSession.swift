@@ -13,7 +13,8 @@ public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
     /// Saved profile this session was opened from — mirrors `Session.profileID`.
     public let profileID: UUID?
     package let liveProtection: LiveProtection
-    public let connection: any DataSourceConnection
+    let live: ReopenableConnection<any DataSourceConnection>
+    public var connection: any DataSourceConnection { live.current }
     public let kind: DataSourceKind
     public let capabilities: DataSourceCapabilities
     public let driverDisplayName: String
@@ -26,8 +27,8 @@ public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
     public let tunnel: SSHTunnel?
     /// What an editor on this connection completes.
     let searchNames = SearchNames()
-    /// Opens another connection like `connection`, through the same tunnel.
-    /// The caller closes it.
+    /// Opens another connection like `connection`, through the same tunnel,
+    /// also in place of one that was lost with it. The caller closes it.
     let openAnother: OpenAnother?
 
     public typealias OpenAnother = @Sendable () async throws -> any DataSourceConnection
@@ -48,13 +49,38 @@ public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
         self.id = id
         self.profileID = profileID
         liveProtection = LiveProtection(protection ?? ConnectionProtection(isProduction: isProduction))
-        self.connection = connection
+        live = ReopenableConnection(connection, tunnel: tunnel, connect: openAnother)
         self.kind = kind
         self.capabilities = capabilities
         self.driverDisplayName = driverDisplayName
         self.displayName = displayName
         self.tunnel = tunnel
         self.openAnother = openAnother
+    }
+
+    func reopen() async throws {
+        try await live.reopen(prepare: { await register($0) }, close: { await $0.close() })
+    }
+
+    /// Closes the connection and its tunnel once the writes that were sent
+    /// have ended.
+    func closeWhenIdle() async {
+        await live.waitForWrites()
+        await connection.close()
+        await tunnel?.close()
+    }
+
+    /// Marks `connection`, the session's own one, as BerryDB's in the list of
+    /// what runs on the server.
+    func register(_ connection: any DataSourceConnection) async {
+        guard let identifying = connection as? any ServerSessionIdentifying else { return }
+        await OwnServerSessions.shared.register(identifying, role: .main, sessionID: id, profileID: profileID)
+    }
+
+    /// Runs `query`. Through a tunnel, a lost connection is reported as
+    /// `ReopenableConnection.sending` does.
+    func query(_ query: DataSourceQuery, isWrite: Bool = false) -> AsyncThrowingStream<DataSourceEvent, Error> {
+        live.query(query, isWrite: isWrite)
     }
 }
 

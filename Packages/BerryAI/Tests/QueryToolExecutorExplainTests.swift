@@ -733,4 +733,39 @@ struct QueryToolExecutorExplainTests {
         #expect(gate.asked.map(\.planOnly) == [true])
         #expect(explains(side) == ["EXPLAIN SELECT * FROM t"])
     }
+
+    // MARK: Read-only mode
+
+    /// The card, the request and the answer are about the query in place of
+    /// the write, and nothing runs whatever `analyze` asks for.
+    @Test func aWriteInReadOnlyModeGetsThePlanOfItsQuery() async throws {
+        let connection = connection(.mysql)
+        let side = self.connection()
+        let session = session(.mysql, on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        session.tightenProtection(by: ConnectionProtection(isReadOnly: true))
+        let gate = ExplainGate(), twin = ReadOnlyTwin()
+
+        let outcome = await explain(
+            "DELETE FROM t WHERE id = 1", analyze: true, on: session, plansOn: side, gate: gate, readOnly: twin
+        )
+
+        #expect(try refusal(outcome)?.contains("writes are not executed") == true)
+        #expect(outcome.resultJSON?.contains("plan_of") == true)
+        #expect(gate.asked.map(\.sql) == ["SELECT * FROM t WHERE id = 1"] && gate.asked.map(\.planOnly) == [true])
+        #expect(explains(side) == ["EXPLAIN SELECT * FROM t WHERE id = 1"])
+        #expect(connection.statements.isEmpty && twin.connection.statements.isEmpty)
+    }
+
+    @Test func aWriteWithoutAQueryGetsNoCardInReadOnlyMode() async {
+        let connection = connection(.mysql)
+        let session = session(.mysql, on: connection)
+        session.tightenProtection(by: ConnectionProtection(isReadOnly: true))
+        let gate = ExplainGate()
+
+        let outcome = await explain("INSERT INTO t VALUES (1)", analyze: false, on: session, plansOn: connection, gate: gate)
+
+        #expect(outcome.status == "error")
+        #expect(gate.asked.isEmpty && connection.statements.isEmpty)
+    }
 }

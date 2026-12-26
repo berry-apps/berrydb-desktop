@@ -239,7 +239,7 @@ public final class QdrantQueryTabState: Identifiable {
         let began = clock.now
 
         if let readQuery = query.readQuery {
-            buffer.consume(session.connection.query(readQuery))
+            buffer.consume(session.query(readQuery))
             Task { [weak self] in
                 guard let self else { return }
                 await self.buffer.waitUntilFinished()

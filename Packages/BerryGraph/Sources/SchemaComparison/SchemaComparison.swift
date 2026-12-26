@@ -46,6 +46,9 @@ public struct SchemaComparison: Sendable, Equatable {
         /// whatever they are called.
         public var sourceSchemas: [String]?
         public var targetSchemas: [String]?
+        /// The date of the past version on that side, or nil for the present.
+        public var sourceRecordedAt: Date?
+        public var targetRecordedAt: Date?
         public var ignored: Set<Ignorable>
         public var renames: Set<Rename>
         /// Those that were offered and are none.
@@ -83,6 +86,14 @@ public struct SchemaComparison: Sendable, Equatable {
         public let name: String
     }
 
+    /// Schemas of one side that the past version or the file on the other side
+    /// does not cover. They are left out, since nothing is known of them there.
+    public struct Uncovered: Sendable, Equatable {
+        /// The side that does not cover them.
+        public let side: Side
+        public let schemas: [String]
+    }
+
     public enum Outcome: String, Sendable, CaseIterable {
         case onlyInSource, onlyInTarget, different
         /// No difference was found, and something could not be compared.
@@ -103,6 +114,9 @@ public struct SchemaComparison: Sendable, Equatable {
         /// Renames to offer, with this entry's table as the one in the source.
         public let suggestions: [Rename]
         public var shared: Set<SharedName> = []
+        /// What a past version or a file does not hold. It is not compared, and
+        /// unlike a gap no other account and no second try would tell it.
+        public var unrecorded: [Gap] = []
 
         public func object(_ side: Side) -> SchemaSnapshot.Object? { side == .source ? source : target }
 
@@ -134,9 +148,14 @@ public struct SchemaComparison: Sendable, Equatable {
     public let entries: [Entry]
     /// The schemas of different names that were compared with each other.
     public let schemaPair: SchemaPair?
-    private let spelling: ComparablePair
+    let spelling: ComparablePair
     /// Those that no single table or view tells of.
     private let doubtsOfDatabases: [Doubt]
+    public let sourceOrigin: SchemaSnapshot.Origin
+    public let targetOrigin: SchemaSnapshot.Origin
+    public let uncovered: [Uncovered]
+
+    public func origin(_ side: Side) -> SchemaSnapshot.Origin { side == .source ? sourceOrigin : targetOrigin }
 
     public struct SchemaPair: Sendable, Equatable {
         public let source: String
@@ -156,6 +175,18 @@ public struct SchemaComparison: Sendable, Equatable {
         /// the columns without a collation of their own follow. Nil for one
         /// that was not read.
         case collations(source: String?, target: String?)
+        /// The date of a past version is between two checks, and the later one
+        /// found changes that can have been there at the date.
+        case unchecked(Side, RecordedSchemaSpan)
+    }
+
+    /// Whether the target can have tables and views that its server did not
+    /// list, since the account does not see everything.
+    var mayHideTargets: Bool {
+        doubtsOfDatabases.contains { doubt in
+            guard case let .rights(sides) = doubt else { return false }
+            return sides.contains(.target)
+        }
     }
 
     public var doubts: [Doubt] {
@@ -170,11 +201,18 @@ public struct SchemaComparison: Sendable, Equatable {
 
     /// Whether the two can be called the same. The only place that decides
     /// it.
-    public var isClean: Bool { !entries.isEmpty && differences == 0 && doubts.isEmpty }
+    public var isClean: Bool { !entries.isEmpty && differences == 0 && doubts.isEmpty && isWholeRecord }
 
     /// Whether everything on both sides was read. Without that there can be
     /// differences beyond those listed.
     public var isComplete: Bool { entries.allSatisfy { $0.gaps.isEmpty || $0.source == nil || $0.target == nil } }
+
+    /// The tables and views on both sides of which a past version or a file
+    /// lacks something.
+    public var unrecordedCount: Int { entries.filter { !$0.unrecorded.isEmpty && $0.source != nil && $0.target != nil }.count }
+
+    /// Whether a past version or a file holds everything that is compared.
+    public var isWholeRecord: Bool { uncovered.isEmpty && unrecordedCount == 0 }
 
     public func count(_ outcome: Outcome) -> Int { entries.filter { $0.outcome == outcome }.count }
 
@@ -211,6 +249,10 @@ public struct SchemaComparison: Sendable, Equatable {
 
     public init(source: SchemaSnapshot, target: SchemaSnapshot, settings: Settings = Settings()) throws {
         guard source.engine == target.engine else { throw Failure.differentEngines(source.engine, target.engine) }
+        var source = source
+        var target = target
+        uncovered = Self.align(&source, &target, settings)
+        (sourceOrigin, targetOrigin) = (source.origin, target.origin)
         let pair = Self.pair(source, target, settings)
         schemaPair = pair
         let matching = Matching(source, target, pair: pair, settings: settings)
@@ -254,18 +296,23 @@ public struct SchemaComparison: Sendable, Equatable {
         case .mysql, .mariadb, .sqlite: false
         }
         if isOpen, !settings.ignored.contains(.collation) { doubts.append(.collations(source: one, target: other)) }
+        if let span = source.unchecked { doubts.append(.unchecked(.source, span)) }
+        if let span = target.unchecked { doubts.append(.unchecked(.target, span)) }
         return doubts
     }
 
     /// The two schemas to compare although their names differ.
-    private static func pair(_ source: SchemaSnapshot, _ target: SchemaSnapshot, _ settings: Settings) -> SchemaPair? {
+    static func pair(_ source: SchemaSnapshot, _ target: SchemaSnapshot, _ settings: Settings) -> SchemaPair? {
         let areChosen = settings.sourceSchemas?.count == 1 && settings.targetSchemas?.count == 1
         let schemas: ([String], [String]) = areChosen
-            ? (settings.sourceSchemas ?? [], settings.targetSchemas ?? []) : (source.schemas, target.schemas)
+            ? (settings.sourceSchemas ?? [], settings.targetSchemas ?? []) : (named(source), named(target))
         guard areChosen || source.engine.schemaIsDatabase, schemas.0.count == 1, schemas.1.count == 1,
               let one = schemas.0.first, let other = schemas.1.first, one != other else { return nil }
         return SchemaPair(source: one, target: other)
     }
+
+    /// A database without a table has its name only where it was asked for.
+    private static func named(_ side: SchemaSnapshot) -> [String] { side.schemas.isEmpty ? side.limitedTo ?? [] : side.schemas }
 }
 
 /// How the objects of two snapshots are matched and compared.
@@ -287,6 +334,7 @@ private struct Matching {
     /// by the key of the object in the source.
     private let cases: [SchemaObjectKey: [Comparison.Rename]]
     private let takesCasesForOne: Bool
+    private let origins: (source: SchemaSnapshot.Origin, target: SchemaSnapshot.Origin)
 
     private var source: ComparableSpelling { spelling.source }
     private var target: ComparableSpelling { spelling.target }
@@ -294,6 +342,7 @@ private struct Matching {
     init(_ one: SchemaSnapshot, _ snapshot: SchemaSnapshot, pair: Comparison.SchemaPair?, settings: Comparison.Settings) {
         self.pair = pair
         self.settings = settings
+        origins = (one.origin, snapshot.origin)
         func own(_ schema: String?, in snapshot: SchemaSnapshot) -> ComparableSpelling {
             var side = ComparableSpelling(engine: snapshot.engine, ignored: settings.ignored, ownSchema: schema)
             side.ownDatabase = snapshot.engine == .sqlserver ? snapshot.facts?.database : nil
@@ -448,20 +497,25 @@ private struct Matching {
         )
     }
 
-    func entry(_ one: SchemaSnapshot.Object?, _ other: SchemaSnapshot.Object?) -> Comparison.Entry {
-        let gaps = (one.map { Self.gaps(in: $0, .source) } ?? []) + (other.map { Self.gaps(in: $0, .target) } ?? [])
-        let id = one?.key ?? other?.key ?? SchemaObjectKey(database: nil, name: "", kind: "table")
+    func entry(_ first: SchemaSnapshot.Object?, _ second: SchemaSnapshot.Object?) -> Comparison.Entry {
+        let own = first.map { Self.gaps(in: $0, .source) } ?? []
+        let theirs = second.map { Self.gaps(in: $0, .target) } ?? []
+        let gaps = (origins.source == .server ? own : []) + (origins.target == .server ? theirs : [])
+        let unrecorded = (origins.source == .server ? [] : own) + (origins.target == .server ? [] : theirs)
+        let followsPath = source.engine == .postgres && (origins.source == .history || origins.target == .history)
+        let (old, new) = SchemaSnapshot.Object.alike(first, second, followsPath: followsPath)
+        let id = first?.key ?? second?.key ?? SchemaObjectKey(database: nil, name: "", kind: "table")
         func make(
             _ outcome: Comparison.Outcome, _ definition: SchemaDefinitionDiff? = nil, _ rules: [TableRuleChange] = [],
             _ suggestions: [Comparison.Rename] = [], _ shared: Set<Comparison.SharedName> = []
         ) -> Comparison.Entry {
             Comparison.Entry(
-                id: id, source: one, target: other, outcome: outcome, definition: definition, rules: rules, gaps: gaps,
-                suggestions: suggestions, shared: shared
+                id: id, source: old, target: new, outcome: outcome, definition: definition, rules: rules, gaps: gaps,
+                suggestions: suggestions, shared: shared, unrecorded: unrecorded
             )
         }
-        guard let one else { return make(.onlyInTarget) }
-        guard let other else { return make(.onlyInSource) }
+        guard let one = old else { return make(.onlyInTarget) }
+        guard let other = new else { return make(.onlyInSource) }
 
         let (oldRules, newRules, sharedByRules) = spelling.rules(one, other)
         var covered = ComparableSpelling.Covered()
@@ -498,7 +552,7 @@ private struct Matching {
             for rename in cases[one.key] ?? [] { Self.list(rename, in: &rules) }
         }
         let isDifferent = definition != nil || !rules.isEmpty
-        let unchanged: Comparison.Outcome = gaps.isEmpty ? .equal : .notCompared
+        let unchanged: Comparison.Outcome = gaps.isEmpty && unrecorded.isEmpty ? .equal : .notCompared
         return make(isDifferent ? .different : unchanged, definition, rules, suggestions, sharedByRules.union(spelled.shared))
     }
 
@@ -520,10 +574,11 @@ private struct Matching {
     private static func withoutIndexesOfConstraints(_ all: [TableRuleChange], on engine: SchemaSnapshot.Engine) -> [TableRuleChange] {
         var changes = all.filter { !($0.part == .index && $0.name?.hasPrefix("sqlite_autoindex_") == true) }
         // MySQL and MariaDB have no unique constraint but the index. One that
-        // became unique, or no longer is, tells it by itself.
+        // became unique, or no longer is, tells it by itself, also under the
+        // name it had before.
         if engine == .mysql || engine == .mariadb {
             let remade = changes.filter { $0.part == .index && $0.kind == .changed && $0.facts.contains { $0.name == "unique" } }
-            let names = Set(remade.compactMap(\.name))
+            let names = Set(remade.compactMap(\.name) + remade.flatMap(\.facts).filter { $0.name == "name" }.compactMap(\.before))
             changes.removeAll { $0.part == .unique && $0.kind != .changed && $0.name.map(names.contains) == true }
         }
         let kinds: Set<TableRuleChange.Part> = [.primaryKey, .unique, .exclusion]
@@ -549,14 +604,16 @@ private struct Matching {
         func gap(_ part: String?, _ fact: String?) -> Comparison.Gap { .init(side: side, part: part, fact: fact) }
         guard object.unread == nil, object.definition != nil else { return [gap(nil, nil)] }
         guard let rules = object.rules else { return [gap(nil, "rules")] }
-        var gaps = (rules.unknown ?? []).map { gap(nil, $0) }
-        if object.key.kind == SchemaObjectKind.view.rawValue, rules.viewText == nil, rules.unknown?.contains("view_text") != true {
+        let hidden = Set(rules.unknown ?? [])
+        let left = object.unrecorded
+        var gaps = (rules.unknown ?? []).map { gap(nil, $0) } + left.subtracting(hidden).sorted().map { gap(nil, $0) }
+        if object.key.kind == SchemaObjectKind.view.rawValue, rules.viewText == nil, !hidden.union(left).contains("view_text") {
             gaps.append(gap(nil, "view_text"))
         }
         for column in rules.columns { gaps += (column.unknown ?? []).map { gap(column.name, $0) } }
         for constraint in rules.constraints { gaps += (constraint.unknown ?? []).map { gap(constraint.name, $0) } }
         for index in rules.indexes { gaps += (index.unknown ?? []).map { gap(index.name, $0) } }
-        for key in rules.foreignKeys {
+        for key in rules.foreignKeys where !left.contains("key_rules") {
             let name = key.name ?? key.columns.joined(separator: ", ")
             if key.referencedTable == nil { gaps.append(gap(name, "references")) }
             if key.onDelete == nil { gaps.append(gap(name, "on_delete")) }
@@ -621,7 +678,7 @@ private struct Matching {
             let rename = Comparison.Rename(schema: entry.id.database, table: entry.id.name, target: best.name)
             result[index] = Comparison.Entry(
                 id: entry.id, source: entry.source, target: nil, outcome: .onlyInSource, definition: nil, rules: [],
-                gaps: entry.gaps, suggestions: [rename]
+                gaps: entry.gaps, suggestions: [rename], unrecorded: entry.unrecorded
             )
         }
         return result

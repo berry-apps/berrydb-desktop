@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
 import Foundation
 
 /// Backup/restore for document (Mongo), vector (Qdrant), and search
@@ -201,7 +202,7 @@ enum DataSourceBackupService {
         session: DataSourceSession, collections: [String]?, in bundleURL: URL, createdAt: String, isCompressed: Bool,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)?
     ) async throws -> Int {
-        var refs = try await session.connection.listCollections()
+        var refs = try await session.live.sending(isWrite: false) { try await $0.listCollections() }
         var missing: [Missing] = []
         if let collections {
             let there = Set(refs.map(\.name)), chosen = Set(collections)
@@ -210,12 +211,13 @@ enum DataSourceBackupService {
             }
             refs = refs.filter { chosen.contains($0.name) }
         }
+        let server = try? await session.live.sending(isWrite: false) { try await $0.serverVersion() }
         let total = refs.count
         let isDocument = session.kind == .document
         var manifest = Manifest(
             formatVersion: isCompressed ? compressedFormat : isDocument ? extendedJSONFormat : nil,
             kind: session.kind.rawValue, driver: session.driverDisplayName, createdAt: createdAt,
-            database: refs.first?.database, server: try? await session.connection.serverVersion(), hasChecksums: true
+            database: refs.first?.database, server: server, hasChecksums: true
         )
 
         var checksums = ""
@@ -235,9 +237,13 @@ enum DataSourceBackupService {
             var definition: BerryDocument?
             var unreadable: [Missing] = []
             do {
-                definition = try await session.connection.definition(of: ref.name)
-                if let definition {
-                    unreadable += try await session.connection.gaps(of: ref.name, definition: definition).map {
+                let found = try await session.live.sending(isWrite: false) { try await $0.definition(of: ref.name) }
+                definition = found
+                if let found {
+                    let gaps = try await session.live.sending(isWrite: false) {
+                        try await $0.gaps(of: ref.name, definition: found)
+                    }
+                    unreadable += gaps.map {
                         Missing(name: ref.name, part: .other, reason: $0.reason, detail: $0.name)
                     }
                 }
@@ -399,7 +405,9 @@ enum DataSourceBackupService {
     /// `WriteNotApprovedError` when that is declined. A document or a setting
     /// the server refuses does not stop the restore; it is counted and listed
     /// in the result. A reason that holds for all that is left ends it, and is
-    /// in the result once, since by then the server has changed.
+    /// in the result once, since by then the server has changed. So does a
+    /// connection that was lost with its SSH tunnel: once it is back, the rest
+    /// would leave a gap in the middle.
     ///
     /// `choices` says by name what happens to a collection that is there. One
     /// it does not name gets the documents and keeps its own settings.
@@ -415,7 +423,8 @@ enum DataSourceBackupService {
         let entries = try Self.entries(of: manifest, for: session)
         if isSealed(bundleURL, manifest), try await check(bundleURL) == .damaged { throw BundleError.damaged }
 
-        let there = Set(try await session.connection.listCollections().map(\.name))
+        let refs = try await session.live.sending(isWrite: false) { try await $0.listCollections() }
+        let there = Set(refs.map(\.name))
         func choice(for entry: Entry) -> Existing? { there.contains(entry.name) ? choices[entry.name] ?? .add : nil }
         var result = RestoreResult(collections: 0, documents: 0)
         var restored: [(entry: Entry, file: URL)] = []
@@ -524,13 +533,17 @@ enum DataSourceBackupService {
 
         /// Nil when the server does not say.
         func has(_ collection: String) async -> Bool? {
-            let names = try? await Task { try await session.connection.listCollections().map(\.name) }.value
+            let names = try? await Task {
+                try await session.live.sending(isWrite: false) { try await $0.listCollections().map(\.name) }
+            }.value
             return names?.contains(collection)
         }
 
         /// Nil when there is none or the server does not say.
         func definition(of collection: String) async -> BerryDocument? {
-            try? await Task { try await session.connection.definition(of: collection) }.value
+            try? await Task {
+                try await session.live.sending(isWrite: false) { try await $0.definition(of: collection) }
+            }.value
         }
 
         /// Throws when what is left would fail for the same reason. Ask it
@@ -542,6 +555,9 @@ enum DataSourceBackupService {
         func goOn(after error: any Error, hadRights: Bool = true) async throws {
             if error is WriteNotApprovedError { throw ApprovalEnded() }
             if error is ApprovalEnded { throw error }
+            // The connection comes back by itself. What was not sent by then
+            // would be missing in the middle.
+            if error.endsWithConnection { throw error }
             switch error as? DataSourceError {
             case .connectionLost?, .connectionFailed?, .notConnected?: if await has("") == nil { throw error }
             case .notAllowed? where hadRights: throw error
@@ -555,7 +571,8 @@ enum DataSourceBackupService {
 
     /// Whether the server can still carry out a request that ended this way.
     private static func leavesDoubt(_ error: any Error) -> Bool {
-        switch error as? DataSourceError {
+        if error.isLostConnection { return true }
+        return switch error as? DataSourceError {
         case .connectionLost?, .cancelled?: true
         default: false
         }
@@ -805,7 +822,7 @@ enum DataSourceBackupService {
     ) async throws {
         switch session.kind {
         case .document:
-            for try await event in session.connection.query(
+            for try await event in session.query(
                 .mongoFind(collection: collection, filter: .object([]), projection: nil, limit: nil)
             ) {
                 if case .items(let docs) = event { for doc in docs { try body(doc) } }
@@ -817,7 +834,7 @@ enum DataSourceBackupService {
                     ? .qdrantScroll(collection: collection, filter: nil, pageToken: token)
                     : .esScroll(index: collection, query: .null, pageToken: token, withVectors: true)
                 token = nil
-                for try await event in session.connection.query(page) {
+                for try await event in session.query(page) {
                     switch event {
                     case .items(let docs): for doc in docs { try body(doc) }
                     case .complete(let stats):
@@ -880,7 +897,9 @@ enum DataSourceBackupService {
     /// Nil when the server does not say, as for a collection of named
     /// vectors.
     private static func distance(of ref: CollectionRef, on session: DataSourceSession) async throws -> String? {
-        try await session.connection.introspector.inferredSchema(of: ref, sampleSize: 1)["_vector.distance"]
+        try await session.live.sending(isWrite: false) { connection in
+            try await connection.introspector.inferredSchema(of: ref, sampleSize: 1)["_vector.distance"]
+        }
     }
 
     private static func vectorLength(_ doc: BerryDocument) -> Int? {

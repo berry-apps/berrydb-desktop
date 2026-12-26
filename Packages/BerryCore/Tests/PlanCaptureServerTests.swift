@@ -118,6 +118,43 @@ struct PlanCaptureServerTests {
         }
     }
 
+    /// The servers plan none of these writes in read-only mode, and plan the
+    /// query in place of each.
+    @Test(arguments: TestServer.mysqlFamily)
+    func theQueryOfAWriteIsPlannedInReadOnlyMode(server: TestServer) async throws {
+        try await withSession(on: server) { session, table in
+            try await rows("ALTER TABLE \(table) PARTITION BY HASH (id) PARTITIONS 2", on: session)
+            var config = session.config
+            config.isReadOnly = true
+            let manager = ConnectionManager()
+            let mode = try await manager.open(config)
+            let router = PlanRouter()
+            var failure: (any Error)?
+            do {
+                for sql in [
+                    "UPDATE \(table) SET id = 2 WHERE id = 1", "UPDATE \(table) SET id = (SELECT 5) ORDER BY id LIMIT 1",
+                    "UPDATE \(table) a JOIN \(table) b USING (id) SET a.id = 2", "DELETE FROM \(table)",
+                    "DELETE a FROM \(table) a JOIN \(table) b USING (id)", "INSERT INTO \(table) SELECT id + 1 FROM \(table)",
+                    "SELECT * FROM \(table) FOR UPDATE", "DELETE FROM \(table) AS a PARTITION (p0) WHERE a.id > 0",
+                ] {
+                    let read = try #require(try QueryService.readToPlan(insteadOf: sql, on: mode), "\(sql)")
+                    let steps = try QueryService.planSteps(for: read.sql, detail: .structured, on: mode)
+                    let plan = try await router.capture(steps, on: mode)
+                    #expect(!plan.rows.isEmpty, "\(sql)")
+                    let own = try await QueryService.capturePlan(steps, on: mode)
+                    #expect(!own.rows.isEmpty, "\(sql)")
+                }
+                #expect(try await rows("SELECT id FROM \(table)", on: session) == [[.int(1)]])
+            } catch {
+                failure = error
+            }
+            await router.closeAll()
+            await manager.close(mode.id)
+            SessionStateTracker.shared.forget(sessionID: mode.id)
+            if let failure { throw failure }
+        }
+    }
+
     /// The plan stored with a saved run is a forecast that can be read again.
     /// A connection that cannot write plans no write.
     @Test(arguments: TestServer.mysqlFamily)

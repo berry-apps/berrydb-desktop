@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import BerryGraph
 import Foundation
@@ -22,6 +23,9 @@ public final class GraphToolExecutor: AIToolExecutor {
 
     private let service: BerryGraphQueryService
     private let profileID: UUID
+    /// A text of the schema without its values, nil when the model may read it
+    /// as it is.
+    public var withoutValues: (String) -> String? = { _ in nil }
 
     public init(reader: GraphReader, profileID: UUID) {
         self.service = BerryGraphQueryService(reader: reader)
@@ -43,7 +47,19 @@ public final class GraphToolExecutor: AIToolExecutor {
     }
 
     public func execute(_ call: AIToolCall) async -> ToolOutcome {
-        await Task.detached(priority: .userInitiated) { [self] in answer(call) }.value
+        guard call.name == "graph_query", call.args["op"]?.lowercased() == "rules" else {
+            return await Task.detached(priority: .userInitiated) { [self] in answer(call) }.value
+        }
+        let read = await Task.detached(priority: .userInitiated) { [self] in Result { try rules(call.args) } }.value
+        do {
+            let entries = try read.get()
+            guard !entries.isEmpty else { return .failed("graph_query: no table or view '\(Self.table(call.args))'") }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return .ok(String(decoding: try encoder.encode(entries.map { given($0) }), as: UTF8.self))
+        } catch {
+            return .failed(error.localizedDescription)
+        }
     }
 
     nonisolated private func answer(_ call: AIToolCall) -> ToolOutcome {
@@ -60,7 +76,6 @@ public final class GraphToolExecutor: AIToolExecutor {
             case "blast_radius": return try blastRadius(call.args)
             case "scc", "circular_dependencies": return try scc()
             case "top_centrality": return try topCentrality(call.args)
-            case "rules": return try rules(call.args)
             case let op:
                 // Preserve the legacy executor's error precedence: an empty
                 // profile reports the missing harvest before an invalid op.
@@ -138,27 +153,59 @@ public final class GraphToolExecutor: AIToolExecutor {
         return .ok(Self.json(["top_by_dependents": top]))
     }
 
+    private struct Entry: Encodable, Sendable {
+        let table: String
+        var rules: TableRules?
+        let rulesPending: Bool
+        var note: String?
+        enum CodingKeys: String, CodingKey { case table, rules, note, rulesPending = "rules_pending" }
+    }
+
     /// The stored rules, in the form they are stored in.
-    nonisolated private func rules(_ args: [String: String]) throws -> ToolOutcome {
-        let name = Self.table(args)
+    nonisolated private func rules(_ args: [String: String]) throws -> [Entry] {
         let page = try service.schema(
-            profileID: profileID, objectNames: [name], detail: .full, offset: 0, limit: 10, maxBytes: Self.rulesBytes,
+            profileID: profileID, objectNames: [Self.table(args)], detail: .full, offset: 0, limit: 10, maxBytes: Self.rulesBytes,
             includesRules: true
         )
-        guard !page.objects.isEmpty else { return .failed("graph_query: no table or view '\(name)'") }
-        struct Entry: Encodable {
-            let table: String
-            let rules: TableRules?
-            let rulesPending: Bool
-            enum CodingKeys: String, CodingKey { case table, rules, rulesPending = "rules_pending" }
-        }
-        let entries = page.objects.map { object in
+        return page.objects.map { object in
             let qualified = object.database.map { "\($0).\(object.name)" } ?? object.name
             return Entry(table: qualified, rules: object.rules, rulesPending: object.rulesPending ?? true)
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return .ok(String(decoding: try encoder.encode(entries), as: UTF8.self))
+    }
+
+    /// The entry as the model may see it: a check, an expression or the query
+    /// of a view can hold values, and a comment can hold a password.
+    private func given(_ entry: Entry) -> Entry {
+        guard var rules = entry.rules?.namingWhatKeysLack.withoutSecretComments else { return entry }
+        var shown = entry
+        let hidesValues = withoutValues("") != nil
+        guard hidesValues else {
+            shown.rules = rules
+            return shown
+        }
+        func masked(_ text: String?) -> String? { text.map { withoutValues($0) ?? $0 } }
+        rules.viewText = masked(rules.viewText)
+        for place in rules.columns.indices {
+            // Nothing tells a value in plain words from the others.
+            if rules.columns[place].comment != nil { rules.columns[place].comment = KeptTitle.text }
+            rules.columns[place].expression = masked(rules.columns[place].expression)
+            rules.columns[place].identity = masked(rules.columns[place].identity)
+            rules.columns[place].onUpdate = masked(rules.columns[place].onUpdate)
+        }
+        for place in rules.constraints.indices {
+            rules.constraints[place].definition = masked(rules.constraints[place].definition)
+        }
+        for place in rules.indexes.indices {
+            rules.indexes[place].filter = masked(rules.indexes[place].filter)
+            if rules.indexes[place].properties != nil { rules.indexes[place].properties = [KeptTitle.text] }
+            rules.indexes[place].parts = rules.indexes[place].parts.map { part in
+                guard part.isExpression == true else { return part }
+                return TableRules.Index.Part(masked(part.text) ?? "", isExpression: true, options: part.options)
+            }
+        }
+        shown.rules = rules
+        shown.note = MaskedStatements.note
+        return shown
     }
 
     /// The tool declares `table`; `node` is what its other operations read

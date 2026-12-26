@@ -10,14 +10,15 @@ extension PostgresIntrospector: CatalogFactsReading {
         let row = try await connection.queryAll(
             """
             SELECT d.datname::text, d.datcollate::text, d.datctype::text, to_jsonb(d)->>'datlocprovider',
-                   COALESCE(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale'), to_jsonb(d)->>'daticurules'
+                   COALESCE(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale'), to_jsonb(d)->>'daticurules',
+                   current_setting('server_version')
             FROM pg_database d WHERE d.datname = current_database()
             """
         ).first
         let collation = Self.collation(
             provider: row?.text(3), collate: row?.text(1), ctype: row?.text(2), locale: row?.text(4), rules: row?.text(5)
         )
-        return CatalogFacts(database: row?.text(0), collation: collation, seesEverything: true)
+        return CatalogFacts(database: row?.text(0), collation: collation, seesEverything: true, version: row?.text(6))
     }
 
     /// The operating system writes the encoding of a locale in two ways,

@@ -207,7 +207,7 @@ public final class QueryToolExecutor: AIToolExecutor {
     }
 
  /// Sample of a run_sql result returned to the backend.
-    static let sampleLimit = 100
+    package static let sampleLimit = 100
  /// Fixed cap for get_sample_rows.
     private static let sampleRowsLimit = 20
     /// Bounded list size for get_schema mode="overview" (Task 6.1/6.2): large
@@ -235,6 +235,8 @@ public final class QueryToolExecutor: AIToolExecutor {
  /// Tab-aware closures. BerryUI supplies the
     /// real ones; defaults keep the DB-only tools working without a UI.
     private let readActiveTab: () -> ActiveTabSnapshot?
+    /// What a tab of any kind holds, nil when no such tab is open.
+    private let readAnyTab: (TabRequest) -> TabAnswer?
     /// The text of a saved version without its values, nil when the model may
     /// read it as it is.
     private let withoutValues: (String) -> String?
@@ -339,6 +341,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         options: Options = Options(),
         onPropose: @escaping (String, String?) -> Void,
         readActiveTab: @escaping () -> ActiveTabSnapshot? = { nil },
+        readAnyTab: @escaping (TabRequest) -> TabAnswer? = { _ in nil },
         readOpenTabs: @escaping () -> OpenTabsSnapshot? = { nil },
         activeTabStatements: @escaping (String) throws -> [String] = { _ in [] },
         createDebugTab: @escaping (String, String?) -> Void = { _, _ in },
@@ -368,6 +371,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         self.options = options
         self.onPropose = onPropose
         self.readActiveTab = readActiveTab
+        self.readAnyTab = readAnyTab
         self.readOpenTabs = readOpenTabs
         self.activeTabStatements = activeTabStatements
         self.createDebugTab = createDebugTab
@@ -448,11 +452,7 @@ public final class QueryToolExecutor: AIToolExecutor {
                     description: "Put MongoDB shell / NoSQL query script into the user's active query editor tab without executing it (automatically creates a new query tab if none is open). ALWAYS call this tool whenever writing, generating, or updating a query for the user.",
                     parametersJSON: #"{"type":"object","properties":{"query":{"type":"string","description":"The MongoDB shell query script (e.g. db.users.insertMany(...))."}},"required":["query"]}"#
                 ),
-                AIToolSpec(
-                    name: "read_current_tab",
-                    description: "Return the FOCUSED query tab's title, script text, cursor position and selection.",
-                    parametersJSON: #"{"type":"object","properties":{}}"#
-                ),
+                TabTool.spec,
                 AIToolSpec(
                     name: "get_open_tabs",
                     description: "List the user's open panes, numbered as shown in the UI (1 = top pane), each with its kind, title, focus, and query script. Call this when the user says \"this query/tab\" and more than one editor pane is open.",
@@ -495,8 +495,8 @@ public final class QueryToolExecutor: AIToolExecutor {
             AIToolSpec(name: "propose_sql", description: "Put SQL or NoSQL query into the user's active query editor tab without executing it (automatically creates a new query tab if none is open). Use this tool whenever writing, generating, or updating a query for the user.", parametersJSON: #"{"type":"object","properties":{"sql":{"type":"string"}},"required":["sql"]}"#),
             AIToolSpec(name: "run_sql", description: "Run one SQL statement through the approval gate and return up to 100 sampled rows.", parametersJSON: #"{"type":"object","properties":{"sql":{"type":"string"}},"required":["sql"]}"#),
             AIToolSpec(name: "get_sample_rows", description: "Return a few example rows from a table (only when the user has opted in).", parametersJSON: #"{"type":"object","properties":{"table":{"type":"string"}},"required":["table"]}"#),
-            AIToolSpec(name: "read_current_tab", description: "Return the FOCUSED SQL editor tab's title, text, cursor position and selection.", parametersJSON: #"{"type":"object","properties":{}}"#),
-            AIToolSpec(name: "get_open_tabs", description: "List the user's open panes, numbered as shown in the UI (1 = top pane), each with its kind (editor/table/tool), title, focus, and the editor's SQL. Call this when the user says \"this query/tab\" and more than one editor pane is open, then ask which pane number they mean.", parametersJSON: #"{"type":"object","properties":{}}"#),
+            TabTool.spec,
+            AIToolSpec(name: "get_open_tabs", description: "List the user's open panes, numbered as shown in the UI (1 = top pane), each with its id, kind, title, focus, and the editor's SQL. read_current_tab reads what the others show. Call this when the user says \"this query/tab\" and more than one editor pane is open, then ask which pane number they mean.", parametersJSON: #"{"type":"object","properties":{}}"#),
             AIToolSpec(name: "run_tab_statements", description: "Run the statements in the open SQL tab (all, the selection, or the one under the cursor), each through the approval gate.", parametersJSON: #"{"type":"object","properties":{"which":{"type":"string","enum":["all","selection","cursor"],"description":"Which statements to run."}},"required":["which"]}"#),
             AIToolSpec(name: "explain_query", description: "EXPLAIN the statement under the cursor and return the query plan tree.", parametersJSON: #"{"type":"object","properties":{"analyze":{"type":"boolean","description":"Use EXPLAIN ANALYZE (actually runs the statement)."}}}"#),
             AIToolSpec(name: "create_debug_tab", description: "Open a new SQL editor tab containing the given SQL.", parametersJSON: #"{"type":"object","properties":{"sql":{"type":"string"},"title":{"type":"string"}},"required":["sql"]}"#),
@@ -516,11 +516,11 @@ public final class QueryToolExecutor: AIToolExecutor {
         return switch call.name {
         case "get_schema": await getSchema(tables: call.args["tables"], mode: call.args["mode"], lease: lease)
         case "propose_sql", "propose_query": propose(call.args["query"] ?? call.args["sql"], lease: lease)
-        case "run_sql": await runSQL(call.args["sql"], lease: lease)
+        case "run_sql": await tied { await runSQL(call.args["sql"], lease: lease) }
         case "get_sample_rows": await sampleRows(table: call.args["table"], lease: lease)
-        case "read_current_tab": readCurrentTab()
+        case "read_current_tab": readTab(TabRequest(call.args))
         case "get_open_tabs": openTabsList()
-        case "run_tab_statements": await runTabStatements(which: call.args["which"], lease: lease)
+        case "run_tab_statements": await tied { await runTabStatements(which: call.args["which"], lease: lease) }
         case "explain_query": await explainQuery(analyze: call.args["analyze"] == "true", lease: lease)
         case "create_debug_tab": createDebugTabTool(sql: call.args["sql"], title: call.args["title"], lease: lease)
         case "open_mermaid_tab": openMermaidTabTool(diagram: call.args["diagram"], title: call.args["title"], lease: lease)
@@ -638,8 +638,11 @@ public final class QueryToolExecutor: AIToolExecutor {
                 continue
             }
             guard lease.isValid else { return .denied }
-            // The query of a view can hold a connection string.
-            let ddl = SQLSecretRedactor.redact((try? await catalog.ddl(of: object)) ?? "", driver: nil)
+            let definition = (try? await catalog.ddl(of: object)) ?? ""
+            // The query of a view can hold a connection string, and so can the
+            // options and the comment of a table that stands for one on
+            // another server.
+            let ddl = SQLSecretRedactor.redact(Self.withoutAccounts(definition), driver: nil)
             guard lease.isValid else { return .denied }
             entries.append(["name": object.name, "kind": object.kind.rawValue, "ddl": Self.bounded(ddl, to: remaining)])
             remaining -= ddl.count
@@ -660,6 +663,40 @@ public final class QueryToolExecutor: AIToolExecutor {
         let head = ddl.prefix(limit)
         let kept = head.lastIndex(of: "\n").map { head[..<$0] } ?? head
         return "\(kept)\n-- Cut here: \(ddl.count - kept.count) more characters of DDL are not shown."
+    }
+
+    /// The engines of MySQL and MariaDB whose tables stand for one on another
+    /// server. The options or the comment of the table say where it is and
+    /// who signs in
+    /// (https://dev.mysql.com/doc/refman/8.4/en/federated-create-connection.html,
+    /// https://mariadb.com/kb/en/spider-table-parameters/,
+    /// https://mariadb.com/kb/en/about-sphinxse/).
+    public static let remoteEngines: Set<String> = ["FEDERATED", "CONNECT", "SPIDER", "SPHINX"]
+
+    /// `ddl` without the accounts and hosts in it, which name a person and a
+    /// computer and say nothing about the data. MySQL writes the account that
+    /// defined a view or a trigger into its head, as
+    /// `` DEFINER=`root`@`10.0.0.1` ``
+    /// (https://dev.mysql.com/doc/refman/8.4/en/show-create-view.html). A
+    /// trigger of SQL Server names the one it runs as
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/execute-as-clause-transact-sql).
+    /// Of a table with one of `remoteEngines`, everything behind the engine is left
+    /// out. SHOW CREATE TABLE begins a new line for it after the columns.
+    public static func withoutAccounts(_ ddl: String) -> String {
+        let name = #"(`([^`]|``)*`|"([^"]|"")*"|[^\s`"@]+)"#
+        let head = #"^(CREATE\s+(OR\s+REPLACE\s+)?(ALGORITHM\s*=\s*\w+\s+)?)"#
+        let anonymous = ddl.replacingOccurrences(
+            of: head + #"DEFINER\s*=\s*"# + name + "(@" + name + #")?\s+"#, with: "$1",
+            options: [.regularExpression, .caseInsensitive]
+        ).replacingOccurrences(
+            of: #"\b(EXEC(UTE)?\s+AS\s+((USER|LOGIN)\s*=\s*)?N?)'([^']|'')*'"#, with: "$1'(left out)'",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        let engines = remoteEngines.sorted().joined(separator: "|")
+        return anonymous.replacingOccurrences(
+            of: #"(\n\)\s*ENGINE\s*=\s*("# + engines + #"))\b[\s\S]*$"#, with: "$1\n-- The options of the table are not given.",
+            options: [.regularExpression, .caseInsensitive]
+        )
     }
 
     /// Array-shaped tool args arrive as a comma-joined string in this file's
@@ -721,7 +758,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let snapshot = readActiveTab() else { return base }
         var payload = base
         payload["tab_id"] = snapshot.tabID
-        payload["tab_title"] = snapshot.tabTitle
+        payload["tab_title"] = given(title: snapshot.tabTitle)
         if let pane = snapshot.pane { payload["pane"] = pane }
  // the tab now holds whatever propose_sql/create_debug_tab just
         // wrote — record that as the artifact's next version so the bubble
@@ -744,6 +781,15 @@ public final class QueryToolExecutor: AIToolExecutor {
         // the first fragment lands, and a half-written statement would derive a
         // misleading name from an incomplete FROM clause.
         onPropose(partialSQL, nil)
+    }
+
+    /// The person approves a statement for the connection of the moment its
+    /// card is shown. When that is lost and replaced meanwhile, the statement
+    /// is not sent and the tool answers with the reason.
+    private func tied(_ run: @MainActor () async -> ToolOutcome) async -> ToolOutcome {
+        guard let connection = session?.tieRun() else { return await run() }
+        defer { connection.end() }
+        return await connection.run { await run() }
     }
 
     // MARK: - run_sql (approval → QueryService → ≤100-row sample)
@@ -842,20 +888,14 @@ public final class QueryToolExecutor: AIToolExecutor {
 
  // MARK: - SQL-tab tools
 
- /// snapshot of the open editor tab. Metadata only, no DB access.
-    private func readCurrentTab() -> ToolOutcome {
-        guard let snapshot = readActiveTab() else {
-            return .failed("No SQL editor tab is currently active")
+    /// What the app holds of a tab. Nothing is asked of the database.
+    private func readTab(_ request: TabRequest) -> ToolOutcome {
+        guard let tab = readAnyTab(request) else {
+            return .failed(request.tabID == nil
+                ? "No tab is open that can be read"
+                : "No open tab has this id. get_ui_state lists the tabs that are open now.")
         }
-        var object: [String: Any] = [
-            "tab_id": snapshot.tabID,
-            "tab_title": snapshot.tabTitle,
-            "text": snapshot.text,
-            "cursor_location": snapshot.cursorLocation,
-            "selected_range": ["location": snapshot.selectedRange.location, "length": snapshot.selectedRange.length],
-        ]
-        if let pane = snapshot.pane { object["pane"] = pane }
-        return .ok(Self.json(object))
+        return .ok(Self.json(TabTool.answer(tab)))
     }
 
     /// List every open pane, numbered as the UI shows them, so the assistant can
@@ -877,6 +917,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             "pane_count": panes.count,
             "focused_pane": panes.first(where: { $0.focused })?.number ?? 0,
             "panes": serialized,
+            "note": TabTool.hint,
         ]))
     }
 
@@ -965,20 +1006,30 @@ public final class QueryToolExecutor: AIToolExecutor {
         } catch {
             return .failed(error.localizedDescription)
         }
-        guard let sql = statements.first, !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard let statement = statements.first, !statement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failed("No statement under the cursor to explain")
         }
+        // The card and the request are about the query that is sent.
+        let read: ReadOfWrite?
+        do {
+            read = try QueryService.readToPlan(insteadOf: statement, on: session)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+        let sql = read?.sql ?? statement
         let danger = DangerGuard.classify(sql, on: session)
         // Denied for the reason `approve(_:)` gives: typing a name to
         // confirm a destructive SQL statement stays a manual action.
         if case .typedConfirm = danger { return .denied }
-        guard var request = ExplainRequest(statement: sql, analyze: analyze, on: session) else {
+        guard var request = ExplainRequest(statement: sql, analyze: analyze && read == nil, on: session) else {
             return .failed(
                 "Only one statement that has a query plan, such as SELECT, INSERT, UPDATE or DELETE, can be explained. "
                     + "Explain options before it, EXECUTE parameters other than literals, a backslash before a quote, "
                     + "and on MySQL a function with side effects that planning can call are not accepted."
             )
         }
+
+        if analyze, read != nil { request = request.estimated(because: .write) }
 
         // Before the card, so that nobody approves a plan that cannot be
         // made. The router looks again after it. What keeps the estimate from
@@ -1045,6 +1096,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             }
             if let refusal = request.analyzeRefusal { result["analyze_refused"] = refusal.message }
             if hidesTransaction(from: request, of: session) { result["plan_scope"] = Self.besideTransaction }
+            if read != nil { result["plan_of"] = Self.ofQueryOnly }
             return .ok(Self.json(result))
         } catch is CancellationError {
             return .denied
@@ -1058,6 +1110,10 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
     }
 
+    private static let ofQueryOnly =
+        "the SELECT that finds the rows of the statement, not the statement itself: this connection is in read-only mode, "
+            + "where the server plans only queries. The cost of writing or locking the rows is missing, and the server can "
+            + "choose another plan for the statement"
     private static let besideTransaction =
         "made on a separate connection, which does not see uncommitted changes of the session's open transaction"
 
@@ -1366,6 +1422,9 @@ public final class QueryToolExecutor: AIToolExecutor {
 
  // MARK: - Artifacts
 
+    /// The title of a query as the model may see it.
+    private func given(title: String) -> String { withoutValues(title) == nil ? title : KeptTitle.text }
+
  /// `WorkspaceTab.id` is `"<prefix>:<uuid>"` — the prefix
     /// alone says which query/tab kind a tab is, without this package needing
     /// to see `WorkspaceTab` itself (BerryAI must not import BerryUI). Nil
@@ -1480,7 +1539,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         var object: [String: Any] = [
             "artifact_id": artifact.id.uuidString,
             "kind": artifact.kind.rawValue,
-            "title": artifact.title,
+            "title": given(title: artifact.title),
         ]
         if let objectRef = artifact.objectRef { object["object_ref"] = objectRef }
         if let version = Self.resolveVersion(store: store, artifactID: uuid, versionNumber: versionNumber) {
@@ -1515,7 +1574,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         var object: [String: Any] = [
             "artifact_id": artifact.id.uuidString,
             "kind": artifact.kind.rawValue,
-            "title": artifact.title,
+            "title": given(title: artifact.title),
         ]
         if let version = Self.resolveVersion(store: store, artifactID: uuid, versionNumber: versionNumber) {
             object["version_number"] = version.versionNumber
@@ -1547,7 +1606,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("No artifact version found for id \(artifactID)")
         }
         guard withoutValues(version.payload) == nil else {
-            return .failed("The result of a saved version is not read in a conversation about an error")
+            return .failed("The result of a saved version is not read in a conversation with a question about an error or a screen")
         }
         let chunks = Self.resultChunks(version.resultSnapshotJSON)
         guard !chunks.isEmpty else {
@@ -1947,7 +2006,14 @@ public final class QueryToolExecutor: AIToolExecutor {
             runner = { connection.executeReadOnly($0, timeout: bound) }
         }
         let authorization = try await Self.authorizeAfterCard(sql, on: session, card: card)
-        for try await event in QueryService.execute(sql, on: session, authorization: authorization, via: runner) {
+        // macOS can have asked for the owner of the Mac, which takes as long
+        // as they need.
+        guard lease.isValid else { throw CancellationError() }
+        // Without a card nobody decided to run it now, so it does not take the
+        // refusal that is meant for the person's next statement.
+        let events = QueryService.execute(
+            sql, on: session, authorization: authorization, followsTransaction: card != .noCard, via: runner)
+        for try await event in events {
             try Task.checkCancellation()
             guard lease.isValid else { throw CancellationError() }
             switch event {

@@ -1,3 +1,4 @@
+import AppKit
 import BerryDriverKit
 import BerryDriverMySQL
 import BerryDriverPostgres
@@ -93,10 +94,41 @@ struct StatementListTests {
         #expect(model.hasMore)
 
         model.hidesSystem = false
-        #expect(model.shown.count == 5 && model.hiddenCount == 0)
+        #expect(model.shown.count == 5 && model.hiddenCount == 0 && model.hiddenShare == 0)
         model.search = " ORDERS "
         #expect(model.shown.map(\.id) == [0, 1])
         #expect(record.asked.count == 1)
+    }
+
+    /// 42.6 of 2,929.9 seconds. A costly read of another program can be hidden.
+    @Test func theNoteSaysWhatIsHiddenAndHowMuchItCost() async {
+        let model = await loaded(Record())
+        #expect(abs(model.hiddenShare - 0.01454) < 0.0001)
+        let note = StatementListText.hiddenNote(model.hiddenCount, share: model.hiddenShare)
+        #expect(note.hasPrefix(StatementListText.hidden(1)) && note.contains(PlanNumberText.share(0.01)))
+        // The kinds are behind a button, since the pane can be narrow.
+        #expect(!note.contains(StatementListText.system()))
+
+        // What the search leaves out is not hidden.
+        model.search = "stock"
+        #expect(model.shown.count == 1 && model.hiddenCount == 1 && model.hiddenShare < 0.02)
+    }
+
+    /// The narrowest pane has 320 points. The margins, the icon, the button for
+    /// the kinds and the gaps take 84 of them, the edges of the other button 18.
+    @Test(arguments: ["en", "vi"])
+    func theNoteTakesThreeLinesAtMost(language: String) throws {
+        let bundle = try PlanPicture.bundle(language)
+        func text(_ key: String.LocalizationValue) -> String { String(localized: key, bundle: bundle) }
+        func size(_ words: String, _ font: NSFont, width: CGFloat) -> CGSize {
+            let room = CGSize(width: width, height: 10_000)
+            return (words as NSString).boundingRect(with: room, options: .usesLineFragmentOrigin, attributes: [.font: font]).size
+        }
+        let font = NSFont.preferredFont(forTextStyle: .callout)
+        let button = size(text("Show Them"), .systemFont(ofSize: NSFont.smallSystemFontSize), width: 10_000).width
+        let note = StatementListText.hiddenNote(100, share: 1, text)
+        let height = size(note, font, width: 320 - 84 - 18 - button).height
+        #expect(height < size("A", font, width: 10_000).height * 3.5, "\(note)")
     }
 
     @Test func anEmptyListSaysWhetherStatementsAreHidden() {
@@ -339,10 +371,12 @@ struct StatementListTests {
             words += [StatementListText.question(text).title, StatementListText.question(text).detail]
             words.append(StatementListText.paused("SOURCE", isFull: false, text))
             words.append(StatementListText.paused("SOURCE", isFull: true, text))
+            words += [StatementListText.hiddenNote(1, share: 0.2, text), StatementListText.hiddenNote(2, share: 0.2, text)]
+            words += [StatementListText.system(text), text("Which statements are hidden"), text("Show Them")]
             return words + refusals.compactMap { StatementListText.refusal($0, text) }
         }
         let first = words(english), second = words(vietnamese)
-        #expect(first.count == second.count && first.count == 67)
+        #expect(first.count == second.count && first.count == 72)
         for (first, second) in zip(first, second) { #expect(first != second, "\(first)") }
         #expect(first.contains("It lacks P. An administrator can grant it."))
     }
@@ -359,7 +393,7 @@ struct StatementListTests {
         let model = await loaded(record)
         try await ViewSnapshot.write("statements-list", size: CGSize(width: 1_100, height: 420), view(model))
         model.selection = 0
-        for width in [1_100, 420] {
+        for width in [1_100, 420, 320] {
             try await ViewSnapshot.write("statements-selected-\(width)", size: CGSize(width: width, height: 460), view(model))
         }
         model.search = "nothing like it"

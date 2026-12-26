@@ -46,6 +46,15 @@ struct MeasurementNotice: Equatable, Sendable {
         }
     }
 
+    /// Says that a plan is of the query of a write and not of the write.
+    init(plannedByQuery engine: String, bundle: Bundle = berryModuleBundle) {
+        title = String(localized: "This is the plan of the SELECT that finds the rows.", bundle: bundle)
+        detail = String(
+            localized: "On a read-only connection, \(engine) makes plans only for queries. What it costs to write or lock the rows is missing, and the server can choose another plan for the statement itself.",
+            bundle: bundle
+        )
+    }
+
     /// `cause` is the error of a statement that failed.
     init(_ unconfirmed: Unconfirmed, cause: String? = nil, bundle: Bundle = berryModuleBundle) {
         func text(_ key: String.LocalizationValue) -> String { String(localized: key, bundle: bundle) }
@@ -118,6 +127,8 @@ struct MeasurementNoticeView: View {
 /// Above a plan whose changes may still be there.
 struct MeasurementWarning: View {
     let notice: MeasurementNotice
+    var symbol = "exclamationmark.triangle.fill"
+    var color = Color.orange
 
     var body: some View {
         Label {
@@ -126,7 +137,7 @@ struct MeasurementWarning: View {
                 if let detail = notice.detail { Text(verbatim: detail).font(.callout).textSelection(.enabled) }
             }
         } icon: {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Image(systemName: symbol).foregroundStyle(color)
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)

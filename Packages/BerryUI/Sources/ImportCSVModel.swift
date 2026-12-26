@@ -284,6 +284,24 @@ final class ImportCSVModel {
             || firstRow.contains { name in definedColumns.contains { Self.isSame(name, $0.name) } }
     }
 
+    /// Whether the person said that the first row holds the names of the
+    /// columns. Otherwise it is a guess, and the row can be one of data.
+    var isHeaderChosen: Bool { chosenHeader == true }
+
+    /// The name of a column of the file as far as it is certain: the one in
+    /// the first row when the person said that it has them, else that of the
+    /// column of the chosen table that is found there.
+    func certainName(of column: Int) -> String? {
+        guard hasHeader, firstRow.indices.contains(column) else { return nil }
+        let name = firstRow[column]
+        guard !name.allSatisfy(\.isWhitespace) else { return nil }
+        return isHeaderChosen ? name : definedColumns.first { Self.isSame(name, $0.name) }?.name
+    }
+
+    /// Whether the name of the table column `target` comes from the table or
+    /// from a first row that the person said to have names.
+    func isCertain(target: String) -> Bool { isHeaderChosen || definedColumns.contains { $0.name == target } }
+
     /// A table column takes one column of the file, so it leaves the one it
     /// had.
     func choose(target: String?, for column: Int) {

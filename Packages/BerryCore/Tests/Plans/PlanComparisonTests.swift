@@ -118,6 +118,16 @@ struct PlanComparisonTests {
         #expect(try kept.read().graph.steps.count == 1)
     }
 
+    @Test func aKeptPlanOfAQueryInPlaceOfAWriteSaysSo() throws {
+        var kept = try KeptPlan(MeasuredPlanFixture("scan-filter", "mysql84").plan, engine: .mysql, statement: "SELECT 1")
+        let unmarked = try #require(kept.stored)
+        #expect(!unmarked.contains("standsForWrite"))
+        #expect(try KeptPlan(stored: unmarked).standsForWrite == nil)
+        kept.standsForWrite = true
+        let marked = try #require(kept.stored)
+        #expect(try KeptPlan(stored: marked) == kept)
+    }
+
     @Test func aDamagedPlanIsRefused() throws {
         let plan = try MeasuredPlanFixture("scan-filter", "mysql84").plan
         let kept = try #require(KeptPlan(plan, engine: .mysql, statement: "SELECT 1").stored)

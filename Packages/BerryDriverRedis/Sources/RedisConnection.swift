@@ -43,10 +43,21 @@ public actor RedisConnection: KeyValueConnection {
         pool = try await RedisPool.open(address, configuration, single: channelConfiguration)
     }
 
-    /// Through an SSH tunnel the tunnel's Unix domain socket, not its TCP
-    /// port: `ConnectionConfig.tunnelSocketPath` says why.
+    /// Through an SSH tunnel with TLS the tunnel's Unix domain socket, not
+    /// its TCP port: `ConnectionConfig.tunnelSocketPath` says why.
+    ///
+    /// Without TLS there is no certificate to check, and the TCP port is
+    /// dialed. A Unix socket connects at once, so SwiftNIO writes the
+    /// client's first command while the channel is still becoming active. If
+    /// the tunnel has closed the connection by then, that write closes the
+    /// channel, and valkey-swift stops the process because it notes the
+    /// connection as open only after the write (`setConnected` in
+    /// ValkeyChannelHandler.swift, seen with 1.4.0 and 1.7.0). Over TCP the
+    /// write waits until the channel is active, and with TLS until the
+    /// handshake is done. Dial the socket for both once a release notes the
+    /// connection before it writes.
     static func serverAddress(for config: ConnectionConfig) -> ValkeyServerAddress {
-        if let socketPath = config.tunnelSocketPath { return .unixDomainSocket(path: socketPath) }
+        if config.tlsMode != .disable, let socketPath = config.tunnelSocketPath { return .unixDomainSocket(path: socketPath) }
         return .hostname(config.host ?? "127.0.0.1", port: config.port ?? 6379)
     }
 
@@ -280,6 +291,8 @@ public actor RedisConnection: KeyValueConnection {
         return try await pool.run { try await $0.send(commands).map(\.integer) }
     }
 
+    /// A connection that ends before the answer is reported as such, since
+    /// the server may have carried the write out.
     public func write(_ change: KeyValueChangeSet) async throws {
         try await pool.run { try await Self.write(change, on: $0) }
     }

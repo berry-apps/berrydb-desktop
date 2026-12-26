@@ -7,7 +7,7 @@ import Foundation
 /// rolls everything back and is reported against the offending source line.
 ///
 /// The happy path is batched for speed; on a batch error the importer replays
-/// that batch row-by-row in a transaction it always rolls back, to pinpoint
+/// that batch in halves, in a transaction it always rolls back, to pinpoint
 /// the exact failing line before returning. An engine without transactions
 /// keeps the batches that succeeded, and would keep the replayed rows too, so
 /// there the failure names the lines of the whole batch instead. On MySQL and
@@ -212,7 +212,16 @@ public enum CSVImporter {
     /// The most rows one `INSERT` brings unless the person chooses otherwise.
     /// DynamoDB takes one item per statement
     /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.insert.html).
-    public static func batchSize(on driver: DriverID?) -> Int { driver == .dynamodb ? 1 : 100 }
+    /// libSQL gets more in one: each statement is an HTTP request, and the
+    /// server ends a transaction after 5 seconds when another connection
+    /// waits to write.
+    public static func batchSize(on driver: DriverID?) -> Int {
+        switch driver {
+        case .dynamodb: 1
+        case .libsql: 1_000
+        default: 100
+        }
+    }
 
     /// One multi-row `INSERT` for `batch`, every field written by
     /// the dialect, so it takes the dialect's escaping. `isStaged` is for the
@@ -248,7 +257,8 @@ public enum CSVImporter {
     ///
     /// Asks through `presenter` once, before anything is written, when the
     /// session's policy asks for it, and throws `DriverError.cancelled` when
-    /// refused. `file` is what that question names; without one it names the
+    /// refused, or `DriverError.notSent` when the connection was lost while it
+    /// asked. `file` is what that question names; without one it names the
     /// table. Throws `IncompleteBinaryValue` before it asks. A batch ends at
     /// `batchSize` rows or `batchByteLimit`, whichever comes first, and
     /// `onProgress` gets the rows sent so far after each one. A field that is
@@ -291,9 +301,19 @@ public enum CSVImporter {
                 }
             }
         }
+        // A temporary table can hide the one with the same name, and is gone
+        // with its connection.
+        let connection = session.tieRun()
+        defer { connection.end() }
         guard let authorization = try await QueryService.authorizeRowImport(
             from: file, rowCount: records.count, into: table, mode: mode, on: session, presenter: presenter
         ) else { throw DriverError.cancelled }
+        do {
+            try connection.requirePresent()
+        } catch {
+            authorization.finish()
+            throw error
+        }
         return try await importRows(
             records, into: table, mapping: mapping, mode: mode, nullMarker: nullMarker,
             batchSize: batchSize ?? Self.batchSize(on: session.config.driver),
@@ -522,6 +542,8 @@ public enum CSVImporter {
         // Nor is a line to blame for a limit of the server, which a replay
         // would wait for once more.
         if (failed.error as? DriverError)?.isStopByServer == true { return Result(insertedRows: 0, failure: failure) }
+        // Not sent, since the connection went between two batches.
+        if failed.error.endsWithConnection { return Result(insertedRows: 0, failure: failure) }
         let line = try await pinpoint(failed, after: preparation, insertSQL: insertSQL, on: session, options: options)
         // No single row fails when only the batch trips a constraint; the
         // batch's own error and lines then say what is known.
@@ -584,31 +606,87 @@ public enum CSVImporter {
         let error: any Error
     }
 
-    /// Replays a failed batch one record at a time to find the exact source
-    /// line that errors; the transaction it runs in is always rolled back.
-    /// Throws only `OpenTransactionLost`, since the replay can then have cost
-    /// the user more than the import.
+    /// Replays a failed batch to find the exact source line that errors; the
+    /// transaction it runs in is always rolled back. Throws only
+    /// `OpenTransactionLost`, since the replay can then have cost the user
+    /// more than the import.
+    ///
+    /// Each half that is refused is undone behind a savepoint, so a batch of
+    /// 1000 rows takes 10 tries and one for the line itself. Some errors take
+    /// the savepoint with them, such as a failed conversion on SQL Server or
+    /// ON CONFLICT ROLLBACK on SQLite. What is left is then sent row by row in
+    /// a second transaction, which ends with the first refusal anyway.
     private static func pinpoint(
         _ batch: FailedBatch, after preparation: [String], insertSQL: @Sendable ([CSVParser.Record]) -> String,
         on session: Session, options: TransactionScope.Options
     ) async throws -> Failure? {
+        var options = options
+        options.continueOnError = true
+        let search = RefusedRow(among: batch.records)
         do {
-            return try await TransactionScope.run(on: session, options: options) { runner -> (Failure?, TransactionScope.End) in
-                for sql in preparation { try await runner.run(sql) }
-                for record in batch.records {
-                    do {
-                        try await runner.run(insertSQL([record]))
-                    } catch {
-                        return (Failure(line: record.line, message: error.localizedDescription), .rollback)
+            for inHalves in [true, false] {
+                let found = try await TransactionScope.run(on: session, options: options) { runner -> (Failure?, TransactionScope.End) in
+                    for sql in preparation {
+                        if let failed = try await runner.run(sql) { throw failed.error }
                     }
-                }
-                return (nil, .rollback)
-            }.value
+                    if !search.accepted.isEmpty, let failed = try await runner.run(insertSQL(search.accepted)) { throw failed.error }
+                    while let rows = search.next(inHalves: inHalves) {
+                        let error: any Error
+                        do {
+                            guard let refusal = try await runner.run(insertSQL(rows)) else {
+                                search.accept(rows.count)
+                                continue
+                            }
+                            error = refusal.error
+                        } catch let ended as TransactionEndedByServer where !ended.cause.endsWithConnection {
+                            error = ended.cause
+                            search.lostTransaction = true
+                        }
+                        // The limit was reached before the line was found.
+                        if (error as? DriverError)?.isStopByServer == true { throw error }
+                        if rows.count == 1 {
+                            return (Failure(line: rows[0].line, message: error.localizedDescription), .rollback)
+                        }
+                        search.refuse(rows.count)
+                        if search.lostTransaction { break }
+                    }
+                    return (nil, .rollback)
+                }.value
+                if let found { return found }
+                guard search.lostTransaction else { return nil }
+                search.lostTransaction = false
+            }
+            return nil
         } catch let lost as OpenTransactionLost {
             throw lost
         } catch {
             return nil
         }
+    }
+
+    /// The part of a refused batch that holds the first refused row.
+    private final class RefusedRow {
+        private let records: [CSVParser.Record]
+        private var start = 0
+        private var end: Int
+        /// An error ended the transaction, and the accepted rows with it.
+        var lostTransaction = false
+
+        init(among records: [CSVParser.Record]) {
+            self.records = records
+            end = records.count
+        }
+
+        var accepted: [CSVParser.Record] { Array(records[..<start]) }
+
+        /// What to send next, nil when every row was accepted.
+        func next(inHalves: Bool) -> [CSVParser.Record]? {
+            guard start < end else { return nil }
+            return Array(records[start..<(inHalves ? start + (end - start + 1) / 2 : start + 1)])
+        }
+
+        func accept(_ count: Int) { start += count }
+        func refuse(_ count: Int) { end = start + count }
     }
 }
 

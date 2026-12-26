@@ -11,13 +11,27 @@ enum ProfileFileField: Hashable, Sendable {
     case clientCert
     case clientKey
     case sshKey
-    /// The key file of the jump host with this ID.
+    case sshCertificate
+    /// The files of the jump host with this ID.
     case jumpHostKey(UUID)
+    case jumpHostCertificate(UUID)
 
-    /// Every field `profile` has: the fixed ones, then one key file per
-    /// jump host.
+    /// Every field `profile` has: the fixed ones, then those of each jump
+    /// host.
     static func fields(of profile: ConnectionProfile) -> [ProfileFileField] {
-        [.file, .caCert, .clientCert, .clientKey, .sshKey] + profile.sshJumpHosts.map { .jumpHostKey($0.id) }
+        var fields: [ProfileFileField] = [.file, .caCert, .clientCert, .clientKey, .sshKey, .sshCertificate]
+        for host in profile.sshJumpHosts { fields += [.jumpHostKey(host.id), .jumpHostCertificate(host.id)] }
+        return fields
+    }
+
+    /// Whether the path decides which file is opened, not the bookmark: a
+    /// certificate is renewed by a new file in its place, while the bookmark
+    /// can follow the old one to where it was moved.
+    var staysInPlace: Bool {
+        switch self {
+        case .sshCertificate, .jumpHostCertificate: true
+        case .file, .caCert, .clientCert, .clientKey, .sshKey, .jumpHostKey: false
+        }
     }
 
     var path: WritableKeyPath<ConnectionProfile, String?> {
@@ -27,7 +41,9 @@ enum ProfileFileField: Hashable, Sendable {
         case .clientCert: \.tlsClientCertPath
         case .clientKey: \.tlsClientKeyPath
         case .sshKey: \.sshKeyPath
-        case .jumpHostKey(let id): \.[jumpHostKeyPath: id]
+        case .sshCertificate: \.sshCertificatePath
+        case .jumpHostKey(let id): \.[jumpHost: id].keyPath
+        case .jumpHostCertificate(let id): \.[jumpHost: id].certificatePath
         }
     }
 
@@ -38,27 +54,21 @@ enum ProfileFileField: Hashable, Sendable {
         case .clientCert: \.tlsClientCertBookmark
         case .clientKey: \.tlsClientKeyBookmark
         case .sshKey: \.sshKeyBookmark
-        case .jumpHostKey(let id): \.[jumpHostKeyBookmark: id]
+        case .sshCertificate: \.sshCertificateBookmark
+        case .jumpHostKey(let id): \.[jumpHost: id].keyBookmark
+        case .jumpHostCertificate(let id): \.[jumpHost: id].certificateBookmark
         }
     }
 }
 
 extension ConnectionProfile {
-    /// The key file of the jump host with this ID; nil, and a write ignored,
+    /// The jump host with this ID; one without files, and a write ignored,
     /// when the list has no such host.
-    fileprivate subscript(jumpHostKeyPath id: UUID) -> String? {
-        get { sshJumpHosts.first { $0.id == id }?.keyPath }
+    fileprivate subscript(jumpHost id: UUID) -> SSHJumpHostProfile {
+        get { sshJumpHosts.first { $0.id == id } ?? SSHJumpHostProfile(id: id, host: "", username: "") }
         set {
             guard let index = sshJumpHosts.firstIndex(where: { $0.id == id }) else { return }
-            sshJumpHosts[index].keyPath = newValue
-        }
-    }
-
-    fileprivate subscript(jumpHostKeyBookmark id: UUID) -> Data? {
-        get { sshJumpHosts.first { $0.id == id }?.keyBookmark }
-        set {
-            guard let index = sshJumpHosts.firstIndex(where: { $0.id == id }) else { return }
-            sshJumpHosts[index].keyBookmark = newValue
+            sshJumpHosts[index] = newValue
         }
     }
 }
@@ -93,15 +103,18 @@ struct ProfileFileAccess {
             ) else { continue }
             switch outcome {
             case let .ready(url, token):
-                effective[keyPath: field.path] = url.path
                 tokens.append(token)
+                if !field.staysInPlace { effective[keyPath: field.path] = url.path }
             case let .refreshed(url, token, newBookmark):
+                tokens.append(token)
+                if field.staysInPlace, url.path != profile[keyPath: field.path] { continue }
                 effective[keyPath: field.path] = url.path
                 stored[keyPath: field.path] = url.path
                 stored[keyPath: field.bookmark] = newBookmark
-                tokens.append(token)
                 changed = true
             case let .needsChoosing(lastPath):
+                // The tunnel says which certificate is missing.
+                if field.staysInPlace { continue }
                 return .failure(NeedsChoosing(field: field, lastPath: lastPath))
             }
         }

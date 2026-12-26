@@ -192,8 +192,8 @@ jobs:
   test:
     name: Build and test suite
     runs-on: macos-15
-    # The steps need about 15 minutes. scripts/run-test-suite.sh ends a hung
-    # test run within 11 minutes of its last output, and the limit leaves room
+    # The steps need about 30 minutes. scripts/run-test-suite.sh ends a hung
+    # test run within 20 minutes of its last output, and the limit leaves room
     # for that, for its log and for a slow runner.
     timeout-minutes: 60
 

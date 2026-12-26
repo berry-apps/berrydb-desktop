@@ -108,6 +108,10 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.hasSession, action: "compare_schemas", perform: actions.compareSchemas
             ),
             CommandPaletteEntry(
+                title: L("Schema Baseline…"), subtitle: L("What changed since the schema was pinned"),
+                isEnabled: actions.hasSession, action: "schema_baseline", perform: actions.schemaBaseline
+            ),
+            CommandPaletteEntry(
                 title: L("Import CSV…"), subtitle: L("Load a CSV file into a table"),
                 isEnabled: actions.canImport, action: "import_csv", perform: actions.importCSV
             ),
@@ -118,6 +122,10 @@ public enum CommandPaletteEntries {
             CommandPaletteEntry(
                 title: L("AI Assistant"), subtitle: L("Ask about this schema"),
                 isEnabled: actions.hasSession, action: "ai_assistant", perform: actions.toggleAI
+            ),
+            CommandPaletteEntry(
+                title: L("Ask About This Screen…"), subtitle: L("Of a plan, the insights, the graph, the schema history or the server activity"),
+                isEnabled: actions.askAboutScreen != nil, action: "ask_about_screen", perform: actions.askAboutScreen ?? {}
             ),
             CommandPaletteEntry(
                 title: L("New Connection…"), subtitle: L("Connect to a database"),

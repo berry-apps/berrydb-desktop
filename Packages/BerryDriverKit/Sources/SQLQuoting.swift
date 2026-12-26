@@ -38,6 +38,10 @@ public enum SQLQuoting {
         return String(decoding: bytes, as: UTF8.self)
     }
 
+    /// A text of any characters for SQL Server
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/nchar-and-nvarchar-transact-sql).
+    public static func unicode(_ text: String) -> String { "N" + quoted(text, open: "'", close: "'") }
+
     /// `data` in hexadecimal between `prefix` and `suffix`, for a literal. A
     /// file stored in a column is written through here whole, so the digits
     /// go into one buffer: a string for each byte takes sixteen times the

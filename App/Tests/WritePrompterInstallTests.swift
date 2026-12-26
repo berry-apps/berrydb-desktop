@@ -17,4 +17,15 @@ struct WritePrompterInstallTests {
         #expect(installed.count == 1)
         #expect(installed.first is AlertWritePrompter)
     }
+
+    /// Without it no write runs on a connection that needs the owner of the
+    /// Mac. The installer is injected, so that no test asks macOS.
+    @Test func appCompositionInstallsTheSystemsOwnerCheck() {
+        var installed: [any OwnerCheck] = []
+
+        BerryDBAppComposition.installOwnerCheck { installed.append($0) }
+
+        #expect(installed.count == 1)
+        #expect(installed.first is SystemOwnerCheck)
+    }
 }

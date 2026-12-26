@@ -2,6 +2,7 @@ import BerryAppGroup
 import BerryCore
 import BerryCredentials
 import BerryDriverKit
+import BerryGraph
 import BerryMCP
 import BerryStore
 import Combine
@@ -74,6 +75,9 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         public var redactedColumns: [String] = []
         /// When a production profile's consent ends; nil for none.
         public var liveReadUntil: Date?
+        /// Whether agents get the texts of the schema, see
+        /// `MCPProfileAccess.sharesTexts`.
+        public var sharesTexts: Bool = false
     }
 
     /// The expiry choices offered for a production profile's live reads.
@@ -463,6 +467,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         endpoint.environment = nil
         endpoint.writeConfirmation = nil
         endpoint.isReadOnly = false
+        endpoint.asksForOwner = false
         endpoint.sortOrder = 0
         endpoint.createdAt = .distantPast
         endpoint.historyEnabled = false
@@ -510,6 +515,12 @@ public final class MCPProjectsSettingsModel: ObservableObject {
               let access = draft.access[profileID], access.liveRead
         else { return false }
         return access.liveReadUntil != stored.liveReadUntil
+    }
+
+    /// True for the engines whose schema has texts to share: the rules of
+    /// tables are read from relational databases only.
+    nonisolated public static func hasSchemaTexts(_ profile: ConnectionProfile) -> Bool {
+        profile.driver.map { DatabasePersona.persona(for: $0) == .relational } ?? false
     }
 
     /// The current time as this model reads it, for the editor to show a
@@ -673,8 +684,8 @@ public final class MCPProjectsSettingsModel: ObservableObject {
 
     /// The draft of a stored project, built from the verified editing copy:
     /// a project whose own tag does not verify under the stored key comes
-    /// back disabled, and a profile's live reads come back off unless its
-    /// own row verifies.
+    /// back disabled, and a profile's live reads and shared texts come back
+    /// off unless its own row verifies.
     ///
     /// It also refreshes the project's entry in `unverifiedProfileIDs` with
     /// the same key: a connection whose endpoint (host, port, user,
@@ -690,7 +701,8 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             unverifiedProfileIDs[id] = unverified.isEmpty ? nil : unverified
             let access = project.profiles.map {
                 ($0.profileID, AccessDraft(
-                    liveRead: $0.liveRead, redactedColumns: $0.redactedColumns, liveReadUntil: $0.liveReadUntil
+                    liveRead: $0.liveRead, redactedColumns: $0.redactedColumns, liveReadUntil: $0.liveReadUntil,
+                    sharesTexts: $0.sharesTexts
                 ))
             }
             return Draft(
@@ -1227,7 +1239,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             let until = expires ? access.liveReadUntil ?? now().addingTimeInterval(Self.defaultSeconds) : nil
             return MCPProfileAccess(
                 profileID: id, liveRead: access.liveRead, redactedColumns: access.redactedColumns,
-                liveReadUntil: until
+                liveReadUntil: until, sharesTexts: access.sharesTexts
             )
         }
         project.updatedAt = Date()

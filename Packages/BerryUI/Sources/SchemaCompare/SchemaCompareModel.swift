@@ -3,27 +3,40 @@ import BerryGraph
 import BerryStore
 import Foundation
 
-/// The comparison of the schemas of two connections: what is chosen, how far
+/// The comparison of two schemas, each of a connection now, of a connection
+/// at an earlier date or of a file: what is chosen, how far
 /// the reading is, and what was found. The view model of the workspace keeps
 /// it, so a comparison goes on while another tab is in front.
 @MainActor @Observable
 final class SchemaCompareModel {
     /// One side as it was chosen.
     struct Choice: Equatable, Sendable {
+        /// Nil also for a file, which belongs to no connection.
         var profileID: UUID?
         /// Nil for all.
         var schema: String?
+        var origin = SchemaSideOrigin.now
     }
 
     /// One side as it is read, and what it is called in the result.
     struct Side: Equatable, Sendable {
-        let profile: ConnectionProfile
+        /// Nil for a file.
+        let profile: ConnectionProfile?
         let schema: String?
-        /// The name of the connection, with more where another has the same.
+        /// The name of the connection, with more where another has the same,
+        /// or that of the file.
         let label: String
+        var origin = SchemaSideOrigin.now
+        /// The time whose schema was read, once it was.
+        var readAt: Date?
 
-        /// Short, for headings: the database is in `Outcome.fullName`.
-        var name: String { schema.map { "\(label) · \($0)" } ?? label }
+        /// Short, for headings: the database is in `Outcome.fullName`. Two
+        /// dates of one connection differ in the date alone.
+        var name: String {
+            let name = schema.map { "\(label) · \($0)" } ?? label
+            guard case let .recorded(date) = origin else { return name }
+            return "\(name) (\(SchemaCompareText.text(readAt ?? date)))"
+        }
         var schemas: [String]? { schema.map { [$0] } }
     }
 
@@ -48,7 +61,8 @@ final class SchemaCompareModel {
         func fullName(_ side: SchemaComparison.Side) -> String {
             let one = side == .source ? source : target
             let snapshot = side == .source ? snapshots.source : snapshots.target
-            return SchemaCompareText.fullName(one.label, of: one.profile, schema: one.schema, current: snapshot.facts?.database)
+            guard let profile = one.profile else { return one.name }
+            return SchemaCompareText.fullName(one.label, of: profile, schema: one.schema, current: snapshot.facts?.database)
         }
     }
 
@@ -65,7 +79,8 @@ final class SchemaCompareModel {
         init(_ entry: SchemaComparison.Entry) {
             id = entry.id
             outcome = entry.outcome
-            hasGaps = !entry.gaps.isEmpty
+            let isUnrecorded = !entry.unrecorded.isEmpty && entry.source != nil && entry.target != nil
+            hasGaps = !entry.gaps.isEmpty || isUnrecorded
             targetName = entry.targetName
             var names = [entry.id.qualifiedName, entry.targetName ?? ""]
             names += entry.definition?.columnsAdded ?? []
@@ -132,7 +147,12 @@ final class SchemaCompareModel {
 
     private(set) var phase: Phase = .idle
     private(set) var progress: [SchemaComparison.Side: SchemaSnapshotReader.Progress] = [:]
-    private(set) var outcome: Outcome?
+    private(set) var outcome: Outcome? { didSet { renewScript() } }
+    /// The script for `outcome`, once it was asked for.
+    private(set) var script: SchemaScriptModel?
+    var showsScript = false { didSet { if showsScript, script == nil { renewScript() } } }
+    /// Nil where no script is offered.
+    @ObservationIgnored var makeScript: (@MainActor (Outcome) -> SchemaScriptModel?)?
 
     var search = "" { didSet { if search != oldValue { choose() } } }
     var filter: Filter = .differences { didSet { if filter != oldValue { choose() } } }
@@ -147,6 +167,10 @@ final class SchemaCompareModel {
     @ObservationIgnored private let storedSchemas: @MainActor (UUID) async -> [String]
     @ObservationIgnored private let read: Read
     @ObservationIgnored private let storage: Storage
+    /// Told after a person chose what to ignore.
+    @ObservationIgnored private let onIgnoring: @MainActor (Set<SchemaComparison.Ignorable>) -> Void
+    /// What else than a server a side can be, and saving one as a file.
+    let sources: SchemaSideSources
     @ObservationIgnored private var task: Task<Void, Never>?
     /// The work away from the main actor, which does not end with `task`.
     @ObservationIgnored private(set) var comparing: Task<Result<Outcome, any Error>, Never>?
@@ -161,13 +185,18 @@ final class SchemaCompareModel {
     ///   of, to choose from without connecting.
     init(
         source: UUID?, profiles: @escaping @MainActor () -> [ConnectionProfile],
-        storedSchemas: @escaping @MainActor (UUID) async -> [String], storage: Storage = Storage(), read: @escaping Read
+        storedSchemas: @escaping @MainActor (UUID) async -> [String], storage: Storage = Storage(),
+        sources: SchemaSideSources = SchemaSideSources(), ignored: Set<SchemaComparison.Ignorable> = [],
+        onIgnoring: @escaping @MainActor (Set<SchemaComparison.Ignorable>) -> Void = { _ in }, read: @escaping Read
     ) {
         self.source = Choice(profileID: source)
         target = Choice()
         self.profiles = profiles
         self.storedSchemas = storedSchemas
         self.storage = storage
+        self.sources = sources
+        self.ignored = ignored
+        self.onIgnoring = onIgnoring
         self.read = read
     }
 
@@ -175,18 +204,14 @@ final class SchemaCompareModel {
     /// those of its engine: the types and texts of two engines differ
     /// everywhere, and a list of that would say nothing.
     func connections(beside other: Choice? = nil) -> [ConnectionProfile] {
-        let wanted = other?.profileID.flatMap { engine(of: $0) }
+        let wanted = other.flatMap { engine(of: $0) }?.family
         return profiles().filter { profile in
             guard let own = profile.driver.flatMap({ SchemaSnapshot.Engine(driver: $0) }) else { return false }
             return wanted == nil || own == wanted
         }
     }
 
-    private func engine(of id: UUID) -> SchemaSnapshot.Engine? {
-        profile(id)?.driver.flatMap { SchemaSnapshot.Engine(driver: $0) }
-    }
-
-    private func profile(_ id: UUID?) -> ConnectionProfile? { profiles().first { $0.id == id } }
+    func profile(_ id: UUID?) -> ConnectionProfile? { profiles().first { $0.id == id } }
 
     /// What a connection is called in the pickers and in the result.
     func label(of profile: ConnectionProfile) -> String { SchemaCompareText.label(of: profile, among: connections()) }
@@ -211,26 +236,28 @@ final class SchemaCompareModel {
     /// of another engine cannot stay.
     func choose(_ id: UUID?, for side: SchemaComparison.Side) {
         guard id != choice(side).profileID else { return }
-        switch side {
-        case .source:
-            source = Choice(profileID: id)
-            if let id, let other = target.profileID, engine(of: id) != engine(of: other) { target = Choice() }
-        case .target:
-            target = Choice(profileID: id)
-        }
+        put(Choice(profileID: id), on: side)
     }
 
     func choice(_ side: SchemaComparison.Side) -> Choice { side == .source ? source : target }
 
-    func swapSides() { (source, target) = (target, source) }
+    func swapSides() {
+        (source, target) = (target, source)
+        (sources.replaced[.source], sources.replaced[.target]) = (sources.replaced[.target], sources.replaced[.source])
+    }
 
     var isRunning: Bool { phase == .reading || phase == .comparing }
 
-    var canCompare: Bool { profile(source.profileID) != nil && profile(target.profileID) != nil && !isRunning }
+    var canCompare: Bool { side(of: source) != nil && side(of: target) != nil && !isRunning }
 
     /// Whether both sides read the same tables, as far as the profiles tell.
     var isSameTwice: Bool {
-        guard let one = profile(source.profileID), let other = profile(target.profileID), Self.place(one) == Self.place(other) else {
+        guard source.origin == target.origin else { return false }
+        if case .now = source.origin {
+            guard let one = profile(source.profileID), let other = profile(target.profileID), Self.place(one) == Self.place(other) else {
+                return false
+            }
+        } else if source.profileID != target.profileID {
             return false
         }
         guard let first = source.schema, let second = target.schema else { return true }
@@ -245,9 +272,7 @@ final class SchemaCompareModel {
     // MARK: Comparing
 
     func compare() {
-        guard canCompare, let one = profile(self.source.profileID), let other = profile(self.target.profileID) else { return }
-        let source = Side(profile: one, schema: self.source.schema, label: label(of: one))
-        let target = Side(profile: other, schema: self.target.schema, label: label(of: other))
+        guard canCompare, let source = side(of: self.source), let target = side(of: self.target) else { return }
         if comparedSides != [self.source, self.target] { (renames, declined) = ([], []) }
         comparedSides = [self.source, self.target]
         if let open = saved.first(where: { $0.id == openSavedID }), !isOf(open, source, target) { openSavedID = nil }
@@ -258,7 +283,7 @@ final class SchemaCompareModel {
         selectedID = nil
         // Before anything is opened. A saved comparison can name connections
         // that were changed since.
-        if let first = engine(of: one.id), let second = engine(of: other.id), first != second {
+        if let first = engine(of: self.source), let second = engine(of: self.target), first.family != second.family {
             let refusal = SchemaComparison.Failure.differentEngines(first, second)
             phase = .failed(SchemaCompareText.failure(refusal, source.name, target.name))
             return
@@ -274,8 +299,9 @@ final class SchemaCompareModel {
             do {
                 let snapshots = try await read(source, target, report)
                 guard turn == self.turn else { return }
-                knownSchemas[one.id, default: []].formUnion(snapshots.source.schemas)
-                knownSchemas[other.id, default: []].formUnion(snapshots.target.schemas)
+                for (side, snapshot) in [(source, snapshots.source), (target, snapshots.target)] {
+                    if let id = side.profile?.id { knownSchemas[id, default: []].formUnion(snapshot.schemas) }
+                }
                 await work(out: snapshots, source, target)
             } catch {
                 guard turn == self.turn else { return }
@@ -289,6 +315,23 @@ final class SchemaCompareModel {
     private func note(_ step: SchemaSnapshotReader.Progress, of side: SchemaComparison.Side, in turn: Int) {
         guard turn == self.turn, phase == .reading, step.done >= progress[side]?.done ?? 0 else { return }
         progress[side] = step
+    }
+
+    private func renewScript() {
+        script?.stop()
+        script = showsScript && offersScript ? outcome.flatMap { makeScript?($0) } : nil
+    }
+
+    /// Whether there is something to write, and a server to write it for.
+    var offersScript: Bool {
+        guard makeScript != nil, let outcome, outcome.writableTarget != nil else { return false }
+        return outcome.comparison.differences > 0
+    }
+
+    /// Ends what still reads, when nobody looks at the comparison any more.
+    func close() {
+        cancel()
+        script?.stop()
     }
 
     /// Stops at once, whether or not a server stops too.
@@ -317,13 +360,14 @@ final class SchemaCompareModel {
         settings.targetSchemas = target.schemas
         phase = .comparing
         let chosen = settings
+        let (one, other) = (source.read(at: snapshots.source.readAt), target.read(at: snapshots.target.readAt))
         // Of several quick changes only the last one is worked out to its end.
         self.comparing?.cancel()
         let running = Task.detached(priority: .userInitiated) { () -> Result<Outcome, any Error> in
             Result {
                 let comparison = try SchemaComparison(source: snapshots.source, target: snapshots.target, settings: chosen)
                 return Outcome(
-                    source: source, target: target, snapshots: snapshots, comparison: comparison,
+                    source: one, target: other, snapshots: snapshots, comparison: comparison,
                     rows: comparison.entries.map(Row.init), settings: chosen
                 )
             }
@@ -362,6 +406,7 @@ final class SchemaCompareModel {
     func setIgnored(_ difference: SchemaComparison.Ignorable, _ isIgnored: Bool) {
         if isIgnored { ignored.insert(difference) } else { ignored.remove(difference) }
         keepDecisions()
+        onIgnoring(ignored)
         workOutAgain()
     }
 
@@ -403,6 +448,7 @@ final class SchemaCompareModel {
         var settings = self.settings
         settings.sourceSchemas = source.schema.map { [$0] }
         settings.targetSchemas = target.schema.map { [$0] }
+        (settings.sourceRecordedAt, settings.targetRecordedAt) = (source.origin.date, target.origin.date)
         if comparedSides != [source, target] { (settings.renames, settings.declined) = ([], []) }
         store(SavedSchemaComparison(name: name, sourceProfileID: one, targetProfileID: other, settingsJSON: ""), settings)
     }
@@ -414,8 +460,11 @@ final class SchemaCompareModel {
             storageFailure = L("“\(comparison.name)” was saved by another version of BerryDB and cannot be read.")
             return
         }
-        source = Choice(profileID: comparison.sourceProfileID, schema: settings.sourceSchemas?.first)
-        target = Choice(profileID: comparison.targetProfileID, schema: settings.targetSchemas?.first)
+        func choice(_ id: UUID, _ schemas: [String]?, _ date: Date?) -> Choice {
+            Choice(profileID: id, schema: schemas?.first, origin: date.map { .recorded(at: $0) } ?? .now)
+        }
+        source = choice(comparison.sourceProfileID, settings.sourceSchemas, settings.sourceRecordedAt)
+        target = choice(comparison.targetProfileID, settings.targetSchemas, settings.targetRecordedAt)
         (ignored, renames, declined) = (settings.ignored, settings.renames, settings.declined)
         comparedSides = [source, target]
         openSavedID = comparison.id
@@ -462,8 +511,11 @@ final class SchemaCompareModel {
     }
 
     private func isOf(_ comparison: SavedSchemaComparison, _ source: Side, _ target: Side) -> Bool {
-        guard comparison.sourceProfileID == source.profile.id, comparison.targetProfileID == target.profile.id else { return false }
+        guard comparison.sourceProfileID == source.profile?.id, comparison.targetProfileID == target.profile?.id else {
+            return false
+        }
         let settings = Self.settings(of: comparison)
+        guard settings?.sourceRecordedAt == source.origin.date, settings?.targetRecordedAt == target.origin.date else { return false }
         return settings?.sourceSchemas == source.schemas && settings?.targetSchemas == target.schemas
     }
 

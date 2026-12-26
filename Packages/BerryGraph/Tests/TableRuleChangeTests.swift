@@ -83,6 +83,24 @@ struct TableRuleChangeTests {
         #expect(changes(TableRules(constraints: [known]), unread).isEmpty && changes(unread, TableRules(constraints: [known])).isEmpty)
     }
 
+    /// MariaDB tells an account with rights on the table alone of the keys and
+    /// not of the checks.
+    @Test func aKeyIsComparedWhereOnlyTheChecksAreUnknown() {
+        let check = TableRules.Constraint(name: "positive", kind: .check, definition: "total > 0")
+        func key(_ columns: String...) -> TableRules.Constraint { .init(name: "PRIMARY", kind: .primaryKey, columns: columns) }
+        let all = TableRules(constraints: [key("a"), check])
+        let partly = TableRules(constraints: [key("a")], unknown: ["checks"])
+        #expect(changes(all, partly).isEmpty && changes(partly, all).isEmpty)
+        for old in [all, partly] {
+            let found = changes(old, TableRules(constraints: [key("a", "b")], unknown: ["checks"]))
+            #expect(found.map(\.part) == [.primaryKey] && found.map(\.kind) == [.changed])
+        }
+        // As an earlier version of the app stored the same table.
+        let stored = TableRules(constraints: [key("a")], unknown: ["constraints"])
+        #expect(changes(stored, partly).isEmpty && changes(stored, all).isEmpty)
+        #expect(all.hasEveryCheck && !partly.hasEveryCheck && !stored.hasEveryCheck)
+    }
+
     @Test func partsOfIndexesAndColumnsThatChangeTheirMeaning() {
         func index(_ change: (inout TableRules.Index) -> Void) -> TableRules {
             var index = TableRules.Index(name: "i", method: "btree", isUnique: true, parts: [.init("email")])
@@ -98,6 +116,11 @@ struct TableRuleChangeTests {
         #expect(names(index { _ in }, index { $0.filter = "deleted_at IS NULL" }) == ["filter"])
         #expect(names(index { _ in }, index { $0.parts = [.init("lower(email)", isExpression: true)] }) == ["columns"])
         #expect(names(index { _ in }, index { $0.properties = ["NULLS NOT DISTINCT"] }) == ["properties"])
+        // A type that one reading does not tell was read by an earlier
+        // version of the app, or the definition has another one.
+        #expect(names(column { $0.exactType = "varchar(20)" }, column { $0.exactType = "varchar(40)" }) == ["exact_type"])
+        #expect(names(column { _ in }, column { $0.exactType = "varchar(20)" }).isEmpty)
+        #expect(names(column { $0.exactType = "varchar(20)" }, column { _ in }).isEmpty)
         // An index that is being built, or a comment.
         #expect(names(index { _ in }, index { $0.isValid = false }).isEmpty)
         // Two databases are asked for it.
@@ -138,5 +161,26 @@ struct TableRuleChangeTests {
         #expect(columns(onExpression, plain) == [nil, nil])
         #expect(columns(TableRules(), onExpression) == [nil, nil])
         #expect(columns(onExpression, TableRules()) == [nil, nil])
+    }
+
+    /// As in `TableRules.withoutTexts`.
+    @Test func aChangeGivesWhatTheRulesGive() {
+        func unique(_ definition: String, _ kind: TableRules.Constraint.Kind = .unique) -> TableRules {
+            TableRules(constraints: [.init(name: "u", kind: kind, columns: ["a"], definition: definition)])
+        }
+        func index(_ properties: [String]) -> TableRules {
+            var index = TableRules.Index(name: "i", method: "btree", isUnique: false, parts: [.init("a")])
+            index.properties = properties
+            return TableRules(indexes: [index])
+        }
+        func given(_ old: TableRules, _ new: TableRules) -> [String?] {
+            let facts = changes(old, new).map(\.withoutTexts).flatMap(\.facts)
+            return facts.flatMap { [$0.before, $0.after] }
+        }
+        #expect(given(unique("UNIQUE (a)"), unique("UNIQUE (a) DEFERRABLE")) == ["UNIQUE (a)", "UNIQUE (a) DEFERRABLE"])
+        #expect(given(unique("UNIQUE (a)"), unique("UNIQUE (a) -- why")) == [nil, nil])
+        #expect(given(unique("a > 1", .check), unique("a > 2", .check)) == [nil, nil])
+        #expect(given(index(["INVISIBLE"]), index(["IGNORED"])) == ["INVISIBLE", "IGNORED"])
+        #expect(given(index(["INVISIBLE"]), index(["COMMENT 'why'"])) == [nil, nil])
     }
 }

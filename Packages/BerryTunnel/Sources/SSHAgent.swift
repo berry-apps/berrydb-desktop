@@ -64,7 +64,7 @@ struct SSHAgentFrames {
 
 /// Reads the encodings of RFC 4251 section 5 from a message. Every read
 /// checks the length against what remains and returns nil past the end.
-private struct AgentReader {
+struct AgentReader {
     let bytes: [UInt8]
     private var offset = 0
 
@@ -82,6 +82,11 @@ private struct AgentReader {
         guard bytes.count - offset >= 4 else { return nil }
         defer { offset += 4 }
         return bytes[offset..<(offset + 4)].reduce(0) { $0 << 8 | UInt32($1) }
+    }
+
+    mutating func uint64() -> UInt64? {
+        guard let high = uint32(), let low = uint32() else { return nil }
+        return UInt64(high) << 32 | UInt64(low)
     }
 
     mutating func string() -> [UInt8]? {
@@ -121,16 +126,20 @@ enum SSHAgentSigner {
     /// other key type takes flags. nil for anything else, two hash flags at
     /// once included.
     static func algorithm(for key: SSHPrivateKey, flags: UInt32) -> String? {
-        switch key.material {
-        case .rsa:
+        algorithm(keyType: key.keyType, flags: flags)
+    }
+
+    static func algorithm(keyType: String, flags: UInt32) -> String? {
+        switch keyType {
+        case "ssh-rsa":
             switch flags {
             case 0: return "ssh-rsa"
             case rsaSHA256: return "rsa-sha2-256"
             case rsaSHA512: return "rsa-sha2-512"
             default: return nil
             }
-        case .ed25519, .ecdsa:
-            return flags == 0 ? key.keyType : nil
+        default:
+            return flags == 0 ? keyType : nil
         }
     }
 
@@ -304,16 +313,38 @@ enum SSHHostKeySignature {
 /// RSA signature, and whether a host key is the one pinned for that server.
 struct SSHAgentHop: Sendable {
     let username: String
-    let key: SSHPrivateKey
+    let identity: SSHIdentity
     /// Whether the user allowed SHA-1 `ssh-rsa` sign-in for this server
     /// (`SSHLegacyAlgorithm.rsaSHA1SignIn`). ssh asks for such a signature
     /// only when the configuration lists `ssh-rsa` for the server; the
     /// agent refuses one without the consent all the same, so a
     /// configuration that listed it by mistake still signs nothing with
     /// SHA-1.
-    var allowsSHA1SignIn = false
+    let allowsSHA1SignIn: Bool
+    /// Told how the person's agent answered, where it holds the key.
+    let outcome: SSHAgentOutcome
     /// Called with the plain host key ssh reports in `session-bind`.
     let trustsHostKey: @Sendable (SSHHostPublicKey) -> Bool
+
+    init(
+        username: String, identity: SSHIdentity, allowsSHA1SignIn: Bool = false,
+        outcome: SSHAgentOutcome = SSHAgentOutcome(), trustsHostKey: @escaping @Sendable (SSHHostPublicKey) -> Bool
+    ) {
+        self.username = username
+        self.identity = identity
+        self.allowsSHA1SignIn = allowsSHA1SignIn
+        self.outcome = outcome
+        self.trustsHostKey = trustsHostKey
+    }
+
+    init(
+        username: String, key: SSHPrivateKey, allowsSHA1SignIn: Bool = false,
+        trustsHostKey: @escaping @Sendable (SSHHostPublicKey) -> Bool
+    ) {
+        self.init(
+            username: username, identity: SSHIdentity(signer: .file(key)), allowsSHA1SignIn: allowsSHA1SignIn,
+            trustsHostKey: trustsHostKey)
+    }
 }
 
 /// One agent connection, from bytes in to bytes out, with no socket. It
@@ -325,10 +356,14 @@ final class SSHAgentSession {
     private let keyBlob: [UInt8]
     private var bound: (hostKey: [UInt8], session: [UInt8])?
     private var bindFailed = false
+    /// Becomes readable when the server closes, which ends a wait for the
+    /// person's agent.
+    private let interrupt: Int32
 
-    init(hop: SSHAgentHop) {
+    init(hop: SSHAgentHop, interrupt: Int32 = -1) {
         self.hop = hop
-        self.keyBlob = hop.key.publicKeyBlob
+        self.interrupt = interrupt
+        self.keyBlob = hop.identity.publicKeyBlob
     }
 
     /// The reply to `message`, a message type and its contents.
@@ -379,10 +414,10 @@ final class SSHAgentSession {
         guard let bound, !bindFailed,
               let blob = reader.string(), let data = reader.string(), let flags = reader.uint32(), reader.isAtEnd,
               blob == keyBlob,
-              let algorithm = SSHAgentSigner.algorithm(for: hop.key, flags: flags),
-              algorithm != "ssh-rsa" || hop.allowsSHA1SignIn,
+              let algorithm = SSHAgentSigner.algorithm(keyType: hop.identity.keyType, flags: flags),
+              algorithm != "ssh-rsa" || (hop.allowsSHA1SignIn && hop.identity.canSignWithSHA1),
               let method = userauthMethod(of: data, algorithm: algorithm, bound: bound),
-              let signature = try? SSHAgentSigner.signature(of: data, with: hop.key, flags: flags)
+              let signature = signed(data, flags: flags, algorithm: algorithm)
         else {
             tunnelTrace("ssh agent: refused a sign request")
             return nil
@@ -391,11 +426,27 @@ final class SSHAgentSession {
         return [SSHAgentMessage.signResponse] + SSHWire.string(signature)
     }
 
+    private func signed(_ data: [UInt8], flags: UInt32, algorithm: String) -> [UInt8]? {
+        switch hop.identity.signer {
+        case .file(let key):
+            return try? SSHAgentSigner.signature(of: data, with: key, flags: flags)
+        case .agent(let key):
+            return hop.outcome.recording {
+                try key.signature(of: data, flags: flags, algorithm: algorithm, interrupt: interrupt)
+            }
+        }
+    }
+
     /// The method of `data` when it is the `SSH_MSG_USERAUTH_REQUEST` ssh
     /// signs to sign in with this hop's key (RFC 4252 section 7), nil
     /// otherwise: string session identifier, byte 50, string user name,
     /// string "ssh-connection", string method, boolean TRUE, string
-    /// algorithm, string key blob. The method is "publickey", or
+    /// algorithm, string key blob. With a certificate the last two are the
+    /// certificate's, though ssh asks for the signature with the plain key
+    /// (`sign_and_send_pubkey()` in sshconnect2.c of OpenSSH 9.8p1 and
+    /// 10.6p1), and a request that names the plain key itself, which ssh
+    /// tries after a refused certificate, is not signed.
+    /// The method is "publickey", or
     /// "publickey-hostbound-v00@openssh.com",
     /// which ssh prefers when the server offers it and which adds the
     /// server's host key (section 3.1 of PROTOCOL of OpenSSH 10.6p1, and
@@ -404,11 +455,14 @@ final class SSHAgentSession {
     private func userauthMethod(
         of data: [UInt8], algorithm: String, bound: (hostKey: [UInt8], session: [UInt8])
     ) -> String? {
+        let certificate = hop.identity.certificate
+        let signInAlgorithm = certificate == nil ? algorithm : algorithm + SSHCertificate.suffix
+        let signInKey = certificate?.blob ?? keyBlob
         var reader = AgentReader(data)
         guard reader.string() == bound.session, reader.byte() == 50,
               reader.string() == Array(hop.username.utf8), reader.name() == "ssh-connection",
               let method = reader.name(), reader.byte() == 1,
-              reader.name() == algorithm, reader.string() == keyBlob
+              reader.name() == signInAlgorithm, reader.string() == signInKey
         else { return nil }
         switch method {
         case "publickey":
@@ -672,7 +726,7 @@ final class SSHAgentServer: @unchecked Sendable {
 
     private func serve(_ connection: Int32, hop: SSHAgentHop) {
         defer { finish(connection) }
-        let session = SSHAgentSession(hop: hop)
+        let session = SSHAgentSession(hop: hop, interrupt: wake.read)
         var frames = SSHAgentFrames()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while waitReadable(connection, timeout: Self.idleTimeout) {

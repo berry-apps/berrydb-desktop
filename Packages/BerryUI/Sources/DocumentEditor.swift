@@ -754,6 +754,10 @@ final class DocumentEditor: Identifiable {
         let edit: DocumentEdit
         let lines: [ReviewLine]
         let command: String
+        /// The document the edit was made on; nil for a new one.
+        fileprivate let base: BerryDocument?
+        /// Whether `base` is a version that the edit was compared with.
+        fileprivate let wasCompared: Bool
         fileprivate(set) var level: DangerLevel
     }
 
@@ -799,34 +803,56 @@ final class DocumentEditor: Identifiable {
     /// Versions of one value, each in one line. Long ones start `lead`
     /// characters before the place where they differ, which can be past the
     /// `room` that a line has.
-    nonisolated private static func compared(
+    nonisolated static func compared(
         _ values: [BerryDocument?], kind: DataSourceKind, room: Int, lead: Int
     ) -> [String?] {
         let texts = values.map { value in value.map { written($0, kind: kind) } }
+        let excerpts: [BinaryExcerpt?] = values.map { value in value.flatMap { BinaryExcerpt($0) } }
+        let files = excerpts.compactMap { $0 }
+        // The first bytes name the format of a file, which two files can
+        // share, and `written` holds no more than the start of a large one.
+        // Beside two files there is at most one other value, such as a null.
+        if files.count > 1 {
+            let isLong = files.contains { 2 * $0.bytes.count > room }
+            let shown = fromDifference(excerpts, common: { BinaryExcerpt.commonCount($0) }) { file, place in
+                file.text(from: isLong ? max(place - lead / 2, 0) : 0, room: room)
+            }
+            return zip(shown, texts).map { file, text -> String? in
+                file ?? text.map { line(.string($0)) }
+            }
+        }
         func common(_ texts: [String]) -> Int {
             guard let first = texts.first, texts.contains(where: { $0 != first }) else { return 0 }
             return texts.dropFirst().reduce(first) { $0.commonPrefix(with: $1, options: .literal) }.count
         }
-        let present = texts.compactMap { $0 }
-        let isLong = present.contains { $0.utf8.count > room }
-        func shown(_ text: String, from place: Int) -> String {
+        let isLong = texts.contains { text in (text?.utf8.count ?? 0) > room }
+        return fromDifference(texts, common: common) { text, place in
             guard isLong, place > lead else { return line(.string(text)) }
             return "…" + line(.string(String(text.dropFirst(place - lead))))
         }
-        let place = common(present)
-        var lines = texts.map { text in text.map { shown($0, from: place) } }
+    }
+
+    /// Each of `values` as `shown` writes it from the place on that `common`
+    /// finds, up to which they are alike.
+    nonisolated private static func fromDifference<Value: Equatable>(
+        _ values: [Value?], common: ([Value]) -> Int, shown: (Value, Int) -> String
+    ) -> [String?] {
+        let place = common(values.compactMap { $0 })
+        var lines = values.map { value in value.map { shown($0, place) } }
         // One that leaves the others later still has to look different.
-        for index in texts.indices {
-            guard let text = texts[index] else { continue }
-            let twin = texts.indices.first { $0 < index && lines[$0] == lines[index] && texts[$0] != text }
-            if let twin, let other = texts[twin] { lines[index] = shown(text, from: common([other, text])) }
+        for index in values.indices {
+            guard let value = values[index] else { continue }
+            let twin = values.indices.first { $0 < index && lines[$0] == lines[index] && values[$0] != value }
+            if let twin, let other = values[twin] { lines[index] = shown(value, common([other, value])) }
         }
         return lines
     }
 
     /// `value` as a whole. The fields of plain JSON stand in one order, so
-    /// that two versions differ only where their values do.
-    nonisolated private static func written(_ value: BerryDocument, kind: DataSourceKind) -> String {
+    /// that two versions differ only where their values do. Of a file no more
+    /// is written than the sheet shows of any value.
+    nonisolated static func written(_ value: BerryDocument, kind: DataSourceKind) -> String {
+        if let file = BinaryExcerpt(value) { return file.text(room: ReviewedStatementText.longest) }
         switch value {
         case .object, .array, .vector: break
         default: return value.gridCellString
@@ -855,29 +881,43 @@ final class DocumentEditor: Identifiable {
     /// Shows what a save would send. With nothing changed there is nothing
     /// to save, and the sheet can close.
     func startReview(on session: DataSourceSession?) {
-        guard canWrite, !isSaving, !isDeleted, input == nil, takeValue(), mode == .fields || readText() else { return }
+        guard canWrite, !isSaving, !isComparing, !isDeleted, input == nil, takeValue(), mode == .fields || readText()
+        else { return }
         guard let session else {
             message = L("No connection")
             return
         }
         message = nil
         do {
-            guard let edit = try collection.edit(document, of: opened) else {
+            guard let edit = try collection.edit(document, of: opened, routing: routing) else {
                 isFinished = true
                 return
             }
-            typedName = ""
-            let changes = edit.changes + edit.vectors
-            let lines = changes.map { ReviewLine($0, kind: kind, isNewPoint: isNew && kind == .vector) }
-            review = Review(
-                edit: edit, lines: lines, command: DataSourceCommandPreview.render(edit.command, kind: kind),
-                level: DataSourceWriteGate.question(for: edit.command, on: session)
-            )
+            // Edited further after it was compared: what was chosen still
+            // holds for the other fields.
+            if let conflict {
+                isComparing = true
+                isReading = true
+                comparing = Task { await compare(with: conflict.comparison.server, readAt: conflict.readAt) }
+                return
+            }
+            showReview(of: edit, on: opened, wasCompared: false, session)
         } catch {
             message = error.localizedDescription
         }
     }
 
+    private func showReview(of edit: DocumentEdit, on base: BerryDocument?, wasCompared: Bool, _ session: DataSourceSession) {
+        typedName = ""
+        let changes = edit.changes + edit.vectors
+        let lines = changes.map { ReviewLine($0, kind: kind, isNewPoint: isNew && kind == .vector) }
+        review = Review(
+            edit: edit, lines: lines, command: DataSourceCommandPreview.render(edit.command, kind: kind),
+            base: base, wasCompared: wasCompared, level: DataSourceWriteGate.question(for: edit.command, on: session)
+        )
+    }
+
+    /// Back to where the review was asked for: the document, or the choices.
     func endReview() {
         guard !isSaving else { return }
         review = nil
@@ -896,9 +936,20 @@ final class DocumentEditor: Identifiable {
         guard canSave, let session, let review else { return }
         isSaving = true
         message = nil
-        let answer = ReviewAnswer(level: review.level, typedName: typedName)
-        let result = await collection.save(review.edit, of: opened) { await write($0, answer) }
-        isSaving = false
+        var answer: any WritePrompter = ReviewAnswer(level: review.level, typedName: typedName)
+        // macOS can wait long for the owner, and no write of Qdrant asks for
+        // the old values.
+        if kind == .vector, session.protection.asksForOwner {
+            answer = ComparingPrompter(prompter: answer, note: nil) { [collection] in
+                await collection.isAsFound(review.edit, of: review.base, wasCompared: review.wasCompared)
+            }
+        }
+        let result = await collection.save(
+            review.edit, of: review.base, wasCompared: review.wasCompared, asksOwner: session.protection.asksForOwner
+        ) { [answer] in
+            await write($0, answer)
+        }
+        defer { isSaving = false }
         switch result {
         case .saved: isFinished = true
         case .refused(let reason):
@@ -907,109 +958,165 @@ final class DocumentEditor: Identifiable {
             let level = DataSourceWriteGate.question(for: review.edit.command, on: session)
             message = level == review.level ? reason : L("This connection asks for something else now, so nothing was saved. Read what it asks and save again.")
             self.review?.level = level
-        case .changedMeanwhile(let theirs):
-            conflict = Conflict(review.edit, of: opened ?? .null, edited: document, theirs: theirs, kind: kind)
+        case .changedMeanwhile(let server):
+            await compare(with: server, readAt: Date())
+            guard conflict?.hasOnlyOwnChanges == true else {
+                // With a field to choose, that one says it.
+                if review.wasCompared, let base = review.base, conflict?.openCount == 0 {
+                    message = Self.reasonToCompareAgain(review.edit.changesToReplaced(from: base, to: server, kind: kind))
+                }
+                return
+            }
+            showReviewOfChoices(on: session)
+            if self.review != nil {
+                message = L("The server has the fields of this document in another order now, so nothing was saved. Look at the request once more and save again.")
+            }
         case .deletedMeanwhile: isDeleted = true
         }
     }
 
-    // MARK: Another version on the server
-
-    /// The version somebody else saved since the document was opened.
-    struct Conflict {
-        /// A field that differs between two of the versions.
-        struct Field {
-            let name: String
-            let opened: BerryDocument?
-            let theirs: BerryDocument?
-            let mine: BerryDocument?
-            /// The three in this order, each in one line of a narrow column.
-            /// Nil where there is no field.
-            let lines: [String?]
-
-            init(name: String, opened: BerryDocument?, theirs: BerryDocument?, mine: BerryDocument?, kind: DataSourceKind) {
-                self.name = name
-                self.opened = opened
-                self.theirs = theirs
-                self.mine = mine
-                let values = [opened, theirs, mine]
-                let texts = DocumentEditor.compared(values, kind: kind, room: 40, lead: 15)
-                let types = values.map { value -> String? in
-                    guard let value else { return nil }
-                    // The same vector comes out of a text as a list.
-                    if case .vector = value { return DocumentValueType.array.title(for: kind) }
-                    return DocumentValueType.title(of: value, kind: kind)
-                }
-                // The number 5 and the text "5" are written alike.
-                let isAlike = texts.indices.contains { one in
-                    texts.indices.contains { texts[$0] == texts[one] && types[$0] != types[one] }
-                }
-                lines = isAlike ? zip(texts, types).map { text, type in text.map { "\($0) (\(type ?? ""))" } } : texts
-            }
+    /// Why a save of the choices stopped while each of them still holds:
+    /// `changes` were made on the server beside an edit, in a value that is
+    /// replaced as a whole. Without this the same choices come back and
+    /// nothing tells why.
+    private static func reasonToCompareAgain(_ changes: [DocumentChange]) -> String {
+        guard !changes.isEmpty else {
+            return L("The document on the server is no longer as it was compared, so this save was stopped. Your choices stay. Review and save again.")
         }
-
-        let theirs: BerryDocument
-        let fields: [Field]
-        /// Their version with the changes made here; nil when it has no place
-        /// for one of them.
-        let merged: BerryDocument?
-
-        init(_ edit: DocumentEdit, of opened: BerryDocument, edited: BerryDocument, theirs: BerryDocument, kind: DataSourceKind) {
-            self.theirs = theirs
-            merged = edit.applied(to: theirs, from: opened, kind: kind)
-            let old = DocumentEdit.fields(of: opened, kind: kind), new = DocumentEdit.fields(of: theirs, kind: kind)
-            let mine = DocumentEdit.fields(of: edited, kind: kind)
-            // A list whose items may have moved is shown as a whole: at one
-            // position the versions would show different items.
-            var paths: [[String]] = edit.changes.map { DocumentEdit.certainPath($0.path, from: old, in: new, kind: kind) }
-            paths += DocumentDifference(from: old, to: new, kind: kind).changes.map { $0.path }
-            var shown: [[String]] = []
-            var fields: [Field] = []
-            for path in paths where !shown.contains(where: { path.starts(with: $0) }) {
-                shown.append(path)
-                let name = path.isEmpty ? L("The whole document") : DocumentChange(path: path, old: nil, new: nil).name
-                fields.append(Field(
-                    name: name, opened: old.value(at: path), theirs: new.value(at: path), mine: mine.value(at: path), kind: kind
-                ))
-            }
-            if !edit.vectors.isEmpty {
-                let own = Set(edit.vectors.map(\.path))
-                let others = DocumentEdit.vectorChanges(from: opened, to: theirs).filter { !own.contains($0.path) }
-                for vector in edit.vectors + others {
-                    let versions = [opened, theirs, edited].map { DocumentEdit.vector(at: vector.path, of: $0) }
-                    fields.append(Field(name: vector.name, opened: versions[0], theirs: versions[1], mine: versions[2], kind: kind))
-                }
-            }
-            self.fields = fields
-        }
+        var names = changes.prefix(3).map(\.name).joined(separator: ", ")
+        if changes.count > 3 { names += ", …" }
+        return L("Changed on the server once more: \(names). Your save would replace this as well, so it was stopped. Your choices stay. Review and save again.")
     }
 
-    private(set) var conflict: Conflict?
-    /// Whether the document is gone. It is not made again: whoever deleted it
-    /// had a reason.
+    // MARK: Another version on the server
+
+    /// The versions and what was chosen between them. It stays until
+    /// the document is saved, also while it is edited further.
+    var conflict: DocumentConflict?
+    /// Whether the versions are shown and not the document.
+    private(set) var isComparing = false
+    /// Whether the server is asked or the versions are being compared.
+    private(set) var isReading = false
+    /// How far the choices are, once there is a comparison to say it of. A
+    /// message comes first, and the sheet says that one.
+    var progressToSay: String? {
+        guard isComparing, !isReading, review == nil, message == nil else { return nil }
+        return conflict?.progress
+    }
+    /// Makes the comparison that `startReview` asked for.
+    @ObservationIgnored private(set) var comparing: Task<Void, Never>?
+    /// Asks whether the edits may go, when the server's value was chosen for
+    /// each of them.
+    var asksToDiscard = false
+    /// Whether the document is gone. A save does not make it again, since
+    /// there was a reason to delete it.
     private(set) var isDeleted = false
+    /// What a deleted document of Elasticsearch was saved with.
+    @ObservationIgnored private var routing: String?
+
+    private func compare(with server: BerryDocument, readAt: Date) async {
+        guard let opened else { return }
+        let mine = document, store = kind, earlier = conflict?.comparison
+        review = nil
+        message = nil
+        isComparing = true
+        isReading = true
+        conflict = await Task.detached {
+            DocumentConflict(opened: opened, server: server, mine: mine, kind: store, readAt: readAt, earlier: earlier)
+        }.value
+        isReading = false
+    }
+
+    /// Reads the version on the server once more, for a comparison that was
+    /// open for a while.
+    func readAgain() async {
+        guard !isSaving, !isReading, isComparing, conflict != nil, let opened else { return }
+        isReading = true
+        message = nil
+        let found = await collection.current(opened)
+        isReading = false
+        switch found {
+        case .changedMeanwhile(let server): await compare(with: server, readAt: Date())
+        case .deletedMeanwhile: isDeleted = true
+        case .refused(let reason): message = reason
+        case .saved: break
+        }
+    }
 
     /// Goes back to the edited document, which still belongs to the version
     /// that was opened.
     func keepEditing() {
+        guard !isSaving, !isReading else { return }
+        isComparing = false
+        review = nil
+        message = nil
+    }
+
+    /// Shows what a save of the choices would send.
+    func reviewChoices(on session: DataSourceSession?) {
+        guard canWrite, !isSaving, !isReading, conflict?.openCount == 0 else { return }
+        guard let session else {
+            message = L("No connection")
+            return
+        }
+        showReviewOfChoices(on: session)
+    }
+
+    private func showReviewOfChoices(on session: DataSourceSession) {
+        guard let conflict else { return }
+        let comparison = conflict.comparison
+        message = nil
+        guard let merged = comparison.merged() else {
+            message = L("The choices do not fit together, because a field that holds one of them is no longer there. Choose the server’s value for that field, or keep editing.")
+            return
+        }
+        do {
+            guard let edit = try collection.edit(merged, of: comparison.server) else {
+                if conflict.dropsEdits { asksToDiscard = true } else { takeServer() }
+                return
+            }
+            showReview(of: edit, on: comparison.server, wasCompared: true, session)
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    /// Shows the document as it is on the server, without the edits.
+    func takeServer() {
+        guard !isSaving, !isReading, let conflict else { return }
+        startOver(from: conflict.comparison.server)
+    }
+
+    /// Makes the sheet the one of a new document, with the edited version and
+    /// the id of the deleted one, and shows what an insert would send.
+    func insertAsNew(on session: DataSourceSession?) {
+        guard isDeleted, canWrite, let opened else { return }
+        if kind == .search { routing = ElasticsearchDocumentID(opened)?.routing }
+        let new = Self.asNew(document, kind: kind)
+        self.opened = nil
+        isDeleted = false
+        isComparing = false
         conflict = nil
         review = nil
-    }
-
-    func takeTheirs() {
-        guard let conflict else { return }
-        startOver(from: conflict.theirs)
-    }
-
-    /// Makes the same changes to the version of the server. They are reviewed
-    /// again, since they now stand beside other values.
-    func applyToTheirs(on session: DataSourceSession?) {
-        guard let conflict, let merged = conflict.merged else { return }
-        startOver(from: conflict.theirs)
-        let fresh = Self.version(of: merged, isNew: false, kind: kind, revision: 0)
-        take(L("Apply My Changes"), fresh.document, size: Self.countAll(merged), open: fresh.open, selection: nil)
+        history = UndoHistory()
+        lastRevision += 1
+        version = Self.version(of: new, isNew: true, kind: kind, revision: lastRevision)
         if mode == .text { takeText() }
         startReview(on: session)
+    }
+
+    /// A document in the form in which a new one is written: without what the
+    /// server adds, and in Elasticsearch with the fields beside the `_id`.
+    private static func asNew(_ document: BerryDocument, kind: DataSourceKind) -> BerryDocument {
+        switch kind {
+        case .document: return document
+        case .search:
+            guard case .object(let fields) = DocumentEdit.fields(of: document, kind: kind) else { return document }
+            return .object([("_id", document["_id"] ?? .null)] + fields)
+        case .vector:
+            guard case .object(let parts) = document else { return document }
+            return .object(parts.filter { ["id", "vector", "payload"].contains($0.0) })
+        }
     }
 
     /// The versions before belong to another document on the server: going
@@ -1017,6 +1124,7 @@ final class DocumentEditor: Identifiable {
     private func startOver(from stored: BerryDocument) {
         opened = stored
         conflict = nil
+        isComparing = false
         review = nil
         message = nil
         history = UndoHistory()

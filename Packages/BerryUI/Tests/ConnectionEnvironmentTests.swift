@@ -199,8 +199,8 @@ struct ConnectionEnvironmentPictures {
         var profile = ConnectionProfile(driverID: "postgres", name: "Shop", host: "db.example")
         profile.environment = label
         return ConnectionSheet(
-            profile: profile, availableDrivers: [.postgres], onTest: { _ in ConnectionTestReport(steps: [], errorMessage: nil) },
-            onSave: { _, _ in }, tab: .advanced
+            profile: profile, availableDrivers: [.postgres], onTest: { _, _ in ConnectionTestReport(steps: [], errorMessage: nil) },
+            onSave: { _, _ in true }, tab: .advanced
         )
     }
 

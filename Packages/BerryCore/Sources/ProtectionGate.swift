@@ -58,6 +58,7 @@ public struct ProtectionPolicy: Equatable, Sendable {
         environment == earlier.environment && protection.confirmation <= earlier.protection.confirmation
             && (earlier.asksBeforeSoftDeletions || !asksBeforeSoftDeletions)
             && (earlier.asksBeforeScripts || !asksBeforeScripts)
+            && (earlier.protection.asksForOwner || !protection.asksForOwner)
     }
 }
 
@@ -329,6 +330,9 @@ public struct WritePrompt: Sendable {
     public internal(set) var externalTool: ExternalToolRun?
     /// What reading ahead in the file found; nil when nothing was counted.
     public internal(set) var estimate: WriteEstimate?
+    /// What else the person has to know before answering, added by the
+    /// surface that asks. The gate does not read it.
+    public var note: String?
     /// The values the statements run with, which their text does not show.
     public private(set) var parameters: [TypedParameter] = []
     /// The counts after `GO`, each once.
@@ -361,10 +365,15 @@ public protocol WritePrompter: Sendable {
     /// Says why a request on a connection in read-only mode was refused
     /// without a question.
     func explain(_ refusal: ReadOnlyRefusal, on target: WriteTarget) async
+    /// Asked last, once the prompt was approved and macOS has confirmed the
+    /// owner of the Mac where the connection needs that. Both can take long.
+    /// False takes the approval back.
+    func stillApproves(_ prompt: WritePrompt) async -> Bool
 }
 
 extension WritePrompter {
     public func explain(_ refusal: ReadOnlyRefusal, on target: WriteTarget) async {}
+    public func stillApproves(_ prompt: WritePrompt) async -> Bool { true }
 }
 
 /// Proof that a write was approved, for the session it was approved on.
@@ -593,6 +602,9 @@ extension ProtectionGate {
             ? .confirm(reason) : .typedConfirm(objectName: target.confirmationName, reason: reason)
     }
 
+    /// Every question of the gate is asked here. Where the connection needs
+    /// the owner of the Mac, macOS asks for them last, once the request was
+    /// shown and confirmed.
     static func approves(_ prompt: WritePrompt, policy: ProtectionPolicy, presenter: (any WritePrompter)?) async -> Bool {
         if prompt.level == .safe { return true }
         if let name = prompt.expectedTypedName, name.isEmpty { return false }
@@ -605,8 +617,11 @@ extension ProtectionGate {
         case .declined:
             return false
         case .approved(let typed):
-            guard let expected = prompt.expectedTypedName else { return true }
-            return typed == expected
+            if let expected = prompt.expectedTypedName, typed != expected { return false }
+            if policy.protection.asksForOwner {
+                guard await OwnerAuthentication.confirms(OwnerQuestion(prompt)) else { return false }
+            }
+            return await presenter.stillApproves(prompt)
         }
     }
 }

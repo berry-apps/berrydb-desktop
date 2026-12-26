@@ -45,6 +45,56 @@ struct MongoDocumentEditTests {
         #expect(nested.update == #"{"$set":{"a.b.d":5},"$unset":{"a.b.e":""}}"#)
     }
 
+    /// What stands beside the field in its object is not written, so it can
+    /// have changed. A list in place of the object could look the same to the
+    /// path.
+    @Test func onlyTheReplacedPartOfAnObjectMustStillHold() throws {
+        let isObject = #"{"$eq":[{"$type":"$a"},"object"]}"#
+        let changed = try #require(try edit(#"{"_id":1,"a":{"b":1,"c":1}}"#, #"{"_id":1,"a":{"b":2,"c":1}}"#))
+        #expect(changed.filter == #"{"_id":1,"$expr":{"$and":[\#(isObject),{"$eq":["$a.b",{"$literal":1}]}]}}"#)
+        let added = try #require(try edit(#"{"_id":1,"a":{"c":1}}"#, #"{"_id":1,"a":{"c":1,"d":2}}"#))
+        #expect(added.filter == #"{"_id":1,"a.d":{"$exists":false},"$expr":{"$and":[\#(isObject)]}}"#)
+        // The parent is asked for once, and a list as a whole.
+        let two = try #require(try edit(#"{"_id":1,"a":{"b":1,"l":[1,2]}}"#, #"{"_id":1,"a":{"b":2,"l":[8,9]}}"#))
+        #expect(two.update == #"{"$set":{"a.b":2,"a.l.0":8,"a.l.1":9}}"#)
+        #expect(two.filter == #"{"_id":1,"$expr":{"$and":[\#(isObject),{"$eq":["$a.b",{"$literal":1}]},"#
+            + #"{"$eq":["$a.l",{"$literal":[1,2]}]}]}}"#)
+    }
+
+    /// A list further out makes a list of the path to the parent, so the
+    /// parent alone tells.
+    @Test func aListInPlaceOfAnOuterObjectIsNoMatch() throws {
+        let opened = #"{"_id":1,"a":{"b":{"c":["x"]}}}"#, mine = #"{"_id":1,"a":{"b":{"c":["y"]}}}"#
+        let change = try #require(try edit(opened, mine))
+        #expect(change.filter == #"{"_id":1,"$expr":{"$and":[{"$eq":[{"$type":"$a.b"},"object"]},"#
+            + #"{"$eq":["$a.b.c",{"$literal":["x"]}]}]}}"#)
+        let made = try #require(try DocumentEdit(
+            of: ExtendedJSON.parse(opened), to: ExtendedJSON.parse(mine), in: "c", kind: .document
+        ))
+        for (stored, isFree) in [(#"{"_id":1,"a":[{"b":{"c":["x"]}}]}"#, false), (#"{"_id":1,"a":{"b":{"c":["x"],"d":1}}}"#, true)] {
+            let now = try ExtendedJSON.parse(stored)
+            #expect(try made.replacesTheSame(in: now, as: ExtendedJSON.parse(opened), kind: .document) == isFree)
+        }
+    }
+
+    /// A name that no path can say takes writes of whole fields, for the other
+    /// changes of the edit as well.
+    @Test func anOddNameMakesEveryChangedFieldHoldAsAWhole() throws {
+        let change = try #require(try edit(
+            #"{"_id":1,"a":{"b":1,"c":1},"$x":1}"#, #"{"_id":1,"a":{"b":2,"c":1},"$x":2}"#
+        ))
+        #expect(change.filter == #"{"_id":1,"$expr":{"$and":[{"$eq":["$a",{"$literal":{"b":1,"c":1}}]},"#
+            + #"{"$eq":[{"$getField":{"$literal":"$x"}},{"$literal":1}]}]}}"#)
+    }
+
+    /// Two names that `String` takes for one are two fields to the server.
+    @Test func listsWithNamesThatLookAlikeAreBothAskedFor() throws {
+        let change = try #require(try edit(
+            "{\"_id\":1,\"e\u{301}\":[1],\"\u{E9}\":[2]}", "{\"_id\":1,\"e\u{301}\":[3],\"\u{E9}\":[4]}"
+        ))
+        #expect(change.filter.contains(#"{"$literal":[1]}"#) && change.filter.contains(#"{"$literal":[2]}"#))
+    }
+
     /// A collection that ignores case would still find "ann" where there is
     /// "ANN" by now.
     @Test func textsAreComparedExactly() throws {

@@ -1,11 +1,12 @@
 import AppKit
-import BerryCore
 import BerryDataSourceKit
 import BerryDriverKit
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
 
+@testable import BerryCore
 @testable import BerryUI
 
 /// A store that holds one document and records what is written.
@@ -19,15 +20,30 @@ private actor OneDocumentConnection: DataSourceConnection {
         var errorDescription: String? { "Document failed validation" }
     }
 
+    private final class Box: @unchecked Sendable {
+        private let lock = NSLock()
+        private var document: BerryDocument?
+
+        init(_ document: BerryDocument?) { self.document = document }
+
+        var current: BerryDocument? {
+            get { lock.withLock { document } }
+            set { lock.withLock { document = newValue } }
+        }
+    }
+
     nonisolated let id = UUID()
-    private nonisolated let stored: BerryDocument?
+    private nonisolated let stored: Box
     /// How many documents an update finds.
     private let affected: Int
     private let refuses: Bool
+    /// Whether the answer to a write is lost with an SSH tunnel.
+    private let losesAnswers: Bool
     private(set) var writes: [DataSourceChangeSet] = []
 
-    init(stored: BerryDocument?, affected: Int = 1, refuses: Bool = false) {
-        self.stored = stored
+    init(stored: BerryDocument?, affected: Int = 1, refuses: Bool = false, losesAnswers: Bool = false) {
+        self.losesAnswers = losesAnswers
+        self.stored = Box(stored)
         self.affected = affected
         self.refuses = refuses
     }
@@ -36,7 +52,7 @@ private actor OneDocumentConnection: DataSourceConnection {
     func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws {}
 
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
-        let documents = stored.map { [$0] } ?? []
+        let documents = stored.current.map { [$0] } ?? []
         return AsyncThrowingStream { continuation in
             if !documents.isEmpty { continuation.yield(.items(documents)) }
             continuation.yield(.complete(DataSourceStats(itemsReturned: documents.count, duration: .zero)))
@@ -44,8 +60,12 @@ private actor OneDocumentConnection: DataSourceConnection {
         }
     }
 
+    /// Somebody else changes the document.
+    nonisolated func put(_ document: BerryDocument?) { stored.current = document }
+
     func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
         if refuses { throw Refused() }
+        if losesAnswers { throw DriverError.writeOutcomeUnknown }
         writes.append(change)
         return DataSourceWriteResult(affectedCount: affected)
     }
@@ -509,12 +529,10 @@ struct DocumentEditorTests {
         #expect((line.old?.text.count ?? 0) < 100)
     }
 
-    /// On production the question stands in the sheet, and nobody is asked a
-    /// second time.
     /// Two lists of the same length, or two texts that start alike, are not
     /// shown as if nothing had changed.
     @Test(arguments: [DataSourceKind.document, .vector])
-    func versionsThatDifferLookDifferent(kind: DataSourceKind) throws {
+    func versionsThatDifferLookDifferent(kind: DataSourceKind) {
         func list(_ last: Int64) -> BerryDocument {
             .array((0..<300).map { .object([("n", .int($0)), ("price", .int(1))]) } + [.int(last)])
         }
@@ -523,43 +541,30 @@ struct DocumentEditorTests {
             [list(1), list(2), list(3)], [list(1), list(1), list(2)],
             [.string(start + "x"), .string(start + "y"), .string(start + "x" + start + "z")],
             [.vector([1, 0]), .vector([0, 1]), .vector([1, 1])], [.array([.int(1), .int(2)]), .array([.int(2), .int(1)]), nil],
-            // Written alike, but of another type.
-            [.int(5), .string("5"), .int(5)], [.bool(true), .string("true"), nil], [.array([.int(1)]), .string("[1]"), .int(1)],
         ]
         for versions in cases {
-            let field = DocumentEditor.Conflict.Field(
-                name: "x", opened: versions[0], theirs: versions[1], mine: versions[2], kind: kind
-            )
+            let lines = DocumentEditor.compared(versions, kind: kind, room: 120, lead: 30)
             for one in 0..<3 {
                 for other in 0..<one {
-                    #expect((field.lines[one] == field.lines[other]) == (versions[one] == versions[other]), "\(field.lines)")
+                    #expect((lines[one] == lines[other]) == (versions[one] == versions[other]), "\(lines)")
                 }
             }
         }
-        #expect(DocumentEditor.Conflict.Field(name: "x", opened: list(1), theirs: list(2), mine: nil, kind: kind).lines[0]?.hasPrefix("…") == true)
+        let long = DocumentEditor.compared([list(1), list(2), nil], kind: kind, room: 120, lead: 30)
+        #expect(long[0]?.hasPrefix("…") == true)
         let line = DocumentEditor.ReviewLine(DocumentChange(path: ["x"], old: list(1), new: list(2)), kind: kind)
         #expect(line.old?.text.hasSuffix(",1]") == true && line.new?.text.hasSuffix(",2]") == true)
-    }
-
-    @Test func aTypeStandsOnlyBesideValuesThatLookTheSame() {
-        func lines(_ opened: BerryDocument, _ theirs: BerryDocument) -> [String?] {
-            DocumentEditor.Conflict.Field(name: "x", opened: opened, theirs: theirs, mine: nil, kind: .search).lines
-        }
-        #expect(lines(.int(5), .int(6)) == ["5", "6", nil])
-        #expect(lines(.int(5), .string("6")) == ["5", "6", nil])
-        #expect(lines(.int(5), .string("5"))[0]?.hasPrefix("5 (") == true)
-        // One read from the server and one from a text.
-        let vectors = lines(.vector([1, 2]), .array([.int(1), .int(2)]))
-        #expect(vectors[0] == vectors[1] && vectors[0]?.contains("(") == false)
     }
 
     /// Plain JSON has no order of its fields to tell apart.
     @Test func theOrderOfJSONFieldsIsNoDifference() {
         let one = BerryDocument.object([("a", .int(1)), ("b", .int(2))]), other = BerryDocument.object([("b", .int(2)), ("a", .int(1))])
-        let field = DocumentEditor.Conflict.Field(name: "x", opened: one, theirs: other, mine: nil, kind: .search)
-        #expect(field.lines[0] == field.lines[1] && field.lines[2] == nil)
+        let lines = DocumentEditor.compared([one, other, nil], kind: .search, room: 120, lead: 30)
+        #expect(lines[0] == lines[1] && lines[2] == nil)
     }
 
+    /// On production the question stands in the sheet, and nobody is asked a
+    /// second time.
     @Test func theQuestionOfTheConnectionIsAskedInTheReview() async throws {
         let connection = OneDocumentConnection(stored: Self.everyType)
         let session = GateTestSessions.dataSource(connection, isProduction: true)
@@ -653,29 +658,125 @@ struct DocumentEditorTests {
     @Test func aConflictShowsAllVersionsAndWritesNothingMore() async throws {
         let (editor, connection, session) = try await conflicted()
         let conflict = try #require(editor.conflict)
-        #expect(!editor.isFinished)
-        #expect(conflict.fields.map(\.name) == ["name", "last"])
-        #expect(conflict.fields[0].opened == .string("ann"))
-        #expect(conflict.fields[0].theirs == .string("eve"))
-        #expect(conflict.fields[0].mine == .string("bob"))
-        #expect(conflict.fields[1].theirs == .int(9) && conflict.fields[1].mine == .int(0))
+        #expect(!editor.isFinished && editor.isComparing && editor.review == nil)
+        #expect(conflict.decisions.map(\.name) == ["name"] && conflict.others.map(\.name) == ["last"])
+        #expect(conflict.decisions[0].texts == DocumentConflict.Texts(opened: "ann", server: "eve", mine: "bob"))
+        #expect(conflict.others[0].texts.server == "9")
 
-        editor.applyToTheirs(on: session)
-        // The change is reviewed again, beside the other's.
+        // Nothing goes on before it is chosen.
+        editor.reviewChoices(on: session)
+        #expect(editor.review == nil)
+        editor.conflict?.choose(.mine, for: conflict.decisions[0].id)
+        editor.reviewChoices(on: session)
         let review = try #require(editor.review)
         #expect(review.lines.map(\.name) == ["name"])
         #expect(review.lines[0].old?.text == "eve")
-        #expect(value(editor, "last") == .int(9))
         #expect(review.command.contains(#"{"$literal":"eve"}"#))
-        #expect(await connection.writes.count == 1)
-        // Going back past it would undo what the other wrote.
+        #expect(await connection.writes.isEmpty)
+
+        // Back to the choices, and the document is still as it was edited.
         editor.endReview()
-        editor.undo()
-        #expect(value(editor, "name") == .string("eve") && editor.undoName == nil && !editor.hasChanges)
+        #expect(editor.isComparing && editor.conflict?.openCount == 0)
+        #expect(value(editor, "name") == .string("bob") && value(editor, "last") == .int(0))
     }
 
-    /// The item at the position is another one now, so the lists are shown
-    /// as they are and nothing is applied.
+    private func document(_ name: String, last: Int64) -> BerryDocument {
+        edited { fields in
+            fields[1].1 = .string(name)
+            fields[14].1 = .int(last)
+        }
+    }
+
+    /// `last` goes on changing. It was seen in the comparison, and the save
+    /// does not write it.
+    @Test func aFieldThatKeepsChangingStopsTheSaveOnce() async throws {
+        let connection = OneDocumentConnection(stored: document("ann", last: 1))
+        let session = GateTestSessions.dataSource(connection)
+        let editor = makeEditor(connection: connection)
+        #expect(editor.enter("bob", at: try path(editor, "name")) == nil)
+        editor.startReview(on: session)
+        await save(editor, on: session)
+        #expect(editor.conflict?.decisions.isEmpty == true && editor.conflict?.openCount == 0)
+
+        editor.reviewChoices(on: session)
+        connection.put(document("ann", last: 2))
+        await save(editor, on: session)
+        #expect(editor.isFinished)
+        #expect(await connection.writes.count == 1)
+    }
+
+    /// Qdrant replaces a field of the payload as a whole, so a counter beside
+    /// the edit stops each save. The sheet says which one it was.
+    @Test func aChangeBesideTheEditThatStopsTheSaveIsNamed() async throws {
+        func point(_ note: String, views: Int64, other: Int64) -> BerryDocument {
+            let stats = BerryDocument.object([("note", .string(note)), ("views", .int(views))])
+            return .object([("id", .int(1)), ("payload", .object([("stats", stats), ("other", .int(other))]))])
+        }
+        let connection = OneDocumentConnection(stored: point("old", views: 2, other: 1))
+        let session = GateTestSessions.dataSource(connection, kind: .vector)
+        let editor = makeEditor(point("old", views: 1, other: 1), kind: .vector, connection: connection)
+        #expect(editor.enter("new", at: try path(editor, "payload", "stats", "note")) == nil)
+        editor.startReview(on: session)
+        await save(editor, on: session)
+        #expect(editor.isComparing && editor.conflict?.openCount == 0 && editor.message == nil)
+
+        editor.reviewChoices(on: session)
+        connection.put(point("old", views: 3, other: 2))
+        await save(editor, on: session)
+        #expect(editor.isComparing && editor.review == nil && editor.conflict?.openCount == 0)
+        // `other` is not in the way.
+        #expect(editor.message?.contains("stats.views") == true && editor.message?.contains("other") == false)
+        #expect(await connection.writes.isEmpty)
+
+        editor.reviewChoices(on: session)
+        #expect(editor.message == nil)
+        await save(editor, on: session)
+        #expect(editor.isFinished)
+        #expect(await connection.writes.count == 1)
+    }
+
+    /// The value that was compared is another one again at the save.
+    @Test func aChosenFieldThatChangesAgainIsAskedAgain() async throws {
+        let connection = OneDocumentConnection(stored: document("eve", last: 0))
+        let session = GateTestSessions.dataSource(connection)
+        let editor = makeEditor(connection: connection)
+        #expect(editor.enter("bob", at: try path(editor, "name")) == nil)
+        editor.startReview(on: session)
+        await save(editor, on: session)
+        editor.conflict?.chooseAll(.mine)
+        editor.reviewChoices(on: session)
+        connection.put(document("zoe", last: 0))
+        await save(editor, on: session)
+        #expect(await connection.writes.isEmpty)
+        let again = try #require(editor.conflict)
+        #expect(editor.isComparing && editor.review == nil && !editor.isSaving)
+        #expect(again.decisions[0].texts.server == "zoe")
+        #expect(DocumentConflict.status(of: again.field(of: again.decisions[0])) == .openAgain)
+
+        editor.conflict?.chooseAll(.mine)
+        editor.reviewChoices(on: session)
+        await save(editor, on: session)
+        #expect(editor.isFinished)
+        #expect(await connection.writes.count == 1)
+    }
+
+    @Test func theServerIsReadAgainOnRequest() async throws {
+        let (editor, connection, _) = try await conflicted()
+        editor.conflict?.chooseAll(.mine)
+        connection.put(document("eve", last: 10))
+        await editor.readAgain()
+        #expect(editor.conflict?.openCount == 0 && editor.conflict?.others.first?.texts.server == "10")
+        connection.put(document("zoe", last: 10))
+        await editor.readAgain()
+        #expect(editor.conflict?.openCount == 1 && !editor.isReading)
+        connection.put(nil)
+        await editor.readAgain()
+        #expect(editor.isDeleted && editor.hasChanges)
+        #expect(await connection.writes.isEmpty)
+    }
+
+    /// The item at the position is another one now, so the whole list is one
+    /// choice.
     @Test func aListWithAnotherItemInFrontIsLeftToThePerson() async throws {
         func lines(_ names: [String]) -> BerryDocument {
             let items = names.map { BerryDocument.object([("name", .string($0)), ("price", .int(1))]) }
@@ -688,25 +789,74 @@ struct DocumentEditorTests {
         editor.startReview(on: session)
         await save(editor, on: session)
         let conflict = try #require(editor.conflict)
-        #expect(conflict.fields.map(\.name) == ["lines"])
-        #expect(conflict.fields[0].theirs == lines(["new", "a", "b"])["lines"])
-        #expect(conflict.merged == nil)
-        editor.applyToTheirs(on: session)
-        #expect(editor.conflict != nil)
+        #expect(conflict.decisions.map(\.name) == ["lines"] && conflict.decisions[0].note != nil)
+        #expect(conflict.openCount == 1)
         editor.keepEditing()
         #expect(value(editor, "lines", "1", "price") == .int(7))
     }
 
-    @Test func aConflictCanBeLeftInBothDirections() async throws {
-        let (editor, _, _) = try await conflicted()
+    /// A value that is neither of the two is typed into the document.
+    @Test func aThirdValueIsTypedWhileTheOtherChoicesStay() async throws {
+        let connection = OneDocumentConnection(stored: document("eve", last: 9))
+        let session = GateTestSessions.dataSource(connection)
+        let editor = makeEditor(connection: connection)
+        #expect(editor.enter("bob", at: try path(editor, "name")) == nil)
+        #expect(editor.enter("4", at: try path(editor, "last")) == nil)
+        editor.startReview(on: session)
+        await save(editor, on: session)
+        editor.conflict?.chooseAll(.server)
         editor.keepEditing()
-        #expect(editor.conflict == nil && editor.review == nil)
-        #expect(value(editor, "name") == .string("bob") && editor.hasChanges)
+        #expect(!editor.isComparing && editor.review == nil && editor.hasChanges)
+        #expect(editor.enter("eve and bob", at: try path(editor, "name")) == nil)
 
-        let (other, _, _) = try await conflicted()
-        other.takeTheirs()
-        #expect(other.conflict == nil && !other.hasChanges)
-        #expect(value(other, "name") == .string("eve"))
+        #expect(editor.progressToSay == nil)
+        let readAt = editor.conflict?.readAt
+        editor.startReview(on: session)
+        #expect(editor.isComparing && editor.review == nil)
+        // The page is there before the comparison is, which was read at the
+        // same time as the one before: only the end of the work tells it.
+        #expect(editor.isReading && editor.progressToSay == nil)
+        await editor.comparing?.value
+        #expect(!editor.isReading && editor.conflict?.readAt == readAt)
+        #expect(editor.progressToSay == "Fields still to choose: 1")
+        let next = try #require(editor.conflict)
+        #expect(next.decisions.map(\.name) == ["name", "last"])
+        #expect(next.decisions.map { next.field(of: $0).choice } == [nil, .server])
+        editor.conflict?.choose(number: 2)
+        editor.reviewChoices(on: session)
+        #expect(editor.review?.lines.map(\.name) == ["name"])
+        #expect(editor.review?.lines.first?.new?.text == "eve and bob")
+    }
+
+    /// Nothing brings the edits back, so it is asked first.
+    @Test func takingOnlyTheServerAsksBeforeTheEditsGo() async throws {
+        let (editor, connection, session) = try await conflicted()
+        editor.conflict?.chooseAll(.server)
+        editor.reviewChoices(on: session)
+        #expect(editor.asksToDiscard && editor.review == nil)
+        #expect(value(editor, "name") == .string("bob"))
+        editor.takeServer()
+        #expect(editor.conflict == nil && !editor.isComparing && !editor.hasChanges && editor.undoName == nil)
+        #expect(value(editor, "name") == .string("eve") && value(editor, "last") == .int(9))
+        #expect(await connection.writes.isEmpty)
+    }
+
+    /// The filter of MongoDB asks for a list as a whole, with the order of the
+    /// fields in it. There is nothing to choose, and the request is made from
+    /// the new order.
+    @Test func anotherOrderOnTheServerIsReviewedWithoutAComparison() async throws {
+        func document(_ fields: [(String, BerryDocument)]) -> BerryDocument {
+            .object([("_id", .int(1)), ("at", .array([.object(fields)]))])
+        }
+        let opened = document([("a", .int(1)), ("b", .int(1))]), moved = document([("b", .int(1)), ("a", .int(1))])
+        let connection = OneDocumentConnection(stored: moved, affected: 0)
+        let session = GateTestSessions.dataSource(connection)
+        let editor = makeEditor(opened, connection: connection)
+        #expect(editor.enter("2", at: try path(editor, "at", "0", "a")) == nil)
+        editor.startReview(on: session)
+        await save(editor, on: session)
+        #expect(!editor.isFinished && editor.message != nil)
+        #expect(editor.review?.command.contains(#"{"b":1,"a":1}"#) == true)
     }
 
     @Test func aDeletedDocumentIsNotMadeAgain() async throws {
@@ -719,7 +869,48 @@ struct DocumentEditorTests {
         #expect(editor.isDeleted && !editor.isFinished && editor.hasChanges)
         editor.startReview(on: session)
         await save(editor, on: session)
-        #expect(await connection.writes.count == 1)
+        #expect(await connection.writes.isEmpty)
+    }
+
+    /// Only as a step of its own, which is reviewed like any new document.
+    @Test(arguments: [DataSourceKind.document, .search, .vector])
+    func aDeletedDocumentIsInsertedAgainOnRequest(kind: DataSourceKind) async throws {
+        let fields: [(String, BerryDocument)] = [("name", .string("ann"))]
+        let document: BerryDocument = switch kind {
+        case .document: .object([("_id", .int(1))] + fields)
+        case .search: .object([("_id", .string("1")), ("_routing", .string("x")), ("_score", .int(1)), ("_source", .object(fields))])
+        case .vector: .object([("id", .int(1)), ("score", .int(1)), ("payload", .object(fields)), ("vector", .vector([1, 0]))])
+        }
+        let connection = OneDocumentConnection(stored: nil)
+        let session = GateTestSessions.dataSource(connection, kind: kind)
+        let editor = makeEditor(document, kind: kind, connection: connection)
+        editor.insertAsNew(on: session)
+        #expect(!editor.isNew && editor.review == nil)
+        let name = try kind == .document ? path(editor, "name") : path(editor, DocumentEdit.fieldsPart(of: kind) ?? "", "name")
+        #expect(editor.enter("bob", at: name) == nil)
+        editor.startReview(on: session)
+        await save(editor, on: session)
+        #expect(editor.isDeleted)
+
+        editor.insertAsNew(on: session)
+        #expect(!editor.isDeleted && editor.isNew && editor.hasChanges && editor.review != nil)
+        #expect(await connection.writes.isEmpty)
+        await save(editor, on: session)
+        #expect(editor.isFinished)
+        guard case .insert("users", let written)? = await connection.writes.first else {
+            Issue.record("expected an insert")
+            return
+        }
+        switch kind {
+        case .document: #expect(written == .object([("_id", .int(1)), ("name", .string("bob"))]))
+        case .search:
+            let id = written["_id"].flatMap { ElasticsearchDocumentID($0) }
+            #expect(id == ElasticsearchDocumentID(id: "1", routing: "x", condition: .isNew))
+            #expect(written["name"] == .string("bob") && written["_score"] == nil)
+        case .vector:
+            #expect(written["score"] == nil && written["vector"] == .vector([1, 0]))
+            #expect(written["payload"] == .object([("name", .string("bob"))]))
+        }
     }
 
     /// In a document the upper half of the ids is negative. A field `id` of
@@ -782,8 +973,8 @@ struct DocumentEditorTests {
         #expect(patch == .object([("payload", .object([("tag", .string("y"))]))]))
     }
 
-    /// The vector that somebody else wrote is shown, and no request of the
-    /// person puts the old one back.
+    /// The vector that changed on the server is shown, and no request puts the
+    /// old one back.
     @Test func aConflictOfNamedVectorsWritesOnlyTheOwnOne() async throws {
         func point(image: Float, text: Float) -> BerryDocument {
             let vectors = BerryDocument.object([("image", .vector([image, 0])), ("text", .vector([0, text]))])
@@ -798,10 +989,8 @@ struct DocumentEditorTests {
         #expect(editor.review?.lines.map(\.name) == ["vector.image"])
         await save(editor, on: session)
         let conflict = try #require(editor.conflict)
-        #expect(conflict.fields.map(\.name) == ["vector.image", "vector.text"])
-        #expect(conflict.fields[1].theirs == .vector([0, 9]) && conflict.fields[1].opened == .vector([0, 2]))
-
-        editor.applyToTheirs(on: session)
+        #expect(conflict.others.map(\.name) == ["vector.image", "vector.text"] && conflict.decisions.isEmpty)
+        editor.reviewChoices(on: session)
         #expect(editor.review?.lines.map(\.name) == ["vector.image"])
         await save(editor, on: session)
         #expect(editor.isFinished)
@@ -812,6 +1001,216 @@ struct DocumentEditorTests {
         #expect(patch == .object([("vector", .object([("image", .array([.int(4), .int(0)]))]))]))
     }
 
+    /// The server kept the vector and refused the payload. The next save
+    /// compares, and sends what is left.
+    @Test func aSaveOfWhichOnlyTheVectorArrivedIsFinished() async throws {
+        func point(_ tag: String, _ vector: [Float]) -> BerryDocument {
+            .object([("id", .int(1)), ("vector", .vector(vector)), ("payload", .object([("tag", .string(tag))]))])
+        }
+        let connection = OneDocumentConnection(stored: point("x", [3, 0]))
+        let session = GateTestSessions.dataSource(connection, kind: .vector)
+        let editor = makeEditor(point("x", [3, 0]), kind: .vector, connection: connection)
+        #expect(editor.enter("y", at: try path(editor, "payload", "tag")) == nil)
+        editor.show(.text)
+        editor.text = editor.text.replacingOccurrences(of: "3", with: "4")
+        editor.startReview(on: session)
+        #expect(editor.review?.lines.map(\.name) == ["tag", "vector"])
+        await editor.save(on: session) { _, _ in
+            connection.put(point("x", [4, 0]))
+            return DataSourceBatchOutcome(succeeded: 0, outcome: .failed("no"))
+        }
+        #expect(editor.message?.hasPrefix("no\n") == true && editor.review != nil && editor.hasChanges)
+
+        await save(editor, on: session)
+        let conflict = try #require(editor.conflict)
+        #expect(conflict.openCount == 0 && conflict.others.map(\.name) == ["tag", "vector"])
+        #expect(conflict.others.map { DocumentConflict.status(of: conflict.field(of: $0)) } == [.onlyMine, .same])
+        editor.reviewChoices(on: session)
+        #expect(editor.review?.lines.map(\.name) == ["tag"])
+        await save(editor, on: session)
+        #expect(editor.isFinished)
+        guard case .update("users", .int(1), let patch)? = await connection.writes.first else {
+            Issue.record("expected an update by id")
+            return
+        }
+        #expect(patch == .object([("payload", .object([("tag", .string("y"))]))]))
+    }
+
+    // MARK: Delete
+
+    /// Answers yes once `meanwhile` has passed.
+    private struct SlowAnswer: WritePrompter {
+        let meanwhile: @Sendable () -> Void
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            #expect(prompt.note != nil)
+            meanwhile()
+            return .approved(typed: prompt.expectedTypedName)
+        }
+    }
+
+    /// The question can stay open for long.
+    @Test(arguments: [DataSourceKind.document, .vector])
+    func aChangeMadeWhileTheQuestionIsOpenStopsTheDelete(kind: DataSourceKind) async {
+        func document(_ name: String) -> BerryDocument {
+            let fields: [(String, BerryDocument)] = [("name", .string(name))]
+            if kind == .document { return .object([("_id", .int(1))] + fields) }
+            return .object([("id", .int(1)), ("payload", .object(fields))])
+        }
+        func delete(changedTo next: BerryDocument?) async -> (writes: Int, error: String?) {
+            let connection = OneDocumentConnection(stored: document("ann"))
+            let session = GateTestSessions.dataSource(connection, isProduction: true, kind: kind)
+            let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: kind, connection: connection)
+            let answer = SlowAnswer { connection.put(next) }
+            await state.delete([document("ann")], askedBy: answer) { changes, prompter in
+                await DataSourceWriteGate.apply(changes, on: session, presenter: prompter)
+            }
+            return (await connection.writes.count, state.writeError)
+        }
+        let same = await delete(changedTo: document("ann"))
+        #expect(same.writes == 1 && same.error == nil)
+        for next in [document("eve"), nil] {
+            let stopped = await delete(changedTo: next)
+            #expect(stopped.writes == 0 && stopped.error != nil)
+        }
+    }
+
+    /// The owner of the Mac, who confirms once `meanwhile` has passed.
+    private struct SlowOwner: OwnerCheck {
+        let meanwhile: @Sendable () -> Void
+
+        func confirms(_ question: OwnerQuestion) async -> Bool {
+            meanwhile()
+            return true
+        }
+    }
+
+    @Test(arguments: [DataSourceKind.document, .vector])
+    func aChangeMadeWhileTheOwnerIsAskedStopsTheDelete(kind: DataSourceKind) async {
+        func document(_ name: String) -> BerryDocument {
+            let fields: [(String, BerryDocument)] = [("name", .string(name))]
+            if kind == .document { return .object([("_id", .int(1))] + fields) }
+            return .object([("id", .int(1)), ("payload", .object(fields))])
+        }
+        for (next, expected) in [("ann", 1), ("eve", 0)] {
+            let connection = OneDocumentConnection(stored: document("ann"))
+            let session = GateTestSessions.dataSource(connection, protection: ConnectionProtection(asksForOwner: true), kind: kind)
+            let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: kind, connection: connection)
+            let changed = document(next)
+            await OwnerAuthentication.$standIn.withValue(SlowOwner { connection.put(changed) }) {
+                await state.delete([document("ann")], askedBy: GateTestPrompter(.approve)) { changes, prompter in
+                    await DataSourceWriteGate.apply(changes, on: session, presenter: prompter)
+                }
+            }
+            #expect(await connection.writes.count == expected)
+            #expect((state.writeError == nil) == (expected == 1))
+        }
+    }
+
+    /// No write of Qdrant asks for the old values, so the point is read once
+    /// more after the owner has confirmed.
+    @Test func aPointThatChangesWhileTheOwnerIsAskedIsNotReplaced() async throws {
+        func point(_ tag: String) -> BerryDocument {
+            .object([("id", .int(1)), ("vector", .vector([3, 0])), ("payload", .object([("tag", .string(tag))]))])
+        }
+        for (next, expected) in [("ann", 1), ("eve", 0)] {
+            let connection = OneDocumentConnection(stored: point("ann"))
+            let session = GateTestSessions.dataSource(connection, protection: ConnectionProtection(asksForOwner: true), kind: .vector)
+            let editor = makeEditor(point("ann"), kind: .vector, connection: connection)
+            #expect(editor.enter("bob", at: try path(editor, "payload", "tag")) == nil)
+            editor.startReview(on: session)
+            let changed = point(next)
+            await OwnerAuthentication.$standIn.withValue(SlowOwner { connection.put(changed) }) {
+                await save(editor, on: session)
+            }
+            #expect(await connection.writes.count == expected)
+            #expect(editor.isFinished == (expected == 1))
+            #expect((editor.conflict?.openCount == 1) == (expected == 0))
+        }
+    }
+
+    /// A document of Elasticsearch whose version grows with its counter.
+    private nonisolated static func hit(_ name: String, count: Int64) -> BerryDocument {
+        let source = BerryDocument.object([("name", .string(name)), ("count", .int(count))])
+        return .object([("_id", .string("1")), ("_source", source), ("_seq_no", .int(count)), ("_primary_term", .int(1))])
+    }
+
+    /// An update of Elasticsearch asks for the version that was read. Where
+    /// macOS asks for the owner before each write, one that missed is not sent
+    /// again by itself, or a document with a busy counter would ask each time.
+    @Test(arguments: [true, false])
+    func aSaveThatMissedAsksTheOwnerOnce(asksForOwner: Bool) async throws {
+        let connection = OneDocumentConnection(stored: Self.hit("eve", count: 2), affected: 0)
+        let protection = ConnectionProtection(confirmation: .everyWrite, asksForOwner: asksForOwner)
+        let session = GateTestSessions.dataSource(connection, protection: protection, kind: .search)
+        let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .search, connection: connection)
+        let opened = Self.hit("eve", count: 1)
+        let edit = try #require(try state.edit(Self.hit("bob", count: 1), of: opened))
+        let count = Mutex<Int64>(2)
+        let grow: @Sendable () -> Void = {
+            let next = count.withLock { value -> Int64 in
+                value += 1
+                return value
+            }
+            connection.put(Self.hit("eve", count: next))
+        }
+        let result = await OwnerAuthentication.$standIn.withValue(SlowOwner(meanwhile: grow)) {
+            await state.save(edit, of: opened, wasCompared: true, asksOwner: asksForOwner) { changes in
+                if !asksForOwner { grow() }
+                return await DataSourceWriteGate.apply(changes, on: session, presenter: GateTestPrompter(.approve))
+            }
+        }
+        #expect(await connection.writes.count == (asksForOwner ? 1 : 5))
+        guard case .refused(let reason) = result else {
+            Issue.record("a write that missed was taken for saved")
+            return
+        }
+        #expect(reason.contains("Touch ID") == asksForOwner)
+    }
+
+    /// Through an SSH tunnel the connection comes back by itself, and the
+    /// document tells what became of the save.
+    @Test func aSaveWithoutAnAnswerIsLookedForOnTheServer() async throws {
+        let connection = OneDocumentConnection(stored: Self.everyType, losesAnswers: true)
+        let session = GateTestSessions.dataSource(connection)
+        let editor = makeEditor(connection: connection)
+        #expect(editor.enter("bob", at: try path(editor, "name")) == nil)
+        editor.startReview(on: session)
+        await save(editor, on: session)
+        let expected = L("The connection was lost while saving. So far the document on the server is as it was, but the change can still arrive there. Save again: the document is compared with the server first.")
+        #expect(editor.message == expected && !editor.isFinished)
+    }
+
+    /// Reads the note of the question, and answers no.
+    private struct NoteReader: WritePrompter {
+        let isForMany: Bool
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            #expect(prompt.note?.contains("not noticed") == true)
+            #expect(prompt.note?.contains("one after the other") == isForMany)
+            return .declined
+        }
+    }
+
+    /// The time in which a change goes unseen grows with the selection. The
+    /// menu says it too, since a connection can delete without a question.
+    @Test func whatADeleteDoesNotNoticeIsSaid() async {
+        let document = BerryDocument.object([("_id", .int(1))])
+        for count in [1, 2] {
+            let connection = OneDocumentConnection(stored: document)
+            let session = GateTestSessions.dataSource(connection, isProduction: true)
+            let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .document, connection: connection)
+            let selection = Array(repeating: document, count: count)
+            await state.delete(selection, askedBy: NoteReader(isForMany: count > 1)) { changes, prompter in
+                await DataSourceWriteGate.apply(changes, on: session, presenter: prompter)
+            }
+            #expect(await connection.writes.isEmpty)
+        }
+        #expect(DocumentGridView.Coordinator.gapOfDelete(in: .document) != nil)
+        #expect(DocumentGridView.Coordinator.gapOfDelete(in: .vector) != nil)
+        #expect(DocumentGridView.Coordinator.gapOfDelete(in: .search) == nil)
+    }
+
     // MARK: Pictures
 
     private func sheet(_ editor: DocumentEditor, on session: DataSourceSession, canWrite: Bool = true) -> DocumentCellViewerSheet {
@@ -819,6 +1218,38 @@ struct DocumentEditorTests {
             editor: editor, session: session, canWrite: canWrite,
             write: { await DataSourceWriteGate.apply($0, on: session, presenter: $1) }
         )
+    }
+
+    /// The comparison alone, which has to fit where the sheet would not.
+    private func choices(_ editor: DocumentEditor, on session: DataSourceSession) throws -> DocumentConflictView {
+        DocumentConflictView(editor: editor, conflict: try #require(editor.conflict), session: session)
+    }
+
+    /// A field of each kind: a long text, a list, a renamed and a removed
+    /// field, one with a choice, and those that go together.
+    private func mixedConflict(on session: DataSourceSession) async throws -> DocumentEditor {
+        let long = String(repeating: "A long text about the order. ", count: 12)
+        func document(_ fields: [(String, BerryDocument)]) -> BerryDocument { .object([("_id", .int(1))] + fields) }
+        let opened = document([
+            ("note", .string(long + "1")), ("tags", .array([.string("a")])), ("city", .string("Hue")), ("zip", .int(5)),
+            ("old", .int(1)), ("status", .string("new")), ("count", .int(1)), ("same", .int(1)),
+        ])
+        let server = document([
+            ("note", .string(long + "2")), ("tags", .array([.string("a"), .string("b")])), ("city", .string("Vinh")), ("zip", .string("7")),
+            ("old", .int(2)), ("status", .string("new")), ("count", .int(8)), ("same", .int(2)),
+        ])
+        let mine = document([
+            ("note", .string(long + "3")), ("tags", .array([])), ("city", .string("Hanoi")), ("zip", .int(7)),
+            ("new", .int(1)), ("status", .string("paid")), ("count", .int(1)), ("same", .int(2)),
+        ])
+        let editor = makeEditor(opened, connection: OneDocumentConnection(stored: server))
+        editor.show(.text)
+        editor.text = DocumentCellViewerSheet.text(of: mine, kind: .document)
+        editor.startReview(on: session)
+        await save(editor, on: session)
+        let city = try #require(editor.conflict?.decisions.first { $0.name == "city" })
+        editor.conflict?.choose(.mine, for: city.id)
+        return editor
     }
 
     @Test func picturesOfTheSheet() async throws {
@@ -850,6 +1281,15 @@ struct DocumentEditorTests {
 
         let (conflict, _, session) = try await conflicted()
         try await ViewSnapshot.write("document-conflict", size: size, sheet(conflict, on: session))
+        try await ViewSnapshot.write("document-conflict-narrow", size: CGSize(width: 320, height: 640), choices(conflict, on: session))
+        let mixed = try await mixedConflict(on: session)
+        let shown = try #require(mixed.conflict)
+        #expect(shown.decisions.map(\.name) == ["note", "tags", "city", "zip", "new"] && shown.openCount == 4)
+        #expect(Set(shown.others.map(\.name)) == ["status", "same", "count"])
+        try await ViewSnapshot.write("document-conflict-mixed", size: size, sheet(mixed, on: session))
+        // As much as there is, without scrolling.
+        try await ViewSnapshot.write("document-conflict-mixed-wide", size: CGSize(width: 720, height: 1500), choices(mixed, on: session))
+        try await ViewSnapshot.write("document-conflict-mixed-narrow", size: CGSize(width: 320, height: 2600), choices(mixed, on: session))
         let readOnly = makeEditor(canWrite: false)
         try await ViewSnapshot.write("document-read-only", size: size, sheet(readOnly, on: session, canWrite: false))
         let new = makeEditor(.object([]), isNew: true)

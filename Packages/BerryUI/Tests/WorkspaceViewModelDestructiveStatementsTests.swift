@@ -1,9 +1,9 @@
-import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
 import Foundation
 import Testing
 
+@testable import BerryCore
 @testable import BerryUI
 
 /// `DestructiveStatementRunner.run` — the Truncate/Drop context menu path
@@ -114,6 +114,36 @@ struct WorkspaceViewModelDestructiveStatementsTests {
         #expect(count.value == 1, "N destructive statements must ask once, not N times")
         let remaining = try await drain("SELECT name FROM sqlite_master WHERE type = 'table'", on: session)
         #expect(remaining.isEmpty, "both tables must have been dropped")
+    }
+
+    /// The connection is replaced while the question is open, and another
+    /// window is told what was lost with it.
+    @Test func aDropConfirmedForALostConnectionDoesNotRun() async throws {
+        struct ApprovesAfterwards: WritePrompter {
+            let meanwhile: @Sendable () async -> Void
+
+            func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+                await meanwhile()
+                return .approved(typed: prompt.expectedTypedName)
+            }
+        }
+        let session = try await makeSession()
+        try await exec("CREATE TABLE t (x INTEGER)", on: session)
+        session.tightenProtection(by: ConnectionProtection(confirmation: .everyWrite))
+        let prompter = ApprovesAfterwards {
+            _ = session.suspend()
+            session.gate.resume(refusingNext: [.transactionLost])
+            let told = await #expect(throws: DriverError.self) {
+                for try await _ in QueryService.execute("SELECT 1", on: session) {}
+            }
+            #expect(told?.localizedDescription == DriverError.notSent(.transactionLost).localizedDescription)
+        }
+
+        let error = await DestructiveStatementRunner.run(["DROP TABLE t"], on: session, presenter: prompter)
+
+        #expect(error == DriverError.notSent(.connectionDown).localizedDescription)
+        let left = try await drain("SELECT name FROM sqlite_master WHERE type = 'table'", on: session)
+        #expect(left == [[.text("t")]])
     }
 
     @Test func aFailingStatementReturnsItsErrorMessage() async throws {

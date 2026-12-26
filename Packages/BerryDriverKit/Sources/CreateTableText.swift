@@ -220,6 +220,20 @@ package struct ColumnClauses: Sendable, Hashable {
         clauses.removeAll { $0.kind == .characterSet || $0.kind == .collation }
     }
 
+    /// Puts `text` in the place of the clauses of this kind, or removes them
+    /// when it is nil. A collation takes the character set with it, which it
+    /// implies.
+    package mutating func set(_ kind: Kind, to text: String?) {
+        clauses.removeAll { clause in
+            // MySQL hides this one from older servers: `/*!80023 INVISIBLE */`.
+            let isHidden = clause.kind == .other("") && kind == .other("INVISIBLE") && clause.text.contains("INVISIBLE")
+            return clause.kind == kind || isHidden
+        }
+        if kind == .collation { removeCharacterSet() }
+        guard let text else { return }
+        clauses.insert(Clause(kind: kind, text: text, value: text), at: kind == .collation ? 0 : clauses.count)
+    }
+
     /// The character set belongs directly behind the type.
     private var endOfType: Int { clauses.prefix { $0.kind == .characterSet || $0.kind == .collation }.count }
 }

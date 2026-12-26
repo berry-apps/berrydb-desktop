@@ -19,6 +19,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     public var writeConfirmation: String?
     /// See `ConnectionProtection.isReadOnly`.
     public var isReadOnly = false
+    /// See `ConnectionProtection.asksForOwner`.
+    public var asksForOwner = false
     public var sortOrder: Int
 
     // SQLite
@@ -78,11 +80,28 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     public var sshKeyPath: String?
     /// Security-scoped bookmark for `sshKeyPath`.
     public var sshKeyBookmark: Data?
+    /// The OpenSSH certificate that goes with the key of the SSH host.
+    public var sshCertificatePath: String?
+    /// Security-scoped bookmark for `sshCertificatePath`.
+    public var sshCertificateBookmark: Data?
     /// The servers the tunnel passes through before `sshHost`, in the order
     /// it reaches them (`SSHConfig.jumpHosts`). Stored as JSON in one
     /// column; their secrets are in the Keychain under the profile, keyed
     /// by each host's `id` (`SSHJumpHostSecret`).
     public var sshJumpHosts: [SSHJumpHostProfile]
+    /// `SSHConfig.acceptsNewHostKeys`.
+    public var sshAcceptsNewHostKeys: Bool
+    /// `SSHConfig.configHost`. The SSH fields above that are nil, and an
+    /// empty list of jump hosts, then stand for what the file says.
+    public var sshConfigHost: String?
+    /// `SSHConfig.passwordServer`. Nil for a connection entered by hand,
+    /// whose password is for `sshHost`.
+    public var sshPasswordServer: String?
+    /// `SSHConfig.agentKey`.
+    public var sshAgentKey: String?
+    /// The passwords and passphrases of the SSH host and the jump hosts are
+    /// asked for at each connection, and none is stored.
+    public var sshAsksForSecrets: Bool
 
     public var createdAt: Date
  /// Whether executed statements are logged to query history.
@@ -115,7 +134,13 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         sshPort: Int? = nil,
         sshUsername: String? = nil,
         sshKeyPath: String? = nil,
+        sshCertificatePath: String? = nil,
         sshJumpHosts: [SSHJumpHostProfile] = [],
+        sshAcceptsNewHostKeys: Bool = false,
+        sshConfigHost: String? = nil,
+        sshPasswordServer: String? = nil,
+        sshAgentKey: String? = nil,
+        sshAsksForSecrets: Bool = false,
         createdAt: Date = Date(),
         historyEnabled: Bool = true
     ) {
@@ -145,7 +170,13 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         self.sshPort = sshPort
         self.sshUsername = sshUsername
         self.sshKeyPath = sshKeyPath
+        self.sshCertificatePath = sshCertificatePath
         self.sshJumpHosts = sshJumpHosts
+        self.sshAcceptsNewHostKeys = sshAcceptsNewHostKeys
+        self.sshConfigHost = sshConfigHost
+        self.sshPasswordServer = sshPasswordServer
+        self.sshAgentKey = sshAgentKey
+        self.sshAsksForSecrets = sshAsksForSecrets
         self.createdAt = createdAt
         self.historyEnabled = historyEnabled
     }
@@ -183,14 +214,57 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     public var protection: ConnectionProtection {
         ConnectionProtection(
             label: environment, confirmation: writeConfirmation.map { WriteConfirmation(rawValue: $0) ?? .everyWrite },
-            isReadOnly: isReadOnly
+            isReadOnly: isReadOnly, asksForOwner: asksForOwner
         )
     }
 
     public var isProduction: Bool { protection.isProduction }
 
-    /// Assemble the runtime config — secrets are passed separately from the
- /// Keychain, in RAM.
+    /// Whether the SSH host is the server and the user it is in `other`, so
+    /// that a password saved for the one is meant for the other.
+    public func hasSSHHost(of other: ConnectionProfile) -> Bool {
+        // Without a port, a linked host has the one of the config file.
+        let usualPort = sshConfigHost == nil ? 22 : 0
+        return sshHost == other.sshHost && sshUsername == other.sshUsername && sshConfigHost == other.sshConfigHost
+            && (sshPort ?? usualPort) == (other.sshPort ?? usualPort)
+    }
+
+    /// Whether a password saved for the SSH host of `other` still counts for
+    /// this profile. A connection that asks each time saves none, so what it
+    /// still has stored is left over.
+    public func keepsSSHPassword(of other: ConnectionProfile) -> Bool {
+        !other.sshAsksForSecrets && hasSSHHost(of: other)
+    }
+
+    /// Whether a jump host is another server or user than it was in `other`.
+    public func hasMovedJumpHost(since other: ConnectionProfile) -> Bool {
+        sshJumpHosts.contains { host in
+            other.sshJumpHosts.contains { $0.id == host.id && !host.isSameServer(as: $0) }
+        }
+    }
+
+    /// Notes which server the SSH password is for. A new one is for `server`,
+    /// what the SSH config file named when it was typed, nil where it could
+    /// not be read. One that is kept stays with the server it had in
+    /// `existing`.
+    public mutating func bindSSHPassword(isNew: Bool, to server: String?, replacing existing: ConnectionProfile?) {
+        guard sshConfigHost != nil, !sshAsksForSecrets else {
+            sshPasswordServer = nil
+            return
+        }
+        if isNew {
+            sshPasswordServer = server
+        } else if let existing, hasSSHHost(of: existing) {
+            sshPasswordServer = existing.sshPasswordServer
+        } else {
+            sshPasswordServer = nil
+        }
+    }
+
+    /// The configuration to connect with. The secrets are not part of the
+    /// profile and come from the Keychain. A profile that wants a tunnel
+    /// always gets one: with no SSH server it fails to open, instead of
+    /// reaching the database's address from this Mac.
     public func makeConfig(
         password: String?,
         sshPassword: String? = nil,
@@ -199,20 +273,28 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         jumpHostSecrets: [UUID: SSHJumpHostSecret] = [:]
     ) -> ConnectionConfig {
         var ssh: SSHConfig?
-        if sshEnabled, let sshHost, let sshUsername {
+        let isLinked = sshConfigHost != nil
+        if sshEnabled {
             ssh = SSHConfig(
-                host: sshHost,
-                port: sshPort ?? 22,
-                username: sshUsername,
-                password: sshPassword,
+                host: sshHost ?? "",
+                port: sshPort ?? (isLinked ? 0 : 22),
+                username: sshUsername ?? "",
+                password: sshAsksForSecrets ? nil : sshPassword,
                 privateKeyPath: sshKeyPath,
-                keyPassphrase: sshPassphrase,
+                keyPassphrase: sshAsksForSecrets ? nil : sshPassphrase,
                 jumpHosts: sshJumpHosts.map { jump in
-                    SSHJumpHost(
+                    let secret = sshAsksForSecrets ? nil : jumpHostSecrets[jump.id]
+                    return SSHJumpHost(
                         host: jump.host, port: jump.port, username: jump.username,
-                        password: jumpHostSecrets[jump.id]?.password, privateKeyPath: jump.keyPath,
-                        keyPassphrase: jumpHostSecrets[jump.id]?.keyPassphrase)
-                }
+                        password: secret?.password, privateKeyPath: jump.keyPath,
+                        keyPassphrase: secret?.keyPassphrase, agentKey: jump.agentKey,
+                        certificatePaths: jump.certificatePath.map { [$0] } ?? [])
+                },
+                acceptsNewHostKeys: sshAcceptsNewHostKeys,
+                configHost: sshConfigHost,
+                agentKey: sshAgentKey,
+                certificatePaths: sshCertificatePath.map { [$0] } ?? [],
+                passwordServer: sshPasswordServer
             )
         }
         // DynamoDB has no username/password/database — the connection sheet
@@ -271,10 +353,19 @@ public struct SSHJumpHostProfile: Identifiable, Hashable, Codable, Sendable {
     public var keyPath: String?
     /// Security-scoped bookmark for `keyPath`.
     public var keyBookmark: Data?
+    /// The fingerprint of a key in the person's ssh-agent; when set it wins
+    /// over a key file and a password. Lists saved before it existed have no
+    /// such key, which reads as nil.
+    public var agentKey: String?
+    /// The OpenSSH certificate that goes with the key file, and its
+    /// security-scoped bookmark. Not in older lists either.
+    public var certificatePath: String?
+    public var certificateBookmark: Data?
 
     public init(
         id: UUID = UUID(), host: String, port: Int = 22, username: String, keyPath: String? = nil,
-        keyBookmark: Data? = nil
+        keyBookmark: Data? = nil, agentKey: String? = nil, certificatePath: String? = nil,
+        certificateBookmark: Data? = nil
     ) {
         self.id = id
         self.host = host
@@ -282,6 +373,16 @@ public struct SSHJumpHostProfile: Identifiable, Hashable, Codable, Sendable {
         self.username = username
         self.keyPath = keyPath
         self.keyBookmark = keyBookmark
+        self.agentKey = agentKey
+        self.certificatePath = certificatePath
+        self.certificateBookmark = certificateBookmark
+    }
+}
+
+extension SSHJumpHostProfile {
+    /// Whether a password saved for `other` is meant for this one.
+    public func isSameServer(as other: SSHJumpHostProfile) -> Bool {
+        host == other.host && port == other.port && username == other.username
     }
 }
 
@@ -321,6 +422,19 @@ public struct SSHJumpHostSecret: Codable, Equatable, Sendable {
         return merged
     }
 
+    /// `stored` without the passwords of the jump hosts that are another
+    /// server or user in `now` than they were in `before`.
+    public static func ofUnchangedServers(
+        _ stored: [UUID: SSHJumpHostSecret], before: [SSHJumpHostProfile], now: [SSHJumpHostProfile]
+    ) -> [UUID: SSHJumpHostSecret] {
+        var kept = stored
+        for host in now {
+            guard let old = before.first(where: { $0.id == host.id }), !host.isSameServer(as: old) else { continue }
+            kept[host.id]?.password = nil
+        }
+        return kept
+    }
+
     /// The secrets in Keychain text `encode` wrote; empty for nil or for
     /// text it cannot read.
     public static func decode(_ text: String?) -> [UUID: SSHJumpHostSecret] {
@@ -335,4 +449,39 @@ public struct SSHJumpHostSecret: Codable, Equatable, Sendable {
 
 extension ConnectionProfile: FetchableRecord, PersistableRecord {
     public static let databaseTableName = "connection_profile"
+
+    /// A version that does not know linked connections reads only the SSH
+    /// host and user, and a store can go back to one. Both columns therefore
+    /// hold values that name no server: `.invalid` never resolves (RFC 6761).
+    private static let placeholder = "needs-newer-berrydb"
+    private static let placeholderHost = placeholder + ".invalid"
+
+    /// A profile as its columns, coded the way GRDB codes any record.
+    private struct StoredColumns: Codable, FetchableRecord, EncodableRecord {
+        var profile: ConnectionProfile
+
+        init(_ profile: ConnectionProfile) { self.profile = profile }
+        init(from decoder: any Decoder) throws { profile = try ConnectionProfile(from: decoder) }
+        func encode(to encoder: any Encoder) throws { try profile.encode(to: encoder) }
+    }
+
+    public init(row: Row) throws {
+        self = try StoredColumns(row: row).profile
+        guard sshConfigHost != nil else { return }
+        if sshHost == Self.placeholderHost {
+            sshHost = nil
+        } else if let typed = sshHost, typed.hasSuffix("." + Self.placeholderHost) {
+            sshHost = String(typed.dropLast(Self.placeholderHost.count + 1))
+        }
+        if sshUsername == Self.placeholder { sshUsername = nil }
+    }
+
+    public func encode(to container: inout PersistenceContainer) throws {
+        var stored = StoredColumns(self)
+        if sshEnabled, sshConfigHost != nil {
+            stored.profile.sshHost = sshHost.map { "\($0).\(Self.placeholderHost)" } ?? Self.placeholderHost
+            stored.profile.sshUsername = sshUsername ?? Self.placeholder
+        }
+        try stored.encode(to: &container)
+    }
 }

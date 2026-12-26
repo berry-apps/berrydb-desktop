@@ -114,6 +114,16 @@ struct RulesHistoryViewTests {
         #expect(SchemaChangeText.value(.unreadable) == L("not readable"))
     }
 
+    /// A server that does not say whether it checked the rows leaves the fact
+    /// out, as it does with a default that is not there.
+    @Test func whatTheServerDoesNotSayIsNotNone() {
+        for name in ["validated", "enforced"] {
+            let fact = SchemaChangeRow.Attribute(name: .rule(name), before: .none, after: .flag(false))
+            #expect(SchemaChangeText.before(fact) == L("not known") && SchemaChangeText.after(fact) == L("no"))
+        }
+        #expect(SchemaChangeText.before(.init(name: .defaultValue, before: .none, after: .text("1"))) == L("none"))
+    }
+
     @Test func aChangeOfRulesIsSaidInTheSummaryOfItsMark() {
         let mark = SchemaChangeRecord(
             id: 1, profileID: UUID(), at: day, added: 1, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0, rulesChanged: 2

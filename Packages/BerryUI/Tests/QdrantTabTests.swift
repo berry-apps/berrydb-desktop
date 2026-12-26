@@ -26,17 +26,19 @@ private actor PointStore: VectorSearching {
     private nonisolated let log = Log()
     private let fields: [VectorField]
     /// What a read of one point returns, by id.
-    private let points: [PointID: BerryDocument]
+    private let stored: [PointID: BerryDocument]
     private(set) var writes: [DataSourceChangeSet] = []
     nonisolated var queries: [DataSourceQuery] { log.queries }
 
     init(fields: [VectorField] = [], points: [PointID: BerryDocument] = [:]) {
         self.fields = fields
-        self.points = points
+        self.stored = points
     }
 
     func vectorFields(of collection: String) async throws -> [VectorField] { fields }
-    func point(_ id: PointID, in collection: String) async throws -> BerryDocument? { points[id] }
+    func points(_ ids: [PointID], withVectors: Bool, in collection: String) async throws -> [BerryDocument] {
+        ids.compactMap { stored[$0] }
+    }
 
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
         log.add(request)
@@ -351,6 +353,23 @@ struct QdrantPointTests {
             if case .qdrantScroll(_, nil, _, _) = query { false } else { true }
         }
         #expect(!areFiltered)
+    }
+
+    /// The grid has the point without its vectors, which are then no change.
+    @Test func aPointOfTheUpperHalfIsComparedBeforeItIsDeleted() async {
+        let payload = BerryDocument.object([("lang", .string("en"))])
+        let changed = BerryDocument.object([("id", .int(-1)), ("payload", payload), ("vector", .vector([1]))])
+        for (stored, expected) in [(Self.whole, 1), (changed, 0), (nil, 0)] as [(BerryDocument?, Int)] {
+            let points: [PointID: BerryDocument] = stored.map { [.number(.max): $0] } ?? [:]
+            let state = collection(PointStore(points: points))
+            var sent = 0
+            await state.delete([Self.bare], askedBy: nil) { changes, _ in
+                sent += changes.count
+                return DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded)
+            }
+            #expect(sent == expected)
+            #expect((state.writeError == nil) == (expected == 1))
+        }
     }
 
     @Test func anIDThatIsTakenIsNamedAsTheServerHasIt() async throws {

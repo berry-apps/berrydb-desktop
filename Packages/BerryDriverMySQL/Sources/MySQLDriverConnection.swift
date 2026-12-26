@@ -860,7 +860,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             if lead == "EXPLAIN", statement.uppercased().contains("ANALYZE") { try await requireWholeRun(of: statementTurn) }
             await cancelBox.ended(by: statementTurn)
             holdsTransaction = TransactionDialect.mysql.boundary(statement).map { $0 == .opens } ?? holdsTransaction
-            if isAlone { _ = try? await connection.simpleQuery("COMMIT").get() }
+            if isAlone { try? await endOwnTransaction("COMMIT") }
             let database = Self.reads.contains(lead) || lead == "USE" ? await databaseOfLastStatement() : nil
             if lead != "USE" { stats.database = database }
             stats.timestampZones = timestampZones(of: statement, readIn: zone)
@@ -869,7 +869,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         } catch {
             let isOwnStop = isLimitedByApp || isCancelled(statementTurn)
             await cancelBox.ended(by: statementTurn)
-            if isAlone { _ = try? await connection.simpleQuery("ROLLBACK").get() }
+            if isAlone { try? await endOwnTransaction("ROLLBACK") }
             writer.finish(throwing: Self.mapError(error, isOwnStop: isOwnStop))
         }
     }
@@ -882,12 +882,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// set each time, since a stored function can change it. The transaction
     /// is for that function itself: what it changes of the session counts
     /// only for later transactions
-    /// (https://dev.mysql.com/doc/refman/8.4/en/set-transaction.html). SET
-    /// gets none, because SET TRANSACTION fails inside one.
+    /// (https://dev.mysql.com/doc/refman/8.4/en/set-transaction.html).
     private func enterReadOnlyMode(for statement: String) async throws -> Bool {
         guard config.isReadOnly else { return false }
-        let isAlone = !holdsTransaction && !TransactionDialect.mysql.isTransactionControl(statement)
-            && Self.leadingWord(of: statement) != "SET"
+        let isAlone = !holdsTransaction && Self.takesReadOnlyTransaction(statement)
         do {
             for control in isAlone ? Self.readOnlyPreamble : Array(Self.readOnlyPreamble.prefix(1)) {
                 _ = try await connection.simpleQuery(control).get()
@@ -896,6 +894,25 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             throw DriverError.readOnlySetupFailure(Self.mapError(error))
         }
         return isAlone
+    }
+
+    /// Ends the transaction that `readOnlyPreamble` opened. A server that
+    /// does not know the longer form gets the plain one, since a transaction
+    /// left open would hold its snapshot.
+    private func endOwnTransaction(_ word: String) async throws {
+        do {
+            _ = try await connection.simpleQuery(word + TransactionDialect.ownEnding).get()
+        } catch {
+            _ = try await connection.simpleQuery(word).get()
+        }
+    }
+
+    /// SET TRANSACTION fails inside a transaction, so a SET gets one only
+    /// when it can call a function, as `SET @a = f()` does. A call of a stored
+    /// function and a subquery have parentheses, SET TRANSACTION has none.
+    static func takesReadOnlyTransaction(_ statement: String) -> Bool {
+        if leadingWord(of: statement) == "SET" { return statement.contains("(") }
+        return !TransactionDialect.mysql.isTransactionControl(statement)
     }
 
     /// Sets the read-only mode of the session and reads it back. Servers
@@ -1081,6 +1098,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// So the text and the values go into variables of the session, as bound
     /// values, and the server prepares the text from there
     /// (https://dev.mysql.com/doc/refman/8.4/en/sql-prepared-statements.html).
+    ///
+    /// The Performance Schema lists the EXECUTE by its name. One that measures
+    /// runs the statement and has a name of its own, so the list of costly
+    /// statements shows it (`ListedStatementText.isSystem`).
     private func streamPlan(
         _ sql: String, binds: [MySQLData], owner: StatementTurn, state: StreamState, clock: ContinuousClock,
         started: ContinuousClock.Instant
@@ -1088,21 +1109,23 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         let values = binds.indices.map { "@berrydb_value_\($0 + 1)" }
         let variables = ["@berrydb_statement"] + values
         let connection = connection
+        let isMeasured = sql.uppercased().contains("ANALYZE")
+        let name = isMeasured ? "berrydb_measured" : "berrydb_plan"
         func forget() async {
-            _ = try? await connection.simpleQuery("DEALLOCATE PREPARE berrydb_plan").get()
+            _ = try? await connection.simpleQuery("DEALLOCATE PREPARE \(name)").get()
             let empty = variables.map { $0 + " = NULL" }.joined(separator: ", ")
             _ = try? await connection.simpleQuery("SET " + empty).get()
         }
         do {
             let assignments = variables.map { $0 + " = ?" }.joined(separator: ", ")
             _ = try await connection.query("SET " + assignments, [MySQLData(string: sql)] + binds).get()
-            _ = try await connection.simpleQuery("PREPARE berrydb_plan FROM @berrydb_statement").get()
+            _ = try await connection.simpleQuery("PREPARE \(name) FROM @berrydb_statement").get()
             try requireNotCancelled(owner)
             let stats = try await streamViaTextProtocol(
-                "EXECUTE berrydb_plan USING " + values.joined(separator: ", "), state: state, clock: clock, started: started
+                "EXECUTE \(name) USING " + values.joined(separator: ", "), state: state, clock: clock, started: started
             )
             // Asked here, since `forget` empties the list of warnings.
-            if sql.uppercased().contains("ANALYZE") { try await requireWholeRun(of: owner) }
+            if isMeasured { try await requireWholeRun(of: owner) }
             await forget()
             return stats
         } catch {
@@ -1981,9 +2004,9 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
             for control in Self.readOnlyPreamble {
                 _ = try await textQuery(control)
             }
-            _ = try await textQuery("ROLLBACK")
+            try await endOwnTransaction("ROLLBACK")
         } catch {
-            _ = try? await textQuery("ROLLBACK")
+            try? await endOwnTransaction("ROLLBACK")
             throw DriverError.readOnlySetupFailure(Self.mapError(error))
         }
         placeholderSession = try Self.readOnlySession(from: settings)
@@ -2078,7 +2101,7 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
                 _ = try await connection.simpleQuery(control).get()
             }
         } catch {
-            _ = try? await connection.simpleQuery("ROLLBACK").get()
+            try? await endOwnTransaction("ROLLBACK")
             writer.finish(throwing: DriverError.readOnlySetupFailure(Self.mapError(error)))
             return
         }
@@ -2096,13 +2119,13 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
             stats.timestampZones = timestampZones(of: statement, readIn: zone)
             // Before COMMIT, which a KILL on its way could end.
             await cancelBox.ended(by: statementTurn)
-            _ = try? await connection.simpleQuery("COMMIT").get()
+            try? await endOwnTransaction("COMMIT")
             writer.yield(.complete(stats))
             writer.finish()
         } catch {
             let isOwnStop = isCancelled(statementTurn) || Self.isPastTimeLimit(error)
             await cancelBox.ended(by: statementTurn)
-            _ = try? await connection.simpleQuery("ROLLBACK").get()
+            try? await endOwnTransaction("ROLLBACK")
             writer.finish(throwing: Self.mapError(error, isOwnStop: isOwnStop))
         }
     }

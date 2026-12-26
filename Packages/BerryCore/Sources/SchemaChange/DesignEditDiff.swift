@@ -110,7 +110,8 @@ public enum DesignEditDiff {
         var gone: Set<TableRef> = []
         return DependencyOrder.sorted(tables, by: \.plainRef, needs: needs).reversed().map { table in
             var part = TableChanges(table: table.id)
-            for key in table.foreignKeys where driver.changesForeignKeys && gone.contains(parent(of: key, in: table)) {
+            let early = table.foreignKeys.filter { driver.changesForeignKeys && gone.contains(parent(of: $0, in: table)) }
+            for key in early {
                 if key.isUnread {
                     part.blocked.append(BlockedEdit(subject: .foreignKey(key.id), name: key.title, reason: .foreignKeyUnread))
                 } else {
@@ -118,7 +119,11 @@ public enum DesignEditDiff {
                 }
             }
             gone.insert(table.plainRef)
-            let spec = TableSpec(columns: table.columns.map { ColumnSpec($0) }, foreignKeys: table.foreignKeys.map { ForeignKeySpec($0) })
+            // Without the keys that went before it, or its inverse would add
+            // them twice.
+            let own = table.foreignKeys.filter { key in !early.contains { $0.id == key.id } }
+            var spec = TableSpec(of: table, columns: table.columns)
+            spec.foreignKeys = own.map { ForeignKeySpec($0) }
             part.droppedTables = [.dropTable(table.plainRef, spec)]
             return part
         }
@@ -174,7 +179,7 @@ public enum DesignEditDiff {
             let columns = table.columns.filter { !$0.name.isBlank }
             guard !columns.isEmpty else { return nil }
             done.insert(table.plainRef)
-            var spec = TableSpec(columns: columns.map { ColumnSpec($0) })
+            var spec = TableSpec(of: table, columns: columns)
             for key in table.foreignKeys where key.isComplete {
                 if names.isDropped(key.referencedTable, in: key.referencedSchema ?? table.database, isKept: false) {
                     let reason = BlockedEdit.Reason.referencesDroppedTable(key.referencedTable)
@@ -206,7 +211,8 @@ public enum DesignEditDiff {
                 }
             }
             part.created.append(.createTable(table.ref, spec))
-            part.createdIndexes = table.indexes.filter(\.isComplete).map { .createIndex(table.ref, IndexSpec($0)) }
+            let indexes = table.indexes.filter { $0.isComplete && $0.constraint == nil }
+            part.createdIndexes = indexes.map { .createIndex(table.ref, IndexSpec($0)) }
             return part
         }
     }
@@ -301,7 +307,7 @@ private struct Comparison {
         return TableChanges(
             table: original.id, rebuilt: copied.rebuilt, droppedKeys: keys.dropped + checks.dropped,
             droppedIndexes: indexes.dropped + (isOneStatement ? [] : primaryKey.dropped),
-            droppedColumns: columns.dropped, renamedParts: indexes.renamed + columns.renamed + checks.renamed,
+            droppedColumns: columns.dropped, renamedParts: indexes.renamed + columns.renamed + primaryKey.renamed + checks.renamed,
             alteredColumns: columns.altered + copied.altered, addedColumns: columns.added,
             createdIndexes: (isOneStatement ? primaryKey.dropped : []) + primaryKey.added + indexes.created + checks.added,
             addedKeys: keys.added, blocked: blocked, rebuiltIndexes: indexes.rebuilt, convertedColumns: converted,
@@ -413,7 +419,10 @@ private struct Comparison {
         // (https://www.sqlite.org/lang_createtable.html#primkeyconst).
         if column.isPrimaryKey, !before.isPrimaryKey, changesPrimaryKey || rebuild != nil { new.isNullable = false }
         let isRetyped = old.type != new.type
-        guard isRetyped || old.isNullable != new.isNullable || old.defaultValue != new.defaultValue else { return nil }
+        // The designer keeps what was read. A script can ask for another
+        // collation or comment.
+        let isRedefined = new.definition != nil && old.definition != new.definition
+        guard isRetyped || old.isNullable != new.isNullable || old.defaultValue != new.defaultValue || isRedefined else { return nil }
         let subject = BlockedEdit.Subject.column(column.id)
         if rebuild != nil {
             if new.type.isBlank, isRetyped { block(subject, before.name, .typeMissing) }
@@ -592,7 +601,7 @@ private struct Comparison {
                 block(subject, before?.name ?? index.name, .usesRemovedColumn(removed))
                 continue
             }
-            if index.name.isBlank || (isRedefined && spec.columns.isEmpty) {
+            if index.name.isBlank || (isRedefined && spec.columns.isEmpty && spec.wording == nil) {
                 block(subject, before?.name ?? index.name, .incomplete)
                 continue
             }
@@ -660,12 +669,19 @@ private struct Comparison {
 
     private func removal(of index: IndexDesign) -> SchemaChange {
         guard let constraint = index.constraint else { return .dropIndex(table, IndexSpec(index)) }
-        return .dropKey(table, KeySpec(name: index.name, columns: index.columns, isClustered: constraint.isClustered))
+        return .dropKey(table, Self.key(IndexSpec(index), constraint))
     }
 
     private func creation(of spec: IndexSpec, as index: IndexDesign) -> SchemaChange {
         guard let constraint = index.constraint, spec.isUnique else { return .createIndex(renamedTable, spec) }
-        return .addKey(renamedTable, KeySpec(name: spec.name, columns: spec.columns, isClustered: constraint.isClustered))
+        return .addKey(renamedTable, Self.key(spec, constraint))
+    }
+
+    private static func key(_ index: IndexSpec, _ constraint: IndexConstraint) -> KeySpec {
+        let name = constraint.isNamedByServer ? nil : index.name
+        var key = KeySpec(name: name, columns: index.columns, isClustered: constraint.isClustered)
+        key.wording = constraint.wording
+        return key
     }
 
     private func removalObstacle(of index: IndexDesign) -> BlockedEdit.Reason? {
@@ -679,7 +695,7 @@ private struct Comparison {
     private func differs(_ index: IndexSpec, from before: IndexSpec?) -> Bool {
         guard let before else { return true }
         let references = resolve(index.columns, before: before.columns)
-        return references != before.columns.map(originalReference) || index.isUnique != before.isUnique
+        return references != before.columns.map(originalReference) || index.isUnique != before.isUnique || index.wording != before.wording
     }
 
     /// MySQL lists the primary key as an index of this name, which no other
@@ -988,6 +1004,25 @@ extension String {
 
 // MARK: - Definitions without ids
 
+extension TableSpec {
+    /// Without the foreign keys, which can have to wait for another table. The
+    /// flags of the columns tell the primary key unless it was given whole.
+    init(of table: TableDesign, columns: [ColumnDesign]) {
+        self.init(columns: columns.map { ColumnSpec($0) })
+        if let key = table.keys?.primaryKey, key.name != nil || key.wording != nil || key.isClustered != nil { keys = [key] }
+        for index in table.indexes where index.isComplete {
+            guard let constraint = index.constraint, constraint.kind != .primaryKey else { continue }
+            let name = constraint.isNamedByServer ? nil : index.name
+            var key = KeySpec(name: name, columns: index.columns, isClustered: constraint.isClustered)
+            key.wording = constraint.wording
+            keys.append(key)
+        }
+        keys += table.writtenKeys
+        checks = (table.checks ?? []).map(\.spec)
+        options = table.options
+    }
+}
+
 extension ColumnSpec {
     init(_ column: ColumnDesign) {
         let hasDefault = column.defaultValue.map { !$0.isBlank } ?? false
@@ -996,6 +1031,7 @@ extension ColumnSpec {
             defaultValue: hasDefault ? column.defaultValue : nil, isPrimaryKey: column.isPrimaryKey,
             definition: column.definition
         )
+        placement = column.placement
     }
 }
 
@@ -1037,6 +1073,7 @@ extension ForeignKeyDesign {
 extension IndexSpec {
     init(_ index: IndexDesign) {
         self.init(name: index.name, columns: index.columns.filter { !$0.isBlank }, isUnique: index.isUnique)
+        wording = index.wording
     }
 }
 

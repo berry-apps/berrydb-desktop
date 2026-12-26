@@ -409,7 +409,7 @@ struct Options {
                 SSHJumpHost(
                     host: $0.host, port: $0.port, username: $0.user, privateKeyPath: $0.key,
                     keyPassphrase: $0.passphrase)
-            })
+            }, acceptsNewHostKeys: true)
     }
 
     /// Closes the descriptors a key was read through (`/dev/fd/N`), so the

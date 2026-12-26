@@ -23,6 +23,13 @@ struct TimeMachineView: View {
     /// Moves when the query history is cleared.
     let historyClears: Int
     let showStatement: (UUID) -> Void
+    /// The change of one table a link of an answer leads to, and whom to tell
+    /// whether it is there.
+    let target: ScreenTarget?
+    let onArrive: (Bool) -> Void
+    /// When the schema differed from its baseline.
+    let drifts: [SchemaDriftRecord]
+    let openBaseline: (() -> Void)?
     let onClose: () -> Void
 
     @State private var model: SchemaHistoryModel
@@ -36,6 +43,9 @@ struct TimeMachineView: View {
         recorded: @escaping SchemaHistoryModel.ReadRecorded = { [] },
         origins: @escaping SchemaHistoryModel.ReadOrigins = { _, _ in nil }, historyClears: Int = 0,
         showStatement: @escaping (UUID) -> Void = { _ in },
+        onShow: @escaping @MainActor (ToolScreens.SchemaHistory) -> Void = { _ in },
+        target: ScreenTarget? = nil, onArrive: @escaping (Bool) -> Void = { _ in },
+        drifts: [SchemaDriftRecord] = [], openBaseline: (() -> Void)? = nil,
         onClose: @escaping () -> Void
     ) {
         self.schema = schema
@@ -45,10 +55,14 @@ struct TimeMachineView: View {
         self.recorded = recorded
         self.historyClears = historyClears
         self.showStatement = showStatement
+        self.target = target
+        self.onArrive = onArrive
+        self.drifts = drifts
+        self.openBaseline = openBaseline
         self.onClose = onClose
         _model = State(initialValue: SchemaHistoryModel(
             startID: start?.changeID, object: object.wrappedValue, marks: marks, entries: entries, recorded: recorded,
-            origins: origins
+            origins: origins, onShow: onShow
         ))
     }
 
@@ -58,6 +72,8 @@ struct TimeMachineView: View {
                 Text(L("Time Machine")).font(.headline)
                 filter.padding(.leading, BerryTheme.Space.sm)
                 Spacer()
+                if let openBaseline { Button(L("Schema Baseline…")) { openBaseline() } }
+                AskButton(screen: .schemaHistory, isEmpty: model.shown.marks.isEmpty)
                 Button(L("Close")) { onClose() }
             }
             .padding()
@@ -72,6 +88,25 @@ struct TimeMachineView: View {
         .onChange(of: start) { _, start in model.open(at: start?.changeID) }
         .onChange(of: historyClears) { Task { await model.loadOrigins() } }
         .onChange(of: object) { _, object in model.show(only: object) }
+        .onChange(of: target, initial: true) { goToTarget() }
+        .onChange(of: model.isLoaded) { goToTarget() }
+        .onChange(of: model.shown.object) { goToTarget() }
+    }
+
+    /// Shows the changes of the table and selects the one the answer is
+    /// about, once they are read.
+    private func goToTarget() {
+        guard case .change(let mark, let table)? = target?.item else { return }
+        // The screen itself says when it could not read them.
+        if case .failed = model.marks { return onArrive(true) }
+        guard object == table else {
+            object = table
+            return
+        }
+        guard model.isLoaded == true, model.shown.object == table else { return }
+        let isThere = model.shown.marks.contains { $0.id == mark }
+        if isThere { model.selectedID = mark }
+        onArrive(isThere)
     }
 
     /// Says which changes are shown, and chooses others.
@@ -170,27 +205,48 @@ struct TimeMachineView: View {
         return SchemaChangeText.summary(of: mark, isFirstRecord: mark.id == first)
     }
 
+    private func changeMark(_ mark: SchemaChangeRecord, among marks: [SchemaChangeRecord]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: BerryTheme.Space.xs) {
+                Text(mark.at, format: .dateTime.year().month().day().hour().minute())
+                    .font(.callout)
+                if isSample(mark, among: marks) {
+                    Text(L("Sample"))
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(.quaternary, in: Capsule())
+                }
+            }
+            Text(summary(of: mark, among: marks))
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Nothing to select: what differs is on the screen of the baseline.
+    private func driftMoment(_ moment: SchemaDriftMoment) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(SchemaBaselineText.moment(moment)).font(.caption).fixedSize(horizontal: false, vertical: true)
+                Text(moment.at, format: .dateTime.year().month().day().hour().minute()).font(.caption2).foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: moment.kind == .began ? "pin.slash" : "pin").foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .selectionDisabled()
+    }
+
     private func markPicker(_ marks: [SchemaChangeRecord]) -> some View {
         List(selection: $model.selectedID) {
-            ForEach(model.shown.marks, id: \.id) { mark in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: BerryTheme.Space.xs) {
-                        Text(mark.at, format: .dateTime.year().month().day().hour().minute())
-                            .font(.callout)
-                        if isSample(mark, among: marks) {
-                            Text(L("Sample"))
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(.quaternary, in: Capsule())
-                        }
-                    }
-                    Text(summary(of: mark, among: marks))
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+            // A drift is of the whole schema, not of one table.
+            ForEach(SchemaTimelineRow.all(model.shown.marks, model.shown.object == nil ? drifts : [])) { row in
+                switch row {
+                case let .mark(mark): changeMark(mark, among: marks).tag(mark.id ?? 0)
+                case let .drift(moment): driftMoment(moment)
                 }
-                .accessibilityElement(children: .combine)
-                .tag(mark.id ?? 0)
             }
         }
         .accessibilityLabel(L("Recorded schema changes"))
@@ -332,13 +388,13 @@ struct TimeMachineView: View {
                             GridRow {
                                 Text(SchemaChangeText.name(of: attribute.name)).foregroundStyle(.secondary)
                                 if row.kind == .changed || attribute.before != .none {
-                                    Text(SchemaChangeText.value(attribute.before)).strikethrough().monospaced().textSelection(.enabled)
+                                    Text(SchemaChangeText.before(attribute)).strikethrough().monospaced().textSelection(.enabled)
                                 }
                                 if row.kind == .changed {
                                     Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityLabel(L("changed to"))
                                 }
                                 if row.kind != .removed {
-                                    Text(SchemaChangeText.value(attribute.after)).monospaced().textSelection(.enabled)
+                                    Text(SchemaChangeText.after(attribute)).monospaced().textSelection(.enabled)
                                 }
                             }
                         }

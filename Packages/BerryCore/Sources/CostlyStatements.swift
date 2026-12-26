@@ -20,9 +20,8 @@ public struct CostlyStatement: Sendable, Equatable, Identifiable {
     public let total: Double
     public let average: Double
     public let rows: Double?
-    /// Whether it is of a kind that BerryDB sends in the background: it only
-    /// reads the server's own tables, changes a setting of its session, asks
-    /// for a plan or opens a read-only transaction.
+    /// Whether it is of a kind that BerryDB sends in the background, whoever
+    /// sent it (`ListedStatementText.isSystem`).
     public let isSystem: Bool
 }
 

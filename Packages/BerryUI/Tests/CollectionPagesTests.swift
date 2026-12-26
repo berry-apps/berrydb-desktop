@@ -1,5 +1,6 @@
 import AppKit
 import BerryDataSourceKit
+import BerryDriverKit
 import Foundation
 import SwiftUI
 import Testing
@@ -31,6 +32,7 @@ actor PagedDocumentConnection: DataSourceConnection, DocumentPaging {
                 return (answer, hangs)
             }
         }
+        var current: Answer { lock.withLock { answer } }
         func add(_ query: DataSourceQuery) { lock.withLock { queries.append(query) } }
         var token: String { lock.withLock { "next \(expirations)" } }
         func expireTokens() { lock.withLock { expirations += 1 } }
@@ -82,9 +84,11 @@ actor PagedDocumentConnection: DataSourceConnection, DocumentPaging {
     func estimatedCount(of collection: String) async -> Int64? { count }
     func hasOwnCollation(_ collection: String) async -> Bool { collates }
 
-    /// Two pages of one document, for the stores that hand out a token.
+    /// Two pages of one document, for the stores that hand out a token. A
+    /// read by the `_id` finds the document among those of the pages.
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
         log.add(request)
+        if case .mongoFind(_, let filter, _, _) = request { return find(filter["_id"]) }
         var token: String?
         switch request {
         case .qdrantScroll(_, _, let next, _): token = next
@@ -98,6 +102,15 @@ actor PagedDocumentConnection: DataSourceConnection, DocumentPaging {
             continuation.yield(.complete(DataSourceStats(
                 itemsReturned: 1, duration: .zero, nextPageToken: isFirst ? next : nil
             )))
+            continuation.finish()
+        }
+    }
+
+    private nonisolated func find(_ id: BerryDocument?) -> AsyncThrowingStream<DataSourceEvent, Error> {
+        let all = try? log.current(DocumentPageRequest(collection: "", filter: .object([]), size: 0))
+        let found = (all ?? []).filter { $0["_id"] == id }
+        return AsyncThrowingStream { continuation in
+            if !found.isEmpty { continuation.yield(.items(found)) }
             continuation.finish()
         }
     }
@@ -203,6 +216,53 @@ struct CollectionPagesTests {
         #expect(ids(state) == (0..<700).map { Int64($0) })
     }
 
+    /// The tab is still there when the session has another connection.
+    @Test func theNextPageComesFromTheConnectionThatReplacedALostOne() async throws {
+        let first = PagedDocumentConnection { _ in Self.documents(700) }
+        let second = PagedDocumentConnection { _ in Self.documents(700) }
+        let session = DataSourceSession(
+            profileID: nil, connection: first, kind: .document, capabilities: DataSourceCapabilities(write: true),
+            driverDisplayName: "MongoDB", displayName: "shop", openAnother: { second }
+        )
+        let state = CollectionTabState(ref: CollectionRef(name: "users"), session: session)
+        state.run()
+        await state.buffer.waitUntilFinished()
+        session.live.suspend()
+        try await session.reopen()
+        state.loadMore()
+        await state.buffer.waitUntilFinished()
+        #expect(ids(state) == (0..<700).map { Int64($0) })
+        #expect(first.requests.count == 1 && second.requests.map(\.skip) == [500])
+    }
+
+    /// The person would look for a mistake in the filter.
+    @Test func aReadCutOffByALossIsNoProblemOfTheFilter() async {
+        let connection = PagedDocumentConnection { _ in Self.documents(3) }
+        let state = tab(connection)
+        state.run()
+        await state.buffer.waitUntilFinished()
+        connection.answer { _ in throw DriverError.interrupted }
+        state.filterText = "{ name: 1 }"
+        state.run()
+        await state.buffer.waitUntilFinished()
+        #expect(state.filterProblem == nil && ids(state) == [0, 1, 2])
+        guard case .failed(let failure, isNext: false) = state.buffer.page else {
+            Issue.record("the read did not fail")
+            return
+        }
+        #expect(failure.isAboutConnection && !failure.isConnectionLost)
+    }
+
+    /// Nor of the statement, when nothing was read before.
+    @Test func aFirstReadCutOffByALossIsAboutTheConnection() async throws {
+        let connection = PagedDocumentConnection { _ in throw DriverError.interrupted }
+        let state = tab(connection)
+        state.run()
+        await state.buffer.waitUntilFinished()
+        let failure = try #require(state.buffer.failure)
+        #expect(failure.isAboutConnection && !failure.isConnectionLost)
+    }
+
     @Test func stopLeavesTheDocumentsAndTellsTheServer() async throws {
         let connection = PagedDocumentConnection { _ in Self.documents(700) }
         let (tags, stopped) = AsyncStream<String>.makeStream()
@@ -258,9 +318,9 @@ struct CollectionPagesTests {
         await state.buffer.waitUntilFinished()
         let opened = state.buffer.items[0]
         let edited = BerryDocument.object([("_id", .int(0)), ("name", .string("An")), ("address", opened["address"] ?? .null)])
-        connection.answer { _ in [edited] }
         let result = try await state.save(edited, opened: opened) { _ in
-            DataSourceBatchOutcome(succeeded: 0, outcome: .failed("waiting for replication timed out"))
+            connection.answer { _ in [edited] }
+            return DataSourceBatchOutcome(succeeded: 0, outcome: .failed("waiting for replication timed out"))
         }
         #expect(result == .refused("waiting for replication timed out"))
         await state.buffer.waitUntilFinished()
@@ -374,10 +434,12 @@ struct CollectionPagesTests {
         await state.buffer.waitUntilFinished()
         state.loadMore()
         await state.buffer.waitUntilFinished()
-        await state.delete([.object([("id", .int(9)), ("_id", .string("9"))])]) { _ in Self.written }
+        await state.delete([.object([("id", .int(1)), ("_id", .string("1"))])], askedBy: nil) { _, _ in Self.written }
         await state.buffer.waitUntilFinished()
         #expect(state.buffer.items.compactMap { $0["id"]?.integer } == [1, 2] && !state.hasMore)
-        #expect(state.buffer.stats?.itemsReturned == 2 && connection.queries.count == 4)
+        // The point is read once more before it is deleted.
+        let reads = kind == .vector ? 5 : 4
+        #expect(state.writeError == nil && state.buffer.stats?.itemsReturned == 2 && connection.queries.count == reads)
     }
 
     /// With the same token the page would fail each time.

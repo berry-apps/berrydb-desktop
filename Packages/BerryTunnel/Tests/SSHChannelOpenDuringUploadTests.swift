@@ -142,8 +142,8 @@ struct SSHChannelOpenDuringUploadTests {
         await server.close()
         try await second.end().get()
         #expect(channels.all.count == 1)
-        try await waitUntil { tunnel.end != nil }
-        #expect(tunnel.end == .connectionClosed)
+        try await waitUntil { !tunnel.isConnected && tunnel.status.problem != nil }
+        #expect(tunnel.status.problem == .ended(.connectionClosed))
         await tunnel.close()
     }
 
@@ -184,9 +184,9 @@ struct SSHChannelOpenDuringUploadTests {
     @Test func aChannelOpenedDuringAKeyExchangeIsWritableAfterIt() async throws {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
-        let transport = try await NIOSSHEngine().connect(to: hop(port: server.port), forwardingTo: target)
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(to: hop(port: server.port), forwardingTo: target)
         let channels = OpenedChannels()
-        try await transport.openChannel { channel in
+        try await transport.openChannel(to: target) { channel in
             channels.record(channel)
             return channel.eventLoop.makeSucceededVoidFuture()
         }
@@ -197,7 +197,7 @@ struct SSHChannelOpenDuringUploadTests {
         // The client's KEXINIT has left it, so its writes are held back now.
         uploading.writeAndFlush(ByteBuffer(repeating: 0x30, count: Self.uploadBytes), promise: nil)
         let opening = Task {
-            try await transport.openChannel { channel in
+            try await transport.openChannel(to: target) { channel in
                 channels.record(channel)
                 return channel.eventLoop.makeSucceededVoidFuture()
             }
@@ -318,7 +318,7 @@ private struct RecordingEngine: SSHTransportEngine {
         through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
     ) async throws -> any SSHTransport {
         Transport(
-            base: try await NIOSSHEngine().connect(through: jumps, to: hop, forwardingTo: target),
+            base: try await AgreeingEngine(NIOSSHEngine()).connect(through: jumps, to: hop, forwardingTo: target),
             channels: channels)
     }
 
@@ -331,15 +331,19 @@ private struct RecordingEngine: SSHTransportEngine {
             self.channels = channels
         }
 
-        func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws {
+        func openChannel(
+            to target: SSHForwardTarget, initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>
+        ) async throws {
             let channels = channels
-            try await base.openChannel { channel in
+            try await base.openChannel(to: target) { channel in
                 channels.record(channel)
                 return initializer(channel)
             }
         }
 
         var isConnected: Bool { base.isConnected }
+        var onlyTarget: SSHForwardTarget? { base.onlyTarget }
+        func probe() { base.probe() }
 
         func onDisconnect(_ handler: @escaping @Sendable () -> Void) {
             base.onDisconnect(handler)

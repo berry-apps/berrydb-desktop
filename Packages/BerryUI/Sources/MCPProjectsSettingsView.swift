@@ -151,7 +151,7 @@ private struct MCPProjectsPane: View {
     }
 }
 
-private struct MCPProjectEditorSheet: View {
+struct MCPProjectEditorSheet: View {
     @ObservedObject var model: MCPProjectsSettingsModel
     @State var draft: MCPProjectsSettingsModel.Draft
     let isNew: Bool
@@ -167,6 +167,12 @@ private struct MCPProjectEditorSheet: View {
     /// The "Add Connection…" popover and the text typed into its search field.
     @State private var isPickingConnection = false
     @State private var connectionQuery = ""
+
+    init(model: MCPProjectsSettingsModel, draft: MCPProjectsSettingsModel.Draft, isNew: Bool) {
+        self.model = model
+        _draft = State(initialValue: draft)
+        self.isNew = isNew
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -323,6 +329,9 @@ private struct MCPProjectEditorSheet: View {
                 if MCPProjectsSettingsModel.supportsLiveRead(profile) {
                     liveReadSettings(for: profile, isProduction: detail.isProduction)
                 }
+                if MCPProjectsSettingsModel.hasSchemaTexts(profile) {
+                    textSettings(for: profile)
+                }
             }
             connectionPicker
             Text(L("Schema and graph metadata of these connections, and the rows of live reads, become visible to coding agents you configure and to their model providers."))
@@ -412,8 +421,8 @@ private struct MCPProjectEditorSheet: View {
         Group {
             if model.unverifiedProfileIDs[draft.id]?.contains(id) == true {
                 Text(isDynamoDB
-                    ? L("This connection’s saved settings could not be verified, and its live reads opened off. Review its redacted attributes before saving.")
-                    : L("This connection’s saved settings could not be verified, and its live reads opened off. Review its redacted columns before saving."))
+                    ? L("The server or sign-in of this connection was changed, or its saved settings could not be verified, so its live reads are off. Review its redacted attributes before saving.")
+                    : L("The server or sign-in of this connection was changed, or its saved settings could not be verified, so its live reads are off. Review its redacted columns before saving."))
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -457,6 +466,31 @@ private struct MCPProjectEditorSheet: View {
                 if turnsOn {
                     privilegeStatus(of: id, isProduction: isProduction)
                 }
+            }
+        }
+        .padding(.leading, 20)
+    }
+
+    /// Whether agents get the texts of the schema of an assigned profile. It
+    /// says itself why the setting is off again: what live reads say names
+    /// only them, and a connection can have shared nothing but texts.
+    @ViewBuilder
+    private func textSettings(for profile: ConnectionProfile) -> some View {
+        let id = profile.id
+        Group {
+            Toggle(L("Share defaults, comments, checks and view queries"), isOn: Binding(
+                get: { draft.access[id]?.sharesTexts ?? false },
+                set: { draft.access[id, default: .init()].sharesTexts = $0 }
+            ))
+            Text(L("This includes the conditions and expressions of indexes, exclusion constraints, the expressions of generated columns and the arguments of virtual tables, in the schema and in its recorded changes. These texts can contain values from your data. While this is off, agents see the names, types with the values an ENUM lists, keys, indexes and rules of tables, and only that such a text exists."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if model.unverifiedProfileIDs[draft.id]?.contains(id) == true {
+                Text(L("The server or sign-in of this connection was changed, or its saved settings could not be verified, so these texts are not shared."))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.leading, 20)

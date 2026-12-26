@@ -70,8 +70,13 @@ actor GateTestDataSourceConnection: DataSourceConnection {
     private(set) var droppedUsers: [String] = []
     private(set) var newPasswords: [String: String] = [:]
     private let passwordFailure: (any Error)?
+    /// What every query answers.
+    private nonisolated let documents: [BerryDocument]
 
-    init(passwordFailure: (any Error)? = nil) { self.passwordFailure = passwordFailure }
+    init(documents: [BerryDocument] = [.object([("name", .string("ann"))])], passwordFailure: (any Error)? = nil) {
+        self.documents = documents
+        self.passwordFailure = passwordFailure
+    }
 
     /// The writes as the commands a confirmation shows for them; a change
     /// set is not `Equatable`.
@@ -86,7 +91,7 @@ actor GateTestDataSourceConnection: DataSourceConnection {
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
         queryLog.record()
         return AsyncThrowingStream { continuation in
-            continuation.yield(.items([.object([("name", .string("ann"))])]))
+            continuation.yield(.items(documents))
             continuation.yield(.complete(DataSourceStats(itemsReturned: 1, duration: .zero)))
             continuation.finish()
         }

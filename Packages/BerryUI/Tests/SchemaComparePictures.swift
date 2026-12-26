@@ -137,4 +137,46 @@ struct SchemaComparePictures {
             try await write("compare-rights-\(name)", size: size, makeModel { _, _, _ in rights })
         }
     }
+
+    /// A date, a file, what they do not hold, and saving a file.
+    @Test func everySideThatIsNoServer() async throws {
+        let shops = self.shops
+        let (from, to) = (Date(timeIntervalSince1970: 1_790_000_000), Date(timeIntervalSince1970: 1_797_000_000))
+        var past = SchemaSnapshot(
+            engine: .postgres, version: "", readAt: to, schemas: ["public"],
+            objects: shops.source.objects.map { object in
+                var old = SchemaSnapshot.Object(key: object.key, definition: object.definition, rules: TableRules())
+                old.unrecorded = ["columns", "constraints", "indexes", "key_rules", "options"]
+                return old
+            }, facts: nil
+        )
+        past.origin = .history
+        past.limitedTo = ["public"]
+        let recorded = past
+        let copy = try SchemaSideFile(name: "shop-of-the-last-release.berryschema.json", data: SchemaFile.data(of: shops.source))
+        func model(_ origin: SchemaSideOrigin, spans: RecordedSchemaSpan?) async -> SchemaCompareModel {
+            let all = [dev, staging]
+            let sources = SchemaSideSources(span: { _ in spans })
+            let model = SchemaCompareModel(
+                source: dev.id, profiles: { all }, storedSchemas: { _ in ["public"] }, sources: sources,
+                read: { _, _, _ in (origin.file?.snapshot ?? recorded, shops.target) }
+            )
+            await sources.loadSpan(of: dev.id)
+            model.put(.init(profileID: origin.file == nil ? dev.id : nil, origin: origin), on: .source)
+            model.choose(dev.id, for: .target)
+            return model
+        }
+        let span = RecordedSchemaSpan(from: from, to: to)
+        for (name, size) in [("wide", Self.wide), ("narrow", Self.narrow)] {
+            try await write("compare-past-\(name)", size: size, model(.recorded(at: to), spans: span), selecting: "customers")
+            try await write("compare-past-unrecorded-\(name)", size: size, model(.recorded(at: to), spans: span), selecting: "products")
+            let early = await model(.recorded(at: from.addingTimeInterval(-864_000)), spans: span)
+            try await write("compare-past-early-\(name)", size: size, early, compares: false)
+            try await write("compare-past-empty-\(name)", size: size, model(.recorded(at: to), spans: nil), compares: false)
+            try await write("compare-file-\(name)", size: size, model(.file(copy: copy), spans: span), selecting: "customers")
+            let refused = await model(.now, spans: span)
+            refused.sources.fileFailures[.source] = SchemaCompareText.reason(SchemaFile.Failure.newerVersion(2))
+            try await write("compare-file-refused-\(name)", size: size, refused, compares: false)
+        }
+    }
 }

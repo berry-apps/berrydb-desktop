@@ -9,7 +9,7 @@ extension WorkspaceViewModel {
     func makeSchemaCompare() -> SchemaCompareModel {
         let open = profiles.first { $0.id == activeProfileID }
         let isComparable = open?.driver.flatMap { SchemaSnapshot.Engine(driver: $0) } != nil
-        return SchemaCompareModel(
+        let model = SchemaCompareModel(
             source: isComparable ? open?.id : nil,
             profiles: { [weak self] in self?.profiles ?? [] },
             storedSchemas: { [weak self] id in
@@ -27,11 +27,46 @@ extension WorkspaceViewModel {
                 save: { [weak self] comparison in try self?.openStore().save(comparison) },
                 delete: { [weak self] id in try self?.openStore().deleteSchemaComparison(id: id) }
             ),
+            sources: makeSchemaSideSources(),
             read: { [weak self] source, target, report in
                 guard let self else { throw CancellationError() }
-                let one = try await self.reading(source, as: .source)
-                let other = try await self.reading(target, as: .target)
-                return try await SchemaSidesReader(manager: self.connectionManager).read(source: one, target: other, report: report)
+                return try await self.readSchemas([.source: source, .target: target], report: report)
+            }
+        )
+        model.makeScript = { [weak self] outcome in self?.makeSchemaScript(for: outcome) }
+        return model
+    }
+
+    /// What the script is about is read again on a connection of its own. Nil
+    /// for a target that is a file or a past state.
+    private func makeSchemaScript(for outcome: SchemaCompareModel.Outcome) -> SchemaScriptModel? {
+        let target = outcome.target
+        guard let profile = outcome.writableTarget, let driver = profile.driver,
+              let driverType = DriverRegistry.driverType(for: driver) else { return nil }
+        let (snapshots, dialect) = (outcome.snapshots, driverType.dialect)
+        let (one, other) = (outcome.name(.source), outcome.name(.target))
+        let doubts = SchemaCompareText.doubts(of: outcome.comparison, one, other)
+            + SchemaCompareText.unrecorded(in: outcome.comparison, one, other)
+            + SchemaCompareText.limits(of: snapshots.target.engine).prefix(1)
+        return SchemaScriptModel(
+            names: .init(source: outcome.datedName(.source), target: outcome.fullName(.target)), driver: driver, dialect: dialect,
+            version: snapshots.target.version, readAt: snapshots.target.readAt, doubts: doubts,
+            make: {
+                SchemaScriptBuilder(
+                    comparison: outcome.comparison, source: snapshots.source, target: snapshots.target,
+                    ignored: outcome.settings.ignored, driver: driver, dialect: dialect
+                )
+            },
+            read: { [weak self] watched, tables in
+                guard let self else { throw CancellationError() }
+                let side = try await self.reading(target, as: .target)
+                return try await SchemaSidesReader(manager: self.connectionManager).readAgain(side, watched: watched, tables: tables)
+            },
+            editor: { [weak self] in
+                // Another database of the same server can be open in the window.
+                guard let self, let session = self.session, self.activeProfileID == profile.id,
+                      (session.config.database ?? "") == (profile.database ?? "") else { return nil }
+                return { [weak self] text in self?.openServerStatement(text) }
             }
         )
     }
@@ -45,12 +80,17 @@ extension WorkspaceViewModel {
 
     /// What a side connects with. The saved profile is left as it is, also
     /// when a bookmark was renewed: the next connect does that.
-    private func reading(_ side: SchemaCompareModel.Side, as place: SchemaComparison.Side) async throws -> SchemaSidesReader.Side {
-        let profile = side.profile
+    func reading(_ side: SchemaCompareModel.Side, as place: SchemaComparison.Side) async throws -> SchemaSidesReader.Side {
+        // A past state and a file have nothing to connect to.
+        guard let profile = side.writable else { throw CancellationError() }
         let secrets = await storedSecrets(of: profile)
         try Task.checkCancellation()
         switch ProfileFileAccess.open(profile) {
         case let .success(access):
+            if let missing = SSHConfigAccess.missing(for: access.effective) {
+                let refusal = SchemaSidesReader.Refusal(errorDescription: missing.message(for: profile))
+                throw SchemaSidesReader.SideFailure(side: place, error: refusal)
+            }
             return SchemaSidesReader.Side(
                 config: secrets.config(for: access.effective), profileID: profile.id,
                 isProduction: profile.isProduction, schemas: side.schemas, tokens: access.tokens

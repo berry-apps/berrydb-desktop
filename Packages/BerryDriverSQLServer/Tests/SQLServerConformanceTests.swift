@@ -425,4 +425,29 @@ struct SQLServerConformanceTests {
             _ = try await SQLServerRepro.run(connection, "DROP USER \(user)")
         }
     }
+
+    /// Who may not read the plans of the server gets the one for any value.
+    @Test func withoutThePermissionThePlanLeavesOutTheValues() async throws {
+        try await withConnection { connection in
+            let user = "berry_plan_\(UUID().uuidString.prefix(8))"
+            let table = user + "_t"
+            for sql in [
+                "CREATE TABLE \(table) (id INT)", "CREATE USER \(user) WITHOUT LOGIN",
+                "GRANT SELECT ON \(table) TO \(user)", "GRANT SHOWPLAN TO \(user)", "EXECUTE AS USER = '\(user)'",
+            ] {
+                _ = try await SQLServerRepro.run(connection, sql)
+            }
+            var request = try steps("SELECT * FROM \(table) WHERE id = @id")
+            request.binding = [TypedParameter(name: "@id", type: .integer, value: .int(7341))]
+            let refused = try await connection.capturePlan(request, in: nil)
+            #expect(refused.leavesOutValues && !"\(refused.rows)".contains("(7341)"))
+            try await expectExecuting(connection, after: "a plan without the values")
+            _ = try await SQLServerRepro.run(connection, "REVERT")
+            let given = try await connection.capturePlan(request, in: nil)
+            #expect(!given.leavesOutValues && "\(given.rows)".contains("(7341)"))
+            try await expectExecuting(connection, after: "a plan for the values")
+            _ = try await SQLServerRepro.run(connection, "DROP TABLE \(table)")
+            _ = try await SQLServerRepro.run(connection, "DROP USER \(user)")
+        }
+    }
 }

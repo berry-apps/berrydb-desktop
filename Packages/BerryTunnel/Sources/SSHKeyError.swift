@@ -46,7 +46,8 @@ enum SSHKeyError: Error, Equatable, Sendable {
                 return "Hardware security key (FIDO) private keys are not supported. Use an Ed25519, ECDSA or RSA key."
             }
             if name.hasSuffix("-cert-v01@openssh.com") {
-                return "Certificate private keys are not supported. Use the plain Ed25519, ECDSA or RSA key."
+                return "The private key file holds a certificate. Use the plain Ed25519, ECDSA or RSA key and "
+                    + "choose the certificate separately."
             }
             return "\(name) keys are not supported. Use an Ed25519, ECDSA or RSA key."
         case .kdfRoundsAboveLimit(let rounds):

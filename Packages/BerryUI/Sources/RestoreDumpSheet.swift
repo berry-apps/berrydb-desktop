@@ -575,7 +575,7 @@ public struct RestoreDumpSheet: View {
         case 0?: String(localized: "Nothing of it stays in the database.", bundle: bundle)
         case let kept?: String(localized: "Statements that stay applied: \(kept).", bundle: bundle)
         }
-        return run + " " + left
+        return [run, ImportSQLSheet.lostConnectionNote(report, bundle: bundle), left].compactMap(\.self).joined(separator: " ")
     }
 
     /// The errors of a script, one per line with the line of the file.

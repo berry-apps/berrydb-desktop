@@ -255,7 +255,7 @@ struct OnlineSchemaChangeTests {
 
     private func apply(
         _ alteration: TableAlteration, on connection: RecordedConnection, namesFailure: Bool = false,
-        onStep: (@Sendable (Int) async -> Void)? = nil
+        opened: (Session) -> Void = { _ in }, onStep: (@Sendable (Int) async -> Void)? = nil
     ) async throws {
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false,
@@ -264,6 +264,7 @@ struct OnlineSchemaChangeTests {
             tunnel: nil, recordHistory: false
         )
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        opened(session)
         try await alteration.apply(on: session, namesFailure: namesFailure, onStep: onStep)
     }
 
@@ -314,7 +315,7 @@ struct OnlineSchemaChangeTests {
         }
         let steps = OSAllocatedUnfairLock<[Int]>(initialState: [])
         let error = try await #require(throws: PartialApplyError.self) {
-            try await apply(change, on: connection) { step in steps.withLock { $0.append(step) } }
+            try await apply(change, on: connection, onStep: { step in steps.withLock { $0.append(step) } })
         }
         #expect(error.applied.count == 1 && error.total == 2 && error.notRun.isEmpty)
         #expect(error.failedStatement.contains("ADD COLUMN"))
@@ -415,6 +416,52 @@ struct OnlineSchemaChangeTests {
         await #expect(throws: DriverError.self) { try await apply(alteration(.postgres, addIndex), on: notBuilt) }
         let kept = postgres([.fails("DROP INDEX", with: DriverError.cancelled), index(isValid: true)])
         await #expect(throws: DriverError.self) { try await apply(removal, on: kept) }
+    }
+
+    /// The next connection has no limit to put back and gets none, and what it
+    /// says of the index can be from a build that the server goes on with.
+    @Test(arguments: ["current_setting", "SET lock_timeout = '0s'", "CREATE INDEX"])
+    func afterALostConnectionNothingGoesToTheNextOne(last: String) async throws {
+        let opened = OSAllocatedUnfairLock<Session?>(initialState: nil)
+        let replies: [RecordedConnection.Reply] = [
+            .noTransactionIsOpen(.postgres), Self.limit, index(isValid: false), .fails(last, with: DriverError.connectionLost("gone")),
+        ]
+        let connection = RecordedConnection(
+            matching: .contains, replies: replies,
+            hold: { sql in
+                guard sql.contains(last), let session = opened.withLock({ $0 }) else { return }
+                _ = session.suspend()
+                session.gate.resume(refusingNext: [])
+            },
+            tableDetail: Self.detail
+        )
+        let error = await #expect(throws: (any Error).self) {
+            try await apply(alteration(.postgres, addIndex), on: connection, opened: { session in opened.withLock { $0 = session } })
+        }
+        #expect(connection.statementsWithoutProbe.last?.contains(last) == true)
+        let remains = (error as? UnfinishedChangeError)?.remains
+        let expected: UnfinishedChangeError.Remains? = last == "CREATE INDEX" ? .possibleIndex("idx_new") : nil
+        #expect(remains == expected)
+    }
+
+    /// Lost before the statement was sent: an index of that name, complete or
+    /// not, is somebody else's.
+    @Test func anIndexThatWasNeverSentIsNotNamed() async throws {
+        let opened = OSAllocatedUnfairLock<Session?>(initialState: nil)
+        let connection = postgres([index(isValid: false)])
+        let error = await #expect(throws: (any Error).self) {
+            try await apply(
+                alteration(.postgres, addIndex), on: connection, opened: { session in opened.withLock { $0 = session } },
+                onStep: { _ in
+                    guard let session = opened.withLock({ $0 }) else { return }
+                    _ = session.suspend()
+                    session.gate.resume(refusingNext: [])
+                }
+            )
+        }
+        #expect(error != nil && !(error is UnfinishedChangeError))
+        guard case .notSent? = error?.ofStatement as? DriverError else { Issue.record("\(String(describing: error))"); return }
+        #expect(!connection.statementsWithoutProbe.contains { $0.contains("CREATE INDEX") })
     }
 
     /// The first step of two adds the constraint, and the rows are checked by

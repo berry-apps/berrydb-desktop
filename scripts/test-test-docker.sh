@@ -441,14 +441,14 @@ done
 # and neither does that of a test whose name only starts the same way.
 setup
 {
-    grep -vF -e 'Suite "SSH tunnel" started' -e 'Test tunnelEndOnTheSQLConnectPath() started' "$GOOD_LOG"
+    grep -vF -e 'Suite "SSH tunnel" started' -e 'Test aSQLDatabaseComesBack() started' "$GOOD_LOG"
     echo '✔ Suite "SSH tunnel byte probe" passed after 0.412 seconds.'
-    echo '✔ Test tunnelEndOnTheSQLConnectPath(server:) with 2 test cases passed after 0.412 seconds.'
+    echo '✔ Test aSQLDatabaseComesBack(server:) with 2 test cases passed after 0.412 seconds.'
 } > "$TMP/other-result.log"
 FAKE_SWIFT_LOG="$TMP/other-result.log" run
 check "the result line of another suite or test does not count" \
     "$([ "$STATUS" -ne 0 ] && grep -qxF "  did not run: SSH tunnel" "$OUT" &&
-        grep -qxF "  did not run: tunnelEndOnTheSQLConnectPath()" "$OUT"; echo $?)" "exit $STATUS"
+        grep -qxF "  did not run: aSQLDatabaseComesBack()" "$OUT"; echo $?)" "exit $STATUS"
 
 # A skipped suite or test prints no start line and no result line; a skip
 # with a comment ends in the comment instead of a full stop.

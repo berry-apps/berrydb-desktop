@@ -67,10 +67,12 @@ public final class LoopbackSSHServer: Sendable {
         routes: [String: Int] = [:],
         unansweredRoutes: [String: TimeAmount] = [:],
         targetPayload: Int = 0,
+        port: Int = 0,
         group: any EventLoopGroup = MultiThreadedEventLoopGroup.singleton
     ) async throws -> LoopbackSSHServer {
         let state = State(authorizedKeys: authorizedKeys)
         let channel = try await ServerBootstrap(group: group)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { child in
                 child.eventLoop.makeCompletedFuture {
                     state.accepted(child)
@@ -104,7 +106,7 @@ public final class LoopbackSSHServer: Sendable {
                     ))
                 }
             }
-            .bind(host: "127.0.0.1", port: 0).get()
+            .bind(host: "127.0.0.1", port: port).get()
         guard let port = channel.localAddress?.port else {
             try? await channel.close()
             throw ServerError.noLocalPort
@@ -127,6 +129,16 @@ public final class LoopbackSSHServer: Sendable {
 
     /// The connections accepted so far that are still open.
     public var openConnections: Int { state.box.withLockedValue { $0.connections.filter(\.isActive).count } }
+
+    /// The connection accepted last of those still open. An earlier one may
+    /// have closed already: a client that does not know the host key yet
+    /// closes its connection, asks, and connects again.
+    private var newestConnection: Channel? {
+        state.box.withLockedValue { $0.connections.last(where: \.isActive) }
+    }
+
+    /// The sign-in requests received so far, refused ones too.
+    public var signInRequests: Int { state.box.withLockedValue { $0.signInRequests } }
 
     /// The cancel-tcpip-forward requests answered so far.
     public var cancelForwardRequests: Int { state.box.withLockedValue { $0.cancelRequests } }
@@ -156,31 +168,27 @@ public final class LoopbackSSHServer: Sendable {
         }
     }
 
-    /// Writes `bytes` to every connection accepted so far beneath its SSH
-    /// handler, so the client reads them as transport data, as it would
-    /// read a corrupted stream or a hostile server.
+    /// Writes `bytes` to the newest open connection beneath its SSH handler,
+    /// so the client reads them as transport data, as it would read a
+    /// corrupted stream or a hostile server.
     public func sendBeneathSSH(_ bytes: [UInt8]) async throws {
-        let connections = state.box.withLockedValue { $0.connections }
-        for connection in connections {
-            try await connection.eventLoop.flatSubmit {
-                do {
-                    let ssh = try connection.pipeline.syncOperations.context(handlerType: NIOSSHHandler.self)
-                    return ssh.writeAndFlush(NIOAny(ByteBuffer(bytes: bytes)))
-                } catch {
-                    return connection.eventLoop.makeFailedFuture(error)
-                }
-            }.get()
-        }
+        guard let connection = newestConnection else { throw ServerError.noConnection }
+        try await connection.eventLoop.flatSubmit {
+            do {
+                let ssh = try connection.pipeline.syncOperations.context(handlerType: NIOSSHHandler.self)
+                return ssh.writeAndFlush(NIOAny(ByteBuffer(bytes: bytes)))
+            } catch {
+                return connection.eventLoop.makeFailedFuture(error)
+            }
+        }.get()
     }
 
     /// Opens a session channel from the server toward the client of the
-    /// first connection, which RFC 4254 section 5.1 allows either side to
+    /// newest open connection, which RFC 4254 section 5.1 allows either side to
     /// do. Returns once the client confirms it and throws once the client
     /// refuses it.
     public func openSessionChannelTowardClient() async throws {
-        guard let connection = state.box.withLockedValue({ $0.connections.first }) else {
-            throw ServerError.noConnection
-        }
+        guard let connection = newestConnection else { throw ServerError.noConnection }
         _ = try await connection.eventLoop.flatSubmit { () -> EventLoopFuture<Channel> in
             let opened = connection.eventLoop.makePromise(of: Channel.self)
             do {
@@ -195,7 +203,7 @@ public final class LoopbackSSHServer: Sendable {
         }.get()
     }
 
-    /// Runs `body` on the event loop of the first connection accepted, with
+    /// Runs `body` on the event loop of the newest open connection, with
     /// that connection and its SSH handler, and returns what the future it
     /// returns gives. A test reaches SwiftNIO SSH's internal API through it,
     /// such as `NIOSSHHandler._rekey()`, which starts a key exchange from the
@@ -204,9 +212,7 @@ public final class LoopbackSSHServer: Sendable {
     public func withSSHHandler<Value: Sendable>(
         _ body: @escaping @Sendable (NIOSSHHandler, Channel) throws -> EventLoopFuture<Value>
     ) async throws -> Value {
-        guard let connection = state.box.withLockedValue({ $0.connections.first }) else {
-            throw ServerError.noConnection
-        }
+        guard let connection = newestConnection else { throw ServerError.noConnection }
         return try await connection.eventLoop.flatSubmit { () -> EventLoopFuture<Value> in
             do {
                 let ssh = try connection.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
@@ -217,11 +223,16 @@ public final class LoopbackSSHServer: Sendable {
         }.get()
     }
 
-    public func close() async {
+    /// Closes every connection accepted so far and goes on accepting others.
+    public func dropConnections() async {
         let connections = state.box.withLockedValue { $0.connections }
         for connection in connections {
             try? await connection.close()
         }
+    }
+
+    public func close() async {
+        await dropConnections()
         try? await channel.close()
     }
 
@@ -326,6 +337,7 @@ public final class LoopbackSSHServer: Sendable {
             var targets: [String] = []
             var received = ""
             var cancelRequests = 0
+            var signInRequests = 0
             var outputsEnded = 0
             var inputsEnded = 0
         }
@@ -354,6 +366,7 @@ public final class LoopbackSSHServer: Sendable {
             request: NIOSSHUserAuthenticationRequest,
             responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>
         ) {
+            state.box.withLockedValue { $0.signInRequests += 1 }
             guard request.username == LoopbackSSHServer.username else {
                 responsePromise.succeed(.failure)
                 return

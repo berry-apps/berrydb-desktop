@@ -137,7 +137,8 @@ struct MCPAccessIntegrityTests {
                 liveRead BOOLEAN NOT NULL DEFAULT 0,
                 redactedColumnsJSON TEXT NOT NULL DEFAULT '[]',
                 integrityTag BLOB,
-                liveReadUntil DATETIME
+                liveReadUntil DATETIME,
+                sharesTexts BOOLEAN NOT NULL DEFAULT 0
             )
             """
         )
@@ -453,6 +454,10 @@ struct MCPAccessIntegrityTests {
         "sshPort = 2222",
         "sshUsername = 'root'",
         "sshKeyPath = NULL",
+        "sshConfigHost = 'attacker'",
+        "sshPasswordServer = 'root@attacker.example:22'",
+        "sshAgentKey = 'SHA256:other'",
+        "sshCertificatePath = '/keys/other-cert.pub'",
         #"sshJumpHosts = '[{"id":"AAAAAAAA-0000-0000-0000-000000000001","host":"attacker.example","port":22,"username":"root"}]'"#,
     ])
     func editingTheStoredEndpointRevokesLiveRead(assignment: String) throws {
@@ -472,6 +477,7 @@ struct MCPAccessIntegrityTests {
         "groupName = 'other team'",
         "sortOrder = 9",
         "historyEnabled = 0",
+        "sshAsksForSecrets = 1",
     ])
     func editingAFieldOutsideTheEndpointKeepsLiveRead(assignment: String) throws {
         let (store, profile, project) = try sealedLiveEndpointProfile()
@@ -495,7 +501,8 @@ struct MCPAccessIntegrityTests {
                 liveRead BOOLEAN NOT NULL DEFAULT 0,
                 redactedColumnsJSON TEXT NOT NULL DEFAULT '[]',
                 integrityTag BLOB,
-                liveReadUntil DATETIME
+                liveReadUntil DATETIME,
+                sharesTexts BOOLEAN NOT NULL DEFAULT 0
             )
             """
         )
@@ -627,6 +634,7 @@ struct MCPAccessIntegrityTests {
 
         var bookmarked = row.profile
         bookmarked.sshJumpHosts[0].keyBookmark = Data([6])
+        bookmarked.sshJumpHosts[0].certificateBookmark = Data([7])
         #expect(try payload(bookmarked) == sealed)
 
         var withoutJumps = row.profile
@@ -637,7 +645,11 @@ struct MCPAccessIntegrityTests {
         otherPort.sshJumpHosts[1].port = 22
         var otherKey = row.profile
         otherKey.sshJumpHosts[0].keyPath = nil
-        for edited in [withoutJumps, reordered, otherPort, otherKey] {
+        var agentKey = row.profile
+        agentKey.sshJumpHosts[1].agentKey = "SHA256:other"
+        var certificate = row.profile
+        certificate.sshJumpHosts[0].certificatePath = "/keys/edge-cert.pub"
+        for edited in [withoutJumps, reordered, otherPort, otherKey, agentKey, certificate] {
             #expect(try payload(edited) != sealed)
         }
     }
@@ -1153,5 +1165,83 @@ struct MCPAccessIntegrityTests {
         #expect(verified.projectTagValid)
         #expect(verified.liveReadProfileIDs == [profileID])
         #expect(verified.rejectedLiveReadProfileIDs.isEmpty)
+    }
+
+    // MARK: - Texts of the schema
+
+    @Test func sharedTextsAreSealedWhateverTheLiveReadsAre() throws {
+        let (store, a, b) = try makeStore()
+        var project = MCPProject(name: "P", isEnabled: true, profiles: [
+            MCPProfileAccess(profileID: a.id, liveRead: true),
+            MCPProfileAccess(profileID: b.id, sharesTexts: true),
+        ])
+        try store.saveMCPProject(project, sealingKey: key, previousKey: nil)
+        let verified = try #require(try store.verifiedMCPProject(id: project.id, key: key))
+        #expect(verified.sharedTextProfileIDs == [b.id])
+        #expect(verified.liveReadProfileIDs == [a.id] && verified.rejectedLiveReadProfileIDs.isEmpty)
+        let editing = try #require(try store.mcpProjectForEditing(id: project.id, key: key))
+        #expect(Set(editing.profiles.filter(\.sharesTexts).map(\.profileID)) == [b.id])
+        #expect(try store.verifiedMCPProject(id: project.id, key: nil)?.sharedTextProfileIDs.isEmpty == true)
+
+        project.isEnabled = false
+        try store.saveMCPProject(project, sealingKey: key, previousKey: key)
+        #expect(try store.verifiedMCPProject(id: project.id, key: key)?.sharedTextProfileIDs.isEmpty == true)
+        let disabled = try #require(try store.mcpProjectForEditing(id: project.id, key: key))
+        #expect(disabled.profiles.contains { $0.sharesTexts })
+    }
+
+    @Test func sharedTextsWrittenByAnotherProcessCountAsOff() throws {
+        let (store, a, b) = try makeStore()
+        let project = MCPProject(name: "P", isEnabled: true, profiles: [
+            MCPProfileAccess(profileID: a.id), MCPProfileAccess(profileID: b.id, liveRead: true),
+        ])
+        try store.saveMCPProject(project, sealingKey: key, previousKey: nil)
+        try store.executeForTesting("UPDATE mcp_project_profile SET sharesTexts = 1")
+        let verified = try #require(try store.verifiedMCPProject(id: project.id, key: key))
+        #expect(verified.sharedTextProfileIDs.isEmpty && verified.liveReadProfileIDs.isEmpty)
+        #expect(verified.rejectedLiveReadProfileIDs == [b.id])
+        let editing = try #require(try store.mcpProjectForEditing(id: project.id, key: key))
+        #expect(editing.profiles.allSatisfy { !$0.sharesTexts })
+        #expect(try store.unverifiedMCPProfileIDs(projectID: project.id, key: key) == [a.id, b.id])
+    }
+
+    @Test func sharedTextsAreCarriedForwardByAnotherProjectsSave() throws {
+        let (store, a, _) = try makeStore()
+        let key2 = SymmetricKey(size: .bits256)
+        let project = MCPProject(name: "A", isEnabled: true, profiles: [MCPProfileAccess(profileID: a.id, sharesTexts: true)])
+        try store.saveMCPProject(project, sealingKey: key, previousKey: nil)
+        try store.saveMCPProject(MCPProject(name: "B"), sealingKey: key2, previousKey: key)
+        #expect(try store.verifiedMCPProject(id: project.id, key: key2)?.sharedTextProfileIDs == [a.id])
+    }
+
+    /// Payloads of earlier builds do not cover the setting, so a value beside
+    /// such a tag is not BerryDB's own.
+    @Test func sharedTextsNextToAnOlderTagDoNotVerify() throws {
+        let (store, a, _) = try makeStore()
+        let access = MCPProfileAccess(profileID: a.id, liveRead: true, sharesTexts: true)
+        let project = MCPProject(name: "P", isEnabled: true, profiles: [access])
+        try store.saveMCPProject(project, sealingKey: key, previousKey: nil)
+        let label = try MCPAccessIntegrity.labelProfilePayload(
+            projectID: project.id, access: access, profile: a, production: false
+        )
+        let earlier = try MCPAccessIntegrity.earlierProfilePayload(projectID: project.id, access: access, profile: a)
+        for payload in [label, earlier] {
+            let tag = MCPAccessIntegrity.tag(payload, key: key)
+            try store.executeForTesting("UPDATE mcp_project_profile SET integrityTag = ?", arguments: [tag])
+            let verified = try #require(try store.verifiedMCPProject(id: project.id, key: key))
+            #expect(verified.sharedTextProfileIDs.isEmpty && verified.liveReadProfileIDs.isEmpty)
+        }
+    }
+
+    @Test func thePayloadWithSharedTextsKeepsItsBytes() throws {
+        let row = try pinnedRow()
+        var access = row.access
+        access.sharesTexts = true
+        let payload = try MCPAccessIntegrity.profilePayload(
+            projectID: row.projectID, access: access, profile: row.profile, production: true
+        )
+        #expect(String(decoding: payload, as: UTF8.self) == #"""
+        {"domain":"berrydb.mcp.profile-access.v4",\#(Self.pinnedEndpoint),"liveRead":true,"production":true,"profileID":"22222222-2222-2222-2222-222222222222","projectID":"11111111-1111-1111-1111-111111111111","redactedColumns":["email","ssn"],"sharesTexts":true}
+        """#)
     }
 }

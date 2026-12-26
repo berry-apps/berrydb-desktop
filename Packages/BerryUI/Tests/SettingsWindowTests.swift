@@ -1,4 +1,5 @@
 import AppKit
+import BerryTunnel
 import SwiftUI
 import Testing
 
@@ -101,9 +102,12 @@ struct SettingsWindowTests {
 
     /// The window takes the size of the pane it shows.
     @Test func everyPaneHasTheSameSize() {
+        let store = KnownHostsStore(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)"))
         let panes: [AnyView] = [
             AnyView(general(language())), AnyView(EditorSettingsView()), AnyView(QuerySettingsView()),
             AnyView(AssistantSettingsView(isOnDeviceModelAvailable: true)), AnyView(ShortcutSettingsView()),
+            AnyView(SSHServersSettingsView(store: store, defaults: defaults)),
         ]
         for pane in panes {
             let size = NSHostingView(rootView: pane.defaultAppStorage(defaults)).fittingSize

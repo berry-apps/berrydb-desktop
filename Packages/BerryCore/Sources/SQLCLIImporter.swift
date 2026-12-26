@@ -371,6 +371,12 @@ public enum SQLCLIImporter {
             // Verified with the clients of the mysql 8.4 and mariadb 11.8
             // images. scriptFailure reads the errors it printed instead.
             if !scriptOptions.stopOnError { args.append("--force") }
+            // The port of an SSH tunnel stays open over a drop. By default
+            // the client connects again once each time the connection is
+            // lost, and the rest of the script would run without the
+            // settings and temporary tables it had set up
+            // (https://dev.mysql.com/doc/refman/8.4/en/mysql-command-options.html#option_mysql_reconnect).
+            args.append("--skip-reconnect")
             if let host, !host.isEmpty { args.append(contentsOf: ["-h", host]) }
             if let port, port > 0 { args.append(contentsOf: ["-P", "\(port)"]) }
             if let user, !user.isEmpty { args.append(contentsOf: ["-u", user]) }

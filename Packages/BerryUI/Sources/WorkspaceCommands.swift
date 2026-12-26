@@ -98,6 +98,7 @@ public struct WorkspaceMenuActions {
  /// Time Machine Timeline.
     public var showTimeline: () -> Void
     public var compareSchemas: () -> Void
+    public var schemaBaseline: () -> Void
     public var unlockIntelligence: () -> Void
     public var newTable: () -> Void
     public var importCSV: () -> Void
@@ -130,6 +131,8 @@ public struct WorkspaceMenuActions {
     /// Opens a diagram of the tables in the statement at the caret. Nil when
     /// no editor with a connection that has diagrams is in front.
     public var showTablesAsDiagram: (() -> Void)?
+    /// Opens Ask on the screen in front. Nil when that has no Ask button.
+    public var askAboutScreen: (() -> Void)?
     /// Nil when no diagram is in front.
     public var printDiagram: (() -> Void)?
  /// Global command palette (⌘K): fuzzy-search and run a workspace
@@ -169,6 +172,7 @@ public struct WorkspaceMenuActions {
         showGraphExplorer: @escaping () -> Void,
         showTimeline: @escaping () -> Void,
         compareSchemas: @escaping () -> Void = {},
+        schemaBaseline: @escaping () -> Void = {},
         unlockIntelligence: @escaping () -> Void,
         newTable: @escaping () -> Void,
         importCSV: @escaping () -> Void,
@@ -188,6 +192,7 @@ public struct WorkspaceMenuActions {
         quickInfo: (() -> Void)? = nil,
         visualizeResult: (() -> Void)? = nil,
         showTablesAsDiagram: (() -> Void)? = nil,
+        askAboutScreen: (() -> Void)? = nil,
         printDiagram: (() -> Void)? = nil,
         commandPalette: @escaping () -> Void,
         importLegacyData: (() -> Void)? = nil
@@ -221,6 +226,7 @@ public struct WorkspaceMenuActions {
         self.showGraphExplorer = showGraphExplorer
         self.showTimeline = showTimeline
         self.compareSchemas = compareSchemas
+        self.schemaBaseline = schemaBaseline
         self.unlockIntelligence = unlockIntelligence
         self.newTable = newTable
         self.importCSV = importCSV
@@ -240,6 +246,7 @@ public struct WorkspaceMenuActions {
         self.quickInfo = quickInfo
         self.visualizeResult = visualizeResult
         self.showTablesAsDiagram = showTablesAsDiagram
+        self.askAboutScreen = askAboutScreen
         self.printDiagram = printDiagram
         self.commandPalette = commandPalette
         self.importLegacyData = importLegacyData
@@ -420,6 +427,8 @@ public struct WorkspaceCommands: Commands {
             Divider()
             Button(L("Compare Schemas…")) { actions?.compareSchemas() }
                 .disabled(actions?.hasSession != true)
+            Button(L("Schema Baseline…")) { actions?.schemaBaseline() }
+                .disabled(actions?.hasSession != true)
             Button(L("Refresh Schema")) { actions?.refreshSchema() }
                 .keyboardShortcut(combo(.refreshSchema))
                 .disabled(actions?.hasSession != true)
@@ -450,6 +459,9 @@ public struct WorkspaceCommands: Commands {
             Button(L("AI Assistant")) { actions?.toggleAI() }
                 .keyboardShortcut(combo(.aiAssistant))
                 .disabled(actions?.hasSession != true)
+            Button(L("Ask About This Screen…")) { actions?.askAboutScreen?() }
+                .keyboardShortcut(combo(.askAboutScreen))
+                .disabled(actions?.askAboutScreen == nil)
         }
     }
 }

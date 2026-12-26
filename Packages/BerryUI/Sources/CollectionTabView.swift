@@ -116,7 +116,7 @@ struct CollectionTabView: View {
             browsing: state,
             onViewDocument: { open($0) },
             onDelete: { documents in
-                Task { await state.delete(documents) { await onWrite($0, QueryService.writePrompter) } }
+                Task { await state.delete(documents, askedBy: QueryService.writePrompter, write: onWrite) }
             }
         )
         grid.showsPoints = state.kind == .vector

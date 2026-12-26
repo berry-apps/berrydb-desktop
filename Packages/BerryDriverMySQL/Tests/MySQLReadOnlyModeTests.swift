@@ -27,6 +27,48 @@ struct MySQLReadOnlyModeSetupTests {
     }
 }
 
+/// Which statements get a read-only transaction of their own.
+@Suite("MySQL statements in read-only mode")
+struct MySQLReadOnlyTransactionTests {
+    @Test(arguments: [
+        "SELECT 1", "SET @a = f()", "set @a = (SELECT f())", "SET autocommit = 1, @a = f()", "SET @a = db . f ()", "SHOW TABLES",
+        "EXPLAIN SELECT 1", "USE shop",
+    ])
+    func whatCanCallAFunctionGetsOne(sql: String) {
+        #expect(MySQLDriverConnection.takesReadOnlyTransaction(sql))
+    }
+
+    /// SET TRANSACTION fails inside one, and the others open or end one.
+    @Test(arguments: [
+        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED", "SET SESSION TRANSACTION READ ONLY", "SET @a = 1", "SET NAMES utf8mb4",
+        "SET autocommit = 0", "BEGIN", "START TRANSACTION", "COMMIT", "ROLLBACK",
+    ])
+    func whatIsAboutTransactionsGetsNone(sql: String) {
+        #expect(!MySQLDriverConnection.takesReadOnlyTransaction(sql))
+    }
+}
+
+/// Runs without a server.
+@Suite("MySQL end of a transaction of BerryDB")
+struct MySQLReadOnlyEndingTests {
+    /// The plain word is for a server that refuses the longer form, and only
+    /// for one: after a success nothing is sent twice.
+    @Test(arguments: [
+        (false, ["COMMIT AND NO CHAIN NO RELEASE"]), (true, ["COMMIT AND NO CHAIN NO RELEASE", "COMMIT"]),
+    ])
+    func aReadEndsItsTransaction(isRefused: Bool, endings: [String]) async throws {
+        let stub = try await MySQLStatementStubServer(refusesLongEndings: isRefused)
+        let connection = try await MySQLDriverConnection(config: ConnectionConfig(
+            driver: .mysql, name: "ending", host: "127.0.0.1", port: stub.port,
+            username: "berry", password: "secret", database: "berry", tlsMode: .disable
+        ))
+        for try await _ in connection.executeReadOnly("SELECT 'short'", timeout: .seconds(600)) {}
+        await connection.close()
+        #expect(try await stub.observed().endings == endings)
+        try await stub.stop()
+    }
+}
+
 /// A whole connection in read-only mode. Every statement comes through
 /// `execute`, past the check the app makes before it sends one, so what is
 /// refused here is refused by the server.
@@ -89,11 +131,16 @@ struct MySQLReadOnlyModeTests {
     @Test(arguments: TestServer.mysqlFamily)
     func theServerRefusesAWriteAlsoInsideAFunction(server: TestServer) async throws {
         try await withTable(on: server) { table, mode in
-            for sql in ["INSERT INTO \(table) VALUES (1)", "SELECT \(table)_writer()", "SELECT \(table)_flip()"] {
+            for sql in [
+                "INSERT INTO \(table) VALUES (1)", "SELECT \(table)_writer()", "SELECT \(table)_flip()",
+                "SET @a = \(table)_writer()", "SET @a = \(table)_flip()", "SET autocommit = 1, @a = \(table)_flip()",
+            ] {
                 await expectRefusal(sql, on: mode)
             }
             // The function that turned the mode off changed only the session.
             await expectRefusal("SELECT \(table)_writer()", on: mode)
+            try await run("SET @a = CONCAT('b', 'c')", on: mode)
+            #expect(try await run("SELECT @a", on: mode) == "bc")
             let read = try await run("SELECT 7", on: mode)
             #expect(read == "7")
             let plan = try await run("EXPLAIN SELECT * FROM \(table)", on: mode)
@@ -117,6 +164,7 @@ struct MySQLReadOnlyModeTests {
             }
             try await run("SET autocommit = 0", on: mode)
             await expectRefusal("SELECT \(table)_writer()", on: mode)
+            await expectRefusal("SET autocommit = 1, @a = \(table)_writer()", on: mode)
         }
     }
 

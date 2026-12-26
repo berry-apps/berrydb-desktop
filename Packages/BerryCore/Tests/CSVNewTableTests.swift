@@ -1,5 +1,4 @@
 import BerryDriverKit
-import BerryDriverLibSQL
 import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverSQLServer
@@ -9,6 +8,7 @@ import Foundation
 import Testing
 
 @testable import BerryCore
+@testable import BerryDriverLibSQL
 
 /// A file as the Import CSV tab reads it.
 private func withFile<Value>(_ text: String, _ body: (CSVFile) async throws -> Value) async throws -> Value {
@@ -204,9 +204,36 @@ private enum NewTableCheck {
         return rows
     }
 
-    /// Imports as the tab does, and expects one question.
+    /// Imports as the tab does. sqld ends a transaction that has been open for
+    /// 5 seconds while another connection waits to write, which on a busy
+    /// machine happens to an import of three rows. Such an import has to leave
+    /// everything as it was, and says no more, so it is made again.
     static func importing(
         _ text: String, into name: String, keyed: Bool = true, stoppingAfter limit: Int = .max, _ session: Session
+    ) async throws -> CSVImporter.Result {
+        func once() async throws -> CSVImporter.Result {
+            try await importingOnce(text, into: name, keyed: keyed, stoppingAfter: limit, session)
+        }
+        guard session.config.driver == .libsql else { return try await once() }
+        let wasThere = try await exists(name, session)
+        for _ in 1..<5 {
+            do {
+                let result = try await once()
+                guard result.failure?.message.contains(LibSQLHTTPClient.transactionTimeLimit) == true else { return result }
+                #expect(result.insertedRows == 0 && !result.leavesTable)
+            } catch let error as DriverError where error.isStopByServer {
+                // It can come as the answer to the ROLLBACK, too, which the
+                // connection then still waits for.
+                try? await send("ROLLBACK", session)
+            }
+            #expect(try await exists(name, session) == wasThere)
+        }
+        return try await once()
+    }
+
+    /// Expects one question.
+    private static func importingOnce(
+        _ text: String, into name: String, keyed: Bool, stoppingAfter limit: Int, _ session: Session
     ) async throws -> CSVImporter.Result {
         try await withFile(text) { file in
             let driver = session.config.driver

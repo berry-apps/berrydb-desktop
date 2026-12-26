@@ -75,10 +75,10 @@ enum SSHSignInMatrix {
 
     /// The system ssh engine with the supervisor `swift test` builds and a
     /// process log of its own, removed by the caller.
-    static func systemEngine(log: URL) -> SystemSSHEngine {
-        SystemSSHEngine(
+    static func systemEngine(log: URL) -> AgreeingEngine {
+        AgreeingEngine(SystemSSHEngine(
             supervisor: SystemSSHEngineTests.supervisor, processLog: SystemSSHProcessLog(fileURL: log),
-            readinessTimeout: .seconds(30))
+            readinessTimeout: .seconds(30)))
     }
 
     static func processLog() -> URL {
@@ -124,7 +124,8 @@ struct SSHSignInMatrixInProcessTests {
         #expect(SSHSignInMatrix.chosenEngine(for: hop) is NIOSSHEngine)
         // No fallback, so a sign-in that fails in process is not hidden by
         // the system ssh.
-        let rows = try await SSHSignInMatrix.selectOne(hop: hop, engine: NIOSSHEngine(fallback: nil))
+        let engine = AgreeingEngine(NIOSSHEngine(fallback: nil))
+        let rows = try await SSHSignInMatrix.selectOne(hop: hop, engine: engine)
         #expect(rows == [[.int(1)]])
     }
 }
@@ -165,7 +166,7 @@ struct SSHSignInMatrixSystemTests {
     @Test func anRSAKeyConnectsToAServerPinnedByItsFingerprintAlone() async throws {
         let server = TestServer.sshKeys!
         let knownHosts = makeIsolatedKnownHosts()
-        _ = knownHosts.evaluate(host: server.host, port: server.port, fingerprint: SSHKeyFixtures.ed25519HostFingerprint)
+        knownHosts.record(host: server.host, port: server.port, fingerprint: SSHKeyFixtures.ed25519HostFingerprint)
         let hop = try await SSHTunnel.hop(
             for: SSHKeyFixtures.config(server, key: .encrypted("OpenSSHKeys/rsa/aes256-ctr-a32")),
             knownHosts: knownHosts)
@@ -189,10 +190,11 @@ struct SSHSignInMatrixPasswordTests {
     @Test func aPasswordQueriesInProcess() async throws {
         let server = TestServer.ssh!
         let config = SSHConfig(
-            host: server.host, port: server.port, username: server.username, password: server.password)
+            host: server.host, port: server.port, username: server.username, password: server.password, acceptsNewHostKeys: true)
         let hop = try await SSHTunnel.hop(for: config, knownHosts: makeIsolatedKnownHosts())
         #expect(SSHSignInMatrix.chosenEngine(for: hop) is NIOSSHEngine)
-        let rows = try await SSHSignInMatrix.selectOne(hop: hop, engine: NIOSSHEngine(fallback: nil))
+        let engine = AgreeingEngine(NIOSSHEngine(fallback: nil))
+        let rows = try await SSHSignInMatrix.selectOne(hop: hop, engine: engine)
         #expect(rows == [[.int(1)]])
     }
 }

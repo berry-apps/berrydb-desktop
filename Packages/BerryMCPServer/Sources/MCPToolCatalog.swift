@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryGraph
 import BerryMCP
 import BerryStore
@@ -16,6 +17,7 @@ public enum MCPToolName: String, CaseIterable, Sendable {
     case graphQuery = "berrydb_graph_query"
     case getGraphStats = "berrydb_get_graph_stats"
     case getSchemaChanges = "berrydb_get_schema_changes"
+    case getERDiagram = "berrydb_get_er_diagram"
     case executeReadQuery = "berrydb_execute_read_query"
     case dynamodbQuery = "berrydb_dynamodb_query"
 }
@@ -76,7 +78,7 @@ public enum MCPToolCatalog {
             input = object([:])
             output = object(["connections": array(of: connectionItem)], required: ["connections"])
         case .getSchema:
-            description = "Lists tables and views of one connection from its last harvested schema, one page per call: at most 200, and fewer at full detail once a page reaches about 512 KB. Overview returns names; full adds columns, indexes and foreign keys, one entry per column; entries with the same key number form one foreign key. Pass next_offset as offset for the next page; detail_pending marks an object whose columns were not read yet."
+            description = "Lists tables and views of one connection from its last harvested schema, one page per call: at most 200, and fewer at full detail once a page reaches about 512 KB. Overview returns names; full adds columns, indexes and foreign keys, one entry per column; entries with the same key number form one foreign key. Full also adds rules: constraints, how each index is built, what each foreign key does on delete and update, collations, generated and identity columns and the query of a view, in the server's own words. unknown lists what the server did not give, and rules_pending marks rules that were not read yet. (kept back) stands for a default, comment, check, expression, condition or query that exists and that the user has not allowed agents to read in the AI Agents settings of BerryDB, or that may hold a password, such as the default of a column named after one. Pass next_offset as offset for the next page; detail_pending marks an object whose columns were not read yet."
             input = object(
                 [
                     "connection_id": connectionID,
@@ -126,7 +128,7 @@ public enum MCPToolCatalog {
             input = object(["connection_id": connectionID, "object": ["type": "string"]], required: ["connection_id"])
             output = statsOutput
         case .getSchemaChanges:
-            description = "Lists the schema changes BerryDB recorded for one connection, oldest first: tables and views added, changed (with a column and index diff) or removed, foreign keys added or removed, and rules_changed for constraints, foreign key actions, index conditions and view queries. Its facts have the value before and after, except definition, expression and filter and the columns of an index on an expression, which are only named; unreadable marks one the server did not give this time. Pass next_since as since for the next page; since also takes an ISO 8601 time."
+            description = "Lists the schema changes BerryDB recorded for one connection, oldest first: tables and views added, changed (with a column and index diff) or removed, foreign keys added or removed, and rules_changed for constraints, foreign key actions, index conditions and view queries. Its facts have the value before and after. Unless the user allowed agents to read the texts of the schema, the definition of a check, exclusion constraint or view, expression, filter and the columns of an index on an expression are only named, and (kept back) stands for a default, as it always does for that of a column named after a secret; unreadable marks one the server did not give this time. Pass next_since as since for the next page; since also takes an ISO 8601 time."
             input = object(
                 [
                     "connection_id": connectionID,
@@ -136,6 +138,27 @@ public enum MCPToolCatalog {
                 required: ["connection_id"]
             )
             output = changesOutput
+        case .getERDiagram:
+            description = "Draws tables of one connection and the foreign keys between them as text: mermaid or dbml for a document, or text, in plain words, to read. Choose one schema, a list of tables, or one table with its neighbors up to distance foreign keys away; with none of these it draws every table. detail lists no columns (names), those in a primary or foreign key (keys), or all. A scope too large for one answer is refused with the number of tables in it, never cut. notes say what the diagram leaves out."
+            input = object(
+                [
+                    "connection_id": connectionID,
+                    "format": ["type": "string", "enum": ["mermaid", "dbml", "text"], "default": "mermaid"],
+                    "detail": ["type": "string", "enum": ["names", "keys", "all"], "default": "keys"],
+                    "schema": ["type": "string"],
+                    "tables": ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": 50],
+                    "table": ["type": "string"],
+                    "distance": ["type": "integer", "minimum": 1, "maximum": 5, "default": 1],
+                ],
+                required: ["connection_id"]
+            )
+            output = object(
+                [
+                    "format": text, "detail": text, "diagram": text, "table_count": integer, "relationship_count": integer,
+                    "notes": array(of: text), "checked_at": checkedAt, "stale": boolean,
+                ],
+                required: ["format", "detail", "diagram", "table_count", "relationship_count", "notes", "checked_at", "stale"]
+            )
         case .executeReadQuery:
             description = "Runs one read-only SQL statement on a connection whose live reads the user turned on, and returns at most row_limit rows. Placeholders are $1, $2, … on PostgreSQL and ? on MySQL, MariaDB and SQLite; pass their values in parameters. The database refuses any write. Results go to this host and its model provider."
             input = object(
@@ -317,9 +340,57 @@ public enum MCPToolCatalog {
         )
     }()
 
+    /// `TableRules` as its own keys spell it.
+    private static let tableRules: Value = {
+        let names = array(of: text)
+        let column = object(
+            [
+                "name": text, "collation": text, "comment": text, "expression": text,
+                "generation": ["type": "string", "enum": ["stored", "virtual"]],
+                "identity": text, "on_update": text, "invisible": boolean, "unknown": names,
+            ],
+            required: ["name"]
+        )
+        let kinds = TableRules.Constraint.Kind.allCases.map { Value.string($0.rawValue) }
+        let constraint = object(
+            [
+                "name": text, "kind": ["type": "string", "enum": .array(kinds)], "columns": names, "definition": text,
+                "enforced": boolean, "validated": boolean, "unknown": names,
+            ],
+            required: ["kind"]
+        )
+        let part = object(["text": text, "expression": boolean, "options": text], required: ["text"])
+        let index = object(
+            [
+                "name": text, "method": text, "unique": boolean, "parts": array(of: part), "included": names,
+                "filter": text, "properties": names, "valid": boolean, "unknown": names,
+            ],
+            required: ["name", "unique", "parts"]
+        )
+        let foreignKey = object(
+            [
+                "name": text, "columns": names, "referenced_database": text, "referenced_table": text,
+                "referenced_columns": names, "on_delete": text, "on_update": text, "enforced": boolean,
+                "validated": boolean, "unknown": names,
+            ],
+            required: ["columns", "referenced_columns"]
+        )
+        return object(
+            [
+                "columns": array(of: column), "constraints": array(of: constraint), "indexes": array(of: index),
+                "foreign_keys": array(of: foreignKey), "view_text": text, "options": names, "collation": text,
+                "unknown": names,
+            ],
+            required: ["columns", "constraints", "indexes", "foreign_keys"]
+        )
+    }()
+
     private static let schemaOutput: Value = {
         let column = object(
-            ["name": text, "type": text, "nullable": ["type": "boolean"], "primary_key": ["type": "boolean"]],
+            [
+                "name": text, "type": text, "nullable": ["type": "boolean"], "primary_key": ["type": "boolean"],
+                "default_value": text,
+            ],
             required: ["name", "type", "nullable", "primary_key"]
         )
         let index = object(
@@ -337,7 +408,7 @@ public enum MCPToolCatalog {
             [
                 "name": text, "database": text, "kind": ["type": "string", "enum": ["table", "view"]],
                 "columns": array(of: column), "indexes": array(of: index), "foreign_keys": array(of: foreignKey),
-                "detail_pending": boolean,
+                "detail_pending": boolean, "rules": tableRules, "rules_pending": boolean,
             ],
             required: ["name", "kind", "columns", "indexes", "foreign_keys", "detail_pending"]
         )
@@ -518,6 +589,12 @@ public struct MCPToolRouter: Sendable {
                 since: try arguments.since(), limit: try arguments.changesLimit()
             )
             return try Self.respond(changes)
+        case .getERDiagram:
+            let diagram = try metadata.diagram(
+                in: project, connectionID: try arguments.connectionID(), scope: try arguments.diagramScope(),
+                format: try arguments.diagramFormat(), detail: try arguments.diagramDetail()
+            )
+            return try Self.respond(Fresh(diagram))
         case .executeReadQuery, .dynamodbQuery:
             return Self.failure(Self.noLiveReadsText)
         }
@@ -664,12 +741,12 @@ public struct MCPToolRouter: Sendable {
         }
     }
 
-    /// A graph or statistics answer as its own JSON object plus `checkedAt`
+    /// A graph, statistics or diagram answer as its own JSON object plus `checkedAt`
     /// (null when nil) and `stale`. The answer writes its keys first; the
     /// keyed container asked for afterwards adds to that same object, which
     /// an `Encoder` permits as long as every container at that level is
     /// keyed (https://developer.apple.com/documentation/swift/encoder/container(keyedby:)).
-    /// Both answer types encode as keyed objects.
+    /// All three answer types encode as keyed objects.
     private struct Fresh<Answer: Encodable & Sendable>: Encodable {
         let answer: MCPAnswer<Answer>
 

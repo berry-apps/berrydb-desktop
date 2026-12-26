@@ -328,6 +328,25 @@ struct TransactionScopeTests {
         #expect((error is CancellationError) == isLost)
     }
 
+    /// The SSH connection drops as the run is stopped. The ROLLBACK is held
+    /// back then, and without a COMMIT the server undoes the statements by
+    /// itself.
+    @Test func aRollbackHeldBackByADropIsAnUndo() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
+        let session = session(.postgres, PostgresDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let dropAndStop: @Sendable () async throws -> Void = {
+            _ = session.suspend()
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        await #expect(throws: CancellationError.self) {
+            try await Task {
+                try await TransactionScope.run([], on: session, changesSchema: true, namesFailure: true, check: dropAndStop)
+            }.value
+        }
+        #expect(connection.statementsWithoutProbe == ["BEGIN"])
+    }
+
     /// Either half missing leaves the statements on their own: a driver that
     /// reports no transactions, or a dialect that spells none.
     @Test(arguments: [false, true])
@@ -988,6 +1007,29 @@ struct TransactionScopeTests {
 
         #expect(error.localizedDescription.contains("Deadlock found"))
         #expect(!connection.statements.contains("INSERT 2"))
+        #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+    }
+
+    /// The run ends with what stopped it. That the open transaction is gone
+    /// is told once for the session, not as an error of the server.
+    @Test(arguments: [true, false])
+    func aDropInsideAnOpenTransactionIsNoErrorOfTheServer(isStopped: Bool) async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = await sessionInManualTransaction(.mysql, MySQLDialect(), on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let error = try await #require(throws: DriverError.self) {
+            try await TransactionScope.run(on: session) { runner -> (Int, TransactionScope.End) in
+                try await runner.run("INSERT 1")
+                _ = session.suspend()
+                if isStopped { throw CancellationError() }
+                try await runner.run("INSERT 2")
+                return (2, .commit)
+            }
+        }
+
+        #expect(error.localizedDescription == DriverError.notSent(.connectionDown).localizedDescription)
+        #expect(connection.statementsWithoutProbe.last == "INSERT 1")
         #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
     }
 

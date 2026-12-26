@@ -279,7 +279,17 @@ extension DocumentGridView.Coordinator: NSMenuDelegate {
         )
         delete.target = self
         delete.representedObject = documents
+        delete.toolTip = Self.gapOfDelete(in: parent.kind)
         menu.addItem(delete)
+    }
+
+    /// What a delete does not notice. A connection can be set to delete
+    /// without a question, which would say it. Elasticsearch deletes only the
+    /// version that was compared.
+    static func gapOfDelete(in kind: DataSourceKind) -> String? {
+        guard kind != .search else { return nil }
+        let gap = L("The documents are compared with the server right before, and nothing is deleted if one has changed. A change made while the delete runs is not noticed.")
+        return kind == .vector ? gap + " " + CollectionTabState.onlyLoadedVectors : gap
     }
 
     /// "Filter by This Value" for the clicked cell, and for a document in it

@@ -65,9 +65,9 @@ struct KnownHostsLegacyAlgorithmTests {
     @Test func pinsAndTheRecordLiveSideBySide() {
         let store = KnownHostsStore(fileURL: storeURL())
         store.allowLegacyAlgorithms(["ssh-rsa"], host: "h", port: 22)
-        #expect(store.evaluate(host: "h", port: 22, key: TestHostKeys.ed25519Key) == .recordedFirstUse)
+        store.record(host: "h", port: 22, key: TestHostKeys.ed25519Key)
         #expect(store.legacyAlgorithms(host: "h", port: 22) == ["ssh-rsa"])
-        store.trust(host: "h", port: 22, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
+        store.repin(host: "h", port: 22, fingerprint: TestHostKeys.ecdsaP256Fingerprint)
         #expect(store.legacyAlgorithms(host: "h", port: 22) == ["ssh-rsa"])
         #expect(store.storedFingerprint(host: "h", port: 22) == TestHostKeys.ecdsaP256Fingerprint)
         store.revokeLegacyAlgorithms(host: "h", port: 22)
@@ -80,7 +80,7 @@ struct KnownHostsLegacyAlgorithmTests {
     @Test func earlierBuildsSkipTheRecord() throws {
         let url = storeURL()
         let store = KnownHostsStore(fileURL: url)
-        _ = store.evaluate(host: "h", port: 22, fingerprint: "SHA256:pinned")
+        store.record(host: "h", port: 22, fingerprint: "SHA256:pinned")
         store.allowLegacyAlgorithms(["ssh-rsa", "aes128-cbc"], host: "22", port: 22)
         var pins: [String: String] = [:]
         for line in try String(contentsOf: url, encoding: .utf8).split(separator: "\n") {

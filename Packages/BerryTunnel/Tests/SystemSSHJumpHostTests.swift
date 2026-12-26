@@ -40,7 +40,7 @@ struct SystemSSHJumpHostTests {
             try await body()
             return nil
         } catch {
-            return error
+            return SSHUnreachable.reason(of: error)
         }
     }
 
@@ -63,6 +63,37 @@ struct SystemSSHJumpHostTests {
         #expect(try await readGreeting(port: again.localPort) == "target")
         await again.close()
         #expect(target.connections == 2)
+    }
+
+    /// The system ssh names each new server in turn too, sends none of them
+    /// a sign-in before that, and leaves the store alone.
+    @Test func eachNewServerOfARouteIsAskedAboutInTurn() async throws {
+        let jump = try LocalSSHServer()
+        let host = try LocalSSHServer()
+        let store = makeIsolatedKnownHosts()
+        let hops = try [jump, host].map { try $0.hop(knownHosts: makeIsolatedKnownHosts()) }.map { hop in
+            SSHHop(host: hop.host, port: hop.port, username: hop.username, credential: hop.credential,
+                   knownHosts: store, keepAlive: hop.keepAlive)
+        }
+        let ssh = engine(log(jump)), target = SSHForwardTarget(host: "127.0.0.1", port: host.port)
+        for server in [jump, host] {
+            let error = await failure {
+                try await ssh.connect(through: [hops[0]], to: hops[1], forwardingTo: target).close()
+            }
+            guard case DriverError.sshHostKeyUnknown(_, let port, let keyType, let fingerprint, _)? = error as? DriverError
+            else {
+                Issue.record("got \(String(describing: error))")
+                return
+            }
+            #expect(port == server.port && keyType == "RSA" && fingerprint == server.hostKeyFingerprint)
+            #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == nil)
+            store.trust(host: "127.0.0.1", port: port, fingerprint: fingerprint)
+        }
+        let transport = try await ssh.connect(through: [hops[0]], to: hops[1], forwardingTo: target)
+        for _ in 0..<250 where transport.algorithms.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(transport.algorithms.map(\.server) == hops.map { "\($0.host):\($0.port)" })
+        #expect(transport.algorithms.allSatisfy { $0.hostKeyType.hasPrefix("rsa-sha2-") && !$0.keyExchange.isEmpty })
+        await transport.close()
     }
 
     private func descendants(of root: pid_t) -> [ProcessIdentity] { descendantProcesses(of: root) }
@@ -125,9 +156,9 @@ struct SystemSSHJumpHostTests {
         let other = SSHHostPublicKey(wireBlob: Data(SSHWire.string(Array("ssh-ed25519".utf8))
             + SSHWire.string([UInt8](repeating: 9, count: 32))))!
         if fingerprintOnly {
-            _ = store.evaluate(host: "127.0.0.1", port: second.port, fingerprint: other.fingerprint)
+            store.record(host: "127.0.0.1", port: second.port, fingerprint: other.fingerprint)
         } else {
-            _ = store.evaluate(host: "127.0.0.1", port: second.port, key: other)
+            store.record(host: "127.0.0.1", port: second.port, key: other)
         }
 
         let error = await failure {
@@ -224,9 +255,9 @@ struct SystemSSHJumpHostTests {
         let other = SSHHostPublicKey(wireBlob: Data(SSHWire.string(Array("ssh-ed25519".utf8))
             + SSHWire.string([UInt8](repeating: 9, count: 32))))!
         if fingerprintOnly {
-            _ = store.evaluate(host: "127.0.0.1", port: changed.port, fingerprint: other.fingerprint)
+            store.record(host: "127.0.0.1", port: changed.port, fingerprint: other.fingerprint)
         } else {
-            _ = store.evaluate(host: "127.0.0.1", port: changed.port, key: other)
+            store.record(host: "127.0.0.1", port: changed.port, key: other)
         }
 
         let error = await failure {

@@ -154,6 +154,7 @@ struct PlanComparisonText {
         return [
             plan.takenAt.map(Self.date) ?? text("Date not known"), plan.database, engine,
             isMeasured ? text("Measured") : text("Estimated, not run"),
+            plan.standsForWrite == true ? text("Plan of the SELECT only") : nil,
         ].compactMap(\.self).joined(separator: " · ")
     }
 

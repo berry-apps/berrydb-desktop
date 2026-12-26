@@ -61,6 +61,30 @@ public struct SSHConfig: Sendable {
     /// one through the one before it, and `host` through the last. Empty
     /// connects to `host` directly.
     public let jumpHosts: [SSHJumpHost]
+    /// Trust a server of the route the first time it is seen, without asking.
+    /// A changed key is asked about all the same.
+    public let acceptsNewHostKeys: Bool
+    /// A host of the person's OpenSSH configuration that this connection is
+    /// linked to. An empty `host` or `username`, a `port` of 0, no key and no
+    /// jump hosts then stand for what the file says at each sign-in; a value
+    /// that is set counts in its place.
+    public let configHost: String?
+    /// The fingerprint of a key in the person's ssh-agent, as `ssh-add -l`
+    /// prints it. When set it wins over a private key file and a password.
+    public let agentKey: String?
+    /// The socket of the agent `agentKey` is in, nil for the one of this
+    /// login.
+    public let agentSocket: String?
+    /// Files with OpenSSH certificates. The first that belongs to the key is
+    /// signed in with, and the key is not used without one.
+    public let certificatePaths: [String]
+    /// The key was found under one of the names ssh tries where nothing names
+    /// a key. A server that refuses it can ask for a password instead.
+    public let isUsualKey: Bool
+    /// "user@host:port" that `password` was saved for. Read only with a
+    /// `configHost`, whose server the file decides: the password is sent to
+    /// no other server, and to none where this is nil.
+    public let passwordServer: String?
 
     public init(
         host: String,
@@ -69,7 +93,14 @@ public struct SSHConfig: Sendable {
         password: String? = nil,
         privateKeyPath: String? = nil,
         keyPassphrase: String? = nil,
-        jumpHosts: [SSHJumpHost] = []
+        jumpHosts: [SSHJumpHost] = [],
+        acceptsNewHostKeys: Bool = false,
+        configHost: String? = nil,
+        agentKey: String? = nil,
+        agentSocket: String? = nil,
+        certificatePaths: [String] = [],
+        isUsualKey: Bool = false,
+        passwordServer: String? = nil
     ) {
         self.host = host
         self.port = port
@@ -78,6 +109,13 @@ public struct SSHConfig: Sendable {
         self.privateKeyPath = privateKeyPath
         self.keyPassphrase = keyPassphrase
         self.jumpHosts = jumpHosts
+        self.passwordServer = passwordServer
+        self.acceptsNewHostKeys = acceptsNewHostKeys
+        self.configHost = configHost
+        self.agentKey = agentKey
+        self.agentSocket = agentSocket
+        self.certificatePaths = certificatePaths
+        self.isUsualKey = isUsualKey
     }
 }
 
@@ -90,6 +128,11 @@ public struct SSHJumpHost: Sendable {
     public let password: String?
     public let privateKeyPath: String?
     public let keyPassphrase: String?
+    /// As in `SSHConfig`.
+    public let agentKey: String?
+    public let agentSocket: String?
+    public let certificatePaths: [String]
+    public let isUsualKey: Bool
 
     public init(
         host: String,
@@ -97,7 +140,11 @@ public struct SSHJumpHost: Sendable {
         username: String,
         password: String? = nil,
         privateKeyPath: String? = nil,
-        keyPassphrase: String? = nil
+        keyPassphrase: String? = nil,
+        agentKey: String? = nil,
+        agentSocket: String? = nil,
+        certificatePaths: [String] = [],
+        isUsualKey: Bool = false
     ) {
         self.host = host
         self.port = port
@@ -105,6 +152,10 @@ public struct SSHJumpHost: Sendable {
         self.password = password
         self.privateKeyPath = privateKeyPath
         self.keyPassphrase = keyPassphrase
+        self.agentKey = agentKey
+        self.agentSocket = agentSocket
+        self.certificatePaths = certificatePaths
+        self.isUsualKey = isUsualKey
     }
 }
 

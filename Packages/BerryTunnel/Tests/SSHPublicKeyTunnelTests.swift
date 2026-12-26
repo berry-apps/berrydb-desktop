@@ -73,7 +73,8 @@ enum SSHKeyFixtures {
     static func config(_ server: TestServer, key: ClientKey) -> SSHConfig {
         SSHConfig(
             host: server.host, port: server.port, username: server.username,
-            privateKeyPath: clientPath(key.file), keyPassphrase: key.passphrase
+            privateKeyPath: clientPath(key.file), keyPassphrase: key.passphrase,
+            acceptsNewHostKeys: true
         )
     }
 }
@@ -136,9 +137,9 @@ func greetingThroughTunnel(
 ) async throws -> String {
     let hop = try await SSHTunnel.hop(for: config, knownHosts: knownHosts)
     let target = SSHForwardTarget(host: service, port: 2222)
+    let engine = SSHTransportPolicy.engine(for: hop, target: target, supervisor: SystemSSHEngineTests.supervisor)
     let tunnel = try await SSHTunnel.open(
-        hop: hop, targetHost: target.host, targetPort: target.port,
-        engine: SSHTransportPolicy.engine(for: hop, target: target, supervisor: SystemSSHEngineTests.supervisor))
+        hop: hop, targetHost: target.host, targetPort: target.port, engine: AgreeingEngine(engine))
     do {
         let greeting = try await readGreeting(port: tunnel.localPort)
         await tunnel.close()
@@ -183,7 +184,8 @@ struct SSHPublicKeyTunnelTests {
 
         let server = TestServer.sshKeys!
         let config = SSHConfig(
-            host: server.host, port: server.port, username: server.username, privateKeyPath: keyPath
+            host: server.host, port: server.port, username: server.username, privateKeyPath: keyPath,
+            acceptsNewHostKeys: true
         )
         let knownHosts = makeIsolatedKnownHosts()
         do {
@@ -263,7 +265,7 @@ struct SSHRSAHostKeyTests {
         #expect(directGreeting.hasPrefix(openSSHGreetingPrefix), "read from the server: \(directGreeting)")
 
         let knownHosts = makeIsolatedKnownHosts()
-        let config = SSHConfig(host: server.host, port: server.port, username: server.username, password: "unused")
+        let config = SSHConfig(host: server.host, port: server.port, username: server.username, password: "unused", acceptsNewHostKeys: true)
         do {
             _ = try await greetingThroughTunnel(config, service: "ssh-rsa-host", knownHosts: knownHosts)
             Issue.record("the tunnel opened through a server with only an RSA host key")
@@ -296,7 +298,7 @@ struct SSHHostKeyFingerprintTests {
         #expect(SSHHostPublicKey(key)?.wireBlob == blob)
 
         let store = makeIsolatedKnownHosts()
-        #expect(store.evaluate(host: "bastion", port: 22, fingerprint: fingerprint) == .recordedFirstUse)
+        store.record(host: "bastion", port: 22, fingerprint: fingerprint)
         #expect(store.storedFingerprint(host: "bastion", port: 22) == expected)
     }
 }

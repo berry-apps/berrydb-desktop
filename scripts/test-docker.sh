@@ -118,12 +118,15 @@ Backup round trip
 Client tools sign in with a password read from a file
 Collections of MongoDB copied on servers
 Collections of Qdrant copied on servers
+Comparison with the past on servers
 Costly statements on MySQL and MariaDB
 Costly statements on Postgres
 Costly statements on SQL Server
 CSV file into DynamoDB
 CSV file into libSQL
 CSV file into MySQL and MariaDB
+CSV file into PostgreSQL
+CSV file into SQL Server
 CSV file into a new table, MySQL and MariaDB
 CSV file into a new table, PostgreSQL
 CSV file into a new table, SQL Server
@@ -145,6 +148,7 @@ Diagram loading on libSQL
 Diagram loading on MySQL and MariaDB
 Diagram loading on Postgres
 Diagram loading on SQL Server
+Document conflicts on servers
 DynamoDB driver conformance
 DynamoDB item requests on dynamodb-local
 DynamoDB partition query conformance
@@ -217,6 +221,7 @@ MySQL transaction scope
 Object tabs on Postgres
 Password change on real servers
 Password change on SQL Server
+Passwords in definitions of PostgreSQL
 pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
 Plan summary on libSQL
@@ -259,6 +264,7 @@ Schema comparison on servers
 Schema facts on MySQL and MariaDB
 Schema facts on Postgres
 Schema facts on SQL Server
+Schema scripts on servers
 Scripts with routines on servers
 SQL Server app transactions
 SQL Server backup round trip
@@ -306,6 +312,7 @@ Structured plans on Postgres
 Structured plans on MySQL
 Structured plans on SQL Server
 Stopped statements on servers
+Stored diagram on servers
 System SSH engine on the RSA-only bastion
 System SSH engine on an sshd older than OpenSSH 7.2
 System SSH engine on the three-key bastion
@@ -334,8 +341,11 @@ Workspace Redis key-value"
 # Tests that need a server inside suites that do not, as Swift Testing
 # prints them: a function name with the labels of its parameters, or a display
 # name in quotes.
-REQUIRED_TESTS="aPostgresSessionGetsANamedReadOnlyConnection()
+REQUIRED_TESTS="aKeyValueStoreComesBackInTheChosenDatabase()
+aPostgresSessionGetsANamedReadOnlyConnection()
 aPreparedStatementOfPostgresRunsAsWritten()
+aSQLDatabaseComesBack()
+aSearchStoreComesBack()
 aTemporaryTableEndsWithTheCallThatMadeIt()
 failedProbeDoesNotAbortATransactionTheTrackerMissed()
 failedProbeDoesNotAbortUserTransaction()
@@ -347,9 +357,6 @@ postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
 postgresTakesEveryFormOfAFilterLeftOut(question:)
 postgresTakesTheTypeOfTheField()
 routinesTriggersAndRawBinaryValuesImport()
-tunnelEndOnTheDataSourceConnectPath()
-tunnelEndOnTheKeyValueConnectPath()
-tunnelEndOnTheSQLConnectPath()
 \"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\""
 
 usage() {

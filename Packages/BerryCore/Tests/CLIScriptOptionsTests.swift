@@ -71,6 +71,13 @@ struct CLIScriptOptionsTests {
         #expect(arguments(.mysql, CLIScriptOptions(stopOnError: false)).contains("--force"))
     }
 
+    /// The rest of a script must not run on a connection that lacks what the
+    /// script had set up.
+    @Test(arguments: [true, false])
+    func mysqlNeverConnectsAgain(stopOnError: Bool) {
+        #expect(arguments(.mysql, CLIScriptOptions(stopOnError: stopOnError)).contains("--skip-reconnect"))
+    }
+
     @Test("sqlite3 stops at the first failed statement when asked to")
     func sqliteBail() {
         #expect(arguments(.sqlite3, CLIScriptOptions(stopOnError: true)) == ["-bail", "/tmp/target.db"])

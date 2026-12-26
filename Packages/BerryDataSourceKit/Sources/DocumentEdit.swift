@@ -35,8 +35,11 @@ public struct DocumentEdit: Sendable {
     public let whole: BerryDocument?
 
     /// Elasticsearch is asked for a document that is new, since a write under
-    /// an `_id` that exists replaces the document there.
-    public init(inserting document: BerryDocument, into collection: String, kind: DataSourceKind) throws {
+    /// an `_id` that exists replaces the document there. It keeps one with
+    /// `routing` on the shard that belongs to that value.
+    public init(
+        inserting document: BerryDocument, into collection: String, kind: DataSourceKind, routing: String? = nil
+    ) throws {
         try Self.requireInsertable(document, kind: kind)
         var fields: [(String, BerryDocument)] = []
         if case .object(let all) = document { fields = all }
@@ -54,8 +57,10 @@ public struct DocumentEdit: Sendable {
             command = .insert(collection: collection, document: document)
             return
         }
-        whole = .object([("_id", .string(id)), source])
-        let target = ElasticsearchDocumentID(id: id, condition: .isNew).document
+        var parts: [(String, BerryDocument)] = [("_id", .string(id)), source]
+        if let routing { parts.append(("_routing", .string(routing))) }
+        whole = .object(parts)
+        let target = ElasticsearchDocumentID(id: id, routing: routing, condition: .isNew).document
         let written = fields.map { $0.0 == "_id" ? ($0.0, target) : $0 }
         command = .insert(collection: collection, document: .object(written))
     }
@@ -268,7 +273,7 @@ public struct DocumentEdit: Sendable {
     /// The vector without a name has the empty one, as on the server, which
     /// gives it back like that beside sparse vectors
     /// (https://qdrant.tech/documentation/manage-data/vectors/).
-    private static func vectorsByName(of point: BerryDocument) -> [(String, BerryDocument)] {
+    static func vectorsByName(of point: BerryDocument) -> [(String, BerryDocument)] {
         switch point["vector"] {
         case nil, .null?: []
         case .object(let named)?: named
@@ -470,9 +475,77 @@ public struct DocumentEdit: Sendable {
         }
     }
 
+    /// Whether `stored` holds the same as `opened` wherever this write puts
+    /// something else, so that it replaces nothing that was not looked at.
+    /// What it leaves alone can have changed.
+    public func replacesTheSame(in stored: BerryDocument, as opened: BerryDocument, kind: DataSourceKind) -> Bool {
+        let before = Self.fields(of: opened, kind: kind), now = Self.fields(of: stored, kind: kind)
+        guard !isReordered else { return DocumentDifference(from: before, to: now, kind: kind).isEmpty }
+        let hasSameVectors = vectors.allSatisfy { change in
+            Self.isSameVector(Self.vector(at: change.path, of: opened), Self.vector(at: change.path, of: stored))
+        }
+        guard hasSameVectors else { return false }
+        return Self.replacedPaths(changes, in: before, kind: kind).allSatisfy { path in
+            // Elasticsearch would put an object in place of a value that
+            // stands around the field by now.
+            if path.count > 1 {
+                guard case .object? = now.value(at: Array(path.dropLast())) else { return false }
+            }
+            let old = before.value(at: path), current = now.value(at: path)
+            guard let old, let current else { return old == nil && current == nil }
+            return DocumentDifference(from: old, to: current, kind: kind).changes.isEmpty
+        }
+    }
+
+    /// The changes between two versions that `stored` would lose to this
+    /// write: those made beside an edit, in a value that is replaced as a
+    /// whole.
+    public func changesToReplaced(
+        from opened: BerryDocument, to stored: BerryDocument, kind: DataSourceKind
+    ) -> [DocumentChange] {
+        let before = Self.fields(of: opened, kind: kind), now = Self.fields(of: stored, kind: kind)
+        let paths = Self.replacedPaths(changes, in: before, kind: kind)
+        return DocumentDifference(from: before, to: now, kind: kind).changes.filter { change in
+            paths.contains { path in
+                let depth = min(path.count, change.path.count)
+                let one = Array(path.prefix(depth)), other = Array(change.path.prefix(depth))
+                return DocumentComparison.Key.field(one) == .field(other)
+            }
+        }
+    }
+
+    /// The values that are replaced for `changes`, each of which has to be as
+    /// it was compared. Qdrant replaces whole fields of the payload. MongoDB
+    /// and Elasticsearch go into objects. A list is one value there: another
+    /// item can stand at the position by now.
+    static func replacedPaths(
+        _ changes: [DocumentChange], in opened: BerryDocument, kind: DataSourceKind
+    ) -> [[String]] {
+        let goesInside = switch kind {
+        case .document: MongoDocumentEdit.areNamedByPaths(changes)
+        case .search: true
+        case .vector: false
+        }
+        var paths: [[String]] = []
+        for change in changes {
+            let path = goesInside ? upToList(change.path, in: opened) : Array(change.path.prefix(1))
+            // All changes in one field follow each other.
+            if let last = paths.last, DocumentComparison.Key.field(last) == .field(path) { continue }
+            paths.append(path)
+        }
+        return paths
+    }
+
+    private static func upToList(_ path: [String], in opened: BerryDocument) -> [String] {
+        let end = path.indices.dropFirst().first { depth in
+            if case .object? = opened.value(at: Array(path.prefix(depth))) { false } else { true }
+        }
+        return Array(path.prefix(end ?? path.count))
+    }
+
     /// Whether two vectors are one as Qdrant keeps it, which is with the
     /// precision of a `Float`.
-    private static func isSameVector(_ one: BerryDocument?, _ other: BerryDocument?) -> Bool {
+    static func isSameVector(_ one: BerryDocument?, _ other: BerryDocument?) -> Bool {
         guard let one, let other else { return one == nil && other == nil }
         return DocumentDifference(from: floats(in: one), to: floats(in: other), kind: .vector).isEmpty
     }
@@ -491,61 +564,10 @@ public struct DocumentEdit: Sendable {
         }
     }
 
-    /// `stored` with these changes made to it, which were made to `opened`.
-    /// Nil when it has no place for one of them, when it is not certain which
-    /// item of a list one was made to, or when one would replace an object, a
-    /// list or a vector that is another one by now.
-    public func applied(to stored: BerryDocument, from opened: BerryDocument, kind: DataSourceKind) -> BerryDocument? {
-        guard !isReordered else { return nil }
-        let before = Self.fields(of: opened, kind: kind), theirs = Self.fields(of: stored, kind: kind)
-        var fields = theirs
-        for change in changes {
-            let place = Self.certainPath(change.path, from: before, in: theirs, kind: kind)
-            guard place.count == change.path.count,
-                  Self.replacesOnlyWhatWasOpened(change, in: theirs, kind: kind)
-            else { return nil }
-            guard let name = change.path.last, let parent = fields.position(of: Array(change.path.dropLast())),
-                  let changed = Self.applying(change, named: name, to: fields.value(at: parent))
-            else { return nil }
-            fields = fields.changing(at: parent) { _ in changed }
-        }
-        guard kind != .document else { return fields }
-        guard case .object(var parts) = stored else { return nil }
-        let name = kind == .search ? "_source" : "payload"
-        parts.removeAll { $0.0 == name || ($0.0 == "vector" && !vectors.isEmpty) }
-        parts.append((name, fields))
-        if !vectors.isEmpty {
-            guard let merged = vectorsMade(to: stored) else { return nil }
-            parts.append(("vector", merged))
-        }
-        return .object(parts)
-    }
-
-    /// The vectors of `stored` with these changes. The others stay as they
-    /// are there. Nil when somebody else changed one of the same.
-    private func vectorsMade(to stored: BerryDocument) -> BerryDocument? {
-        var named = Self.vectorsByName(of: stored)
-        for change in vectors {
-            let now = Self.vector(at: change.path, of: stored)
-            guard Self.isSameVector(change.old, now) || Self.isSameVector(change.new, now) else { return nil }
-            let name = change.path.count > 1 ? change.path[1] : ""
-            let index = named.firstIndex { $0.0.utf8.elementsEqual(name.utf8) }
-            if let index, let new = change.new {
-                named[index].1 = new
-            } else if let index {
-                named.remove(at: index)
-            } else if let new = change.new {
-                named.append((name, new))
-            }
-        }
-        if named.count == 1, named[0].0.isEmpty { return named[0].1 }
-        return .object(named)
-    }
-
     /// `path` as far as it leads to the same place in both versions: up to
     /// the first list whose item may be another one by now, since somebody
     /// put one in front, took one away or changed it.
-    public static func certainPath(
+    static func certainPath(
         _ path: [String], from opened: BerryDocument, in stored: BerryDocument, kind: DataSourceKind
     ) -> [String] {
         var before = opened, now = stored
@@ -576,24 +598,7 @@ public struct DocumentEdit: Sendable {
         return alike == 2
     }
 
-    /// An object or a list is replaced as a whole, with what others added to
-    /// it or changed in it.
-    private static func replacesOnlyWhatWasOpened(
-        _ change: DocumentChange, in stored: BerryDocument, kind: DataSourceKind
-    ) -> Bool {
-        let now = stored.value(at: change.path)
-        let hasParts = [change.old, change.new, now].contains { value in
-            switch value {
-            case .object?, .array?: true
-            default: false
-            }
-        }
-        guard hasParts else { return true }
-        guard let old = change.old, let now else { return change.old == nil && now == nil }
-        return DocumentDifference(from: old, to: now, kind: kind).isEmpty
-    }
-
-    private static func applying(_ change: DocumentChange, named name: String, to parent: BerryDocument?) -> BerryDocument? {
+    static func applying(_ change: DocumentChange, named name: String, to parent: BerryDocument?) -> BerryDocument? {
         switch parent {
         case .object(var fields)?:
             let index = fields.firstIndex { $0.0.utf8.elementsEqual(name.utf8) }

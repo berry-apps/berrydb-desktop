@@ -40,6 +40,27 @@ struct MySQLAccountRightsTests {
         #expect(!rights("11.8.2-MariaDB", [], ["shop_dev": all, "shop%": ["INSERT"]]).seeEverything(in: ["shop_dev"]))
     }
 
+    /// Any right to tables is enough for the checks, and one on a single
+    /// table is not among those that are read.
+    @Test func theChecksOfMariaDBNeedARightToTheDatabase() {
+        let version = "11.8.2-MariaDB"
+        #expect(rights(version, ["SELECT"]).listsChecks(in: "shop"))
+        #expect(rights(version, ["USAGE"], ["shop": ["SELECT"]]).listsChecks(in: "shop"))
+        #expect(rights(version, [], [#"shop\_dev"#: ["TRIGGER"]]).listsChecks(in: "shop_dev"))
+        #expect(!rights(version, ["USAGE"]).listsChecks(in: "shop"))
+        #expect(!rights(version, ["PROCESS"], ["other": ["SELECT"]]).listsChecks(in: "shop"))
+        #expect(!rights(version, [], ["shop": ["EXECUTE", "LOCK TABLES"]]).listsChecks(in: "shop"))
+        #expect(!rights(version, [], ["shop": ["SELECT"], "sho%": ["EXECUTE"]]).listsChecks(in: "shop"))
+    }
+
+    @Test(arguments: [
+        ("10.3.8-MariaDB", true), ("10.2.6-MariaDB-log", true), ("10.1.48-MariaDB", false), ("5.5.68-MariaDB", false),
+        ("5.7.44", false), ("8.0.11", false), ("", false),
+    ])
+    func onlyMariaDBHasHadChecksWithoutAView(version: String, expected: Bool) {
+        #expect(MySQLIntrospector.hasChecksWithoutAView(version: version) == expected)
+    }
+
     @Test func aRightToEverythingWithExceptionsProvesNothing() {
         #expect(!rights("8.4.3", ["SELECT"], revokes: true).seeEverything(in: ["shop"]))
         #expect(rights("8.4.3", ["SELECT"], ["shop": ["SELECT"]], revokes: true).seeEverything(in: ["shop"]))

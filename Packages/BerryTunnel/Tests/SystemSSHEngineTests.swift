@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import BerrySSHSupervisorCore
 import Foundation
 import Testing
@@ -70,8 +71,12 @@ final class LocalSSHServer: @unchecked Sendable {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    /// Trusts this server in `knownHosts` unless something is pinned there.
     func hop(credential: SSHCredential? = nil, knownHosts: KnownHostsStore) throws -> SSHHop {
-        SSHHop(
+        if knownHosts.storedFingerprint(host: "127.0.0.1", port: port) == nil {
+            knownHosts.trust(host: "127.0.0.1", port: port, fingerprint: hostKeyFingerprint)
+        }
+        return SSHHop(
             host: "127.0.0.1", port: port, username: NSUserName(),
             credential: try credential ?? Self.fixtureRSAKey(), knownHosts: knownHosts, keepAlive: .standard)
     }
@@ -306,13 +311,13 @@ struct SystemSSHEngineTests {
             supervisor: Self.supervisor, processLog: log, readinessTimeout: .seconds(20), socketBase: socketBase)
     }
 
-    /// The error `body` throws, or nil.
+    /// The error `body` throws, or nil, without `SSHUnreachable` around it.
     private func failure(_ body: () async throws -> Void) async -> (any Error)? {
         do {
             try await body()
             return nil
         } catch {
-            return error
+            return SSHUnreachable.reason(of: error)
         }
     }
 
@@ -336,7 +341,7 @@ struct SystemSSHEngineTests {
         return line
     }
 
-    @Test func aFirstUseRecordsTheRSAHostKeyAndLaterConnectsCheckItStrictly() async throws {
+    @Test func anAgreedKeyIsKeptInFullAndLaterConnectsCheckItStrictly() async throws {
         let server = try LocalSSHServer()
         let store = makeIsolatedKnownHosts()
         let log = makeLog(server)
@@ -348,6 +353,82 @@ struct SystemSSHEngineTests {
         #expect(SystemSSHConfig.HostKeyCheck.from(store, host: "127.0.0.1", port: server.port) == .pinnedKey(key))
 
         #expect(try await greeting(server, knownHosts: store, log: log).hasPrefix("SSH-2.0-OpenSSH"))
+        #expect(log.entries().isEmpty)
+    }
+
+    /// The key stays in the person's agent, which signs for the one the
+    /// connection chose and is asked for no other.
+    @Test(arguments: ["ed25519", "rsa"])
+    func aKeyOfThePersonsAgentSignsIn(type: String) async throws {
+        let server = try LocalSSHServer()
+        let key = try FakeSSHAgent.fixture(type)
+        let fake = try FakeSSHAgent.holding([key, try FakeSSHAgent.fixture("ecdsa-p256")])
+        let line = try await greeting(
+            server, knownHosts: makeIsolatedKnownHosts(), log: makeLog(server),
+            credential: .identity(try fake.identity()))
+        #expect(line.hasPrefix("SSH-2.0-OpenSSH"))
+        let signed = fake.requests.filter { $0.first == SSHAgentMessage.signRequest }
+        #expect(signed.count == 1)
+        let expected = [SSHAgentMessage.signRequest] + SSHWire.string(key.publicKeyBlob)
+        #expect(signed.first?.starts(with: expected) == true)
+    }
+
+    /// The error names the agent and the key, not the server's refusal of a
+    /// key nothing was signed with, and nothing tries again by itself.
+    @Test func anAgentThatRefusesToSignIsNamed() async throws {
+        let server = try LocalSSHServer()
+        let key = try FakeSSHAgent.fixture("ed25519")
+        let fake = try FakeSSHAgent { message in
+            message.first == SSHAgentMessage.requestIdentities
+                ? FakeSSHAgent.identities([(key.publicKeyBlob, "work")]) : [SSHAgentMessage.failure]
+        }
+        let credential = SSHCredential.identity(try fake.identity())
+        do {
+            _ = try await engine(log: makeLog(server)).connect(
+                to: try server.hop(credential: credential, knownHosts: makeIsolatedKnownHosts()),
+                forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
+            Issue.record("signed in without a signature")
+        } catch {
+            #expect(error.localizedDescription.contains("work"))
+            #expect(error.localizedDescription.contains("the SSH agent refused"))
+            // One a later try could mend comes inside `SSHUnreachable`.
+            #expect(error is DriverError)
+        }
+    }
+
+    /// A connection that waits for the person ends when they cancel it.
+    @Test func aWaitForThePersonsAgentIsCancelled() async throws {
+        let server = try LocalSSHServer()
+        let key = try FakeSSHAgent.fixture("ed25519")
+        let fake = try FakeSSHAgent { message in
+            message.first == SSHAgentMessage.requestIdentities
+                ? FakeSSHAgent.identities([(key.publicKeyBlob, "work")]) : nil
+        }
+        let (events, report) = AsyncStream<SSHTunnelProgress>.makeStream()
+        let credential = SSHCredential.identity(try fake.identity { report.yield($0) })
+        let (store, log) = (makeIsolatedKnownHosts(), makeLog(server))
+        let connecting = Task {
+            try await greeting(server, knownHosts: store, log: log, credential: credential)
+        }
+        // Ends the test when the wait is never reported.
+        let limit = Task {
+            try await Task.sleep(for: .seconds(60))
+            report.finish()
+        }
+        var isWaiting = false
+        for await event in events where event == .waitingForAgent {
+            isWaiting = true
+            break
+        }
+        limit.cancel()
+        #expect(isWaiting)
+        connecting.cancel()
+        do {
+            _ = try await connecting.value
+            Issue.record("a cancelled connection opened")
+        } catch {
+            #expect(error is CancellationError)
+        }
         #expect(log.entries().isEmpty)
     }
 
@@ -370,6 +451,73 @@ struct SystemSSHEngineTests {
         #expect(try await readGreeting(port: tunnel.localPort) == "target")
         #expect(target.connections == 1)
         await tunnel.close()
+    }
+
+    /// The tunnels to one database use one ssh, and a tunnel to another
+    /// database has an ssh of its own. Each ssh signs in again after a drop.
+    @Test func eachDatabaseHasAnSSHOfItsOwnThatSignsInAgain() async throws {
+        let server = try LocalSSHServer()
+        let (one, other) = (try CountingTarget(), try CountingTarget())
+        let log = makeLog(server)
+        let knownHosts = makeIsolatedKnownHosts()
+        let hop = try server.hop(knownHosts: knownHosts)
+        let system: any SSHTransportEngine = engine(log: log)
+        let registry = SSHRouteRegistry()
+        let key = SSHRouteRegistry.Key(
+            SSHConfig(host: hop.host, port: hop.port, username: hop.username), knownHosts: knownHosts)
+
+        var opened: [SSHTunnel] = []
+        var leased: [SSHSharedRoute] = []
+        for port in [one.port, one.port, other.port] {
+            let address = SSHForwardTarget(host: "127.0.0.1", port: port)
+            let connect: SSHSharedRoute.Connect = { _ in
+                try await system.connect(through: [], to: hop, forwardingTo: address)
+            }
+            let lease = try await registry.lease(key, to: address) {
+                let transport = try await system.connect(through: [], to: hop, forwardingTo: address)
+                return SSHSharedRoute(transport: transport, pins: { [] }, connect: connect)
+            }
+            leased.append(lease.route)
+            opened.append(try await SSHTunnel.listen(for: address, through: lease.route, release: lease.release))
+        }
+        let (tunnels, routes) = (opened, leased)
+        #expect(routes[0] === routes[1])
+        #expect(routes[0] !== routes[2])
+        let before = supervisors(in: log)
+        #expect(before.count == 2)
+        #expect(one.connections == 0 && other.connections == 0)
+        #expect(try await greetings(of: tunnels, each: 3) == Array(repeating: "target", count: 9))
+        #expect(one.connections == 6 && other.connections == 3)
+
+        let dropped = tunnels.map(\.transport)
+        for supervisor in before { kill(supervisor.pid, SIGKILL) }
+        // A route hears of the end a moment after the process is gone.
+        try await until {
+            zip(routes, dropped).allSatisfy { route, first in
+                !first.isConnected && !(route.status.isConnected && route.transport === first)
+            }
+        }
+        for route in routes { try await route.waitUntilConnected() }
+        #expect(try await greetings(of: tunnels, each: 1) == Array(repeating: "target", count: 3))
+        #expect(supervisors(in: log).count == 2)
+        for tunnel in tunnels { await tunnel.close() }
+        #expect(log.entries().isEmpty)
+    }
+
+    private func supervisors(in log: SystemSSHProcessLog) -> [ProcessIdentity] {
+        log.entries().map(\.process).filter { $0.path.hasSuffix("/berrydb-ssh-supervisor") }
+    }
+
+    private func greetings(of tunnels: [SSHTunnel], each count: Int) async throws -> [String] {
+        try await withThrowingTaskGroup(of: String.self) { group in
+            for tunnel in tunnels {
+                let port = tunnel.localPort
+                for _ in 0..<count { group.addTask { try await readGreeting(port: port) } }
+            }
+            var greetings: [String] = []
+            for try await greeting in group { greetings.append(greeting) }
+            return greetings
+        }
     }
 
     /// The sandbox puts the temporary folder inside the app's container,
@@ -397,7 +545,7 @@ struct SystemSSHEngineTests {
     @Test func aMatchingFingerprintPinConnectsAndGainsTheFullKey() async throws {
         let server = try LocalSSHServer()
         let store = makeIsolatedKnownHosts()
-        _ = store.evaluate(host: "127.0.0.1", port: server.port, fingerprint: server.hostKeyFingerprint)
+        store.record(host: "127.0.0.1", port: server.port, fingerprint: server.hostKeyFingerprint)
 
         #expect(try await greeting(server, knownHosts: store, log: makeLog(server)).hasPrefix("SSH-2.0-OpenSSH"))
         #expect(store.storedKey(host: "127.0.0.1", port: server.port)?.fingerprint == server.hostKeyFingerprint)
@@ -407,7 +555,7 @@ struct SystemSSHEngineTests {
         let server = try LocalSSHServer()
         let store = makeIsolatedKnownHosts()
         let pinned = "SHA256:3ElirzsmfOTDvg4Zlnwa5NvYlVCWE6srOd1em9eawXE"
-        _ = store.evaluate(host: "127.0.0.1", port: server.port, fingerprint: pinned)
+        store.record(host: "127.0.0.1", port: server.port, fingerprint: pinned)
 
         let error = await failure {
             _ = try await greeting(server, knownHosts: store, log: makeLog(server))
@@ -424,7 +572,7 @@ struct SystemSSHEngineTests {
         let store = makeIsolatedKnownHosts()
         let other = SSHHostPublicKey(wireBlob: Data(SSHWire.string(Array("ssh-ed25519".utf8))
             + SSHWire.string([UInt8](repeating: 9, count: 32))))!
-        _ = store.evaluate(host: "127.0.0.1", port: server.port, key: other)
+        store.record(host: "127.0.0.1", port: server.port, key: other)
 
         let error = await failure {
             _ = try await greeting(server, knownHosts: store, log: makeLog(server))
@@ -659,14 +807,14 @@ struct SystemSSHEngineTests {
         let config = SystemSSHConfig(
             host: hop.host, port: hop.port, username: hop.username,
             target: SSHForwardTarget(host: "127.0.0.1", port: server.port), forwardSocketPath: files.forwardSocket,
-            keepAlive: .standard, hostKeyCheck: .firstUse, agentSocketPath: SupervisorOptions.agentSocketName(0),
+            keepAlive: .standard, hostKeyCheck: .pinnedFingerprint(server.hostKeyFingerprint), agentSocketPath: SupervisorOptions.agentSocketName(0),
             publicKeyPath: files.publicKey(at: 0), knownHostsPath: files.knownHosts)
         try files.write(config.render(), to: files.config)
         try files.write("", to: files.knownHosts)
         try files.write("ssh-rsa \(Data(key.publicKeyBlob).base64EncodedString())\n", to: files.publicKey(at: 0))
         let options = SupervisorOptions(
             configPath: files.config, alias: SystemSSHConfig.alias(0),
-            askpass: .init(hosts: [AskpassHost(alias: "hop0")], reportDirectory: directory))
+            askpass: .init(hosts: [AskpassHost(alias: "hop0", pin: server.hostKeyFingerprint)], reportDirectory: directory))
 
         let started = try ShellParentedSupervisor(
             key: key, username: hop.username, directory: directory, options: options)

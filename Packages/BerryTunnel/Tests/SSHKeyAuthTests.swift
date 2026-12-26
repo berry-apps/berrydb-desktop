@@ -33,11 +33,11 @@ struct SSHKeyAuthTests {
 
     private func config(keyPath: String, passphrase: String? = nil) -> SSHConfig {
         SSHConfig(host: "bastion.example", port: 22, username: "deploy",
-                  privateKeyPath: keyPath, keyPassphrase: passphrase)
+                  privateKeyPath: keyPath, keyPassphrase: passphrase, acceptsNewHostKeys: true)
     }
 
     private func message(of error: any Error) -> String {
-        (error as? DriverError)?.errorDescription ?? "\(error)"
+        error.localizedDescription
     }
 
     private func failure(_ keyPath: String, passphrase: String? = nil) async -> String {
@@ -390,14 +390,14 @@ struct SSHKeyAuthTests {
     @Test func passwordIsUsedWhenNoKeyIsConfigured() async throws {
         for keyPath in [nil, ""] as [String?] {
             let ssh = SSHConfig(host: "bastion.example", port: 22, username: "deploy",
-                                password: "test-only-password", privateKeyPath: keyPath)
+                                password: "test-only-password", privateKeyPath: keyPath, acceptsNewHostKeys: true)
             _ = try await authMethod(for: ssh)
         }
     }
 
     @Test func neitherPasswordNorKeyIsReported() async {
         do {
-            _ = try await authMethod(for: SSHConfig(host: "bastion.example", port: 22, username: "deploy"))
+            _ = try await authMethod(for: SSHConfig(host: "bastion.example", port: 22, username: "deploy", acceptsNewHostKeys: true))
             Issue.record("expected an error")
         } catch {
             #expect(message(of: error).contains("missing password or private key"))

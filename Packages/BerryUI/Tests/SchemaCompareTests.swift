@@ -6,6 +6,7 @@ import Foundation
 import Testing
 
 @testable import BerryGraph
+@testable import BerryTunnel
 @testable import BerryUI
 
 /// Two small shops for the tests and the pictures of the comparison.
@@ -123,6 +124,25 @@ struct SchemaSidesReaderTests {
         }
         try await closed(manager)
         #expect(!FileManager.default.fileExists(atPath: missing.path))
+    }
+
+    /// The driver can go on waiting for a server that is out of reach.
+    @Test func aDroppedTunnelEndsTheReading() async throws {
+        let (statuses, continuation) = AsyncStream<SSHTunnelStatus>.makeStream()
+        continuation.yield(SSHTunnelStatus(phase: .connected))
+        let answer = try await SchemaSidesReader.answer(whileConnected: statuses) { 1 }
+        #expect(answer == 1)
+
+        let (dropping, drop) = AsyncStream<SSHTunnelStatus>.makeStream()
+        drop.yield(SSHTunnelStatus(phase: .connected))
+        drop.yield(SSHTunnelStatus(phase: .connecting, problem: .ended(.connectionClosed)))
+        let error = await #expect(throws: DriverError.self) {
+            _ = try await SchemaSidesReader.answer(whileConnected: dropping) { () async throws -> Int in
+                try await Task.sleep(for: .seconds(600))
+                return 1
+            }
+        }
+        #expect(error?.localizedDescription == DriverError.interrupted.localizedDescription)
     }
 }
 
@@ -400,6 +420,18 @@ struct SchemaCompareModelTests {
         #expect(reason.contains("“Staging”") && !reason.contains("“Dev”"))
         let engines = SchemaCompareText.failure(SchemaComparison.Failure.differentEngines(.mysql, .mariadb), "Dev", "Staging")
         #expect(engines.contains("MySQL") && engines.contains("MariaDB"))
+    }
+
+    /// The person reads what to do where the comparison cannot ask.
+    @Test func aMissingPasswordSaysHowToGoOn() {
+        let needed = SSHSecretNeeded(kind: .password, wasWrong: false, server: "ops@edge:22", message: "SSH: missing password")
+        let hint = "Open this connection in a window and keep it open, then compare again."
+        func text(_ error: any Error) -> String {
+            SchemaCompareText.failure(SchemaSidesReader.SideFailure(side: .source, error: error), "Dev", "Staging")
+        }
+        let said = text(needed)
+        #expect(said.contains("“Dev”") && said.hasSuffix(hint))
+        #expect(!text(DriverError.connectionFailed("refused")).contains(hint))
     }
 
     /// The picker does not offer such a pair. A saved comparison can hold one

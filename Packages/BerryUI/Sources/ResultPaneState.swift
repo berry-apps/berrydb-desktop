@@ -15,6 +15,8 @@ struct ResultPaneState {
     var isCollapsed = false
     /// Whether a plan is shown as the rows it came in.
     var showsPlanGrid = false
+    /// The step of each plan that is selected, by its place in the plan.
+    var selectedSteps: [EditorResult.ID: Int] = [:]
 
     /// Brings `tab` in sight, whatever was open before.
     mutating func open(_ tab: ResultTabKey?) {

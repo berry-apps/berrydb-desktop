@@ -29,15 +29,23 @@ struct AskpassTests {
         let result = Askpass.reply(to: prompt, hosts: [AskpassHost(alias: "hop0", pin: Self.pinned)])
         #expect(result.reply == .answer(Self.pinned))
         #expect(result.presented?.alias == "hop0")
-        #expect(result.presented?.fingerprint == Self.presented)
+        #expect(result.presented?.key.fingerprint == Self.presented)
     }
 
     @Test(arguments: [firstPrompt106, firstPrompt98])
-    func aFirstUseIsAnsweredWithTheFingerprintShown(prompt: String) {
+    func aHostWithoutAPinIsAnsweredNoAndItsKeyIsReported(prompt: String) throws {
         let result = Askpass.reply(to: prompt, hosts: [AskpassHost(alias: "hop0")])
-        #expect(result.reply == .answer(Self.presented))
-        #expect(result.presented?.alias == "hop0")
-        #expect(result.presented?.fingerprint == Self.presented)
+        #expect(result.reply == .answer("no"))
+        let presented = try #require(result.presented)
+        #expect(presented.alias == "hop0")
+        #expect(presented.key.fingerprint == Self.presented)
+        #expect(presented.key.type == (prompt == Self.firstPrompt106 ? "RSA" : "ED25519"))
+        #expect(Askpass.PresentedKey(report: presented.key.report) == presented.key)
+    }
+
+    @Test(arguments: ["", "RSA", "\(presented)", "\(presented) RSA more", "MD5:aa:bb RSA"])
+    func aReportThatIsNoKeyIsReadAsNone(report: String) {
+        #expect(Askpass.PresentedKey(report: report) == nil)
     }
 
     /// ssh asks again, without naming the host, when the answer is neither
@@ -58,14 +66,14 @@ struct AskpassTests {
     }
 
     /// Through jump hosts each server's ssh asks about its own alias; each
-    /// gets that host's pin, or the fingerprint shown on first use.
+    /// gets that host's pin, or "no" without one.
     @Test func eachHostOfARouteIsAnsweredWithItsOwnPin() {
         let hosts = [AskpassHost(alias: "hop0", pin: Self.pinned), AskpassHost(alias: "hop1")]
         let first = Askpass.reply(to: Self.firstPrompt106, hosts: hosts)
         #expect(first.reply == .answer(Self.pinned))
         let second = Askpass.reply(
             to: Self.firstPrompt106.replacingOccurrences(of: "'hop0 (", with: "'hop1 ("), hosts: hosts)
-        #expect(second.reply == .answer(Self.presented))
+        #expect(second.reply == .answer("no"))
         #expect(second.presented?.alias == "hop1")
         let unknown = Askpass.reply(
             to: Self.firstPrompt106.replacingOccurrences(of: "'hop0 (", with: "'hop2 ("), hosts: hosts)

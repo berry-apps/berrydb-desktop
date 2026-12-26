@@ -48,6 +48,20 @@ struct ConnectionProtectionStoreTests {
         #expect(saved.makeConfig(password: nil).isReadOnly)
     }
 
+    /// Off for a connection saved before there was the option, which
+    /// `connectionsOfAnEarlierVersionKeepEveryValue` holds.
+    @Test func theNeedForTheOwnerIsReadBack() throws {
+        let store = try BerryStore(path: ":memory:")
+        var profile = ConnectionProfile(driverID: "postgres", name: "Shop")
+        #expect(!profile.asksForOwner)
+        profile.asksForOwner = true
+        profile.writeConfirmation = WriteConfirmation.never.rawValue
+        try store.save(profile)
+        let saved = try #require(try store.allProfiles().first)
+        #expect(saved.protection == ConnectionProtection(confirmation: .never, asksForOwner: true))
+        #expect(saved.protection.confirmation == .everyWrite)
+    }
+
     /// The last migrations of version 1.2.2 and of the build before labels
     /// had names.
     @Test(arguments: ["v38-file-bookmarks", "v42-query-replay-plan-kind"])

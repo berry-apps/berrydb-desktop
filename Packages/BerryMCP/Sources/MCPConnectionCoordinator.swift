@@ -137,27 +137,9 @@ public struct MCPConnectionFactories: Sendable {
     /// Opens an SSH tunnel when the profile has one and returns the local
     /// endpoint to connect to; otherwise returns the profile's own endpoint.
     public static func openTunnel(_ config: ConnectionConfig) async throws -> MCPTunnelEndpoint {
-        guard let ssh = config.ssh else { return MCPTunnelEndpoint(config: config) }
-        guard let host = config.host else { throw DriverError.connectionFailed("Missing host") }
-        let tunnel = try await SSHTunnel.open(ssh, targetHost: host, targetPort: config.port ?? defaultPort(config.driver))
-        return MCPTunnelEndpoint(
-            config: config.replacingEndpoint(host: "127.0.0.1", port: tunnel.localPort, socketPath: tunnel.localSocketPath),
-            close: { await tunnel.close() }
-        )
-    }
-
-    private static func defaultPort(_ driver: DriverID) -> Int {
-        switch driver {
-        case .postgres: 5432
-        case .mysql: 3306
-        case .redis: 6379
-        case .sqlserver: 1433
-        case .mongodb: 27017
-        case .qdrant: 6333
-        case .elasticsearch: 9200
-        case .dynamodb, .libsql: 443
-        case .sqlite: 0
-        }
+        let (endpoint, tunnel) = try await config.openingTunnel(isAttended: false)
+        guard let tunnel else { return MCPTunnelEndpoint(config: config) }
+        return MCPTunnelEndpoint(config: endpoint, close: { await tunnel.close() })
     }
 }
 

@@ -12,7 +12,7 @@ struct DocumentReviewView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if review.edit.isReordered {
                     Label(
-                        L("The order of the fields changes, or a name is there twice. The whole document is written, and only if nobody else changed any of it."),
+                        L("The order of the fields changes, or a name is there twice. The whole document is written, and only if it is still the same on the server."),
                         systemImage: "exclamationmark.triangle"
                     )
                     .font(.callout)
@@ -116,63 +116,5 @@ private struct DocumentReviewLine: View {
         case .removed: .red
         case .changed: .secondary
         }
-    }
-}
-
-/// The three versions of a document that somebody else changed meanwhile.
-struct DocumentConflictView: View {
-    let conflict: DocumentEditor.Conflict
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Label(
-                L("Someone else changed this document after you opened it, so nothing was saved."),
-                systemImage: "exclamationmark.triangle.fill"
-            )
-            .foregroundStyle(.orange)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(BerryTheme.Space.md)
-            Divider()
-            columns(L("Field"), L("When you opened it"), L("On the server now"), L("Your version"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Divider()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(conflict.fields.indices, id: \.self) { index in
-                        row(conflict.fields[index])
-                        Divider()
-                    }
-                }
-            }
-            .background(Color(nsColor: .textBackgroundColor))
-        }
-    }
-
-    private func row(_ field: DocumentEditor.Conflict.Field) -> some View {
-        let lines = field.lines.map { $0 ?? L("No field") }
-        let opened = lines[0], theirs = lines[1], mine = lines[2]
-        return columns(field.name, opened, theirs, mine)
-            .font(.system(.callout, design: .monospaced))
-            .textSelection(.enabled)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: field.name))
-            .accessibilityValue(L("When you opened it: \(opened). On the server now: \(theirs). Your version: \(mine)."))
-    }
-
-    private func columns(_ first: String, _ second: String, _ third: String, _ fourth: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.sm) {
-            column(first)
-            column(second)
-            column(third)
-            column(fourth)
-        }
-        .padding(.horizontal, BerryTheme.Space.md)
-        .padding(.vertical, 6)
-    }
-
-    private func column(_ text: String) -> some View {
-        Text(verbatim: text).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
     }
 }

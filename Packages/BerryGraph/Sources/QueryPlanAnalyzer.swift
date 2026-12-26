@@ -33,8 +33,8 @@ public enum QueryPlanAnalyzer {
                 title: "Full table scan on \(table)",
                 detail: "\(n) recent \(plural) read all of \(table) without using an index (per EXPLAIN). "
                     + "Add an index on the WHERE/JOIN columns, then re-run EXPLAIN to confirm the plan "
-                    + "switches to an index scan. Example: \(excerpt(example[table] ?? ""))",
-                targetName: table
+                    + "switches to an index scan.\(Insight.exampleMark)\(excerpt(example[table] ?? ""))",
+                targetName: table, exampleSQL: example[table]
             )
         }
     }

@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryTunnel
 import Foundation
 
 public struct MCPLiveReadRequest: Sendable {
@@ -39,7 +40,8 @@ public struct MCPLiveReadResult: Encodable, Equatable, Sendable {
 
 public enum MCPLiveReadError: Error, Equatable, Sendable, CustomStringConvertible {
     case unknownConnection, liveReadNotEnabled, liveReadExpired, noProject, unsupportedDatabase
-    case policy(String), readOnlyUnavailable, connectionFailed, connectionLost, openTimedOut(seconds: Int)
+    case policy(String), readOnlyUnavailable, connectionFailed, sshServerNotTrusted, connectionLost, openTimedOut(seconds: Int)
+    case sshSecretNeeded, sshPasswordForAnotherServer
     case timedOut(seconds: Int), queryFailed(String), resultTooLarge, tooManyConcurrentReads(limit: Int), openStillPending(retryAfterSeconds: Int)
 
     public var description: String {
@@ -52,6 +54,12 @@ public enum MCPLiveReadError: Error, Equatable, Sendable, CustomStringConvertibl
         case .policy(let reason): "The query was refused before it ran: \(reason)"
         case .readOnlyUnavailable: "BerryDB could not open a read-only session on this database, so the query did not run."
         case .connectionFailed: "BerryDB could not connect to this database."
+        case .sshServerNotTrusted:
+            "The SSH server of this connection is not trusted yet, so BerryDB sent it nothing. The user can approve it by opening the connection in a BerryDB window."
+        case .sshSecretNeeded:
+            "The SSH sign-in of this connection needs a password or passphrase that is not saved, or the one it has was refused, so the query did not run. The user can save it by editing the connection in BerryDB."
+        case .sshPasswordForAnotherServer:
+            "BerryDB has no SSH password that is known to be for the server the SSH config file names for this connection, so it sent none and the query did not run. The user can save it by editing the connection in BerryDB."
         case .connectionLost: "The connection to the database was lost during the read."
         case .openTimedOut(let seconds): "BerryDB could not open a connection to this database within \(seconds) seconds."
         case .timedOut(let seconds): "The query did not finish within \(seconds) seconds."
@@ -79,6 +87,9 @@ extension MCPLiveReadError {
         case .policy: "policy"
         case .readOnlyUnavailable: "read_only_unavailable"
         case .connectionFailed: "connection_failed"
+        case .sshServerNotTrusted: "ssh_server_not_trusted"
+        case .sshSecretNeeded: "ssh_secret_needed"
+        case .sshPasswordForAnotherServer: "ssh_password_for_another_server"
         case .connectionLost: "connection_lost"
         case .openTimedOut: "open_timed_out"
         case .timedOut: "timed_out"
@@ -347,6 +358,10 @@ public struct MCPLiveReadService: Sendable {
         switch underlying {
         case let error as MCPLiveReadError:
             return error
+        // Its message names the server.
+        case let needed as SSHSecretNeeded:
+            return needed.withheldPassword == nil
+                ? MCPLiveReadError.sshSecretNeeded : MCPLiveReadError.sshPasswordForAnotherServer
         case let error as MCPProjectResolutionError:
             switch error {
             case .unauthorizedProfile, .missingProfile: return MCPLiveReadError.unknownConnection
@@ -371,7 +386,10 @@ public struct MCPLiveReadService: Sendable {
             // opening, it is a connection that could not be opened.
             case .connectionLost where wasRead:
                 return MCPLiveReadError.connectionLost
-            case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged, .sshLegacyAlgorithmsRequired:
+            case .sshHostKeyUnknown:
+                return MCPLiveReadError.sshServerNotTrusted
+            case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged, .sshHostKeyRevoked,
+                 .sshLegacyAlgorithmsRequired:
                 return MCPLiveReadError.connectionFailed
             case .queryFailed(let message, _, _) where wasRead:
                 return MCPLiveReadError.queryFailed(sanitized(message))

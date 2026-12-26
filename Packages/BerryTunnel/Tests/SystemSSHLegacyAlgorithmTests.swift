@@ -28,7 +28,7 @@ struct SystemSSHLegacyAlgorithmTests {
             try await body()
             return nil
         } catch {
-            return error
+            return SSHUnreachable.reason(of: error)
         }
     }
 
@@ -61,6 +61,40 @@ struct SystemSSHLegacyAlgorithmTests {
         }
     }
 
+    /// Revoke says that the next connection asks again. It does so while
+    /// another one that uses the algorithm is still open.
+    @Test func afterRevokeTheNextTunnelAsksAlthoughAConnectionIsOpen() async throws {
+        let server = try LocalSSHServer(extraConfig: Self.oldKexAndHostKey)
+        let target = try CountingTarget()
+        let store = makeIsolatedKnownHosts()
+        let (host, port) = ("127.0.0.1", server.port)
+        store.allowLegacyAlgorithms(["diffie-hellman-group14-sha1", "ssh-rsa"], host: host, port: port)
+        let hop = try server.hop(knownHosts: store)
+        let system: any SSHTransportEngine = engine(server)
+        let address = SSHForwardTarget(host: host, port: target.port)
+        let connect: SSHSharedRoute.Connect = { _ in
+            try await system.connect(through: [], to: hop, forwardingTo: address)
+        }
+        let open: @Sendable () async throws -> SSHSharedRoute = {
+            let transport = try await connect(SSHSignInRequest())
+            return SSHSharedRoute(
+                transport: transport, pins: { [store.storedFingerprint(host: host, port: port)] },
+                allowed: { [store.legacyAlgorithms(host: host, port: port)] }, connect: connect)
+        }
+        let registry = SSHRouteRegistry()
+        let key = SSHRouteRegistry.Key(SSHConfig(host: host, port: port, username: hop.username), knownHosts: store)
+        let first = try await registry.lease(key, to: address, open: open)
+        let second = try await registry.lease(key, to: address, open: open)
+        #expect(second.route === first.route)
+
+        store.revokeLegacyAlgorithms(host: host, port: port)
+        let asked = await question(port: port) { _ = try await registry.lease(key, to: address, open: open) }
+        #expect(asked == ["diffie-hellman-group14-sha1"])
+        #expect(first.route.isConnected)
+        await first.release()
+        await second.release()
+    }
+
     @Test func refusedWithoutConsentAndConnectedAfterIt() async throws {
         let server = try LocalSSHServer(extraConfig: Self.oldKexAndHostKey + "\nCiphers aes128-cbc")
         let target = try CountingTarget()
@@ -76,7 +110,10 @@ struct SystemSSHLegacyAlgorithmTests {
         #expect(host == "127.0.0.1" && port == server.port)
         #expect(algorithms == ["diffie-hellman-group14-sha1"])
         #expect(store.legacyAlgorithms(host: "127.0.0.1", port: server.port).isEmpty)
-        #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == nil)
+        // `hop(knownHosts:)` agreed to the key by its fingerprint. The refused
+        // connect added nothing to that.
+        #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == server.hostKeyFingerprint)
+        #expect(store.storedKey(host: "127.0.0.1", port: server.port) == nil)
         #expect(target.connections == 0)
 
         // Each family the server also needs is its own question, in the
@@ -109,6 +146,34 @@ struct SystemSSHLegacyAlgorithmTests {
             Issue.record("expected a revoked consent to ask again, got \(String(describing: again))")
             return
         }
+    }
+
+    /// ssh negotiates the algorithms before it sees the host key, so the key
+    /// is asked about last. Neither question stores it.
+    @Test func aKeyNobodyAgreedToIsNotStored() async throws {
+        let server = try LocalSSHServer(extraConfig: Self.oldKexAndHostKey)
+        let store = makeIsolatedKnownHosts()
+        // The hop of the helper has a store that already trusts the server.
+        let trusting = try server.hop(knownHosts: makeIsolatedKnownHosts())
+        let hop = SSHHop(
+            host: trusting.host, port: trusting.port, username: trusting.username, credential: trusting.credential,
+            knownHosts: store, keepAlive: trusting.keepAlive)
+        let ssh = engine(server), target = SSHForwardTarget(host: "127.0.0.1", port: server.port)
+        for algorithm in ["diffie-hellman-group14-sha1", "ssh-rsa"] {
+            let asked = await question(port: server.port) {
+                try await ssh.connect(through: [], to: hop, forwardingTo: target).close()
+            }
+            #expect(asked == [algorithm])
+            #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == nil)
+            store.allowLegacyAlgorithms([algorithm], host: "127.0.0.1", port: server.port)
+        }
+        let error = await failure { try await ssh.connect(through: [], to: hop, forwardingTo: target).close() }
+        guard case DriverError.sshHostKeyUnknown(_, let port, _, let fingerprint, _)? = error else {
+            Issue.record("expected a question about the host key, got \(String(describing: error))")
+            return
+        }
+        #expect(port == server.port && fingerprint == server.hostKeyFingerprint)
+        #expect(store.storedFingerprint(host: "127.0.0.1", port: server.port) == nil)
     }
 
     /// A consent covers the algorithm the user saw and nothing more: a
@@ -195,7 +260,7 @@ struct SystemSSHLegacyAlgorithmTests {
         let other = try LocalSSHServer()
         let otherKey = try #require(SSHHostPublicKey(wireBlob: try Data(contentsOf: other.directory
             .appendingPathComponent("host_rsa.pub")).openSSHBlob()))
-        #expect(store.evaluate(host: "127.0.0.1", port: server.port, key: otherKey) == .recordedFirstUse)
+        store.record(host: "127.0.0.1", port: server.port, key: otherKey)
         store.allowLegacyAlgorithms(["diffie-hellman-group14-sha1", "ssh-rsa"], host: "127.0.0.1", port: server.port)
 
         let refused = await failure { try await open(to: server, target: target, store: store) }
@@ -432,7 +497,7 @@ struct SystemSSHLegacyAlgorithmTests {
             steps.record(step)
             // The second run meets a pin that is not the server's key.
             if step == .supervisorStopped, steps.all.filter({ $0 == .supervisorStopped }).count == 1 {
-                store.trust(host: "127.0.0.1", port: port, fingerprint: otherFingerprint)
+                store.repin(host: "127.0.0.1", port: port, fingerprint: otherFingerprint)
             }
         }
         let hop = try server.hop(knownHosts: store)
@@ -442,7 +507,7 @@ struct SystemSSHLegacyAlgorithmTests {
         }
         #expect(steps.all.filter { $0 == .supervisorStopped }.count == 2)
 
-        store.trust(host: "127.0.0.1", port: server.port, fingerprint: server.hostKeyFingerprint)
+        store.repin(host: "127.0.0.1", port: server.port, fingerprint: server.hostKeyFingerprint)
         _ = await failure {
             _ = try await engine.connect(
                 through: [], to: hop, forwardingTo: SSHForwardTarget(host: "127.0.0.1", port: server.port))
@@ -529,7 +594,7 @@ struct SystemSSHLegacyAlgorithmTests {
         engine.steps = { step in
             switch step {
             case .supervisorStopped: try? keys.write(to: authorized)
-            case .listening: store.trust(host: "127.0.0.1", port: port, fingerprint: otherFingerprint)
+            case .listening: store.repin(host: "127.0.0.1", port: port, fingerprint: otherFingerprint)
             default: break
             }
         }
@@ -556,7 +621,7 @@ struct SystemSSHLegacyAlgorithmTests {
             fileContents: try OpenSSHKeyFixtures.unencrypted("ed25519"), passphrase: nil)
         else { throw SSHKeyError.malformed }
         let hop = try server.hop(credential: .privateKey(key), knownHosts: store)
-        let engine = NIOSSHEngine(fallback: engine(server))
+        let engine = AgreeingEngine(NIOSSHEngine(fallback: engine(server)))
 
         let refused = await failure {
             _ = try await SSHTunnel.open(hop: hop, targetHost: "127.0.0.1", targetPort: target.port, engine: engine)

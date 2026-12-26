@@ -25,6 +25,9 @@ struct BerryDBApp: App {
         DataDirectoryLaunch.migrate()
         BerryDBAppComposition.registerDrivers()
         BerryDBAppComposition.installWritePrompter()
+        SSHKnownHostsAccess.install()
+        SSHConfigAccess.install()
+        BerryDBAppComposition.installOwnerCheck()
     }
 
     var body: some Scene {
@@ -107,6 +110,12 @@ enum BerryDBAppComposition {
     ) {
         install(AlertWritePrompter())
     }
+
+    /// Installs the check behind connections whose writes need Touch ID or
+    /// the password of the Mac. Without it those writes are refused.
+    static func installOwnerCheck(install: (any OwnerCheck) -> Void = { OwnerAuthentication.install($0) }) {
+        install(SystemOwnerCheck())
+    }
 }
 
 /// When running dev via `swift run` (no app bundle), the process must promote
@@ -143,6 +152,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // applicationWillTerminate.
             ClientPasswordFile.removeFilesLeftByEarlierRuns()
         }
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: nil
+        ) { _ in SSHProcessCleanup.macDidWake() }
 
         // macOS hands over what it recorded about a crash only to a listener
         // that is running. Nothing leaves the app.

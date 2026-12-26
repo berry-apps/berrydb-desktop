@@ -2,12 +2,16 @@ import BerryGraph
 import BerryStore
 import SwiftUI
 
-/// Compares the schemas of two connections: the choice of the sides on top,
-/// the tables and views that differ on the left, and what differs in the
-/// selected one on the right. `SchemaCompareModel` does the work.
+/// Compares two schemas, of a connection now or earlier or of a file: the
+/// choice of the sides on top, the tables and views that differ on the left,
+/// and what differs in the selected one on the right. `SchemaCompareModel`
+/// does the work.
 struct SchemaCompareView: View {
     @Bindable var model: SchemaCompareModel
     let onClose: () -> Void
+    /// The baseline whose differences are listed. Its screen chooses the
+    /// sides, and its differences can be accepted.
+    var baseline: SchemaBaselineModel?
 
     @State private var showsLimits = false
     @State private var isNaming = false
@@ -16,11 +20,19 @@ struct SchemaCompareView: View {
     private typealias Side = SchemaComparison.Side
 
     var body: some View {
+        if baseline == nil {
+            whole
+        } else {
+            content.frame(maxWidth: .infinity, maxHeight: .infinity).scrollsSideways(under: 620)
+        }
+    }
+
+    private var whole: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(L("Compare Schemas")).font(.headline)
-                Spacer()
+            WrappingBar(spacing: BerryTheme.Space.sm) {
+                Text(L("Compare Schemas")).font(.headline).fixedSize()
                 savedOnes
+                SchemaFileMenu(model: model)
                 Button(L("Close")) { onClose() }
             }
             .padding()
@@ -29,6 +41,7 @@ struct SchemaCompareView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal).padding(.bottom, BerryTheme.Space.sm)
             }
+            SchemaFileStatus(saver: model.sources.saver)
             Divider()
             VStack(alignment: .leading, spacing: 0) {
                 sides.padding(.horizontal).padding(.vertical, BerryTheme.Space.sm)
@@ -68,7 +81,8 @@ struct SchemaCompareView: View {
                 name = ""
                 isNaming = true
             }
-            .disabled(!model.canCompare)
+            .disabled(!model.canCompare || model.hasFile)
+            if model.hasFile { Text(L("A comparison with a file cannot be saved.")) }
             if !model.saved.isEmpty {
                 Menu(L("Delete")) {
                     ForEach(model.saved) { comparison in Button(comparison.name) { model.delete(comparison) } }
@@ -118,12 +132,16 @@ struct SchemaCompareView: View {
         let choice = model.choice(side)
         let title = side == .source ? L("Source") : L("Target")
         let connections = model.connections(beside: side == .target ? model.source : nil)
-        let schemas = model.schemas(of: choice.profileID)
+        let schemas = model.schemas(on: side)
         return VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
             VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-                Picker(title, selection: Binding(get: { choice.profileID }, set: { model.choose($0, for: side) })) {
-                    Text(L("Choose a connection")).tag(UUID?.none)
-                    ForEach(connections) { profile in Text(model.label(of: profile)).tag(UUID?.some(profile.id)) }
+                if let file = choice.origin.file {
+                    LabeledContent(title) { Text(file.name).lineLimit(1).truncationMode(.middle).help(file.name) }
+                } else {
+                    Picker(title, selection: Binding(get: { choice.profileID }, set: { model.choose($0, for: side) })) {
+                        Text(L("Choose a connection")).tag(UUID?.none)
+                        ForEach(connections) { profile in Text(model.label(of: profile)).tag(UUID?.some(profile.id)) }
+                    }
                 }
                 Picker(L("Schema"), selection: schema(of: side)) {
                     Text(L("All schemas")).tag(String?.none)
@@ -136,6 +154,7 @@ struct SchemaCompareView: View {
             if let database = model.database(of: side) {
                 Text(database).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle).help(database)
             }
+            SchemaSideOriginView(model: model, side: side)
         }
         .frame(maxWidth: 320)
         .disabled(model.isRunning)
@@ -196,7 +215,7 @@ struct SchemaCompareView: View {
                 Text(L("Tables and views read: \(step.done) of \(step.total)"))
             }
         } else {
-            ProgressView { Text(L("\(title): connecting and listing tables…")) }
+            ProgressView { Text(SchemaCompareText.waiting(title, model.choice(side).origin)) }
                 .progressViewStyle(.linear)
         }
     }
@@ -206,11 +225,23 @@ struct SchemaCompareView: View {
     private func result(_ outcome: SchemaCompareModel.Outcome) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             banner(outcome)
+            if model.offersScript {
+                Picker(L("Show"), selection: $model.showsScript) {
+                    Text(L("Differences")).tag(false)
+                    Text(L("Script for the Target")).tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .padding(.horizontal).padding(.bottom, BerryTheme.Space.sm)
+            }
             Divider()
-            HStack(spacing: 0) {
-                list(outcome).frame(minWidth: 220, idealWidth: 280, maxWidth: 340)
-                Divider()
-                detail(outcome).frame(maxWidth: .infinity, maxHeight: .infinity)
+            if model.showsScript, let script = model.script {
+                SchemaScriptView(model: script, compareAgain: { model.compare() }).id(ObjectIdentifier(script))
+            } else {
+                HStack(spacing: 0) {
+                    list(outcome).frame(minWidth: 220, idealWidth: 280, maxWidth: 340)
+                    Divider()
+                    detail(outcome).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
     }
@@ -231,14 +262,14 @@ struct SchemaCompareView: View {
                     .popover(isPresented: $showsLimits, arrowEdge: .bottom) { limits(outcome) }
                 ignoring
             }
-            ForEach(doubts, id: \.self) { doubt in
+            ForEach(doubts + SchemaCompareText.unrecorded(in: comparison, outcome.name(.source), outcome.name(.target)), id: \.self) { doubt in
                 Text(doubt).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             if comparison.isWithoutTableRenames {
                 Text(L("Too many tables are on one side only to look for renamed ones."))
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            Text(L("Source: \(outcome.fullName(.source)). Target: \(outcome.fullName(.target))."))
+            Text(L("Source: \(outcome.datedName(.source)). Target: \(outcome.datedName(.target))."))
                 .font(.caption).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if !outcome.settings.ignored.isEmpty {
                 let ignored = SchemaComparison.Ignorable.allCases.filter(outcome.settings.ignored.contains).map { SchemaCompareText.title($0) }
@@ -255,7 +286,8 @@ struct SchemaCompareView: View {
 
     private func limits(_ outcome: SchemaCompareModel.Outcome) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
-            ForEach(SchemaCompareText.limits(of: outcome.snapshots.source.engine), id: \.self) { limit in
+            let recorded = SchemaCompareText.recordedLimits(of: outcome.comparison, outcome.snapshots.source.engine)
+            ForEach(recorded + SchemaCompareText.limits(of: outcome.snapshots.source.engine), id: \.self) { limit in
                 Text(limit).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -318,6 +350,10 @@ struct SchemaCompareView: View {
             Text(row.targetName.map { "\(row.id.qualifiedName) → \($0)" } ?? row.id.qualifiedName)
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
+            if baseline?.isAccepted(row.id) == true {
+                Image(systemName: "checkmark.seal").foregroundStyle(.secondary)
+                    .help(L("Accepted as intended")).accessibilityLabel(L("Accepted as intended"))
+            }
             if row.hasGaps, row.outcome != .notCompared {
                 Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
                     .help(L("Not compared completely")).accessibilityLabel(L("Not compared completely"))
@@ -332,8 +368,10 @@ struct SchemaCompareView: View {
 
     @ViewBuilder private func detail(_ outcome: SchemaCompareModel.Outcome) -> some View {
         if let entry = model.selected {
-            SchemaCompareDetail(entry: entry, outcome: outcome, showsNames: !outcome.settings.ignored.contains(.names), model: model)
-                .id(entry.id)
+            SchemaCompareDetail(
+                entry: entry, outcome: outcome, showsNames: !outcome.settings.ignored.contains(.names), model: model, baseline: baseline
+            )
+            .id(entry.id)
         } else if outcome.comparison.isClean {
             ContentUnavailableView(
                 L("The schemas are the same"), systemImage: "checkmark.circle",
@@ -365,6 +403,7 @@ private struct SchemaCompareDetail: View {
     let outcome: SchemaCompareModel.Outcome
     let showsNames: Bool
     let model: SchemaCompareModel
+    let baseline: SchemaBaselineModel?
 
     private var source: String { outcome.name(.source) }
     private var target: String { outcome.name(.target) }
@@ -373,8 +412,12 @@ private struct SchemaCompareDetail: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: BerryTheme.Space.lg) {
                 heading
+                if let baseline { SchemaBaselineDecision(model: baseline, entry: entry) }
                 gaps
-                renames
+                SchemaUnrecordedFacts(entry: entry, outcome: outcome)
+                // A baseline is of one connection: what was renamed there
+                // since is a change to accept or not.
+                if baseline == nil { renames }
                 differences
                 definition
             }
@@ -465,8 +508,8 @@ private struct SchemaCompareDetail: View {
             ForEach(Array(row.attributes.enumerated()), id: \.offset) { _, attribute in
                 GridRow {
                     Text(SchemaChangeText.name(of: attribute.name)).foregroundStyle(.secondary)
-                    if row.kind != .added { Text(SchemaChangeText.value(attribute.before)).monospaced().textSelection(.enabled) }
-                    if row.kind != .removed { Text(SchemaChangeText.value(attribute.after)).monospaced().textSelection(.enabled) }
+                    if row.kind != .added { Text(SchemaChangeText.before(attribute)).monospaced().textSelection(.enabled) }
+                    if row.kind != .removed { Text(SchemaChangeText.after(attribute)).monospaced().textSelection(.enabled) }
                 }
             }
         }

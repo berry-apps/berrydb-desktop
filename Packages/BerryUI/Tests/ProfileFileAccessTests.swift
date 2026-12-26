@@ -100,6 +100,31 @@ struct ProfileFileAccessTests {
         #expect(profile.sshJumpHosts.count == 1)
     }
 
+    /// A company tool puts a new certificate where the old one was. The
+    /// bookmark still leads to the old one when it was only moved away.
+    @Test func aCertificateIsReadWhereItsPathSays() throws {
+        let (directory, file) = try makeFile()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bookmark = try FileBookmark.make(for: file)
+        let jump = SSHJumpHostProfile(
+            host: "edge", username: "hop", certificatePath: file.path, certificateBookmark: bookmark)
+        var profile = ConnectionProfile(driverID: "postgres", name: "P", sshJumpHosts: [jump])
+        profile.sshCertificatePath = file.path
+        profile.sshCertificateBookmark = bookmark
+        try FileManager.default.moveItem(at: file, to: directory.appendingPathComponent("yesterday"))
+        try Data("new".utf8).write(to: file)
+
+        let renewed = try ProfileFileAccess.open(profile).get()
+        #expect(renewed.effective.sshCertificatePath == file.path)
+        #expect(renewed.effective.sshJumpHosts[0].certificatePath == file.path)
+
+        // One that is gone is for the tunnel to report: it names the file.
+        try FileManager.default.removeItem(at: directory)
+        let gone = try ProfileFileAccess.open(profile).get()
+        #expect(gone.effective.sshCertificatePath == file.path)
+        #expect(gone.effective.sshJumpHosts[0].certificatePath == file.path)
+    }
+
     @Test func aProfileWithoutFilesNeedsNothing() throws {
         let profile = ConnectionProfile(driverID: "postgres", name: "P", host: "db.example")
         let access = try ProfileFileAccess.open(profile).get()

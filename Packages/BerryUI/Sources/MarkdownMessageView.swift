@@ -16,6 +16,9 @@ struct MarkdownMessageView: View {
     /// Forwarded to each mermaid block, whose height changes after layout
     /// when its diagram finishes rendering.
     var onLayoutChange: () -> Void = {}
+    /// The names to turn into links once the text is whole. While it streams
+    /// it has none: each part of it would be searched again.
+    var links: ScreenLinks?
     // Cached so `body` re-evaluating for reasons unrelated to THIS message's
     // text (e.g. another turn streaming in — @Observable invalidates the
     // whole transcript array on every token) doesn't re-run the full parse.
@@ -54,7 +57,13 @@ struct MarkdownMessageView: View {
     /// instead of a near-zero one that grows once the blocks arrive.
     private var shownBlocks: [RenderedChatBlock] {
         guard blocks.isEmpty, !text.isEmpty else { return blocks }
-        return MarkdownRenderCache.blocks(for: text, cacheable: !isStreaming)
+        return isStreaming ? MarkdownRenderCache.blocks(for: text, cacheable: false) : settledBlocks(of: text)
+    }
+
+    private func settledBlocks(of text: String) -> [RenderedChatBlock] {
+        let settled = MarkdownRenderCache.blocks(for: text, cacheable: true)
+        guard let links else { return settled }
+        return settled.map { $0.linked(by: links) }
     }
 
     var body: some View {
@@ -69,7 +78,7 @@ struct MarkdownMessageView: View {
             guard isStreaming else {
                 pendingParse?.cancel()
                 pendingParse = nil
-                blocks = MarkdownRenderCache.blocks(for: newText, cacheable: true)
+                blocks = settledBlocks(of: newText)
                 return
             }
             guard !blocks.isEmpty else {
@@ -106,7 +115,11 @@ struct MarkdownMessageView: View {
         .onChange(of: isStreaming) { _, streaming in
             guard !streaming else { return }
             pendingParse?.cancel()
-            blocks = MarkdownRenderCache.blocks(for: text, cacheable: true)
+            blocks = settledBlocks(of: text)
+        }
+        // They are there only after the whole answer is.
+        .onChange(of: links.map { ObjectIdentifier($0) }) {
+            if !isStreaming { blocks = settledBlocks(of: text) }
         }
     }
 

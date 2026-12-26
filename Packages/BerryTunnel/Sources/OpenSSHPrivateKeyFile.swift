@@ -57,6 +57,20 @@ enum OpenSSHPrivateKeyFile {
         case ed25519([UInt8])
         case rsa(publicExponent: [UInt8], modulus: [UInt8])
         case ecdsa(SSHPrivateKey.Curve, point: [UInt8])
+
+        /// In SSH wire format, as in `authorized_keys` and `.pub` files
+        /// (RFC 4253 section 6.6, RFC 5656 section 3.1, RFC 8709 section 4).
+        var blob: [UInt8] {
+            func named(_ type: String) -> [UInt8] { SSHWire.string(Array(type.utf8)) }
+            switch self {
+            case .ed25519(let key):
+                return named("ssh-ed25519") + SSHWire.string(key)
+            case .rsa(let exponent, let modulus):
+                return named("ssh-rsa") + SSHWire.mpint(exponent) + SSHWire.mpint(modulus)
+            case .ecdsa(let curve, let point):
+                return named(curve.keyType) + named(curve.identifier) + SSHWire.string(point)
+            }
+        }
     }
 
     static func isOpenSSHKey(_ contents: Data) -> Bool {
@@ -218,7 +232,7 @@ enum OpenSSHPrivateKeyFile {
         SSHPrivateKey.Curve.allCases.first { $0.keyType == type }
     }
 
-    private static func publicKey(of key: SSHPrivateKey) -> PublicKey {
+    static func publicKey(of key: SSHPrivateKey) -> PublicKey {
         switch key.material {
         case .ed25519(_, let publicKey): return .ed25519(publicKey)
         case .rsa(let rsa): return .rsa(publicExponent: rsa.publicExponent, modulus: rsa.modulus)

@@ -2,13 +2,13 @@ import BerryDriverKit
 
 /// What the emitters and the diff have to know about a type that is written
 /// as text.
-enum ColumnTypeRules {
+package enum ColumnTypeRules {
     /// The first word, in lower case: `varchar` for `VARCHAR(50)`.
     static func base(_ type: String) -> String {
         CatalogToken.all(in: type).first.map { $0.name.lowercased() } ?? ""
     }
 
-    static func isCharacterType(_ type: String) -> Bool {
+    package static func isCharacterType(_ type: String) -> Bool {
         [
             "char", "nchar", "varchar", "nvarchar", "character", "national", "bpchar", "text", "ntext", "tinytext", "mediumtext",
             "longtext", "enum", "set", "sysname", "name", "citext",

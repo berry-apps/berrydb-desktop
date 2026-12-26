@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
 import Foundation
 import Observation
 
@@ -24,10 +25,11 @@ public final class DataSourceResultBuffer {
     public private(set) var items: [BerryDocument] = []
     public private(set) var stats: DataSourceStats?
     public private(set) var state: State = .running
-    private var isConnectionLost = false
+    /// Why the last read failed that did.
+    private var lastFailure: QueryFailure?
     var failure: QueryFailure? {
-        guard case .failed(let message) = state else { return nil }
-        return QueryFailure(message: message, isConnectionLost: isConnectionLost)
+        guard case .failed = state else { return nil }
+        return lastFailure
     }
 
     /// A read made while the documents of an earlier one stay on screen.
@@ -92,7 +94,7 @@ public final class DataSourceResultBuffer {
                 self?.state = .cancelled
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.isConnectionLost = DataSourceError.isConnectionLost(error)
+                self?.lastFailure = Self.failure(error)
                 self?.state = .failed(error.localizedDescription)
                 ended?()
             }
@@ -149,8 +151,14 @@ public final class DataSourceResultBuffer {
             page = .stopped(isNext: isNext)
             return
         }
-        let isLost = DataSourceError.isConnectionLost(error)
-        page = .failed(QueryFailure(message: error.localizedDescription, isConnectionLost: isLost), isNext: isNext)
+        page = .failed(Self.failure(error), isNext: isNext)
+    }
+
+    /// What `ReopenableConnection` says of a loss is about the connection,
+    /// which comes back by itself.
+    private static func failure(_ error: any Error) -> QueryFailure {
+        guard !(error is DriverError) else { return QueryFailure(error) }
+        return QueryFailure(message: error.localizedDescription, isConnectionLost: DataSourceError.isConnectionLost(error))
     }
 
     /// Forgets a page that did not arrive.
@@ -175,7 +183,7 @@ public final class DataSourceResultBuffer {
     }
 
     func fail(_ message: String, isConnectionLost: Bool = false) {
-        self.isConnectionLost = isConnectionLost
+        lastFailure = QueryFailure(message: message, isConnectionLost: isConnectionLost)
         columns = []
         items = []
         stats = nil

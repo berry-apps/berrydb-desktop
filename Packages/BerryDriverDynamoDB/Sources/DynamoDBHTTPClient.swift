@@ -62,8 +62,7 @@ struct DynamoDBHTTPClient: Sendable {
     /// `_host_from_url` (botocore/auth.py): lower case, an IPv6 address in
     /// brackets, and the port left out when it is the scheme's default.
     /// Without a profile port the tunnel forwards to 443, the DynamoDB
-    /// default in `Session.prepareEndpoint` and
-    /// `MCPConnectionCoordinator.openTunnel`.
+    /// default in `ConnectionConfig.openingTunnel`.
     ///
     /// Only the header changes: the connection and the certificate check
     /// still use `baseURL`, whose trust delegate checks the profile's host

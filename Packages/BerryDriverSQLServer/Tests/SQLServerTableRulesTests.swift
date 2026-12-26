@@ -96,6 +96,12 @@ struct SQLServerTableRulesTests {
             #expect(key.name == "up" && key.columns == ["y", "z"] && key.referencedColumns == ["b", "a"])
             #expect(key.onDelete == "CASCADE" && key.onUpdate == "SET NULL")
 
+            let typed = try await #require(connection.introspector as? any ColumnTypeReading).columnTypes(of: [ref("t"), ref("v"), ref("gone")])
+            #expect(Set(typed.keys) == [ref("t"), ref("v")])
+            #expect(typed[ref("t")]?.map(\.name) == ["id", "x", "y", "z", "twice"])
+            #expect(typed[ref("t")]?.map(\.exactType) == [nil, "varchar(20)", nil, nil, nil])
+            #expect(typed[ref("v")]?.map(\.name) == ["id"])
+
             // SELECT alone shows the tables and hides the definitions.
             let limited = try await connect(server, as: reader, password: password)
             let hidden = try await #require(limited.introspector as? any TableRulesReading).tableRules([ref("t"), ref("v")])
@@ -130,6 +136,8 @@ struct SQLServerTableRulesTests {
             let many = try #require(try await connection.introspector.tableDetails([table]).first).columns
             #expect(one.map(\.exactType) == ["int", "vector(3)", "vector(768)"] && one == many)
             #expect(one.map(\.declaredType) == ["int", "vector", "vector"])
+            let typed = try await #require(connection.introspector as? any ColumnTypeReading).columnTypes(of: [table])
+            #expect(typed[table]?.map(\.exactType) == [nil, "vector(3)", "vector(768)"])
         } catch {
             try? await exec(drops, on: connection)
             await connection.close()

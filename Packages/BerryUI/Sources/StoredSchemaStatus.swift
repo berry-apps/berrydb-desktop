@@ -170,7 +170,7 @@ struct StoredSchemaFrame<Content: View>: View {
             Button(L("Delete"), role: .destructive) { panel.perform(.deleteCopy) }
             Button(L("Cancel"), role: .cancel) {}
         } message: {
-            Text(L("The recorded schema changes are deleted with it. Nothing changes in the database."))
+            Text(L("The recorded schema changes are deleted with it. A pinned schema baseline stays until it is removed in its own tab. Nothing changes in the database."))
         }
     }
 

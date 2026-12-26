@@ -16,7 +16,7 @@ import Testing
 @Suite("AI panel turn stop", .timeLimit(.minutes(2)))
 struct AIPanelControllerTurnStopTests {
     enum WayOut: CaseIterable, Sendable {
-        case stopButton, panelClosed, workspaceClosed, newChat, otherThread, deletedThread, otherConnection
+        case stopButton, panelClosed, workspaceClosed, newChat, otherThread, deletedThread, otherConnection, turnedOff
     }
 
     @Test(arguments: WayOut.allCases)
@@ -30,6 +30,7 @@ struct AIPanelControllerTurnStopTests {
 
         switch way {
         case .stopButton: controller.stopTurn()
+        case .turnedOff: controller.enabledForConnection = false
         case .panelClosed: controller.panelClosed()
         case .workspaceClosed: controller.workspaceClosed()
         case .newChat: await controller.newChat()
@@ -53,7 +54,7 @@ struct AIPanelControllerTurnStopTests {
         ])
         await send.value
         switch way {
-        case .stopButton, .panelClosed, .workspaceClosed:
+        case .stopButton, .panelClosed, .workspaceClosed, .turnedOff:
             #expect(controller.transcript.map(\.text) == ["how many tables?", "Two tab"])
             #expect(controller.transcript.last?.isStopped == true)
         case .otherThread:

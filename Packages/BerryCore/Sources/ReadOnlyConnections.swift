@@ -250,10 +250,23 @@ public actor ReadOnlyConnections {
     /// is never connected again.
     public func close(sessionID: UUID) async {
         remember(closed: sessionID)
+        for slotID in forget(sessionID) { await retire(slotID) }
+    }
+
+    /// Forgets the connections and the failed opens of a session whose SSH
+    /// connection dropped and is back, so that the next lease opens another
+    /// one at once. The lost ones close in the background.
+    public func abandon(sessionID: UUID) {
+        let slotIDs = forget(sessionID)
+        Task { for slotID in slotIDs { await retire(slotID) } }
+    }
+
+    /// Returns the slots that no lease goes to any more.
+    private func forget(_ sessionID: UUID) -> [UUID] {
         failures = failures.filter { $0.key.sessionID != sessionID }
         let slotIDs = current.filter { $0.key.sessionID == sessionID }.map(\.value)
         current = current.filter { $0.key.sessionID != sessionID }
-        for slotID in slotIDs { await retire(slotID) }
+        return slotIDs
     }
 
     /// Closes every connection, as `close(sessionID:)` does, and opens none

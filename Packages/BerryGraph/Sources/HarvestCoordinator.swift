@@ -93,6 +93,7 @@ public actor HarvestCoordinator {
     private let provider: IntrospectorProvider
     private let dropConnection: @Sendable (UUID) async -> Void
     private let onRulesRead: @Sendable (UUID) async -> Void
+    private let onBaselineChecked: @Sendable (UUID) async -> Void
     private let passGate: HarvestPassGate
     private let maxConcurrent: Int
     private let chunkSize: Int
@@ -102,6 +103,7 @@ public actor HarvestCoordinator {
     /// request among all requests; the continuation receives whether the slot
     /// was granted, false when the caller was cancelled first.
     private var waitingStatistics: [UInt64: CheckedContinuation<Bool, Never>] = [:]
+    private var idleWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     /// Passes and statistics refreshes holding a slot.
     private var runningCount = 0
     private var requestCount: UInt64 = 0
@@ -130,12 +132,14 @@ public actor HarvestCoordinator {
     /// was cancelled, timed out or failed writing the store keeps it.
     ///
     /// `onRulesRead` is called when a pass stored rules, which is after its
-    /// waiters had their outcome.
+    /// waiters had their outcome. `onBaselineChecked` is called after each
+    /// check against the baseline of the profile, also one that did not finish.
     public init(
         store: BerryStore,
         introspector: @escaping IntrospectorProvider,
         dropConnection: @escaping @Sendable (UUID) async -> Void = { _ in },
         onRulesRead: @escaping @Sendable (UUID) async -> Void = { _ in },
+        onBaselineChecked: @escaping @Sendable (UUID) async -> Void = { _ in },
         maxConcurrent: Int = 2,
         chunkSize: Int = 500,
         passGate: HarvestPassGate = HarvestPassGate(),
@@ -146,6 +150,7 @@ public actor HarvestCoordinator {
         self.provider = introspector
         self.dropConnection = dropConnection
         self.onRulesRead = onRulesRead
+        self.onBaselineChecked = onBaselineChecked
         self.passGate = passGate
         self.maxConcurrent = maxConcurrent
         self.chunkSize = chunkSize
@@ -253,6 +258,19 @@ public actor HarvestCoordinator {
         profile.followUp = nil
         profiles[profileID] = profile
         for waiter in dropped { waiter.resume(returning: .failed(.cancelled)) }
+        resumeIdleWaiters(of: profileID)
+    }
+
+    /// Returns once no pass of the profile runs or waits. What a pass reads
+    /// after its waiters had their outcome is stored by then.
+    public func waitUntilIdle(profileID: UUID) async {
+        guard let profile = profiles[profileID], profile.running != nil || profile.queued != nil else { return }
+        await withCheckedContinuation { idleWaiters[profileID, default: []].append($0) }
+    }
+
+    private func resumeIdleWaiters(of profileID: UUID) {
+        guard profiles[profileID]?.running == nil, profiles[profileID]?.queued == nil else { return }
+        for waiter in idleWaiters.removeValue(forKey: profileID) ?? [] { waiter.resume() }
     }
 
     /// Cancels every profile as `cancel(profileID:)` does, so statistics
@@ -340,9 +358,11 @@ public actor HarvestCoordinator {
         let gate = passGate
         let dropConnection = dropConnection
         let onRulesRead = onRulesRead
+        let onBaselineChecked = onBaselineChecked
         let task = Task.detached { [self] in
             let result: PassResult
             var reading = RulesReading()
+            var isChecked = false
             do {
                 try await gate.enter(profileID: profileID)
                 result = await pass.run()
@@ -351,9 +371,16 @@ public actor HarvestCoordinator {
                 // are read in the same place, so passes still do not overlap.
                 if result.readsRules, await deliver(profileID, result.outcome) {
                     reading = await pass.readRules(after: result)
+                    await pass.readFacts(after: result, &reading)
                     if reading.isChanged { await onRulesRead(profileID) }
+                    // In the same place, so that no other pass writes the
+                    // schema while it is compared.
+                    isChecked = pass.checkBaseline(after: result, reading)
+                } else if !result.readsRules {
+                    isChecked = pass.checkBaseline(after: result, reading)
                 }
                 await gate.leave(profileID: profileID)
+                if isChecked { await onBaselineChecked(profileID) }
                 // After the place is given back: closing a connection whose
                 // peer is gone can take a while, and holds nothing the next
                 // pass needs.
@@ -424,6 +451,7 @@ public actor HarvestCoordinator {
         profiles[profileID] = profile
         for waiter in running.waiters { waiter.resume(returning: result.outcome) }
         startQueued()
+        resumeIdleWaiters(of: profileID)
     }
 }
 
@@ -455,11 +483,15 @@ private struct PassResult: Sendable {
     }
 }
 
-/// What came of reading the rules after a pass.
+/// What came of reading the rules, and then the facts of the database, after
+/// a pass.
 private struct RulesReading: Sendable {
     /// It stored some.
     var isChanged = false
     var isComplete = false
+    /// Why one of the two stopped.
+    var failure: HarvestErrorCode?
+    var hasNewFacts = false
 }
 
 /// What a pass wrote before it stopped, kept outside the throwing work so a
@@ -584,9 +616,70 @@ struct HarvestPass: Sendable {
             }
             try store.updateSchemaGraphState(profileID: profileID) { $0.rulesCheckedAt = result.checkedAt }
             reading.isComplete = true
-        } catch {}
+        } catch {
+            reading.failure = Self.code(for: error)
+        }
         store.checkpoint()
         return reading
+    }
+
+    /// Reads what is known of the database itself, for a later comparison with
+    /// this time: when nothing is known yet, and else with a catalog that
+    /// changed, a refresh by hand or a check of the baseline that did not
+    /// finish, which these facts may have been missing from. Like the rules it
+    /// is no part of the outcome.
+    fileprivate func readFacts(after result: PassResult, _ reading: inout RulesReading) async {
+        guard let reader = result.introspector as? any CatalogFactsReading, let checkedAt = result.checkedAt, !Task.isCancelled else {
+            return
+        }
+        guard let isKnown = try? store.hasCatalogFacts(profileID: profileID) else { return }
+        do {
+            let check = (try? SchemaBaselines(store: store).baseline(of: profileID))?.check
+            let isOpen = check?.problem != nil
+            guard !isKnown || !result.isSameVersion || reason >= .userAction || isOpen else { return }
+            let scope = Self.scope(selected: try store.schemaGraphState(profileID: profileID)?.selectedSchemas)
+            let facts: CatalogFacts
+            if let scoping = result.introspector as? any CatalogReadScoping {
+                facts = try await scoping.withCatalogReads { try await reader.catalogFacts(scope: scope) }
+            } else {
+                facts = try await reader.catalogFacts(scope: scope)
+            }
+            try Task.checkCancellation()
+            reading.hasNewFacts = try store.recordCatalogFacts(try facts.json(), profileID: profileID, at: checkedAt)
+        } catch {
+            // An account that never had the right to them is no reason to call
+            // each later check of a baseline unfinished.
+            let code = Self.code(for: error)
+            if isKnown || code != .permissionDenied { reading.failure = reading.failure ?? code }
+        }
+    }
+
+    /// Compares what the pass stored with the baseline of the profile. Returns
+    /// whether there is a baseline and something was noted about it. A pass
+    /// that was cancelled says nothing about the schema.
+    fileprivate func checkBaseline(after result: PassResult, _ reading: RulesReading) -> Bool {
+        guard !Task.isCancelled, !result.scopeChanged else { return false }
+        let baselines = SchemaBaselines(store: store)
+        do {
+            guard try baselines.baseline(of: profileID) != nil else { return false }
+            if let failure = result.failure ?? reading.failure {
+                guard failure != .cancelled else { return false }
+                try baselines.noteFailure(failure, of: profileID, at: now())
+                return true
+            }
+            guard result.readsRules, let checkedAt = result.checkedAt else { return false }
+            var isUnchanged = false
+            if case .unchanged = result.outcome { isUnchanged = !reading.isChanged && !reading.hasNewFacts && reason < .userAction }
+            if isUnchanged, try baselines.noteUnchanged(since: result.previousCheckAt, of: profileID, at: checkedAt) { return true }
+            return try baselines.checkRecorded(profileID, at: checkedAt) != nil
+        } catch is CancellationError {
+            return false
+        } catch SchemaBaselines.Refusal.unreadable {
+            // Nothing is written over what a later version of the app wrote.
+            return true
+        } catch {
+            return (try? baselines.note(.notCompared, of: profileID, at: now())) != nil
+        }
     }
 
     /// Rules an earlier version of the app wrote in another shape cannot be
@@ -602,13 +695,16 @@ struct HarvestPass: Sendable {
         of objects: ArraySlice<SchemaListedObject>, from reader: any TableRulesReading
     ) async throws -> [SchemaRulesRecord] {
         let refs = objects.map { TableRef(database: $0.database, name: $0.name) }
-        let rules: [TableRef: TableRules]
+        var rules: [TableRef: TableRules]
         // A transaction of its own for each chunk, so none stays open over
         // the whole catalog.
         if let scoping = reader as? any CatalogReadScoping {
             rules = try await scoping.withCatalogReads { try await reader.tableRules(refs) }
         } else {
             rules = try await reader.tableRules(refs)
+        }
+        if let typed = reader as? any ColumnTypeReading {
+            for (ref, columns) in try await typed.columnTypes(of: refs) { rules[ref]?.take(typesOf: columns) }
         }
         return try zip(objects, refs).compactMap { object, ref in
             guard let rules = rules[ref] else { return nil }

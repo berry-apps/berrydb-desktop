@@ -27,7 +27,7 @@ struct TLSThroughSSHTunnelTests {
 
     init() throws {
         let server = try #require(TestServer.tlsTunnelSSH)
-        ssh = SSHConfig(host: server.host, port: server.port, username: server.username, password: server.password)
+        ssh = SSHConfig(host: server.host, port: server.port, username: server.username, password: server.password, acceptsNewHostKeys: true)
         caPath = try #require(TestServer.tlsTunnelCA)
         DriverRegistry.register(PostgresDriver.self)
         DriverRegistry.register(MySQLDriver.self)

@@ -76,11 +76,7 @@ struct TableRulesText: Equatable {
         var text = "\(list(key.columns)) → \(target ?? "?")"
         if let action = key.onDelete { text += " ON DELETE \(action)" }
         if let action = key.onUpdate { text += " ON UPDATE \(action)" }
-        let missing = [
-            key.referencedTable == nil ? "referenced_table" : nil,
-            key.onDelete == nil ? "on_delete" : nil, key.onUpdate == nil ? "on_update" : nil,
-        ].compactMap { $0 }
-        return (key.name ?? "", text, state(isEnforced: key.isEnforced, isValidated: key.isValidated) + unknown(missing))
+        return (key.name ?? "", text, state(isEnforced: key.isEnforced, isValidated: key.isValidated) + unknown(key.missing))
     }
 
     private static func entry(_ index: TableRules.Index) -> (String, String, [String]) {
@@ -95,7 +91,7 @@ struct TableRulesText: Equatable {
     }
 
     private static func entry(_ column: TableRules.Column) -> (String, String, [String]) {
-        var parts: [String] = []
+        var parts = [column.exactType].compactMap { $0 }
         if let collation = column.collation { parts.append("COLLATE \(collation)") }
         if let generation = column.generation {
             parts.append("AS \(column.expression ?? "?") \(generation.rawValue.uppercased())")

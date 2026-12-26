@@ -7,7 +7,8 @@
 /// host key. ssh accepts a fingerprint as the answer and compares it with
 /// the key the server holds (`confirm()` in sshconnect.c of OpenSSH 10.6),
 /// so the answer is a fingerprint, never "yes": a pinned host is answered
-/// with the pin, and ssh refuses a server whose key does not match it.
+/// with the pin, and ssh refuses a server whose key does not match it. A host
+/// without a pin is refused, and the app asks the person about the key.
 public enum Askpass {
     public enum Reply: Equatable, Sendable {
         /// Printed on standard output, followed by a line break.
@@ -17,11 +18,10 @@ public enum Askpass {
         case refuse
     }
 
-    /// The reply to `prompt`, and the host and the fingerprint ssh showed
-    /// when the prompt is the host key question about one of `hosts`. Each
-    /// host's `pin` is the fingerprint pinned for it, or nil on first use,
-    /// when the fingerprint shown is the answer; the key ssh then records is
-    /// checked against the pins before the connection is used. Through jump
+    /// The reply to `prompt`, and the host and the key ssh showed when the
+    /// prompt is the host key question about one of `hosts`. Each host's
+    /// `pin` is the fingerprint pinned for it, or nil when none is; the key
+    /// ssh then records is checked against the pins before the connection is used. Through jump
     /// hosts, the ssh of each server asks about that server only, under its
     /// own alias.
     ///
@@ -33,10 +33,10 @@ public enum Askpass {
     /// a passphrase or password prompt, is refused.
     public static func reply(
         to prompt: String, hosts: [AskpassHost]
-    ) -> (reply: Reply, presented: (alias: String, fingerprint: String)?) {
+    ) -> (reply: Reply, presented: (alias: String, key: PresentedKey)?) {
         for host in hosts {
-            if let presented = hostKeyQuestionFingerprint(prompt, alias: host.alias) {
-                return (.answer(host.pin ?? presented), (host.alias, presented))
+            if let presented = keyInQuestion(prompt, alias: host.alias) {
+                return (.answer(host.pin ?? "no"), (host.alias, presented))
             }
         }
         if prompt.contains("(yes/no") || prompt.hasPrefix("Please type 'yes', 'no'") {
@@ -45,32 +45,54 @@ public enum Askpass {
         return (.refuse, nil)
     }
 
-    /// The file in the report folder the askpass program writes the
-    /// fingerprint ssh showed for `alias` to.
+    /// The host key ssh asks about.
+    public struct PresentedKey: Equatable, Sendable {
+        /// As ssh names it, such as `ED25519`.
+        public let type: String
+        public let fingerprint: String
+
+        public init(type: String, fingerprint: String) {
+            self.type = type
+            self.fingerprint = fingerprint
+        }
+
+        /// The one line of the report file, and back.
+        public var report: String { "\(fingerprint) \(type)\n" }
+        public init?(report: String) {
+            let fields = report.split(whereSeparator: \.isWhitespace)
+            guard fields.count == 2, isSHA256Fingerprint(fields[0]) else { return nil }
+            self.init(type: String(fields[1]), fingerprint: String(fields[0]))
+        }
+    }
+
+    /// The file in the report folder the askpass program writes the key ssh
+    /// showed for `alias` to.
     public static func reportFileName(alias: String) -> String {
         "presented-\(alias)"
     }
 
-    /// The fingerprint in ssh's question about an unknown host key, when
+    /// The key in ssh's question about an unknown host key, when
     /// `prompt` is that question about `alias`. OpenSSH 9.8 writes the
     /// fingerprint line as `ED25519 key fingerprint is SHA256:<hash>.`, and
     /// OpenSSH 10.6 as `RSA key fingerprint is: SHA256:<hash>`.
-    static func hostKeyQuestionFingerprint(_ prompt: String, alias: String) -> String? {
+    static func keyInQuestion(_ prompt: String, alias: String) -> PresentedKey? {
         let lines = prompt.split(separator: "\n", omittingEmptySubsequences: false)
         guard let first = lines.first, first.hasPrefix("The authenticity of host '\(alias) ("),
               first.hasSuffix("can't be established."),
               let last = lines.last, last.hasPrefix("Are you sure you want to continue connecting (yes/no/[fingerprint])?")
         else { return nil }
-        let fingerprints = lines.compactMap { line -> String? in
+        let keys = lines.compactMap { line -> PresentedKey? in
             guard let range = line.firstRange(of: " key fingerprint is") else { return nil }
             var rest = line[range.upperBound...]
             if rest.hasPrefix(":") { rest = rest.dropFirst() }
             guard rest.hasPrefix(" ") else { return nil }
             rest = rest.dropFirst()
             if rest.hasSuffix(".") { rest = rest.dropLast() }
-            return isSHA256Fingerprint(rest) ? String(rest) : nil
+            let type = line[..<range.lowerBound]
+            guard isSHA256Fingerprint(rest), !type.isEmpty, !type.contains(where: \.isWhitespace) else { return nil }
+            return PresentedKey(type: String(type), fingerprint: String(rest))
         }
-        return fingerprints.count == 1 ? fingerprints[0] : nil
+        return keys.count == 1 ? keys[0] : nil
     }
 
     /// `SHA256:` and the 43 characters of unpadded base64 of a 32-byte
@@ -87,7 +109,7 @@ public enum Askpass {
 }
 
 /// A host ssh may ask the askpass program about: its alias in the ssh
-/// configuration, and the fingerprint pinned for it, nil on first use.
+/// configuration, and the fingerprint pinned for it, nil when none is.
 public struct AskpassHost: Equatable, Sendable {
     public var alias: String
     public var pin: String?

@@ -14,7 +14,13 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
             return dropTable(table, dialect: dialect)
         case .renameTable(_, let name):
             return rename(table, to: name, kind: "OBJECT")
-        case .addColumn(_, let column):
+        case .addColumn(_, var column):
+            // A default that has a name can be taken off again.
+            if let value = column.defaultValue, let read = column.definition, !read.isDefaultNamedByServer, let name = read.defaultConstraint {
+                column.defaultValue = nil
+                return "ALTER TABLE \(table) ADD \(try columnDefinition(column, of: change, dialect: dialect))"
+                    + " CONSTRAINT \(dialect.quoteIdentifier(name)) DEFAULT \(value)"
+            }
             // T-SQL takes no COLUMN after ADD
             // (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
             return "ALTER TABLE \(table) ADD \(try columnDefinition(column, of: change, dialect: dialect))"
@@ -68,6 +74,7 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
         }
         guard case .alterColumn(let ref, let old, let new) = change else { return [try sql(for: change, dialect: dialect)] }
         let definition = old.definition
+        let collation = (new.definition ?? old.definition)?.collation
         let alter = "ALTER TABLE \(dialect.qualifiedName(of: ref))"
         let column = dialect.quoteIdentifier(new.name)
         let isRetyped = old.type != new.type
@@ -78,17 +85,18 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
             guard let name = definition?.defaultConstraint else { throw SchemaChangeNotExpressible(change: change) }
             sqls.append("\(alter) DROP CONSTRAINT \(dialect.quoteIdentifier(name))")
         }
-        if isRetyped || old.isNullable != new.isNullable {
+        if isRetyped || old.isNullable != new.isNullable || collation != definition?.collation {
             // Both the collation and the NULL rule fall back to those of the
             // database when they are left out.
             let takesCollation = ColumnTypeRules.isCharacterType(new.type) && !ColumnTypeRules.namesCollation(new.type)
             var type = new.type
-            if takesCollation, let collation = definition?.collation { type += " COLLATE \(collation)" }
+            if takesCollation, let collation { type += " COLLATE \(collation)" }
             sqls.append("\(alter) ALTER COLUMN \(column) \(type) \(new.isNullable ? "NULL" : "NOT NULL")")
         }
         if movesDefault, let value = new.defaultValue {
             // A name the server made up is made up again.
-            let name = definition?.isDefaultNamedByServer == false ? definition?.defaultConstraint : nil
+            let own = new.definition ?? definition
+            let name = own?.isDefaultNamedByServer == false ? own?.defaultConstraint : nil
             let constraint = name.map { "CONSTRAINT \(dialect.quoteIdentifier($0)) " } ?? ""
             sqls.append("\(alter) ADD \(constraint)DEFAULT \(value) FOR \(column)")
         }
@@ -100,10 +108,6 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
     /// quoted, the brackets would become part of it
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-rename-transact-sql).
     private func rename(_ path: String, to name: String, kind: String) -> String {
-        "EXEC sp_rename \(unicodeLiteral(path)), \(unicodeLiteral(name)), N'\(kind)'"
-    }
-
-    private func unicodeLiteral(_ text: String) -> String {
-        "N" + SQLQuoting.quoted(text, open: "'", close: "'")
+        "EXEC sp_rename \(SQLQuoting.unicode(path)), \(SQLQuoting.unicode(name)), N'\(kind)'"
     }
 }

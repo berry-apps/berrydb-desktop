@@ -21,9 +21,9 @@ struct SystemSSHOldOpenSSHTests {
         defer { try? FileManager.default.removeItem(at: log) }
         // A set of its own: what another test found out about this address
         // must not stand in for the question.
-        let engine = SystemSSHEngine(
+        let engine = AgreeingEngine(SystemSSHEngine(
             supervisor: SystemSSHEngineTests.supervisor, processLog: SystemSSHProcessLog(fileURL: log),
-            readinessTimeout: .seconds(30), signInDiagnoses: SSHSignInDiagnoses())
+            readinessTimeout: .seconds(30), signInDiagnoses: SSHSignInDiagnoses()))
         let tunnel = try await SSHTunnel.open(
             hop: hop, targetHost: "ssh-old-openssh", targetPort: 22, engine: engine)
         do {

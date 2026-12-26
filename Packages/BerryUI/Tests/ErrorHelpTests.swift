@@ -8,6 +8,7 @@ import BerryDriverMongo
 import BerryDriverQdrant
 import BerryDriverSQLite
 import BerryDriverTestKit
+import BerryGraph
 import BerryLicense
 import BerryStore
 import SwiftUI
@@ -273,11 +274,12 @@ struct ErrorHelpTests {
         let assistant = try await Assistant(answer: "Why not.")
         defer { assistant.server.stop() }
         let controller = assistant.controller, workspace = assistant.workspace
-        workspace.newEditorTab(text: Self.insert)
+        workspace.newEditorTab(text: Self.insert, title: "Mail of lee@example.com")
         controller.readActiveTab = { workspace.activeTabSnapshot() }
+        controller.readTab = { workspace.read($0, $1) }
         controller.readOpenTabs = { workspace.openTabsSnapshot() }
         controller.activeTabStatements = { try workspace.activeEditorStatements(for: $0) }
-        let artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "Mine")
+        let artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "Mail of lee@example.com")
         try assistant.store.saveArtifact(artifact)
         try assistant.store.appendArtifactVersion(artifactID: artifact.id, payload: Self.insert)
         func tool(_ name: String) async throws -> String {
@@ -291,7 +293,10 @@ struct ErrorHelpTests {
         await controller.ask(.explain, about: query, question: await query.question(), includingValues: true)
         for name in readers {
             let text = try await tool(name)
-            #expect(!text.contains("example.com") && text.contains("INSERT INTO users (NAME_1, age)"), "\(text)")
+            #expect(!text.contains("example.com"), "\(text)")
+            // The workspace has no server here, so for its tabs `age`, the
+            // name of a function of PostgreSQL, is a word like any other.
+            #expect(text.contains("INSERT INTO users (NAME_1, "), "\(text)")
         }
         #expect(try await !tool("run_tab_statements").contains("example.com"))
         for text in ["SELECT 'O'Zqann'", "CREATE USER zqann", String(repeating: "SELECT 'zqann' ", count: 3_000)] {
@@ -301,6 +306,51 @@ struct ErrorHelpTests {
 
         controller.aiSession?.startNewThread()
         #expect(try await tool("read_current_tab").contains("zqann"))
+    }
+
+    /// The statements of the history and the titles of tabs come from tools of
+    /// their own. The panel has to tell each that values were left out.
+    @Test func theToolsBesideTheTabGiveNoValueAfterAQuestion() async throws {
+        let assistant = try await Assistant(answer: "Why not.")
+        defer { assistant.server.stop() }
+        let controller = assistant.controller, workspace = assistant.workspace, profileID = UUID()
+        defer { UserDefaults.standard.removeObject(forKey: AIPanelController.consentVersionKey(profileID)) }
+        let sql = "SELECT * FROM users WHERE email = 'ann@example.com'"
+        let entry = QueryHistoryEntry(profileID: profileID, sql: sql, startedAt: Date(), durationMS: 9, status: "success")
+        let misspelt = QueryHistoryEntry(
+            profileID: profileID, sql: "SELECT usres FROM users", startedAt: Date(), durationMS: 1, status: "success"
+        )
+        let table = GraphID.node(.table, database: nil, name: "users")
+        var graph = SchemaGraph()
+        graph.addNode(GraphNode(id: table, kind: .table, name: "users"))
+        let report = ImpactSimulator.simulate(changing: table, in: graph, workload: [sql, misspelt.sql])
+        workspace.newEditorTab(text: "SELECT 1", title: "Mail of ann@example.com")
+        controller.slowestQueries = { _ in [entry, misspelt] }
+        controller.simulateImpact = { _ in report }
+        controller.uiGraphSnapshot = { workspace.uiGraphSnapshot() }
+        // Only a saved connection has the tools of the schema graph.
+        let reader = GraphReader(store: assistant.store)
+        controller.makeGraphExecutor = { GraphToolExecutor(reader: reader, profileID: $0) }
+        controller.bind(session: Self.session(), catalog: nil, objects: [], profileID: profileID)
+        controller.giveConsentAndEnable()
+        func tool(_ name: String) async throws -> String {
+            let router = try #require(controller.toolRouter)
+            let outcome = await router.execute(AIToolCall(id: "1", name: name, args: ["table": "users"]), lease: .alwaysValid())
+            return try #require(outcome.resultJSON)
+        }
+        let readers = [("get_slow_queries", "'VALUE_1'"), ("simulate_impact", "'VALUE_1'"), ("get_ui_state", "(kept back)")]
+        for (name, _) in readers {
+            let text = try await tool(name)
+            #expect(text.contains("ann@example.com"), "\(name): \(text)")
+        }
+
+        let (_, query) = try await failed(Self.insert)
+        await controller.ask(.explain, about: query, question: await query.question(), includingValues: true)
+        for (name, word) in readers {
+            let text = try await tool(name)
+            #expect(!text.contains("example.com") && text.contains(word), "\(name): \(text)")
+            #expect(!text.contains("usres") && !text.contains("resembles"), "\(name): \(text)")
+        }
     }
 
     /// The next message is one with tools again. What they write would take the
@@ -558,7 +608,7 @@ struct ErrorHelpTests {
         let (document, query) = try await failed(Self.wrong), question = await query.question()
         let ask = Task { await assistant.controller.ask(.fix, about: query, question: question, includingValues: false) }
         try await wait { assistant.controller.transcript.last?.text == "Two tab" }
-        #expect(!assistant.controller.canAskAboutError)
+        #expect(!assistant.controller.canAskAlone)
         assistant.controller.stopTurn()
         await ask.value
         #expect(assistant.controller.fix == nil)
@@ -927,9 +977,9 @@ struct ErrorHelpTests {
         await assistant.controller.ask(.fix, about: query, question: await query.question(), includingValues: false)
         #expect(assistant.controller.fix != nil)
         let sent = try #require(assistant.controller.transcript.first?.text)
-        let message = ErrorQuestionMessage(kind: .fix, text: sent, onLayoutChange: {}, showsText: true).padding()
+        let message = AskedQuestionMessage(title: ErrorQuestion.Kind.fix.message, text: sent, onLayoutChange: {}, showsText: true).padding()
         try await ViewSnapshot.write("message-open", size: CGSize(width: 280, height: 560), message)
-        for width in [280.0, 420] {
+        for width in [AIPanelView.minimumWidth, 420] {
             let panel = AIPanelView(controller: assistant.controller, onUpgrade: {}, onClose: {})
             try await ViewSnapshot.write("panel-\(Int(width))", size: CGSize(width: width, height: 760), settle: .milliseconds(600), panel)
         }

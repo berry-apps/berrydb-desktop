@@ -89,8 +89,8 @@ final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
     /// (https://developer.apple.com/documentation/security/sec_protocol_options_set_verify_block(_:_:_:)),
     /// so `trust` sets the policy and the anchors itself.
     static func parameters(useTLS: Bool, serverName: String?, trust: ServerTrust?) -> NWParameters {
-        guard useTLS else { return .tcp }
-        guard serverName != nil || trust != nil else { return .tls }
+        let tcp = keptAlive()
+        guard useTLS else { return NWParameters(tls: nil, tcp: tcp) }
         let tls = NWProtocolTLS.Options()
         if let serverName {
             sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, serverName)
@@ -100,7 +100,24 @@ final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
                 complete(trust.evaluate(sec_trust_copy_ref(secTrust).takeRetainedValue()))
             }, DispatchQueue(label: "berrydb.mongo.trust"))
         }
-        return NWParameters(tls: tls)
+        return NWParameters(tls: tls, tcp: tcp)
+    }
+
+    /// A connection stays open while a person reads, and Azure Cosmos DB
+    /// closes one that is idle for four minutes. Its connection string asks
+    /// a pool to close sockets before that (`maxIdleTimeMS=120000`); this
+    /// client has one socket and no pool, so it takes the other way the
+    /// service names, TCP keepalive
+    /// (https://learn.microsoft.com/en-us/azure/cosmos-db/mongodb/error-codes-solutions).
+    /// The times are those of MongoDB's Python driver
+    /// (https://github.com/mongodb/mongo-python-driver/blob/master/pymongo/pool_shared.py).
+    private static func keptAlive() -> NWProtocolTCP.Options {
+        let tcp = NWProtocolTCP.Options()
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 120
+        tcp.keepaliveInterval = 10
+        tcp.keepaliveCount = 9
+        return tcp
     }
 
     /// What a failed connect is reported as. A MongoDB server without TLS

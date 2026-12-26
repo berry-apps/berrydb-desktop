@@ -146,9 +146,17 @@ extension VectorField {
 /// A connection to a store of vectors.
 public protocol VectorSearching: DataSourceConnection {
     func vectorFields(of collection: String) async throws -> [VectorField]
+    /// The points with these ids that the collection has, in any order. A
+    /// filter could not hold each of the ids: see `PointID.document`.
+    func points(_ ids: [PointID], withVectors: Bool, in collection: String) async throws -> [BerryDocument]
+}
+
+extension VectorSearching {
     /// The point with all of its vectors; nil when the collection has none
     /// with this id.
-    func point(_ id: PointID, in collection: String) async throws -> BerryDocument?
+    public func point(_ id: PointID, in collection: String) async throws -> BerryDocument? {
+        try await points([id], withVectors: true, in: collection).first
+    }
 }
 
 extension VectorQuery {

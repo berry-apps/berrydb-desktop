@@ -65,7 +65,15 @@ extension MySQLIntrospector: TableRulesReading {
             }
             rules[table]?.indexes.append(index)
         }
-        for (table, check) in try await checks(tables, shape: shape) { rules[table]?.constraints.append(check) }
+        for (table, check) in try await checks(tables, condition, shape: shape) { rules[table]?.constraints.append(check) }
+        // A table with a check that is listed has all of them listed.
+        let unchecked = tables.filter { table in
+            guard let facts = rules[table.spelledOut], facts.viewText == nil, facts.unknown == nil else { return false }
+            return !facts.constraints.contains { $0.kind == .check }
+        }
+        for table in try await tablesWithHiddenChecks(among: unchecked, shape: shape) {
+            rules[table.spelledOut]?.unknown = ["checks"]
+        }
         var result: [TableRef: TableRules] = [:]
         for pair in resolved { result[pair.ref] = rules[pair.table.spelledOut] }
         return result
@@ -79,14 +87,8 @@ extension MySQLIntrospector: TableRulesReading {
     }
 
     public func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
-        guard let rules else { return nil }
+        guard let rules, rules.hasEveryCheck else { return nil }
         let shape = try await catalogShape()
-        // MariaDB 10.2 and 10.3 had checks before they had this view, and
-        // then nothing here says that there is one.
-        if !shape.contains("CHECK_CONSTRAINTS.CHECK_CLAUSE") {
-            let version = try await connection.queryAll("SELECT VERSION()").first?.text(0) ?? ""
-            if version.contains("MariaDB") { return nil }
-        }
         let found = rules.dependents(of: columns, quotesNames: true)
         let namesLevel = shape.contains("CHECK_CONSTRAINTS.LEVEL")
         return Self.settled(found, of: columns, isMariaDB: shape.isMariaDB, namesLevel: namesLevel)
@@ -148,6 +150,28 @@ extension MySQLIntrospector: TableRulesReading {
             properties[tokens[..<open].last { $0.kind == .quotedName }?.name ?? "PRIMARY"] = [words]
         }
         return properties
+    }
+
+    /// Those of `tables`, for which no check is listed, that can have one all
+    /// the same. MySQL lists the checks of every table it lists. A right that
+    /// comes from a role is not among those read here, and then more is said
+    /// to be unknown than is.
+    private func tablesWithHiddenChecks(among tables: [TableRef], shape: CatalogShape) async throws -> [TableRef] {
+        guard !tables.isEmpty else { return [] }
+        if shape.contains("CHECK_CONSTRAINTS.CHECK_CLAUSE") {
+            guard shape.isMariaDB else { return [] }
+            let rights = try await ownRights(version: "")
+            return tables.filter { !rights.listsChecks(in: $0.database ?? "") }
+        }
+        let version = try await connection.queryAll("SELECT VERSION()").first?.text(0)
+        return Self.hasChecksWithoutAView(version: version ?? "") ? tables : []
+    }
+
+    /// For a server without CHECK_CONSTRAINTS. MariaDB has checks from 10.2 on
+    /// (https://mariadb.com/kb/en/constraint/), and the first releases of 10.2
+    /// and 10.3 had no view of them.
+    static func hasChecksWithoutAView(version: String) -> Bool {
+        version.contains("MariaDB") && version.compare("10.2", options: .numeric) != .orderedAscending
     }
 
     private static func table(_ row: [BerryValue]) -> String? {
@@ -238,43 +262,68 @@ extension MySQLIntrospector: TableRulesReading {
     ///
     /// Two statements put together here: joined by the server, MySQL 8.4
     /// compared every check with every other, 6 s for 500 of 2,000 tables.
-    private func checks(_ tables: [TableRef], shape: CatalogShape) async throws -> [(table: String, check: TableRules.Constraint)] {
+    ///
+    /// MariaDB leaves the checks out of TABLE_CONSTRAINTS for an account that
+    /// can only read, without an error. CHECK_CONSTRAINTS has them, beside
+    /// their table, for an account that may read the whole database, so that
+    /// view alone is asked there. It leaves out those of a table on which
+    /// alone the account has rights, see `MySQLAccountRights.listsChecks`
+    /// (`get_schema_constraints_record` and `get_check_constraints_record` in
+    /// https://github.com/MariaDB/server/blob/11.8/sql/sql_show.cc).
+    /// `condition` is that of `tables` on TABLE_SCHEMA and TABLE_NAME.
+    private func checks(
+        _ tables: [TableRef], _ condition: String, shape: CatalogShape
+    ) async throws -> [(table: String, check: TableRules.Constraint)] {
         guard shape.contains("CHECK_CONSTRAINTS.CHECK_CLAUSE") else { return [] }
+        if shape.isMariaDB { return try await checksOfMariaDB(tables, namesLevel: shape.contains("CHECK_CONSTRAINTS.LEVEL")) }
         let isEnforced = shape.contains("TABLE_CONSTRAINTS.ENFORCED") ? "ENFORCED" : "NULL"
         let rows = try await connection.queryAll(
             """
             SELECT TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, \(isEnforced), CONSTRAINT_SCHEMA
             FROM information_schema.TABLE_CONSTRAINTS
-            WHERE CONSTRAINT_TYPE = 'CHECK' AND \(Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME"))
+            WHERE CONSTRAINT_TYPE = 'CHECK' AND \(condition)
             ORDER BY TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME
             """
         )
         guard !rows.isEmpty else { return [] }
-        let owner = shape.isMariaDB ? "TABLE_NAME" : "NULL"
-        // MariaDB: `Column` for a check written at a column, whose name it has.
-        let level = shape.contains("CHECK_CONSTRAINTS.LEVEL") ? "`LEVEL`" : "NULL"
         let names = Set(rows.compactMap { $0.text(2) }).sorted().map { MySQLStringLiteral.render($0) }
         let schemas = Set(rows.compactMap { $0.text(4) }).sorted().map { MySQLStringLiteral.render($0) }
         var clauses: [[String?]: String] = [:]
-        var ofColumns: Set<[String?]> = []
         for row in try await connection.queryAll(
             """
-            SELECT CONSTRAINT_SCHEMA, \(owner), CONSTRAINT_NAME, CHECK_CLAUSE, \(level) FROM information_schema.CHECK_CONSTRAINTS
+            SELECT CONSTRAINT_SCHEMA, CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS
             WHERE CONSTRAINT_SCHEMA IN (\(schemas.joined(separator: ", "))) AND CONSTRAINT_NAME IN (\(names.joined(separator: ", ")))
             """
         ) {
-            let key = [row.text(0), row.text(1), row.text(2)]
-            clauses[key] = row.text(3)
-            if row.text(4)?.uppercased() == "COLUMN" { ofColumns.insert(key) }
+            clauses[[row.text(0), row.text(1)]] = row.text(2)
         }
         return rows.compactMap { row in
             guard let table = Self.table(row) else { return nil }
-            let key = [row.text(4), shape.isMariaDB ? row.text(1) : nil, row.text(2)]
-            let text = clauses[key].map { Self.unescaped($0, isMariaDB: shape.isMariaDB) }
+            let text = clauses[[row.text(4), row.text(2)]].map { Self.unescaped($0, isMariaDB: false) }
             var check = TableRules.Constraint(name: row.text(2), kind: .check, definition: text)
-            if ofColumns.contains(key), let column = row.text(2) { check.columns = [column] }
             check.isEnforced = row.text(3).map { $0.uppercased() == "YES" }
             check.unknown = text == nil ? ["definition"] : nil
+            return (table, check)
+        }
+    }
+
+    private func checksOfMariaDB(
+        _ tables: [TableRef], namesLevel: Bool
+    ) async throws -> [(table: String, check: TableRules.Constraint)] {
+        // `Column` for a check written at a column, whose name it has.
+        let level = namesLevel ? "`LEVEL`" : "NULL"
+        let rows = try await connection.queryAll(
+            """
+            SELECT CONSTRAINT_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, CHECK_CLAUSE, \(level) FROM information_schema.CHECK_CONSTRAINTS
+            WHERE \(Self.condition(tables, "CONSTRAINT_SCHEMA", "TABLE_NAME"))
+            ORDER BY CONSTRAINT_SCHEMA, TABLE_NAME, CONSTRAINT_NAME
+            """
+        )
+        return rows.compactMap { row in
+            guard let table = Self.table(row) else { return nil }
+            var check = TableRules.Constraint(name: row.text(2), kind: .check, definition: row.text(3))
+            if row.text(4)?.uppercased() == "COLUMN", let column = row.text(2) { check.columns = [column] }
+            check.unknown = check.definition == nil ? ["definition"] : nil
             return (table, check)
         }
     }

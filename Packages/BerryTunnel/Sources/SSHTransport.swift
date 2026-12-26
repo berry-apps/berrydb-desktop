@@ -9,6 +9,30 @@ import NIOCore
 enum SSHCredential: Sendable {
     case password(String)
     case privateKey(SSHPrivateKey)
+    /// A sign-in SwiftNIO SSH does not support: its keys sign by themselves
+    /// (https://github.com/apple/swift-nio-ssh/pull/220 would add keys that
+    /// sign elsewhere), and it keeps the options of a certificate in a
+    /// dictionary (NIOSSHCertifiedPublicKey.swift of 0.15.5), so it can send
+    /// them in another order than the authority signed.
+    case identity(SSHIdentity)
+
+    /// What the system ssh signs in with, nil for a password.
+    var systemIdentity: SSHIdentity? {
+        switch self {
+        case .password: nil
+        case .privateKey(let key): SSHIdentity(signer: .file(key))
+        case .identity(let identity): identity
+        }
+    }
+
+    /// Whether only the system ssh signs in with it.
+    var needsSystemSSH: Bool {
+        switch self {
+        case .password: false
+        case .privateKey(let key): if case .rsa = key.material { true } else { false }
+        case .identity: true
+        }
+    }
 }
 
 /// How often an engine asks the server whether it is still there, and how
@@ -19,31 +43,22 @@ enum SSHCredential: Sendable {
 struct SSHKeepAlive: Sendable, Equatable {
     let interval: Duration
     let maxMissed: Int
+    /// How long the server has to answer `SSHTransport.probe`. The regular
+    /// asks take about a minute to find a connection dead, and every
+    /// statement sent on it meanwhile would hang. Wi-Fi can need several
+    /// seconds after a wake, and a connection dropped too early takes the
+    /// open transaction with it.
+    var probeLimit = Duration.seconds(15)
 }
 
-/// Why an open tunnel's SSH connection ended other than through
-/// `SSHTunnel.close()`. There is no reconnect: every local connection made
-/// after the end is closed at once, and a new tunnel has to be opened.
+/// Why a tunnel's SSH connection ended other than through
+/// `SSHTunnel.close()`.
 public enum SSHTunnelEnd: Sendable, Equatable {
     /// The server answered none of the last keepalives (`SSHKeepAlive`).
     case keepAliveUnanswered
     /// The server or the network closed the connection, the connection
     /// broke, or the system ssh exited.
     case connectionClosed
-
-    /// A sentence for the person using the tunnel, saying what ended it and
-    /// what to do, in English. The app's workspace shows its own localized
-    /// sentences; this one is for an owner without them, such as the MCP
-    /// helper, which opens tunnels of its own.
-    public var message: String {
-        switch self {
-        case .keepAliveUnanswered:
-            "The SSH server stopped answering keepalive messages, so the connection was closed; "
-                + "reconnect to continue."
-        case .connectionClosed:
-            "The SSH server or the network closed the connection; reconnect to continue."
-        }
-    }
 }
 
 /// What ended a connection on its own, recorded by the part of the pipeline
@@ -72,14 +87,27 @@ struct SSHHop: Sendable {
     /// nil leaves liveness to TCP and the server. Tunnels ask for
     /// `SSHKeepAlive.standard`.
     var keepAlive: SSHKeepAlive? = nil
+    /// `SSHConfig.isUsualKey`.
+    var isUsualKey = false
+
+    /// The same server for a try nobody asked for: an agent that does not
+    /// sign at once may be asking the person, and is not waited for.
+    func leavingThePersonAlone() -> SSHHop {
+        guard case .identity(var identity) = credential, case .agent(var key) = identity.signer else { return self }
+        key.limit = SSHAgentKey.limitWithoutThePerson
+        identity.signer = .agent(key)
+        return SSHHop(
+            host: host, port: port, username: username, credential: .identity(identity), knownHosts: knownHosts,
+            keepAlive: keepAlive, isUsualKey: isUsualKey)
+    }
 }
 
-/// The host and port behind the hop that every channel of a transport
-/// reaches. One tunnel forwards to one target, so an engine learns it when
-/// it connects: an engine that runs `ssh -L` must name the target when the
-/// process starts, and failing to set up that forward has to fail the
-/// connect, as a refused key or a changed host key does.
-struct SSHForwardTarget: Sendable, Equatable {
+/// The host and port behind the hop that a tunnel forwards to. An engine
+/// learns the first tunnel's when it connects: an engine that runs `ssh -L`
+/// must name the target when the process starts, and failing to set up that
+/// forward has to fail the connect, as a refused key or a changed host key
+/// does.
+struct SSHForwardTarget: Sendable, Hashable {
     let host: String
     let port: Int
 }
@@ -91,8 +119,8 @@ struct SSHForwardTarget: Sendable, Equatable {
 /// Unix socket. Each accepted local connection asks the transport for one
 /// forwarded channel.
 protocol SSHTransport: AnyObject, Sendable {
-    /// Opens one connection to the target the transport was connected for
-    /// and runs `initializer` on its channel before any byte from the target is
+    /// Opens one connection to `target`, which is `onlyTarget` where that is
+    /// not nil, and runs `initializer` on its channel before any byte from the target is
     /// read, so a target that speaks first loses nothing. The channel reads
     /// and writes raw `ByteBuffer`s and reports the target's end of input as
     /// `ChannelEvent.inputClosed`, which `GlueHandler` passes on.
@@ -106,7 +134,12 @@ protocol SSHTransport: AnyObject, Sendable {
     /// `inputClosed`, and a target that half-closes then never receives what
     /// the client still writes. The in-process engine sets the option on its
     /// direct-tcpip channels (`NIOSSHTransport.openChannel`).
-    func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws
+    func openChannel(
+        to target: SSHForwardTarget, initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>
+    ) async throws
+
+    /// The one target the transport reaches, nil when it reaches any.
+    var onlyTarget: SSHForwardTarget? { get }
 
     /// Whether the SSH connection is still up. Reading it sends nothing to
     /// the server.
@@ -118,6 +151,23 @@ protocol SSHTransport: AnyObject, Sendable {
     /// another program reports that program exiting here.
     func onDisconnect(_ handler: @escaping @Sendable () -> Void)
 
+    /// Asks the server at once whether it is there and ends the connection
+    /// when no answer comes soon. Called when the Mac woke or changed its
+    /// network.
+    func probe()
+
+    /// What protects the connection to each server of the route, empty when
+    /// it is not known.
+    var algorithms: [SSHServerAlgorithms] { get }
+
+    /// The certificates the servers of the route were signed in to with.
+    var certificates: [SSHCertificateInUse] { get }
+
+    /// For each server of the route, the outdated algorithms that were allowed
+    /// when the connection was made, so it may use them. Empty for an engine
+    /// that has none.
+    var outdatedAlgorithms: [[String]] { get }
+
     /// Why the connection ended, read once `onDisconnect` has run for an
     /// end `close()` did not cause.
     var endReason: SSHTunnelEnd { get }
@@ -125,17 +175,24 @@ protocol SSHTransport: AnyObject, Sendable {
     func close() async
 }
 
+extension SSHTransport {
+    var algorithms: [SSHServerAlgorithms] { [] }
+    var certificates: [SSHCertificateInUse] { [] }
+    var outdatedAlgorithms: [[String]] { [] }
+}
+
 /// Connects transports of one kind.
 protocol SSHTransportEngine: Sendable {
     /// Connects and signs in to each of `jumps` in order and then to `hop`,
-    /// for channels to `target`: the first server is reached over TCP from
+    /// for channels to `target` at least: the first server is reached over TCP from
     /// this machine, and each next one through a direct-tcpip channel of
     /// the one before, as OpenSSH's `ProxyJump` does. Each server's host
     /// key is checked against its own `knownHosts` entry, under the host
     /// and port that server is reached at. Throws `DriverError`:
-    /// `sshHostKeyChanged` when a key differs from the pinned one,
+    /// `sshHostKeyUnknown` when none is pinned, `sshHostKeyChanged` when a key differs from the pinned one,
     /// `connectionFailed` otherwise, its message naming the server that
-    /// failed when there are jump hosts (`SSHRoute`).
+    /// failed when there are jump hosts (`SSHRoute`); inside
+    /// `SSHUnreachable` when the same connect can succeed later.
     func connect(
         through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
     ) async throws -> any SSHTransport
@@ -188,9 +245,20 @@ enum SSHRoute {
     /// `sshHostKeyChanged`, which names the host and port itself, pass
     /// unchanged.
     static func naming(_ error: any Error, label: String?) -> any Error {
-        guard let label, case DriverError.connectionFailed(let message) = error else { return error }
-        let detail = message.hasPrefix("SSH: ") ? String(message.dropFirst("SSH: ".count)) : message
-        return DriverError.connectionFailed("SSH, \(label): \(detail)")
+        if let unreachable = error as? SSHUnreachable {
+            return SSHUnreachable(error: naming(unreachable.error, label: label))
+        }
+        guard let label else { return error }
+        func named(_ message: String) -> String {
+            let detail = message.hasPrefix("SSH: ") ? String(message.dropFirst("SSH: ".count)) : message
+            return "SSH, \(label): \(detail)"
+        }
+        if var needed = error as? SSHSecretNeeded {
+            needed.message = named(needed.message)
+            return needed
+        }
+        guard case DriverError.connectionFailed(let message) = error else { return error }
+        return DriverError.connectionFailed(named(message))
     }
 }
 
@@ -219,13 +287,14 @@ final class DisconnectSignal: Sendable {
 }
 
 /// Chooses the engine for a route. SwiftNIO SSH, in this process, is the
-/// default. A route where any server signs in with an RSA key, which
-/// SwiftNIO SSH cannot sign with, runs on the system ssh as a whole; so
+/// default. A route where any server signs in with an RSA key, a key of the
+/// person's ssh-agent or a certificate, which SwiftNIO SSH cannot sign in
+/// with, runs on the system ssh as a whole; so
 /// does a route that signs in with keys only when one of its servers turns
 /// out to share no algorithm with SwiftNIO SSH (`NIOSSHEngine.fallback`).
 /// Without the supervisor, the case of a build that does not bundle it,
 /// both fail with an error saying so. The system ssh signs in with keys
-/// only, so a route that mixes an RSA key with a password fails there,
+/// only, so a route that mixes one of these with a password fails there,
 /// naming the server with the password.
 enum SSHTransportPolicy {
     static func engine(
@@ -233,11 +302,7 @@ enum SSHTransportPolicy {
         supervisor: URL? = SystemSSHEngine.bundledSupervisor()
     ) -> any SSHTransportEngine {
         let system = supervisor.map { SystemSSHEngine(supervisor: $0) }
-        let needsSystem = (jumps + [hop]).contains { hop in
-            if case .privateKey(let key) = hop.credential, case .rsa = key.material { return true }
-            return false
-        }
-        if needsSystem, let system {
+        if (jumps + [hop]).contains(where: \.credential.needsSystemSSH), let system {
             return system
         }
         return NIOSSHEngine(fallback: system)

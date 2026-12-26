@@ -73,7 +73,7 @@ public final class MongoShellTabState: Identifiable {
 
     /// Parses `text` and runs every statement in order against `session`,
     /// stopping at the first failure (mirrors `EditorDocument.runStatements`).
-    /// Reads go to `session.connection.query(_:)`. Writes go through the
+    /// Reads go to `session.query(_:)`. Writes go through the
     /// caller-supplied `applyWrites`
     /// (`WorkspaceViewModel.applyDataSourceWrites`), which approves the
     /// changes of one statement together, so `insertMany` asks once and no
@@ -224,7 +224,7 @@ public final class MongoShellTabState: Identifiable {
     /// a plan unless `limit` is there, for which it runs the statement.
     /// No document comes back, and the history gets no entry.
     func explain(on session: DataSourceSession, measuring limit: Duration? = nil) {
-        guard !isRunning, let connection = session.connection as? any QueryExplaining else { return }
+        guard !isRunning, session.connection is any QueryExplaining else { return }
         var part = text
         let asked: Result<DataSourceQuery, any Error>
         var canBeMeasured = false
@@ -258,7 +258,11 @@ public final class MongoShellTabState: Identifiable {
             var events: [ResultEvent] = []
             var failure: (any Error)?
             do {
-                let document = try await connection.explain(try asked.get(), measuring: limit)
+                let query = try asked.get()
+                let document = try await session.live.sending(isWrite: false) { current -> String in
+                    guard let connection = current as? any QueryExplaining else { throw DriverError.notConnected }
+                    return try await connection.explain(query, measuring: limit)
+                }
                 let raw = RawPlan(
                     format: .mongoJSON, columns: [ColumnMeta(name: "explain", declaredType: "JSON")], rows: [[.json(document)]]
                 )

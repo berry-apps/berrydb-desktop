@@ -121,6 +121,36 @@ struct EditorParameterTests {
         }
     }
 
+    /// The statement has only the name of a parameter, so nothing else tells
+    /// that a word of the error is its value, here also the name of a table.
+    @Test(arguments: [false, true])
+    func theAssistantIsNotToldTheValueInAnError(keepsOwnText: Bool) async throws {
+        let refusal = "customer orders is blocked"
+        let reader = TabReader(names: ["orders", "people"], language: .sql(.sqlite), access: TabAccess(keepsOwnText: keepsOwnText))
+        try await withSession { session in
+            let trigger = "CREATE TRIGGER refuse BEFORE INSERT ON people BEGIN SELECT RAISE(ABORT, '\(refusal)'); END"
+            for try await _ in session.connection.execute(trigger) {}
+            let document = EditorDocument(title: "Query", text: "INSERT INTO people (name) VALUES (:name)")
+            document.parameters.inputs[":name"] = ParameterInput(text: "orders")
+            try await run(document, on: session)
+            let result = try #require(document.results.first)
+            #expect(result.failure?.message.contains(refusal) == true)
+            let said = TabFacts(document, reader).part(limit: 20_000).text
+            #expect(said.contains("It failed: ") && !said.contains("orders"), "\(said)")
+
+            // As a plan that failed, and as one whose rollback is in doubt.
+            var plan = PlanResult(statement: result.sql, session: session)
+            for reading in [nil, .notMeasured(MeasurementNotice(.refused(refusal)))] as [PlanResult.Reading?] {
+                plan.reading = reading
+                let kept = TabFacts(plan, result.buffer, step: nil, sentWith: result.parameters, reader).part(limit: 20_000).text
+                #expect(kept.contains(reading == nil ? "It failed: " : "There is no plan."), "\(kept)")
+                #expect(!kept.contains("orders"), "\(kept)")
+            }
+        }
+        // Without the value it is the name of the table, which stays.
+        #expect(reader.error(refusal, of: "INSERT INTO people (name) VALUES (:name)").contains("orders"))
+    }
+
     @Test func nothingRunsWithoutEveryValue() async throws {
         try await withSession { session in
             let document = EditorDocument(

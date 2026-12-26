@@ -59,10 +59,21 @@ struct SystemSSHConfig: Equatable {
         let hostKeyCheck: HostKeyCheck
         let agentSocketPath: String
         let publicKeyPath: String
+        /// The certificate to sign in with in place of the plain key.
+        var certificatePath: String? = nil
         /// The outdated algorithms allowed for this server
         /// (`KnownHostsStore.legacyAlgorithms`) that this ssh supports.
         var legacyAlgorithms: [String] = []
+        var connectTimeout = SystemSSHConfig.connectTimeout
     }
+
+    /// Seconds a server has to accept the connection and to greet.
+    static let connectTimeout = 15
+    /// The same for a server behind one whose key is in the person's agent:
+    /// it greets only once that one is signed in to, which can wait for the
+    /// person. A server gives a sign-in two minutes (`LoginGraceTime` in
+    /// sshd_config(5)).
+    static let connectTimeoutBehindAgent = 120
 
     /// How ssh checks the server's host key, chosen from what
     /// `KnownHostsStore` holds for the hop.
@@ -76,10 +87,9 @@ struct SystemSSHConfig: Equatable {
         /// fingerprint; ssh accepts the key only when it has this
         /// fingerprint.
         case pinnedFingerprint(String)
-        /// Nothing is pinned. ssh asks the askpass program, which answers
-        /// with the fingerprint ssh shows, and the key ssh then writes to the
-        /// known_hosts file is recorded in the store as a first use.
-        case firstUse
+        /// Nothing is pinned. ssh asks the askpass program, which reports
+        /// the key ssh shows and answers "no".
+        case unknown
 
         /// What `KnownHostsStore` holds for `host:port`. A full key ssh
         /// cannot load (`SSHHostPublicKey.isLoadableByOpenSSH`) is checked by
@@ -91,7 +101,7 @@ struct SystemSSHConfig: Equatable {
             if let fingerprint = store.storedFingerprint(host: host, port: port) {
                 return .pinnedFingerprint(fingerprint)
             }
-            return .firstUse
+            return .unknown
         }
 
         /// Whether ssh may ask the askpass program about the host key.
@@ -115,6 +125,7 @@ struct SystemSSHConfig: Equatable {
     /// Absolute, or `./name` relative to ssh's working folder.
     let agentSocketPath: String
     let publicKeyPath: String
+    var certificatePath: String? = nil
     let knownHostsPath: String
     /// A port on 127.0.0.1 that ssh also forwards from, listed before the
     /// socket, for a client that cannot reach the socket by its path.
@@ -127,6 +138,7 @@ struct SystemSSHConfig: Equatable {
     var jumps: [Jump] = []
     /// The outdated algorithms allowed for `host` that this ssh supports.
     var legacyAlgorithms: [String] = []
+    var connectTimeout = SystemSSHConfig.connectTimeout
     /// The index in the route of the server whose block logs at the level
     /// of `diagnosis`, for a run that finds out why ssh could not reach it
     /// or sign in to it.
@@ -171,13 +183,14 @@ struct SystemSSHConfig: Equatable {
             blocks.append(try block(
                 index: index, host: jump.host, port: jump.port, username: jump.username,
                 hostKeyCheck: jump.hostKeyCheck, agentSocketPath: jump.agentSocketPath,
-                publicKeyPath: jump.publicKeyPath, legacyAlgorithms: jump.legacyAlgorithms, interval: interval))
+                publicKeyPath: jump.publicKeyPath, certificatePath: jump.certificatePath,
+                legacyAlgorithms: jump.legacyAlgorithms, interval: interval, connectTimeout: jump.connectTimeout))
         }
         let tcpForward = tcpForwardPort.map { ["  LocalForward \"127.0.0.1:\($0)\" \(target)"] } ?? []
         blocks.append(try block(
             index: jumps.count, host: host, port: port, username: username, hostKeyCheck: hostKeyCheck,
-            agentSocketPath: agentSocketPath, publicKeyPath: publicKeyPath, legacyAlgorithms: legacyAlgorithms,
-            interval: interval
+            agentSocketPath: agentSocketPath, publicKeyPath: publicKeyPath, certificatePath: certificatePath,
+            legacyAlgorithms: legacyAlgorithms, interval: interval, connectTimeout: connectTimeout
         ) + [
             "  ExitOnForwardFailure yes",
             "  StreamLocalBindUnlink yes",
@@ -191,7 +204,8 @@ struct SystemSSHConfig: Equatable {
     /// The `Host` block of the server at `index` of the route.
     private func block(
         index: Int, host: String, port: Int, username: String, hostKeyCheck: HostKeyCheck, agentSocketPath: String,
-        publicKeyPath: String, legacyAlgorithms: [String], interval: Int64
+        publicKeyPath: String, certificatePath: String?, legacyAlgorithms: [String], interval: Int64,
+        connectTimeout: Int
     ) throws -> [String] {
         // Every server after the first is connected to by `ssh -W` on the
         // server before it, where a zone of this Mac means nothing.
@@ -199,7 +213,8 @@ struct SystemSSHConfig: Equatable {
         let user = try Self.username(username)
         guard (1...65535).contains(port) else { throw Self.refused("the SSH port \(port)") }
         let asks = hostKeyCheck.asks
-        let legacy = try Self.legacyLines(legacyAlgorithms)
+        var added = try Self.legacyLines(legacyAlgorithms)
+        if let certificatePath { added.append("  CertificateFile \(try Self.path(certificatePath))") }
         let proxyJump = index > 0 ? ["  ProxyJump \(Self.alias(index - 1))"] : []
         // Marks that the ssh of a jump host signed in, which ssh's errors
         // do not always tell (`SystemSSHError`). ssh runs `LocalCommand`
@@ -226,7 +241,7 @@ struct SystemSSHConfig: Equatable {
             "  Port \(port)",
             "  User \(user)",
             "  HostKeyAlias \(Self.alias(index))",
-        ] + proxyJump + legacy + [
+        ] + proxyJump + added + [
             // ssh signs in only through the agent the app serves for this
             // server; the public key tells ssh which key to offer.
             "  IdentityAgent \(try Self.socket(agentSocketPath))",
@@ -250,13 +265,15 @@ struct SystemSSHConfig: Equatable {
             "  ControlPath none",
             "  ServerAliveInterval \(interval)",
             "  ServerAliveCountMax \(keepAlive.maxMissed)",
-            "  ConnectTimeout 15",
+            "  ConnectTimeout \(connectTimeout)",
             // Errors only: a server's banner is printed at INFO and would
             // mix text the server chose into what `SystemSSHError` reads.
             // A run diagnosing this server logs at the level that shows
             // what it looks for; the other blocks keep their servers'
             // banners out (each ssh of the route reads its own block's
             // `LogLevel`, observed with OpenSSH 10.6p1).
+            // Whatever the level, what ssh chose for this connection.
+            "  \(SSHServerAlgorithms.logOption)",
             "  LogLevel \(diagnosedServer == index ? diagnosis.logLevel : "ERROR")",
         ] + marker
     }
@@ -400,7 +417,7 @@ struct SystemSSHConfig: Equatable {
     /// format character such as U+202E, which would reorder or hide the
     /// text around it. A backslash or quote is kept as it is, so that
     /// `CORP\` and `o'brien` read as they were typed.
-    private static func shown(_ user: String) -> String {
+    static func shown(_ user: String) -> String {
         var shown = ""
         for scalar in user.unicodeScalars {
             switch scalar {

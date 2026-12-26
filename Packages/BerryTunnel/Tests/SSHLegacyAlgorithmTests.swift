@@ -239,9 +239,9 @@ struct SSHLegacyAlgorithmTests {
                    knownHosts: store)
         }
         let hops = SystemSSHEngine.agentHops(
-            route: route, keys: route.map { _ in key }, legacy: legacy,
+            route: route, keys: route.map { _ in SSHIdentity(signer: .file(key)) }, legacy: legacy,
             checks: route.map { SystemSSHConfig.HostKeyCheck.from(store, host: $0.host, port: $0.port) },
-            files: SystemSSHFiles(directory: "/nonexistent"))
+            outcomes: route.map { _ in SSHAgentOutcome() })
         #expect(hops.map(\.username) == route.map(\.username))
         return hops.map(\.allowsSHA1SignIn)
     }

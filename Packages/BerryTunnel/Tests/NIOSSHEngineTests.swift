@@ -243,7 +243,7 @@ private struct ReadsHeldUntilOutputEndsEngine: SSHTransportEngine {
     func connect(
         through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
     ) async throws -> any SSHTransport {
-        Transport(base: try await NIOSSHEngine().connect(through: jumps, to: hop, forwardingTo: target))
+        Transport(base: try await AgreeingEngine(NIOSSHEngine()).connect(through: jumps, to: hop, forwardingTo: target))
     }
 
     private final class Transport: SSHTransport {
@@ -253,8 +253,10 @@ private struct ReadsHeldUntilOutputEndsEngine: SSHTransportEngine {
             self.base = base
         }
 
-        func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws {
-            try await base.openChannel { channel in
+        func openChannel(
+            to target: SSHForwardTarget, initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>
+        ) async throws {
+            try await base.openChannel(to: target) { channel in
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandler(ReadsHeldUntilOutputEnds())
                 }.flatMap {
@@ -264,6 +266,8 @@ private struct ReadsHeldUntilOutputEndsEngine: SSHTransportEngine {
         }
 
         var isConnected: Bool { base.isConnected }
+        var onlyTarget: SSHForwardTarget? { base.onlyTarget }
+        func probe() { base.probe() }
 
         func onDisconnect(_ handler: @escaping @Sendable () -> Void) {
             base.onDisconnect(handler)
@@ -296,10 +300,11 @@ private func connectionFailure(_ body: () async throws -> Void) async -> String?
     do {
         try await body()
         return nil
-    } catch DriverError.connectionFailed(let message) {
-        return message
     } catch {
-        return "\(error)"
+        let reason = SSHUnreachable.reason(of: error)
+        if let needed = reason as? SSHSecretNeeded { return needed.message }
+        guard case DriverError.connectionFailed(let message) = reason else { return "\(reason)" }
+        return message
     }
 }
 
@@ -329,7 +334,7 @@ struct NIOSSHEngineTests {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
         let tunnel = try await SSHTunnel.open(
-            hop: hop(port: server.port), targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
+            hop: hop(port: server.port), targetHost: target.host, targetPort: target.port, engine: AgreeingEngine(NIOSSHEngine()))
 
         // The target speaks first and ends its output; what the client
         // writes after that still reaches it.
@@ -404,6 +409,22 @@ struct NIOSSHEngineTests {
         await tunnel.close()
     }
 
+    /// One SSH connection serves both databases, and the second one hears
+    /// what the server answered for it.
+    @Test func aDatabaseTheServerDoesNotReachIsNamed() async throws {
+        let server = try await LoopbackSSHServer.start(unansweredRoutes: ["gone.internal:5432": .zero])
+        defer { Task { await server.close() } }
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(to: hop(port: server.port), forwardingTo: target)
+        let gone = SSHForwardTarget(host: "gone.internal", port: 5432)
+        let message = await connectionFailure {
+            try await transport.openChannel(to: gone) { $0.eventLoop.makeSucceededVoidFuture() }
+        }
+        #expect(message == "SSH: the server could not connect to gone.internal:5432")
+        try await transport.openChannel(to: target) { $0.eventLoop.makeSucceededVoidFuture() }
+        #expect(transport.isConnected)
+        await transport.close()
+    }
+
     /// Several megabytes are far more than one SSH channel window (64
     /// packets of 128 KiB in swift-nio-ssh 0.15.5), so they cross only if
     /// the window is replenished and the glue waits while it is full.
@@ -411,7 +432,7 @@ struct NIOSSHEngineTests {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
         let tunnel = try await SSHTunnel.open(
-            hop: hop(port: server.port), targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
+            hop: hop(port: server.port), targetHost: target.host, targetPort: target.port, engine: AgreeingEngine(NIOSSHEngine()))
         let payload = String(repeating: "0123456789abcdef", count: 512 * 1024)
         _ = try await readToEndThenReply(port: tunnel.localPort, reply: payload)
         try await waitUntil { server.receivedData.utf8.count == payload.utf8.count }
@@ -425,7 +446,7 @@ struct NIOSSHEngineTests {
         let server = try await LoopbackSSHServer.start(
             authorizedKeys: [try NIOSSHEngine.signingKey(key).publicKey])
         defer { Task { await server.close() } }
-        let transport = try await NIOSSHEngine().connect(
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(
             to: hop(port: server.port, credential: .privateKey(key)), forwardingTo: target)
         #expect(transport.isConnected)
         await transport.close()
@@ -435,7 +456,7 @@ struct NIOSSHEngineTests {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
         let message = await connectionFailure {
-            _ = try await NIOSSHEngine().connect(
+            _ = try await AgreeingEngine(NIOSSHEngine()).connect(
                 to: hop(port: server.port, credential: .password("wrong")), forwardingTo: target)
         }
         #expect(message == "SSH: the server did not accept the password for tester")
@@ -445,7 +466,7 @@ struct NIOSSHEngineTests {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
         let message = await connectionFailure {
-            _ = try await NIOSSHEngine().connect(
+            _ = try await AgreeingEngine(NIOSSHEngine()).connect(
                 to: hop(port: server.port, credential: .privateKey(try decodedKey("ed25519"))), forwardingTo: target)
         }
         #expect(message == "SSH: the server did not accept the private key for tester")
@@ -457,7 +478,7 @@ struct NIOSSHEngineTests {
     @Test func aChangedHostKeyIsRefusedAndNeverRetriedElsewhere() async throws {
         let knownHosts = makeIsolatedKnownHosts()
         let first = try await LoopbackSSHServer.start()
-        let transport = try await NIOSSHEngine().connect(
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(
             to: hop(port: first.port, knownHosts: knownHosts), forwardingTo: target)
         await transport.close()
         let recorded = try #require(knownHosts.storedKey(host: "127.0.0.1", port: first.port))
@@ -470,7 +491,7 @@ struct NIOSSHEngineTests {
         // The pin of the first server, moved to the second server's port.
         knownHosts.trust(host: "127.0.0.1", port: other.port, fingerprint: recorded.fingerprint)
         do {
-            _ = try await NIOSSHEngine(fallback: fallback).connect(
+            _ = try await AgreeingEngine(NIOSSHEngine(fallback: fallback)).connect(
                 to: hop(port: other.port, credential: .privateKey(try decodedKey("ed25519")), knownHosts: knownHosts),
                 forwardingTo: target)
             Issue.record("connected to a server with a changed host key")
@@ -491,7 +512,7 @@ struct NIOSSHEngineTests {
         let fallback = RecordingFallback()
         let knownHosts = makeIsolatedKnownHosts()
         await #expect(throws: RecordingFallback.Reached.self) {
-            _ = try await NIOSSHEngine(fallback: fallback).connect(
+            _ = try await AgreeingEngine(NIOSSHEngine(fallback: fallback)).connect(
                 to: hop(port: server.port, credential: .privateKey(try decodedKey("ed25519")), knownHosts: knownHosts),
                 forwardingTo: target)
         }
@@ -505,7 +526,7 @@ struct NIOSSHEngineTests {
         let server = try await ScriptedServer(sending: ScriptedServer.rsaOnlyHandshake())
         defer { Task { await server.close() } }
         let message = await connectionFailure {
-            _ = try await NIOSSHEngine().connect(
+            _ = try await AgreeingEngine(NIOSSHEngine()).connect(
                 to: hop(port: server.port, credential: .privateKey(try decodedKey("ed25519"))), forwardingTo: target)
         }
         #expect(message?.hasSuffix("this build does not include berrydb-ssh-supervisor.") == true,
@@ -517,7 +538,7 @@ struct NIOSSHEngineTests {
         defer { Task { await server.close() } }
         let fallback = RecordingFallback()
         let message = await connectionFailure {
-            _ = try await NIOSSHEngine(fallback: fallback).connect(to: hop(port: server.port), forwardingTo: target)
+            _ = try await AgreeingEngine(NIOSSHEngine(fallback: fallback)).connect(to: hop(port: server.port), forwardingTo: target)
         }
         #expect(message?.hasPrefix(
             "SSH: 127.0.0.1 offers no key exchange, host key or cipher algorithm the built-in SSH supports") == true,
@@ -532,7 +553,7 @@ struct NIOSSHEngineTests {
         let server = try await ScriptedServer(sending: [])
         defer { Task { await server.close() } }
         let message = await connectionFailure {
-            _ = try await NIOSSHEngine(loginTimeout: .milliseconds(300)).connect(
+            _ = try await AgreeingEngine(NIOSSHEngine(loginTimeout: .milliseconds(300))).connect(
                 to: hop(port: server.port), forwardingTo: target)
         }
         #expect(message == "SSH: 127.0.0.1:\(server.port) did not complete the SSH handshake and sign-in in time")
@@ -553,7 +574,7 @@ struct NIOSSHEngineTests {
         let server = try await ScriptedServer(sending: bytes, thenClose: true)
         defer { Task { await server.close() } }
         let message = await connectionFailure {
-            _ = try await NIOSSHEngine(loginTimeout: .seconds(20)).connect(
+            _ = try await AgreeingEngine(NIOSSHEngine(loginTimeout: .seconds(20))).connect(
                 to: hop(port: server.port), forwardingTo: target)
         }
         #expect(message == "SSH: 127.0.0.1:\(server.port) closed the connection before the sign-in completed")
@@ -564,7 +585,7 @@ struct NIOSSHEngineTests {
         let port = server.port
         await server.close()
         let message = await connectionFailure {
-            _ = try await NIOSSHEngine().connect(to: hop(port: port), forwardingTo: target)
+            _ = try await AgreeingEngine(NIOSSHEngine()).connect(to: hop(port: port), forwardingTo: target)
         }
         #expect(message?.hasPrefix("SSH: ") == true, "got \(String(describing: message))")
     }
@@ -590,7 +611,7 @@ struct NIOSSHEngineTests {
             }
         }
         let keepAlive = SSHKeepAlive(interval: .milliseconds(100), maxMissed: 10)
-        let transport = try await NIOSSHEngine().connect(
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(
             to: hop(port: server.port, keepAlive: keepAlive), forwardingTo: target)
         let ended = NIOLockedValueBox(0)
         transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
@@ -609,6 +630,91 @@ struct NIOSSHEngineTests {
         #expect(ended.withLockedValue { $0 } == 1)
     }
 
+    /// A probe does not wait for the keepalives, here an hour apart: a
+    /// server that answers keeps its connection, and one that does not loses
+    /// it within the probe's limit.
+    @Test func aProbeEndsOnlyAConnectionWhoseServerIsGone() async throws {
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let server = try await LoopbackSSHServer.start(group: group)
+        defer {
+            Task {
+                await server.close()
+                try? await group.shutdownGracefully()
+            }
+        }
+        let keepAlive = SSHKeepAlive(interval: .seconds(3600), maxMissed: 3, probeLimit: .seconds(2))
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(
+            to: hop(port: server.port, keepAlive: keepAlive), forwardingTo: target)
+        transport.probe()
+        try await waitUntil { server.cancelForwardRequests == 1 }
+        #expect(server.cancelForwardRequests == 1)
+        #expect(transport.isConnected)
+
+        await server.stopResponding()
+        // The answer to the first probe can still arrive after the next one,
+        // so ask again, but not before that one has had its time.
+        var asked = ContinuousClock.now
+        transport.probe()
+        try await waitUntil {
+            if ContinuousClock.now - asked > .seconds(4) {
+                asked = .now
+                transport.probe()
+            }
+            return !transport.isConnected
+        }
+        #expect(!transport.isConnected)
+        #expect(transport.endReason == .keepAliveUnanswered)
+        await transport.close()
+    }
+
+    /// Whoever takes over the server's address while the tunnel is down gets
+    /// no sign-in: the host key is checked first, and the tries stop there.
+    @Test func aServerWithAnotherKeyAfterADropGetsNoSignIn() async throws {
+        let server = try await LoopbackSSHServer.start()
+        let knownHosts = makeIsolatedKnownHosts()
+        let ssh = SSHConfig(
+            host: "127.0.0.1", port: server.port, username: LoopbackSSHServer.username,
+            password: LoopbackSSHServer.password, acceptsNewHostKeys: true)
+        let tunnel = try await SSHTunnel.open(
+            ssh, targetHost: target.host, targetPort: target.port, knownHosts: knownHosts)
+        let pinned = knownHosts.storedFingerprint(host: "127.0.0.1", port: server.port)
+        await server.close()
+        let impostor = try await LoopbackSSHServer.start(port: server.port)
+        defer { Task { await impostor.close() } }
+
+        var last = tunnel.status
+        for await status in tunnel.statuses() {
+            last = status
+            if status.phase == .stopped(.refused) { break }
+        }
+        #expect(last.phase == .stopped(.refused))
+        #expect(impostor.signInRequests == 0)
+        #expect(knownHosts.storedFingerprint(host: "127.0.0.1", port: server.port) == pinned)
+        await tunnel.close()
+    }
+
+    /// Two databases behind one SSH server share its connection, which ends
+    /// with the last of them.
+    @Test func aSecondTunnelToTheSameServerNeedsNoSignIn() async throws {
+        let server = try await LoopbackSSHServer.start()
+        defer { Task { await server.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let ssh = SSHConfig(
+            host: "127.0.0.1", port: server.port, username: LoopbackSSHServer.username,
+            password: LoopbackSSHServer.password, acceptsNewHostKeys: true)
+        let first = try await SSHTunnel.open(ssh, targetHost: "one.internal", targetPort: 1, knownHosts: knownHosts)
+        let signIns = server.signInRequests
+        let second = try await SSHTunnel.open(ssh, targetHost: "two.internal", targetPort: 2, knownHosts: knownHosts)
+        #expect(server.signInRequests == signIns)
+        #expect(server.openConnections == 1)
+
+        await first.close()
+        #expect(second.isConnected)
+        await second.close()
+        try await waitUntil { server.openConnections == 0 }
+        #expect(server.openConnections == 0)
+    }
+
     /// `localhost` names ::1 and 127.0.0.1, and the server listens on IPv4
     /// only. The bootstrap's Happy Eyeballs runs the channel initializer for
     /// each address it tries (`HappyEyeballsConnector` in NIOPosix), so the
@@ -617,7 +723,7 @@ struct NIOSSHEngineTests {
     @Test func aNameWithAnAddressNobodyListensOnSignsInThroughTheOther() async throws {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
-        let transport = try await NIOSSHEngine().connect(
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(
             to: hop(host: "localhost", port: server.port), forwardingTo: target)
         #expect(transport.isConnected)
         await transport.close()
@@ -687,7 +793,7 @@ struct NIOSSHEngineTests {
     @Test func aBrokenStreamAfterSignInEndsTheConnection() async throws {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
-        let transport = try await NIOSSHEngine().connect(to: hop(port: server.port), forwardingTo: target)
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(to: hop(port: server.port), forwardingTo: target)
         let ended = NIOLockedValueBox(0)
         transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
 
@@ -705,7 +811,7 @@ struct NIOSSHEngineTests {
     @Test func aChannelTheServerOpensIsRefused() async throws {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
-        let transport = try await NIOSSHEngine().connect(to: hop(port: server.port), forwardingTo: target)
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(to: hop(port: server.port), forwardingTo: target)
         await #expect(throws: NIOSSHError.self) {
             try await server.openSessionChannelTowardClient()
         }
@@ -716,7 +822,7 @@ struct NIOSSHEngineTests {
     @Test func closeEndsTheConnectionAndSignalsOnce() async throws {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
-        let transport = try await NIOSSHEngine().connect(to: hop(port: server.port), forwardingTo: target)
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(to: hop(port: server.port), forwardingTo: target)
         let ended = NIOLockedValueBox(0)
         transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
         await transport.close()
@@ -777,10 +883,45 @@ struct NIOSSHJumpHostTests {
         hop(host: "final.internal", port: 22, credential: credential, knownHosts: knownHosts)
     }
 
+    /// Each new server of a route is asked about by its own name, and
+    /// nothing is signed in to beyond the servers agreed to.
+    @Test func eachNewServerOfARouteIsAskedAboutInTurn() async throws {
+        let chain = try await Chain.start()
+        defer { Task { await chain.close() } }
+        let knownHosts = makeIsolatedKnownHosts()
+        let servers = [chain.edge, chain.middle, chain.final]
+        for (index, expected) in ["127.0.0.1:\(chain.edge.port)", "middle.internal:22", "final.internal:22"].enumerated() {
+            do {
+                _ = try await NIOSSHEngine().connect(
+                    through: jumps(chain, knownHosts: knownHosts), to: finalHop(knownHosts: knownHosts),
+                    forwardingTo: target)
+                Issue.record("connected through a server nobody agreed to")
+            } catch let DriverError.sshHostKeyUnknown(host, port, _, fingerprint, _) {
+                #expect("\(host):\(port)" == expected)
+                #expect(fingerprint == KnownHostsStore.fingerprint(of: servers[index].hostKey.publicKey))
+                #expect(servers[index...].allSatisfy { $0.signInRequests == 0 })
+                knownHosts.trust(host: host, port: port, fingerprint: fingerprint)
+            }
+        }
+        let transport = try await NIOSSHEngine().connect(
+            through: jumps(chain, knownHosts: knownHosts), to: finalHop(knownHosts: knownHosts), forwardingTo: target)
+        #expect(transport.algorithms.map(\.server)
+            == ["127.0.0.1:\(chain.edge.port)", "middle.internal:22", "final.internal:22"])
+        await transport.close()
+    }
+
     @Test func twoJumpHostsReachTheTargetAndEachHostKeyIsPinnedOnItsOwn() async throws {
         let chain = try await Chain.start()
         defer { Task { await chain.close() } }
         let knownHosts = makeIsolatedKnownHosts()
+        // Agreed to beforehand, so that one connect opens each channel once.
+        for (host, port, server) in [
+            ("127.0.0.1", chain.edge.port, chain.edge), ("middle.internal", 22, chain.middle),
+            ("final.internal", 22, chain.final),
+        ] {
+            let fingerprint = try #require(KnownHostsStore.fingerprint(of: server.hostKey.publicKey))
+            knownHosts.trust(host: host, port: port, fingerprint: fingerprint)
+        }
         let tunnel = try await SSHTunnel.open(
             jumps: jumps(chain, knownHosts: knownHosts), hop: finalHop(knownHosts: knownHosts),
             targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
@@ -809,7 +950,7 @@ struct NIOSSHJumpHostTests {
         let knownHosts = makeIsolatedKnownHosts()
         let tunnel = try await SSHTunnel.open(
             jumps: jumps(chain, knownHosts: knownHosts), hop: finalHop(knownHosts: knownHosts),
-            targetHost: target.host, targetPort: target.port, engine: NIOSSHEngine())
+            targetHost: target.host, targetPort: target.port, engine: AgreeingEngine(NIOSSHEngine()))
         let payload = String(repeating: "0123456789abcdef", count: 512 * 1024)
         _ = try await readToEndThenReply(port: tunnel.localPort, reply: payload)
         try await waitUntil { chain.final.receivedData.utf8.count == payload.utf8.count }
@@ -822,7 +963,7 @@ struct NIOSSHJumpHostTests {
         let chain = try await Chain.start(authorizedKeys: [try NIOSSHEngine.signingKey(key).publicKey])
         defer { Task { await chain.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let transport = try await NIOSSHEngine().connect(
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(
             through: jumps(chain, credential: .privateKey(key), knownHosts: knownHosts),
             to: finalHop(credential: .privateKey(key), knownHosts: knownHosts), forwardingTo: target)
         #expect(transport.isConnected)
@@ -834,7 +975,7 @@ struct NIOSSHJumpHostTests {
         defer { Task { await chain.close() } }
         let knownHosts = makeIsolatedKnownHosts()
         let message = await connectionFailure {
-            _ = try await NIOSSHEngine().connect(
+            _ = try await AgreeingEngine(NIOSSHEngine()).connect(
                 through: jumps(chain, knownHosts: knownHosts),
                 to: finalHop(credential: .password("wrong"), knownHosts: knownHosts), forwardingTo: target)
         }
@@ -851,7 +992,7 @@ struct NIOSSHJumpHostTests {
         defer { Task { await chain.close() } }
         let knownHosts = makeIsolatedKnownHosts()
         let message = await connectionFailure {
-            _ = try await NIOSSHEngine().connect(
+            _ = try await AgreeingEngine(NIOSSHEngine()).connect(
                 through: jumps(chain, knownHosts: knownHosts), to: finalHop(knownHosts: knownHosts),
                 forwardingTo: target)
         }
@@ -884,7 +1025,7 @@ struct NIOSSHJumpHostTests {
         let edge = try await LoopbackSSHServer.start(unansweredRoutes: ["middle.internal:22": .seconds(5)])
         defer { Task { await edge.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let engine = NIOSSHEngine(connectTimeout: .seconds(2), loginTimeout: .minutes(10))
+        let engine = AgreeingEngine(NIOSSHEngine(connectTimeout: .seconds(2), loginTimeout: .minutes(10)))
         let first = hop(port: edge.port, knownHosts: knownHosts)
         let middle = hop(host: "middle.internal", port: 22, knownHosts: knownHosts)
         let message = await connectionFailure {
@@ -912,7 +1053,7 @@ struct NIOSSHJumpHostTests {
         await unused.close()
         let knownHosts = makeIsolatedKnownHosts()
         let message = await connectionFailure {
-            _ = try await NIOSSHEngine().connect(
+            _ = try await AgreeingEngine(NIOSSHEngine()).connect(
                 through: [hop(port: closedPort, knownHosts: knownHosts)],
                 to: hop(host: "fe80::1%en0", port: 22, knownHosts: knownHosts), forwardingTo: target)
         }
@@ -929,7 +1070,7 @@ struct NIOSSHJumpHostTests {
         let other = try #require(KnownHostsStore.fingerprint(of: NIOSSHPrivateKey(ed25519Key: .init()).publicKey))
         knownHosts.trust(host: "middle.internal", port: 22, fingerprint: other)
         do {
-            _ = try await NIOSSHEngine().connect(
+            _ = try await AgreeingEngine(NIOSSHEngine()).connect(
                 through: jumps(chain, knownHosts: knownHosts), to: finalHop(knownHosts: knownHosts),
                 forwardingTo: target)
             Issue.record("connected through a changed host key")
@@ -958,7 +1099,7 @@ struct NIOSSHJumpHostTests {
         let fallback = RecordingFallback()
         let knownHosts = makeIsolatedKnownHosts()
         await #expect(throws: RecordingFallback.Reached.self) {
-            _ = try await NIOSSHEngine(fallback: fallback).connect(
+            _ = try await AgreeingEngine(NIOSSHEngine(fallback: fallback)).connect(
                 through: [hop(port: edge.port, credential: .privateKey(key), knownHosts: knownHosts)],
                 to: hop(host: "legacy.internal", port: 22, credential: .privateKey(key), knownHosts: knownHosts),
                 forwardingTo: target)
@@ -979,7 +1120,7 @@ struct NIOSSHJumpHostTests {
         let fallback = RecordingFallback()
         let knownHosts = makeIsolatedKnownHosts()
         let message = await connectionFailure {
-            _ = try await NIOSSHEngine(fallback: fallback).connect(
+            _ = try await AgreeingEngine(NIOSSHEngine(fallback: fallback)).connect(
                 through: [hop(port: edge.port, knownHosts: knownHosts)],
                 to: hop(host: "legacy.internal", port: 22, credential: .privateKey(key), knownHosts: knownHosts),
                 forwardingTo: target)
@@ -996,7 +1137,7 @@ struct NIOSSHJumpHostTests {
         let chain = try await Chain.start()
         defer { Task { await chain.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let transport = try await NIOSSHEngine().connect(
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(
             through: jumps(chain, knownHosts: knownHosts), to: finalHop(knownHosts: knownHosts), forwardingTo: target)
         let ended = NIOLockedValueBox(0)
         transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
@@ -1014,7 +1155,7 @@ struct NIOSSHJumpHostTests {
         let chain = try await Chain.start()
         defer { Task { await chain.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let transport = try await NIOSSHEngine().connect(
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(
             through: jumps(chain, knownHosts: knownHosts), to: finalHop(knownHosts: knownHosts), forwardingTo: target)
         let ended = NIOLockedValueBox(0)
         transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
@@ -1030,7 +1171,7 @@ struct NIOSSHJumpHostTests {
         let chain = try await Chain.start()
         defer { Task { await chain.close() } }
         let knownHosts = makeIsolatedKnownHosts()
-        let transport = try await NIOSSHEngine().connect(
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(
             through: jumps(chain, knownHosts: knownHosts), to: finalHop(knownHosts: knownHosts), forwardingTo: target)
         let ended = NIOLockedValueBox(0)
         transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
@@ -1078,7 +1219,7 @@ struct NIOSSHJumpHostTests {
         // edge's connection has quiet intervals.
         let edgeKeepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 25)
         let innerKeepAlive = SSHKeepAlive(interval: .seconds(1), maxMissed: 5)
-        let transport = try await NIOSSHEngine().connect(
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(
             through: [
                 hop(port: chain.edge.port, knownHosts: knownHosts, keepAlive: edgeKeepAlive),
                 hop(host: "middle.internal", port: 22, knownHosts: knownHosts, keepAlive: innerKeepAlive),

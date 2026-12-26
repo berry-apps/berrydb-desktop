@@ -68,7 +68,7 @@ extension WorkspaceViewModel {
     }
 
     /// Whether nothing would tell the app of a change to the tables any more.
-    var isConnectionLost: Bool { session == nil || tunnelEnd != nil }
+    var isConnectionLost: Bool { session == nil || tunnelWatch.map { $0.state != .connected } == true }
 
     func openDiagram(of table: SchemaObject) { openDiagram(.table(table)) }
 

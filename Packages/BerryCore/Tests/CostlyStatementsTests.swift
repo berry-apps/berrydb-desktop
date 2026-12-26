@@ -271,8 +271,21 @@ struct CostlyStatementsTests {
         (.postgres, "SELECT version()"), (.postgres, "SET application_name = $1"), (.postgres, "EXPLAIN (FORMAT JSON) SELECT * FROM orders"),
         (.postgres, "WITH a AS (SELECT oid FROM pg_class) SELECT * FROM a, pg_index i"),
         (.mysql, "SELECT `TABLE_NAME` FROM `information_schema`.`TABLES`"), (.mysql, "SHOW VARIABLES LIKE ?"),
-        (.sqlserver, "SELECT name FROM [shop].sys.objects WHERE type = ?"),
+        (.sqlserver, "SELECT name FROM [shop].sys.objects WHERE type = ?"), (.sqlserver, "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES"),
+        (.postgres, "SELECT relname FROM \"pg_catalog\".\"pg_class\""), (.postgres, "SELECT numbackends FROM pg_stat_database"),
         (.mysql, "SET STATEMENT `max_statement_time` = ? FOR SELECT `a` FROM `information_schema`.`TABLES`"),
+        (.postgres, "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = $1 AND (state = $2 OR length(query) > $3)"),
+        (.postgres, "SELECT * FROM ((SELECT oid FROM pg_class) UNION (VALUES ($1), ($2))) a, (pg_type t JOIN pg_enum e ON e.enumtypid = t.oid)"),
+        (.postgres, "SELECT s.name::text, current_setting($1) FROM (SELECT $2) one LEFT JOIN unnest(current_schemas($3)) WITH ORDINALITY s(name, position) ON $4"),
+        (.postgres, "SELECT count(*) FROM generate_series($1, $2) AS place WHERE ($3::numeric ^ -place)::money <> $4::money"),
+        (.postgres, "SELECT (WITH RECURSIVE base(oid, next) AS (SELECT b.oid, b.typbasetype FROM pg_type b) SELECT base.oid FROM base) FROM pg_class"),
+        (.mysql, "SELECT `LAST_INSERT_ID` ( )"), (.postgres, "RESET search_path"), (.mysql, "SET NAMES utf8mb4"),
+        (.mysql, "SET `time_zone` = COALESCE ( @`berry_time_zone` , @@SESSION . `time_zone` )"),
+        (.mysql, "SET STATEMENT `max_statement_time` = ? FOR SHOW TABLES"),
+        (.mysql, "SELECT ? AS `off` FROM DUAL WHERE @@`performance_schema` = ?"),
+        (.mysql, "SELECT (SELECT COUNT(*) FROM (SELECT CAST(? AS DATETIME(?)) AS `moment`) AS `shown` WHERE `moment` IN (`FROM_UNIXTIME`(`UNIX_TIMESTAMP`(`moment`) - ?)))"),
+        (.sqlserver, "SELECT CONVERT(nvarchar(?), DB_NAME()), CASE WHEN IS_SRVROLEMEMBER(?) = ? OR USER_ID() = ? THEN ? ELSE ? END"),
+        (.sqlserver, "SELECT id FROM (VALUES (OBJECT_ID(?))) v(id) WHERE id IS NOT NULL"),
     ])
     func statementsAboutTheServerItselfAreItsOwn(driver: DriverID, text: String) {
         #expect(ListedStatementText.isSystem(text, driver: driver), "\(text)")
@@ -300,16 +313,34 @@ struct CostlyStatementsTests {
         (DriverID.postgres, "BEGIN READ ONLY"), (.postgres, "SAVEPOINT berrydb_state"), (.postgres, "RELEASE SAVEPOINT berrydb_columns"),
         (.postgres, "ROLLBACK TO SAVEPOINT berrydb_plan_0a1b2c3d"), (.postgres, "DEALLOCATE berrydb_plan_0a1b2c3d"),
         (.mysql, "START TRANSACTION READ ONLY"), (.mysql, "SAVEPOINT `berrydb_state`"),
+        (.mysql, "COMMIT AND NO CHAIN NO RELEASE"), (.mysql, "ROLLBACK AND NO CHAIN NO RELEASE"),
+        (.mysql, "PREPARE `berrydb_plan` FROM @`berrydb_statement`"), (.mysql, "EXECUTE `berrydb_plan` USING @`berrydb_value_1`"),
+        (.mysql, "DEALLOCATE PREPARE `berrydb_plan`"), (.mysql, "KILL QUERY ?"), (.mysql, "DO ?"),
+        (.postgres, "SELECT pg_cancel_backend($1)"),
+        (.postgres, "SELECT * FROM (SELECT * FROM orders WHERE id = $1\n) AS berrydb_rows LIMIT $2"),
     ])
     func theTransactionsBerryDBReadsInAreItsOwn(driver: DriverID, text: String) {
         #expect(ListedStatementText.isSystem(text, driver: driver), "\(text)")
     }
 
-    /// Any client sends these.
+    /// PostgreSQL counts no work for these, whoever sends them, and from 17 on
+    /// it does not keep the names in them.
     @Test(arguments: [
-        (DriverID.postgres, "COMMIT"), (.postgres, "ROLLBACK"), (.postgres, "BEGIN"), (.postgres, "SAVEPOINT $1"), (.postgres, "SAVEPOINT s1"),
-        (.postgres, "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY"), (.mysql, "COMMIT"), (.mysql, "ROLLBACK"), (.mysql, "START TRANSACTION"),
-        (.mysql, "SAVEPOINT `s1`"),
+        "BEGIN", "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY", "START TRANSACTION", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT $1",
+        "SAVEPOINT s1", "RELEASE SAVEPOINT $1", "RELEASE $1", "ROLLBACK TO SAVEPOINT $1", "DEALLOCATE $1", "DEALLOCATE ALL",
+    ])
+    func aTransactionOfPostgresHasNoWorkToShow(text: String) {
+        #expect(ListedStatementText.isSystem(text, driver: .postgres), "\(text)")
+    }
+
+    /// Their time can matter, and any client sends them.
+    @Test(arguments: [
+        (DriverID.postgres, "COMMIT PREPARED $1"), (.postgres, "ROLLBACK PREPARED $1"), (.postgres, "PREPARE TRANSACTION $1"),
+        (.mysql, "COMMIT"), (.mysql, "ROLLBACK"), (.mysql, "COMMIT AND CHAIN"), (.mysql, "START TRANSACTION"), (.mysql, "SAVEPOINT `s1`"),
+        (.mysql, "EXECUTE `s1`"), (.mysql, "EXECUTE `berrydb_measured` USING @`berrydb_value_1`"),
+        (.postgres, "PREPARE berrydb_plan_0a1b2c3d AS SELECT * FROM orders WHERE id = $1"), (.mysql, "DO `SLEEP` (?)"),
+        // The statement of the user, with some columns as text.
+        (.postgres, "SELECT id, total::text FROM (SELECT * FROM orders\n) AS berrydb_rows(id, total)"),
     ])
     func theTransactionsOfOthersAreShown(driver: DriverID, text: String) {
         #expect(!ListedStatementText.isSystem(text, driver: driver), "\(text)")
@@ -334,15 +365,37 @@ struct CostlyStatementsTests {
 
     @Test(arguments: [
         (DriverID.postgres, "SELECT * FROM orders"), (.postgres, "SELECT * FROM pg_class c, orders o"),
-        (.postgres, "SELECT EXTRACT(year FROM day) FROM orders"), (.postgres, "SELECT refresh_totals()"),
+        (.postgres, "SELECT EXTRACT(year FROM day) FROM orders"), (.postgres, "SELECT refresh_totals()"), (.postgres, "SELECT shop.version()"),
         (.postgres, "SELECT a FROM pg_class WHERE EXISTS (SELECT 1 FROM orders)"), (.postgres, "EXPLAIN ANALYZE SELECT * FROM orders"),
         (.postgres, "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d"), (.mysql, "UPDATE `mysql`.`user` SET `a` = ?"),
         (.mysql, "SELECT ?, `a` FROM `sys_log`"), (.sqlserver, "SELECT * FROM dbo.sys_orders"),
+        (.postgres, "SELECT count(*) FROM generate_series($1, $2)"), (.mysql, "SELECT `build_report` ( ) FROM DUAL"),
+        (.sqlserver, "SELECT dbo.build_report(?)"), (.postgres, "SELECT (WITH a AS (SELECT oid FROM pg_class) SELECT oid FROM a) FROM orders"),
         (.postgres, "SELECT pg_advisory_lock($1)"), (.postgres, "SELECT pg_sleep($1)"), (.postgres, "SELECT build_report() FROM pg_class"),
         (.postgres, "SELECT pg_advisory_lock(oid::bigint) FROM pg_class"), (.postgres, "SELECT shop.length(relname) FROM pg_class"),
         (.postgres, "WITH a AS (SELECT oid FROM pg_class) SELECT oid, build_report() FROM a"), (.postgres, "SELECT * FROM build_rows($1), pg_class"), (.mysql, "SELECT `build_report` ( )"), (.mysql, "SELECT `GET_LOCK` (...)"),
         (.mysql, "SELECT `build_report` ( ) FROM `information_schema` . `TABLES`"), (.sqlserver, "SELECT dbo.build_report(name) FROM sys.objects"),
         (.sqlserver, "SELECT name FROM sys.objects o JOIN orders (NOLOCK) ON 1 = 1"),
+        (.postgres, "SELECT \"pg_search_documents\".* FROM \"pg_search_documents\" WHERE \"searchable_id\" = $1"),
+        (.postgres, "SELECT * FROM shop.pg_orders"), (.postgres, "SELECT * FROM shop.pg_class"), (.postgres, "SELECT * FROM mysql.orders"),
+        (.postgres, "SELECT * FROM sys.orders"), (.postgres, "SELECT * FROM \"PG_CLASS\""), (.sqlserver, "SELECT * FROM mysql.dbo.orders"),
+        (.sqlserver, "SELECT * FROM sys.dbo.orders"), (.sqlserver, "SELECT * FROM pg_catalog.orders"), (.mysql, "SELECT * FROM `pg_class`"),
+        (.postgres, "SELECT pg_rebuild(oid) FROM pg_class"), (.postgres, "SELECT sys.rebuild(oid) FROM pg_class"),
+        (.postgres, "SELECT query, calls FROM public.pg_stat_statements"),
+        (.mysql, "SET @`total` = `rebuild_totals` ( ? )"), (.mysql, "SET STATEMENT `max_statement_time` = ? FOR CALL `rebuild` ( )"),
+        (.mysql, "SET PASSWORD FOR `app` = ?"), (.postgres, "SET CONSTRAINTS ALL IMMEDIATE"), (.mysql, "RESET BINARY LOGS AND GTIDS"),
+        (.sqlserver, "SELECT NEXT VALUE FOR dbo.order_numbers"), (.mysql, "SELECT NEXT VALUE FOR `order_numbers`"),
+        (.mysql, "SELECT `order_numbers` . `NEXTVAL`"), (.mysql, "SET @a = NEXT VALUE FOR `order_numbers`"),
+        (.postgres, "SELECT nextval($1)"), (.postgres, "SELECT currval(pg_get_serial_sequence($1, $2))"),
+        (.postgres, "EXPLAIN (FORMAT JSON, COSTS true, VERBOSE true, BUFFERS true, ANALYZE) SELECT * FROM orders"),
+        (.postgres, "EXPLAIN ANALYSE SELECT * FROM orders"),
+        (.postgres, "SELECT build_report(place, money) FROM generate_series($1, $2) AS place"),
+        (.mysql, "SELECT * FROM ( `orders` ) WHERE `status` = ?"), (.mysql, "SELECT * FROM ( `information_schema` . `TABLES` , `orders` )"),
+        (.mysql, "SELECT * FROM ( ( SELECT ? ) `a` , `orders` )"), (.mysql, "SELECT * FROM `information_schema` . `TABLES` STRAIGHT_JOIN `orders`"),
+        (.postgres, "SELECT * FROM (orders JOIN lines USING (id))"), (.postgres, "SELECT * FROM (TABLE orders) t"),
+        (.postgres, "SELECT oid FROM pg_class UNION TABLE orders"),
+        (.postgres, "SELECT * FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, orders"),
+        (.postgres, "WITH orders AS (SELECT * FROM orders WHERE id = $1) SELECT count(*) FROM orders"),
         (.mysql, "SET @a = (SELECT MAX(`id`) FROM `orders`)"), (.mysql, "SET STATEMENT `max_statement_time` = ? FOR UPDATE `orders` SET `a` = ?"),
     ])
     func aStatementThatReadsTheUsersTablesIsShown(driver: DriverID, text: String) {

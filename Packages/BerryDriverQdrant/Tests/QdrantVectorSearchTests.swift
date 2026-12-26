@@ -276,4 +276,15 @@ struct QdrantVectorSearchTests {
         #expect(bare?["vector"] == .object([]))
         #expect(try await Server(params: "{}", points: "[]").connection.point(.number(1), in: "docs") == nil)
     }
+
+    @Test func severalPointsAreReadInOneRequest() async throws {
+        let server = try Server(params: Self.plain, points: #"[{"id": 2}, {"id": 1}]"#)
+        let ids: [PointID] = [.number(1), .number(2), .number(.max)]
+        let points = try await server.connection.points(ids, withVectors: false, in: "docs")
+        #expect(points.compactMap { $0["id"] } == [.int(2), .int(1)])
+        #expect(points.allSatisfy { $0["vector"] == nil })
+        #expect(server.paths == ["/collections/docs/points"])
+        #expect(try server.body()["with_vector"] as? Bool == false)
+        #expect(try #require(server.bodies.last).contains("\"ids\":[1,2,18446744073709551615]"))
+    }
 }

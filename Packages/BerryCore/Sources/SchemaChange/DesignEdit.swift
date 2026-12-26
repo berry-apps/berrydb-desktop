@@ -398,7 +398,7 @@ extension TableDesign {
         let known = Set(original.indexes.map(\.id))
         // One whose build did not end is not the index that is to be added.
         adopt(\.id, in: &table.indexes, from: [original.indexes, edited.indexes]) { one, other in
-            one.name == other.name && (known.contains(one.id) || other.extras?.contains(TableRules.Index.incomplete) != true)
+            one.name == other.name && (known.contains(one.id) || !other.isIncomplete)
         }
         adopt(\.id, in: &table.foreignKeys, from: [original.foreignKeys, edited.foreignKeys]) { one, other in
             if let name = one.constraintName, let otherName = other.constraintName { return name == otherName }

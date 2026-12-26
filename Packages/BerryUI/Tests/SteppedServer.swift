@@ -1,12 +1,13 @@
 import BerryDriverKit
 import BerryDriverMySQL
+import BerryDriverPostgres
 import Foundation
 import os
 
 @testable import BerryCore
 @testable import BerryUI
 
-/// A MySQL server in memory that keeps each schema statement that ran, as the
+/// A MySQL or PostgreSQL server in memory that keeps each schema statement that ran, as the
 /// real one does. A test says what its tables are after each of them, and
 /// which one fails.
 actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
@@ -28,6 +29,9 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
     /// The checks of its tables by their names, at first and after each
     /// statement. Nil for a server that does not tell them.
     fileprivate nonisolated let checks: [[String: [TableCheck]]]?
+    private nonisolated let driver: DriverID
+    /// The indexes whose build did not end, by their names.
+    fileprivate nonisolated let incompleteIndexes: Set<String>
     private var failure: Failure?
     private(set) var sent: [String] = []
     private var applied = 0
@@ -38,12 +42,15 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
     private var held: [CheckedContinuation<Void, Never>] = []
 
     init(
-        _ steps: [[TableDetail]], keys: [ForeignKeyConstraint] = [], checks: [[String: [TableCheck]]]? = nil, failure: Failure? = nil
+        _ steps: [[TableDetail]], keys: [ForeignKeyConstraint] = [], checks: [[String: [TableCheck]]]? = nil, failure: Failure? = nil,
+        driver: DriverID = .mysql, incompleteIndexes: Set<String> = []
     ) {
         self.steps = steps
         self.keys = keys
         self.checks = checks
         self.failure = failure
+        self.driver = driver
+        self.incompleteIndexes = incompleteIndexes
         let (name, server) = (id.uuidString, self)
         Self.servers.withLock { $0[name] = server }
     }
@@ -59,6 +66,10 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
             Task {
                 do {
                     try await self.run(sql)
+                    if sql == OnlineSchemaChange.mysql.waitQuery { continuation.yield(.rows([[.int(50)]])) }
+                    if sql == OnlineSchemaChange.postgres.waitQuery { continuation.yield(.rows([[.text("0")]])) }
+                    let isAsked = sql.contains("indisvalid") && self.incompleteIndexes.contains { sql.contains("'\($0)'") }
+                    if isAsked { continuation.yield(.rows([[.bool(false)]])) }
                     continuation.yield(.complete(QueryStats(rowsAffected: 0, duration: .zero)))
                     continuation.finish()
                 } catch {
@@ -135,7 +146,7 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
 
     nonisolated var introspector: any Introspector {
         let plain = SteppedIntrospector(server: self)
-        return checks == nil ? plain : CheckedIntrospector(plain: plain)
+        return checks == nil && incompleteIndexes.isEmpty ? plain : CheckedIntrospector(plain: plain)
     }
     nonisolated func introspector(in database: String) -> any Introspector { introspector }
     nonisolated func cancelCurrentQuery() {}
@@ -153,9 +164,10 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
     func workspace() async throws -> WorkspaceViewModel {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         vm.intelligenceEntitled = false
+        let dialect: any SQLDialect = driver == .postgres ? PostgresDialect() : MySQLDialect()
         let session = Session(
-            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .mysql, name: id.uuidString, database: "shop"),
-            connection: self, capabilities: MySQLDriver.capabilities, dialect: MySQLDialect(), driverDisplayName: "MySQL",
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: id.uuidString, database: "shop"),
+            connection: self, capabilities: MySQLDriver.capabilities, dialect: dialect, driverDisplayName: "Stepped",
             tunnel: nil, recordHistory: false
         )
         vm.diagramConnections = MetadataConnections(purpose: .diagram, driverType: { _ in SteppedDriver.self })
@@ -203,14 +215,24 @@ private struct SteppedIntrospector: Introspector {
     func ddl(of object: SchemaObject) async throws -> String { throw DriverError.unsupported("not scripted") }
 }
 
-/// Also tells the checks.
+/// Also tells the checks, and which indexes are incomplete.
 private struct CheckedIntrospector: TableCheckReading {
     let plain: SteppedIntrospector
 
     var hasUniqueConstraints: Bool { false }
 
     func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
-        Dictionary(refs.map { ($0, TableRules()) }, uniquingKeysWith: { first, _ in first })
+        var found: [TableRef: TableRules] = [:]
+        for ref in refs {
+            var rules = TableRules()
+            rules.indexes = try await plain.tableDetail(ref).indexes.map { index in
+                var rule = TableRules.Index(name: index.name, method: nil, isUnique: index.isUnique)
+                if plain.server.incompleteIndexes.contains(index.name) { rule.isValid = false }
+                return rule
+            }
+            found[ref] = rules
+        }
+        return found
     }
 
     func checks(of table: TableRef, in rules: TableRules) async throws -> [TableCheck]? { try await plain.server.checks(of: table) }

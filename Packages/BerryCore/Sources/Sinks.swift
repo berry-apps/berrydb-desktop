@@ -81,8 +81,10 @@ public protocol QueryHistorySink: Sendable {
     /// undid is not told.
     func transactionEnded(sessionID: UUID, isSaved: Bool)
     /// The transaction left open by statements of the session can have been
-    /// saved or undone, and nothing tells which: the COMMIT got no answer. A
-    /// sink that passes statements on has to pass this on too.
+    /// saved or undone, and nothing tells which: the COMMIT got no answer, or
+    /// the connection was lost. The session can go on with another connection,
+    /// so a later end that is told says nothing about these statements. A sink
+    /// that passes statements on has to pass this on too.
     func transactionEndedUnknown(sessionID: UUID)
 }
 

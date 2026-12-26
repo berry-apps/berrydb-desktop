@@ -26,12 +26,12 @@ struct SwiftNIOSSHBehaviourTests {
     @Test func anEOFAfterTheServersIsAccepted() async throws {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
-        let transport = try await NIOSSHEngine().connect(to: hop(port: server.port), forwardingTo: target)
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(to: hop(port: server.port), forwardingTo: target)
         let outputClosed = NIOLockedValueBox<Result<Void, any Error>?>(nil)
         let failures = NIOLockedValueBox([String]())
         // The stand-in target sends its greeting and its CHANNEL_EOF as the
         // channel opens; the client's own EOF follows the server's.
-        try await transport.openChannel { channel in
+        try await transport.openChannel(to: target) { channel in
             channel.eventLoop.makeCompletedFuture {
                 try channel.pipeline.syncOperations.addHandler(
                     EOFAfterThePeers(outputClosed: outputClosed, failures: failures))
@@ -52,7 +52,7 @@ struct SwiftNIOSSHBehaviourTests {
         let configuration = SSHClientConfiguration(
             userAuthDelegate: SingleOfferAuthentication(
                 username: LoopbackSSHServer.username, offer: .password(.init(password: LoopbackSSHServer.password))),
-            serverAuthDelegate: TOFUHostKeyValidator(store: makeIsolatedKnownHosts(), host: "bastion", port: 22))
+            serverAuthDelegate: PinnedHostKeyValidator(store: makeIsolatedKnownHosts(), host: "bastion", port: 22))
         let channel = EmbeddedChannel()
         try channel.pipeline.syncOperations.addHandlers([
             NIOSSHHandler(role: .client(configuration), allocator: channel.allocator, inboundChildChannelInitializer: nil),
@@ -74,9 +74,9 @@ struct SwiftNIOSSHBehaviourTests {
     @Test func aCloseWithAWriteQueuedCompletesAndSoDoesTheNextOne() async throws {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
-        let transport = try await NIOSSHEngine().connect(to: hop(port: server.port), forwardingTo: target)
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(to: hop(port: server.port), forwardingTo: target)
         let child = NIOLockedValueBox<Channel?>(nil)
-        try await transport.openChannel { channel in
+        try await transport.openChannel(to: target) { channel in
             child.withLockedValue { $0 = channel }
             return channel.eventLoop.makeSucceededVoidFuture()
         }
@@ -107,9 +107,9 @@ struct SwiftNIOSSHBehaviourTests {
     @Test func aChannelCreatedWhileTheConnectionIsNotWritableNeverBecomesWritable() async throws {
         let server = try await LoopbackSSHServer.start()
         defer { Task { await server.close() } }
-        let transport = try await NIOSSHEngine().connect(to: hop(port: server.port), forwardingTo: target)
+        let transport = try await AgreeingEngine(NIOSSHEngine()).connect(to: hop(port: server.port), forwardingTo: target)
         let first = NIOLockedValueBox<Channel?>(nil)
-        try await transport.openChannel { channel in
+        try await transport.openChannel(to: target) { channel in
             first.withLockedValue { $0 = channel }
             return channel.eventLoop.makeSucceededVoidFuture()
         }

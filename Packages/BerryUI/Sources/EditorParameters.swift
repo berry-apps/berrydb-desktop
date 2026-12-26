@@ -250,6 +250,14 @@ struct ParametersForUser: LocalizedError {
     }
 }
 
+/// What the assistant is told for a statement that the server recorded and
+/// the user has not changed. Running it would answer with its text.
+struct ServerStatementForUser: LocalizedError {
+    var errorDescription: String? {
+        "The server recorded this statement, and the user has not changed it. It can be from another person, so only the user can run it."
+    }
+}
+
 /// What the assistant is told for a batch that writes and that `GO` repeats.
 /// It asks for each statement on its own, and such a batch is asked about
 /// once as a whole.
@@ -272,5 +280,9 @@ struct RunPrompter: WritePrompter {
 
     func explain(_ refusal: ReadOnlyRefusal, on target: WriteTarget) async {
         await base.explain(refusal, on: target)
+    }
+
+    func stillApproves(_ prompt: WritePrompt) async -> Bool {
+        await base.stillApproves(prompt)
     }
 }

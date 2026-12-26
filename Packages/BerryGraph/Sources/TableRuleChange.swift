@@ -70,14 +70,15 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         readsBackslashes: Bool = false, nameCase: NameCase = .counts,
         folded: @escaping (String) -> String = { $0.lowercased() }
     ) -> [TableRuleChange] {
+        let hidden = Set((old.unknown ?? []) + (new.unknown ?? []))
         func constraints(_ rules: TableRules, _ names: ServerNames) -> [Item] {
-            rules.constraints.map { Item($0).named(names.constraints, tellsOff: validity) }
+            rules.constraints.filter { $0.kind != .check || !hidden.contains("checks") }
+                .map { Item($0).named(names.constraints, tellsOff: validity) }
         }
         func indexes(_ rules: TableRules, _ names: ServerNames) -> [Item] {
             rules.indexes.map { Item($0, validity: validity).named(names.constraints, tellsOff: validity) }
         }
         func keys(_ rules: TableRules, _ names: ServerNames) -> [Item] { rules.foreignKeys.map { Item($0).named(names.foreignKeys, tellsOff: validity) } }
-        let hidden = Set((old.unknown ?? []) + (new.unknown ?? []))
         var changes: [TableRuleChange] = []
         if !hidden.contains("constraints") {
             changes += compare(constraints(old, made.old), constraints(new, made.new), names: names, nameCase, folded)
@@ -110,10 +111,18 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
 
     /// The same change without the text of checks, view queries, expressions
     /// and index conditions, which can say more of a business than names and
-    /// types. That they differ is still told.
+    /// types. That they differ is still told. What may be given is decided as
+    /// in `TableRules.withoutTexts`.
     public var withoutTexts: TableRuleChange {
+        let isKey = part == .primaryKey || part == .unique
+        func holdsText(_ fact: Fact) -> Bool {
+            let values = [fact.before, fact.after].compactMap { $0 }
+            if fact.name == "properties" { return values.contains { TableRules.holdsText(property: $0) } }
+            if isKey, fact.name == "definition" { return !values.allSatisfy(TableRules.isPlain) }
+            return fact.holdsExpression || Self.texts.contains(fact.name)
+        }
         let facts = facts.map { fact in
-            guard fact.holdsExpression || Self.texts.contains(fact.name) else { return fact }
+            guard holdsText(fact) else { return fact }
             return Fact(name: fact.name, before: nil, after: nil, isUnreadable: fact.isUnreadable)
         }
         return TableRuleChange(part: part, kind: kind, name: name, relation: relation, facts: facts)
@@ -222,7 +231,11 @@ private struct Item {
 
     /// Nil in these also means that the engine has nothing of the kind, which
     /// is not worth a word.
-    private static let quiet: Set<String> = ["enforced", "validated", "method", "valid"]
+    ///
+    /// A type of its own is listed only where the definition has less, so one
+    /// that is missing on a side was not read there, or the definition differs
+    /// too.
+    private static let quiet: Set<String> = ["enforced", "validated", "method", "valid", "exact_type"]
 
     private static let states: Set<String> = ["enforced", "validated"]
 
@@ -276,6 +289,7 @@ private struct Item {
         facts = [
             ("collation", column.collation), ("generation", column.generation?.rawValue), ("expression", column.expression),
             ("identity", column.identity), ("on_update", column.onUpdate), ("invisible", column.isInvisible == true ? "true" : nil),
+            ("exact_type", column.exactType),
         ]
         if declared { facts.append(("type", column.declared)) }
         unknown = Self.unknown(column.unknown, in: facts)

@@ -106,6 +106,9 @@ extension BerryDocument {
             return a.count == b.count && zip(a, b).allSatisfy { old, new in
                 old.0.utf8.elementsEqual(new.0.utf8) && old.1.isStored(like: new.1)
             }
+        // A file can hold megabytes, and its text says no more than its bytes.
+        case (.bson(.binary), .bson(.binary)):
+            return self == other
         case (.bson, .bson):
             return self == other && ExtendedJSON.text(self).utf8.elementsEqual(ExtendedJSON.text(other).utf8)
         default:

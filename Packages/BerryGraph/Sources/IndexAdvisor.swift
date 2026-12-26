@@ -23,16 +23,17 @@ public enum IndexAdvisor {
             .sorted { $0.name < $1.name }
             .map { index in
                 let table = graph.neighbors(of: index.id, direction: .incoming, kinds: [.hasIndex])
-                    .compactMap { graph.nodes[$0]?.name }.first
+                    .compactMap { graph.nodes[$0] }.first
+                let name = table?.name
                 return Insight(
                     id: "index.unused.\(index.name)",
                     severity: .warning, category: .index,
                     title: "Unused index \(index.name)",
-                    detail: "\(index.name)\(table.map { " on \($0)" } ?? "") has 0 scans since stats were "
+                    detail: "\(index.name)\(name.map { " on \($0)" } ?? "") has 0 scans since stats were "
                         + "last reset; it only adds write overhead. Confirm it isn't reserved for a rare "
                         + "job before dropping.",
-                    targetNode: index.id, targetName: table,
-                    suggestedSQL: dropIndexSQL(index.name, table: table, dialect: dialect)
+                    targetNode: index.id, targetName: name, targetSchema: table?.database, targetIndex: index.name,
+                    suggestedSQL: dropIndexSQL(index.name, table: name, dialect: dialect)
                 )
             }
     }
@@ -42,8 +43,10 @@ public enum IndexAdvisor {
     /// changes. An index helps when it begins with the columns of the key, in
     /// any order, and covers every row. MySQL and MariaDB make one with the
     /// key (https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html).
+    /// Where the constraints are not known, the primary key of a SQLite table
+    /// may be what begins with the columns, so nothing is said.
     static func unindexedForeignKeys(_ tables: [(ref: TableRef, rules: TableRules)]) -> [Insight] {
-        tables.flatMap { ref, rules in
+        tables.filter { $0.rules.unknown?.contains("constraints") != true }.flatMap { ref, rules in
             rules.foreignKeys.filter { !isIndexed($0.columns, by: rules) }.map { key in
                 let table = ref.database.map { "\($0).\(ref.name)" } ?? ref.name
                 let columns = key.columns.joined(separator: ", ")
@@ -54,7 +57,7 @@ public enum IndexAdvisor {
                     detail: "No index of \(ref.name) starts with \(columns), so deleting a row of "
                         + "\(key.referencedTable ?? "the referenced table") or changing its key reads all of \(ref.name). "
                         + "Joins over the key read it too.",
-                    targetName: ref.name
+                    targetName: ref.name, targetSchema: ref.database
                 )
             }
         }
@@ -89,7 +92,7 @@ public enum IndexAdvisor {
                     title: "Frequent sequential scans on \(table.name)",
                     detail: "\(table.name) has \(seq) sequential scans vs \(idx) index scans over ~\(rows) "
                         + "rows; a query-driven index may help. Check the workload (EXPLAIN) before adding one.",
-                    targetNode: table.id, targetName: table.name
+                    targetNode: table.id, targetName: table.name, targetSchema: table.database
                 )
             }
     }

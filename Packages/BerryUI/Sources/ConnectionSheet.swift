@@ -2,6 +2,7 @@ import BerryCore
 import BerryCredentials
 import BerryDriverKit
 import BerryStore
+import BerryTunnel
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -44,6 +45,9 @@ public struct ConnectionSheet: View {
     @State private var environment: EnvironmentDraft
     @State private var confirmation: WriteConfirmation?
     @State private var isReadOnly: Bool
+    @State private var asksForOwner: Bool
+    /// The connection is being saved, which can wait for the owner of the Mac.
+    @State private var isSaving = false
     @State private var question: ProtectionQuestion?
     /// The last test was the one the Production label offers.
     @State private var testedCertificate = false
@@ -69,12 +73,24 @@ public struct ConnectionSheet: View {
     @State private var elasticsearchAuthMode: ElasticsearchAuthMode
     @State private var elasticsearchAPIKey: String
     @State private var sshEnabled: Bool
+    @State private var sshAcceptsNewHostKeys: Bool
     @State private var sshHost: String
     @State private var sshPort: String
     @State private var sshUsername: String
     @State private var sshPassword: String
     @State private var sshKeyPath: String
+    @State private var sshCertificatePath: String
+    /// Why the chosen certificate cannot go with the key.
+    @State private var sshCertificateRefusal: String?
     @State private var sshPassphrase: String
+    /// Whether the SSH values come from the person's OpenSSH configuration.
+    @State private var usesSSHConfig: Bool
+    @State private var sshConfigHost: String
+    @State private var sshConfigLookup: SSHConfigLookup = .none
+    @State private var isSSHAgentReachable = false
+    @State private var usesSSHAgent: Bool
+    /// The fingerprint of the key in the SSH agent.
+    @State private var sshAgentKey: String
     /// The servers the tunnel passes through before the SSH host, in order.
     @State private var jumpHosts: [SSHJumpHostProfile]
     /// The servers of the route with an outdated algorithm allowed, read
@@ -88,6 +104,15 @@ public struct ConnectionSheet: View {
     @State private var storedJumpHostSecretsCache: [UUID: SSHJumpHostSecret]?
     @State private var jumpHostDraft: SSHJumpHostDraft?
     @State private var testState: TestState = .idle
+    @State private var testTask: Task<Void, Never>?
+    /// The host key question the last test ended with.
+    @State private var hostKeyQuestion: SSHHostKeyQuestion?
+    /// What was typed for the test in progress, until it ends without
+    /// another question.
+    @State private var typedForTest = SSHTypedSecrets()
+    /// The password or passphrase the last test ended without.
+    @State private var sshSecretQuestion: SSHSecretNeeded?
+    @State private var sshAsksForSecrets: Bool
     /// Bookmarks made when a file was picked, with the path each was made for.
     @State private var pickedBookmarks: [ProfileFileField: (path: String, bookmark: Data?)] = [:]
     @State private var step: SheetStep
@@ -100,15 +125,18 @@ public struct ConnectionSheet: View {
 
     private let existing: ConnectionProfile?
     private let availableDrivers: [DriverID]
-    private let onTest: (ConnectionConfig) async -> ConnectionTestReport
-    private let onSave: (ConnectionProfile, ConnectionSecrets) -> Void
+    private let onTest: (ConnectionConfig, SSHTypedSecrets) async -> ConnectionTestReport
+    private let onSave: @MainActor (ConnectionProfile, ConnectionSecrets) async -> Bool
 
-    /// - Parameter tab: the tab to begin on.
+    /// - Parameters:
+    ///   - onSave: false when the connection was not saved, for which the
+    ///     sheet stays open with what was entered.
+    ///   - tab: the tab to begin on.
     init(
         profile: ConnectionProfile? = nil,
         availableDrivers: [DriverID],
-        onTest: @escaping (ConnectionConfig) async -> ConnectionTestReport,
-        onSave: @escaping (ConnectionProfile, ConnectionSecrets) -> Void,
+        onTest: @escaping (ConnectionConfig, SSHTypedSecrets) async -> ConnectionTestReport,
+        onSave: @escaping @MainActor (ConnectionProfile, ConnectionSecrets) async -> Bool,
         tab: ConfigTab = .general
     ) {
         _configTab = State(initialValue: tab)
@@ -128,6 +156,7 @@ public struct ConnectionSheet: View {
         _groupName = State(initialValue: profile?.groupName ?? "")
         _confirmation = State(initialValue: profile?.protection.chosenConfirmation)
         _isReadOnly = State(initialValue: profile?.isReadOnly ?? false)
+        _asksForOwner = State(initialValue: profile?.asksForOwner ?? false)
         _environment = State(initialValue: EnvironmentDraft(profile?.environment))
         _historyEnabled = State(initialValue: profile?.historyEnabled ?? true)
         _filePath = State(initialValue: profile?.filePath ?? "")
@@ -152,12 +181,19 @@ public struct ConnectionSheet: View {
         _elasticsearchAPIKey = State(initialValue: "")
         _elasticsearchAuthMode = State(initialValue: (profile?.elasticsearchAPIKeyEnabled ?? false) ? .apiKey : .basic)
         _sshEnabled = State(initialValue: profile?.sshEnabled ?? false)
+        _sshAcceptsNewHostKeys = State(initialValue: profile?.sshAcceptsNewHostKeys ?? false)
         _sshHost = State(initialValue: profile?.sshHost ?? "")
         _sshPort = State(initialValue: profile?.sshPort.map(String.init) ?? "")
         _sshUsername = State(initialValue: profile?.sshUsername ?? "")
         _sshPassword = State(initialValue: "")
         _sshKeyPath = State(initialValue: profile?.sshKeyPath ?? "")
+        _sshCertificatePath = State(initialValue: profile?.sshCertificatePath ?? "")
         _sshPassphrase = State(initialValue: "")
+        _usesSSHConfig = State(initialValue: profile?.sshConfigHost != nil)
+        _sshConfigHost = State(initialValue: profile?.sshConfigHost ?? "")
+        _sshAsksForSecrets = State(initialValue: profile?.sshAsksForSecrets ?? false)
+        _usesSSHAgent = State(initialValue: profile?.sshAgentKey != nil)
+        _sshAgentKey = State(initialValue: profile?.sshAgentKey ?? "")
         _jumpHosts = State(initialValue: profile?.sshJumpHosts ?? [])
         _step = State(initialValue: profile == nil ? .chooseType : .configure)
     }
@@ -502,15 +538,37 @@ public struct ConnectionSheet: View {
                                 HStack(spacing: 10) {
                                     Button(L("Test Connection")) {
                                         guard testState != .testing else { return }
-                                        testState = .testing
                                         testedCertificate = false
-                                        Task { await runTest() }
+                                        typedForTest = SSHTypedSecrets()
+                                        startTest()
                                     }
                                     .disabled(testState == .testing)
+                                    .sheet(item: $hostKeyQuestion) { question in
+                                        SSHHostKeySheet(question: question, isTest: true) {
+                                            SSHTrust.trust(question)
+                                            hostKeyQuestion = nil
+                                            startTest()
+                                        }
+                                    }
                                     if testState == .testing {
                                         ProgressView().controlSize(.small)
+                                        Button(L("Stop")) {
+                                            testTask?.cancel()
+                                            testState = .idle
+                                            typedForTest = SSHTypedSecrets()
+                                        }
+                                        .accessibilityLabel(L("Stop testing the connection"))
                                     }
                                     Spacer()
+                                        .sheet(item: $sshSecretQuestion, onDismiss: {
+                                            if testState != .testing { typedForTest = SSHTypedSecrets() }
+                                        }) { question in
+                                            SSHSecretSheet(question: question) { secret in
+                                                typedForTest.set(secret, for: question)
+                                                sshSecretQuestion = nil
+                                                startTest()
+                                            }
+                                        }
                                 }
                                 if case .done(let report) = testState {
                                     testBreakdown(report)
@@ -522,7 +580,8 @@ public struct ConnectionSheet: View {
                 case .advanced:
                     Form {
                         ConnectionProtectionSection(
-                            environment: $environment, confirmation: $confirmation, isReadOnly: $isReadOnly, driver: driverID
+                            environment: $environment, confirmation: $confirmation, isReadOnly: $isReadOnly,
+                            asksForOwner: $asksForOwner, driver: driverID
                         ) { certificateCheck }
                         Section(L("Behavior")) {
                             Toggle(L("Log queries to history"), isOn: $historyEnabled)
@@ -597,31 +656,73 @@ public struct ConnectionSheet: View {
                     Form {
                         Section(L("SSH Configuration")) {
                             Toggle(L("Connect through SSH tunnel"), isOn: $sshEnabled)
-                            TextField(L("SSH host"), text: $sshHost)
+                            if existing?.sshEnabled == true, !sshEnabled {
+                                Text(L("Saving with the tunnel off removes the SSH server, the jump hosts and their saved passwords from this connection."))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Picker(L("SSH settings"), selection: $usesSSHConfig) {
+                                Text(L("Enter by hand")).tag(false)
+                                Text(L("From SSH config file")).tag(true)
+                            }
+                        }
+                        if usesSSHConfig {
+                            SSHConfigHostSection(name: $sshConfigHost, lookup: $sshConfigLookup, typed: typedSSHValues)
+                        }
+                        Section(usesSSHConfig ? L("Values Used Instead of the File's") : L("SSH Server")) {
+                            TextField(L("SSH host"), text: $sshHost, prompt: fromFile(\.host))
                                 .onChange(of: sshHost) { _, newValue in
                                     if !newValue.isEmpty && !sshEnabled {
                                         sshEnabled = true
                                     }
                                 }
-                            TextField(L("SSH port"), text: $sshPort, prompt: Text(verbatim: "22"))
-                            TextField(L("SSH username"), text: $sshUsername)
-                            SecureField(L("SSH password"), text: $sshPassword,
-                                        prompt: existing == nil ? nil : Text(L("(keep saved password)")))
-                            HStack {
-                                TextField(L("Private key (optional)"), text: $sshKeyPath)
-                                    .truncationMode(.middle)
-                                Button(L("Choose…")) { pickKeyFile() }
+                            TextField(
+                                L("SSH port"), text: $sshPort,
+                                prompt: Text(verbatim: "\(linkedRoute?.server.port ?? 22)"))
+                            TextField(L("SSH username"), text: $sshUsername, prompt: fromFile(\.username))
+                            if isSSHAgentReachable || usesSSHAgent {
+                                SSHSignInPicker(usesAgent: $usesSSHAgent)
                             }
-                            if !sshKeyPath.isEmpty {
-                                SecureField(L("Key passphrase"), text: $sshPassphrase)
+                            if usesSSHAgent {
+                                SSHAgentKeyPicker(fingerprint: $sshAgentKey, socket: linkedRoute?.server.agentSocket)
+                            } else {
+                                if !sshAsksForSecrets {
+                                    SecureField(L("SSH password"), text: $sshPassword, prompt: savedSSHPasswordPrompt)
+                                }
+                                HStack {
+                                    TextField(L("Private key (optional)"), text: $sshKeyPath)
+                                        .truncationMode(.middle)
+                                    Button(L("Choose…")) { pickKeyFile() }
+                                }
+                                if !sshAsksForSecrets, !sshKeyPath.isEmpty || linkedRoute?.server.keyPath != nil {
+                                    SecureField(L("Key passphrase"), text: $sshPassphrase)
+                                }
+                                sshCertificateField
                             }
                         }
                         jumpHostSection
+                        Section {
+                            Picker(L("Passwords and passphrases"), selection: $sshAsksForSecrets) {
+                                Text(L("Save in the Keychain")).tag(false)
+                                Text(L("Ask at every connection")).tag(true)
+                            }
+                        } footer: {
+                            Text(L("Applies to the SSH host and every jump host. With “Ask at every connection”, those saved before are removed from the Keychain. A connection that drops then waits until you sign in again. Other windows and coding agents use a connection that is open without a question."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Section {
+                            Toggle(L("Trust new servers without asking"), isOn: $sshAcceptsNewHostKeys)
+                        } footer: {
+                            Text(L("Off, BerryDB shows the key of each new server and asks. A key that changed is always asked about."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         legacyAlgorithmSection
                     }
                     .formStyle(.grouped)
                     .sheet(item: $jumpHostDraft) { draft in
-                        SSHJumpHostEditor(draft: draft) { saveJumpHost($0) }
+                        SSHJumpHostEditor(draft: draft, asksForSecrets: sshAsksForSecrets) { saveJumpHost($0) }
                     }
                 }
             }
@@ -635,13 +736,14 @@ public struct ConnectionSheet: View {
                 Spacer()
                 Button(L("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(isSaving)
                 Button(existing == nil ? L("Save Connection") : L("Update")) {
                     let profile = builtProfile()
                     question = ProtectionQuestion(saved: existing, changed: profile)
                     if question == nil { save(profile) }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!isValid)
+                .disabled(!isValid || isSaving)
             }
             .padding(12)
         }
@@ -731,17 +833,83 @@ public struct ConnectionSheet: View {
         .onChange(of: sshHost) { _, _ in loadLegacyAlgorithmGrants() }
         .onChange(of: sshPort) { _, _ in loadLegacyAlgorithmGrants() }
         .onChange(of: jumpHosts) { _, _ in loadLegacyAlgorithmGrants() }
+        .onChange(of: sshConfigLookup) { _, _ in loadLegacyAlgorithmGrants() }
+        .onChange(of: usesSSHConfig) { _, _ in loadLegacyAlgorithmGrants() }
+        .checksSSHAgent(at: linkedRoute?.server.agentSocket, $isSSHAgentReachable)
+        .onDisappear { testTask?.cancel() }
+    }
+
+    /// What the SSH config file says of the chosen host, nil for a connection
+    /// entered by hand.
+    private var linkedRoute: SSHConfigRoute? { usesSSHConfig ? sshConfigLookup.route : nil }
+
+    /// The SSH server the sheet shows for the chosen host, as
+    /// `ConnectionProfile.sshPasswordServer` names it.
+    private var linkedServer: String? {
+        guard let server = linkedRoute?.server else { return nil }
+        return SSHSecretNeeded.address(username: server.username, host: server.host, port: server.port)
+    }
+
+    private func fromFile(_ value: KeyPath<SSHConfigRoute.Server, String>) -> Text? {
+        linkedRoute.map { Text(verbatim: $0.server[keyPath: value]) }
+    }
+
+    /// The certificate and the key it goes with, which the SSH config file
+    /// can name.
+    private var sshCertificateFiles: SSHCertificateReview.Files {
+        let fileKey = linkedRoute?.server.keyPath ?? ""
+        let keyPath = sshKeyPath.isEmpty ? fileKey : sshKeyPath
+        return SSHCertificateReview.Files(
+            path: sshCertificatePath, bookmark: bookmark(for: .sshCertificate, path: sshCertificatePath),
+            keyPath: keyPath, keyBookmark: bookmark(for: .sshKey, path: keyPath))
+    }
+
+    /// Whether the certificate is saved. Without a key it signs in nothing.
+    private var keepsSSHCertificate: Bool {
+        !usesSSHAgent && !sshCertificatePath.isEmpty && (usesSSHConfig || !sshKeyPath.isEmpty)
+    }
+
+    @ViewBuilder
+    private var sshCertificateField: some View {
+        let files = sshCertificateFiles
+        if !files.keyPath.isEmpty || !files.path.isEmpty {
+            let typed = Self.savedSSHUsername(sshUsername)
+            let fromFile = linkedRoute?.server.username ?? ""
+            SSHCertificateField(
+                path: $sshCertificatePath, refusal: $sshCertificateRefusal, files: files,
+                username: typed.isEmpty ? fromFile : typed, chooseLabel: L("Choose a certificate for the SSH host")
+            ) { url in
+                sshCertificatePath = url.path
+                rememberBookmark(for: url, field: .sshCertificate)
+            }
+        }
+    }
+
+    private var typedSSHValues: SSHConfigTyped {
+        SSHConfigTyped(
+            host: sshHost.trimmingCharacters(in: .whitespaces), port: Int(sshPort) ?? 0,
+            username: Self.savedSSHUsername(sshUsername), hasJumpHosts: !jumpHosts.isEmpty)
     }
 
     /// Reads the store when the route changes, not on every redraw.
     private func loadLegacyAlgorithmGrants() {
+        var (host, port, jumps) = (sshHost, sshPort, jumpHosts)
+        if let linkedRoute {
+            host = linkedRoute.server.host
+            port = String(linkedRoute.server.port)
+            if jumps.isEmpty {
+                jumps = linkedRoute.jumpHosts.map {
+                    SSHJumpHostProfile(host: $0.host, port: $0.port, username: $0.username)
+                }
+            }
+        }
         legacyAlgorithmGrants = SSHLegacyAlgorithmGrant.grants(
-            sshHost: sshHost, sshPort: sshPort, jumpHosts: jumpHosts, lookup: SSHTrust.legacyAlgorithms)
+            sshHost: host, sshPort: port, jumpHosts: jumps, lookup: SSHTrust.legacyAlgorithms)
     }
 
     private func jumpHostRow(_ host: SSHJumpHostProfile, index: Int) -> some View {
         let number = index + 1
-        let signIn = host.keyPath == nil ? L("Password") : L("Private key")
+        let signIn = SSHJumpHostDraft.signIn(of: host)
         return HStack(spacing: 8) {
             Text(verbatim: "\(number).")
                 .monospacedDigit()
@@ -776,16 +944,35 @@ public struct ConnectionSheet: View {
     }
 
     private func editJumpHost(_ host: SSHJumpHostProfile) {
-        let hasPassword = typedJumpHostSecrets[host.id]?.password != nil
-            || storedJumpHostSecrets()[host.id]?.password != nil
+        // Not one that saving drops, because the host was changed before.
+        let hasPassword = mergedJumpHostSecrets(for: builtProfile()).merged[host.id]?.password != nil
         jumpHostDraft = SSHJumpHostDraft(editing: host, hasStoredPassword: hasPassword)
+    }
+
+    /// Whether the password saved for the SSH host is meant for the one that
+    /// the sheet names now.
+    private var keepsSSHPassword: Bool {
+        guard let existing else { return false }
+        return builtProfile().keepsSSHPassword(of: existing)
+    }
+
+    /// What an empty password field stands for. A password that was saved for
+    /// another server than the SSH config file names now is not sent.
+    private var savedSSHPasswordPrompt: Text? {
+        guard keepsSSHPassword else { return nil }
+        if let linkedServer, linkedServer != existing?.sshPasswordServer {
+            return Text(L("(none saved for this server)"))
+        }
+        return Text(L("(keep saved password)"))
     }
 
     private func storedJumpHostSecrets() -> [UUID: SSHJumpHostSecret] {
         if let storedJumpHostSecretsCache { return storedJumpHostSecretsCache }
-        let stored = existing.map {
-            SSHJumpHostSecret.decode(KeychainService.readPassword(kind: .sshJumpHosts, profileID: $0.id))
-        } ?? [:]
+        var stored: [UUID: SSHJumpHostSecret] = [:]
+        // What a connection that asks each time still has is left over.
+        if let existing, !existing.sshAsksForSecrets {
+            stored = SSHJumpHostSecret.decode(KeychainService.readPassword(kind: .sshJumpHosts, profileID: existing.id))
+        }
         storedJumpHostSecretsCache = stored
         return stored
     }
@@ -793,6 +980,7 @@ public struct ConnectionSheet: View {
     private func saveJumpHost(_ draft: SSHJumpHostDraft) {
         let host = draft.jumpHost
         if let index = jumpHosts.firstIndex(where: { $0.id == host.id }) {
+            if !host.isSameServer(as: jumpHosts[index]) { typedJumpHostSecrets[host.id]?.password = nil }
             jumpHosts[index] = host
         } else {
             jumpHosts.append(host)
@@ -806,6 +994,9 @@ public struct ConnectionSheet: View {
         }
         if let picked = draft.pickedBookmark {
             pickedBookmarks[.jumpHostKey(host.id)] = picked
+        }
+        if let picked = draft.pickedCertificateBookmark {
+            pickedBookmarks[.jumpHostCertificate(host.id)] = picked
         }
         if !sshEnabled { sshEnabled = true }
     }
@@ -821,6 +1012,7 @@ public struct ConnectionSheet: View {
         let removed = jumpHosts.remove(at: index)
         typedJumpHostSecrets[removed.id] = nil
         pickedBookmarks[.jumpHostKey(removed.id)] = nil
+        pickedBookmarks[.jumpHostCertificate(removed.id)] = nil
     }
 
     /// The jump hosts' secrets with those typed in this sheet merged into
@@ -829,8 +1021,10 @@ public struct ConnectionSheet: View {
         -> (merged: [UUID: SSHJumpHostSecret], stored: [UUID: SSHJumpHostSecret])
     {
         let stored = storedJumpHostSecrets()
+        let kept = SSHJumpHostSecret.ofUnchangedServers(
+            stored, before: existing?.sshJumpHosts ?? [], now: profile.sshJumpHosts)
         let merged = SSHJumpHostSecret.merged(
-            stored: stored, typed: typedJumpHostSecrets, keeping: Set(profile.sshJumpHosts.map(\.id)))
+            stored: kept, typed: typedJumpHostSecrets, keeping: Set(profile.sshJumpHosts.map(\.id)))
         return (merged, stored)
     }
 
@@ -845,8 +1039,11 @@ public struct ConnectionSheet: View {
         } else if host.isEmpty {
             return false
         }
-        if driverID != .libsql && sshEnabled && (sshHost.isEmpty || Self.savedSSHUsername(sshUsername).isEmpty) {
-            return false
+        if driverID != .libsql && sshEnabled {
+            if usesSSHAgent && sshAgentKey.isEmpty { return false }
+            if keepsSSHCertificate && sshCertificateRefusal != nil { return false }
+            if usesSSHConfig { return !sshConfigHost.isEmpty }
+            return !sshHost.isEmpty && !Self.savedSSHUsername(sshUsername).isEmpty
         }
         return true
     }
@@ -971,6 +1168,7 @@ public struct ConnectionSheet: View {
         profile.environment = environment.label
         profile.writeConfirmation = confirmation?.rawValue
         profile.isReadOnly = isReadOnly
+        profile.asksForOwner = asksForOwner
         profile.historyEnabled = historyEnabled
         profile.filePath = isFileBased ? filePath : nil
         // A combined "host:port" pasted into Host (e.g. copied from a
@@ -1029,30 +1227,45 @@ public struct ConnectionSheet: View {
         profile.sshHost = allowsSSH ? sshHost : nil
         profile.sshPort = allowsSSH ? (Int(sshPort) ?? 22) : nil
         profile.sshUsername = allowsSSH ? Self.savedSSHUsername(sshUsername) : nil
-        profile.sshKeyPath = allowsSSH && !sshKeyPath.isEmpty ? sshKeyPath : nil
+        profile.sshConfigHost = allowsSSH && usesSSHConfig && !sshConfigHost.isEmpty ? sshConfigHost : nil
+        if profile.sshConfigHost != nil {
+            // Only what was typed is kept, so that the file decides the rest.
+            let typed = typedSSHValues
+            profile.sshHost = typed.host.isEmpty ? nil : typed.host
+            profile.sshPort = typed.port > 0 ? typed.port : nil
+            profile.sshUsername = typed.username.isEmpty ? nil : typed.username
+        }
+        profile.sshAgentKey = allowsSSH && usesSSHAgent && !sshAgentKey.isEmpty ? sshAgentKey : nil
+        profile.sshKeyPath = allowsSSH && !usesSSHAgent && !sshKeyPath.isEmpty ? sshKeyPath : nil
+        profile.sshCertificatePath = allowsSSH && keepsSSHCertificate ? sshCertificatePath : nil
         profile.sshJumpHosts = allowsSSH ? jumpHosts : []
+        profile.sshAcceptsNewHostKeys = allowsSSH && sshAcceptsNewHostKeys
+        profile.sshAsksForSecrets = allowsSSH && sshAsksForSecrets
+        profile.bindSSHPassword(isNew: !sshPassword.isEmpty, to: linkedServer, replacing: existing)
         // A bookmark is only valid for the path it was made for, so one
         // survives only while its path is unchanged. A path edited by hand
         // gets its bookmark the first time it connects.
         for field in ProfileFileField.fields(of: profile) {
-            guard let path = profile[keyPath: field.path] else {
-                profile[keyPath: field.bookmark] = nil
-                continue
-            }
-            if let picked = pickedBookmarks[field], picked.path == path {
-                profile[keyPath: field.bookmark] = picked.bookmark
-            } else if let existing, existing[keyPath: field.path] == path {
-                profile[keyPath: field.bookmark] = existing[keyPath: field.bookmark]
-            } else {
-                profile[keyPath: field.bookmark] = nil
-            }
+            profile[keyPath: field.bookmark] = bookmark(for: field, path: profile[keyPath: field.path])
         }
         return profile
     }
 
+    private func bookmark(for field: ProfileFileField, path: String?) -> Data? {
+        guard let path else { return nil }
+        if let picked = pickedBookmarks[field], picked.path == path { return picked.bookmark }
+        guard let existing, existing[keyPath: field.path] == path else { return nil }
+        return existing[keyPath: field.bookmark]
+    }
+
     private func save(_ profile: ConnectionProfile) {
-        onSave(profile, typedSecrets(for: profile))
-        dismiss()
+        let secrets = typedSecrets(for: profile)
+        isSaving = true
+        Task {
+            let isSaved = await onSave(profile, secrets)
+            isSaving = false
+            if isSaved { dismiss() }
+        }
     }
 
     /// A production server should prove who it is. The offer changes the TLS
@@ -1100,13 +1313,15 @@ public struct ConnectionSheet: View {
     /// `profile` is the one being saved. The jump hosts' item is written
     /// whole, so it is written only when a secret was typed or a host that
     /// had one was removed, turning the tunnel off included, which empties
-    /// the list.
+    /// the list. After a jump host was changed to another server, saving
+    /// drops the stored item, so what is kept of it is written again.
     private func typedSecrets(for profile: ConnectionProfile) -> ConnectionSecrets {
         let dbSecret = effectivePassword
         let allowsSSH = !isFileBased && driverID != .libsql && sshEnabled
         var jumpHostText: String?
         let (merged, stored) = mergedJumpHostSecrets(for: profile)
-        if merged != stored { jumpHostText = try? SSHJumpHostSecret.encode(merged) }
+        let isDropped = existing.map { profile.hasMovedJumpHost(since: $0) } ?? false
+        if merged != stored || (isDropped && !merged.isEmpty) { jumpHostText = try? SSHJumpHostSecret.encode(merged) }
         return ConnectionSecrets(
             dbPassword: dbSecret.isEmpty ? nil : dbSecret,
             sshPassword: (allowsSSH && !sshPassword.isEmpty) ? sshPassword : nil,
@@ -1130,11 +1345,16 @@ public struct ConnectionSheet: View {
         // stops sending a previously stored key, not just hiding the field.
         return profile.makeConfig(
             password: effective(effectivePassword, .database),
-            sshPassword: effective(sshPassword, .ssh),
+            sshPassword: keepsSSHPassword ? effective(sshPassword, .ssh) : (sshPassword.isEmpty ? nil : sshPassword),
             sshPassphrase: effective(sshPassphrase, .sshPassphrase),
             elasticsearchAPIKey: effective(elasticsearchAPIKey, .elasticsearchAPIKey),
             jumpHostSecrets: profile.sshJumpHosts.isEmpty ? [:] : mergedJumpHostSecrets(for: profile).merged
         )
+    }
+
+    private func startTest() {
+        testState = .testing
+        testTask = Task { await runTest() }
     }
 
     private func runTest() async {
@@ -1142,9 +1362,13 @@ public struct ConnectionSheet: View {
         // tested through its bookmarks and not only through the paths.
         switch ProfileFileAccess.open(builtProfile()) {
         case let .success(access):
-            let report = await onTest(builtConfig(from: access.effective))
+            let report = await onTest(builtConfig(from: access.effective), typedForTest)
             withExtendedLifetime(access.tokens) {}
+            guard !Task.isCancelled else { return }
             testState = .done(report)
+            hostKeyQuestion = report.hostKey
+            sshSecretQuestion = report.sshSecret
+            if report.hostKey == nil, report.sshSecret == nil { typedForTest = SSHTypedSecrets() }
         case let .failure(needed):
             testState = .done(ConnectionTestReport(
                 steps: [],

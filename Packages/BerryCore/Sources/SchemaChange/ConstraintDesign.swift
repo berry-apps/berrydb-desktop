@@ -11,6 +11,9 @@ public struct KeySpec: Sendable, Hashable {
     /// On SQL Server: whether the rows are kept in the order of the key. Nil
     /// leaves it to the server.
     public var isClustered: Bool?
+    /// The constraint as the server writes it, without its name, when it is
+    /// more than its columns.
+    public var wording: String?
 
     public init(name: String? = nil, columns: [String], isPrimary: Bool = false, isClustered: Bool? = nil) {
         self.name = name
@@ -26,6 +29,8 @@ public struct CheckSpec: Sendable, Hashable {
     public var name: String?
     /// What stands between the parentheses of CHECK.
     public var condition: String
+    /// What follows the condition, such as `NOT VALID`.
+    public var attributes: String?
 
     public init(name: String? = nil, condition: String) {
         self.name = name
@@ -41,6 +46,9 @@ public struct IndexConstraint: Sendable, Hashable {
     public var kind: Kind
     /// As in `KeySpec`.
     public var isClustered: Bool?
+    public var wording: String?
+    /// Whether the server is to choose the name of a new one.
+    public var isNamedByServer = false
 
     public init(kind: Kind, isClustered: Bool? = nil) {
         self.kind = kind
@@ -68,6 +76,8 @@ public struct CheckDesign: Sendable, Equatable, Identifiable {
     /// As in `TableCheck`.
     public var ownColumn: String?
     public var extras: [String] = []
+    /// As in `CheckSpec`, for a new check.
+    public var attributes: String?
     /// False when the server has the check and did not give its text.
     public var isRead = true
 
@@ -85,7 +95,9 @@ public struct CheckDesign: Sendable, Equatable, Identifiable {
     }
 
     var spec: CheckSpec {
-        CheckSpec(name: name.isBlank ? nil : name, condition: condition.trimmingCharacters(in: .whitespacesAndNewlines))
+        var spec = CheckSpec(name: name.isBlank ? nil : name, condition: condition.trimmingCharacters(in: .whitespacesAndNewlines))
+        spec.attributes = attributes
+        return spec
     }
 
     /// Whether the condition ends where CHECK does. A parenthesis too many, a
@@ -231,7 +243,17 @@ struct ConstraintComparison {
         guard driver.changesConstraints, let keys = original.keys else { return result }
         let before = Self.keyColumns(of: original)
         let after = Self.keyColumns(of: edited)
-        guard Set(before) != Set(after) else { return result }
+        // The designer has flags only; a whole key can also have other names
+        // or another order of the same columns.
+        let wanted = edited.keys?.primaryKey.flatMap { $0 == keys.primaryKey ? nil : $0 }
+        guard Set(before) != Set(after) || wanted != nil else { return result }
+        if let old = keys.primaryKey, var renamed = wanted, Set(before) == Set(after), let from = old.name, let to = renamed.name {
+            renamed.name = from
+            if renamed == old {
+                result.renamed = [.renameConstraint(renamedTable, from: from, to: to)]
+                return result
+            }
+        }
         let name = keys.primaryKey?.name ?? "PRIMARY KEY"
         func block(_ reason: BlockedEdit.Reason) {
             result.blocked.append(BlockedEdit(subject: .primaryKey, name: name, reason: reason))
@@ -248,13 +270,14 @@ struct ConstraintComparison {
             }
             result.dropped = [.dropKey(table, old)]
         }
-        let columns = inOrder(after, of: keys.primaryKey)
+        let columns = inOrder(after, of: wanted ?? keys.primaryKey, in: wanted == nil ? original : edited)
         if driver == .mysql, let column = numberedColumn(notLedBy: columns.first) { block(.numbersRows(column)) }
         guard !after.isEmpty, result.blocked.isEmpty else { return result }
-        let spec = KeySpec(
-            name: keys.primaryKey?.name, columns: columns.compactMap { finalNames[$0] }, isPrimary: true,
-            isClustered: keys.primaryKey?.isClustered
+        var spec = KeySpec(
+            name: (wanted ?? keys.primaryKey)?.name, columns: columns.compactMap { finalNames[$0] }, isPrimary: true,
+            isClustered: (wanted ?? keys.primaryKey)?.isClustered
         )
+        spec.wording = wanted?.wording
         result.added = [.addKey(renamedTable, spec)]
         // MySQL does both in one statement after the renames, when another
         // table can have the old name.
@@ -264,8 +287,8 @@ struct ConstraintComparison {
 
     /// The columns that stay keep their order, and the new ones follow in the
     /// order of the table.
-    private func inOrder(_ ids: [UUID], of old: KeySpec?) -> [UUID] {
-        let byName = Dictionary(original.columns.map { ($0.name, $0.id) }, uniquingKeysWith: { first, _ in first })
+    private func inOrder(_ ids: [UUID], of old: KeySpec?, in design: TableDesign) -> [UUID] {
+        let byName = Dictionary(design.columns.map { ($0.name, $0.id) }, uniquingKeysWith: { first, _ in first })
         let kept = (old?.columns ?? []).compactMap { byName[$0] }.filter { ids.contains($0) }
         return kept + ids.filter { !kept.contains($0) }
     }

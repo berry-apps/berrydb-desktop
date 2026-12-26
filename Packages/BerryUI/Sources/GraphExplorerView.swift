@@ -24,6 +24,13 @@ struct GraphExplorerView: View {
     /// The ids of those that the object list of the connection has.
     let revealable: ([GraphObject]) -> Set<String>
     let onReveal: (GraphObject) -> Void
+    /// Hears of everything the explorer shows, so that it can be read while
+    /// the explorer is not in sight.
+    let onShow: (ToolScreens.GraphExplorer) -> Void
+    /// The table a link of an answer leads to, and whom to tell whether it is
+    /// there.
+    let target: ScreenTarget?
+    let onArrive: (Bool) -> Void
     let onClose: () -> Void
 
     private struct Detail {
@@ -47,6 +54,17 @@ struct GraphExplorerView: View {
     @State private var isLoaded = false
     @State private var selected: String?
     @State private var detailShown: Detail?
+    /// The id of the object to scroll to.
+    @State private var arrived: String?
+
+    /// What is on the screen. An object that the stored schema has lost is
+    /// not selected there.
+    private var shown: ToolScreens.GraphExplorer {
+        let isGone = selected != nil && detailShown?.id == selected && detailShown?.overview == nil
+        return ToolScreens.GraphExplorer(
+            objects: isLoaded ? listed : nil, selected: isGone ? nil : selected, overview: detailShown?.overview, impact: detailShown?.impact
+        )
+    }
 
     init(
         schema: StoredSchemaPanel, rulesRevision: Int = 0, selected: String? = nil, objects: @escaping () async -> [GraphObject],
@@ -54,7 +72,8 @@ struct GraphExplorerView: View {
         simulateImpact: @escaping (String) async -> ImpactSimulator.Report?,
         rules: @escaping (String) async -> TableRules? = { _ in nil }, readsRules: Bool = true,
         revealable: @escaping ([GraphObject]) -> Set<String> = { Set($0.map(\.id)) },
-        onReveal: @escaping (GraphObject) -> Void, onClose: @escaping () -> Void
+        onReveal: @escaping (GraphObject) -> Void, onShow: @escaping (ToolScreens.GraphExplorer) -> Void = { _ in },
+        target: ScreenTarget? = nil, onArrive: @escaping (Bool) -> Void = { _ in }, onClose: @escaping () -> Void
     ) {
         self.schema = schema
         self.rulesRevision = rulesRevision
@@ -65,6 +84,9 @@ struct GraphExplorerView: View {
         self.readsRules = readsRules
         self.revealable = revealable
         self.onReveal = onReveal
+        self.onShow = onShow
+        self.target = target
+        self.onArrive = onArrive
         self.onClose = onClose
         _selected = State(initialValue: selected)
     }
@@ -74,6 +96,7 @@ struct GraphExplorerView: View {
             HStack {
                 Text(L("Graph Explorer")).font(.headline)
                 Spacer()
+                AskButton(screen: .graphExplorer, isEmpty: listed.isEmpty)
                 Button(L("Close")) { onClose() }
             }
             .padding()
@@ -113,13 +136,34 @@ struct GraphExplorerView: View {
                 id: selected, overview: dependencies, impact: impact, rules: text, revealable: revealable(shown)
             )
         }
+        .onChange(of: shown, initial: true) { _, shown in onShow(shown) }
+        .onChange(of: target, initial: true) { goToTarget() }
+        .onChange(of: isLoaded) { goToTarget() }
+    }
+
+    /// Selects the table or view once the list is there.
+    private func goToTarget() {
+        guard case .table(let key)? = target?.item, isLoaded else { return }
+        let found = listed.first { $0.key == key }
+        if let found {
+            selected = found.id
+            arrived = found.id
+        }
+        onArrive(found != nil)
     }
 
     private func isListed(_ object: GraphObject) -> Bool { detailShown?.revealable.contains(object.id) ?? false }
 
     private var picker: some View {
-        List(listed, selection: $selected) { label($0) }
-            .frame(width: 220)
+        ScrollViewReader { proxy in
+            List(listed, selection: $selected) { label($0) }
+                .onChange(of: arrived, initial: true) { _, id in
+                    guard let id else { return }
+                    proxy.scrollTo(id)
+                    arrived = nil
+                }
+        }
+        .frame(width: 220)
     }
 
     private func label(_ object: GraphObject) -> some View {

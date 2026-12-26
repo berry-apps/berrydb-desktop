@@ -270,30 +270,11 @@ struct DocumentEditTests {
         #expect(throws: DocumentEdit.Problem.noVector) { try self.edit(first, Self.named(""), .vector) }
     }
 
-    @Test func anotherVectorOfTheServerStays() throws {
+    @Test func aVectorThatIsAlreadySavedIsKnown() throws {
         let first = Self.named(#""image":[1,0],"text":[0,1]"#)
-        let opened = try read(first, .vector)
         let made = try #require(try edit(first, Self.named(#""image":[1,2],"text":[0,1]"#), .vector))
-        func merged(_ theirs: String) throws -> BerryDocument? {
-            try made.applied(to: read(theirs, .vector), from: opened, kind: .vector)
-        }
-        let theirs = Self.named(#""image":[1,0],"text":[9,9]"#, tag: "y")
-        let both = try #require(try merged(theirs))
-        let vectors: BerryDocument = try #require(both["vector"])
-        let (image, text): (BerryDocument, BerryDocument) = (try read("[1,2]", .vector), try read("[9,9]", .vector))
-        #expect(vectors["image"] == image)
-        #expect(vectors["text"] == text)
-        #expect(both["payload"]?["tag"] == .string("y"))
-        // What is sent then is still the own vector alone.
-        let again = try #require(try DocumentEdit(of: read(theirs, .vector), to: both, in: "c", kind: .vector))
-        #expect(again.vectors.map(\.path) == [["vector", "image"]] && again.changes.isEmpty)
-        // The same one, changed or removed by somebody else.
-        #expect(try merged(Self.named(#""image":[5,5],"text":[0,1]"#)) == nil)
-        #expect(try merged(Self.named(#""text":[0,1]"#)) == nil)
-        // Written by the own attempt already.
-        #expect(try merged(Self.named(#""image":[1,2],"text":[9,9]"#)) != nil)
         #expect(try made.isApplied(to: read(Self.named(#""image":[1,2],"text":[9,9]"#), .vector), kind: .vector))
-        #expect(try !made.isApplied(to: opened, kind: .vector))
+        #expect(try !made.isApplied(to: read(first, .vector), kind: .vector))
     }
 
     @Test func aNameQdrantCannotReadIsRefusedBeforeItIsSent() throws {
@@ -394,18 +375,16 @@ struct DocumentEditTests {
 
     // MARK: Another version on the server
 
-    @Test func theSameEditIsMadeToAnotherVersion() throws {
+    @Test func anEditThatIsAlreadySavedIsKnownBesideOtherChanges() throws {
         let first = #"{"_id":1,"a":1,"b":{"c":1},"list":[1,2],"old":1}"#
         let made = try #require(try edit(first, #"{"_id":1,"a":2,"b":{"c":1,"d":3},"list":[1,5]}"#, .document))
-        let opened = try read(first, .document)
         let theirs = try read(#"{"_id":1,"a":9,"b":{"c":4},"list":[7,2],"old":1,"more":true}"#, .document)
         let both = try read(#"{"_id":1,"a":2,"b":{"c":4,"d":3},"list":[7,5],"more":true}"#, .document)
-        #expect(made.applied(to: theirs, from: opened, kind: .document) == both)
         #expect(!made.isApplied(to: theirs, kind: .document))
         #expect(made.isApplied(to: both, kind: .document))
     }
 
-    /// Otherwise the own write is shown as the change of somebody else.
+    /// Otherwise the own write is shown as another change on the server.
     @Test func aWriteOfTheWholeIsKnownAgain() throws {
         let first = #"{"_id":1,"a":1,"b":2}"#, moved = #"{"_id":1,"b":2,"a":1}"#
         let order = try #require(try edit(first, moved, .document))
@@ -423,70 +402,61 @@ struct DocumentEditTests {
         #expect(!vector.isApplied(to: stored([0.25, 1]), kind: .vector))
     }
 
-    /// Another item may be at the position now.
-    @Test(arguments: [#"{"_id":1,"list":[2,1]}"#, #"{"_id":1,"list":[1]}"#, #"{"_id":1,"list":3}"#, #"{"_id":1}"#])
-    func anItemThatIsNoLongerThereIsNotGuessed(theirs: String) throws {
-        let made = try #require(try edit(#"{"_id":1,"list":[1,2]}"#, #"{"_id":1,"list":[1,5]}"#, .document))
-        let opened = try read(#"{"_id":1,"list":[1,2]}"#, .document), stored = try read(theirs, .document)
-        #expect(made.applied(to: stored, from: opened, kind: .document) == nil)
-    }
-
-    struct Meanwhile: Sendable {
-        let opened, edited, theirs: String
-        /// Nil when the person has to decide.
-        let both: String?
-
-        init(_ opened: String, _ edited: String, _ theirs: String, _ both: String?) {
-            self.opened = opened
-            self.edited = edited
-            self.theirs = theirs
-            self.both = both
+    /// What each store replaces for an edit of `a.b` and of an item of `l`.
+    @Test func onlyWhatIsReplacedHasToBeTheSame() throws {
+        func document(_ fields: String, _ kind: DataSourceKind) -> String {
+            switch kind {
+            case .document: #"{"_id":1,\#(fields)}"#
+            case .search: #"{"_id":"1","_source":{\#(fields)}}"#
+            case .vector: #"{"id":1,"vector":[1,0],"payload":{\#(fields)}}"#
+            }
         }
-    }
-
-    static let changedByBoth: [Meanwhile] = [
-        // A line put in front makes another line of the same position.
-        Meanwhile(
-            #"[{"n":"a","p":1},{"n":"b","p":1}]"#, #"[{"n":"a","p":1},{"n":"b","p":9}]"#,
-            #"[{"n":"x","p":1},{"n":"a","p":1},{"n":"b","p":1}]"#, nil
-        ),
-        // One put behind does not.
-        Meanwhile(
-            #"[{"n":"a","p":1},{"n":"b","p":1}]"#, #"[{"n":"a","p":1},{"n":"b","p":9}]"#,
-            #"[{"n":"a","p":1},{"n":"b","p":1},{"n":"x","p":1}]"#, #"[{"n":"a","p":1},{"n":"b","p":9},{"n":"x","p":1}]"#
-        ),
-        // The same line, changed by both.
-        Meanwhile(#"[{"p":1,"q":1}]"#, #"[{"p":9,"q":1}]"#, #"[{"p":1,"q":5}]"#, nil),
-        // Two lines that are alike: either can have moved.
-        Meanwhile("[1,1]", "[1,9]", "[0,1,1]", nil),
-        Meanwhile("[[1,2],3]", "[[1,9],3]", "[[2,1],3]", nil),
-        // A whole list or object, with what somebody added to it.
-        Meanwhile("[1,2]", "[1]", "[1,2,3]", nil),
-        Meanwhile("[1,2]", "[1]", "[1,2]", "[1]"),
-        Meanwhile(#"{"a":1}"#, "5", #"{"a":1,"b":2}"#, nil),
-        Meanwhile("5", #"{"a":1}"#, "6", nil),
-    ]
-
-    @Test(arguments: changedByBoth, [DataSourceKind.document, .vector])
-    func aChangeIsMadeOnlyToWhatItWasMadeTo(_ meanwhile: Meanwhile, kind: DataSourceKind) throws {
-        func document(_ list: String) -> String {
-            kind == .document ? #"{"_id":1,"x":\#(list)}"# : #"{"id":1,"payload":{"x":\#(list)}}"#
+        func isFree(_ stored: String, after mine: String, _ kind: DataSourceKind) throws -> Bool {
+            let opened = document(#""a":{"b":1,"c":1},"l":[1,2],"n":1"#, kind)
+            let made = try #require(try edit(opened, document(mine, kind), kind))
+            return try made.replacesTheSame(in: read(document(stored, kind), kind), as: read(opened, kind), kind: kind)
         }
-        let made = try #require(try edit(document(meanwhile.opened), document(meanwhile.edited), kind))
-        let opened = try read(document(meanwhile.opened), kind), theirs = try read(document(meanwhile.theirs), kind)
-        let both = made.applied(to: theirs, from: opened, kind: kind)
-        let expected = try meanwhile.both.map { try read(document($0), kind) }
-        #expect(both == expected, "\(meanwhile.theirs)")
+        let field = #""a":{"b":9,"c":1},"l":[1,2],"n":1"#, item = #""a":{"b":1,"c":1},"l":[1,9],"n":1"#
+        let added = #""a":{"b":1,"c":1,"d":1},"l":[1,2],"n":1"#
+        for kind in [DataSourceKind.document, .search, .vector] {
+            #expect(try isFree(#""a":{"b":1,"c":1},"l":[1,2],"n":5,"new":1"#, after: field, kind))
+            #expect(try !isFree(#""a":{"b":5,"c":1},"l":[1,2],"n":1"#, after: field, kind))
+            // Beside the field in its object, which Qdrant replaces.
+            #expect(try isFree(#""a":{"b":1,"c":5},"l":[1,2],"n":1"#, after: field, kind) == (kind != .vector))
+            #expect(try !isFree(#""a":{"b":1,"c":1},"l":[5,2],"n":1"#, after: item, kind))
+            // No object is left to put the field into.
+            #expect(try !isFree(#""a":"x","l":[1,2],"n":1"#, after: added, kind))
+            #expect(try !isFree(#""l":[1,2],"n":1"#, after: added, kind))
+        }
+        // MongoDB writes the whole of `a` beside a name that no path can say.
+        let beside = #""a":{"b":1,"c":5},"l":[1,2],"n":1"#, odd = field + #","$x":1"#
+        #expect(try !isFree(beside, after: odd, .document))
+        #expect(try isFree(beside, after: odd, .search))
     }
 
-    @Test func theVersionOfAPointKeepsItsVector() throws {
-        let edited = Self.point.replacingOccurrences(of: #""b":1"#, with: #""b":2"#)
-        let made = try #require(try edit(Self.point, edited, .vector))
-        let theirs = try read(#"{"id":7,"vector":[3,4],"payload":{"a":{"b":1},"tag":"y"}}"#, .vector)
-        let opened = try read(Self.point, .vector)
-        let both = try #require(made.applied(to: theirs, from: opened, kind: .vector))
-        #expect(both["vector"] == theirs["vector"])
-        #expect(both["payload"] == (try read(#"{"a":{"b":2},"tag":"y"}"#, .vector)))
+    @Test func whatAWriteWouldTakeAlongIsNamed() throws {
+        func names(_ kind: DataSourceKind) throws -> [String] {
+            func document(_ note: Int, views: Int, item: Int, n: Int) throws -> (text: String, value: BerryDocument) {
+                let fields = #"{"s":{"note":\#(note),"views":\#(views)},"l":[1,\#(item)],"n":\#(n)}"#
+                let text = kind == .search ? #"{"_id":"1","_source":\#(fields)}"# : #"{"id":1,"vector":[1,0],"payload":\#(fields)}"#
+                return (text, try read(text, kind))
+            }
+            let opened = try document(1, views: 1, item: 1, n: 1), stored = try document(1, views: 2, item: 1, n: 2)
+            let made = try #require(try edit(opened.text, document(5, views: 1, item: 1, n: 1).text, kind))
+            return made.changesToReplaced(from: opened.value, to: stored.value, kind: kind).map(\.name)
+        }
+        #expect(try names(.vector) == ["s.views"])
+        #expect(try names(.search).isEmpty)
+    }
+
+    @Test func onlyTheEditedVectorHasToBeTheSame() throws {
+        let first = Self.named(#""image":[1,0],"text":[0,1]"#)
+        let made = try #require(try edit(first, Self.named(#""image":[1,2],"text":[0,1]"#), .vector))
+        let opened = try read(first, .vector)
+        let other = try read(Self.named(#""image":[1,0],"text":[9,9]"#, tag: "y"), .vector)
+        #expect(made.replacesTheSame(in: other, as: opened, kind: .vector))
+        let same = try read(Self.named(#""image":[5,5],"text":[0,1]"#), .vector)
+        #expect(!made.replacesTheSame(in: same, as: opened, kind: .vector))
     }
 
     @Test func eachReasonIsTranslated() throws {

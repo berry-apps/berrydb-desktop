@@ -19,13 +19,14 @@ public enum SchemaAnalyzer {
     private static func circularDependencies(_ graph: SchemaGraph) -> [Insight] {
         graph.circularDependencies().map { cycle in
             let names = cycle.compactMap { graph.nodes[$0]?.name }.sorted()
+            let first = cycle.first.flatMap { graph.nodes[$0] }
             return Insight(
                 id: "schema.cycle.\(names.joined(separator: "-"))",
                 severity: .warning, category: .schema,
                 title: "Circular foreign-key dependency",
                 detail: "Tables form a reference cycle: \(names.joined(separator: " → ")). "
                     + "Cycles complicate inserts, deletes, and migration ordering.",
-                targetNode: cycle.first, targetName: cycle.first.flatMap { graph.nodes[$0]?.name }
+                targetNode: cycle.first, targetName: first?.name, targetSchema: first?.database
             )
         }
     }
@@ -40,7 +41,7 @@ public enum SchemaAnalyzer {
                 title: "Table \(table.name) has no primary key",
                 detail: "\(table.name) has no primary-key column. A primary key is needed for reliable "
                     + "row identity, replication, and safe edits.",
-                targetNode: table.id, targetName: table.name
+                targetNode: table.id, targetName: table.name, targetSchema: table.database
             )
         }
     }
@@ -74,7 +75,7 @@ public enum SchemaAnalyzer {
                 title: "Possible missing foreign key: \(table.name).\(column)",
                 detail: "\(column) looks like it references \(key.target.name), but no foreign key "
                     + "enforces it. An unconstrained relationship allows orphaned rows.",
-                targetNode: ids[table], targetName: table.name
+                targetNode: ids[table], targetName: table.name, targetSchema: table.database
             )
         }
     }
@@ -89,7 +90,7 @@ public enum SchemaAnalyzer {
                 title: "Table \(table.name) has no NOT NULL columns",
                 detail: "Every column in \(table.name) is nullable; required fields left nullable let "
                     + "incomplete rows through.",
-                targetNode: table.id, targetName: table.name
+                targetNode: table.id, targetName: table.name, targetSchema: table.database
             )
         }
     }

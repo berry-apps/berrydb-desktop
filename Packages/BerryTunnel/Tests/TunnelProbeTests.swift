@@ -16,7 +16,7 @@ struct TunnelProbeTests {
         let server = TestServer.ssh!
         let tunnel = try await SSHTunnel.open(
             SSHConfig(host: server.host, port: server.port,
-                      username: server.username, password: server.password),
+                      username: server.username, password: server.password, acceptsNewHostKeys: true),
             targetHost: "postgres16",
             targetPort: 5432,
             knownHosts: makeIsolatedKnownHosts()
@@ -76,14 +76,15 @@ struct TunnelToTheBastionTests {
     /// one 2.5 s task on every loop left it up in 3 of 3.
     @Test func greetingArrivesThroughThePortAndTheSocketAfterKeepalives() async throws {
         let server = TestServer.ssh!
-        let config = SSHConfig(host: server.host, port: server.port, username: server.username, password: server.password)
+        let config = SSHConfig(host: server.host, port: server.port, username: server.username, password: server.password, acceptsNewHostKeys: true)
         var hop = try await SSHTunnel.hop(for: config, knownHosts: makeIsolatedKnownHosts())
         hop.keepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 15)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let tunnel: SSHTunnel
         do {
             tunnel = try await SSHTunnel.open(
-                hop: hop, targetHost: "127.0.0.1", targetPort: 2222, engine: NIOSSHEngine(eventLoopGroup: group))
+                hop: hop, targetHost: "127.0.0.1", targetPort: 2222,
+                engine: AgreeingEngine(NIOSSHEngine(eventLoopGroup: group)))
         } catch {
             try? await group.shutdownGracefully()
             throw error

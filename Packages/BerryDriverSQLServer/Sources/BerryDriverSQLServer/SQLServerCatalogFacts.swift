@@ -13,9 +13,12 @@ extension SQLServerIntrospector: CatalogFactsReading {
         let row = try await connection.queryAll(
             """
             SELECT CONVERT(nvarchar(128), DB_NAME()), CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation')),
-                   CASE WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR USER_ID() = 1 THEN 1 ELSE 0 END
+                   CASE WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR USER_ID() = 1 THEN 1 ELSE 0 END,
+                   CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion'))
             """, in: database
         ).first
-        return CatalogFacts(database: row?.text(0), collation: row?.text(1), seesEverything: row?.integer(2) == 1)
+        return CatalogFacts(
+            database: row?.text(0), collation: row?.text(1), seesEverything: row?.integer(2) == 1, version: row?.text(3)
+        )
     }
 }

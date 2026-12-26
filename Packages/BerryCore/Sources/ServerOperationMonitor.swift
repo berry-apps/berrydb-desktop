@@ -96,6 +96,15 @@ public actor ServerOperationMonitor {
         return .sent
     }
 
+    /// The connection was lost with its SSH tunnel, and the next list opens
+    /// another. The lost one closes in the background.
+    public func abandon() {
+        let lost = opening
+        opening = nil
+        connectionID = nil
+        Task { if let connection = try? await lost?.value { await connection.close() } }
+    }
+
     public func close() async {
         isClosed = true
         let last = opening
