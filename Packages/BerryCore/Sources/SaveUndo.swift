@@ -61,6 +61,7 @@ extension LastSave {
 
     /// What the table as it is now says against taking `row` back.
     private static func obstacle(to row: Row, facts now: UndoFacts) -> Obstacle? {
+        guard now.limits.followsRollback else { return .ignoresRollback }
         switch row.kind {
         case .changed: return nil
         case .added: return now.hidesFollowers ? .effectsUnknown : nil

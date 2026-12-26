@@ -85,6 +85,14 @@ public struct MySQLIntrospector: TableTriggerReading {
         ))
     }
 
+    /// A rollback leaves the rows of MyISAM, MEMORY and Aria as they are
+    /// (https://dev.mysql.com/doc/refman/8.4/en/nontransactional-tables.html).
+    public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
+        var limits = RowLimits()
+        limits.followsRollback = try await tableStats(table).engineSupportsTransactions == true
+        return limits
+    }
+
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {
         let schemaExpr = (ref.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
         let table = MySQLStringLiteral.render(ref.name)

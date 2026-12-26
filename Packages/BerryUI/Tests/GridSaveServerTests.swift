@@ -473,6 +473,23 @@ private struct GridOnServer {
         }
     }
 
+    func anEngineWithoutTransactionsIsNotUndone(_ engine: String) async throws {
+        try await withTable("_e", "name VARCHAR(20) NULL") { table in
+            try await behindTheGrid("ALTER TABLE \(table) ENGINE = \(engine)")
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one'), (2, 'two')")
+            let grid = try await open(table)
+            grid.stageEdit(row: try row(.int(1), in: grid), column: 1, text: "new")
+            grid.stageDeleteRows([try row(.int(2), in: grid)])
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            await grid.openUndo(session: session)?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(Set(review.leftOut.map(\.name)) == ["id = 1", "id = 2"])
+            grid.staging.review = nil
+        }
+    }
+
     /// The session changes its zone after the save, and then while the review
     /// is open.
     func aTimeIsPutBackOnlyInItsTimeZone() async throws {
@@ -1408,6 +1425,11 @@ struct GridSaveMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func aTimeIsPutBackOnlyInItsTimeZone(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aTimeIsPutBackOnlyInItsTimeZone() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily, ["MyISAM", "MEMORY"])
+    func anEngineWithoutTransactionsIsNotUndone(server: TestServer, engine: String) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.anEngineWithoutTransactionsIsNotUndone(engine) }
     }
 
     @Test(arguments: TestServer.mysqlFamily)

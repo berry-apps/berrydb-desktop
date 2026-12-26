@@ -50,6 +50,8 @@ public struct RowLimits: Sendable, Equatable {
     /// Of the tables asked for, those with rows that a policy can keep from
     /// the account. The action of a foreign key reaches these rows too.
     public var filteredTables: Set<TableRef> = []
+    /// Whether a rollback takes back what was written to the table.
+    public var followsRollback = true
 
     public init() {}
 }

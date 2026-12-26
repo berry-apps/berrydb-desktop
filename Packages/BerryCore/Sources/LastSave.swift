@@ -61,6 +61,9 @@ public struct LastSave: Sendable {
         /// Deleting an added item could take what others gave it, and a
         /// deleted one can have held more than was read before.
         case notComparable
+        /// An undo that fails halfway would leave its first statements in the
+        /// table, and a check after it could not take them back.
+        case ignoresRollback
     }
 
     public struct CurrentCell: Equatable, Sendable {

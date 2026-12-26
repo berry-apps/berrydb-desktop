@@ -211,6 +211,22 @@ struct GridUndoSaveTests {
         }
     }
 
+    /// A table of MyISAM keeps the statements before a failure.
+    @Test func aTableThatIgnoresRollbackIsNotUndone() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: fixture.session)
+            var limits = RowLimits()
+            limits.followsRollback = false
+            let facts = UndoFacts(table: TableRef(name: "t"), limits: limits)
+            await grid.staging.openUndo(on: fixture.session, facts: Task { facts }, readAgain: { _ in nil })?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(review.leftOut.first?.reason.contains("transactions") == true)
+        }
+    }
+
     /// Undone again, its list would show the same values.
     @Test func anOlderTransactionOfMySQLIsToBeEndedFirst() {
         let session = Session(
