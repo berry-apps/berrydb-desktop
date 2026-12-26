@@ -103,6 +103,9 @@ public struct BlockedEdit: Sendable, Equatable, Identifiable {
         case columnHas(String)
         /// Its own check names the column by the name it is losing.
         case checkNamesColumn
+        /// The server does not remove the column while it has this, and no
+        /// statement here takes it off.
+        case columnKept(by: String)
         case primaryKeyChanged
         /// Columns or indexes that take each other's names, listed by the
         /// names they had.
@@ -154,6 +157,8 @@ extension BlockedEdit {
         case (.table, _):
             design.name = original.name
             design.database = original.database
+        case (.column(let id), .columnKept):
+            Self.restore(id, in: &design.columns, from: original.columns)
         case (.column, .renameCycle(let names)):
             for column in original.columns where names.contains(column.name) {
                 Self.update(column.id, in: &design.columns) { $0.name = column.name }

@@ -255,7 +255,15 @@ private struct Comparison {
         let removed = original.columns.filter { editedNames.byID[$0.id] == nil }
         let computed = removed.filter { $0.definition?.obstacle == .generated }
         let others = removed.filter { $0.definition?.obstacle != .generated }
-        let dropped = (Array(computed.reversed()) + others).map { SchemaChange.dropColumn(table, ColumnSpec($0)) }
+        var dropped: [SchemaChange] = []
+        for column in Array(computed.reversed()) + others {
+            let spec = ColumnSpec(column)
+            if let holder = whatKeeps(spec) {
+                block(.column(column.id), column.name, .columnKept(by: holder))
+            } else {
+                dropped.append(.dropColumn(table, spec))
+            }
+        }
 
         var (ordered, cyclic) = Rename.runnable(renames)
         if driver == .mysql {
@@ -266,6 +274,17 @@ private struct Comparison {
             block(.column(first.id), first.from, .renameCycle(cyclic.map(\.from)))
         }
         return (dropped, ordered.map { .renameColumn(renamedTable, from: $0.from, to: $0.to) }, altered, added)
+    }
+
+    /// What SQL Server does not remove a column with and no statement here
+    /// takes off it: a default without a name to drop it by, or a default or
+    /// a rule that is an object of its own
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
+    private func whatKeeps(_ column: ColumnSpec) -> String? {
+        guard driver == .sqlserver else { return nil }
+        if case .attribute(let name) = column.definition?.obstacle, name.hasPrefix("sp_bind") { return name }
+        let isNamed = column.definition?.defaultConstraint != nil
+        return column.defaultValue != nil && !isNamed ? "DEFAULT" : nil
     }
 
     /// The change of a column's type, NULL rule and default, or nil when they

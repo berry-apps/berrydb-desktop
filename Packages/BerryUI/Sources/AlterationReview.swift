@@ -89,6 +89,8 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
         return text("Column \"\(name)\" can't be changed here without changing more than its definition: \(attribute).")
     case .checkNamesColumn:
         return text("A check of column \"\(name)\" uses its name. Apply the new name first, then the other changes.")
+    case .columnKept(let holder):
+        return text("The server does not remove column \"\(name)\" while it has this, which can't be taken off here: \(holder).")
     case .primaryKeyChanged:
         return text("Changing the primary key (\"\(name)\") isn't supported yet.")
     case .renameCycle(let names):

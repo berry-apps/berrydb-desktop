@@ -44,9 +44,13 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
 
     /// A default is a constraint of its own, which no statement changes. It
     /// also keeps ALTER COLUMN from giving the column another type, though not
-    /// another length
+    /// another length, and DROP COLUMN from removing it
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
     func sqls(for change: SchemaChange, dialect: any SQLDialect) throws -> [String] {
+        if case .dropColumn(let ref, let column) = change, let name = column.definition?.defaultConstraint {
+            let table = dialect.qualifiedName(of: ref)
+            return ["ALTER TABLE \(table) DROP CONSTRAINT \(dialect.quoteIdentifier(name))", try sql(for: change, dialect: dialect)]
+        }
         guard case .alterColumn(let ref, let old, let new) = change else { return [try sql(for: change, dialect: dialect)] }
         let definition = old.definition
         let alter = "ALTER TABLE \(dialect.qualifiedName(of: ref))"

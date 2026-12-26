@@ -856,6 +856,31 @@ struct SQLServerColumnChangeTests {
             #expect(try await fixture.design(table).hasSameDefinition(as: after))
         }
     }
+
+    /// The server refuses the column alone, with a default that it named
+    /// itself too, and with one that is an object of its own.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aColumnGoesWithItsDefault(server: TestServer) async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        let table = TableRef(database: "dbo", name: AlterationFixture.uniqueName("berry_default"))
+        let name = "dbo.[\(table.name)]", bound = "dbo.[\(table.name)_zero]"
+        try await AlterationFixture.run(config(.sqlserver, server), setup: [
+            "CREATE TABLE \(name) (id INT PRIMARY KEY, a INT CONSTRAINT [df_\(table.name)] DEFAULT 1, b INT DEFAULT 2, c INT)",
+            "CREATE DEFAULT \(bound) AS 0",
+            "EXEC sp_bindefault N'\(bound)', N'\(name).[c]'",
+        ], cleanup: ["DROP TABLE IF EXISTS \(name)", "DROP DEFAULT IF EXISTS \(bound)"]) { fixture in
+            await #expect(throws: DriverError.self) { try await fixture.rows("ALTER TABLE \(name) DROP COLUMN a") }
+            try await fixture.alter(table) { design in
+                design.removeColumn("a")
+                design.removeColumn("b")
+            }
+            #expect(try await fixture.detail(table).columns.map(\.name) == ["id", "c"])
+            let refused = try await #require(throws: BlockedEditsError.self) {
+                try await fixture.alter(table) { $0.removeColumn("c") }
+            }
+            #expect(refused.edits.map(\.reason) == [.columnKept(by: "sp_bindefault")])
+        }
+    }
 }
 
 // MARK: - What goes with a column

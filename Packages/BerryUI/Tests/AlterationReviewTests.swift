@@ -10,7 +10,7 @@ import Testing
 struct AlterationReviewTests {
     private static let reasons: [BlockedEdit.Reason] = [
         .unsupportedEngine, .tableMoved, .tableRenamed, .incomplete, .typeChanged, .nullabilityChanged, .defaultChanged,
-        .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas("SPARSE"), .checkNamesColumn,
+        .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas("SPARSE"), .checkNamesColumn, .columnKept(by: "sp_bindrule"),
         .primaryKeyChanged, .renameCycle(["a", "b"]), .indexRenamed, .indexHas([]), .indexHas(["NULLS NOT DISTINCT"]), .usesRemovedColumn("gone"), .foreignKeyAdded,
         .foreignKeyChanged, .foreignKeyRemoved, .foreignKeyUnread, .foreignKeyHas("PERIOD"),
     ]
