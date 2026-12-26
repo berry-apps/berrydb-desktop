@@ -88,6 +88,11 @@ public enum TransactionScope {
         /// Joins an open transaction and opens none, for a statement that
         /// needs no transaction but must not break the user's.
         var joinsOnly = false
+        /// Opens no transaction and refuses to run in one that is open, for
+        /// statements that have to be saved one by one.
+        var standsAlone = false
+        /// Opens the transaction in place of the dialect's own statement.
+        var begin: String?
         /// Asks a driver for the rows each statement of the body changed,
         /// where it does not say so by itself (`AffectedRowCounting`).
         var countsRows = false
@@ -183,7 +188,11 @@ public enum TransactionScope {
     /// to roll back, unless a savepoint is there to return to.
     ///
     /// With `joinsOnly` the statements run inside a transaction that is
-    /// already open, and otherwise each on its own.
+    /// already open, and otherwise each on its own. With `standsAlone` each
+    /// runs on its own, and none when a transaction is open.
+    ///
+    /// `beforeEach` gets the position of a statement about to run. An error it
+    /// throws counts as that of the statement, which is not sent then.
     ///
     /// Without an `authorization` they are asked about as one request, before
     /// the run waits for its turn.
@@ -195,7 +204,8 @@ public enum TransactionScope {
     @discardableResult
     public static func run(
         _ statements: [String], on session: Session, changesSchema: Bool = false, joinsOnly: Bool = false,
-        authorization: WriteAuthorization? = nil, namesFailure: Bool = false, check: (@Sendable () async throws -> Void)? = nil,
+        standsAlone: Bool = false, authorization: WriteAuthorization? = nil, namesFailure: Bool = false,
+        check: (@Sendable () async throws -> Void)? = nil, beforeEach: (@Sendable (Int) async throws -> Void)? = nil,
         onSaved: (@Sendable (Int) async -> Void)? = nil
     ) async throws -> Int {
         let approval = try await QueryService.authorization(for: statements, on: session, given: authorization)
@@ -204,6 +214,7 @@ public enum TransactionScope {
             changesSchema: changesSchema, authorization: approval, work: changesSchema ? .schemaChange : .edits
         )
         options.joinsOnly = joinsOnly
+        options.standsAlone = standsAlone
         /// Set once every statement ran.
         let finished = OSAllocatedUnfairLock<TransactionScopeRunner?>(initialState: nil)
         let outcome: Outcome<StatementFailure?>
@@ -212,6 +223,7 @@ public enum TransactionScope {
                 try await check?()
                 for (index, sql) in statements.enumerated() {
                     do {
+                        try await beforeEach?(index)
                         try await runner.run(sql)
                     } catch {
                         return (StatementFailure(index: index, line: nil, error: error), .rollback)
@@ -388,11 +400,15 @@ public actor TransactionScopeRunner {
     // MARK: Opening and ending
 
     func open() async throws {
-        guard options.opensTransaction, session.supportsTransactions, let begin = transactions.begin else { return }
+        guard options.opensTransaction, session.supportsTransactions, let begin = options.begin ?? transactions.begin else { return }
         try Task.checkCancellation()
         let savepoint = "berrydb_apply_\(tracker.nextSavepointNumber(for: session.id))"
         let found = try await openTransaction(probedWith: savepoint)
         if found != .none {
+            if options.standsAlone {
+                if found == .openBehindSavepoint, let release = transactions.releaseSavepoint(savepoint) { try await sendOwn(release) }
+                throw OpenTransactionRefusal.standsAlone
+            }
             guard try await joinsOpenTransaction() else { return }
             if found == .open, let set = transactions.savepoint(savepoint) { try await sendOwn(set) }
             joinedAt = savepoint
@@ -401,7 +417,7 @@ public actor TransactionScopeRunner {
             phase = .open
             return
         }
-        guard !options.joinsOnly, !(options.changesSchema && transactions.ddl == .implicitCommit) else { return }
+        guard !options.joinsOnly, !options.standsAlone, !(options.changesSchema && transactions.ddl == .implicitCommit) else { return }
         let origin = tracker.openTransactionOrigin(for: session.id)
         tracker.setTransactionOrigin(.scope, sessionID: session.id)
         do {

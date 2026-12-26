@@ -20,6 +20,8 @@ struct ReviewChangesSheet: View {
         .connectionWaitBanner(model.session)
         .frame(width: 720, height: 520)
         .interactiveDismissDisabled(model.isCommitting)
+        .task(id: model.isOnline) { await model.details?.load() }
+        .onDisappear { model.details?.stop() }
     }
 
     private var header: some View {
@@ -41,10 +43,32 @@ struct ReviewChangesSheet: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let reach = model.details?.reach {
+                Text(verbatim: SchemaReviewText.summary(of: reach)).font(.caption)
+            }
+            if let choice = model.onlineChoice { onlineOption(choice.change) }
             if !model.warnings.isEmpty { warnings }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
+    }
+
+    private func onlineOption(_ change: OnlineSchemaChange) -> some View {
+        let explanation = SchemaReviewText.explanation(of: change)
+        return VStack(alignment: .leading, spacing: 2) {
+            Toggle(isOn: Binding(get: { model.isOnline }, set: { model.setOnline($0) })) {
+                Text(verbatim: SchemaReviewText.label(of: change))
+            }
+            .toggleStyle(.checkbox)
+            .disabled(model.isCommitting || model.isPartlyApplied)
+            .accessibilityHint(Text(verbatim: explanation))
+            Text(verbatim: explanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 20)
+                .accessibilityHidden(true)
+        }
     }
 
     /// Removed columns can bring a dozen of them, which would leave the
@@ -75,11 +99,12 @@ struct ReviewChangesSheet: View {
                 }
                 ForEach(model.statements.indices, id: \.self) { index in
                     ReviewedStatementRow(
-                        number: index + 1, total: model.statements.count, sql: model.statements[index].sql,
-                        note: model.notes[index]
+                        number: SchemaReviewText.number(of: index, in: model.statements), total: SchemaReviewText.count(model.statements), sql: model.statements[index].sql,
+                        note: model.notes[index], costs: model.details?.notes(at: index) ?? [], open: { model.details?.open($0) }
                     )
                     Divider()
                 }
+                if let details = model.details { SchemaReviewSection(details: details) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -98,8 +123,7 @@ struct ReviewChangesSheet: View {
             }
             if let error = model.fileError { errorText(error) }
             if model.isPartlyApplied {
-                Text(verbatim: model.partialNote
-                    ?? L("Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes."))
+                Text(verbatim: model.partialNote ?? SchemaReviewText.cannotRunAgain())
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
@@ -108,6 +132,13 @@ struct ReviewChangesSheet: View {
                     NSPasteboard.general.setString(model.script, forType: .string)
                 }
                 .accessibilityHint(L("Copies every statement shown here."))
+                if let details = model.details, details.canCheck {
+                    Button(L("Check the Data")) { details.check() }
+                        .disabled(details.isChecking || model.isCommitting)
+                        .help(L("Looks for rows that would make a statement fail. It only reads, on a connection of its own."))
+                        .accessibilityHint(L("Looks for rows that would make a statement fail. It only reads, on a connection of its own."))
+                    if details.isChecking { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                }
                 if model.fileName != nil {
                     Button(L("Save as SQL File…")) { model.save() }
                         .accessibilityHint(L("Writes every statement shown here to a file and runs nothing."))
@@ -118,10 +149,21 @@ struct ReviewChangesSheet: View {
                     Text(BufferStatusBar.pendingText(count: progress.total, progress: progress))
                         .foregroundStyle(.secondary)
                 }
-                Button(model.isPartlyApplied ? L("Close") : L("Cancel")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(model.isCommitting)
-                    .accessibilityHint(model.isPartlyApplied ? L("Runs nothing more.") : model.cancelHint)
+                if let step = model.stepText {
+                    Text(verbatim: step).foregroundStyle(.secondary).monospacedDigit()
+                }
+                if model.canStop {
+                    Button(L("Stop")) { model.stop() }
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(model.isStopping)
+                        .help(Text(verbatim: SchemaReviewText.stopping(model.statements)))
+                        .accessibilityHint(Text(verbatim: SchemaReviewText.stopping(model.statements)))
+                } else {
+                    Button(model.isPartlyApplied ? L("Close") : L("Cancel")) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(model.isCommitting)
+                        .accessibilityHint(model.isPartlyApplied ? L("Runs nothing more.") : model.cancelHint)
+                }
                 Button { model.commit() } label: {
                     if model.isCommitting {
                         ProgressView().controlSize(.small)
@@ -217,17 +259,20 @@ struct WriteQuestionView: View {
 }
 
 /// One numbered statement.
+/// One statement, numbered unless it is a setting for the ones after it.
 private struct ReviewedStatementRow: View {
-    let number: Int
+    let number: Int?
     let total: Int
     let sql: String
     let note: String?
+    let costs: [SchemaNote]
+    let open: (String) -> Void
     @State private var showsAll = false
 
     var body: some View {
         let shown = ReviewedStatementText(sql, showsAll: showsAll)
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(verbatim: "\(number)")
+            Text(verbatim: number.map { "\($0)" } ?? "")
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 28, alignment: .trailing)
@@ -237,11 +282,12 @@ private struct ReviewedStatementRow: View {
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel(L("Statement \(number) of \(total)"))
-                    .accessibilityValue(shown.text)
+                    .accessibilityLabel(number.map { L("Statement \($0) of \(total)") } ?? L("Setting for the next statements"))
+                    .accessibilityValue(([shown.text] + costs.map(\.text)).joined(separator: "\n"))
                 if let note {
                     Text(verbatim: note).font(.caption).foregroundStyle(.secondary)
                 }
+                SchemaStatementNotes(notes: costs, open: open)
                 if shown.isShortened {
                     Button(L("Show the whole statement")) { showsAll = true }
                         .buttonStyle(.link)

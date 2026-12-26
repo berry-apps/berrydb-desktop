@@ -17,11 +17,28 @@ final class ReviewChangesSheetModel: Identifiable {
     /// with it; until then the statements can be committed again.
     typealias Run = @MainActor (WriteAuthorization) async -> String?
 
+    /// What the sheet shows and runs.
+    struct Content {
+        var statements: [PlannedStatement]
+        var notes: [Int: String] = [:]
+        var details: SchemaReviewDetails?
+        var run: Run
+    }
+
+    /// The option to write the statements so that others can go on using the
+    /// tables.
+    struct OnlineChoice {
+        let change: OnlineSchemaChange
+        /// How the sheet opens.
+        let isOn: Bool
+        let content: @MainActor (Bool) -> Content
+    }
+
     let title: String
     /// Exactly what runs, in this order.
-    let statements: [PlannedStatement]
+    private(set) var statements: [PlannedStatement]
     /// What a statement does not say plainly, by its position.
-    let notes: [Int: String]
+    private(set) var notes: [Int: String]
     /// How many rows are changed, added and deleted; nil for a schema change.
     let summary: String?
     /// What happens around the statements that they do not show.
@@ -29,7 +46,12 @@ final class ReviewChangesSheetModel: Identifiable {
     /// What Cancel leaves behind.
     let cancelHint: String
     /// What the statements cost beyond what they say.
-    let warnings: [String]
+    private(set) var warnings: [String]
+    /// What a schema change costs and touches, where that is looked up.
+    private(set) var details: SchemaReviewDetails?
+    /// Nil where the statements have no such form.
+    let onlineChoice: OnlineChoice?
+    private(set) var isOnline = false
     /// The rows of an undone save that stay as they are.
     let leftOut: [RowLeftOut]
     let session: Session
@@ -51,20 +73,28 @@ final class ReviewChangesSheetModel: Identifiable {
     /// Some of the statements stay applied after the last Commit, so the same
     /// ones cannot run again.
     private(set) var isPartlyApplied = false
+    /// Stop was pressed, and what ran is being undone.
+    private(set) var isStopping = false
 
+    @ObservationIgnored private let step: @MainActor () -> Int?
+    @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private let savedSoFar: @MainActor () -> ApplyProgress?
     @ObservationIgnored private let keepsPart: @MainActor () -> Bool
     @ObservationIgnored private let noteOnPart: @MainActor () -> String?
-    @ObservationIgnored private let run: Run
+    @ObservationIgnored private var run: Run
+    /// What was made for either position of the option, so that switching back
+    /// asks the server nothing again.
+    @ObservationIgnored private var contents: [Bool: Content] = [:]
 
     init(
         title: String = L("Review Changes"), statements: [PlannedStatement], notes: [Int: String] = [:],
         summary: String? = nil, explanation: String? = nil, cancelHint: String = L("Runs nothing and keeps the changes."),
         notices: [String] = [], leftOut: [RowLeftOut] = [],
-        changesSchema: Bool = false, session: Session, fileName: String? = nil,
+        changesSchema: Bool = false, details: SchemaReviewDetails? = nil, session: Session, fileName: String? = nil,
         partialNote: @escaping @MainActor () -> String? = { nil },
         progress: @escaping @MainActor () -> ApplyProgress? = { nil },
-        keepsPart: @escaping @MainActor () -> Bool = { false }, run: @escaping Run
+        keepsPart: @escaping @MainActor () -> Bool = { false }, step: @escaping @MainActor () -> Int? = { nil },
+        run: @escaping Run
     ) {
         self.title = title
         self.leftOut = leftOut
@@ -72,6 +102,8 @@ final class ReviewChangesSheetModel: Identifiable {
         self.notes = notes
         self.summary = summary
         self.explanation = explanation
+        self.details = details
+        onlineChoice = nil
         self.cancelHint = cancelHint
         self.session = session
         self.fileName = fileName
@@ -80,23 +112,80 @@ final class ReviewChangesSheetModel: Identifiable {
         savedSoFar = progress
         self.keepsPart = keepsPart
         noteOnPart = partialNote
+        self.step = step
         self.run = run
+        warnings = notices + Self.warnings(for: statements, changesSchema: changesSchema, on: session)
+    }
 
-        var warnings = notices + alterationWarnings(for: statements, driver: session.config.driver)
+    /// A schema change that can be written for tables in use.
+    init(
+        choice: OnlineChoice, session: Session, fileName: String? = nil, partialNote: @escaping @MainActor () -> String? = { nil },
+        keepsPart: @escaping @MainActor () -> Bool = { false }, step: @escaping @MainActor () -> Int? = { nil }
+    ) {
+        title = L("Review Changes")
+        cancelHint = L("Runs nothing and keeps the changes.")
+        leftOut = []
+        let content = choice.content(choice.isOn)
+        statements = content.statements
+        notes = content.notes
+        details = content.details
+        run = content.run
+        contents = [choice.isOn: content]
+        onlineChoice = choice
+        isOnline = choice.isOn
+        summary = nil
+        explanation = nil
+        self.session = session
+        self.fileName = fileName
+        target = WriteTarget(session: session)
+        level = QueryService.level(of: content.statements.map(\.sql), on: session)
+        savedSoFar = { nil }
+        self.keepsPart = keepsPart
+        noteOnPart = partialNote
+        self.step = step
+        warnings = Self.warnings(for: content.statements, changesSchema: true, on: session)
+    }
+
+    /// Shows the statements in the other form. What was typed to confirm the
+    /// ones before does not count for these.
+    func setOnline(_ isOn: Bool) {
+        guard let onlineChoice, isOn != isOnline, !isCommitting, !isPartlyApplied else { return }
+        details?.stop()
+        let content = contents[isOn] ?? onlineChoice.content(isOn)
+        contents[isOn] = content
+        isOnline = isOn
+        statements = content.statements
+        notes = content.notes
+        details = content.details
+        run = content.run
+        level = QueryService.level(of: content.statements.map(\.sql), on: session)
+        warnings = Self.warnings(for: content.statements, changesSchema: true, on: session)
+        typedName = ""
+        error = nil
+    }
+
+    private static func warnings(for statements: [PlannedStatement], changesSchema: Bool, on session: Session) -> [String] {
+        var warnings = alterationWarnings(for: statements, driver: session.config.driver)
+        let standsAlone = statements.contains { $0.online?.standsAlone == true }
+        if standsAlone { warnings.append(SchemaReviewText.severalSteps()) }
         if SessionStateTracker.shared.state(for: session.id).hasOpenTransaction {
             let transactions = session.dialect.transactions
             // The banner's words for a transaction that stays open would read
             // as if this sheet's own Commit ended it.
-            warnings.append(changesSchema && transactions.ddl == .implicitCommit
-                ? openTransactionNote(transactions, changesSchema: true)
-                : L("A transaction is open. The statements run inside it and become permanent only when that transaction is committed."))
+            if standsAlone {
+                warnings.append(writeFailureMessage(OpenTransactionRefusal.standsAlone))
+            } else if changesSchema && transactions.ddl == .implicitCommit {
+                warnings.append(openTransactionNote(transactions, changesSchema: true))
+            } else {
+                warnings.append(L("A transaction is open. The statements run inside it and become permanent only when that transaction is committed."))
+            }
         }
         if let note = BufferStatusBar.oneByOneNote(
             pendingCount: statements.count, savesOneByOne: !session.supportsTransactions && !changesSchema
         ) {
             warnings.append(note.explanation)
         }
-        self.warnings = warnings
+        return warnings
     }
 
     /// The question of the gate, in the words its own dialog uses.
@@ -107,6 +196,26 @@ final class ReviewChangesSheetModel: Identifiable {
 
     /// How far a save without a transaction got.
     var progress: ApplyProgress? { isCommitting ? savedSoFar() : nil }
+
+    /// Which statement runs now, where the run says so.
+    var stepText: String? {
+        guard isCommitting, let position = step() else { return nil }
+        return SchemaReviewText.step(position, of: statements)
+    }
+
+    /// Copying a large table takes long enough to change one's mind, and up
+    /// to its end nothing is permanent. An index that others write past waits
+    /// for their transactions without a limit, and a new constraint is checked
+    /// against every row.
+    var canStop: Bool {
+        isCommitting && (SchemaReviewText.copiesTable(statements) || SchemaReviewText.runsBesideWrites(statements))
+    }
+
+    func stop() {
+        guard canStop, !isStopping else { return }
+        isStopping = true
+        work?.cancel()
+    }
 
     var canCommit: Bool {
         guard !isCommitting, !isPartlyApplied, !statements.isEmpty else { return false }
@@ -141,7 +250,9 @@ final class ReviewChangesSheetModel: Identifiable {
         guard canCommit else { return nil }
         isCommitting = true
         error = nil
-        return Task {
+        let task = Task {
+            // It reads the tables that the statements are about to lock.
+            let wasCut = await details?.endReading() == true
             if let authorization = await authorize() {
                 error = await run(authorization)
                 partialNote = noteOnPart()
@@ -151,7 +262,12 @@ final class ReviewChangesSheetModel: Identifiable {
                 error = L("Not approved. Check what is asked and commit again.")
             }
             isCommitting = false
+            isStopping = false
+            // The sheet stays open with the same statements.
+            if wasCut, error != nil, !isPartlyApplied { Task { [details] in await details?.load() } }
         }
+        work = task
+        return task
     }
 
     private func authorize() async -> WriteAuthorization? {

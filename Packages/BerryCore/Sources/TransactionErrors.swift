@@ -77,6 +77,19 @@ public struct UnconfirmedApplyError: LocalizedError, Sendable {
     public var errorDescription: String? { cause.localizedDescription }
 }
 
+extension Error {
+    /// What the server or the driver reported, where this error adds how far
+    /// a run came.
+    var ofStatement: any Error {
+        switch self {
+        case let partial as PartialApplyError: partial.failedAt.error
+        case let undone as UndoneApplyError: undone.failedAt.error
+        case let unconfirmed as UnconfirmedApplyError: unconfirmed.cause
+        default: self
+        }
+    }
+}
+
 /// A statement that opens or ends a transaction was given to a scope that
 /// holds one. It was not sent: a COMMIT would have saved half of the run,
 /// and a ROLLBACK would have undone statements already reported as run.
@@ -118,6 +131,9 @@ public enum OpenTransactionRefusal: LocalizedError, Sendable, Equatable {
     /// Something other than the app's manual transaction opened it, on an
     /// engine whose connection does not report the transaction's state.
     case openedElsewhere
+    /// The statements cannot run in a transaction, on an engine whose other
+    /// schema changes can.
+    case standsAlone
     /// The engine commits the open transaction at each schema change.
     case schemaChange
     /// As `schemaChange`, with autocommit off, so another transaction is open
@@ -135,6 +151,8 @@ public enum OpenTransactionRefusal: LocalizedError, Sendable, Equatable {
         switch self {
         case .openedElsewhere:
             "A transaction opened in the editor is still open. Commit or roll back first."
+        case .standsAlone:
+            "A transaction is open, and these statements can't run inside it. Commit or roll back first."
         case .schemaChange:
             "A transaction is open, and this database commits it at each schema change. Commit or roll back first."
         case .schemaChangeWithoutAutocommit:

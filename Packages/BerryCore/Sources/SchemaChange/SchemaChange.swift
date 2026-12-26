@@ -111,6 +111,15 @@ public enum SchemaChange: Sendable, Hashable {
     case renameIndex(TableRef, from: String, to: String)
     case addForeignKey(TableRef, ForeignKeySpec)
     case dropForeignKey(TableRef, ForeignKeySpec)
+    /// A primary key or a unique constraint.
+    case addKey(TableRef, KeySpec)
+    case dropKey(TableRef, KeySpec)
+    case addCheck(TableRef, CheckSpec)
+    case dropCheck(TableRef, CheckSpec)
+    /// Of a unique constraint or a check.
+    case renameConstraint(TableRef, from: String, to: String)
+    /// On SQLite: a copy with another definition takes the table's place.
+    case rebuildTable(TableRef, TableRebuild)
 
     public var table: TableRef {
         switch self {
@@ -118,7 +127,9 @@ public enum SchemaChange: Sendable, Hashable {
              .addColumn(let table, _), .dropColumn(let table, _), .renameColumn(let table, _, _),
              .alterColumn(let table, _, _),
              .createIndex(let table, _), .dropIndex(let table, _), .renameIndex(let table, _, _),
-             .addForeignKey(let table, _), .dropForeignKey(let table, _):
+             .addForeignKey(let table, _), .dropForeignKey(let table, _),
+             .addKey(let table, _), .dropKey(let table, _), .addCheck(let table, _), .dropCheck(let table, _),
+             .renameConstraint(let table, _, _), .rebuildTable(let table, _):
             table
         }
     }
@@ -140,16 +151,33 @@ public enum SchemaChange: Sendable, Hashable {
         case .renameIndex(let table, let from, let to): .renameIndex(table, from: to, to: from)
         case .addForeignKey(let table, let key): .dropForeignKey(table, key)
         case .dropForeignKey(let table, let key): .addForeignKey(table, key)
+        case .addKey(let table, let key): .dropKey(table, key)
+        case .dropKey(let table, let key): .addKey(table, key)
+        case .addCheck(let table, let check): .dropCheck(table, check)
+        case .dropCheck(let table, let check): .addCheck(table, check)
+        case .renameConstraint(let table, let from, let to): .renameConstraint(table, from: to, to: from)
+        case .rebuildTable(let table, let rebuild): .rebuildTable(table, rebuild.inverse)
         }
     }
 }
 
 extension SchemaChange {
-    /// A key to add, by the names its tables and columns have after a
-    /// statement that makes `changes`; any other change as it is. MySQL swaps
-    /// two names in one statement, so the columns are looked up by the names
-    /// they have before it.
+    /// A key or an index to add, by the names its tables and columns have
+    /// after a statement that makes `changes`; any other change as it is.
+    /// MySQL swaps two names in one statement, so the columns are looked up by
+    /// the names they have before it.
     func renamed(by changes: [SchemaChange]) -> SchemaChange {
+        switch self {
+        case .createIndex(let table, var index):
+            index.columns = index.columns.map { Self.name(of: $0, in: table, after: changes) }
+            return .createIndex(Self.name(of: table, after: changes), index)
+        case .addKey(let table, var key):
+            key.columns = key.columns.map { Self.name(of: $0, in: table, after: changes) }
+            return .addKey(Self.name(of: table, after: changes), key)
+        case .addCheck(let table, let check):
+            return .addCheck(Self.name(of: table, after: changes), check)
+        default: break
+        }
         guard case .addForeignKey(var table, var key) = self else { return self }
         let pairs = key.pairs
         for change in changes {
@@ -171,6 +199,22 @@ extension SchemaChange {
             }
         }
         return .addForeignKey(table, key)
+    }
+
+    private static func name(of table: TableRef, after changes: [SchemaChange]) -> TableRef {
+        for case .renameTable(table, let name) in changes { return TableRef(database: table.database, name: name) }
+        return table
+    }
+
+    private static func name(of column: String, in table: TableRef, after changes: [SchemaChange]) -> String {
+        for change in changes where change.table == table {
+            switch change {
+            case .renameColumn(_, column, let new): return new
+            case .alterColumn(_, let old, let new) where old.name == column: return new.name
+            default: continue
+            }
+        }
+        return column
     }
 }
 
@@ -202,6 +246,11 @@ public enum ChangeRisk: Sendable, Hashable {
     case valuesReplaced(column: String)
     /// Every value is kept, and the server writes the whole table again.
     case tableRewritten
+    /// The table is removed and a copy of it takes its place.
+    case tableCopied
+    /// SQLite: the column becomes the number of the row, so the numbers the
+    /// rows had give way to its values.
+    case rowsNumbered(column: String)
     /// PostgreSQL: the sequence that numbers a widened column is not widened
     /// with it, and can end where the old type did
     /// (https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-SERIAL).

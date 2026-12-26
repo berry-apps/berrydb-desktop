@@ -7,11 +7,14 @@ public struct PlannedStatement: Sendable, Equatable {
     public var risks: Set<ChangeRisk>
     /// What the statement does, in the order of its clauses.
     public let changes: [SchemaChange]
+    /// Set in a plan written by `OnlineSchemaChange`.
+    public let online: OnlineStep?
 
-    public init(sql: String, risks: Set<ChangeRisk> = [], changes: [SchemaChange] = []) {
+    public init(sql: String, risks: Set<ChangeRisk> = [], changes: [SchemaChange] = [], online: OnlineStep? = nil) {
         self.sql = sql
         self.risks = risks
         self.changes = changes
+        self.online = online
     }
 
     /// Whether both run the same and say the same about it.
@@ -132,6 +135,19 @@ func createTable(
         foreignKey($0, of: table, dialect: dialect, leavingOutOwnSchema: leavingOutOwnSchema)
     }
     return "CREATE TABLE \(dialect.qualifiedName(of: table)) (\n  " + lines.joined(separator: ",\n  ") + "\n)"
+}
+
+/// `clustering` is for SQL Server, the one engine that lets a key say it.
+func keyDefinition(_ key: KeySpec, dialect: any SQLDialect, clustering: Bool = false) -> String {
+    let constraint = key.name.map { "CONSTRAINT \(dialect.quoteIdentifier($0)) " } ?? ""
+    var kind = key.isPrimary ? "PRIMARY KEY" : "UNIQUE"
+    if clustering, let isClustered = key.isClustered { kind += isClustered ? " CLUSTERED" : " NONCLUSTERED" }
+    return "\(constraint)\(kind) (\(key.columns.map(dialect.quoteIdentifier).joined(separator: ", ")))"
+}
+
+func checkDefinition(_ check: CheckSpec, dialect: any SQLDialect) -> String {
+    let constraint = check.name.map { "CONSTRAINT \(dialect.quoteIdentifier($0)) " } ?? ""
+    return "\(constraint)CHECK (\(check.condition))"
 }
 
 func dropTable(_ table: TableRef, dialect: any SQLDialect) -> String {

@@ -119,10 +119,11 @@ struct DesignEditTests {
             return names
         }
         #expect(parts(TableDesign()) == [
-            "id", "name", "database", "catalog", "columns", "indexes", "foreignKeys", "dependents",
+            "id", "name", "database", "catalog", "columns", "indexes", "foreignKeys", "keys", "checks", "dependents", "rebuildSource",
         ])
         #expect(parts(ColumnDesign()) == ["id", "name", "type", "isNullable", "isPrimaryKey", "defaultValue", "definition"])
-        #expect(parts(IndexDesign()) == ["id", "name", "columns", "isUnique", "extras"])
+        #expect(parts(IndexDesign()) == ["id", "name", "columns", "isUnique", "extras", "constraint"])
+        #expect(parts(CheckDesign()) == ["id", "name", "condition", "ownColumn", "extras", "isRead"])
         #expect(parts(ForeignKeyDesign()) == [
             "id", "constraintName", "pairs", "referencedSchema", "referencedTable", "onDelete", "onUpdate", "match", "attributes",
             "obstacle", "isReadWhole",
@@ -134,7 +135,7 @@ struct DesignEditTests {
         let original = SchemaDesign(tables: [parent, child])
         let edited = original.removing(table: parent.id, of: original)
         #expect(steps(plan(original, edited)) == ["drop key c -> p", "drop p"])
-        // SQLite drops no key of a table that stays.
+        // SQLite drops a key only by a copy, for which this has no text.
         #expect(plan(original, edited, .sqlite).blocked.map(\.reason) == [.foreignKeyRemoved])
         let back = edited.taking(back: DesignEdit(subject: .table, kind: .removed, name: "p"), of: parent.id, from: original)
         #expect(back == original)
@@ -147,6 +148,51 @@ struct DesignEditTests {
         #expect(edited.dropped == [])
         #expect(edited.tables.map(\.name) == ["c"])
         #expect(edited.tables[0].foreignKeys == [])
+    }
+
+    // MARK: Keys and checks
+
+    /// Each edit is named, taken back by itself, and kept on a later reading
+    /// in which the elements have other ids.
+    @Test func checksAndConstraintsAreEditsOfTheirOwn() throws {
+        var before = table("t", columns: ["a", "b"])
+        before.keys = KeyFacts(primaryKey: KeySpec(name: "t_pkey", columns: ["id"], isPrimary: true))
+        before.checks = ["one", "two"].map { CheckDesign(name: $0, condition: "a > 0") }
+        before.indexes = [IndexDesign(name: "u", columns: ["a"], isUnique: true)]
+        before.indexes[0].constraint = IndexConstraint(kind: .unique)
+        var after = before
+        after.checks?[0].condition = "a > 1"
+        after.checks?.remove(at: 1)
+        after.checks?.append(CheckDesign(name: "new", condition: "b > 0"))
+        after.columns[1].isPrimaryKey = true
+        let (original, edited) = (SchemaDesign(tables: [before]), SchemaDesign(tables: [after]))
+        let edits = try #require(DesignEditDiff.edits(original: original, edited: edited, driver: .postgres)[before.id])
+        #expect(edits.map(\.kind) == [.changed, .changed, .added, .removed])
+        #expect(edits.dropFirst().map(\.name) == ["one", "new", "two"])
+        var back = edited
+        for edit in edits { back = back.taking(back: edit, of: before.id, from: original) }
+        #expect(DesignEditDiff.edits(original: original, edited: back, driver: .postgres).isEmpty)
+        #expect(Set((back.tables[0].checks ?? []).map(\.id)) == Set((before.checks ?? []).map(\.id)))
+
+        var reading = before
+        reading.checks = ["one", "two", "theirs"].map { CheckDesign(name: $0, condition: "a > 0") }
+        let result = after.rebased(from: before, onto: reading, driver: .postgres)
+        #expect(result.design.checks?.map(\.name) == ["one", "theirs", "new"])
+        #expect(result.design.checks?.first?.condition == "a > 1")
+        let left = DesignEditDiff.edits(
+            original: SchemaDesign(tables: [result.original]), edited: SchemaDesign(tables: [result.design]), driver: .postgres
+        )
+        #expect(left[before.id]?.map(\.name) == edits.map(\.name))
+    }
+
+    /// Somebody else gave it another name.
+    @Test func anotherNameOfThePrimaryKeyIsShown() {
+        var before = table("t")
+        before.keys = KeyFacts(primaryKey: KeySpec(name: "old", columns: ["id"], isPrimary: true))
+        var now = before
+        now.keys?.primaryKey?.name = "new"
+        let found = before.differences(in: now, driver: .postgres)
+        #expect(found == [DesignEdit(subject: .primaryKey, kind: .changed, name: "new", formerName: "old")])
     }
 
     // MARK: Columns of other tables

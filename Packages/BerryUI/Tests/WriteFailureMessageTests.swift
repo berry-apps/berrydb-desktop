@@ -59,7 +59,7 @@ struct WriteFailureMessageTests {
         var error = partial(applied: ["ALTER TABLE t DROP FOREIGN KEY k"], total: 2)
         error.restoring = ["ALTER TABLE t ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES p (id)"]
         let lines = writeFailureMessage(error, namingTheRest: true, bundle: try vietnamese()).components(separatedBy: "\n")
-        #expect(lines.first?.contains(restoringTabTitle(bundle: try vietnamese())) == true)
+        #expect(lines.first?.contains(restoringTabTitle(for: error.restoring, bundle: try vietnamese())) == true)
         #expect(lines.dropFirst().first?.contains("Duplicate column") == true)
         #expect(lines.contains("ALTER TABLE t DROP FOREIGN KEY k") && lines.last == "FAILED STATEMENT")
     }
@@ -86,6 +86,51 @@ struct WriteFailureMessageTests {
         }
         #expect(Set([first, second, unknown].compactMap(\.last)).count == 3)
         #expect(second.last?.contains(language == "vi" ? "đã được hoàn lại" : "were rolled back") == true)
+    }
+
+    /// What was dropped to be made again is not always a key.
+    @Test func saysWhereALostIndexComesBackFrom() throws {
+        var error = partial(applied: ["DROP INDEX CONCURRENTLY i"], total: 2)
+        error.restoring = ["CREATE INDEX i ON t (a)"]
+        let message = writeFailureMessage(error, namingTheRest: true)
+        #expect(message.hasPrefix("Something that was to be replaced is gone") && message.contains("Restore what was removed"))
+    }
+
+    @Test(arguments: [UnfinishedChangeError.Remains.invalidIndex("i"), .possibleIndex("i"), .uncheckedConstraint("c"), .possibleConstraint("c")])
+    func namesWhatAFailedStepLeft(remains: UnfinishedChangeError.Remains) throws {
+        let removal = "DROP INDEX CONCURRENTLY i"
+        let error = UnfinishedChangeError(remains: remains, removal: removal, cause: refused)
+        let lines = writeFailureMessage(error, bundle: try vietnamese()).components(separatedBy: "\n")
+        #expect(lines.count >= 3 && lines[1] == removal + ";" && lines[2].contains("Duplicate column"))
+        #expect(lines.first != writeFailureMessage(error).components(separatedBy: "\n").first)
+
+        // Of the first step, which leaves something although it failed.
+        let undone = UndoneApplyError(
+            failedStatement: "FAILED STATEMENT", failedAt: StatementFailure(index: 0, line: nil, error: refused), total: 2,
+            failedMayBeApplied: false
+        )
+        let first = writeFailureMessage(UnfinishedChangeError(remains: remains, removal: removal, cause: undone))
+        #expect(first == writeFailureMessage(error) && !first.contains("Nothing was applied"))
+    }
+
+    /// "Cancelled" alone would read as if nothing had been changed.
+    @Test func saysThatTheStopCameAfterTheStatement() throws {
+        let error = UnfinishedChangeError(remains: .completedStep(done: 1, total: 2), removal: nil, cause: DriverError.cancelled)
+        #expect(writeFailureMessage(error).contains("1 of 2"))
+        let translated = writeFailureMessage(error, namingTheRest: true, bundle: try vietnamese())
+        #expect(translated.contains("1 trên 2") && !translated.contains("\n"))
+    }
+
+    @Test func saysWhichRowsAreInTheWay() throws {
+        let table = TableRef(name: "orders")
+        let rules: [RowRequirement.Rule] = [
+            .check(condition: "total > 0"), .reference(columns: ["user_id"], table: "users"), .sameKey(column: "code", isRowNumber: true),
+        ]
+        for rule in rules {
+            let error = RowsInTheWayError(requirement: RowRequirement(table: table, tableNow: table, rule: rule, queries: nil))
+            let message = writeFailureMessage(error)
+            #expect(message.contains("Nothing was changed") && message != writeFailureMessage(error, bundle: try vietnamese()))
+        }
     }
 
     /// An alert or a line below a form shows the message whole.
@@ -168,7 +213,7 @@ struct WriteFailureMessageTests {
         let bundle = try vietnamese()
         let errors: [any Error] = [
             TransactionControlRefused(line: 3), TransactionEndedByServer(cause: refused),
-            OpenTransactionLost(cause: refused), OpenTransactionRefusal.openedElsewhere,
+            OpenTransactionLost(cause: refused), OpenTransactionRefusal.openedElsewhere, OpenTransactionRefusal.standsAlone,
             OpenTransactionRefusal.schemaChange, OpenTransactionRefusal.schemaChangeWithoutAutocommit,
             OpenTransactionRefusal.statementMayCommit(line: 3),
             OpenTransactionRefusal.statementMayCommitWithoutAutocommit(line: 3), OpenTransactionRefusal.accountChange,

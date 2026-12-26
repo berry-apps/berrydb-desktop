@@ -340,7 +340,7 @@ struct SchemaEditsTests {
             let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
             return try #require(Bundle(path: path))
         }
-        let subjects: [BlockedEdit.Subject] = [.table, .column(UUID()), .index(UUID()), .foreignKey(UUID())]
+        let subjects: [BlockedEdit.Subject] = [.table, .column(UUID()), .index(UUID()), .foreignKey(UUID()), .primaryKey, .check(UUID())]
         for subject in subjects {
             for kind in DesignEdit.Kind.allCases {
                 let edit = DesignEdit(subject: subject, kind: kind, name: "x", formerName: "y")

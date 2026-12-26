@@ -3205,34 +3205,49 @@ public final class WorkspaceViewModel {
     ) -> ReviewChangesSheetModel? {
         guard let session else { return nil }
         let statements = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+        guard !statements.isEmpty else { return nil }
+        let outcome = SchemaRunOutcome()
+        outcome.isPlanned = isPlanned
+        // It is bound to the connection it was opened on: the approval given
+        // in it is worth nothing on another one.
+        let bound = session.requiring(database: alteration.database)
+        let content: @MainActor (Bool) -> ReviewChangesSheetModel.Content = { [weak self] isOnline in
+            var shown = alteration
+            shown.isOnline = isOnline
+            guard let self else { return ReviewChangesSheetModel.Content(statements: []) { _ in L("No connection") } }
+            return self.reviewContent(of: shown, on: bound, outcome: outcome, onApplied: onApplied)
+        }
+        let fileName = isPlanned ? L("schema changes") : nil
+        let partialNote: @MainActor () -> String? = { outcome.note }
+        let keepsPart: @MainActor () -> Bool = { outcome.isPartial }
+        let step: @MainActor () -> Int? = { outcome.step }
+        guard let online = OnlineSchemaChange(alteration.driver), online.suits(statements, dialect: bound.dialect) else {
+            let usual = content(false)
+            return ReviewChangesSheetModel(
+                statements: usual.statements, notes: usual.notes, changesSchema: true, details: usual.details, session: bound,
+                fileName: fileName, partialNote: partialNote, keepsPart: keepsPart, step: step, run: usual.run
+            )
+        }
+        return ReviewChangesSheetModel(
+            choice: .init(change: online, isOn: session.isProduction, content: content), session: bound, fileName: fileName,
+            partialNote: partialNote, keepsPart: keepsPart, step: step
+        )
+    }
+
+    /// What the review of `alteration` shows and runs: the statements are
+    /// written again from the same alteration when they are applied.
+    private func reviewContent(
+        of alteration: TableAlteration, on bound: Session, outcome: SchemaRunOutcome, onApplied: @escaping @MainActor () -> Void
+    ) -> ReviewChangesSheetModel.Content {
+        let statements = (try? alteration.plannedStatements(dialect: bound.dialect)) ?? []
         var notes: [Int: String] = [:]
         if alteration.edited.tables.count + alteration.edited.dropped.count > 1 {
             for (index, statement) in statements.enumerated() { notes[index] = statement.changes.first?.table.name }
         }
-        let outcome = SchemaRunOutcome()
-        outcome.isPlanned = isPlanned
-        return schemaReview(
-            of: statements, notes: notes, in: alteration.database, outcome: outcome, onApplied: onApplied
-        ) { [weak self] in
-            await self?.apply(alteration, authorization: $0, outcome: outcome)
-        }
-    }
-
-    /// A review of schema statements that run in `database`. It is bound to
-    /// the connection it was opened on: the approval given in it is worth
-    /// nothing on another one.
-    private func schemaReview(
-        of statements: [PlannedStatement], notes: [Int: String], in database: String?, outcome: SchemaRunOutcome,
-        onApplied: @escaping @MainActor () -> Void, apply: @escaping ReviewChangesSheetModel.Run
-    ) -> ReviewChangesSheetModel? {
-        guard let session, !statements.isEmpty else { return nil }
-        return ReviewChangesSheetModel(
-            statements: statements, notes: notes, changesSchema: true, session: session.requiring(database: database),
-            fileName: outcome.isPlanned ? L("schema changes") : nil, partialNote: { outcome.note },
-            keepsPart: { outcome.isPartial }
-        ) { [weak self] authorization in
-            guard self?.session?.id == session.id else { return L("No connection") }
-            if let error = await apply(authorization) { return error }
+        let details = schemaReviewDetails(of: statements, on: bound)
+        return ReviewChangesSheetModel.Content(statements: statements, notes: notes, details: details) { [weak self] authorization in
+            guard let self, self.session?.id == bound.id else { return L("No connection") }
+            if let error = await self.apply(alteration, authorization: authorization, outcome: outcome) { return error }
             onApplied()
             return nil
         }
@@ -3310,13 +3325,18 @@ public final class WorkspaceViewModel {
         // Looked up before the run: the connection can be closed until it
         // ends, and nothing would lead to the plan then.
         let edits = plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: catalog)]
-        let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+        let all = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+        // The limits on waiting are not counted among those applied.
+        let planned = all.filter { $0.online?.isSetting != true }
         // Edits can have been staged since the review was opened, in a window
         // of their own.
         if let message = unsavedGridReason(in: alteration, isPlanned: isPlanned) { return message }
         var closed: [String] = []
         do {
-            try await alteration.apply(on: session, authorization: authorization, namesFailure: true)
+            outcome?.step = nil
+            try await alteration.apply(on: session, authorization: authorization, namesFailure: true) { step in
+                await MainActor.run { outcome?.step = step }
+            }
             let changes = alteration.plan.changes
             let isOpen = self.session?.id == session.id
             if isOpen {
@@ -3339,9 +3359,13 @@ public final class WorkspaceViewModel {
         } catch {
             // Some statements stay applied on an engine that commits each
             // schema change, so the sidebar is out of date here too.
+            // What a failed step left behind keeps the same statements from
+            // running again too, also when it was the first one.
+            let unfinished = error as? UnfinishedChangeError
+            let cause = unfinished?.cause ?? error
             let run = alteration.run(of: planned, endedBy: error)
-            let partial = error as? PartialApplyError
-            if !run.isNothing {
+            let partial = cause as? PartialApplyError
+            if !run.isNothing || unfinished != nil {
                 let changes = run.changes
                 let isOpen = self.session?.id == session.id
                 if isOpen {
@@ -3356,7 +3380,9 @@ public final class WorkspaceViewModel {
                 }
                 tellClosedGrids(closed, in: isPlanned ? edits : nil)
                 outcome?.isPartial = true
-                if let after, isPlanned || after.isInDesigner { outcome?.note = after.note(isPartial: partial != nil) }
+                if let after, isPlanned || after.isInDesigner {
+                    outcome?.note = after.note(isPartial: partial != nil || Self.isKept(unfinished))
+                }
                 refreshSchema(harvestReason: .ownDDL)
             } else if isPlanned {
                 // The run left nothing behind, and is confirmed as a whole.
@@ -3365,20 +3391,32 @@ public final class WorkspaceViewModel {
             if let restoring = partial?.restoring, !restoring.isEmpty {
                 openRestoring(restoring, of: session)
             }
-            if isPlanned, let changed = error as? TableChangedError {
+            if isPlanned, let changed = cause as? TableChangedError {
                 return L("The table “\(changed.table.name)” was changed in the database after this review was opened, so nothing was applied. Close the review and open it again to see what is different.")
             }
             // An error after which something may be applied comes in one that
             // says so, never as the bare stop.
-            if isPlanned, run.isNothing, Self.isStop(error) {
+            if isPlanned, run.isNothing, unfinished == nil, Self.isStop(error) {
                 return L("The run was stopped before its changes were saved, so nothing was applied.")
+            }
+            let hint = SchemaReviewText.hint(after: error, at: outcome?.step, of: all, driver: alteration.driver)
+            func message(_ error: any Error) -> String {
+                [writeFailureMessage(error, namingTheRest: true), hint].compactMap { $0 }.joined(separator: "\n")
             }
             // A designer shows the statements it ran and needs no more than
             // the server's words, unless the outcome is not known.
             if !isPlanned, let undone = error as? UndoneApplyError, !undone.failedMayBeApplied {
-                return writeFailureMessage(undone.failedAt.error, namingTheRest: true)
+                return message(undone.failedAt.error)
             }
-            return writeFailureMessage(error, namingTheRest: true)
+            return message(error)
+        }
+    }
+
+    /// Whether what a failed step left behind is in the database for certain.
+    private static func isKept(_ unfinished: UnfinishedChangeError?) -> Bool {
+        switch unfinished?.remains {
+        case .invalidIndex, .uncheckedConstraint, .completedStep: true
+        case .possibleIndex, .possibleConstraint, nil: false
         }
     }
 
@@ -4592,7 +4630,7 @@ public final class WorkspaceViewModel {
     /// `session` removed. The connection can be closed by then, and the tab
     /// stands among those of another one, so its title says where they belong.
     func openRestoring(_ statements: [String], of session: Session) {
-        let title = restoringTabTitle()
+        let title = restoringTabTitle(for: statements)
         openBehind(
             statements.map { $0 + ";" }.joined(separator: "\n"),
             title: self.session?.id == session.id ? title : "\(title) (\(session.displayName))"
@@ -6452,8 +6490,10 @@ extension Notification.Name {
     public static let berryDBOpenSQLFile = Notification.Name("BerryDBOpenSQLFile")
 }
 
-/// What a run of schema statements left behind, for the sheet that shows them.
+/// How far a run of schema statements is and what it left behind, for the
+/// sheet that shows them.
 @MainActor
+@Observable
 private final class SchemaRunOutcome {
     /// Statements are applied although the run failed, or may be.
     var isPartial = false
@@ -6461,4 +6501,6 @@ private final class SchemaRunOutcome {
     var note: String?
     /// The statements carry out what the diagrams hold.
     var isPlanned = false
+    /// The position of the statement that runs, where that is reported.
+    var step: Int?
 }

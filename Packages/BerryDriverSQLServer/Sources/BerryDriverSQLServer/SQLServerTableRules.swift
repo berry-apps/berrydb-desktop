@@ -176,3 +176,26 @@ extension SQLServerIntrospector: ColumnDefinitionReading {
         return definition
     }
 }
+
+extension SQLServerIntrospector: TableCheckReading {
+    public var hasUniqueConstraints: Bool { true }
+
+    /// A check that is off, was never run against the rows that were there or
+    /// leaves out replication is another one when it is added anew.
+    public func checks(of table: TableRef, in rules: TableRules) async throws -> [TableCheck]? {
+        let checks = rules.constraints.filter { $0.kind == .check }
+        guard !checks.isEmpty else { return [] }
+        let object = "OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))"
+        let rows = try await connection.queryAll(
+            "SELECT name FROM sys.check_constraints WHERE parent_object_id = \(object) AND is_not_for_replication = 1", in: database
+        )
+        let notReplicated = Set(rows.compactMap { $0.text(0) })
+        return checks.map { check in
+            var extras: [String] = []
+            if check.isEnforced == false { extras.append("NOCHECK CONSTRAINT") }
+            if check.isEnforced != false, check.isValidated == false { extras.append("WITH NOCHECK") }
+            if let name = check.name, notReplicated.contains(name) { extras.append("NOT FOR REPLICATION") }
+            return TableCheck(name: check.name, condition: check.definition, extras: extras)
+        }
+    }
+}

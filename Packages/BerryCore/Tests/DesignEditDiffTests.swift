@@ -152,7 +152,7 @@ struct DesignEditDiffTests {
             == [hasNoStatement ? .nullabilityChanged : .columnUnreadable])
         #expect(blockedReasons(driver) { $0.columns[2].defaultValue = "'x'" }
             == [hasNoStatement ? .defaultChanged : .columnUnreadable])
-        #expect(blockedReasons(driver) { $0.columns[2].isPrimaryKey = true } == [.primaryKeyChanged])
+        #expect(blockedReasons(driver) { $0.columns[2].isPrimaryKey = true } == [hasNoStatement ? .primaryKeyChanged : .keyUnread])
         #expect(plan(driver) { $0.columns[2].defaultValue = " " } == SchemaChangePlan())
     }
 
@@ -174,7 +174,9 @@ struct DesignEditDiffTests {
         var edited = original
         edited.columns.append(ColumnDesign(name: "extra", type: "int", isPrimaryKey: true))
         let plan = DesignEditDiff.plan(original: original, edited: edited, driver: driver)
-        #expect(plan.blocked.map(\.reason) == [.primaryKeyChanged])
+        // The other engines change a key that was read, and this one was not.
+        let hasNoStatement = driver == .sqlite || driver == .libsql
+        #expect(plan.blocked.map(\.reason) == [hasNoStatement ? .primaryKeyChanged : .keyUnread])
         // Undoing it leaves the new column, without the flag.
         #expect(plan.blocked[0].reverted(in: edited, original: original).columns.last?.isPrimaryKey == false)
     }
@@ -483,6 +485,11 @@ struct DesignEditDiffTests {
         .renameIndex(table, from: "i", to: "j"),
         .addForeignKey(table, ForeignKeySpec(constraintName: "k", column: "a", referencedTable: "t", referencedColumn: "id")),
         .dropForeignKey(table, ForeignKeySpec(constraintName: "k", column: "a", referencedTable: "t", referencedColumn: "id")),
+        .addKey(table, KeySpec(name: "u", columns: ["a"])),
+        .dropKey(table, KeySpec(name: "u", columns: ["a"])),
+        .addCheck(table, CheckSpec(name: "c", condition: "a > 0")),
+        .dropCheck(table, CheckSpec(name: "c", condition: "a > 0")),
+        .renameConstraint(table, from: "c", to: "d"),
     ])
     func everySchemaChangeHasInverse(change: SchemaChange) {
         #expect(change.inverse != change)

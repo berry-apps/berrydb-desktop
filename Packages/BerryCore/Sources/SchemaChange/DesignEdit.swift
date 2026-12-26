@@ -170,6 +170,9 @@ extension SchemaDesign {
             BlockedEdit.restore(index, in: &result.tables[place].indexes, from: before?.indexes ?? [])
         case (.foreignKey(let key), _):
             BlockedEdit.restore(key, in: &result.tables[place].foreignKeys, from: before?.foreignKeys ?? [])
+        case (.primaryKey, _), (.check, _):
+            let blocked = BlockedEdit(subject: edit.subject, name: edit.name, reason: .incomplete)
+            if let before { result.tables[place] = blocked.reverted(in: table, original: before) }
         }
         return result
     }
@@ -353,6 +356,7 @@ extension TableDesign {
             var index = now
             if mine.name != before.name { index.name = mine.name }
             if mine.isUnique != before.isUnique { index.isUnique = mine.isUnique }
+            if mine.constraint != before.constraint { index.constraint = mine.constraint }
             let isMoved = indexes[mine.id]?.columns != before.columns
             if isMoved, gone.isDisjoint(with: mine.columns) { index.columns = mine.columns }
             return index
@@ -373,6 +377,15 @@ extension TableDesign {
         }
         let settledKeys = Set(now.foreignKeys.map(\.id))
         design.foreignKeys.removeAll { !settledKeys.contains($0.id) && !gone.isDisjoint(with: $0.pairs.map(\.column)) }
+
+        design.checks = now.checks.map { checks in
+            Self.merge(checks, original: original.checks ?? [], edited: mine.checks ?? []) { before, mine, now in
+                var check = now
+                if mine.name != before.name { check.name = mine.name }
+                if mine.condition != before.condition { check.condition = mine.condition }
+                return check
+            }
+        }
         return design
     }
 
@@ -386,6 +399,14 @@ extension TableDesign {
         adopt(\.id, in: &table.foreignKeys, from: [original.foreignKeys, edited.foreignKeys]) { one, other in
             if let name = one.constraintName, let otherName = other.constraintName { return name == otherName }
             return one.pairs == other.pairs && one.referencedTable == other.referencedTable
+        }
+        if var checks = table.checks {
+            adopt(\.id, in: &checks, from: [original.checks ?? [], edited.checks ?? []]) { one, other in
+                guard one.ownColumn == other.ownColumn else { return false }
+                // The server names a check that was added without a name.
+                return one.name == other.name || (one.name.isBlank && one.condition == other.condition)
+            }
+            table.checks = checks
         }
         return table
     }

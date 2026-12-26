@@ -88,12 +88,14 @@ extension TableAlteration {
     /// The error counts statements by their position. When it was thrown for
     /// another number of them, nobody can tell which ones it means, so every
     /// table counts as unknown. Taken by position all the same, a statement
-    /// that removed a column could stay planned after it ran.
+    /// that removed a column could stay planned after it ran. The limits on
+    /// waiting are not counted, so `statements` has to come without them.
     public func run(of statements: [PlannedStatement], endedBy error: (any Error)?) -> SchemaRun {
-        let applied: Int
+        var applied: Int
         var open = 0..<0
         let all = 0..<statements.count
-        switch error {
+        let unfinished = error as? UnfinishedChangeError
+        switch unfinished?.cause ?? error {
         case nil: applied = statements.count
         case let partial as PartialApplyError where partial.total != statements.count:
             applied = 0
@@ -112,16 +114,34 @@ extension TableAlteration {
             open = all
         default: applied = 0
         }
+        // The stop came when this step had done its work.
+        if case .completedStep(let done, let total)? = unfinished?.remains {
+            (applied, open) = total == statements.count ? (done, 0..<0) : (0, all)
+        }
         // The names of columns in its indexes and keys are those of the
         // statements.
         let wanted = edited.settled(from: original, driver: driver)
         var run = SchemaRun(tables: original.tables)
-        for statement in statements.prefix(applied) { run.follow(statement.changes, toward: wanted) }
+        for statement in statements.prefix(applied) {
+            let tables = run.follow(statement.changes, toward: wanted)
+            if statement.changes.contains(where: \.isNotFollowed) { run.leaveOpen(tables) }
+        }
         var further = run
         for statement in statements[open.clamped(to: all)] {
             run.leaveOpen(further.follow(statement.changes, toward: wanted))
         }
         return run
+    }
+}
+
+private extension SchemaChange {
+    /// Whether the table has to be read again to know what became of it.
+    var isNotFollowed: Bool {
+        switch self {
+        case .addKey, .dropKey, .addCheck, .dropCheck, .renameConstraint, .rebuildTable: true
+        case .createTable, .dropTable, .renameTable, .addColumn, .dropColumn, .renameColumn, .alterColumn, .createIndex, .dropIndex,
+             .renameIndex, .addForeignKey, .dropForeignKey: false
+        }
     }
 }
 
@@ -131,6 +151,8 @@ private extension TableDesign {
         let names = ColumnNames(former.columns)
         switch change {
         case .createTable, .dropTable: break
+        // Their tables are read again, see `isNotFollowed`.
+        case .addKey, .dropKey, .addCheck, .dropCheck, .renameConstraint, .rebuildTable: break
         case .renameTable(_, let name): self.name = name
         case .addColumn(_, let spec):
             let known = Set(columns.map(\.id))

@@ -99,6 +99,36 @@ struct TableDesignerPictures {
         }
     }
 
+    /// Every kind of check and constraint, one check with an edit, and a
+    /// table whose checks were not read.
+    @Test func picturesOfConstraints() async throws {
+        func draft(isRead: Bool) -> TableDesignDraft {
+            var id = Self.read("id", "bigint")
+            id.isPrimaryKey = true
+            var key = IndexDesign(name: "orders_pkey", columns: ["id"], isUnique: true)
+            key.constraint = IndexConstraint(kind: .primaryKey)
+            var unique = IndexDesign(name: "orders_reference_key", columns: ["reference"], isUnique: true)
+            unique.constraint = IndexConstraint(kind: .unique)
+            var original = TableDesign(
+                name: "orders", database: "shop", columns: [id, Self.read("reference", "text"), Self.read("total", "integer")],
+                indexes: [key, unique]
+            )
+            original.keys = KeyFacts(primaryKey: KeySpec(name: "orders_pkey", columns: ["id"], isPrimary: true))
+            var old = CheckDesign(name: "orders_total_or_reference_check", condition: "((total > 0) OR (reference IS NOT NULL))")
+            old.extras = ["NOT VALID"]
+            var hidden = CheckDesign(name: "orders_hidden_check")
+            hidden.isRead = false
+            original.checks = isRead ? [CheckDesign(name: "orders_total_check", condition: "(total > 0)"), old, hidden] : nil
+            let draft = TableDesignDraft(original)
+            draft.design.checks?[0].condition = "(total >= 0)"
+            return draft
+        }
+        for (suffix, size) in [("", CGSize(width: 1_000, height: 720)), ("-narrow", CGSize(width: 480, height: 720))] {
+            try await ViewSnapshot.write("designer-constraints\(suffix)", size: size, designer(draft(isRead: true)))
+            try await ViewSnapshot.write("designer-checks-unread\(suffix)", size: size, designer(draft(isRead: false)))
+        }
+    }
+
     /// A renamed table and a new one that refers to it, each with the other
     /// at hand, and the review of both.
     @Test func picturesOfSeveralTables() async throws {

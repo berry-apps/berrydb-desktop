@@ -28,8 +28,16 @@ func writeFailureMessage(
         let whole = namingTheRest ? message + "\n" + notApplied(partial, bundle: bundle) : message
         if !partial.restoring.isEmpty {
             // First, since the sheet shows the start of a long message.
+            let title = restoringTabTitle(for: partial.restoring, bundle: bundle)
+            guard restoresForeignKeys(partial.restoring) else {
+                let gone = String(
+                    localized: "Something that was to be replaced is gone, and the new one was not added. The tab \"\(title)\" holds the statements that bring it back.",
+                    bundle: bundle
+                )
+                return gone + "\n" + whole
+            }
             let gone = String(
-                localized: "The old foreign key is gone and the new one was not added. The tab \"\(restoringTabTitle(bundle: bundle))\" holds the statement that brings the old one back.",
+                localized: "The old foreign key is gone and the new one was not added. The tab \"\(title)\" holds the statement that brings the old one back.",
                 bundle: bundle
             )
             return gone + "\n" + whole
@@ -52,6 +60,29 @@ func writeFailureMessage(
             localized: "The server did not confirm that the statements were saved: \(reason)\nIt is not known whether they are applied.",
             bundle: bundle
         )
+    case let unfinished as UnfinishedChangeError:
+        // First, since the sheet shows the start of a long message.
+        let remains: String
+        switch unfinished.remains {
+        case .possibleIndex(let name):
+            remains = String(localized: "The connection was lost, so whether the index \"\(name)\" was left on the table incomplete is not known. If it was, this statement removes it:", bundle: bundle)
+        case .invalidIndex(let name):
+            remains = String(localized: "The index \"\(name)\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:", bundle: bundle)
+        case .possibleConstraint(let name):
+            remains = String(localized: "The connection was lost, so whether the constraint \"\(name)\" was left on the table without a check of all rows is not known. If it was, this statement removes it:", bundle: bundle)
+        case .uncheckedConstraint(let name):
+            remains = String(localized: "The constraint \"\(name)\" was added but not checked against all rows. It holds for new and changed rows. This statement removes it:", bundle: bundle)
+        case .completedStep(let done, let total):
+            return String(
+                localized: "Stopped. \(done) of \(total) statements were applied and stay in the database. The last of them had ended before the stop.",
+                bundle: bundle
+            )
+        }
+        let removal = unfinished.removal.map { $0 + ";" }
+        // That the first step failed does not mean that nothing is left.
+        let reason = (unfinished.cause as? UndoneApplyError)?.failedAt.error ?? unfinished.cause
+        let cause = writeFailureMessage(reason, namingTheRest: namingTheRest, bundle: bundle)
+        return [remains, removal, cause].compactMap { $0 }.joined(separator: "\n")
     case is TransactionControlRefused:
         // Only a script holds such a statement, so this names the sheet's
         // toggle as it is labelled.
@@ -82,6 +113,12 @@ func writeFailureMessage(
         return String(
             localized: "The table \"\(changed.table.name)\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.",
             bundle: bundle
+        )
+    case let failure as TableRebuildError:
+        return message(for: failure, bundle: bundle)
+    case let found as RowsInTheWayError:
+        return SchemaReviewText.note(of: found.requirement, result: .found, bundle: bundle).text + " " + String(
+            localized: "Nothing was changed. \"Check the Data\" opens a query that lists them.", bundle: bundle
         )
     case let unchecked as UncheckedObjectsError:
         // A database can have hundreds of them.
@@ -128,6 +165,43 @@ func writeFailureMessage(
     }
 }
 
+private func message(for failure: TableRebuildError, bundle: Bundle) -> String {
+    switch failure {
+    case .transactionOpen:
+        String(
+            localized: "A transaction is open, and SQLite can't replace a table inside it. Commit it or roll it back first. Nothing was changed.",
+            bundle: bundle
+        )
+    case .settingIgnored(let name):
+        String(
+            localized: "SQLite did not take the setting \(name), without which other tables could lose rows. Nothing was changed.",
+            bundle: bundle
+        )
+    case .fileLocked:
+        String(localized: "Another program is using the file. Nothing was changed. Close it there and try again.", bundle: bundle)
+    case .nullValues(let column, let table):
+        String(
+            localized: "Column \"\(column)\" of \"\(table)\" is to refuse NULL, and there are rows that hold NULL in it. Give them a value first. Nothing was changed.",
+            bundle: bundle
+        )
+    case .rowsMissing(let table, let before, let after):
+        String(
+            localized: "The copy of \"\(table)\" has \(after) rows instead of \(before), so it was discarded. Nothing was changed.",
+            bundle: bundle
+        )
+    case .brokenKey(let table, let parent, let rows):
+        String(
+            localized: "Rows of \"\(table)\" that would refer to a missing row of \"\(parent)\": \(rows). Nothing was changed.",
+            bundle: bundle
+        )
+    case .tableRemoved(let table):
+        String(
+            localized: "SQLite copies a table for this change and can't check meanwhile whether other rows still need \"\(table)\", which is removed in the same step. Nothing was changed. Remove the table first, on its own.",
+            bundle: bundle
+        )
+    }
+}
+
 /// Whether SQLite refused a schema change because of a view or trigger that
 /// failed before it. For one that the change itself would break, the message
 /// goes on with "after drop column" or "after rename" behind the name
@@ -139,9 +213,12 @@ private func namesABrokenObject(_ error: DriverError) -> Bool {
 }
 
 /// The editor tab with `PartialApplyError.restoring`.
-func restoringTabTitle(bundle: Bundle = berryModuleBundle) -> String {
-    String(localized: "Restore foreign key", bundle: bundle)
+func restoringTabTitle(for statements: [String], bundle: Bundle = berryModuleBundle) -> String {
+    restoresForeignKeys(statements)
+        ? String(localized: "Restore foreign key", bundle: bundle) : String(localized: "Restore what was removed", bundle: bundle)
 }
+
+private func restoresForeignKeys(_ statements: [String]) -> Bool { statements.allSatisfy { $0.contains(" FOREIGN KEY ") } }
 
 /// The message for grid edits that failed on `session`: what stays saved and
 /// what does not, as far as that is known. An edit that failed first is
@@ -273,6 +350,10 @@ private func message(for refusal: OpenTransactionRefusal, bundle: Bundle) -> Str
     switch refusal {
     case .openedElsewhere:
         String(localized: "A transaction opened in the editor is still open. Commit or roll back first.", bundle: bundle)
+    case .standsAlone:
+        String(
+            localized: "A transaction is open, and these statements can't run inside it. Commit or roll back first.", bundle: bundle
+        )
     case .schemaChange:
         String(
             localized: "A transaction is open, and this database commits it at each schema change. Commit or roll back first.",

@@ -133,6 +133,9 @@ CSV import over existing rows, MySQL and MariaDB
 CSV import over existing rows, PostgreSQL
 CSV import over existing rows, SQL Server
 CSV import over existing rows, libSQL
+Change of a busy table on MySQL and MariaDB
+Change of a busy table on Postgres
+Change of a busy table on SQL Server
 Change of a column on MySQL
 Change of a column on Postgres
 Change of a column on SQL Server
@@ -170,6 +173,9 @@ Grid save on MySQL
 Grid save on Postgres
 Grid save on SQL Server
 Indexes of Elasticsearch copied on servers
+Keys and checks on MySQL and MariaDB
+Keys and checks on Postgres
+Keys and checks on SQL Server
 KnownHosts over a real SSH connection
 libSQL driver conformance
 Load more rows from DynamoDB
@@ -249,6 +255,9 @@ Rules of a table on Postgres
 Rules of a table on SQL Server
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
+Schema facts on MySQL and MariaDB
+Schema facts on Postgres
+Schema facts on SQL Server
 Scripts with routines on servers
 SQL Server app transactions
 SQL Server backup round trip

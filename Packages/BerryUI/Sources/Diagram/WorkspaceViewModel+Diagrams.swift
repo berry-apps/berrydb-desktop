@@ -149,7 +149,7 @@ extension WorkspaceViewModel {
         }
     }
 
-    private func tableNames(of session: Session) -> TableNames {
+    func tableNames(of session: Session) -> TableNames {
         let defaultSchema: String? = switch session.config.driver {
         case .postgres: "public"
         case .sqlserver: "dbo"

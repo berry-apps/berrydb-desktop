@@ -86,6 +86,26 @@ struct MySQLColumnRulesTests {
             "noted": ["COMMENT 'why (b)'"], "hidden": ["INVISIBLE"], "unused": ["KEY_BLOCK_SIZE=4 IGNORED"],
         ])
     }
+
+    /// `t_chk_1` and `off` as MySQL writes them, the others as MariaDB does.
+    @Test func theChecksAreReadFromTheText() throws {
+        let sql = """
+            CREATE TABLE `t` (
+              `a` int DEFAULT NULL,
+              `b` int DEFAULT NULL CHECK (`b` > 0),
+              CONSTRAINT `t_chk_1` CHECK ((`a` > 0)),
+              CONSTRAINT `off` CHECK ((`a` < 9)) /*!80016 NOT ENFORCED */,
+              CONSTRAINT `text` CHECK (`a` <> ')' or `a` = 'it''s, (')
+            ) ENGINE=InnoDB
+            """
+        let table = try #require(CreateTableText(sql, quotesNames: true))
+        #expect(MySQLIntrospector.checks(in: table) == [
+            TableCheck(name: nil, condition: "`b` > 0", ownColumn: "b"),
+            TableCheck(name: "t_chk_1", condition: "(`a` > 0)"),
+            TableCheck(name: "off", condition: "(`a` < 9)", extras: ["NOT ENFORCED"]),
+            TableCheck(name: "text", condition: "`a` <> ')' or `a` = 'it''s, ('"),
+        ])
+    }
 }
 
 /// Runs on every MySQL and MariaDB server that is set; skipped when none is.

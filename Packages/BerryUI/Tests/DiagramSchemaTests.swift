@@ -252,13 +252,14 @@ struct DiagramSchemaTests {
     @Test func anEditTheEngineCannotMakeHoldsTheReviewBack() async throws {
         try await withShop { shop in
             try await planColumn("note", in: shop)
-            await shop.perform(.addKey(from: Self.notes, column: "id", to: Self.customers, referencedColumn: "id"))
+            // The copy of the table is made before the column is added.
+            await shop.perform(.addKey(from: Self.orders, column: "note", to: Self.customers, referencedColumn: "id"))
             guard case .key(let form)? = shop.state.schemaForm else { Issue.record("no form"); return }
             await form.loadParent()
             #expect(form.canSave)
             form.save()
-            let planned = try #require(shop.edits.tables.first { $0.name == "notes" })
-            #expect(planned.blocked.map(\.reason) == [.foreignKeyAdded])
+            let planned = try #require(shop.edits.tables.first { $0.name == "orders" })
+            #expect(planned.blocked.map(\.reason) == [.usesNewColumn("note")])
             #expect(SchemaChangesBar.reason(in: shop.edits.tables, of: shop.edits) != nil)
             // Also for the column, which could be added by itself.
             await shop.workspace.reviewPlannedSchema(on: shop.state)

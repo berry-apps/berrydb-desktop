@@ -202,6 +202,10 @@ struct TableDesignerSheet: View {
                 indexesSection
                 Divider()
                 foreignKeysSection
+                if editingExisting != nil, driver.changesConstraints {
+                    Divider()
+                    TableChecksSection(checks: $draft.design.checks, driver: driver)
+                }
             }
             .padding(12)
         }
@@ -253,9 +257,10 @@ struct TableDesignerSheet: View {
 
     private func nullKeyAndDefault(of column: Binding<ColumnDesign>) -> some View {
         HStack(spacing: 6) {
-            Toggle(L("Null"), isOn: column.isNullable)
+            Toggle(L("Null"), isOn: allowsNull(column))
                 .toggleStyle(.checkbox)
                 .help(L("Allow NULL"))
+                .disabled(refusesNull(column.wrappedValue))
             Toggle(L("PK"), isOn: column.isPrimaryKey)
                 .toggleStyle(.checkbox)
                 .help(L("Primary key"))
@@ -268,6 +273,16 @@ struct TableDesignerSheet: View {
             .frame(minWidth: 50, maxWidth: .infinity)
             .help(column.wrappedValue.defaultValue ?? "")
         }
+    }
+
+    /// The change of a primary key also has its columns refuse NULL.
+    private func refusesNull(_ column: ColumnDesign) -> Bool {
+        editingExisting != nil && driver.changesConstraints && column.isPrimaryKey
+    }
+
+    private func allowsNull(_ column: Binding<ColumnDesign>) -> Binding<Bool> {
+        guard refusesNull(column.wrappedValue) else { return column.isNullable }
+        return .constant(false)
     }
 
     private func typeField(_ type: Binding<String>) -> some View {
@@ -317,6 +332,7 @@ struct TableDesignerSheet: View {
                     .font(.system(.caption, design: .monospaced))
                     Toggle(L("Unique"), isOn: $index.isUnique)
                         .toggleStyle(.checkbox)
+                    constraintControl(of: $index)
                     Button {
                         design.indexes.removeAll { $0.id == index.id }
                     } label: {
@@ -326,6 +342,33 @@ struct TableDesignerSheet: View {
                     .iconName(L("Remove"), spoken: L("Remove index \(index.name)"))
                     .foregroundStyle(.red)
                 }
+                .disabled(isFixed(index))
+            }
+        }
+    }
+
+    /// The index of a primary key follows the PK boxes, and an exclusion
+    /// constraint is not changed here.
+    private func isFixed(_ index: IndexDesign) -> Bool {
+        index.constraint?.kind == .primaryKey || index.constraint?.kind == .exclusion
+    }
+
+    /// Which constraint an index belongs to. For a unique one that is a
+    /// choice.
+    @ViewBuilder
+    private func constraintControl(of index: Binding<IndexDesign>) -> some View {
+        switch index.wrappedValue.constraint?.kind {
+        case .primaryKey: Text(L("Primary key")).font(.caption).foregroundStyle(.secondary)
+        case .exclusion: Text(L("Exclusion constraint")).font(.caption).foregroundStyle(.secondary)
+        case .unique, nil:
+            if let original = editingExisting, driver.hasUniqueConstraints, index.wrappedValue.isUnique {
+                let before = original.indexes.first { $0.id == index.wrappedValue.id }?.constraint
+                Toggle(L("Constraint"), isOn: Binding(
+                    get: { index.wrappedValue.constraint != nil },
+                    set: { index.wrappedValue.constraint = $0 ? (before ?? IndexConstraint(kind: .unique)) : nil }
+                ))
+                .toggleStyle(.checkbox)
+                .help(L("A unique constraint and not only a unique index"))
             }
         }
     }

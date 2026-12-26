@@ -39,6 +39,20 @@ struct PostgresSchemaChangeEmitter: StatementPerChangeEmitter {
         case .dropForeignKey(_, let key):
             guard let name = key.constraintName else { throw SchemaChangeNotExpressible(change: change) }
             return "\(alter) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
+        case .addKey(_, let key):
+            return "\(alter) ADD \(keyDefinition(key, dialect: dialect))"
+        case .addCheck(_, let check):
+            return "\(alter) ADD \(checkDefinition(check, dialect: dialect))"
+        case .dropKey(_, let key):
+            guard let name = key.name else { throw SchemaChangeNotExpressible(change: change) }
+            return "\(alter) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
+        case .dropCheck(_, let check):
+            guard let name = check.name else { throw SchemaChangeNotExpressible(change: change) }
+            return "\(alter) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
+        case .renameConstraint(_, let from, let to):
+            return "\(alter) RENAME CONSTRAINT \(dialect.quoteIdentifier(from)) TO \(dialect.quoteIdentifier(to))"
+        case .rebuildTable:
+            throw SchemaChangeNotExpressible(change: change)
         }
     }
 

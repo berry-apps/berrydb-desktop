@@ -284,6 +284,10 @@ func plannedEditText(_ edit: DesignEdit, bundle: Bundle = berryModuleBundle) -> 
     case (.foreignKey, .added): return text("New foreign key on \"\(name)\"")
     case (.foreignKey, .changed): return text("Foreign key on \"\(name)\" changed")
     case (.foreignKey, .removed): return text("Foreign key on \"\(name)\" removed")
+    case (.check, .added): return text("New check \"\(name)\"")
+    case (.check, .changed): return former.map { text("Check \"\($0)\" renamed to \"\(name)\"") } ?? text("Check \"\(name)\" changed")
+    case (.check, .removed): return text("Check \"\(name)\" removed")
+    case (.primaryKey, _): return text("Primary key changed")
     }
 }
 

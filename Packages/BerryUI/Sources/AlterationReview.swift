@@ -78,6 +78,7 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
         case .table, .column: text("A column has no name. Fill it in or remove the row.")
         case .index: text("An index needs a name and at least one column. Fill them in or remove the row.")
         case .foreignKey: text("A foreign key needs a column, a referenced table and a referenced column. Fill them in or remove the row.")
+        case .primaryKey, .check: text("A check needs a condition without comments and with matching parentheses, and an existing check its name.")
         }
     case .typeChanged:
         return text("Changing the type of column \"\(name)\" isn't supported yet.")
@@ -98,6 +99,9 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
     case .columnKept(let holder):
         return text("The server does not remove column \"\(name)\" while it has this, which can't be taken off here: \(holder).")
     case .primaryKeyChanged:
+        if case .index = edit.subject {
+            return text("Index \"\(name)\" belongs to the primary key. Change the key with the PK boxes of the columns.")
+        }
         return text("Changing the primary key (\"\(name)\") isn't supported yet.")
     case .renameCycle(let names):
         let list = names.joined(separator: ", ")
@@ -112,7 +116,7 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
     case .usesRemovedColumn(let column):
         return switch edit.subject {
         case .foreignKey: text("The foreign key on \"\(name)\" uses column \"\(column)\", which is being removed. Remove the whole key too, or change its columns.")
-        case .table, .column, .index: text("Index \"\(name)\" uses column \"\(column)\", which is being removed. Remove or change the index too.")
+        case .table, .column, .index, .primaryKey, .check: text("Index \"\(name)\" uses column \"\(column)\", which is being removed. Remove or change the index too.")
         }
     case .referencesDroppedTable(let table):
         return text("The foreign key on \"\(name)\" refers to table \"\(table)\", which is being removed. Remove the key too, or keep the table.")
@@ -126,6 +130,39 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
         return text("The server did not give the name, the target or a rule of the foreign key on \"\(name)\", so it can't be changed or removed here.")
     case .foreignKeyHas(let attribute):
         return text("The foreign key on \"\(name)\" can't be added again as it is: \(attribute). It can be removed.")
+    case .keyUnread:
+        return text("The server did not give the whole primary key or the foreign keys that refer to this table, so \"\(name)\" can't be changed here.")
+    case .keyHas(let properties):
+        let list = properties.joined(separator: ", ")
+        return text("The primary key \"\(name)\" can't be made again here as it is: \(list).")
+    case .keyReferenced(let tables):
+        let list = tables.joined(separator: ", ")
+        return text("Foreign keys of these tables refer to \"\(name)\": \(list). Remove them there first.")
+    case .numbersRows(let column):
+        return text("Column \"\(column)\" is AUTO_INCREMENT and needs a key that begins with it. Keep it first in the primary key, or add an index on it.")
+    case .exclusionConstraint:
+        return text("Index \"\(name)\" belongs to an exclusion constraint, which can't be changed here.")
+    case .checkUnread:
+        return text("The server did not give the text of the check \"\(name)\", so it can't be changed or removed here.")
+    case .checkOfColumn:
+        return text("The check of column \"\(name)\" is a part of the column and can't be changed here.")
+    case .checkHas(let properties):
+        let list = properties.joined(separator: ", ")
+        return text("The check \"\(name)\" can't be made again here as it is: \(list). It can be removed.")
+    case .tableIsVirtual:
+        return text("SQLite would have to copy the table for this change. This is a virtual table or a part of one, which can't be copied.")
+    case .tableUnreadable:
+        return text("SQLite would have to copy the table for this change. BerryDB can't read the whole definition of this table, so the copy could lose a part of it.")
+    case .temporaryObject:
+        return text("SQLite would have to copy the table for this change. A temporary table, view or trigger of this connection belongs to it or has its name. Remove that first.")
+    case .numbersItself(let column):
+        return text("SQLite numbers new rows with column \"\(column)\" because it is the INTEGER PRIMARY KEY. After this change it would stop.")
+    case .usesNewColumn(let column):
+        return text("Column \"\(column)\" is new here, and a key can't use it in the same step. Apply the new column first, then the key.")
+    case .usesTakenName(let table):
+        return text("Names of \"\(table)\" change places in the same step, so the foreign key on \"\(name)\" could lead to the wrong one. Apply the new names first, then the key.")
+    case .removedBesideCopy:
+        return text("SQLite has to copy another table for this plan, and can't check meanwhile whether rows still refer to \"\(name)\". Apply the other changes first, then remove this table.")
     }
 }
 
@@ -246,15 +283,35 @@ func alterationWarnings(
     var warnings = uses.sorted { ($0.table.name, $0.column) < ($1.table.name, $1.column) }.flatMap {
         removedColumnNotes($0, column: "\($0.table.name).\($0.column)", bundle: bundle)
     }
+    // First, since it is the only one that says what to do before.
+    if risks.contains(.tableCopied) {
+        warnings.insert(String(
+            localized: "SQLite can't make this change in the table itself. The table is made again under another name, its rows are copied, and the copy takes its place. All of it is one transaction: if a step fails or you stop it, the table is as it was. Make a backup first. If ANALYZE was run on the table, run it again afterwards.",
+            bundle: bundle
+        ), at: 0)
+    }
     if driver == .mysql || driver == .sqlserver, statements.contains(where: takesColumnName) {
         warnings.append(String(
             localized: "Views, triggers and routines may use a column that is removed or gets another name. This server doesn't check them, so they fail the next time they run.",
             bundle: bundle
         ))
     }
-    if risks.contains(where: { if case .valuesConverted = $0 { true } else { false } }) {
+    let converts = risks.contains { if case .valuesConverted = $0 { true } else { false } }
+    if converts, driver == .sqlite {
+        warnings.append(String(
+            localized: "SQLite converts the values of a changed column where the new type prefers another kind, without an error. Text such as 0123 becomes the number 123, and text that is no number stays text. Very long numbers can lose their last digits.",
+            bundle: bundle
+        ))
+    } else if converts {
         warnings.append(String(
             localized: "The server converts the values of a changed column and may lock the table while it does. Digits, times or text that the new type can't hold may be rounded or cut without an error.",
+            bundle: bundle
+        ))
+    }
+    let numbered = risks.compactMap { risk -> String? in if case .rowsNumbered(let column) = risk { column } else { nil } }
+    for column in numbered.sorted() {
+        warnings.append(String(
+            localized: "Column \"\(column)\" becomes the number of each row (rowid), and the numbers the rows had are gone. A full-text index that takes its text from this table has to be built again.",
             bundle: bundle
         ))
     }

@@ -455,14 +455,11 @@ struct SchemaDesignSQLiteRemovalTests {
             for sql in Self.contents { before += try await fixture.rows(sql) }
 
             let alteration = TableAlteration(original: original, edited: edited, driver: .sqlite)
-            if alteration.plan.blocked.isEmpty {
-                try await alteration.apply(on: fixture.session)
-            } else {
-                await #expect(throws: BlockedEditsError.self) { try await alteration.apply(on: fixture.session) }
-                var after: [[BerryValue]] = []
-                for sql in Self.contents { after += try await fixture.rows(sql) }
-                #expect(after == before)
-            }
+            #expect(alteration.plan.blocked == [BlockedEdit(subject: .table, name: "parents", reason: .removedBesideCopy)])
+            await #expect(throws: BlockedEditsError.self) { try await alteration.apply(on: fixture.session) }
+            var after: [[BerryValue]] = []
+            for sql in Self.contents { after += try await fixture.rows(sql) }
+            #expect(after == before)
             #expect(try await fixture.rows("PRAGMA foreign_key_check").isEmpty)
         }
     }

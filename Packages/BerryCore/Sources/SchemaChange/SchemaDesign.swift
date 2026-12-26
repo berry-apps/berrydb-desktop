@@ -23,6 +23,9 @@ public struct SchemaDesign: Sendable, Equatable {
 struct TableChanges {
     /// The id of the table.
     var table: UUID
+    /// Before everything else and by the names from before the edit. The
+    /// text of a table can only be read before other statements change it.
+    var rebuilt: [SchemaChange] = []
     var droppedKeys: [SchemaChange] = []
     var droppedIndexes: [SchemaChange] = []
     var droppedTables: [SchemaChange] = []

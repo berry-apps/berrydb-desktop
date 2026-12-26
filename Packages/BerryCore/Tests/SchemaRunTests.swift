@@ -189,6 +189,45 @@ struct SchemaRunTests {
         #expect(alteration.run(of: listed, endedBy: undone(mayBeApplied: false)).isNothing)
     }
 
+    /// Planned any longer, a table that took the name would be removed next.
+    @Test func aStepThatWasDoneAtTheStopRan() throws {
+        let (gone, other) = (table("a", ["x"]), table("b", ["y"]))
+        let original = SchemaDesign(tables: [gone, other])
+        var edited = SchemaDesign(tables: [other], dropped: [gone.id])
+        edited.tables[0].columns.append(ColumnDesign(name: "z", type: "int"))
+        let alteration = TableAlteration(original: original, edited: edited, driver: .mysql)
+        let statements = try alteration.plannedStatements(dialect: MySQLDialect())
+        try #require(statements.count == 2)
+        let cause = UndoneApplyError(
+            failedStatement: statements[0].sql, failedAt: StatementFailure(index: 0, line: nil, error: DriverError.cancelled),
+            total: 2, failedMayBeApplied: true
+        )
+        func run(total: Int) -> SchemaRun {
+            let error = UnfinishedChangeError(remains: .completedStep(done: 1, total: total), removal: nil, cause: cause)
+            return alteration.run(of: statements, endedBy: error)
+        }
+        let done = run(total: 2)
+        #expect(done.removed == [gone.id] && done.touched.isEmpty && done.unknown.isEmpty)
+        #expect(done.changes == statements[0].changes)
+        let unclear = run(total: 3)
+        #expect(unclear.removed.isEmpty && unclear.unknown == Set(original.tables.map(\.id)))
+    }
+
+    /// What such a statement makes of the table is only known from a reading.
+    @Test func aTableWithAnotherKeyOrCheckIsLeftOpen() {
+        let original = SchemaDesign(tables: [table("t", ["a"]), table("u", ["b"])])
+        let ref = TableRef(database: "shop", name: "t")
+        let alteration = TableAlteration(original: original, edited: original, driver: .mysql)
+        let changes: [SchemaChange] = [
+            .addKey(ref, KeySpec(columns: ["a"], isPrimary: true)), .dropCheck(ref, CheckSpec(name: "c", condition: "a > 0")),
+            .renameConstraint(ref, from: "c", to: "d"),
+        ]
+        for change in changes {
+            let run = alteration.run(of: [PlannedStatement(sql: "ALTER", changes: [change])], endedBy: nil)
+            #expect(run.unknown == [original.tables[0].id] && run.changes == [change])
+        }
+    }
+
     /// The statement can name a key for which the design has no name.
     @Test func aKeyIsFollowedByWhatItIsOn() throws {
         let original = SchemaDesign(tables: [table("t", []), table("u", ["t_id"])])

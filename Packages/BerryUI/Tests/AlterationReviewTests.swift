@@ -13,6 +13,10 @@ struct AlterationReviewTests {
         .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas("SPARSE"), .checkNamesColumn, .columnKept(by: "sp_bindrule"),
         .primaryKeyChanged, .renameCycle(["a", "b"]), .indexRenamed, .indexHas([]), .indexHas(["NULLS NOT DISTINCT"]), .usesRemovedColumn("gone"), .referencesDroppedTable("gone"), .foreignKeyAdded,
         .foreignKeyChanged, .foreignKeyRemoved, .foreignKeyUnread, .foreignKeyHas("PERIOD"),
+        .keyUnread, .keyHas(["DEFERRABLE"]), .keyReferenced(by: ["lines"]), .numbersRows("id"), .exclusionConstraint, .checkUnread,
+        .checkOfColumn, .checkHas(["NOT VALID"]),
+        .tableIsVirtual, .tableUnreadable, .temporaryObject, .numbersItself("id"), .usesNewColumn("new"), .usesTakenName("lines"),
+        .removedBesideCopy,
     ]
 
     private func bundle(_ language: String) throws -> Bundle {
@@ -64,7 +68,7 @@ struct AlterationReviewTests {
 
     /// In English a missing entry reads the same as a present one, so the
     /// messages are compared with the Vietnamese ones.
-    @Test(arguments: [BlockedEdit.Subject.column(UUID()), .index(UUID()), .foreignKey(UUID())])
+    @Test(arguments: [BlockedEdit.Subject.column(UUID()), .index(UUID()), .foreignKey(UUID()), .primaryKey, .check(UUID())])
     func everyReasonIsTranslated(subject: BlockedEdit.Subject) throws {
         let vietnamese = try bundle("vi")
         for reason in Self.reasons {
@@ -196,6 +200,32 @@ struct AlterationReviewTests {
         ])
         let review = AlterationReview(droppedColumns: ["gone"], columnUses: [uses])
         #expect(review.notes(ofRemoving: "gone").count == 2 && review.notes(ofRemoving: "kept").isEmpty)
+    }
+
+    @Test func aCopiedTableIsExplainedFirst() throws {
+        let planned = [
+            PlannedStatement(sql: "INSERT", risks: [.valuesConverted(column: "a"), .rowsNumbered(column: "a")]),
+            PlannedStatement(sql: "DROP", risks: [.tableCopied]),
+        ]
+        let english = alterationWarnings(for: planned, driver: .sqlite, bundle: try bundle("en"))
+        let vietnamese = alterationWarnings(for: planned, driver: .sqlite, bundle: try bundle("vi"))
+        #expect(english.count == 3 && vietnamese.count == 3 && Set(english).isDisjoint(with: vietnamese))
+        #expect(english.first?.contains("backup") == true && english.first?.contains("ANALYZE") == true)
+        #expect(english[1].contains("0123") && english[1].contains("last digits") && english[2].contains("rowid"))
+    }
+
+    @Test func everyReasonACopyFailedForIsTranslated() throws {
+        let failures: [TableRebuildError] = [
+            .transactionOpen, .settingIgnored("foreign_keys"), .fileLocked, .nullValues(column: "a", table: "t"),
+            .rowsMissing(table: "t", before: 3, after: 2), .brokenKey(table: "t", parent: "p", rows: 4), .tableRemoved("t"),
+        ]
+        for failure in failures {
+            let english = writeFailureMessage(failure, bundle: try bundle("en"))
+            let vietnamese = writeFailureMessage(failure, bundle: try bundle("vi"))
+            #expect(english != vietnamese && english.contains("Nothing was changed"), "\(failure)")
+        }
+        let counted = writeFailureMessage(TableRebuildError.rowsMissing(table: "t", before: 3, after: 2), bundle: try bundle("en"))
+        #expect(counted.contains("has 2 rows instead of 3"))
     }
 
     @Test func refusalsAreTranslated() throws {
