@@ -519,6 +519,13 @@ struct SchemaCompareModelTests {
         #expect(SchemaCompareText.definition(of: declared, showsNames: true) == "total numeric NOT NULL\n\nOPTIONS STRICT, WITHOUT ROWID")
     }
 
+    /// `equatable()` would keep the old marks otherwise.
+    @Test func theMarksOfTwoTextsArePartOfTheirView() {
+        let inTime = TextComparisonView(before: "a", after: "b")
+        #expect(inTime == TextComparisonView(before: "a", after: "b"))
+        #expect(inTime != TextComparisonView(before: "a", after: "b", marksAlike: true))
+    }
+
     /// What is never looked at is said for each engine.
     @Test func theLimitsNameWhatEachEngineLeavesOut() {
         func text(_ engine: SchemaSnapshot.Engine) -> String { SchemaCompareText.limits(of: engine).joined(separator: "\n") }

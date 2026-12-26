@@ -467,7 +467,7 @@ private struct SchemaCompareDetail: View {
             Divider()
             Text(L("Definition")).font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
             if let one, let other {
-                TextComparisonView(before: one, after: other, beforeTitle: source, afterTitle: target).equatable()
+                TextComparisonView(before: one, after: other, beforeTitle: source, afterTitle: target, marksAlike: true).equatable()
             } else {
                 Text(one ?? other ?? "").font(.callout.monospaced()).textSelection(.enabled)
             }
