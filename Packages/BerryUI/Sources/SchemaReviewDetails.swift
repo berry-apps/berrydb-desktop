@@ -33,7 +33,8 @@ final class SchemaReviewDetails {
     private(set) var reach: SchemaReach?
     private(set) var results: [RowRequirement: RowCheckResult] = [:]
     private(set) var isChecking = false
-    private(set) var isLoading = false
+    private var loading: Task<Void, Never>?
+    var isLoading: Bool { loading != nil }
 
     @ObservationIgnored private let sources: Sources
     @ObservationIgnored private let driver: DriverID
@@ -65,9 +66,16 @@ final class SchemaReviewDetails {
     /// Called by the sheet once it is on screen.
     func load() async {
         guard facts == nil, !isLoading else { return }
-        isLoading = true
-        defer { isLoading = false }
-        if !changedNames.isEmpty { reach = await sources.reach(changedNames) }
+        let work = Task {
+            await read()
+            loading = nil
+        }
+        loading = work
+        await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+    }
+
+    private func read() async {
+        if reach == nil, !changedNames.isEmpty { reach = await sources.reach(changedNames) }
         guard !tables.isEmpty else { return }
         let server = SchemaServer(driver: driver, version: await sources.version())
         let read = await sources.facts(tables, server)
@@ -102,6 +110,18 @@ final class SchemaReviewDetails {
 
     /// Ends a check nobody will read.
     func stop() { checking?.cancel() }
+
+    /// Ends what still reads the tables and returns once it has. SQLite
+    /// without a write-ahead log cannot commit while another connection reads
+    /// the file (https://www.sqlite.org/lockingv3.html).
+    /// - Returns: whether `load()` was cut short and has to run again.
+    func endReading() async -> Bool {
+        let tasks = [checking, loading].compactMap { $0 }
+        let wasLoading = isLoading
+        for task in tasks { task.cancel() }
+        for task in tasks { await task.value }
+        return wasLoading && facts == nil
+    }
 
     func open(_ query: String) { sources.open(query + ";") }
 

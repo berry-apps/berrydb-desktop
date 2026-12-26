@@ -82,6 +82,49 @@ struct SchemaReviewTests {
         #expect(details.results.isEmpty)
     }
 
+    @MainActor
+    private final class Log {
+        var events: [String] = []
+    }
+
+    /// A row count that still reads a SQLite file would keep the copy of a
+    /// table from being committed.
+    @Test func whatStillReadsEndsBeforeTheStatementsRun() async throws {
+        try await SQLiteGridFixture.with(["CREATE TABLE orders (code TEXT)"]) { fixture in
+            let log = Log()
+            let gate = HeldStatement()
+            let sources = SchemaReviewDetails.Sources(
+                version: { nil },
+                facts: { _, _ in
+                    log.events.append("reads")
+                    await gate.hold("")
+                    log.events.append("ended")
+                    return SchemaFacts()
+                },
+                reach: { _ in SchemaReach() }, check: { _, _ in .noneFound }, open: { _ in }
+            )
+            let details = SchemaReviewDetails(
+                statements: [Self.unique], driver: .sqlite, dialect: SQLiteDialect(), sources: sources
+            )
+            let model = ReviewChangesSheetModel(
+                statements: [Self.unique], changesSchema: true, details: details, session: fixture.session
+            ) { _ in
+                log.events.append("runs")
+                gate.release()
+                return "refused"
+            }
+            let loading = Task { await details.load() }
+            try await until { await details.isLoading }
+            model.typedName = model.expectedName ?? ""
+            await model.commit()?.value
+            #expect(Array(log.events.prefix(3)) == ["reads", "ended", "runs"])
+            #expect(model.error == "refused")
+            // Nothing was changed, so the sheet goes on with its notes.
+            try await until { await details.facts != nil }
+            await loading.value
+        }
+    }
+
     /// The notes inform. What is asked before Commit stays with the gate.
     @Test func theNotesDecideNothing() async throws {
         try await SQLiteGridFixture.with(["CREATE TABLE orders (code TEXT)"]) { fixture in

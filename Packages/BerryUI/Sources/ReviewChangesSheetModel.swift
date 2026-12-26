@@ -216,9 +216,9 @@ final class ReviewChangesSheetModel: Identifiable {
         guard canCommit else { return nil }
         isCommitting = true
         error = nil
-        // A check reads the table that the statements are about to lock.
-        details?.stop()
         let task = Task {
+            // It reads the tables that the statements are about to lock.
+            let wasCut = await details?.endReading() == true
             if let authorization = await authorize() {
                 error = await run(authorization)
                 isPartlyApplied = keepsPart()
@@ -228,6 +228,8 @@ final class ReviewChangesSheetModel: Identifiable {
             }
             isCommitting = false
             isStopping = false
+            // The sheet stays open with the same statements.
+            if wasCut, error != nil, !isPartlyApplied { Task { [details] in await details?.load() } }
         }
         work = task
         return task
