@@ -935,7 +935,8 @@ extension PostgresColumnChangeTests {
             let seen = try await fixture.uses(of: "seen", in: table)
             #expect(seen.removed.isEmpty && seen.refused.count == 2)
             let label = try await fixture.uses(of: "label", in: table)
-            #expect(label.removed.isEmpty && label.refused.count == 1 && label.refused.first?.contains("labels()") == true)
+            #expect(label.removed.isEmpty && label.refused.count == 1)
+            #expect(label.refused.first?.contains("labels()") == true)
             // Before PostgreSQL 15 it would go too.
             let base = try await fixture.uses(of: "base", in: table)
             #expect(base.removed + base.refused == ["twice"])
@@ -1019,10 +1020,10 @@ extension MySQLColumnChangeTests {
             """,
         ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
             let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.first?.displayString?.contains("MariaDB") == true
-            // MySQL refuses a check at a column that uses another one.
-            try await fixture.rows(isMariaDB
-                ? "ALTER TABLE \(name) ADD COLUMN d int CHECK (id < d)"
-                : "ALTER TABLE \(name) ADD COLUMN d int, ADD CONSTRAINT \(name)_three CHECK (id < d)")
+            // MySQL refuses a check at a column that uses another one
+            // (https://github.com/mysql/mysql-server/blob/mysql-8.4.0/mysql-test/r/check_constraints.result).
+            let check: String = isMariaDB ? "CHECK (id < d)" : ", ADD CONSTRAINT \(name)_three CHECK (id < d)"
+            try await fixture.rows("ALTER TABLE \(name) ADD COLUMN d int \(check)")
             #expect(try await fixture.uses(of: "a", in: table) == (["\(name)_one"], []))
             #expect(try await fixture.uses(of: "b", in: table) == ([], ["\(name)_two"]))
             await #expect(throws: DriverError.self) { try await fixture.alter(table) { $0.removeColumn("b") } }

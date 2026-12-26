@@ -379,15 +379,17 @@ struct SchemaDesignSQLiteTests {
     @Test func alterationsThatWaitLeaveTheSettingAsItWas() async throws {
         try await withTables { fixture, users in
             let session = fixture.session
-            let child = try await TableDesign.load(TableRef(name: "c"), from: session.connection.introspector)
-            var (renamed, renamedChild) = (users, child)
+            try await fixture.rows("CREATE TABLE other (id INTEGER, note TEXT)")
+            let other = try await TableDesign.load(TableRef(name: "other"), from: session.connection.introspector)
+            var renamed = users
+            var renamedOther = other
             renamed.columns[1].name = "label"
-            renamedChild.columns[0].name = "owner"
+            renamedOther.columns[1].name = "memo"
             let alterations = [
                 TableAlteration(original: users, edited: renamed, driver: .sqlite),
-                TableAlteration(original: child, edited: renamedChild, driver: .sqlite),
+                TableAlteration(original: other, edited: renamedOther, driver: .sqlite),
             ]
-            let waiting = try await session.alone(for: .schemaChange) {
+            let waiting = try await session.alone(for: .schemaChange) { () async throws -> [Task<Int, any Error>] in
                 try await fixture.rows("PRAGMA legacy_alter_table = OFF")
                 // Detached, since a plain task would belong to this turn.
                 let tasks = alterations.map { alteration in
@@ -399,7 +401,7 @@ struct SchemaDesignSQLiteTests {
             }
             for task in waiting { _ = try await task.value }
             #expect(try await fixture.detail(TableRef(name: "usr")).columns.map(\.name) == ["id", "label"])
-            #expect(try await fixture.detail(TableRef(name: "c")).columns.map(\.name) == ["owner"])
+            #expect(try await fixture.detail(TableRef(name: "other")).columns.map(\.name) == ["id", "memo"])
             #expect(try await fixture.rows("PRAGMA legacy_alter_table") == [[.int(1)]])
         }
     }
