@@ -2234,6 +2234,7 @@
 "These may use column \"%@\" and are then removed with it: %@." = "Các đối tượng sau có thể dùng cột \"%1$@\" và khi đó bị xoá cùng cột: %2$@.";
 "Without its unique index the table accepts duplicate values that it refuses now." = "Khi mất index UNIQUE, bảng sẽ nhận các giá trị trùng lặp mà hiện nay nó từ chối.";
 "Without its constraint the table accepts rows that it refuses now." = "Khi mất ràng buộc, bảng sẽ nhận các dòng mà hiện nay nó từ chối.";
+"The server may remove these with column \"%@\", or keep the column because of them: %@." = "Máy chủ có thể xoá các đối tượng sau cùng cột \"%1$@\", hoặc giữ lại cột vì chúng: %2$@.";
 "The values of a removed generated column are deleted too." = "Giá trị của cột tự tính bị xoá cũng mất theo.";
 "The server does not remove column \"%@\" as long as these use it: %@." = "Máy chủ không xoá cột \"%1$@\" khi các đối tượng sau còn dùng nó: %2$@.";
 "These may use column \"%@\", and the server then refuses to remove it: %@." = "Các đối tượng sau có thể dùng cột \"%1$@\", và khi đó máy chủ từ chối xoá cột: %2$@.";

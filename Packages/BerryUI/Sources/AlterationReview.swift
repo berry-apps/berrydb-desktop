@@ -141,11 +141,15 @@ func removedColumnNotes(_ uses: RemovedColumnUses, column: String, bundle: Bundl
     if lost.contains(.uniqueIndex) {
         notes.append(text("Without its unique index the table accepts duplicate values that it refuses now."))
     }
-    if lost.contains(.constraint) {
+    if dependents.contains(where: { $0.outcome == .removed && $0.kind == .constraint && $0.losesRule }) {
         notes.append(text("Without its constraint the table accepts rows that it refuses now."))
     }
     if lost.contains(.generatedColumn) {
         notes.append(text("The values of a removed generated column are deleted too."))
+    }
+    let open = dependents.filter { $0.outcome == .unsettled }.map { dependentTitle($0, bundle: bundle) }.joined(separator: ", ")
+    if !open.isEmpty {
+        notes.append(text("The server may remove these with column \"\(column)\", or keep the column because of them: \(open)."))
     }
     if let names = titles(.refused, isCertain: true) {
         notes.append(text("The server does not remove column \"\(column)\" as long as these use it: \(names)."))

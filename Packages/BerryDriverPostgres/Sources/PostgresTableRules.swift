@@ -72,7 +72,7 @@ extension PostgresIntrospector: TableRulesReading {
     /// A generated column is such a one before PostgreSQL 15 and a normal one
     /// since. The keys of the table itself are left out, since the designer
     /// shows them, and so is a sequence, which is a part of its column.
-    public func columnDependents(of table: TableRef) async throws -> [ColumnDependent]? {
+    public func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
         guard let oid = try await PostgresCatalogReader.oid(of: table, on: connection) else { return [] }
         let rows = try await connection.queryAll(
             """

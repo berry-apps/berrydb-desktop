@@ -890,8 +890,8 @@ extension PostgresColumnChangeTests {
 }
 
 extension MySQLColumnChangeTests {
-    /// A check of one column goes with it on MySQL, and MariaDB may refuse.
-    /// One of two columns keeps both.
+    /// A check of one column goes with it. One of two columns keeps both on
+    /// MySQL, and on MariaDB until both go or when it is written at the column.
     @Test(arguments: TestServer.mysqlFamily)
     func theCheckOfOneColumnIsNamedFirst(server: TestServer) async throws {
         DriverRegistry.register(MySQLDriver.self)
@@ -899,15 +899,42 @@ extension MySQLColumnChangeTests {
         let table = TableRef(database: server.database, name: name)
         try await AlterationFixture.run(config(.mysql, server), setup: [
             """
-            CREATE TABLE \(name) (id int PRIMARY KEY, a int, b int, c int, CONSTRAINT \(name)_one CHECK (a > 0),
+            CREATE TABLE \(name) (id int PRIMARY KEY, a int, b int, c int, d int CHECK (id < d), CONSTRAINT \(name)_one CHECK (a > 0),
                 CONSTRAINT \(name)_two CHECK (b < c)) ENGINE = InnoDB
             """,
         ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
             #expect(try await fixture.uses(of: "a", in: table) == (["\(name)_one"], []))
             #expect(try await fixture.uses(of: "b", in: table) == ([], ["\(name)_two"]))
             await #expect(throws: DriverError.self) { try await fixture.alter(table) { $0.removeColumn("b") } }
-            let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.first?.displayString.contains("MariaDB") == true
-            if !isMariaDB { try await fixture.alter(table) { $0.removeColumn("a") } }
+            try await fixture.alter(table) { $0.removeColumn("a") }
+            func checks() async throws -> Set<String> {
+                Set(try await fixture.design(table).dependents?.filter { $0.kind == .constraint }.map(\.name) ?? [])
+            }
+            let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.first?.displayString?.contains("MariaDB") == true
+            let ofD = try await fixture.uses(of: "d", in: table)
+            guard isMariaDB else {
+                #expect(try await checks().count == 2 && ofD.removed.isEmpty && ofD.refused.count == 1)
+                for names in [["d"], ["b", "c"]] {
+                    await #expect(throws: DriverError.self) {
+                        try await fixture.alter(table) { design in for name in names { design.removeColumn(name) } }
+                    }
+                }
+                #expect(try await checks().count == 2)
+                return
+            }
+            #expect(try await checks() == ["d", "\(name)_two"])
+            #expect(ofD.removed == ["d"] && ofD.refused.isEmpty)
+            #expect(try await fixture.uses(of: "id", in: table) == ([], ["d"]))
+            try await fixture.alter(table) { $0.removeColumn("d") }
+            #expect(try await checks() == ["\(name)_two"])
+            let original = try await fixture.design(table)
+            var edited = original
+            edited.removeColumn("b")
+            edited.removeColumn("c")
+            let alteration = TableAlteration(original: original, edited: edited, driver: .mysql)
+            #expect(alteration.plan.columnUses.flatMap { $0.dependents ?? [] }.map(\.outcome) == [.removed, .removed])
+            try await alteration.apply(on: fixture.session)
+            #expect(try await checks().isEmpty)
         }
     }
 }

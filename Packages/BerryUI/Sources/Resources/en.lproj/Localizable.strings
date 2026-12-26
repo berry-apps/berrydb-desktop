@@ -2234,6 +2234,7 @@
 "These may use column \"%@\" and are then removed with it: %@." = "These may use column \"%@\" and are then removed with it: %@.";
 "Without its unique index the table accepts duplicate values that it refuses now." = "Without its unique index the table accepts duplicate values that it refuses now.";
 "Without its constraint the table accepts rows that it refuses now." = "Without its constraint the table accepts rows that it refuses now.";
+"The server may remove these with column \"%@\", or keep the column because of them: %@." = "The server may remove these with column \"%@\", or keep the column because of them: %@.";
 "The values of a removed generated column are deleted too." = "The values of a removed generated column are deleted too.";
 "The server does not remove column \"%@\" as long as these use it: %@." = "The server does not remove column \"%@\" as long as these use it: %@.";
 "These may use column \"%@\", and the server then refuses to remove it: %@." = "These may use column \"%@\", and the server then refuses to remove it: %@.";

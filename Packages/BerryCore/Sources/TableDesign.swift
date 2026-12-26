@@ -236,8 +236,8 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
                 let index = rules?.indexes.first { $0.name == name }
                 design.indexes[place].extras = properties.flatMap { index?.extras(and: $0[name] ?? []) }
             }
-            let listed = try await orNil { try await reader.columnDependents(of: ref) } ?? nil
-            design.dependents = listed ?? rules?.dependents(of: design.columns.map(\.name))
+            let names = design.columns.map(\.name)
+            design.dependents = try await orNil { try await reader.columnDependents(of: ref, columns: names, rules: rules) } ?? nil
         }
         return design
     }

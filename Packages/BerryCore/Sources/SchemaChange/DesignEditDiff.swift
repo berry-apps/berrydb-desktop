@@ -191,9 +191,9 @@ private struct Comparison {
         renamedTable = TableRef(database: original.database, name: edited.name.isBlank ? original.name : edited.name)
         originalNames = ColumnNames(original.columns)
         editedNames = ColumnNames(edited.columns)
-        var names = editedNames.byID
-        for (id, name) in originalNames.byID where names[id]?.isBlank == true { names[id] = name }
-        finalNames = names
+        var namesByID = editedNames.byID
+        for (id, name) in originalNames.byID where namesByID[id]?.isBlank == true { namesByID[id] = name }
+        finalNames = namesByID
     }
 
     mutating func changes() -> TableChanges {
@@ -341,7 +341,8 @@ private struct Comparison {
                 case .constraint, .statistics, .other: false
                 }
                 guard !isSettled else { continue }
-                use.outcome = outcome(of: use, among: dependents)
+                use.outcome = outcome(of: use)
+                if let all = use.columns, all.allSatisfy(isRemoved) { use.losesRule = false }
                 uses.append(use)
             }
             return uses.isEmpty ? nil : RemovedColumnUses(table: table, column: column, dependents: uses)
@@ -349,20 +350,21 @@ private struct Comparison {
     }
 
     /// PostgreSQL drops indexes and constraints with a column
-    /// (https://www.postgresql.org/docs/current/sql-altertable.html). MySQL
-    /// does so with a check that uses no other column
-    /// (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html). Otherwise
+    /// (https://www.postgresql.org/docs/current/sql-altertable.html). MariaDB
+    /// does so with a check once the column it is written at, or else every
+    /// column it uses, is removed, and one ALTER TABLE removes all that this
+    /// plan removes (`MySQLIntrospector.settled` answers for MySQL). Otherwise
     /// the server refuses, as do SQLite
     /// (https://www.sqlite.org/lang_altertable.html#altertabdropcol) and SQL
     /// Server
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
-    private func outcome(of use: ColumnDependent, among all: [ColumnDependent]) -> ColumnDependent.Outcome {
+    private func outcome(of use: ColumnDependent) -> ColumnDependent.Outcome {
         if let known = use.outcome { return known }
         switch driver {
         case .postgres: return .removed
         case .mysql where use.kind == .constraint:
-            let columns = all.filter { $0.kind == .constraint && $0.name == use.name }
-            return columns.count == 1 ? .removed : .refused
+            guard let columns = use.owners ?? use.columns else { return .unsettled }
+            return columns.allSatisfy(isRemoved) ? .removed : .refused
         default: return .refused
         }
     }

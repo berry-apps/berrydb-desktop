@@ -122,6 +122,13 @@ struct AlterationReviewTests {
             }
         }
         #expect(notes(nil, english).count == 1 && notes(nil, english) != notes(nil, vietnamese))
+        let open = dependents(.unsettled, isCertain: false)
+        #expect(notes(open, english).count == 1 && notes(open, english) != notes(open, vietnamese))
+        // A check without a column left has nothing to refuse.
+        var check = ColumnDependent(column: "gone", kind: .constraint, name: "positive", outcome: .removed)
+        #expect(notes([check], english).count == 2)
+        check.losesRule = false
+        #expect(notes([check], english) == [#"Removed together with column "gone": constraint "positive"."#])
         let index = ColumnDependent(column: "gone", kind: .uniqueIndex, name: "one_active", outcome: .removed)
         #expect(notes([index], english) == [
             #"Removed together with column "gone": unique index "one_active"."#,
