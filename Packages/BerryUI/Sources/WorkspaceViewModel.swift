@@ -3497,10 +3497,11 @@ public final class WorkspaceViewModel {
     /// Drops an account or a role. Returns an error message, also when the
     /// confirmation was declined, and nil on success. One that still owns
     /// objects is reported in the server's words: nothing is reassigned or
-    /// dropped along with it.
+    /// dropped along with it. The connection's own account is refused.
     func dropAccount(
-        _ account: AccountInfo, presenter: (any WritePrompter)? = QueryService.writePrompter
+        _ account: AccountInfo, in listing: AccountListing? = nil, presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String? {
+        if let refusal = UserAccessText.dropRefusal(account, in: listing) { return refusal }
         guard let session, let sql = (session.dialect as? any AccountReading)?.dropStatement(for: account) else {
             return L("Cannot drop this user")
         }

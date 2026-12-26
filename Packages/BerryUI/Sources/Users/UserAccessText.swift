@@ -35,9 +35,12 @@ enum UserAccessText {
         }
     }
 
-    /// Why an account cannot be dropped here, nil when it can.
-    static func dropRefusal(_ account: AccountInfo) -> String? {
+    /// Why an account cannot be dropped here, nil when it can. MySQL and
+    /// MariaDB drop the account that asks for it without a word, and the next
+    /// sign-in fails.
+    static func dropRefusal(_ account: AccountInfo, in listing: AccountListing? = nil) -> String? {
         if account.isPermanent { return L("The server keeps this account.") }
+        if listing?.isOwn(account) == true { return L("You are signed in with this account.") }
         return account.name.database.map { L("It exists only in the database “\($0)”.") }
     }
 

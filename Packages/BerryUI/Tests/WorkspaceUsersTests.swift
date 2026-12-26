@@ -167,6 +167,32 @@ struct WorkspaceUsersTests {
         #expect(connection.statements.filter { $0.hasPrefix("DROP") }.count == 1)
     }
 
+    /// MySQL and MariaDB drop the account that asks for it, and the next
+    /// sign-in fails.
+    @Test func onesOwnAccountIsNotDropped() async throws {
+        let vm = try WorkspaceViewModel(storePath: NSTemporaryDirectory() + "berry-users-\(UUID().uuidString).sqlite")
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql)])
+        vm.session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .mysql, name: "Shop", database: "shop"),
+            connection: connection, capabilities: Capabilities(transactions: true, userManagement: true), dialect: MySQLDialect(),
+            driverDisplayName: "MySQL", tunnel: nil, recordHistory: false
+        )
+        let own = AccountInfo(AccountName("lead", host: "10.%")), other = AccountInfo(AccountName("lead", host: "%"))
+        let scope = AccessScope(reader: own.name, product: .mysql(matchesWildcards: true))
+        let listing = AccountListing(scope: scope, accounts: [own, other])
+        let prompter = Prompter(approves: true)
+        let refusal = await vm.dropAccount(own, in: listing, presenter: prompter)
+        #expect(refusal == UserAccessText.dropRefusal(own, in: listing))
+        #expect(refusal != nil && prompter.levels.isEmpty)
+        #expect(!connection.statements.contains { $0.hasPrefix("DROP") })
+        #expect(await vm.dropAccount(other, in: listing, presenter: prompter) == nil)
+        #expect(connection.statements.filter { $0.hasPrefix("DROP") } == ["DROP USER `lead`@`%`"])
+        // A reader that the list does not have can be any of its name.
+        let unlisted = AccountListing(scope: AccessScope(reader: AccountName("Lead", host: "::1"), product: .mariadb), accounts: [own, other])
+        #expect(unlisted.isOwn(own) && unlisted.isOwn(other))
+        #expect(!unlisted.isOwn(AccountInfo(AccountName("app", host: "%"))))
+    }
+
     private final class Prompter: WritePrompter, @unchecked Sendable {
         private let lock = NSLock()
         private let approves: Bool

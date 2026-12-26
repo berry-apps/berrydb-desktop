@@ -1564,6 +1564,7 @@
 "Not included: PROXY grants, and what views and routines read with the rights of their definer." = "Not included: PROXY grants, and what views and routines read with the rights of their definer.";
 "Not included: access through Windows and Entra groups, row-level security, and permissions on endpoints, types, assemblies, certificates and keys." = "Not included: access through Windows and Entra groups, row-level security, and permissions on endpoints, types, assemblies, certificates and keys.";
 "The server keeps this account." = "The server keeps this account.";
+"You are signed in with this account." = "You are signed in with this account.";
 "It exists only in the database “%@”." = "It exists only in the database “%@”.";
 "Reaches the files or programs of the server, which can be used to become a superuser." = "Reaches the files or programs of the server, which can be used to become a superuser.";
 "Also a role for others" = "Also a role for others";

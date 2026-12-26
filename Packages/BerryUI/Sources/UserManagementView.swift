@@ -265,7 +265,7 @@ struct UserManagementView: View {
                 .startsWrite()
         }
         if session?.dialect is any PasswordChanging { Divider() }
-        let refusal = UserAccessText.dropRefusal(account)
+        let refusal = UserAccessText.dropRefusal(account, in: model.listing)
         Group {
             if isLogin {
                 Button(L("Drop Login…"), role: .destructive) {

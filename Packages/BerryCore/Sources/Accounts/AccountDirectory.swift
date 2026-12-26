@@ -9,6 +9,15 @@ public struct AccountListing: Sendable {
         self.scope = scope
         self.accounts = accounts
     }
+
+    /// Whether the connection signed in with `account`. Where the server's
+    /// name for the reader is none of the list, every account of the same
+    /// user name may be the one.
+    public func isOwn(_ account: AccountInfo) -> Bool {
+        if account.name == scope.reader { return true }
+        guard !accounts.contains(where: { $0.name == scope.reader }) else { return false }
+        return account.name.name.lowercased() == scope.reader.name.lowercased()
+    }
 }
 
 /// Reads accounts and their privileges on a connection of their own: a read

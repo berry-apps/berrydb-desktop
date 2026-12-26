@@ -2832,7 +2832,7 @@ public struct WorkspaceView: View {
                     grantOptions: viewModel.userGrantOptions,
                     tables: viewModel.tablesWithPrivileges,
                     onReload: { viewModel.loadUsers(into: usersModel) },
-                    onDrop: { account in await viewModel.dropAccount(account) },
+                    onDrop: { account in await viewModel.dropAccount(account, in: usersModel.listing) },
                     passwordChange: { account, listing in viewModel.passwordChange(of: account, in: listing) },
                     accessChange: { account, listing in viewModel.accessChange(of: account, in: listing) },
                     designPreview: { design in viewModel.userDesignPreview(design) },
