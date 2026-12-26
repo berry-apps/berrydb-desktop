@@ -203,7 +203,7 @@ struct MySQLBusyTableTests {
             let before = try await fixture.design(table)
             #expect(before.indexes.contains { $0.name == "\(table.name)_code" })
             // MariaDB copies a table while others write from 11.2 on.
-            if server.engine == .mysql {
+            if !server.label.contains("MARIADB") {
                 await #expect(throws: (any Error).self) {
                     try await fixture.alterOnline(table) { $0.columns[1].type = "varchar(20)" }
                 }
