@@ -863,6 +863,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         // The onRow callback runs sequentially on the connection's event loop →
         // the box needs no lock.
         let state = StreamState(writer: writer)
+        // Prepared, it lists none (see `requireWholeRun`).
+        if Self.listsWarnings(sql) { return try await streamViaTextProtocol(sql, state: state, clock: clock, started: started) }
         do {
             try await connection.query(
                 sql,
@@ -900,6 +902,11 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             rowsAffected: state.sentColumns ? nil : state.affectedRows,
             duration: clock.now - started
         )
+    }
+
+    private static func listsWarnings(_ sql: String) -> Bool {
+        let lead = leadingWord(of: sql)
+        return lead == "SHOW" && leadingWord(of: sql.drop(while: \.isWhitespace).dropFirst(lead.count)) == "WARNINGS"
     }
 
     /// Buffered text-protocol execution — the fallback when a statement can't be

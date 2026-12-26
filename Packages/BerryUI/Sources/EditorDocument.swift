@@ -417,7 +417,7 @@ public final class EditorDocument: Identifiable {
     }
 
     private func showUndoing(of stop: MeasurementStop) {
-        guard measuring === stop, let last = results.indices.last else { return }
+        guard measuring === stop, !stop.isLeft, let last = results.indices.last else { return }
         results[last].plan?.work = .undoing(isWrite: measured?.measurement.isWrite == true)
     }
 
@@ -465,14 +465,20 @@ public final class EditorDocument: Identifiable {
         buffer.consume(Self.events(of: capture, cancels: measurement == nil))
         await buffer.waitUntilFinished()
         if measurement != nil, let index = results.firstIndex(where: { $0.id == result.id }) {
-            // From here on, Stop ends the reading of the plan.
-            measuring = nil
             results[index].plan?.work = .planning
-            if case .failed = buffer.state { results[index].plan?.leftNoChanges = measurement?.isWrite == true }
+            if case .failed = buffer.state {
+                results[index].plan?.isRolledBack = measurement?.isWrite == true && measuring?.wasSent == true
+            }
+            // From here on, Stop ends the reading of the plan. A second click
+            // on Stop Waiting does not.
+            if measuring?.isLeft != true { measuring = nil }
         }
         if buffer.state == .complete, let index = results.firstIndex(where: { $0.id == result.id }) {
             switch await capture.result {
-            case .success(let measured): results[index].plan?.warning = measured.unconfirmed.map { MeasurementNotice($0) }
+            case .success(let measured):
+                guard let warning = measured.unconfirmed.map({ MeasurementNotice($0) }) else { break }
+                results[index].plan?.warning = warning
+                NSAccessibility.announce("\(title): \(warning.title)")
             case .failure(let error):
                 guard let notice = MeasurementNotice(error, of: measurement, engine: session.driverDisplayName) else { break }
                 results[index].plan?.reading = .notMeasured(notice)
@@ -710,10 +716,10 @@ public final class EditorDocument: Identifiable {
     /// Called again, it leaves without waiting for that.
     public func stop() {
         guard let measuring else { return end { $0.stop() } }
+        guard !measuring.isLeft else { return }
         if case .undoing? = results.last?.plan?.work { return measuring.leave() }
         stops += 1
-        measuring.stop()
-        showUndoing(of: measuring)
+        if measuring.stop() { showUndoing(of: measuring) }
     }
 
     /// Stops the run for a tab that closes, and leaves at once.

@@ -22,6 +22,9 @@ struct MeasurementNotice: Equatable, Sendable {
             detail = Self.reason(refusal, engine: engine, text)
         case MeasurementEnded.stopped:
             title = isWrite ? text("Stopped. The changes were rolled back.") : text("Stopped before the statement was measured.")
+        case MeasurementEnded.neverSent:
+            title = text("Stopped before the statement was measured.")
+            detail = text("The statement did not run.")
         case MeasurementEnded.timeLimit(let limit):
             let limit = limit.formatted(.units(allowed: [.minutes, .seconds], width: .wide))
             title = text("Stopped at the time limit of \(limit).")
@@ -50,15 +53,21 @@ struct MeasurementNotice: Equatable, Sendable {
         switch unconfirmed {
         case .refused(let message):
             title = text("The server did not confirm that the changes were rolled back.")
-            more = [message, text("The connection was closed, which rolls them back as well. Check the data to be sure.")]
+            more = [message, text("The connection was closed. That rolls back a transaction that is still open. Check the data to be sure.")]
         case .connectionLost:
             title = text("The connection was lost while the changes were being undone.")
             more = [text("The server finishes that by itself. Until then the rows stay locked.")]
         case .committed:
             title = text("A trigger committed the changes, so they were not rolled back.")
             more = [text("Check the data, and undo the changes yourself if you do not want them.")]
+        case .endedEarly:
+            title = text("The transaction ended before BerryDB rolled it back.")
+            more = [text("The changes of the statement are undone. If a trigger changed something after that, it stays. Check the data to be sure.")]
+        case .partly(let message):
+            title = text("Not all changes could be rolled back.")
+            more = [message, text("A table without transactions keeps its changes, also those a trigger made. Check the data.")]
         case .notWaitedFor:
-            title = text("The server is still undoing the changes.")
+            title = text("The server had not finished undoing the changes.")
             more = [text("The server finishes that by itself. Until then the rows stay locked.")]
         }
         let failure = cause.map { text("The statement failed: \($0)") }
