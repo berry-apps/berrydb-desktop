@@ -9,9 +9,9 @@ struct SQLiteSchemaChangeEmitter: StatementPerChangeEmitter {
     static let renamesEverywhere = "PRAGMA legacy_alter_table = OFF"
 
     func sqls(for change: SchemaChange, dialect: any SQLDialect) throws -> [String] {
-        let sql = try sql(for: change, dialect: dialect)
-        if case .renameTable = change { return [Self.renamesEverywhere, sql] }
-        return [sql]
+        let statement = try sql(for: change, dialect: dialect)
+        if case .renameTable = change { return [Self.renamesEverywhere, statement] }
+        return [statement]
     }
 
     /// https://www.sqlite.org/lang_altertable.html

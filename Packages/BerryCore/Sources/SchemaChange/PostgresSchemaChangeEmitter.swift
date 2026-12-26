@@ -55,8 +55,9 @@ struct PostgresSchemaChangeEmitter: StatementPerChangeEmitter {
         if hasNewDefault, old.defaultValue != nil, isRetyped || new.defaultValue == nil { actions.append("DROP DEFAULT") }
         if isRetyped {
             // Left out, the collation becomes that of the type.
-            let collation = old.definition?.collation.flatMap { takesCollation(new.type) ? " COLLATE \($0)" : nil }
-            actions.append("TYPE \(new.type)\(collation ?? "")")
+            var action = "TYPE \(new.type)"
+            if takesCollation(new.type), let collation = old.definition?.collation { action += " COLLATE \(collation)" }
+            actions.append(action)
         }
         if hasNewDefault, let value = new.defaultValue { actions.append("SET DEFAULT \(value)") }
         if old.isNullable != new.isNullable { actions.append(new.isNullable ? "DROP NOT NULL" : "SET NOT NULL") }

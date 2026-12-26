@@ -170,9 +170,9 @@ package struct ColumnClauses: Sendable, Hashable {
 
     /// The expression of a generated column, and whether it is stored.
     package var generation: (expression: String, isStored: Bool)? {
-        guard let value = value(of: .generated), let end = value.lastIndex(of: ")") else { return nil }
-        let kind = value[value.index(after: end)...].trimmingCharacters(in: .whitespaces).uppercased()
-        return (String(value[...end]), kind == "STORED" || kind == "PERSISTENT")
+        guard let text = value(of: .generated), let end = text.lastIndex(of: ")") else { return nil }
+        let kind = text[text.index(after: end)...].trimmingCharacters(in: .whitespaces).uppercased()
+        return (String(text[...end]), kind == "STORED" || kind == "PERSISTENT")
     }
 
     package func value(of kind: Kind) -> String? { clauses.first { $0.kind == kind }?.value }

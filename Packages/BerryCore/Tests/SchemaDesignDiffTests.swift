@@ -88,16 +88,16 @@ struct SchemaDesignDiffTests {
         edited.name = "users"
         edited.columns.append(ColumnDesign(name: "note", type: "int"))
         edited.indexes = [IndexDesign(name: "i", columns: ["note"])]
-        let plan = plan([original], [edited], driver)
-        #expect(plan.blocked.isEmpty)
-        #expect(steps(plan) == ["rename usr to users", "add users.note", "index users.i"])
+        let planned = plan([original], [edited], driver)
+        #expect(planned.blocked.isEmpty)
+        #expect(steps(planned) == ["rename usr to users", "add users.note", "index users.i"])
         let dialect: any SQLDialect = switch driver {
         case .mysql: MySQLDialect()
         case .sqlserver: SQLServerDialect()
         case .sqlite: SQLiteDialect()
         default: PostgresDialect()
         }
-        let sql = try #require(driver.schemaChangeEmitter).statements(for: plan, dialect: dialect)
+        let sql = try #require(driver.schemaChangeEmitter).statements(for: planned, dialect: dialect)
         #expect(sql.contains { $0.risks.contains(.tableRenamed) })
         let first: [String] = switch driver {
         case .mysql:
@@ -149,8 +149,8 @@ struct SchemaDesignDiffTests {
         edited[0].foreignKeys[0].referencedColumn = "code"
         edited[0].columns.append(ColumnDesign(name: "note", type: "int"))
         edited[1].indexes = [IndexDesign(name: "u", columns: ["code"], isUnique: true)]
-        let plan = plan([child, parent], edited, .mysql)
-        #expect(try MySQLSchemaChangeEmitter().statements(for: plan, dialect: MySQLDialect()).map(\.sql) == [
+        let planned = plan([child, parent], edited, .mysql)
+        #expect(try MySQLSchemaChangeEmitter().statements(for: planned, dialect: MySQLDialect()).map(\.sql) == [
             "ALTER TABLE `c` DROP FOREIGN KEY `fk`", "ALTER TABLE `c` ADD COLUMN `note` int",
             "ALTER TABLE `p` ADD UNIQUE INDEX `u` (`code`)",
             "ALTER TABLE `c` ADD CONSTRAINT `fk` FOREIGN KEY (`p_code`) REFERENCES `p` (`code`)",

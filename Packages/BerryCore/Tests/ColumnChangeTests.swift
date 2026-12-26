@@ -50,10 +50,10 @@ struct ColumnChangeTests {
     private func sqls(
         _ driver: DriverID, _ definition: ColumnDefinition, _ edit: (inout ColumnDesign) -> Void
     ) throws -> [String] {
-        let plan = plan(driver, definition, edit)
-        #expect(plan.blocked.isEmpty)
+        let planned = plan(driver, definition, edit)
+        #expect(planned.blocked.isEmpty)
         let emitter = try #require(driver.schemaChangeEmitter)
-        return try emitter.statements(for: plan, dialect: dialect(of: driver)).map(\.sql)
+        return try emitter.statements(for: planned, dialect: dialect(of: driver)).map(\.sql)
     }
 
     // MARK: PostgreSQL
@@ -91,9 +91,11 @@ struct ColumnChangeTests {
         ("numeric(10,2)", "numeric(12,2)", false), ("text", "varchar(9)", false), ("integer", "text", false),
     ])
     func wideningNeedsNoTick(from old: String, to new: String, keeps: Bool) {
-        let plan = plan(.postgres, ColumnDefinition(name: "a", type: old, isNullable: true)) { $0.type = new }
-        #expect(plan.convertedColumns == (keeps ? [] : ["a"]))
-        #expect(plan.changes.map { plan.risks(of: $0) } == [keeps ? [] : [.valuesConverted(column: "a")]])
+        let planned = plan(.postgres, ColumnDefinition(name: "a", type: old, isNullable: true)) { $0.type = new }
+        let converted: Set<String> = keeps ? [] : ["a"]
+        let risks: Set<ChangeRisk> = keeps ? [] : [.valuesConverted(column: "a")]
+        #expect(planned.convertedColumns == converted)
+        #expect(planned.changes.map { planned.risks(of: $0) } == [risks])
     }
 
     // MARK: MySQL and MariaDB

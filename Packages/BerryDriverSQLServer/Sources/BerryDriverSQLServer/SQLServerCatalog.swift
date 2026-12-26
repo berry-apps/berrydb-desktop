@@ -234,9 +234,9 @@ struct SQLServerCatalogReader: Sendable {
         catalog.columns = try await columns(texts)
         catalog.indexes = try await indexes(texts)
         catalog.foreignKeys = try await foreignKeys()
-        let checks = try await checks(texts)
-        catalog.checks = checks.filter(\.isReadable)
-        catalog.unreadableChecks = checks.filter { !$0.isReadable }
+        let allChecks = try await checks(texts)
+        catalog.checks = allChecks.filter(\.isReadable)
+        catalog.unreadableChecks = allChecks.filter { !$0.isReadable }
         catalog.properties = try await properties(texts)
         return catalog
     }

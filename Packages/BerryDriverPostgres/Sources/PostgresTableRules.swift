@@ -4,10 +4,10 @@ extension PostgresIntrospector: TableRulesReading {
     /// The catalog of a backup for these relations, and what a backup takes
     /// from `pg_get_indexdef` whole: the parts of each index.
     public func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
-        let relations = try await self.relations(refs)
-        guard !relations.isEmpty else { return [:] }
-        let reader = try await PostgresCatalogReader(connection: connection, relations: relations.map(\.oid))
-        var rules = Dictionary(relations.map { ($0.oid, TableRules()) }, uniquingKeysWith: { first, _ in first })
+        let asked = try await self.relations(refs)
+        guard !asked.isEmpty else { return [:] }
+        let reader = try await PostgresCatalogReader(connection: connection, relations: asked.map(\.oid))
+        var rules = Dictionary(asked.map { ($0.oid, TableRules()) }, uniquingKeysWith: { first, _ in first })
         for relation in try await reader.relations() where relation.isView {
             rules[relation.oid]?.viewText = relation.viewDefinition
             if relation.viewDefinition == nil { rules[relation.oid]?.unknown = ["view_text"] }
@@ -49,7 +49,7 @@ extension PostgresIntrospector: TableRulesReading {
         }
         for (relation, index) in try await reader.indexRules() { rules[relation]?.indexes.append(index) }
         var result: [TableRef: TableRules] = [:]
-        for relation in relations { result[relation.ref] = rules[relation.oid] }
+        for relation in asked { result[relation.ref] = rules[relation.oid] }
         return result
     }
 

@@ -61,11 +61,11 @@ struct ForeignKeyChangeTests {
     /// The other key between the same two tables is not touched.
     @Test(arguments: engines)
     func aChangedKeyIsAddedAgainUnderItsName(driver: DriverID) throws {
-        let dialect = dialect(of: driver)
-        func quoted(_ names: String...) -> String { names.map(dialect.quoteIdentifier).joined(separator: ", ") }
-        let alter = "ALTER TABLE \(dialect.qualifiedName(of: Self.table)) "
+        let writer = dialect(of: driver)
+        func quoted(_ names: String...) -> String { names.map(writer.quoteIdentifier).joined(separator: ", ") }
+        let alter = "ALTER TABLE \(writer.qualifiedName(of: Self.table)) "
         let drop = driver == .mysql ? "DROP FOREIGN KEY" : "DROP CONSTRAINT"
-        let parent = driver == .mysql ? quoted("customers") : dialect.qualifiedName(of: TableRef(database: "s", name: "customers"))
+        let parent = driver == .mysql ? quoted("customers") : writer.qualifiedName(of: TableRef(database: "s", name: "customers"))
         let definition = "ADD CONSTRAINT \(quoted("fk_customer")) FOREIGN KEY (\(quoted("tenant", "customer")))"
             + " REFERENCES \(parent) (\(quoted("tenant_id", "id")))"
 
@@ -73,7 +73,8 @@ struct ForeignKeyChangeTests {
 
         #expect(planned.map(\.sql) == [alter + "\(drop) \(quoted("fk_customer"))", alter + definition])
         // The others undo the first statement with the second.
-        #expect(planned.first?.risks == (driver == .mysql ? [.foreignKeyGap, .nonTransactional] : []))
+        let risks: Set<ChangeRisk> = driver == .mysql ? [.foreignKeyGap, .nonTransactional] : []
+        #expect(planned.first?.risks == risks)
     }
 
     @Test(arguments: engines)

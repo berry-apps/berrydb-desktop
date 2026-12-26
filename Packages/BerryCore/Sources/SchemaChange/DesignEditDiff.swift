@@ -103,12 +103,17 @@ public enum DesignEditDiff {
             done.insert(table.plainRef)
             var spec = TableSpec(columns: columns.map { ColumnSpec($0) })
             for key in table.foreignKeys where key.isComplete {
-                let parent = parent(of: key, in: table)
+                let target = parent(of: key, in: table)
                 var keySpec = ForeignKeySpec(key)
-                keySpec.referencedTable = parent.name
-                let primaryKey = byRef[parent].map { Set($0.columns.filter(\.isPrimaryKey).map(\.name)) }
-                let isReady = primaryKey.map { done.contains(parent) && $0 == Set(key.pairs.map(\.referencedColumn)) }
-                    ?? !existing.contains(parent)
+                keySpec.referencedTable = target.name
+                let primaryKey = byRef[target].map { Set($0.columns.filter(\.isPrimaryKey).map(\.name)) }
+                let isReady: Bool
+                if let primaryKey {
+                    let referenced = Set(key.pairs.map(\.referencedColumn))
+                    isReady = done.contains(target) && primaryKey == referenced
+                } else {
+                    isReady = !existing.contains(target)
+                }
                 if keepsKeys || isReady {
                     spec.foreignKeys.append(keySpec)
                 } else {

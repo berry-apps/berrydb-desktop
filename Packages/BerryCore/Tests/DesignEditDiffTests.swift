@@ -330,11 +330,12 @@ struct DesignEditDiffTests {
         edited.columns.remove(at: 1)
         edited.foreignKeys = []
         edited.indexes = []
-        let dropIndex = SchemaChange.dropIndex(Self.table, IndexSpec(name: "idx_a", columns: ["customer_id", "code"]))
-        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: driver) == SchemaChangePlan(
-            changes: [.dropForeignKey(Self.table, ForeignKeySpec(table.foreignKeys[0]))] + (driver == .postgres ? [] : [dropIndex])
-                + [.dropColumn(Self.table, ColumnSpec(name: "customer_id", type: "int"))]
-        ))
+        var changes: [SchemaChange] = [.dropForeignKey(Self.table, ForeignKeySpec(table.foreignKeys[0]))]
+        if driver != .postgres {
+            changes.append(.dropIndex(Self.table, IndexSpec(name: "idx_a", columns: ["customer_id", "code"])))
+        }
+        changes.append(.dropColumn(Self.table, ColumnSpec(name: "customer_id", type: "int")))
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: driver) == SchemaChangePlan(changes: changes))
     }
 
     // MARK: Inverses

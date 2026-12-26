@@ -34,7 +34,9 @@ enum ColumnTypeRules {
         guard old.name == "varchar", old.isPlain, new.isPlain else { return old.isPlain && old == new }
         if new.name == "text" { return new.length == nil }
         guard new.name == "varchar" else { return false }
-        return new.length.map { length in old.length.map { $0 <= length } ?? false } ?? true
+        guard let longest = new.length else { return true }
+        guard let length = old.length else { return false }
+        return length <= longest
     }
 
     private struct PostgresType: Equatable {

@@ -539,9 +539,9 @@ private struct HarvestPass: Sendable {
             for start in stride(from: 0, to: objects.count, by: chunkSize) {
                 try Task.checkCancellation()
                 let chunk = objects[start..<min(start + chunkSize, objects.count)]
-                let rules = try await rules(of: chunk, from: reader)
+                let records = try await rules(of: chunk, from: reader)
                 try Task.checkCancellation()
-                if try store.applySchemaRules(profileID: profileID, rules: rules, scope: scope) { isChanged = true }
+                if try store.applySchemaRules(profileID: profileID, rules: records, scope: scope) { isChanged = true }
             }
         } catch {}
         store.checkpoint()

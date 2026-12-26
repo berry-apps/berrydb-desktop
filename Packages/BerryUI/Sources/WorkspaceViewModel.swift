@@ -3570,8 +3570,8 @@ public final class WorkspaceViewModel {
     /// One review for all of `drafts`. The first is the designer it was
     /// opened from, which closes itself; the others are closed here.
     func review(_ drafts: [TableDesignDraft], onApplied: @escaping @MainActor () -> Void) -> ReviewChangesSheetModel? {
-        guard let alteration = alteration(of: drafts) else { return nil }
-        return review(alteration) { [weak self] in
+        guard let together = alteration(of: drafts) else { return nil }
+        return review(together) { [weak self] in
             guard let self else { return }
             for draft in drafts.dropFirst() {
                 let id = draft === newTableDraft ? WorkspaceTab.tool(.newTable).id : WorkspaceTab.alterTable(draft).id

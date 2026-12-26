@@ -63,8 +63,9 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
             // Both the collation and the NULL rule fall back to those of the
             // database when they are left out.
             let takesCollation = ColumnTypeRules.isCharacterType(new.type) && !ColumnTypeRules.namesCollation(new.type)
-            let collation = definition?.collation.flatMap { takesCollation ? " COLLATE \($0)" : nil } ?? ""
-            sqls.append("\(alter) ALTER COLUMN \(column) \(new.type)\(collation) \(new.isNullable ? "NULL" : "NOT NULL")")
+            var type = new.type
+            if takesCollation, let collation = definition?.collation { type += " COLLATE \(collation)" }
+            sqls.append("\(alter) ALTER COLUMN \(column) \(type) \(new.isNullable ? "NULL" : "NOT NULL")")
         }
         if movesDefault, let value = new.defaultValue {
             // A name the server made up is made up again.
