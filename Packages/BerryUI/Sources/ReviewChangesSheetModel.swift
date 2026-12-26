@@ -16,18 +16,38 @@ final class ReviewChangesSheetModel: Identifiable {
     /// with it; until then the statements can be committed again.
     typealias Run = @MainActor (WriteAuthorization) async -> String?
 
+    /// What the sheet shows and runs.
+    struct Content {
+        var statements: [PlannedStatement]
+        var notes: [Int: String] = [:]
+        var details: SchemaReviewDetails?
+        var run: Run
+    }
+
+    /// The option to write the statements so that others can go on using the
+    /// tables.
+    struct OnlineChoice {
+        let change: OnlineSchemaChange
+        /// How the sheet opens.
+        let isOn: Bool
+        let content: @MainActor (Bool) -> Content
+    }
+
     /// Exactly what runs, in this order.
-    let statements: [PlannedStatement]
+    private(set) var statements: [PlannedStatement]
     /// What a statement does not say plainly, by its position.
-    let notes: [Int: String]
+    private(set) var notes: [Int: String]
     /// How many rows are changed, added and deleted; nil for a schema change.
     let summary: String?
     /// What happens around the statements that they do not show.
     let explanation: String?
     /// What the statements cost beyond what they say.
-    let warnings: [String]
+    private(set) var warnings: [String]
     /// What a schema change costs and touches, where that is looked up.
-    let details: SchemaReviewDetails?
+    private(set) var details: SchemaReviewDetails?
+    /// Nil where the statements have no such form.
+    let onlineChoice: OnlineChoice?
+    private(set) var isOnline = false
     let session: Session
     let target: WriteTarget
 
@@ -48,7 +68,11 @@ final class ReviewChangesSheetModel: Identifiable {
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private let savedSoFar: @MainActor () -> ApplyProgress?
     @ObservationIgnored private let keepsPart: @MainActor () -> Bool
-    @ObservationIgnored private let run: Run
+    @ObservationIgnored private var run: Run
+    @ObservationIgnored private let changesSchema: Bool
+    /// What was made for either position of the option, so that switching back
+    /// asks the server nothing again.
+    @ObservationIgnored private var contents: [Bool: Content] = [:]
 
     init(
         statements: [PlannedStatement], notes: [Int: String] = [:], summary: String? = nil, explanation: String? = nil,
@@ -62,6 +86,8 @@ final class ReviewChangesSheetModel: Identifiable {
         self.summary = summary
         self.explanation = explanation
         self.details = details
+        self.changesSchema = changesSchema
+        onlineChoice = nil
         self.session = session
         target = WriteTarget(session: session)
         level = QueryService.level(of: statements.map(\.sql), on: session)
@@ -69,22 +95,74 @@ final class ReviewChangesSheetModel: Identifiable {
         self.keepsPart = keepsPart
         self.step = step
         self.run = run
+        warnings = Self.warnings(for: statements, changesSchema: changesSchema, on: session)
+    }
 
+    /// A schema change that can be written for tables in use.
+    init(
+        choice: OnlineChoice, session: Session, keepsPart: @escaping @MainActor () -> Bool = { false },
+        step: @escaping @MainActor () -> Int? = { nil }
+    ) {
+        let content = choice.content(choice.isOn)
+        statements = content.statements
+        notes = content.notes
+        details = content.details
+        run = content.run
+        contents = [choice.isOn: content]
+        onlineChoice = choice
+        isOnline = choice.isOn
+        summary = nil
+        explanation = nil
+        changesSchema = true
+        self.session = session
+        target = WriteTarget(session: session)
+        level = QueryService.level(of: content.statements.map(\.sql), on: session)
+        savedSoFar = { nil }
+        self.keepsPart = keepsPart
+        self.step = step
+        warnings = Self.warnings(for: content.statements, changesSchema: true, on: session)
+    }
+
+    /// Shows the statements in the other form. What was typed to confirm the
+    /// ones before does not count for these.
+    func setOnline(_ isOn: Bool) {
+        guard let onlineChoice, isOn != isOnline, !isCommitting, !isPartlyApplied else { return }
+        details?.stop()
+        let content = contents[isOn] ?? onlineChoice.content(isOn)
+        contents[isOn] = content
+        isOnline = isOn
+        statements = content.statements
+        notes = content.notes
+        details = content.details
+        run = content.run
+        level = QueryService.level(of: content.statements.map(\.sql), on: session)
+        warnings = Self.warnings(for: content.statements, changesSchema: true, on: session)
+        typedName = ""
+        error = nil
+    }
+
+    private static func warnings(for statements: [PlannedStatement], changesSchema: Bool, on session: Session) -> [String] {
         var warnings = alterationWarnings(for: statements, driver: session.config.driver)
+        let standsAlone = statements.contains { $0.online?.standsAlone == true }
+        if standsAlone { warnings.append(SchemaReviewText.severalSteps()) }
         if SessionStateTracker.shared.state(for: session.id).hasOpenTransaction {
             let transactions = session.dialect.transactions
             // The banner's words for a transaction that stays open would read
             // as if this sheet's own Commit ended it.
-            warnings.append(changesSchema && transactions.ddl == .implicitCommit
-                ? openTransactionNote(transactions, changesSchema: true)
-                : L("A transaction is open. The statements run inside it and become permanent only when that transaction is committed."))
+            if standsAlone {
+                warnings.append(writeFailureMessage(OpenTransactionRefusal.standsAlone))
+            } else if changesSchema && transactions.ddl == .implicitCommit {
+                warnings.append(openTransactionNote(transactions, changesSchema: true))
+            } else {
+                warnings.append(L("A transaction is open. The statements run inside it and become permanent only when that transaction is committed."))
+            }
         }
         if let note = BufferStatusBar.oneByOneNote(
             pendingCount: statements.count, savesOneByOne: !session.supportsTransactions && !changesSchema
         ) {
             warnings.append(note.explanation)
         }
-        self.warnings = warnings
+        return warnings
     }
 
     /// The question of the gate, in the words its own dialog uses.

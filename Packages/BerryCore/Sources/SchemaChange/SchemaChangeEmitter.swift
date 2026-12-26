@@ -7,11 +7,14 @@ public struct PlannedStatement: Sendable, Equatable {
     public var risks: Set<ChangeRisk>
     /// What the statement does, in the order of its clauses.
     public let changes: [SchemaChange]
+    /// Set in a plan written by `OnlineSchemaChange`.
+    public let online: OnlineStep?
 
-    public init(sql: String, risks: Set<ChangeRisk> = [], changes: [SchemaChange] = []) {
+    public init(sql: String, risks: Set<ChangeRisk> = [], changes: [SchemaChange] = [], online: OnlineStep? = nil) {
         self.sql = sql
         self.risks = risks
         self.changes = changes
+        self.online = online
     }
 
     /// Whether both run the same and say the same about it.

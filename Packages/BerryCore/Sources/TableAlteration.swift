@@ -1,5 +1,6 @@
 import BerryDriverKit
 import Foundation
+import os
 
 /// The changes between tables and their edited designs, new tables among
 /// them, as the statements the designer shows and runs. `DesignEditDiff`
@@ -8,6 +9,9 @@ public struct TableAlteration: Sendable {
     public let original: SchemaDesign
     public let edited: SchemaDesign
     public let driver: DriverID
+    /// Whether the statements are written so that others can go on using the
+    /// tables, where `OnlineSchemaChange` has a form for it.
+    public var isOnline = false
 
     public init(original: TableDesign, edited: TableDesign, driver: DriverID) {
         var edited = edited
@@ -28,29 +32,47 @@ public struct TableAlteration: Sendable {
     /// The statements of the plan's changes. Blocked edits are not among
     /// them, so a caller shows those next to the statements.
     public func plannedStatements(dialect: any SQLDialect) throws -> [PlannedStatement] {
-        try driver.schemaChangeEmitter?.statements(for: plan, dialect: dialect) ?? []
+        let statements = try driver.schemaChangeEmitter?.statements(for: plan, dialect: dialect) ?? []
+        guard isOnline, let online = OnlineSchemaChange(driver) else { return statements }
+        let names = (original.tables + edited.tables).flatMap { table -> [String] in
+            table.foreignKeys.compactMap(\.constraintName) + (table.checks ?? []).compactMap(\.name) + table.indexes.map(\.name)
+        }
+        return online.rewritten(statements, names: Set(names), dialect: dialect)
     }
 
     public func statements(dialect: any SQLDialect) throws -> [String] {
         try plannedStatements(dialect: dialect).map(\.sql)
     }
 
-    /// The statements that add again the keys which the first `applied`
-    /// statements dropped for a later one to add in another form, by the
-    /// names tables and columns have by then.
+    /// The statements that add again the keys, checks and indexes which the
+    /// first `applied` statements dropped for a later one to add in another
+    /// form, by the names tables and columns have by then.
     private func restoring(_ planned: [PlannedStatement], applied: Int, dialect: any SQLDialect) throws -> [String] {
-        func name(_ change: SchemaChange) -> String? {
-            if case .addForeignKey(_, let key) = change { key.constraintName } else { nil }
+        func label(_ change: SchemaChange) -> String? {
+            // Two tables can have an index or a check of the same name.
+            let table = change.table.name
+            return switch change {
+            case .addForeignKey(_, let key): key.constraintName.map { "key \($0)" }
+            case .createIndex(_, let index): "index \(table) \(index.name)"
+            case .addKey(_, let key): key.name.map { "index \(table) \($0)" }
+            case .addCheck(_, let check): check.name.map { "check \(table) \($0)" }
+            default: nil
+            }
         }
         let done = planned.prefix(applied).map(\.changes)
-        let missing = Set(planned.dropFirst(applied).flatMap(\.changes).compactMap(name))
+        // A constraint that is only to be checked is there already.
+        let left = planned.dropFirst(applied).filter { if case .validation? = $0.online { false } else { true } }
+        let missing = Set(left.flatMap(\.changes).compactMap(label))
         var lost: [SchemaChange] = []
         for (place, changes) in done.enumerated() {
             for change in changes {
-                guard case .dropForeignKey(_, let key) = change, let name = key.constraintName, missing.contains(name) else { continue }
+                switch change {
+                case .dropForeignKey, .dropIndex, .dropKey, .dropCheck: break
+                default: continue
+                }
                 var added = change.inverse
                 for later in done.dropFirst(place + 1) { added = added.renamed(by: later) }
-                lost.append(added)
+                if let name = label(added), missing.contains(name) { lost.append(added) }
             }
         }
         return try driver.schemaChangeEmitter?.statements(for: SchemaChangePlan(changes: lost), dialect: dialect).map(\.sql) ?? []
@@ -81,6 +103,9 @@ public struct TableAlteration: Sendable {
         let planned = try plannedStatements(dialect: session.dialect)
         let sqls = planned.map(\.sql)
         guard !sqls.isEmpty else { return 0 }
+        if planned.first?.online == .lockLimit, let online = OnlineSchemaChange(driver) {
+            return try await applyOnline(planned, online, on: session, authorization: authorization)
+        }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         let copied = Set(planned.flatMap(\.changes).compactMap { change -> TableRef? in
             if case .rebuildTable(let table, _) = change { table } else { nil }
@@ -114,6 +139,83 @@ public struct TableAlteration: Sendable {
             guard var partial = error as? PartialApplyError else { throw error }
             partial.restoring = (try? restoring(planned, applied: partial.applied.count, dialect: session.dialect)) ?? []
             throw partial
+        }
+    }
+
+    // MARK: While others use the tables
+
+    /// The limit on waiting is set before the first statement and is not one
+    /// of those that run: it changes nothing that could stay applied.
+    private func applyOnline(
+        _ planned: [PlannedStatement], _ online: OnlineSchemaChange, on session: Session, authorization: WriteAuthorization?
+    ) async throws -> Int {
+        let approval = try await QueryService.authorization(for: planned.map(\.sql), on: session, given: authorization)
+        let limit = planned[0].sql
+        let steps = Array(planned.dropFirst())
+        let standsAlone = steps.contains { $0.online?.standsAlone == true }
+        // Nothing else may use the connection while its limit differs.
+        return try await session.alone(for: .schemaChange) { () async throws -> Int in
+            let before = OSAllocatedUnfairLock<String?>(initialState: nil)
+            let check: @Sendable () async throws -> Void = { [original] in
+                for table in original.tables {
+                    let current = try await TableDesign.load(table.ref, from: session.introspector)
+                    guard current.hasSameDefinition(as: table) else { throw TableChangedError(table: table.ref) }
+                }
+                // Not known, it could not be put back.
+                guard let value = try await rows(online.waitQuery, on: session).first?.first?.displayString else {
+                    try Task.checkCancellation()
+                    throw DriverError.notConnected
+                }
+                before.withLock { $0 = value }
+                _ = try await rows(limit, on: session)
+                try Task.checkCancellation()
+            }
+            func restoreWait() async {
+                guard let value = before.withLock({ $0 }) else { return }
+                let sql = online.restoringWait(value, dialect: session.dialect)
+                // In a task of its own: a cancelled run has to put it back too.
+                await Task { _ = try? await rows(sql, on: session) }.value
+            }
+            do {
+                let count = try await TransactionScope.run(
+                    steps.map(\.sql), on: session, changesSchema: true, standsAlone: standsAlone, authorization: approval, check: check
+                )
+                await restoreWait()
+                return count
+            } catch {
+                await restoreWait()
+                throw await explained(error, of: steps, on: session)
+            }
+        }
+    }
+
+    /// `error` with the statements that bring back what was dropped, and with
+    /// what the failed step left behind.
+    private func explained(_ error: any Error, of steps: [PlannedStatement], on session: Session) async -> any Error {
+        var cause = error
+        var failed = 0
+        if var partial = error as? PartialApplyError {
+            failed = partial.applied.count
+            partial.restoring = (try? restoring(steps, applied: failed, dialect: session.dialect)) ?? []
+            cause = partial
+        }
+        guard steps.indices.contains(failed), !(error is TableChangedError), !(error is OpenTransactionRefusal) else { return cause }
+        let dialect = session.dialect
+        switch steps[failed].online {
+        case .concurrentIndex(let index):
+            let name = dialect.qualifiedName(of: index)
+            // An index of that name that was there before is none of ours, and
+            // a wait that ended before the build began leaves nothing.
+            let sql = "SELECT 1 FROM pg_catalog.pg_index WHERE indexrelid = to_regclass(\(dialect.stringLiteral(name))) AND NOT indisvalid"
+            let found = await Task { try? await rows(sql, on: session) }.value
+            guard found?.isEmpty == false else { return cause }
+            return UnfinishedChangeError(remains: .invalidIndex(index.name), removal: "DROP INDEX CONCURRENTLY \(name)", cause: cause)
+        case .validation(let name):
+            guard let table = steps[failed].changes.first?.table else { return cause }
+            let removal = "ALTER TABLE \(dialect.qualifiedName(of: table)) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
+            return UnfinishedChangeError(remains: .uncheckedConstraint(name), removal: removal, cause: cause)
+        case .lockLimit, .unvalidated, .onlineOrRefused, nil:
+            return cause
         }
     }
 

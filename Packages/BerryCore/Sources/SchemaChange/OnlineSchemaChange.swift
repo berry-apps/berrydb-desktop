@@ -1,0 +1,241 @@
+import BerryDriverKit
+
+/// The part a statement has in a plan written for tables that others go on
+/// using.
+public enum OnlineStep: Sendable, Hashable {
+    /// Ends the wait for a lock after `OnlineSchemaChange.lockWait` seconds.
+    /// Applied for the run alone, and put back after it.
+    case lockLimit
+    /// PostgreSQL: builds or removes an index while others write. A failure
+    /// can leave the index behind, marked as invalid.
+    case concurrentIndex(TableRef)
+    /// PostgreSQL: adds a constraint for the rows to come.
+    case unvalidated
+    /// PostgreSQL: checks the rows that are there against it.
+    case validation(name: String)
+    /// The server does it while others write, or answers with an error.
+    case onlineOrRefused
+
+    /// Whether the statement has to be saved before the next one runs.
+    /// PostgreSQL refuses the first in a transaction, and the lock of the
+    /// second would last through the check that follows it.
+    public var standsAlone: Bool {
+        switch self {
+        case .concurrentIndex, .unvalidated, .validation: true
+        case .lockLimit, .onlineOrRefused: false
+        }
+    }
+}
+
+/// Writes a plan for tables that others go on using.
+///
+/// PostgreSQL has forms of its own that let others write
+/// (https://www.postgresql.org/docs/current/sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY,
+/// https://www.postgresql.org/docs/current/sql-dropindex.html,
+/// https://www.postgresql.org/docs/current/sql-altertable.html, NOT VALID).
+/// MySQL and MariaDB take LOCK=NONE and SQL Server ONLINE = ON, and all three
+/// answer with an error where they cannot do it that way
+/// (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html,
+/// https://mariadb.com/docs/server/reference/sql-statements/data-definition/alter/alter-table,
+/// https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql).
+public enum OnlineSchemaChange: Sendable, Equatable {
+    case postgres, mysql, sqlServer
+
+    /// In seconds, for each lock a statement asks for.
+    public static let lockWait = 5
+
+    /// Nil where one writer holds the whole database anyway.
+    public init?(_ driver: DriverID) {
+        switch driver {
+        case .postgres: self = .postgres
+        case .mysql: self = .mysql
+        case .sqlserver: self = .sqlServer
+        case .sqlite, .libsql, .dynamodb, .redis, .mongodb, .qdrant, .elasticsearch: return nil
+        }
+    }
+
+    /// Whether `statements` have a gentler form that can be offered. Not when
+    /// no table among them was there before, and not when a refusal would
+    /// leave the table without something that is dropped to be added again:
+    /// MySQL adds a foreign key by copying the table, which LOCK=NONE does not
+    /// allow (https://dev.mysql.com/doc/refman/8.4/en/innodb-online-ddl-operations.html),
+    /// and the text of an old check names a renamed column by its old name.
+    public func suits(_ statements: [PlannedStatement]) -> Bool {
+        guard !SchemaServer.tables(before: statements).isEmpty else { return false }
+        let changes = statements.flatMap(\.changes)
+        switch self {
+        case .mysql: return !statements.contains { $0.risks.contains(.foreignKeyGap) }
+        case .sqlServer: return true
+        case .postgres:
+            let dropped = Set(changes.compactMap { change -> String? in if case .dropCheck(_, let check) = change { check.name } else { nil } })
+            let isReplaced = changes.contains { if case .addCheck(_, let check) = $0 { dropped.contains(check.name ?? "") } else { false } }
+            let isRenamed = changes.contains { if case .renameColumn = $0 { true } else { false } }
+            return !(isReplaced && isRenamed)
+        }
+    }
+
+    /// `statements` in their gentler form, behind the limit on waiting.
+    /// - Parameter names: of the constraints the tables have.
+    func rewritten(_ statements: [PlannedStatement], names: Set<String> = [], dialect: any SQLDialect) -> [PlannedStatement] {
+        guard suits(statements) else { return statements }
+        let created = Set(statements.flatMap(\.changes).compactMap { change -> TableRef? in
+            if case .createTable(let table, _) = change { table } else { nil }
+        })
+        let limit = PlannedStatement(sql: limitingWait(to: Self.lockWait), online: .lockLimit)
+        var taken = names
+        var rewritten = [limit]
+        for statement in statements {
+            // A new table has no rows and nobody who waits for it.
+            guard let change = statement.changes.first, !created.contains(change.table) else {
+                rewritten.append(statement)
+                continue
+            }
+            switch self {
+            case .postgres: rewritten += Self.inPostgres(statement, change, taken: &taken, dialect: dialect)
+            case .mysql: rewritten.append(Self.inMySQL(statement))
+            case .sqlServer: rewritten.append(Self.inSQLServer(statement, change))
+            }
+        }
+        return rewritten
+    }
+
+    /// - Parameter taken: the names of constraints there are. A constraint is
+    ///   checked in a second statement, which has to call it by its name, so
+    ///   one that was left to the server gets a name here, in the form the
+    ///   server gives them.
+    private static func inPostgres(
+        _ statement: PlannedStatement, _ change: SchemaChange, taken: inout Set<String>, dialect: any SQLDialect
+    ) -> [PlannedStatement] {
+        let table = change.table
+        let alter = "ALTER TABLE \(dialect.qualifiedName(of: table))"
+        func inTwoSteps(_ name: String, _ change: SchemaChange, adding definition: String) -> [PlannedStatement] {
+            let add = PlannedStatement(
+                sql: "\(alter) \(definition) NOT VALID", risks: statement.risks, changes: [change], online: .unvalidated
+            )
+            let validate = PlannedStatement(
+                sql: "\(alter) VALIDATE CONSTRAINT \(dialect.quoteIdentifier(name))", changes: [change], online: .validation(name: name)
+            )
+            return [add, validate]
+        }
+        switch change {
+        case .createIndex(_, let spec), .dropIndex(_, let spec):
+            let index = TableRef(database: table.database, name: spec.name)
+            for start in ["CREATE UNIQUE INDEX ", "CREATE INDEX ", "DROP INDEX "] where statement.sql.hasPrefix(start) {
+                let sql = start + "CONCURRENTLY " + statement.sql.dropFirst(start.count)
+                return [statement.online(.concurrentIndex(index), sql: sql)]
+            }
+            return [statement]
+        case .addForeignKey(_, var key):
+            let name = key.constraintName ?? freeName([table.name] + key.pairs.map(\.column) + ["fkey"], taken: &taken)
+            key.constraintName = name
+            return inTwoSteps(name, .addForeignKey(table, key), adding: addForeignKey(key, to: table, dialect: dialect))
+        case .addCheck(_, var check):
+            let name = check.name ?? freeName([table.name, "check"], taken: &taken)
+            check.name = name
+            return inTwoSteps(name, .addCheck(table, check), adding: "ADD " + checkDefinition(check, dialect: dialect))
+        default: return [statement]
+        }
+    }
+
+    private static func freeName(_ parts: [String], taken: inout Set<String>) -> String {
+        let name = parts.joined(separator: "_")
+        var free = name
+        var number = 0
+        while !taken.insert(free).inserted {
+            number += 1
+            free = name + String(number)
+        }
+        return free
+    }
+
+    /// Renaming a table alone takes no such clause: MySQL refuses it there
+    /// (`mysql_alter_table` in
+    /// https://github.com/mysql/mysql-server/blob/8.4/sql/sql_table.cc).
+    private static func inMySQL(_ statement: PlannedStatement) -> PlannedStatement {
+        let isRename = statement.changes.allSatisfy { if case .renameTable = $0 { true } else { false } }
+        guard statement.sql.hasPrefix("ALTER TABLE "), !isRename else { return statement }
+        let separator = statement.changes.count > 1 ? ",\n  " : ", "
+        return statement.online(.onlineOrRefused, sql: statement.sql + separator + "LOCK=NONE")
+    }
+
+    /// The forms that take ONLINE: an index, a key, and another type or NULL
+    /// rule of a column
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
+    private static func inSQLServer(_ statement: PlannedStatement, _ change: SchemaChange) -> PlannedStatement {
+        let takesOnline = switch change {
+        case .createIndex, .addKey: true
+        case .alterColumn: statement.sql.contains(" ALTER COLUMN ")
+        default: false
+        }
+        return takesOnline ? statement.online(.onlineOrRefused, sql: statement.sql + " WITH (ONLINE = ON)") : statement
+    }
+
+    // MARK: The limit on waiting
+
+    /// https://www.postgresql.org/docs/current/runtime-config-client.html#GUC-LOCK-TIMEOUT,
+    /// https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_lock_wait_timeout
+    /// (of the same name on MariaDB), and
+    /// https://learn.microsoft.com/en-us/sql/t-sql/statements/set-lock-timeout-transact-sql,
+    /// in milliseconds. Each holds for the session until it is set again.
+    private func limitingWait(to seconds: Int) -> String {
+        switch self {
+        case .postgres: "SET lock_timeout = '\(seconds)s'"
+        case .mysql: "SET SESSION lock_wait_timeout = \(seconds)"
+        case .sqlServer: "SET LOCK_TIMEOUT \(seconds * 1000)"
+        }
+    }
+
+    /// Reads the limit the session has.
+    var waitQuery: String {
+        switch self {
+        case .postgres: "SELECT current_setting('lock_timeout')"
+        case .mysql: "SELECT @@SESSION.lock_wait_timeout"
+        case .sqlServer: "SELECT @@LOCK_TIMEOUT"
+        }
+    }
+
+    /// Puts back what `waitQuery` answered.
+    func restoringWait(_ value: String, dialect: any SQLDialect) -> String {
+        switch self {
+        case .postgres: "SET lock_timeout = \(dialect.stringLiteral(value))"
+        case .mysql: "SET SESSION lock_wait_timeout = \(value)"
+        case .sqlServer: "SET LOCK_TIMEOUT \(value)"
+        }
+    }
+}
+
+extension PlannedStatement {
+    fileprivate func online(_ step: OnlineStep, sql: String) -> PlannedStatement {
+        PlannedStatement(sql: sql, risks: risks, changes: changes, online: step)
+    }
+}
+
+/// A step of the gentler form failed and left something behind that the user
+/// has to decide on. Nothing removes it by itself.
+public struct UnfinishedChangeError: LocalizedError, Sendable {
+    public enum Remains: Sendable, Equatable {
+        /// No query uses it, and every write still has to update it.
+        case invalidIndex(String)
+        /// It holds for new rows, and the old ones were not all checked.
+        case uncheckedConstraint(String)
+    }
+
+    public let remains: Remains
+    /// The statement that removes it.
+    public let removal: String
+    public let cause: any Error
+
+    public init(remains: Remains, removal: String, cause: any Error) {
+        self.remains = remains
+        self.removal = removal
+        self.cause = cause
+    }
+
+    public var errorDescription: String? {
+        switch remains {
+        case .invalidIndex(let name): "The index \"\(name)\" is incomplete. \(removal) removes it. \(cause.localizedDescription)"
+        case .uncheckedConstraint(let name):
+            "The constraint \"\(name)\" was not checked against all rows. \(removal) removes it. \(cause.localizedDescription)"
+        }
+    }
+}

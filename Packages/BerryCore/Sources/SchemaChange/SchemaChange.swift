@@ -163,11 +163,22 @@ public enum SchemaChange: Sendable, Hashable {
 }
 
 extension SchemaChange {
-    /// A key to add, by the names its tables and columns have after a
-    /// statement that makes `changes`; any other change as it is. MySQL swaps
-    /// two names in one statement, so the columns are looked up by the names
-    /// they have before it.
+    /// A key or an index to add, by the names its tables and columns have
+    /// after a statement that makes `changes`; any other change as it is.
+    /// MySQL swaps two names in one statement, so the columns are looked up by
+    /// the names they have before it.
     func renamed(by changes: [SchemaChange]) -> SchemaChange {
+        switch self {
+        case .createIndex(let table, var index):
+            index.columns = index.columns.map { Self.name(of: $0, in: table, after: changes) }
+            return .createIndex(Self.name(of: table, after: changes), index)
+        case .addKey(let table, var key):
+            key.columns = key.columns.map { Self.name(of: $0, in: table, after: changes) }
+            return .addKey(Self.name(of: table, after: changes), key)
+        case .addCheck(let table, let check):
+            return .addCheck(Self.name(of: table, after: changes), check)
+        default: break
+        }
         guard case .addForeignKey(var table, var key) = self else { return self }
         let pairs = key.pairs
         for change in changes {
@@ -189,6 +200,22 @@ extension SchemaChange {
             }
         }
         return .addForeignKey(table, key)
+    }
+
+    private static func name(of table: TableRef, after changes: [SchemaChange]) -> TableRef {
+        for case .renameTable(table, let name) in changes { return TableRef(database: table.database, name: name) }
+        return table
+    }
+
+    private static func name(of column: String, in table: TableRef, after changes: [SchemaChange]) -> String {
+        for change in changes where change.table == table {
+            switch change {
+            case .renameColumn(_, column, let new): return new
+            case .alterColumn(_, let old, let new) where old.name == column: return new.name
+            default: continue
+            }
+        }
+        return column
     }
 }
 

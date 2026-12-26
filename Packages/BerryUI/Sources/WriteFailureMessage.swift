@@ -28,13 +28,31 @@ func writeFailureMessage(
         let whole = namingTheRest ? message + "\n" + notApplied(partial, bundle: bundle) : message
         if !partial.restoring.isEmpty {
             // First, since the sheet shows the start of a long message.
+            let title = restoringTabTitle(for: partial.restoring, bundle: bundle)
+            guard restoresForeignKeys(partial.restoring) else {
+                let gone = String(
+                    localized: "Something that was to be replaced is gone, and the new one was not added. The tab \"\(title)\" holds the statements that bring it back.",
+                    bundle: bundle
+                )
+                return gone + "\n" + whole
+            }
             let gone = String(
-                localized: "The old foreign key is gone and the new one was not added. The tab \"\(restoringTabTitle(bundle: bundle))\" holds the statement that brings the old one back.",
+                localized: "The old foreign key is gone and the new one was not added. The tab \"\(title)\" holds the statement that brings the old one back.",
                 bundle: bundle
             )
             return gone + "\n" + whole
         }
         return whole
+    case let unfinished as UnfinishedChangeError:
+        // First, since the sheet shows the start of a long message.
+        let remains = switch unfinished.remains {
+        case .invalidIndex(let name):
+            String(localized: "The index \"\(name)\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:", bundle: bundle)
+        case .uncheckedConstraint(let name):
+            String(localized: "The constraint \"\(name)\" was added but not checked against all rows. It holds for new and changed rows. This statement removes it:", bundle: bundle)
+        }
+        return [remains, unfinished.removal + ";", writeFailureMessage(unfinished.cause, namingTheRest: namingTheRest, bundle: bundle)]
+            .joined(separator: "\n")
     case is TransactionControlRefused:
         // Only a script holds such a statement, so this names the sheet's
         // toggle as it is labelled.
@@ -137,9 +155,12 @@ private func message(for failure: TableRebuildError, bundle: Bundle) -> String {
 }
 
 /// The editor tab with `PartialApplyError.restoring`.
-func restoringTabTitle(bundle: Bundle = berryModuleBundle) -> String {
-    String(localized: "Restore foreign key", bundle: bundle)
+func restoringTabTitle(for statements: [String], bundle: Bundle = berryModuleBundle) -> String {
+    restoresForeignKeys(statements)
+        ? String(localized: "Restore foreign key", bundle: bundle) : String(localized: "Restore what was removed", bundle: bundle)
 }
+
+private func restoresForeignKeys(_ statements: [String]) -> Bool { statements.allSatisfy { $0.contains(" FOREIGN KEY ") } }
 
 /// The message for grid edits that failed on `session`: what stays saved and
 /// what does not, as far as that is known. An edit that failed first is
@@ -239,6 +260,10 @@ private func message(for refusal: OpenTransactionRefusal, bundle: Bundle) -> Str
     switch refusal {
     case .openedElsewhere:
         String(localized: "A transaction opened in the editor is still open. Commit or roll back first.", bundle: bundle)
+    case .standsAlone:
+        String(
+            localized: "A transaction is open, and these statements can't run inside it. Commit or roll back first.", bundle: bundle
+        )
     case .schemaChange:
         String(
             localized: "A transaction is open, and this database commits it at each schema change. Commit or roll back first.",

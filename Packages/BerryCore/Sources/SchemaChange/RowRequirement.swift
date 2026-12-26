@@ -44,6 +44,8 @@ extension SchemaServer {
         // One change can take several statements.
         var seen: Set<RowRequirement> = []
         return statements.map { statement in
+            // The rows are looked at by the statement after it.
+            if statement.online == .unvalidated { return [] }
             let all = statement.changes.flatMap { change -> [RowRequirement] in
                 guard case .rebuildTable(_, let rebuild) = change else {
                     return [requirement(of: change, writer: writer)].compactMap { $0 }

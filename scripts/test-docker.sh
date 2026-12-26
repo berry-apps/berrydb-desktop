@@ -124,6 +124,9 @@ CSV import over existing rows, MySQL and MariaDB
 CSV import over existing rows, PostgreSQL
 CSV import over existing rows, SQL Server
 CSV import over existing rows, libSQL
+Change of a busy table on MySQL and MariaDB
+Change of a busy table on Postgres
+Change of a busy table on SQL Server
 Change of a column on MySQL
 Change of a column on Postgres
 Change of a column on SQL Server

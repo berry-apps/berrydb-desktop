@@ -122,6 +122,53 @@ enum SchemaReviewText {
         return text.map { [SchemaNote(mark: .measured, text: $0)] } ?? []
     }
 
+    // MARK: While others use the tables
+
+    static func label(of change: OnlineSchemaChange, bundle: Bundle = berryModuleBundle) -> String {
+        switch change {
+        case .postgres: String(localized: "Avoid blocking other sessions", bundle: bundle)
+        case .mysql, .sqlServer: String(localized: "Refuse if it would block writes", bundle: bundle)
+        }
+    }
+
+    static func explanation(of change: OnlineSchemaChange, bundle: Bundle = berryModuleBundle) -> String {
+        let form: String = switch change {
+        case .postgres:
+            String(localized: "Uses the gentler form of a statement where PostgreSQL has one. The others still block, as noted beside them.", bundle: bundle)
+        case .mysql:
+            String(localized: "The server does the work while others write, or stops with an error.", bundle: bundle)
+        case .sqlServer:
+            String(localized: "Indexes, keys and column types are changed online or refused; not every edition can do it. The other statements still block, as noted beside them.", bundle: bundle)
+        }
+        return form + " " + String(localized: "Gives up after waiting \(OnlineSchemaChange.lockWait) seconds for a lock.", bundle: bundle)
+    }
+
+    /// For statements that cannot share a transaction.
+    static func severalSteps(bundle: Bundle = berryModuleBundle) -> String {
+        String(localized: "This form runs in several steps and is no longer all or nothing. If a step fails, the ones before it stay applied, and an incomplete index can be left behind.", bundle: bundle)
+    }
+
+    static func online(_ statement: PlannedStatement, cost: StatementCost?, bundle: Bundle = berryModuleBundle) -> [SchemaNote] {
+        guard let step = statement.online else { return [] }
+        let text = switch step {
+        case .lockLimit:
+            String(localized: "Only for this change. The limit is put back afterwards, also when the change fails.", bundle: bundle)
+        case .concurrentIndex:
+            String(localized: "Also waits for transactions that are already open. If one takes longer than the limit, the index is left incomplete and has to be removed.", bundle: bundle)
+        case .unvalidated:
+            String(localized: "Holds for new and changed rows at once. The rows that are there are checked in the next statement.", bundle: bundle)
+        case .validation:
+            String(localized: "If a row breaks it, the constraint stays and holds only for new and changed rows.", bundle: bundle)
+        case .onlineOrRefused:
+            if let blocked = cost?.blocked, blocked >= .writes {
+                String(localized: "The server refuses this statement, because others would have to wait. Switch the option off to run it.", bundle: bundle)
+            } else {
+                String(localized: "The server refuses this statement if it can't do it while others write.", bundle: bundle)
+            }
+        }
+        return [SchemaNote(mark: .measured, text: text)]
+    }
+
     static func copiesTable(_ statements: [PlannedStatement]) -> Bool {
         statements.contains { $0.changes.contains { if case .rebuildTable = $0 { true } else { false } } }
     }

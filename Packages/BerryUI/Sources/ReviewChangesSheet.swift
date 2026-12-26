@@ -19,7 +19,7 @@ struct ReviewChangesSheet: View {
         .connectionWaitBanner(model.session)
         .frame(width: 720, height: 520)
         .interactiveDismissDisabled(model.isCommitting)
-        .task { await model.details?.load() }
+        .task(id: model.isOnline) { await model.details?.load() }
         .onDisappear { model.details?.stop() }
     }
 
@@ -45,10 +45,29 @@ struct ReviewChangesSheet: View {
             if let reach = model.details?.reach {
                 Text(verbatim: SchemaReviewText.summary(of: reach)).font(.caption)
             }
+            if let choice = model.onlineChoice { onlineOption(choice.change) }
             if !model.warnings.isEmpty { warnings }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
+    }
+
+    private func onlineOption(_ change: OnlineSchemaChange) -> some View {
+        let explanation = SchemaReviewText.explanation(of: change)
+        return VStack(alignment: .leading, spacing: 2) {
+            Toggle(isOn: Binding(get: { model.isOnline }, set: { model.setOnline($0) })) {
+                Text(verbatim: SchemaReviewText.label(of: change))
+            }
+            .toggleStyle(.checkbox)
+            .disabled(model.isCommitting || model.isPartlyApplied)
+            .accessibilityHint(Text(verbatim: explanation))
+            Text(verbatim: explanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 20)
+                .accessibilityHidden(true)
+        }
     }
 
     /// Removed columns can bring a dozen of them, which would leave the

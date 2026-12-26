@@ -98,6 +98,9 @@ public enum OpenTransactionRefusal: LocalizedError, Sendable, Equatable {
     /// Something other than the app's manual transaction opened it, on an
     /// engine whose connection does not report the transaction's state.
     case openedElsewhere
+    /// The statements cannot run in a transaction, on an engine whose other
+    /// schema changes can.
+    case standsAlone
     /// The engine commits the open transaction at each schema change.
     case schemaChange
     /// As `schemaChange`, with autocommit off, so another transaction is open
@@ -112,6 +115,8 @@ public enum OpenTransactionRefusal: LocalizedError, Sendable, Equatable {
         switch self {
         case .openedElsewhere:
             "A transaction opened in the editor is still open. Commit or roll back first."
+        case .standsAlone:
+            "A transaction is open, and these statements can't run inside it. Commit or roll back first."
         case .schemaChange:
             "A transaction is open, and this database commits it at each schema change. Commit or roll back first."
         case .schemaChangeWithoutAutocommit:

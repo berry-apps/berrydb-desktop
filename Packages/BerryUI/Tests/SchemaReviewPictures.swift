@@ -98,4 +98,29 @@ struct SchemaReviewPictures {
             }
         }
     }
+
+    /// The option above the statements, in both positions.
+    @Test func picturesOfTheOption() async throws {
+        let table = Self.orders
+        let build = SchemaChange.createIndex(table, IndexSpec(name: "orders_total", columns: ["total"]))
+        let usual = PlannedStatement(sql: "CREATE INDEX \"orders_total\" ON \"shop\".\"orders\" (\"total\")", changes: [build])
+        let gentle = [
+            PlannedStatement(sql: "SET lock_timeout = '5s'", online: .lockLimit),
+            PlannedStatement(
+                sql: "CREATE INDEX CONCURRENTLY \"orders_total\" ON \"shop\".\"orders\" (\"total\")", changes: [build],
+                online: .concurrentIndex(TableRef(database: "shop", name: "orders_total"))
+            ),
+        ]
+        try await SQLiteGridFixture.with(["CREATE TABLE t (id INTEGER PRIMARY KEY)"]) { fixture in
+            for isOn in [true, false] {
+                let choice = ReviewChangesSheetModel.OnlineChoice(change: .postgres, isOn: isOn) { isOnline in
+                    ReviewChangesSheetModel.Content(statements: isOnline ? gentle : [usual]) { _ in nil }
+                }
+                let model = ReviewChangesSheetModel(choice: choice, session: fixture.session)
+                try await ViewSnapshot.write(
+                    "schema-review-online-\(isOn ? "on" : "off")", size: CGSize(width: 820, height: 600), ReviewChangesSheet(model: model)
+                )
+            }
+        }
+    }
 }

@@ -2950,33 +2950,45 @@ public final class WorkspaceViewModel {
     func review(_ alteration: TableAlteration, onApplied: @escaping @MainActor () -> Void) -> ReviewChangesSheetModel? {
         guard let session else { return nil }
         let statements = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+        guard !statements.isEmpty else { return nil }
+        let outcome = SchemaRunOutcome()
+        // It is bound to the connection it was opened on: the approval given
+        // in it is worth nothing on another one.
+        let bound = session.requiring(database: alteration.edited.tables.first?.catalog)
+        let content: @MainActor (Bool) -> ReviewChangesSheetModel.Content = { [weak self] isOnline in
+            var shown = alteration
+            shown.isOnline = isOnline
+            guard let self else { return ReviewChangesSheetModel.Content(statements: []) { _ in L("No connection") } }
+            return self.reviewContent(of: shown, on: bound, outcome: outcome, onApplied: onApplied)
+        }
+        let keepsPart: @MainActor () -> Bool = { outcome.isPartial }
+        let step: @MainActor () -> Int? = { outcome.step }
+        guard let online = OnlineSchemaChange(alteration.driver), online.suits(statements) else {
+            let usual = content(false)
+            return ReviewChangesSheetModel(
+                statements: usual.statements, notes: usual.notes, changesSchema: true, details: usual.details, session: bound,
+                keepsPart: keepsPart, step: step, run: usual.run
+            )
+        }
+        return ReviewChangesSheetModel(
+            choice: .init(change: online, isOn: session.isProduction, content: content), session: bound, keepsPart: keepsPart, step: step
+        )
+    }
+
+    /// What the review of `alteration` shows and runs: the statements are
+    /// written again from the same alteration when they are applied.
+    private func reviewContent(
+        of alteration: TableAlteration, on bound: Session, outcome: SchemaRunOutcome, onApplied: @escaping @MainActor () -> Void
+    ) -> ReviewChangesSheetModel.Content {
+        let statements = (try? alteration.plannedStatements(dialect: bound.dialect)) ?? []
         var notes: [Int: String] = [:]
         if alteration.edited.tables.count > 1 {
             for (index, statement) in statements.enumerated() { notes[index] = statement.changes.first?.table.name }
         }
-        let outcome = SchemaRunOutcome()
-        return schemaReview(
-            of: statements, notes: notes, in: alteration.edited.tables.first?.catalog, outcome: outcome, onApplied: onApplied
-        ) { [weak self] in
-            await self?.apply(alteration, authorization: $0, outcome: outcome)
-        }
-    }
-
-    /// A review of schema statements that run in `database`. It is bound to
-    /// the connection it was opened on: the approval given in it is worth
-    /// nothing on another one.
-    private func schemaReview(
-        of statements: [PlannedStatement], notes: [Int: String], in database: String?, outcome: SchemaRunOutcome,
-        onApplied: @escaping @MainActor () -> Void, apply: @escaping ReviewChangesSheetModel.Run
-    ) -> ReviewChangesSheetModel? {
-        guard let session, !statements.isEmpty else { return nil }
-        let bound = session.requiring(database: database)
-        return ReviewChangesSheetModel(
-            statements: statements, notes: notes, changesSchema: true, details: schemaReviewDetails(of: statements, on: bound),
-            session: bound, keepsPart: { outcome.isPartial }, step: { outcome.step }
-        ) { [weak self] authorization in
-            guard self?.session?.id == session.id else { return L("No connection") }
-            if let error = await apply(authorization) { return error }
+        let details = schemaReviewDetails(of: statements, on: bound)
+        return ReviewChangesSheetModel.Content(statements: statements, notes: notes, details: details) { [weak self] authorization in
+            guard let self, self.session?.id == bound.id else { return L("No connection") }
+            if let error = await self.apply(alteration, authorization: authorization, outcome: outcome) { return error }
             onApplied()
             return nil
         }
@@ -3065,12 +3077,21 @@ public final class WorkspaceViewModel {
         } catch {
             // Some statements stay applied on an engine that commits each
             // schema change, so the sidebar is out of date here too.
-            if let partial = error as? PartialApplyError {
+            // What a failed step left behind keeps the same statements from
+            // running again too.
+            let unfinished = error as? UnfinishedChangeError
+            if unfinished != nil {
                 outcome?.isPartial = true
-                let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+                refreshSchema(harvestReason: .ownDDL)
+            }
+            if let partial = (unfinished?.cause ?? error) as? PartialApplyError {
+                outcome?.isPartial = true
+                let all = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+                // The limit on waiting is not counted among those applied.
+                let planned = all.filter { $0.online != .lockLimit }
                 followRenames(among: planned.prefix(partial.applied.count).flatMap(\.changes), in: catalog)
                 if !partial.restoring.isEmpty {
-                    openBehind(partial.restoring.map { $0 + ";" }.joined(separator: "\n"), title: restoringTabTitle())
+                    openBehind(partial.restoring.map { $0 + ";" }.joined(separator: "\n"), title: restoringTabTitle(for: partial.restoring))
                 }
                 refreshSchema(harvestReason: .ownDDL)
             }

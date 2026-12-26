@@ -255,4 +255,69 @@ struct SchemaReviewTests {
         #expect(document.text == query + ";")
         workspace.disconnect()
     }
+
+    // MARK: The gentler form
+
+    private func choice(isOn: Bool, ran: @escaping @MainActor (Bool) -> Void = { _ in }) -> ReviewChangesSheetModel.OnlineChoice {
+        let build = SchemaChange.createIndex(Self.orders, IndexSpec(name: "u", columns: ["code"], isUnique: true))
+        let step = PlannedStatement(
+            sql: "CREATE UNIQUE INDEX CONCURRENTLY u ON orders (code)", changes: [build], online: .concurrentIndex(Self.orders)
+        )
+        return .init(change: .postgres, isOn: isOn) { isOnline in
+            .init(statements: isOnline ? [step] : [Self.unique]) { _ in
+                ran(isOnline)
+                return "refused"
+            }
+        }
+    }
+
+    /// What is shown, what is confirmed and what runs change together.
+    @Test func theOptionChangesTheListAndWhatRuns() async throws {
+        try await SQLiteGridFixture.with(["CREATE TABLE t (id INTEGER PRIMARY KEY)"]) { fixture in
+            var ran: [Bool] = []
+            let model = ReviewChangesSheetModel(choice: choice(isOn: true) { ran.append($0) }, session: fixture.session)
+            #expect(model.isOnline && model.script.contains("CONCURRENTLY"))
+            #expect(model.warnings.contains(SchemaReviewText.severalSteps()))
+            await model.commit()?.value
+
+            model.setOnline(false)
+            #expect(!model.isOnline && !model.script.contains("CONCURRENTLY") && model.error == nil)
+            #expect(!model.warnings.contains(SchemaReviewText.severalSteps()))
+            await model.commit()?.value
+            #expect(ran == [true, false])
+        }
+    }
+
+    @Test func theOptionIsWordedForTheEngine() throws {
+        let (english, vietnamese) = (try bundle("en"), try bundle("vi"))
+        for change in [OnlineSchemaChange.postgres, .mysql, .sqlServer] {
+            #expect(SchemaReviewText.label(of: change, bundle: english) != SchemaReviewText.label(of: change, bundle: vietnamese))
+            let text = SchemaReviewText.explanation(of: change, bundle: english)
+            #expect(text.contains("5 seconds") && text != SchemaReviewText.explanation(of: change, bundle: vietnamese))
+        }
+        let steps: [OnlineStep] = [.lockLimit, .concurrentIndex(Self.orders), .unvalidated, .validation(name: "c"), .onlineOrRefused]
+        for step in steps {
+            let statement = PlannedStatement(sql: "x", online: step)
+            let texts = SchemaReviewText.online(statement, cost: nil, bundle: english)
+            #expect(texts.count == 1 && texts != SchemaReviewText.online(statement, cost: nil, bundle: vietnamese))
+        }
+        let refused = PlannedStatement(sql: "x", online: .onlineOrRefused)
+        let blocking = SchemaReviewText.online(refused, cost: StatementCost(blocked: .writes, work: nil), bundle: english)
+        #expect(blocking.first?.text.contains("Switch the option off") == true)
+    }
+
+    @Test func stepsOnTheirOwnAreNotSaidToBeUndoneTogether() {
+        let build = PlannedStatement(sql: "x", changes: Self.unique.changes, online: .concurrentIndex(Self.orders))
+        #expect(made([build]).ddl == .notApplicable && made([Self.unique]).ddl == .transactional)
+    }
+
+    /// One writer has the whole file, so there is nothing to choose.
+    @Test func aFileHasNoOption() async throws {
+        try await SQLiteGridFixture.with(["CREATE TABLE t (id INTEGER PRIMARY KEY)"]) { fixture in
+            let model = ReviewChangesSheetModel(statements: [Self.unique], changesSchema: true, session: fixture.session) { _ in nil }
+            #expect(model.onlineChoice == nil)
+            model.setOnline(true)
+            #expect(!model.isOnline)
+        }
+    }
 }

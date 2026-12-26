@@ -52,9 +52,26 @@ struct WriteFailureMessageTests {
         var error = partial(applied: ["ALTER TABLE t DROP FOREIGN KEY k"], total: 2)
         error.restoring = ["ALTER TABLE t ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES p (id)"]
         let lines = writeFailureMessage(error, namingTheRest: true, bundle: try vietnamese()).components(separatedBy: "\n")
-        #expect(lines.first?.contains(restoringTabTitle(bundle: try vietnamese())) == true)
+        #expect(lines.first?.contains(restoringTabTitle(for: error.restoring, bundle: try vietnamese())) == true)
         #expect(lines.dropFirst().first?.contains("Duplicate column") == true)
         #expect(lines.contains("ALTER TABLE t DROP FOREIGN KEY k") && lines.last == "FAILED STATEMENT")
+    }
+
+    /// What was dropped to be made again is not always a key.
+    @Test func saysWhereALostIndexComesBackFrom() throws {
+        var error = partial(applied: ["DROP INDEX CONCURRENTLY i"], total: 2)
+        error.restoring = ["CREATE INDEX i ON t (a)"]
+        let message = writeFailureMessage(error, namingTheRest: true)
+        #expect(message.hasPrefix("Something that was to be replaced is gone") && message.contains("Restore what was removed"))
+    }
+
+    @Test(arguments: [UnfinishedChangeError.Remains.invalidIndex("i"), .uncheckedConstraint("c")])
+    func namesWhatAFailedStepLeft(remains: UnfinishedChangeError.Remains) throws {
+        let removal = "DROP INDEX CONCURRENTLY i"
+        let error = UnfinishedChangeError(remains: remains, removal: removal, cause: refused)
+        let lines = writeFailureMessage(error, bundle: try vietnamese()).components(separatedBy: "\n")
+        #expect(lines.count >= 3 && lines[1] == removal + ";" && lines[2].contains("Duplicate column"))
+        #expect(lines.first != writeFailureMessage(error).components(separatedBy: "\n").first)
     }
 
     /// An alert or a line below a form shows the message whole.
@@ -137,7 +154,7 @@ struct WriteFailureMessageTests {
         let bundle = try vietnamese()
         let errors: [any Error] = [
             TransactionControlRefused(line: 3), TransactionEndedByServer(cause: refused),
-            OpenTransactionLost(cause: refused), OpenTransactionRefusal.openedElsewhere,
+            OpenTransactionLost(cause: refused), OpenTransactionRefusal.openedElsewhere, OpenTransactionRefusal.standsAlone,
             OpenTransactionRefusal.schemaChange, OpenTransactionRefusal.schemaChangeWithoutAutocommit,
             OpenTransactionRefusal.statementMayCommit(line: 3),
             OpenTransactionRefusal.statementMayCommitWithoutAutocommit(line: 3),

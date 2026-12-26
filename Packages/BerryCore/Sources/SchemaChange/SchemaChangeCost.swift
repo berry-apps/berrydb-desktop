@@ -95,7 +95,7 @@ extension SchemaServer {
     ///   tables have now. The rules of MySQL and MariaDB are those of InnoDB.
     public func costs(of statements: [PlannedStatement], storage: [TableRef: String] = [:]) -> [StatementCost?] {
         let names = NamesBefore(statements.flatMap(\.changes))
-        return statements.map { statement in
+        let costs = statements.map { statement -> StatementCost? in
             var cost: StatementCost?
             // MySQL drops and adds the primary key of one statement as it
             // adds one.
@@ -103,10 +103,48 @@ extension SchemaServer {
             for change in statement.changes {
                 if engine == .mysql, addsKey, case .dropKey = change { continue }
                 guard let table = names.table(of: change), !Self.isSetting(statement) else { continue }
-                let next = self.cost(of: change, in: statement.sql, storage: storage[table]?.lowercased())
+                let next = onlineCost(of: change, in: statement)
+                    ?? self.cost(of: change, in: statement.sql, storage: storage[table]?.lowercased())
                 cost = cost?.joined(with: next) ?? next
             }
             return cost
+        }
+        return costs.enumerated().map { place, own -> StatementCost? in
+            // The statements of SQL Server share a transaction, which keeps
+            // the locks of the ones before
+            // (https://learn.microsoft.com/en-us/sql/relational-databases/sql-server-transaction-locking-and-row-versioning-guide).
+            guard engine == .sqlserver, statements[place].online == .onlineOrRefused, var cost = own else { return own }
+            for earlier in costs.prefix(place).compactMap({ $0 }) {
+                cost.blocked = cost.joined(with: earlier).blocked
+            }
+            return cost
+        }
+    }
+
+    /// For the forms that let others write, and nil for the usual ones. What
+    /// MySQL and MariaDB are asked to do with LOCK=NONE costs what it does
+    /// without, or is refused.
+    ///
+    /// PostgreSQL takes SHARE UPDATE EXCLUSIVE for both CONCURRENTLY and
+    /// VALIDATE CONSTRAINT, which neither reads nor writes wait for
+    /// (https://www.postgresql.org/docs/current/explicit-locking.html). NOT
+    /// VALID leaves out the look at the rows and takes the lock of the usual
+    /// form (https://www.postgresql.org/docs/current/sql-altertable.html).
+    private func onlineCost(of change: SchemaChange, in statement: PlannedStatement) -> StatementCost? {
+        switch (engine, statement.online) {
+        case (.postgres, .concurrentIndex) where isAtLeast(12):
+            let isNew = if case .createIndex = change { true } else { false }
+            return StatementCost(blocked: .nothing, work: isNew ? .readsRows : .definition)
+        case (.postgres, .unvalidated) where isAtLeast(12):
+            let isKey = if case .addForeignKey = change { true } else { false }
+            return StatementCost(blocked: isKey ? .writes : .everything, work: .definition)
+        case (.postgres, .validation) where isAtLeast(12):
+            return StatementCost(blocked: .nothing, work: .readsRows)
+        case (.sqlserver, .onlineOrRefused) where isAtLeast(11):
+            var cost = Self.sqlServer(change, in: statement.sql)
+            cost.blocked = .nothing
+            return cost
+        default: return nil
         }
     }
 
@@ -115,6 +153,7 @@ extension SchemaServer {
     /// lock on both (https://www.postgresql.org/docs/current/sql-altertable.html).
     public func otherTablesWaiting(for statement: PlannedStatement) -> [String] {
         guard engine == .postgres else { return [] }
+        if case .validation? = statement.online { return [] }
         return statement.changes.compactMap { change in
             guard case .addForeignKey(let table, let key) = change, key.referencedTable != table.name else { return nil }
             return key.referencedTable

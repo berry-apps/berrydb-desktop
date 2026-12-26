@@ -3278,3 +3278,23 @@
 "The table is copied, and the copy takes its place." = "Bảng được sao chép, và bản sao thay chỗ bảng cũ.";
 "The table is changed where it is and not copied." = "Bảng được thay đổi tại chỗ, không sao chép.";
 "Undoes what has run and leaves the table as it was." = "Hoàn tác những gì đã chạy và giữ nguyên bảng như cũ.";
+
+/* Changing a table that others use */
+"Avoid blocking other sessions" = "Tránh chặn các phiên khác";
+"Refuse if it would block writes" = "Từ chối nếu thao tác ghi sẽ bị chặn";
+"Uses the gentler form of a statement where PostgreSQL has one. The others still block, as noted beside them." = "Dùng dạng nhẹ hơn của câu lệnh khi PostgreSQL có dạng đó. Các câu lệnh khác vẫn chặn, như ghi chú bên cạnh.";
+"The server does the work while others write, or stops with an error." = "Máy chủ thực hiện trong khi các phiên khác vẫn ghi, hoặc dừng và báo lỗi.";
+"Indexes, keys and column types are changed online or refused; not every edition can do it. The other statements still block, as noted beside them." = "Chỉ mục, khóa và kiểu cột được thay đổi trực tuyến hoặc bị từ chối; không phải phiên bản nào cũng làm được. Các câu lệnh khác vẫn chặn, như ghi chú bên cạnh.";
+"Gives up after waiting %lld seconds for a lock." = "Dừng lại sau khi chờ khóa %lld giây.";
+"This form runs in several steps and is no longer all or nothing. If a step fails, the ones before it stay applied, and an incomplete index can be left behind." = "Dạng này chạy thành nhiều bước và không còn là được tất cả hoặc không gì cả. Nếu một bước lỗi, các bước trước vẫn được giữ, và có thể còn lại một chỉ mục chưa hoàn chỉnh.";
+"Only for this change. The limit is put back afterwards, also when the change fails." = "Chỉ dùng cho thay đổi này. Giới hạn được đặt lại như cũ sau đó, kể cả khi thay đổi bị lỗi.";
+"Also waits for transactions that are already open. If one takes longer than the limit, the index is left incomplete and has to be removed." = "Câu lệnh này còn chờ các giao dịch đang mở. Nếu một giao dịch kéo dài hơn giới hạn, chỉ mục sẽ bị bỏ dở và phải xoá đi.";
+"Holds for new and changed rows at once. The rows that are there are checked in the next statement." = "Có hiệu lực ngay với các hàng mới và hàng được sửa. Các hàng đang có được kiểm tra ở câu lệnh kế tiếp.";
+"If a row breaks it, the constraint stays and holds only for new and changed rows." = "Nếu có hàng vi phạm, ràng buộc vẫn ở lại và chỉ có hiệu lực với các hàng mới và hàng được sửa.";
+"The server refuses this statement, because others would have to wait. Switch the option off to run it." = "Máy chủ từ chối câu lệnh này vì các phiên khác sẽ phải chờ. Tắt tuỳ chọn để chạy.";
+"The server refuses this statement if it can't do it while others write." = "Máy chủ từ chối câu lệnh này nếu không thể thực hiện trong khi các phiên khác ghi.";
+"Something that was to be replaced is gone, and the new one was not added. The tab \"%@\" holds the statements that bring it back." = "Một thành phần cần được thay thế đã bị xoá và thành phần mới chưa được thêm. Tab \"%@\" có sẵn các câu lệnh để khôi phục.";
+"Restore what was removed" = "Khôi phục phần đã xoá";
+"The index \"%@\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:" = "Chỉ mục \"%@\" chưa hoàn chỉnh và vẫn còn trên bảng. Không truy vấn nào dùng nó, nhưng mọi thao tác ghi đều phải cập nhật nó. Câu lệnh sau sẽ xoá nó:";
+"The constraint \"%@\" was added but not checked against all rows. It holds for new and changed rows. This statement removes it:" = "Ràng buộc \"%@\" đã được thêm nhưng chưa được kiểm tra với mọi hàng. Nó có hiệu lực với các hàng mới và hàng được sửa. Câu lệnh sau sẽ xoá nó:";
+"A transaction is open, and these statements can't run inside it. Commit or roll back first." = "Đang có một giao dịch mở và các câu lệnh này không thể chạy bên trong nó. Hãy commit hoặc rollback trước.";

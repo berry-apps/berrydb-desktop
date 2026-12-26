@@ -45,7 +45,10 @@ final class SchemaReviewDetails {
         self.driver = driver
         self.dialect = dialect
         self.sources = sources
-        ddl = dialect.transactions.ddl
+        // Statements that run one by one are not undone together, which the
+        // sheet says above them.
+        let standsAlone = statements.contains { $0.online?.standsAlone == true }
+        ddl = standsAlone ? .notApplicable : dialect.transactions.ddl
         changedNames = ChangedName.all(in: statements)
         tables = SchemaServer.tables(before: statements)
         let server = SchemaServer(driver: driver, version: nil)
@@ -115,6 +118,7 @@ final class SchemaReviewDetails {
         }
         let statement = statements[index]
         notes += SchemaReviewText.copying(in: statement)
+        notes += SchemaReviewText.online(statement, cost: costs.indices.contains(index) ? costs[index] : nil)
         return notes + SchemaReviewText.oldNames(in: statement) + SchemaReviewText.losses(in: statement)
     }
 }
