@@ -16,6 +16,7 @@ struct UserManagementView: View {
     let onDrop: (AccountInfo) async -> String?
     /// Nil where the engine has no such change.
     let passwordChange: (AccountInfo, AccountListing) -> PasswordChangeModel?
+    let accessChange: (AccountInfo, AccountListing) -> AccessChangeModel?
     let designPreview: (UserDesign) -> [String]
     let designRejection: (UserDesign) -> String?
     let onCreate: (UserDesign) async -> String?
@@ -26,6 +27,7 @@ struct UserManagementView: View {
     @State private var droppingUser: AccountName?
     @State private var showCreateSheet = false
     @State private var changingPassword: PasswordChangeModel?
+    @State private var changingAccess: AccessChangeModel?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -63,6 +65,12 @@ struct UserManagementView: View {
         .sheet(item: $changingPassword) { change in
             PasswordChangeSheet(session: session, model: change) {
                 changingPassword = nil
+                if change.hasSent { onReload() }
+            }
+        }
+        .sheet(item: $changingAccess) { change in
+            AccessChangeSheet(session: session, model: change) {
+                changingAccess = nil
                 if change.hasSent { onReload() }
             }
         }
@@ -188,6 +196,13 @@ struct UserManagementView: View {
 
     @ViewBuilder
     private func actions(for account: AccountInfo) -> some View {
+        if session?.dialect is any AccessChanging {
+            let accessRefusal = UserAccessText.accessRefusal(account)
+            Button(L("Change Access…")) { changeAccess(of: account) }
+                .disabled(accessRefusal != nil)
+                .startsWrite()
+            if let accessRefusal { Text(verbatim: accessRefusal) }
+        }
         if session?.dialect is any PasswordChanging {
             let passwordRefusal = UserAccessText.passwordRefusal(account)
             Button(L("Change Password…")) {
@@ -206,6 +221,11 @@ struct UserManagementView: View {
         // A line of a menu is always visible, where a tooltip is not.
         if let refusal { Text(verbatim: refusal) }
         ReadOnlyMenuNote()
+    }
+
+    private func changeAccess(of account: AccountInfo) {
+        guard let listing = model.listing else { return }
+        changingAccess = accessChange(account, listing)
     }
 
     private func drop(_ account: AccountInfo) {
@@ -235,7 +255,10 @@ struct UserManagementView: View {
         switch model.subject {
         case .accounts:
             reading(model.access, hint: L("Choose a user to see what it can do.")) { access in
-                AccountAccessView(access: access, readAt: model.readAt, open: { model.open($0) }) {
+                AccountAccessView(
+                    access: access, readAt: model.readAt, open: { model.open($0) },
+                    onChange: session?.dialect is any AccessChanging ? { changeAccess(of: access.account) } : nil
+                ) {
                     (session?.dialect as? any AccountReading).map(access.statements) ?? []
                 }
                 // The filter is for the objects of one account.

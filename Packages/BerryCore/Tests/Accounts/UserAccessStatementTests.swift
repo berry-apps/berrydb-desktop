@@ -51,6 +51,8 @@ struct UserAccessStatementTests {
         _ = try await dialect.memberships(catalog, scope: scope)
         _ = try await dialect.grants(to: holders, catalog, scope: scope)
         _ = try await dialect.grants(on: TableRef(database: Self.odd, name: Self.odd), catalog, scope: scope)
+        let changing = try #require(dialect as? any AccessChanging)
+        _ = try await changing.changeFacts(catalog, readerHolders: holders, scope: scope)
 
         let sent = await catalog.statements
         #expect(sent.count >= 5)

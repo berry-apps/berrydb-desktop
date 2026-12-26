@@ -51,11 +51,11 @@ extension SQLServerDialect: AccountReading {
     }
 
     /// `public`, of the server or of `database`: every login or user is in it.
-    private static func everyone(in database: String? = nil) -> AccountName {
+    static func everyone(in database: String? = nil) -> AccountName {
         AccountName("public", database: database, isEveryone: true)
     }
 
-    private func catalog(_ scope: AccessScope) -> String {
+    func catalog(_ scope: AccessScope) -> String {
         guard scope.product == .sqlServer, let database = scope.database else { return "sys" }
         return "\(quoteIdentifier(database)).sys"
     }
@@ -384,16 +384,22 @@ extension SQLServerDialect: AccountReading {
         let isFixed = grant.holder.database == nil
             ? Self.fixedServerRoles[grant.holder.name] != nil : Self.fixedDatabaseRoles[grant.holder.name] != nil
         guard !grant.privileges.isEmpty, !isFixed else { return nil }
-        let place: String = switch object.level {
+        let place = clause(on: object)
+        let option = grant.isGrantable ? " WITH GRANT OPTION" : ""
+        let verb = grant.kind == .denied ? "DENY" : "GRANT"
+        return "\(verb) \(grant.privileges.joined(separator: ", "))\(place) TO \(holder)\(option)"
+    }
+
+    /// ` ON …`, empty for the server and the database.
+    func clause(on object: AccessObject) -> String {
+        let schema = quoteIdentifier(object.schema ?? "")
+        return switch object.level {
         case .server, .database: ""
         case .schema: " ON SCHEMA::\(schema)"
         case .table, .routine: " ON OBJECT::\(schema).\(quoteIdentifier(object.name ?? ""))"
         case .column: " ON OBJECT::\(schema).\(quoteIdentifier(object.name ?? "")) (\(quoteIdentifier(object.column ?? "")))"
         case .principal: " ON \(object.classWord ?? "USER")::\(quoteIdentifier(object.name ?? ""))"
         }
-        let option = grant.isGrantable ? " WITH GRANT OPTION" : ""
-        let verb = grant.kind == .denied ? "DENY" : "GRANT"
-        return "\(verb) \(grant.privileges.joined(separator: ", "))\(place) TO \(holder)\(option)"
     }
 
     /// `dbo` is in `db_owner` and stays there, and it comes with owning the

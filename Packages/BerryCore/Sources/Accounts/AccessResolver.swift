@@ -9,7 +9,7 @@ public enum AccessVerb: Int, Sendable, Hashable, Comparable, CaseIterable {
     /// What a privilege lets its holder do to the rows of the tables it
     /// reaches. The words are those of all engines: none gives one of them
     /// two meanings.
-    static func verbs(of privilege: String) -> Set<AccessVerb> {
+    public static func verbs(of privilege: String) -> Set<AccessVerb> {
         switch privilege.uppercased() {
         case "SELECT", "SELECT ALL USER SECURABLES": [.read]
         case "INSERT": [.insert]
@@ -131,6 +131,23 @@ public struct TableAccess: Sendable, Identifiable {
     }
 }
 
+/// What gives one account access to the rows of a database or a schema.
+public struct PlaceAccess: Sendable {
+    public struct Source: Sendable, Hashable {
+        public let entry: AccessEntry
+        public let verbs: Set<AccessVerb>
+    }
+
+    public let place: AccessObject
+    public let administrator: AdministratorAccess?
+    public let sources: [Source]
+    /// The active denials that touch rows here.
+    public let denials: [AccessEntry]
+
+    /// The ways that let the account do more than `verbs`.
+    public func sources(beyond verbs: Set<AccessVerb>) -> [Source] { sources.filter { !$0.verbs.isSubset(of: verbs) } }
+}
+
 /// Follows memberships from accounts to the privileges their roles hold.
 /// One for all engines; `AccessRules` says where they differ.
 public struct AccessResolver: Sendable {
@@ -190,6 +207,12 @@ public struct AccessResolver: Sendable {
         for everyone in scope.everyone { found += roles(of: everyone).map(\.name) }
         var seen: Set<AccountName> = []
         return found.filter { seen.insert($0).inserted }
+    }
+
+    /// Those of `holders(for:)` that count without `SET ROLE`.
+    func activeHolders(for account: AccountName) -> [AccountName] {
+        let ways = self.ways(of: account)
+        return holders(for: account).filter { ways[$0]?.isActive == true }
     }
 
     private func ways(of account: AccountName) -> [AccountName: MembershipPath] {
@@ -261,6 +284,40 @@ public struct AccessResolver: Sendable {
                 missingGate: gate
             )
         }.sorted { $0.account.name.text.localizedStandardCompare($1.account.name.text) == .orderedAscending }
+    }
+
+    /// What gives `account` access to the rows in `place`, a database or a
+    /// schema: held on it, on what contains it or on anything inside it. A
+    /// privilege that a denial takes away everywhere it reaches is left out,
+    /// and one that takes a `SET ROLE` first is not: it is still there.
+    public func access(to place: AccessObject, of account: AccountInfo, grants: [AccessGrant]) -> PlaceAccess {
+        let ways = self.ways(of: account.name)
+        let entries = self.entries(of: grants, ways: ways)
+        let judge = Judge(rules: rules, scope: scope, entries: entries)
+        var sources: [PlaceAccess.Source] = []
+        var denials: [AccessEntry] = []
+        for entry in entries {
+            let object = entry.grant.object
+            // CONTROL over a routine or a principal is no right to rows.
+            guard object.level <= .column, object.level == .server || object.isInside(place) || covers(object, place) else { continue }
+            if entry.grant.kind == .denied {
+                if entry.isActive, entry.grant.privileges.contains(where: { !AccessVerb.verbs(of: $0).isEmpty }) { denials.append(entry) }
+                continue
+            }
+            let verbs = judge.verbs(given: entry, in: object.isInside(place) ? object : place)
+            if !verbs.isEmpty { sources.append(PlaceAccess.Source(entry: entry, verbs: verbs)) }
+        }
+        return PlaceAccess(
+            place: place, administrator: administrator(account.name, ways: ways, entries: entries), sources: sources, denials: denials
+        )
+    }
+
+    private func covers(_ object: AccessObject, _ place: AccessObject) -> Bool {
+        switch object.level {
+        case .database: object.database.map { scope.covers($0, database: place.database ?? "") } ?? true
+        case .schema: object == place
+        default: false
+        }
     }
 
     private func entries(of grants: [AccessGrant], ways: [AccountName: MembershipPath]) -> [AccessEntry] {
@@ -469,6 +526,18 @@ private struct Judge {
             if !isOpen { return AccessGate(privilege: privilege, object: gate) }
         }
         return nil
+    }
+
+    /// What `entry` lets its holder do to the rows of `object`, which it is
+    /// held on or which is inside that.
+    func verbs(given entry: AccessEntry, in object: AccessObject) -> Set<AccessVerb> {
+        if entry.grant.kind == .owned {
+            return rules.owningCovers.contains(entry.grant.object.level) ? Set(AccessVerb.allCases) : []
+        }
+        var denials = above(object)
+        if object.level != .server { denials += byObject[object] ?? [] }
+        if object.level == .database, let name = object.database { denials += Self.covering(name, onDatabases, scope: scope) }
+        return verbs(given: entry, denials.filter { $0.grant.kind == .denied })
     }
 
     /// What can be done to `table` and to its columns.

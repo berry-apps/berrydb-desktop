@@ -54,6 +54,11 @@ enum UserAccessText {
         }
     }
 
+    /// Why the access of an account cannot be changed here, nil when it can.
+    static func accessRefusal(_ account: AccountInfo) -> String? {
+        account.kind == .role ? L("What a role may do reaches everybody in it. Only users are changed here.") : nil
+    }
+
     /// The predefined roles of PostgreSQL that lead out of the database
     /// (https://www.postgresql.org/docs/current/predefined-roles.html).
     static func risk(of role: AccountName, scope: AccessScope) -> String? {
@@ -144,7 +149,7 @@ enum UserAccessText {
         L("\(entry.grant.privileges.joined(separator: ", ")) held on \(place(entry.grant.object))") + " – " + source(entry)
     }
 
-    private static func place(_ object: AccessObject) -> String {
+    static func place(_ object: AccessObject) -> String {
         switch object.level {
         case .server: L("the whole server")
         case .database: L("the database “\(name(object))”")
@@ -192,7 +197,7 @@ enum UserAccessText {
         return parts.joined(separator: " · ")
     }
 
-    private static func list(_ verbs: Set<AccessVerb>) -> String {
+    static func list(_ verbs: Set<AccessVerb>) -> String {
         verbs.sorted().map { verb in
             switch verb {
             case .read: L("read")

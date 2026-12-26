@@ -1,0 +1,138 @@
+import BerryDriverKit
+
+/// The facts about one account from which every change of its access is
+/// planned, without asking the server again.
+public struct AccessChangePlanner: Sendable {
+    public let account: AccountInfo
+    public let scope: AccessScope
+    public let basis: AccessChangeBasis
+    private let dialect: any AccessChanging
+
+    public init(account: AccountInfo, scope: AccessScope, basis: AccessChangeBasis, dialect: any AccessChanging) {
+        self.account = account
+        self.scope = scope
+        self.basis = basis
+        self.dialect = dialect
+    }
+
+    public var places: [AccessObject] { basis.facts.places }
+    public var asksAboutLaterTables: Bool { dialect.asksAboutLaterTables }
+
+    /// The reader signed in with the account, or has rights through it.
+    public var concernsReader: Bool {
+        if account.name == scope.reader { return true }
+        return resolver(basis).members(of: account.name).contains { $0.name == scope.reader }
+    }
+
+    public func access(to place: AccessObject) -> PlaceAccess {
+        resolver(basis).access(to: place, of: account, grants: basis.grants)
+    }
+
+    public func change(_ preset: AccessPreset, in place: AccessObject, includesLater: Bool = false) -> AccessChange {
+        let request = AccessRequest(account: account, place: place, preset: preset, includesLater: includesLater)
+        let proposal = dialect.proposal(for: request, basis: basis, scope: scope)
+        let after = proposal.edits.reduce(basis) { $0.applying($1) }
+        return AccessChange(
+            request: request, proposal: proposal, before: access(to: place),
+            after: resolver(after).access(to: place, of: account, grants: after.grants)
+        )
+    }
+
+    private func resolver(_ basis: AccessChangeBasis) -> AccessResolver {
+        AccessResolver(scope: scope, rules: dialect.accessRules, accounts: basis.accounts, memberships: basis.memberships)
+    }
+}
+
+/// A change of one account's access as it is shown before it is made.
+public struct AccessChange: Sendable {
+    public let request: AccessRequest
+    public let proposal: AccessProposal
+    /// The access as it was read, and as it is once every statement ran.
+    public let before: PlaceAccess
+    public let after: PlaceAccess
+
+    public var statements: [String] { proposal.edits.map(\.sql) }
+
+    public var canApply: Bool { proposal.refusal == nil && proposal.missing.isEmpty && !proposal.edits.isEmpty }
+
+    /// Something of the account's own is taken away.
+    public var takesAccess: Bool { proposal.edits.contains { !$0.takes.isEmpty || !$0.leaves.isEmpty } }
+
+    /// What may be done afterwards by this request.
+    public var wanted: Set<AccessVerb> {
+        switch request.preset {
+        case .noAccess: []
+        case .readOnly: [.read]
+        case .readWrite: Set(AccessVerb.allCases)
+        }
+    }
+
+    /// Runs the statements, in one transaction where the engine has one for
+    /// them, after asking as the connection's protection wants it. Returns
+    /// false when that was declined. MySQL and MariaDB save each statement
+    /// by itself, so a failure after the first is a `PartialApplyError`.
+    public func apply(on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter) async throws -> Bool {
+        // The statements of PostgreSQL and SQL Server are about the current
+        // database alone. On MySQL they name it.
+        let isBound = session.config.driver != .mysql
+        let session = session.requiring(database: isBound ? request.place.database : nil)
+        try await TransactionScope.checkAccountChange(on: session)
+        guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else { return false }
+        defer { authorization.finish() }
+        try await TransactionScope.runAccountChange(statements, on: session, authorization: authorization)
+        return true
+    }
+}
+
+extension AccessChangeBasis {
+    /// The facts after `edit`.
+    func applying(_ edit: AccessEdit) -> AccessChangeBasis {
+        struct Key: Hashable {
+            let holder: AccountName
+            let object: AccessObject
+            let kind: AccessGrant.Kind
+        }
+        var changed = self
+        if !edit.takes.isEmpty {
+            var taken: [Key: Set<String>] = [:]
+            for grant in edit.takes { taken[Key(holder: grant.holder, object: grant.object, kind: grant.kind), default: []].formUnion(grant.privileges) }
+            changed.grants = grants.compactMap { grant in
+                guard let words = taken[Key(holder: grant.holder, object: grant.object, kind: grant.kind)] else { return grant }
+                var rest = grant
+                rest.privileges.removeAll(where: words.contains)
+                return rest.privileges.isEmpty ? nil : rest
+            }
+        }
+        changed.grants += edit.gives
+        changed.memberships.removeAll { held in edit.leaves.contains { $0.member == held.member && $0.role == held.role } }
+        changed.memberships += edit.joins
+        return changed
+    }
+}
+
+extension AccountDirectory {
+    /// Nil where the engine has no such change.
+    public func accessChanges(
+        of account: AccountInfo, in listing: AccountListing, on session: Session
+    ) async throws -> AccessChangePlanner? {
+        let scope = listing.scope
+        return try await reading(session) { dialect, server in
+            guard let changing = dialect as? any AccessChanging else { return nil }
+            let memberships = try await changing.memberships(server, scope: scope)
+            let resolver = AccessResolver(
+                scope: scope, rules: changing.accessRules, accounts: listing.accounts, memberships: memberships
+            )
+            var holders = resolver.holders(for: account.name)
+            for joined in changing.joinedRoles(in: scope) where !holders.contains(joined) { holders.append(joined) }
+            let grants = try await changing.grants(to: holders, server, scope: scope)
+            let facts = try await changing.changeFacts(server, readerHolders: resolver.activeHolders(for: scope.reader), scope: scope)
+            return AccessChangePlanner(
+                account: account, scope: scope,
+                basis: AccessChangeBasis(
+                    accounts: listing.accounts, memberships: memberships, grants: grants, active: Set(resolver.activeHolders(for: account.name)),
+                    facts: facts
+                ), dialect: changing
+            )
+        }
+    }
+}

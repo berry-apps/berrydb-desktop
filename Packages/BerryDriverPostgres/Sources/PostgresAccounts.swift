@@ -120,7 +120,7 @@ extension PostgresDialect: AccountReading {
         }
     }
 
-    private static let userSchemas = "n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'"
+    static let userSchemas = "n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'"
 
     /// Each object with its owner and its privileges. An empty `acl` column
     /// stands for the defaults, which give PUBLIC some rights

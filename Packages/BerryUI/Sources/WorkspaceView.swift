@@ -2834,6 +2834,7 @@ public struct WorkspaceView: View {
                     onReload: { viewModel.loadUsers(into: usersModel) },
                     onDrop: { account in await viewModel.dropAccount(account) },
                     passwordChange: { account, listing in viewModel.passwordChange(of: account, in: listing) },
+                    accessChange: { account, listing in viewModel.accessChange(of: account, in: listing) },
                     designPreview: { design in viewModel.userDesignPreview(design) },
                     designRejection: { design in viewModel.userDesignRejection(design) },
                     onCreate: { design in await viewModel.applyUserDesign(design) },

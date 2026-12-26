@@ -8,6 +8,8 @@ struct AccountAccessView: View {
     let readAt: Date
     /// Shows another account or role that this one names.
     let open: (AccountName) -> Void
+    /// Nil where the engine has no such change.
+    let onChange: (() -> Void)?
     /// The statements that give the account its own privileges again.
     let statements: () -> [String]
     @State private var filter = ""
@@ -19,6 +21,13 @@ struct AccountAccessView: View {
                     Text(verbatim: access.account.name.text).font(.headline).lineLimit(1).truncationMode(.middle)
                     Text(verbatim: UserAccessText.kind(access)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Spacer(minLength: 4)
+                    if let onChange {
+                        Button(L("Change Access…"), action: onChange)
+                            .controlSize(.small)
+                            .disabled(UserAccessText.accessRefusal(access.account) != nil)
+                            .help(UserAccessText.accessRefusal(access.account) ?? "")
+                            .startsWrite()
+                    }
                     exportMenu
                 }
                 if let administrator = access.administrator {

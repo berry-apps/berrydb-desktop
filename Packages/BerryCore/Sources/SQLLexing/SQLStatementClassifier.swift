@@ -223,7 +223,8 @@ struct SQLStatementClassifier {
             let effect: WriteEffect = isOfAccount ? .privilege : .schemaChange
             return [operation(effect)] + extras(tokens, from: leadIndex, readLike: false, operation: operation)
         case "ALTER":
-            if isOfAccount { return [operation(.privilege)] }
+            // The privileges it names, TRUNCATE for one, are not carried out.
+            if isOfAccount || (word(1) == "DEFAULT" && word(2) == "PRIVILEGES") { return [operation(.privilege)] }
             if word(1) == "SYSTEM" { return [operation(.serverSideEffect)] }
             if dropsData(tokens, leadIndex: leadIndex) {
                 return [operation(.dataLossDDL, objectName(tokens, from: leadIndex + 1, single: false))]
