@@ -55,6 +55,8 @@ extension CSVImporter {
     /// is still there.
     public struct CreatedTableStays: LocalizedError {
         public let cause: any Error
+        /// False when nothing says whether the server made the table.
+        public var isCertain = true
 
         public var errorDescription: String? { cause.localizedDescription }
     }

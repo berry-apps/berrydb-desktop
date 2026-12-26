@@ -219,6 +219,23 @@ struct WorkspaceCSVImportTests {
         }
     }
 
+    /// What the transaction had done to the rows before is gone as well.
+    @Test func aLostTransactionDoesNotLeaveTheRowsUnchanged() async throws {
+        let (vm, session) = try workspace([
+            .fails("CREATE TEMPORARY TABLE", with: Self.duplicate), .fails("ROLLBACK TO", with: Self.duplicate),
+        ])
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        #expect(await vm.transaction.begin(session: session))
+        let outcome = await vm.runImport(
+            records: [CSVParser.Record(line: 2, fields: ["x"])], from: .init(name: "people.csv"),
+            into: SchemaObject(kind: .table, name: "people", database: "public"),
+            mapping: [.init(csvIndex: 0, tableColumn: "email")], mode: .update(key: ["email"]),
+            presenter: RecordingToolPrompter(.approved(typed: nil))
+        )
+        #expect(outcome.kind == .failed)
+        #expect(outcome.text == writeFailureMessage(OpenTransactionLost(cause: Self.duplicate)))
+    }
+
     @Test func theConfirmationNamesTheModeAndWhatIsDeleted() throws {
         func lines(_ mode: CSVImporter.Mode, _ removal: RowImportEstimate.Removal?) throws -> [String] {
             var prompt = WritePrompt(

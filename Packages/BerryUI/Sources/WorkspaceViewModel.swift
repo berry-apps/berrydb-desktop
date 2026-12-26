@@ -3130,10 +3130,15 @@ public final class WorkspaceViewModel {
             var error = error, leftTable: SchemaObject?, addition = ""
             if let stays = error as? CSVImporter.CreatedTableStays {
                 error = stays.cause
-                leftTable = await showNewTable(table, opens: false) ?? object
-                addition = "\n" + Self.createdTableStays(berryModuleBundle)
-            } else if !error.isLostConnection, let unchanged = Self.whatIsUnchanged(by: mode, berryModuleBundle) {
-                // A connection that is lost may have saved the import before.
+                let made = await showNewTable(table, opens: false)
+                if stays.isCertain { leftTable = made ?? object }
+                addition = "\n" + (stays.isCertain
+                    ? Self.createdTableStays(berryModuleBundle)
+                    : L("The server may have created the table all the same. Look for it before you import the file again."))
+            } else if !error.isLostConnection, !(error is OpenTransactionLost),
+                      let unchanged = Self.whatIsUnchanged(by: mode, berryModuleBundle) {
+                // A connection that is lost may have saved the import before,
+                // and a transaction that is lost had changed the rows, too.
                 addition = "\n" + unchanged
             }
             return switch error {
@@ -3148,13 +3153,32 @@ public final class WorkspaceViewModel {
     /// Reads the objects again after an import made `table`, and shows its
     /// rows if it `opens`. Nil when it is not among them.
     private func showNewTable(_ table: TableRef, opens: Bool) async -> SchemaObject? {
-        try? await refreshObjects(harvestReason: .ownDDL)
-        let object = objects.first { object in
+        // The task of a stopped import is cancelled, and would read nothing.
+        await Task { try? await refreshObjects(harvestReason: .ownDDL) }.value
+        let object = listedTable(table)
+        if opens, let object { selectObject(id: object.id) }
+        return object
+    }
+
+    private func listedTable(_ table: TableRef) -> SchemaObject? {
+        let sameName = objects.filter { object in
             object.kind == .table && object.name.caseInsensitiveCompare(table.name) == .orderedSame
                 && (table.database == nil || object.database == table.database)
         }
-        if opens, let object { selectObject(id: object.id) }
-        return object
+        return sameName.first { $0.name == table.name } ?? sameName.first
+    }
+
+    /// Removes the table that a failed import left, after approval. The tab
+    /// then no longer says that it is there.
+    func removeTableLeftByImport(
+        _ table: SchemaObject, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async {
+        guard let session else { return }
+        if let message = await DestructiveStatementRunner.drop([table], on: session, presenter: presenter) {
+            quickActionError = message
+        }
+        guard (try? await refreshObjects(harvestReason: .ownDDL)) != nil, listedTable(table.ref) == nil else { return }
+        csvImport?.forgetOutcome()
     }
 
     private nonisolated static func createdTableStays(_ bundle: Bundle) -> String {
@@ -3212,8 +3236,8 @@ public final class WorkspaceViewModel {
             } else {
                 result = "rows imported: \(insertedRows)"
             }
-        case .failure(is CSVImporter.CreatedTableStays):
-            result = "ended early, rows imported: 0, the table stays"
+        case .failure(let stays as CSVImporter.CreatedTableStays):
+            result = "ended early, rows imported: 0, the table \(stays.isCertain ? "stays" : "may stay")"
         case .failure(DriverError.cancelled), .failure(is CancellationError):
             result = "cancelled, rows imported: 0"
         case .failure(DriverError.connectionLost), .failure(DriverError.connectionFailed), .failure(DriverError.notConnected):
@@ -3271,7 +3295,9 @@ public final class WorkspaceViewModel {
         switch (failure.cause, failure.line, failure.lastLine) {
         case (.failed, _, _), (.stopped, nil, _):
             if result.insertedRows == 0 { lines.append(String(localized: "Nothing was imported.", bundle: bundle)) }
-            if !result.leavesTable, let unchanged = whatIsUnchanged(by: mode, bundle) { lines.append(unchanged) }
+            if !result.leavesTable, failure.kind != .endedOpenTransaction, let unchanged = whatIsUnchanged(by: mode, bundle) {
+                lines.append(unchanged)
+            }
         case _ where mode != .add && !result.leavesTable:
             lines.append(String(
                 localized: "No answer came while the import was being saved, so either all of it was saved or nothing. Check before you import the file again.",

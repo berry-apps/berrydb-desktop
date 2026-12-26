@@ -458,6 +458,10 @@
 "The table does not exist yet. It is created with %lld column(s), then the rows are added." = "The table does not exist yet. It is created with %lld column(s), then the rows are added.";
 "The new table was created and is still there, since this server saves a CREATE TABLE at once. Remove it before you import the file again." = "The new table was created and is still there, since this server saves a CREATE TABLE at once. Remove it before you import the file again.";
 "The table was not created." = "The table was not created.";
+"The server may have created the table all the same. Look for it before you import the file again." = "The server may have created the table all the same. Look for it before you import the file again.";
+"Replace Rows" = "Replace Rows";
+"Saving…" = "Saving…";
+"Comparing with the table and saving…" = "Comparing with the table and saving…";
 "Key" = "Key";
 "Add rows only" = "Add rows only";
 "Update rows by key" = "Update rows by key";

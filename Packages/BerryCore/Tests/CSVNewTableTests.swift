@@ -283,6 +283,77 @@ struct SQLiteCSVNewTableTests {
     }
 }
 
+/// MySQL saves a CREATE TABLE at once, so one that ended without an answer
+/// may have made the table all the same.
+@Suite("CSV file into a new table, a creation without an answer")
+struct UnansweredCSVNewTableTests {
+    private func onMySQL(
+        _ replies: [RecordedConnection.Reply], hold: (@Sendable (String) async -> Void)? = nil,
+        _ body: (Session) async throws -> Void
+    ) async throws {
+        let session = Session(
+            id: UUID(), profileID: UUID(), isProduction: false, config: ConnectionConfig(driver: .mysql, name: "Shop"),
+            connection: RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql)] + replies, hold: hold),
+            capabilities: Capabilities(transactions: true), dialect: MySQLDialect(), driverDisplayName: "Recorded",
+            tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        try await body(session)
+    }
+
+    private static func importing(on session: Session) async throws -> CSVImporter.Result {
+        let design = TableDesign(name: "t", columns: [ColumnDesign(name: "a", type: "text")])
+        return try await CSVImporter.import(
+            records: [CSVParser.Record(line: 2, fields: ["x"])], into: TableRef(name: "t"),
+            mapping: [.init(csvIndex: 0, tableColumn: "a")], mode: .create(design), on: session, presenter: nil
+        )
+    }
+
+    @Test func aTableThatTheServerFinishedAfterStopStays() async throws {
+        let (created, creation) = AsyncStream<Void>.makeStream()
+        let (stopped, stop) = AsyncStream<Void>.makeStream()
+        try await onMySQL([], hold: { sql in
+            guard sql.hasPrefix("CREATE TABLE") else { return }
+            creation.yield()
+            for await _ in stopped {}
+        }) { session in
+            let importing = Task {
+                defer { creation.finish() }
+                return try await Self.importing(on: session)
+            }
+            for await _ in created { break }
+            importing.cancel()
+            stop.finish()
+            let error = await #expect(throws: CSVImporter.CreatedTableStays.self) { try await importing.value }
+            #expect(error?.cause.isCancellation == true)
+            #expect(error?.isCertain == true)
+        }
+    }
+
+    /// The table has no rows yet, so one with rows is somebody else's, and it
+    /// must not be offered for removal.
+    @Test func aTableWithRowsIsNotTheNewOne() async throws {
+        let missing = DriverError.queryFailed(message: "Table 'shop.t' doesn't exist", code: 1146)
+        for reply in [
+            RecordedConnection.Reply.rows("SELECT *", columns: ["a"], rows: [[.text("x")]]), .fails("SELECT *", with: missing),
+        ] {
+            try await onMySQL([.fails("CREATE TABLE", with: DriverError.cancelled), reply]) { session in
+                let error = await #expect(throws: DriverError.self) { try await Self.importing(on: session) }
+                #expect(error?.isCancellation == true)
+            }
+        }
+    }
+
+    @Test func aLostConnectionLeavesOpenWhetherTheTableIsThere() async throws {
+        let lost = RecordedConnection.Reply.fails("CREATE TABLE", with: DriverError.connectionLost("gone"))
+        try await onMySQL([lost, .fails("SELECT *", with: DriverError.notConnected)]) { session in
+            let error = await #expect(throws: CSVImporter.CreatedTableStays.self) { try await Self.importing(on: session) }
+            #expect(error?.cause.isLostConnection == true)
+            #expect(error?.isCertain == false)
+        }
+    }
+}
+
 @Suite("CSV file into a new table, PostgreSQL", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
 struct PostgresCSVNewTableTests {
     @Test(arguments: TestServer.postgresFamily)

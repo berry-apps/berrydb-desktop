@@ -320,10 +320,18 @@ public enum CSVImporter {
         var mode = requested
         if case .create(let design) = mode, session.dialect.transactions.ddl == .implicitCommit {
             // No transaction can hold the table and its rows here.
-            _ = try await TransactionScope.run(
-                design.statements(driver: session.config.driver, dialect: session.dialect), on: session,
-                changesSchema: true, authorization: authorization
-            )
+            do {
+                _ = try await TransactionScope.run(
+                    design.statements(driver: session.config.driver, dialect: session.dialect), on: session,
+                    changesSchema: true, authorization: authorization
+                )
+            } catch where session.mayHaveApplied(error) {
+                switch await isNewTableThere(table, on: session) {
+                case true?: throw CreatedTableStays(cause: error)
+                case false?: throw error
+                case nil: throw CreatedTableStays(cause: error, isCertain: false)
+                }
+            }
             mode = .add
         }
         let isTableSaved = mode != requested
@@ -346,6 +354,24 @@ public enum CSVImporter {
         } catch {
             throw CreatedTableStays(cause: error)
         }
+    }
+
+    /// Whether the table is there that a CREATE TABLE was to make which ended
+    /// without an answer. Nil when the server does not say. The new table has
+    /// no rows, so one that has some was made by somebody else.
+    private static func isNewTableThere(_ table: TableRef, on session: Session) async -> Bool? {
+        // The task of a stopped import is cancelled, and would send nothing.
+        await Task {
+            do {
+                return try await QueryService.holdsRows(table, on: session).map { !$0 }
+            } catch DriverError.queryFailed(_, code: 1146?, _) {
+                // The table does not exist
+                // (https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html#error_er_no_such_table).
+                return false
+            } catch {
+                return nil
+            }
+        }.value
     }
 
     private static func load(

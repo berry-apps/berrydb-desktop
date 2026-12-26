@@ -2769,7 +2769,7 @@ public struct WorkspaceView: View {
                     schemas: viewModel.availableSchemas,
                     creation: viewModel.canCreateTables ? { viewModel.creationText(of: $0) } : nil,
                     onImport: { viewModel.startCSVImport() },
-                    onRemove: { viewModel.dropObjects([$0]) },
+                    onRemove: { table in Task { await viewModel.removeTableLeftByImport(table) } },
                     onClose: close
                 )
                 .openTransactionBanner(viewModel.transaction, session: viewModel.session)

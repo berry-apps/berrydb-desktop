@@ -203,6 +203,19 @@ struct WriteFailureMessageTests {
             """)
     }
 
+    /// What the user's transaction had done to the rows is undone as well.
+    @Test func importMessageDoesNotCallTheRowsOfALostTransactionUnchanged() throws {
+        let failure = CSVImporter.Failure(line: 102, message: "deadlock", kind: .endedOpenTransaction)
+        let text = try WorkspaceViewModel.importMessage(
+            for: .init(insertedRows: 0, failure: failure), mode: .update(key: ["id"]), bundle: ExternalToolFixture.english()
+        )
+        #expect(text == """
+            Import failed at line 102: deadlock
+            Nothing was imported.
+            The transaction that was open has ended, so its changes in tables that support transactions were undone.
+            """)
+    }
+
     @Test func importMessageNamesTheOneLineOfARolledBackImport() throws {
         let bundle = try vietnamese()
         let failure = CSVImporter.Failure(line: 5, message: "refused")

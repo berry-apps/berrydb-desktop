@@ -458,6 +458,10 @@
 "The table does not exist yet. It is created with %lld column(s), then the rows are added." = "Bảng chưa tồn tại. Bảng được tạo với %lld cột, sau đó các dòng được thêm vào.";
 "The new table was created and is still there, since this server saves a CREATE TABLE at once. Remove it before you import the file again." = "Bảng mới đã được tạo và vẫn còn, vì server này lưu ngay lệnh CREATE TABLE. Hãy xóa bảng trước khi nhập lại tệp.";
 "The table was not created." = "Bảng chưa được tạo.";
+"The server may have created the table all the same. Look for it before you import the file again." = "Có thể server vẫn đã tạo bảng. Hãy xem bảng đã có chưa trước khi nhập lại tệp.";
+"Replace Rows" = "Thay các dòng";
+"Saving…" = "Đang lưu…";
+"Comparing with the table and saving…" = "Đang so với bảng và lưu…";
 "Key" = "Khóa";
 "Add rows only" = "Chỉ thêm dòng";
 "Update rows by key" = "Cập nhật theo khóa";

@@ -236,25 +236,29 @@ public enum QueryService {
     /// would otherwise end that transaction (checked on a server by
     /// `PostgresTransactionScopeTests`).
     static func contents(of table: TableRef, on session: Session) async throws -> RowImportEstimate.TableContents {
-        let session = session.requiring(database: table.catalog)
-        let sql = session.dialect.selectAll(from: table, limit: nil)
-        // Without the limit the read would return the whole table.
-        guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, driver: session.config.driver, limit: 1) != sql
-        else { return .unknown }
-        var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
-        options.joinsOnly = true
         do {
-            let holdsRows = try await TransactionScope.run(on: session, options: options) { _ -> (Bool, TransactionScope.End) in
-                var found = false
-                for try await event in execute(sql, on: session, autoLimit: 1, recordHistory: false) {
-                    if case .rows(let rows) = event, !rows.isEmpty { found = true }
-                }
-                return (found, .commit)
-            }.value
-            return holdsRows ? .holdsRows : .empty
+            return try await holdsRows(table, on: session).map { $0 ? .holdsRows : .empty } ?? .unknown
         } catch DriverError.queryFailed {
             return .unknown
         }
+    }
+
+    /// As `contents(of:on:)`, and throws what the server refuses the read for.
+    /// Nil where the read would return the whole table.
+    static func holdsRows(_ table: TableRef, on session: Session) async throws -> Bool? {
+        let session = session.requiring(database: table.catalog)
+        let sql = session.dialect.selectAll(from: table, limit: nil)
+        guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, driver: session.config.driver, limit: 1) != sql
+        else { return nil }
+        var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
+        options.joinsOnly = true
+        return try await TransactionScope.run(on: session, options: options) { _ -> (Bool, TransactionScope.End) in
+            var found = false
+            for try await event in execute(sql, on: session, autoLimit: 1, recordHistory: false) {
+                if case .rows(let rows) = event, !rows.isEmpty { found = true }
+            }
+            return (found, .commit)
+        }.value
     }
 
  /// SELECT an entire table for the grid with optional filter/sort

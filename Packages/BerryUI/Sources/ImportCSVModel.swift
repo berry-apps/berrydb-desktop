@@ -447,6 +447,9 @@ final class ImportCSVModel {
 
     func stop() { importing?.cancel() }
 
+    /// What was said about the last import is no longer so.
+    func forgetOutcome() { outcome = nil }
+
     /// The rows can be written as they were read, or with `notes` said.
     var isFileReady: Bool { !isReading && file != nil && !notes().contains(where: \.isBlocking) }
 

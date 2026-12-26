@@ -159,8 +159,11 @@ struct ImportCSVNewTableTests {
 
     // MARK: In a workspace
 
-    /// A database without tables can be imported into, and the table is shown.
-    @Test func theTableIsMadeFilledAndOpened() async throws {
+    /// `body` gets a workspace without tables, and its Import CSV tab about to
+    /// make the table `people`.
+    private func inWorkspace(
+        _ body: @MainActor (WorkspaceViewModel, ImportCSVModel, Session) async throws -> Void
+    ) async throws {
         DriverRegistry.register(SQLiteDriver.self)
         let manager = ConnectionManager()
         let session = try await manager.open(.sqlite(path: ":memory:"))
@@ -179,32 +182,88 @@ struct ImportCSVNewTableTests {
         model.chooseNewTable(schemas: vm.availableSchemas)
         await model.newTable?.profiling?.value
         model.newTable?.name = "people"
-        let design = try #require(model.newTable).design
-        #expect(vm.creationText(of: design).hasPrefix("CREATE TABLE"))
-
-        vm.startCSVImport(presenter: nil)
-        try await until { await model.outcome != nil }
-
-        #expect(model.outcome?.kind == .done, "\(model.outcome?.text ?? "")")
-        #expect(vm.importableTables().map(\.name) == ["people"])
-        guard case .table(let state)? = vm.activeTab else {
-            Issue.record("the table is not in front")
-            return
-        }
-        #expect(state.object.name == "people")
-        // It exists because of the import, which is no problem to report.
-        #expect(model.notes().isEmpty)
-        #expect(!model.canImport)
-        state.buffer.cancel()
+        try await body(vm, model, session)
         vm.disconnect()
         await manager.close(session.id)
     }
 
-    /// MySQL saves the table before the rows, and cannot take it back.
-    @Test func aTableThatStaysIsSaidToAndCanBeRemoved() async throws {
-        let refused = DriverError.queryFailed(message: "refused", code: nil)
+    /// A database without tables can be imported into, and the table is shown.
+    @Test func theTableIsMadeFilledAndOpened() async throws {
+        try await inWorkspace { vm, model, _ in
+            let design = try #require(model.newTable).design
+            #expect(vm.creationText(of: design).hasPrefix("CREATE TABLE"))
+
+            vm.startCSVImport(presenter: nil)
+            try await until { await model.outcome != nil }
+
+            #expect(model.outcome?.kind == .done, "\(model.outcome?.text ?? "")")
+            #expect(vm.importableTables().map(\.name) == ["people"])
+            guard case .table(let state)? = vm.activeTab else {
+                Issue.record("the table is not in front")
+                return
+            }
+            #expect(state.object.name == "people")
+            // It exists because of the import, which is no problem to report.
+            #expect(model.notes().isEmpty)
+            #expect(!model.canImport)
+            state.buffer.cancel()
+        }
+    }
+
+    @Test func aTableThatWasRemovedIsNotSaidToBeThere() async throws {
+        try await inWorkspace { vm, model, session in
+            for try await _ in session.connection.execute("CREATE TABLE people (id INT)") {}
+            let left = SchemaObject(kind: .table, name: "people")
+            model.run { _ in ImportOutcome(text: "", kind: .failed, leftTable: left) }
+            try await until { await model.outcome != nil }
+
+            await vm.removeTableLeftByImport(left, presenter: RecordingToolPrompter(.declined))
+            #expect(model.outcome?.leftTable == left)
+            #expect(!model.canImport)
+            await vm.removeTableLeftByImport(left, presenter: RecordingToolPrompter(.approved(typed: nil)))
+            #expect(model.outcome == nil)
+            #expect(vm.importableTables().isEmpty)
+            #expect(model.canImport)
+        }
+    }
+
+    /// Stop cancels the task that lists the tables again.
+    @Test(.enabled(if: !TestServer.mysqlFamily.isEmpty), arguments: TestServer.mysqlFamily)
+    func aTableLeftByAStoppedImportIsListed(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let manager = ConnectionManager()
+        let session = try await manager.open(ConnectionConfig(
+            driver: .mysql, name: "MySQL", host: server.host, port: server.port, username: server.username,
+            password: server.password, database: server.database
+        ))
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        vm.session = session
+        vm.catalog = SchemaCatalog(session: session)
+        let name = "berry_left_\(UUID().uuidString.prefix(8).lowercased())"
+        let design = TableDesign(name: name, columns: [ColumnDesign(name: "a", type: "text")])
+        let outcome = await Task {
+            await vm.runImport(
+                records: (2...4).map { CSVParser.Record(line: $0, fields: ["x"]) }, from: .init(name: "t.csv"),
+                into: SchemaObject(kind: .table, name: name), mapping: [.init(csvIndex: 0, tableColumn: "a")],
+                mode: .create(design), batchSize: 1, presenter: nil,
+                onProgress: { _ in withUnsafeCurrentTask { $0?.cancel() } }
+            )
+        }.value
+        #expect(outcome.kind == .cancelled)
+        let listed = vm.importableTables().first { $0.name == name }
+        #expect(listed != nil)
+        #expect(outcome.leftTable == listed)
+        for try await _ in session.connection.execute("DROP TABLE IF EXISTS \(name)") {}
+        vm.disconnect()
+        await manager.close(session.id)
+    }
+
+    /// Imports one row into the new table `t` of a MySQL server.
+    private func importIntoNewTable(
+        _ replies: [RecordedConnection.Reply]
+    ) async throws -> (outcome: ImportOutcome, logged: String?) {
         let connection = RecordedConnection(
-            matching: .contains, replies: [.noTransactionIsOpen(.mysql), .fails("INSERT", with: refused)],
+            matching: .contains, replies: [.noTransactionIsOpen(.mysql)] + replies,
             tableStats: TableStats(
                 estimatedRowCount: 0, sizeBytes: 0, engine: "InnoDB", engineSupportsTransactions: true, comment: nil
             )
@@ -225,13 +284,39 @@ struct ImportCSVNewTableTests {
             mapping: [.init(csvIndex: 0, tableColumn: "a")], mode: .create(design), presenter: nil
         )
 
-        #expect(outcome.kind == .failed)
-        #expect(outcome.leftTable == object)
-        #expect(outcome.text.contains("refused"))
-        #expect(outcome.text.contains(L("The new table was created and is still there, since this server saves a CREATE TABLE at once. Remove it before you import the file again.")))
         let logged = try #require(vm.store).recentWorkspaceActions(profileID: vm.activeProfileID)
-        #expect(logged.first?.description
-            == #"CSV import of 1 rows from "t.csv" into "t", creating it: failed at line 2, rows imported: 0"#)
+        return (outcome, logged.first?.description)
+    }
+
+    private static let stays = "The new table was created and is still there, since this server saves a CREATE TABLE at once. Remove it before you import the file again."
+    private static let mayStay = "The server may have created the table all the same. Look for it before you import the file again."
+
+    /// MySQL saves the table before the rows, and cannot take it back.
+    @Test func aTableThatStaysIsSaidToAndCanBeRemoved() async throws {
+        let refused = DriverError.queryFailed(message: "refused", code: nil)
+        let (outcome, logged) = try await importIntoNewTable([.fails("INSERT", with: refused)])
+        #expect(outcome.kind == .failed)
+        #expect(outcome.leftTable?.name == "t")
+        #expect(outcome.text.contains("refused"))
+        #expect(outcome.text.contains(L(String.LocalizationValue(Self.stays))))
+        #expect(logged == #"CSV import of 1 rows from "t.csv" into "t", creating it: failed at line 2, rows imported: 0"#)
+    }
+
+    /// Stopped, or without a connection, while the server made the table.
+    @Test func aCreationWithoutAnAnswerIsNotCalledUndone() async throws {
+        let stopped = try await importIntoNewTable([.fails("CREATE TABLE", with: DriverError.cancelled)])
+        #expect(stopped.outcome.kind == .cancelled)
+        #expect(stopped.outcome.leftTable?.name == "t")
+        #expect(stopped.outcome.text.hasSuffix(L(String.LocalizationValue(Self.stays))))
+        #expect(stopped.logged?.hasSuffix("the table stays") == true)
+
+        let lost = try await importIntoNewTable([
+            .fails("CREATE TABLE", with: DriverError.connectionLost("gone")), .fails("SELECT *", with: DriverError.notConnected),
+        ])
+        #expect(lost.outcome.kind == .failed)
+        #expect(lost.outcome.leftTable == nil)
+        #expect(lost.outcome.text.hasSuffix(L(String.LocalizationValue(Self.mayStay))))
+        #expect(lost.logged?.hasSuffix("the table may stay") == true)
     }
 
     @Test(arguments: ["en", "vi"])
@@ -264,6 +349,8 @@ struct ImportCSVNewTableTests {
             "The table does not exist yet. It is created with %lld column(s), then the rows are added.",
             "The new table was created and is still there, since this server saves a CREATE TABLE at once. Remove it before you import the file again.",
             "The table was not created.",
+            Self.mayStay,
+            "Saving…", "Comparing with the table and saving…",
         ] {
             #expect(strings[key] != nil, "\(key)")
         }
