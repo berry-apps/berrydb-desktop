@@ -109,7 +109,7 @@ public final class DynamoDBQueryTabState: Identifiable {
         let old = form
         form = DynamoDBReadForm(table: table)
         form.isScan = old.isScan
-        form.limit = old.limit
+        form.limitText = old.limitText
     }
 
     /// The keys of another index are other attributes.

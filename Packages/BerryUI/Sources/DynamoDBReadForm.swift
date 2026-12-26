@@ -93,15 +93,17 @@ struct DynamoDBReadForm: Equatable {
     var filters: [FilterRow] = []
     var isAscending = true
     var isConsistent = false
-    /// The items one request reads at most.
-    var limit = DynamoDBReadForm.defaultLimit
+    /// The limit as it is typed, kept also when it is no number, so that the
+    /// field never shows another text than the one that is checked. A field
+    /// with a number format would only give it back when the focus leaves,
+    /// which a click on a button does not cause, and the request would still
+    /// have the earlier one.
+    var limitText = String(DynamoDBReadForm.defaultLimit)
 
-    /// The limit as it is typed. A field with a number format would only give
-    /// it back when the focus leaves, which a click on a button does not
-    /// cause, and the request would still have the earlier one.
-    var limitText: String {
-        get { limit > 0 ? String(limit) : "" }
-        set { limit = Int(newValue.trimmingCharacters(in: .whitespaces)) ?? 0 }
+    /// The items one request reads at most, 0 when the text is no number.
+    var limit: Int {
+        get { Int(limitText.trimmingCharacters(in: .whitespaces)) ?? 0 }
+        set { limitText = String(newValue) }
     }
 
     static let defaultLimit = 100

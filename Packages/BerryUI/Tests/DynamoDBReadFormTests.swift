@@ -112,9 +112,9 @@ struct DynamoDBReadFormTests {
         form.limitText = " 10 "
         #expect(form.limit == 10)
         form.isScan = true
-        for text in ["", "x", "0"] {
+        for text in ["", "x", "0", "10x"] {
             form.limitText = text
-            #expect(form.limitText.isEmpty)
+            #expect(form.limitText == text, "a mistyped letter does not empty the field")
             #expect(Self.problem(form) == .limit)
         }
     }
