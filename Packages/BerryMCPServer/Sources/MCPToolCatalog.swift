@@ -354,7 +354,8 @@ public enum MCPToolCatalog {
         return object(
             [
                 "columns": array(of: column), "constraints": array(of: constraint), "indexes": array(of: index),
-                "foreign_keys": array(of: foreignKey), "view_text": text, "collation": text, "unknown": unknown,
+                "foreign_keys": array(of: foreignKey), "view_text": text, "options": array(of: text), "collation": text,
+                "unknown": unknown,
             ],
             required: ["columns", "constraints", "indexes", "foreign_keys"]
         )

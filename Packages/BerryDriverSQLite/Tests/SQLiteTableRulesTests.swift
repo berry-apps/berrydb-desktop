@@ -56,7 +56,19 @@ struct SQLiteTableRulesTests {
 
     @Test func aTableOfAModuleHasNoRulesOfItsOwn() async throws {
         let all = try await rules(["CREATE VIRTUAL TABLE f USING fts5(a, b)"], of: ["f"])
-        #expect(all[TableRef(name: "f")] == TableRules())
+        var expected = TableRules()
+        expected.options = ["USING fts5(a, b)"]
+        #expect(all[TableRef(name: "f")] == expected)
+    }
+
+    @Test func whatATableIsDeclaredWithIsRead() async throws {
+        let all = try await rules([
+            "CREATE TABLE plain (strict INT, b TEXT DEFAULT ') STRICT')", "CREATE TABLE s (a INT) strict",
+            "CREATE TABLE w (a INT, PRIMARY KEY (a)) WITHOUT  ROWID, STRICT -- as a list",
+        ], of: ["plain", "s", "w"])
+        #expect(all[TableRef(name: "plain")]?.options == nil && all[TableRef(name: "plain")]?.unknown == nil)
+        #expect(all[TableRef(name: "s")]?.options == ["STRICT"])
+        #expect(all[TableRef(name: "w")]?.options == ["STRICT", "WITHOUT ROWID"])
     }
 
     /// What is stored now has to be read by later versions.

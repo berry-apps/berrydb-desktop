@@ -173,6 +173,15 @@ enum SchemaCompareText {
             L("Not compared: functions, procedures, triggers, permissions, sequences, custom types, partitions, foreign tables, storage options, comments of tables and views, whether a view is materialized, and whether a foreign key can be deferred."),
             L("Passwords in definitions are hidden before the comparison, so two different passwords look the same."),
         ]
+        switch engine {
+        case .postgres:
+            limits.append(L("On PostgreSQL also not compared: the policies of row security, MATCH FULL of foreign keys, and NULLS NOT DISTINCT of a unique index that belongs to no constraint."))
+        case .mysql, .mariadb:
+            limits.append(L("On \(Self.engine(engine)) also not compared: the definer and the algorithm of a view, and columns left out of system versioning."))
+        case .sqlserver:
+            limits.append(L("On SQL Server also not compared: masked, encrypted and sparse columns, the period of a temporal table, NOT FOR REPLICATION, IGNORE_DUP_KEY, the names of default constraints, and synonyms."))
+        case .sqlite: break
+        }
         if engine.hidesObjectsWithoutRights {
             limits.append(L("\(Self.engine(engine)) does not list a table the account has no rights to. Such a table is missing here, or looks as if only the other side had it."))
         }
@@ -223,6 +232,7 @@ enum SchemaCompareText {
         case .index: L("Index")
         case .foreignKey: L("Foreign key")
         case .viewQuery: L("Query of the view")
+        case .options: L("Options")
         case .columnOrder: L("Order of columns")
         case .earlierDefinitionGone, .unspecified: L("Definition")
         case let .constraint(part, _):
@@ -262,6 +272,7 @@ enum SchemaCompareText {
         let columns = object.definition?.columns ?? []
         let more = Dictionary((object.rules?.columns ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         lines += columns.map { line(of: $0, more[$0.name]) }
+        if let options = object.rules?.options { lines += ["", "OPTIONS \(options.joined(separator: ", "))"] }
         guard let rules = object.rules else { return lines.joined(separator: "\n") }
         func called(_ name: String?) -> String { showsNames ? name.map { " \($0)" } ?? "" : "" }
         var parts: [String] = rules.constraints.map { constraint in

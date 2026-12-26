@@ -411,6 +411,17 @@ struct SchemaCompareModelTests {
         index.isValid = false
         let unused = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(indexes: [index]))
         #expect(SchemaCompareText.definition(of: unused, showsNames: true).hasSuffix("WHERE (total > 0) NOT USED"))
+        var strict = TableRules()
+        strict.options = ["STRICT", "WITHOUT ROWID"]
+        let declared = ComparedShops.table("orders", [("total", "numeric")], rules: strict)
+        #expect(SchemaCompareText.definition(of: declared, showsNames: true) == "total numeric NOT NULL\n\nOPTIONS STRICT, WITHOUT ROWID")
+    }
+
+    /// What is never looked at is said for each engine.
+    @Test func theLimitsNameWhatEachEngineLeavesOut() {
+        func text(_ engine: SchemaSnapshot.Engine) -> String { SchemaCompareText.limits(of: engine).joined(separator: "\n") }
+        #expect(text(.postgres).contains("NULLS NOT DISTINCT") && text(.mariadb).contains("system versioning"))
+        #expect(text(.sqlserver).contains("IGNORE_DUP_KEY"))
     }
 
     @Test func theToolOpensOnceAndStopsWithItsTab() throws {

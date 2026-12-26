@@ -19,6 +19,12 @@ struct MySQLColumnRulesTests {
         #expect(facts.comment == nil && facts.generation == nil)
     }
 
+    @Test func theOptionsOfAViewAreNamedUnlessTheyAreTheUsualOnes() {
+        #expect(MySQLIntrospector.viewOptions(check: "NONE", security: "DEFINER").isEmpty)
+        let both = MySQLIntrospector.viewOptions(check: "CASCADED", security: "INVOKER")
+        #expect(both == ["SQL SECURITY INVOKER", "WITH CASCADED CHECK OPTION"])
+    }
+
     /// No two defaults that mean something else have one text.
     @Test(arguments: [
         ("uuid()", "varchar(36)", "", "'uuid()'"), ("uuid()", "varchar(36)", "DEFAULT_GENERATED", "(uuid())"),
@@ -79,11 +85,14 @@ struct MySQLTableRulesTests {
                     CONSTRAINT up FOREIGN KEY (y, z) REFERENCES p (b, a) ON DELETE CASCADE ON UPDATE SET NULL)
                 """,
                 "CREATE VIEW v AS SELECT id FROM t",
+                "CREATE SQL SECURITY INVOKER VIEW checked AS SELECT id FROM t WHERE id > 1 WITH LOCAL CHECK OPTION",
             ])
             let introspector = try #require(connection.introspector as? any TableRulesReading)
             let all = try await introspector.tableRules([ref("t"), ref("v"), ref("p"), ref("gone")])
             #expect(Set(all.keys) == Set(["t", "v", "p"].map(ref)))
-            #expect(all[ref("v")]?.viewText?.lowercased().contains("select") == true)
+            #expect(all[ref("v")]?.viewText?.lowercased().contains("select") == true && all[ref("v")]?.options == nil)
+            let checked = try await introspector.tableRules([ref("checked")])
+            #expect(checked[ref("checked")]?.options == ["SQL SECURITY INVOKER", "WITH LOCAL CHECK OPTION"])
 
             let table = try #require(all[ref("t")])
             #expect(table.collation?.isEmpty == false && all[ref("v")]?.collation == nil)

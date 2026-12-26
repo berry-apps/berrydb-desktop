@@ -154,6 +154,11 @@ public struct TableRules: Codable, Sendable, Hashable {
     public var foreignKeys: [ForeignKey]
     /// The query of a view.
     public var viewText: String?
+    /// What the table or view as a whole is declared with and decides which
+    /// rows it takes or shows, in the words of the engine: `STRICT`,
+    /// `ROW LEVEL SECURITY`, `WITH CASCADED CHECK OPTION`. In one order, so
+    /// equal options are equal lists.
+    public var options: [String]?
     /// The collation of columns that name none, where a table has one of its
     /// own, as on MySQL and MariaDB.
     public var collation: String?
@@ -185,7 +190,7 @@ public struct TableRules: Codable, Sendable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case columns, constraints, indexes, collation, unknown
+        case columns, constraints, indexes, options, collation, unknown
         case foreignKeys = "foreign_keys", viewText = "view_text"
     }
 }

@@ -14,16 +14,18 @@ extension MySQLIntrospector: TableRulesReading {
 
         let condition = Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME")
         for row in try await connection.queryAll(
-            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES WHERE \(condition)"
+            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_COLLATION, TABLE_TYPE FROM information_schema.TABLES WHERE \(condition)"
         ) {
             guard let table = Self.table(row) else { continue }
             var facts = TableRules()
             facts.collation = row.text(2)
+            // Of MariaDB (https://mariadb.com/kb/en/system-versioned-tables/).
+            if row.text(3)?.uppercased() == "SYSTEM VERSIONED" { facts.options = ["WITH SYSTEM VERSIONING"] }
             rules[table] = facts
             collations[table] = row.text(2)
         }
         for row in try await connection.queryAll(
-            "SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS WHERE \(condition)"
+            "SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION, CHECK_OPTION, SECURITY_TYPE FROM information_schema.VIEWS WHERE \(condition)"
         ) {
             guard let table = Self.table(row) else { continue }
             // Empty for an account without SHOW VIEW
@@ -31,6 +33,8 @@ extension MySQLIntrospector: TableRulesReading {
             let text = row.text(2) ?? ""
             rules[table]?.viewText = text.isEmpty ? nil : text
             if text.isEmpty { rules[table]?.unknown = ["view_text"] }
+            let options = Self.viewOptions(check: row.text(3), security: row.text(4))
+            rules[table]?.options = options.isEmpty ? nil : options
         }
         let expression = shape.contains("COLUMNS.GENERATION_EXPRESSION") ? "GENERATION_EXPRESSION" : "NULL"
         for row in try await connection.queryAll(

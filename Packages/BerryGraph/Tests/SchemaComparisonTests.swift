@@ -406,6 +406,28 @@ struct SchemaComparisonTests {
         #expect(facts(try difference(TableRules(), TableRules(columns: [comment])).rules.first) == ["collation"])
     }
 
+    /// What decides which rows a table takes or a view shows, on each engine.
+    @Test(arguments: [
+        (SchemaSnapshot.Engine.sqlite, "STRICT"), (.sqlite, "USING fts5(a, tokenize = 'porter')"), (.postgres, "ROW LEVEL SECURITY"),
+        (.postgres, "security_invoker=true"), (.mysql, "WITH CASCADED CHECK OPTION"), (.mariadb, "WITH SYSTEM VERSIONING"),
+    ])
+    func theOptionsOfATableOrViewAreCompared(engine: SchemaSnapshot.Engine, option: String) throws {
+        func table(_ options: [String]?) -> [SchemaSnapshot.Object] {
+            var rules = TableRules()
+            rules.options = options
+            return [Compared.table("t", [Compared.column("a")], rules: rules)]
+        }
+        let result = try compare(engine, table([option]), table(nil))
+        let change = try #require(result.entries.first?.rules.first)
+        #expect(result.differences == 1 && !result.isClean && change.part == .table && change.facts.first?.before == option)
+        #expect(try compare(engine, table([option]), table([option])).differences == 0)
+        // Nor may one that was not read pass for none.
+        var unread = TableRules()
+        unread.unknown = ["options"]
+        let half = try compare(engine, table([option]), [Compared.table("t", [Compared.column("a")], rules: unread)])
+        #expect(half.entries.first?.outcome == .notCompared && !half.isClean)
+    }
+
     /// Disabled on SQL Server, never finished on PostgreSQL, invisible or
     /// ignored on MySQL and MariaDB. The index of a constraint too, which
     /// then no longer has to be unique.

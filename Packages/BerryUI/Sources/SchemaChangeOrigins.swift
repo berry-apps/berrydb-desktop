@@ -406,7 +406,7 @@ struct SchemaChangeOrigins: Equatable, Sendable {
             case .columnAdded, .columnDropped, .columnRenamed, .columnAltered: return .possible
             default: return nil
             }
-        case .earlierDefinitionGone, .unspecified: return .possible
+        case .options, .earlierDefinitionGone, .unspecified: return .possible
         }
     }
 

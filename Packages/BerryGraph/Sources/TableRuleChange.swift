@@ -2,12 +2,14 @@ import BerryDriverKit
 import Foundation
 
 /// One constraint, foreign key, index, column or view query that differs
-/// between two readings of the rules of a table or view.
+/// between two readings of the rules of a table or view, or the options of
+/// the table or view itself.
 public struct TableRuleChange: Codable, Equatable, Sendable {
     public enum Part: String, Codable, Sendable, CaseIterable {
         case primaryKey = "primary_key", unique, check, exclusion
         case foreignKey = "foreign_key", index, column
         case viewQuery = "view_query"
+        case table
     }
 
     /// Raw values are snake_case, as every enumerated value the MCP tools
@@ -47,11 +49,14 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     ///
     /// Two databases can differ in what one database does not count as a
     /// change: with `names`, that a constraint or an index of the same shape
-    /// has another name, with `comments`, the comment of a column, and with
-    /// `validity`, that the server does not use an index. In one database that
-    /// is mostly an index that is being built.
+    /// has another name, with `comments`, the comment of a column, with
+    /// `validity`, that the server does not use an index, and with `options`,
+    /// those of the table or view. In one database an unused index is mostly
+    /// one that is being built, and rules stored by an earlier version of the
+    /// app have no options.
     static func all(
-        from old: TableRules, to new: TableRules, names: Bool = false, comments: Bool = false, validity: Bool = false
+        from old: TableRules, to new: TableRules, names: Bool = false, comments: Bool = false, validity: Bool = false,
+        options: Bool = false
     ) -> [TableRuleChange] {
         let hidden = Set((old.unknown ?? []) + (new.unknown ?? []))
         var changes: [TableRuleChange] = []
@@ -62,6 +67,13 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         changes += compare(old.indexes.map { Item($0, validity: validity) }, new.indexes.map { Item($0, validity: validity) }, names: names)
         if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments) }
         changes += compareQueries(old, new)
+        if options, !hidden.contains("options"), old.options != new.options {
+            let fact = Fact(
+                name: "options", before: old.options?.joined(separator: ", "), after: new.options?.joined(separator: ", "),
+                isUnreadable: nil
+            )
+            changes.append(TableRuleChange(part: .table, kind: .changed, name: nil, relation: nil, facts: [fact]))
+        }
         return changes.contains(where: \.isChange) ? changes : []
     }
 

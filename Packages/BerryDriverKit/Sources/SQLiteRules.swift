@@ -58,14 +58,20 @@ package struct SQLiteRules: Sendable {
 
     static func rules(isView: Bool, sql: String?) -> TableRules {
         if isView { return TableRules(viewText: sql, unknown: sql == nil ? ["view_text"] : nil) }
-        // The module of a virtual table decides what it has.
+        // The module of a virtual table decides what it has, by its name and
+        // arguments.
         if let sql, sql.range(of: #"^\s*CREATE\s+VIRTUAL\s"#, options: [.regularExpression, .caseInsensitive]) != nil {
-            return TableRules()
+            let tokens = CatalogToken.all(in: sql)
+            guard let using = tokens.firstIndex(where: { $0.isWord("USING") }) else { return TableRules(unknown: ["options"]) }
+            var rules = TableRules()
+            rules.options = [tokens[using...].sourceText]
+            return rules
         }
         guard let sql, let text = CreateTableText(sql, quotesNames: false) else {
-            return TableRules(unknown: ["columns", "constraints"])
+            return TableRules(unknown: ["columns", "constraints", "options"])
         }
         var rules = TableRules()
+        rules.options = Self.options(ofTable: sql)
         for item in text.items {
             switch item {
             case .column(let column):
@@ -86,6 +92,25 @@ package struct SQLiteRules: Sendable {
             }
         }
         return rules
+    }
+
+    /// The words behind the list of columns
+    /// (https://www.sqlite.org/syntax/table-options.html).
+    private static func options(ofTable sql: String) -> [String]? {
+        let tokens = CatalogToken.all(in: sql).filter { $0.kind != .comment }
+        guard let open = tokens.firstIndex(where: { $0.text == "(" }) else { return nil }
+        var depth = 0
+        let end = tokens[open...].firstIndex { token in
+            if token.text == "(" { depth += 1 }
+            if token.text == ")" { depth -= 1 }
+            return depth == 0
+        }
+        guard let end else { return nil }
+        let words = tokens[(end + 1)...]
+        var options: [String] = []
+        if words.contains(where: { $0.isWord("STRICT") }) { options.append("STRICT") }
+        if words.contains(where: { $0.isWord("ROWID") }) { options.append("WITHOUT ROWID") }
+        return options.isEmpty ? nil : options
     }
 
     private static func rules(of column: ColumnClauses) -> (TableRules.Column, [TableRules.Constraint]) {

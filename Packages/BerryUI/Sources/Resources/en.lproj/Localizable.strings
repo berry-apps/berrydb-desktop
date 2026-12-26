@@ -2392,3 +2392,8 @@
 "default database" = "default database";
 "This connection names no database, so all of them are read." = "This connection names no database, so all of them are read.";
 "This connection names no database, so the default one of its account is read." = "This connection names no database, so the default one of its account is read.";
+"Options changed" = "Options changed";
+"Options" = "Options";
+"On PostgreSQL also not compared: the policies of row security, MATCH FULL of foreign keys, and NULLS NOT DISTINCT of a unique index that belongs to no constraint." = "On PostgreSQL also not compared: the policies of row security, MATCH FULL of foreign keys, and NULLS NOT DISTINCT of a unique index that belongs to no constraint.";
+"On %@ also not compared: the definer and the algorithm of a view, and columns left out of system versioning." = "On %@ also not compared: the definer and the algorithm of a view, and columns left out of system versioning.";
+"On SQL Server also not compared: masked, encrypted and sparse columns, the period of a temporal table, NOT FOR REPLICATION, IGNORE_DUP_KEY, the names of default constraints, and synonyms." = "On SQL Server also not compared: masked, encrypted and sparse columns, the period of a temporal table, NOT FOR REPLICATION, IGNORE_DUP_KEY, the names of default constraints, and synonyms.";

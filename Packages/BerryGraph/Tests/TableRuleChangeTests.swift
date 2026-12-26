@@ -105,6 +105,13 @@ struct TableRuleChangeTests {
         #expect(TableRuleChange.all(from: index { _ in }, to: index { $0.isValid = true }, validity: true).isEmpty)
         let added = TableRuleChange.all(from: TableRules(), to: index { _ in }, validity: true)
         #expect(added.first?.facts.contains { $0.name == "valid" } == false)
+        // Rules stored before there were options have none.
+        var strict = TableRules()
+        strict.options = ["STRICT"]
+        #expect(changes(TableRules(), strict).isEmpty)
+        let declared = TableRuleChange.all(from: TableRules(), to: strict, options: true)
+        #expect(declared.map(\.part) == [.table])
+        #expect(declared.flatMap(\.facts) == [.init(name: "options", before: nil, after: "STRICT", isUnreadable: nil)])
         #expect(names(column { _ in }, column { $0.comment = "gross" }).isEmpty)
         #expect(names(column { _ in }, column { $0.collation = "nocase" }) == ["collation"])
         #expect(names(column { $0.identity = "IDENTITY(1,1)" }, column { _ in }) == ["identity"])

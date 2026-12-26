@@ -2392,3 +2392,8 @@
 "default database" = "database mặc định";
 "This connection names no database, so all of them are read." = "Kết nối này không ghi tên database nên sẽ đọc tất cả.";
 "This connection names no database, so the default one of its account is read." = "Kết nối này không ghi tên database nên sẽ đọc database mặc định của tài khoản.";
+"Options changed" = "Tùy chọn thay đổi";
+"Options" = "Tùy chọn";
+"On PostgreSQL also not compared: the policies of row security, MATCH FULL of foreign keys, and NULLS NOT DISTINCT of a unique index that belongs to no constraint." = "Trên PostgreSQL cũng không so sánh: policy của row security, MATCH FULL của khóa ngoại, và NULLS NOT DISTINCT của unique index không thuộc ràng buộc nào.";
+"On %@ also not compared: the definer and the algorithm of a view, and columns left out of system versioning." = "Trên %@ cũng không so sánh: definer và thuật toán của view, và các cột không được lưu lịch sử bởi system versioning.";
+"On SQL Server also not compared: masked, encrypted and sparse columns, the period of a temporal table, NOT FOR REPLICATION, IGNORE_DUP_KEY, the names of default constraints, and synonyms." = "Trên SQL Server cũng không so sánh: cột masked, cột mã hóa và cột sparse, khoảng thời gian (period) của temporal table, NOT FOR REPLICATION, IGNORE_DUP_KEY, tên của default constraint, và synonym.";
