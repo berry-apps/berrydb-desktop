@@ -128,4 +128,47 @@ struct KeyValuePictures {
         model.input = "cl"
         try await ViewSnapshot.write("redis-console-names", size: Self.wide, view)
     }
+
+    @Test func server() async throws {
+        let answers = FakeKeyChannels()
+        answers.answer("INFO", .bytes("""
+        valkey_version:9.2.2
+        run_id:a
+        uptime_in_seconds:900610
+        used_memory:104857600
+        maxmemory:419430400
+        maxmemory_policy:allkeys-lru
+        total_commands_processed:120000
+        keyspace_hits:900
+        keyspace_misses:100
+        evicted_keys:7
+        expired_keys:120
+        connected_clients:12
+        maxclients:10000
+        role:slave
+        master_host:10.0.0.5
+        master_port:6379
+        master_link_status:up
+        db0:keys=120000,expires=300,avg_ttl=0
+        db3:keys=7,expires=0,avg_ttl=0
+        """))
+        answers.answer("CLIENT LIST", .bytes(KeyValueBytes((1...12).map {
+            "id=\($0) addr=10.0.0.\($0):50\($0) name=worker-\($0) idle=\($0 * 40) cmd=get user=default tot-mem=\($0 * 2048)"
+        }.joined(separator: "\n"))))
+        answers.answer("SLOWLOG GET 256", .list((0..<9).map { index in
+            .list([.integer(index), .integer(1_797_000_000 + index * 60), .integer(12_345 * (index + 1)),
+                   .list([.bytes("HGETALL"), .bytes(KeyValueBytes("user:\(index):cart"))]), .bytes("10.0.0.1:5000"), .bytes("web")])
+        }))
+        answers.answer("CONFIG GET slowlog-log-slower-than", .error("NOPERM User ann has no permissions to run the 'config|get' command"))
+        var now = Date(timeIntervalSinceNow: -10)
+        let model = KeyServerModel(database: 0, access: answers.access(), now: { now })
+        model.refreshesItself = false
+        await model.read()
+        now = .now
+        for part in [KeyServerView.Part.overview, .clients, .slow] {
+            for (suffix, size) in [("wide", Self.wide), ("narrow", CGSize(width: 480, height: 480))] {
+                try await ViewSnapshot.write("redis-server-\(part)-\(suffix)", size: size, KeyServerView(model: model, part: part) { _ in })
+            }
+        }
+    }
 }

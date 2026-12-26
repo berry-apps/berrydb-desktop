@@ -1,0 +1,171 @@
+import BerryCore
+import BerryKeyValueKit
+import Foundation
+import Observation
+
+/// How a key-value server does: its figures, its clients and its slow
+/// commands, each with the reason when the server does not tell. It asks on a
+/// connection of its own, so that nobody's command waits behind it.
+@MainActor
+@Observable
+final class KeyServerModel {
+    typealias Pause = @Sendable (Duration) async throws -> Void
+
+    static let interval: Duration = .seconds(5)
+    /// The server keeps 128 by default.
+    static let slowCommandsRead = 256
+
+    private(set) var reading: KeyServerReading?
+    private(set) var rates: KeyServerReading.Rates?
+    private(set) var clients: [KeyServerClient] = []
+    private(set) var slowCommands: [KeySlowCommand] = []
+    /// In microseconds; negative when the server records nothing.
+    private(set) var slowThreshold: Int?
+    /// By command, what the server said in place of an answer.
+    private(set) var refusals: [String: String] = [:]
+    /// Why there are no newer figures.
+    private(set) var problem: String?
+    private(set) var readAt: Date?
+    private(set) var isReading = false
+    var refreshesItself = true {
+        didSet { if refreshesItself != oldValue { goOn() } }
+    }
+
+    @ObservationIgnored private var channel: (any KeyValueChannel)?
+    @ObservationIgnored private var refreshing: Task<Void, Never>?
+    /// The refresh that goes on. An older one ends after what it reads now:
+    /// cancelling it would close the connection.
+    @ObservationIgnored private var refresh = 0
+    /// How many views show the model. None does while another part is in
+    /// front.
+    @ObservationIgnored private var views = 0
+    @ObservationIgnored private let database: Int
+    @ObservationIgnored private let access: KeyChannelAccess
+    @ObservationIgnored private let pause: Pause
+    @ObservationIgnored private let now: () -> Date
+
+    init(
+        database: Int, access: KeyChannelAccess, pause: @escaping Pause = { try await Task.sleep(for: $0) },
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.database = database
+        self.access = access
+        self.pause = pause
+        self.now = now
+    }
+
+    func appear() {
+        views += 1
+        goOn()
+    }
+
+    func disappear() {
+        views = max(views - 1, 0)
+        if views == 0 { goOn() }
+    }
+
+    func close() {
+        views = 0
+        refresh += 1
+        refreshing?.cancel()
+        channel?.close()
+        channel = nil
+    }
+
+    /// Reads at once and then at every interval, for as long as the figures
+    /// are on screen and the server answers.
+    private func goOn() {
+        refresh += 1
+        guard views > 0 else { return }
+        let refresh = refresh
+        refreshing = Task { [weak self, pause] in
+            repeat {
+                guard let self, refresh == self.refresh else { return }
+                await self.read()
+                guard self.refreshesItself, self.problem == nil else { return }
+            } while (try? await pause(Self.interval)) != nil
+        }
+    }
+
+    /// Reload and Try Again.
+    func reload() {
+        problem = nil
+        goOn()
+    }
+
+    /// For a caller that needs the end of a refresh that does not repeat.
+    func waitUntilRead() async { await refreshing?.value }
+
+    func read() async {
+        guard !isReading else { return }
+        isReading = true
+        defer { isReading = false }
+        do {
+            if let text = try await ask("INFO")?.text {
+                let next = KeyServerReading(text, readAt: now())
+                rates = next.rates(since: reading)
+                reading = next
+            }
+            if let text = try await ask("CLIENT LIST")?.text { clients = KeyServerClient.list(in: text) }
+            try await readSlowCommands()
+            problem = nil
+            readAt = now()
+        } catch {
+            // What was read before stays, with its time.
+            channel?.close()
+            channel = nil
+            problem = KeyValueWriteGate.message(for: error)
+        }
+    }
+
+    private func readSlowCommands() async throws {
+        if let entries = try await ask("SLOWLOG GET", "\(Self.slowCommandsRead)") { slowCommands = entries.items.compactMap(KeySlowCommand.init) }
+        slowThreshold = try await ask("CONFIG GET", "slowlog-log-slower-than")?.items.last?.integer
+    }
+
+    /// Nil when the server refuses the command, whose name and reason are
+    /// then in `refusals`.
+    private func ask(_ name: String, _ argument: String? = nil) async throws -> KeyValueReply? {
+        let words = name.split(separator: " ").map(String.init) + [argument].compactMap { $0 }
+        let command = KeyValueCommand(words.map { KeyValueBytes($0) })
+        guard let authorization = await access.authorize([command]) else { throw WriteNotApprovedError() }
+        defer { authorization.finish() }
+        let reply = try await send(command, authorization)
+        if case .error(let message) = reply {
+            refusals[name] = message
+            return nil
+        }
+        refusals[name] = nil
+        return reply
+    }
+
+    private func send(_ command: KeyValueCommand, _ authorization: WriteAuthorization) async throws -> KeyValueReply {
+        let open: any KeyValueChannel
+        if let channel {
+            open = channel
+        } else {
+            open = try await access.open(database)
+            channel = open
+        }
+        return try await access.send(command, open, authorization)
+    }
+
+    /// Clears the list for everyone who looks at it, once that is confirmed.
+    func clearSlowCommands() async {
+        let command = KeyValueCommand(["SLOWLOG", "RESET"])
+        guard let authorization = await access.authorize([command]) else { return }
+        defer { authorization.finish() }
+        do {
+            if case .error(let message) = try await send(command, authorization) {
+                refusals["SLOWLOG RESET"] = message
+                return
+            }
+            refusals["SLOWLOG RESET"] = nil
+            try await readSlowCommands()
+        } catch {
+            channel?.close()
+            channel = nil
+            problem = KeyValueWriteGate.message(for: error)
+        }
+    }
+}

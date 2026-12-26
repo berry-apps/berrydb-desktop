@@ -7,15 +7,17 @@ import SwiftUI
 @MainActor
 @Observable
 final class KeyValueWorkspace {
-    enum Part: Hashable { case keys, console }
+    enum Part: Hashable { case keys, console, server }
 
     var part = Part.keys
     let browser: KeyBrowserModel
     let console: KeyConsoleModel
+    let server: KeyServerModel
 
     init(browser: KeyBrowserModel, channels: KeyChannelAccess) {
         self.browser = browser
         console = KeyConsoleModel(database: browser.database, access: channels)
+        server = KeyServerModel(database: browser.database, access: channels)
     }
 
     func openKey(_ key: KeyValueBytes) {
@@ -26,6 +28,7 @@ final class KeyValueWorkspace {
     func close() {
         browser.stopScan()
         console.close()
+        server.close()
     }
 }
 
@@ -37,6 +40,7 @@ struct KeyValueWorkspaceView: View {
             Picker(L("View"), selection: $workspace.part) {
                 Text(L("Keys")).tag(KeyValueWorkspace.Part.keys)
                 Text(L("Console")).tag(KeyValueWorkspace.Part.console)
+                Text(L("Server")).tag(KeyValueWorkspace.Part.server)
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             .padding(BerryTheme.Space.sm)
@@ -49,6 +53,8 @@ struct KeyValueWorkspaceView: View {
                     model: workspace.console, listDatabase: workspace.browser.database,
                     onOpenKey: { workspace.openKey($0) }
                 )
+            case .server:
+                KeyServerView(model: workspace.server) { workspace.openKey($0) }
             }
         }
     }

@@ -133,4 +133,41 @@ struct RedisChannelTests {
             #expect(checked > 200)
         }
     }
+
+    /// The commands the Server view reads, as this server answers them, also
+    /// to a login that may do little.
+    @Test func theServerViewIsAnswered() async throws {
+        guard #available(macOS 15, *) else { return }
+        try await withServer { connection in
+            let channel = try await connection.openChannel(database: 0)
+            defer { channel.close() }
+            let info = try #require(try await send("INFO", channel).text)
+            for name in ["run_id:", "uptime_in_seconds:", "used_memory:", "maxmemory:", "total_commands_processed:", "keyspace_hits:", "role:"] {
+                #expect(info.contains("\r\n" + name), "\(name)")
+            }
+            #expect(try await send("CLIENT LIST", channel).text?.contains(" tot-mem=") == true)
+            let threshold = try await send("CONFIG GET slowlog-log-slower-than", channel).items.last?.text ?? "10000"
+            // Only commands of this test are to be recorded, and the setting
+            // goes back to what it was.
+            let user = "berry-channel-\(UUID().uuidString.prefix(8))"
+            _ = try await send("CONFIG SET slowlog-log-slower-than 0", channel)
+            _ = try await send("GET berry:channel:slow", channel)
+            _ = try await send("CONFIG SET slowlog-log-slower-than \(threshold)", channel)
+            let slow = try await send("SLOWLOG GET 256", channel).items
+            let names = slow.compactMap { $0.items.count >= 6 ? $0.items[3].items.compactMap(\.text).joined(separator: " ") : nil }
+            #expect(names.contains("GET berry:channel:slow"))
+
+            #expect(try await send("ACL SETUSER \(user) on nopass ~* +ping +hello +auth +select", channel) == .status("OK"))
+            #expect(try await send("AUTH \(user) x", channel) == .status("OK"))
+            for line in ["INFO", "CLIENT LIST", "SLOWLOG GET 1", "CONFIG GET maxmemory"] {
+                guard case .error(let message) = try await send(line, channel) else {
+                    Issue.record("\(line) was answered"); continue
+                }
+                #expect(message.hasPrefix("NOPERM"))
+            }
+            let owner = try await connection.openChannel(database: 0)
+            #expect(try await send("ACL DELUSER \(user)", owner) == .integer(1))
+            owner.close()
+        }
+    }
 }
