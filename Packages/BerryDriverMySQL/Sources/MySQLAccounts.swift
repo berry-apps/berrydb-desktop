@@ -401,13 +401,8 @@ extension MySQLDialect: AccountReading {
     public func dropStatement(for account: AccountInfo) -> String? {
         guard !account.isPermanent else { return nil }
         if account.kind == .role, account.name.host?.isEmpty == true { return "DROP ROLE \(quoteIdentifier(account.name.name))" }
-        return "DROP USER \(exactText(account.name))"
-    }
-
-    /// An account that is no role. An empty host is one of its own beside
-    /// `%`, which `quotedUserAt` would write for it.
-    func exactText(_ account: AccountName) -> String {
-        account.host?.isEmpty == true ? "\(quoteIdentifier(account.name))@''" : quotedUserAt(account.name, account.host)
+        guard !account.hasEmptyHost else { return nil }
+        return "DROP USER \(quotedUserAt(account.name.name, account.name.host))"
     }
 
     /// A MariaDB role has no host, and one written for it names another

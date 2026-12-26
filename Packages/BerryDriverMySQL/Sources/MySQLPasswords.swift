@@ -71,8 +71,8 @@ extension MySQLDialect: PasswordChanging {
     public func passwordStatement(
         for account: AccountInfo, password: String, current: String?, method: PasswordMethod, scope: AccessScope
     ) -> String? {
-        guard account.kind == .password else { return nil }
-        let name = exactText(account.name)
+        guard account.kind == .password, !account.hasEmptyHost else { return nil }
+        let name = quotedUserAt(account.name.name, account.name.host)
         if case .nativeHash = method.value { return "SET PASSWORD FOR \(name) = '\(Self.nativeHash(password))'" }
         guard method.value == .plain, passwordRejection(password) == nil else { return nil }
         if scope.product == .mariadb { return "SET PASSWORD FOR \(name) = PASSWORD(\(plainQuotedString(password)))" }

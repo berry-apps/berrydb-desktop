@@ -310,6 +310,20 @@ struct AccessChangeTests {
         #expect(change.after.sources.map(\.entry.grant.object) == [Self.on("my%"), .server])
     }
 
+    @Test func anAccountWithAnEmptyHostIsRefused() {
+        let place = Self.on("my_shop"), account = AccountInfo(AccountName("app", host: ""))
+        let scope = AccessScope(reader: AccountName("root", host: "%"), product: .mariadb)
+        let basis = AccessChangeBasis(
+            accounts: [account], memberships: [], grants: [AccessGrant(account.name, ["SELECT"], on: place)], active: [account.name],
+            facts: AccessChangeFacts(places: [place], passable: [AccessGrant(scope.reader, ["SELECT"], on: place, isGrantable: true)])
+        )
+        let planner = AccessChangePlanner(account: account, scope: scope, basis: basis, dialect: MySQLDialect())
+        for preset in AccessPreset.allCases {
+            let change = planner.change(preset, in: place)
+            #expect(change.proposal.refusal == .hostIsEmpty && change.statements.isEmpty && !change.canApply)
+        }
+    }
+
     /// With partial revokes a REVOKE on the database limits it.
     @Test func partialRevokesLimitAPrivilegeOnTheServer() {
         let place = Self.on("my_shop"), ann = Self.ann.name

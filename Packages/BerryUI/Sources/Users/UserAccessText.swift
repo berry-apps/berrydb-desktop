@@ -35,11 +35,16 @@ enum UserAccessText {
         }
     }
 
+    static var emptyHost: String {
+        L("Its host is empty, which the server may take for the account of this name at every host. It is not changed or dropped here, so that no other account is.")
+    }
+
     /// Why an account cannot be dropped here, nil when it can. MySQL and
     /// MariaDB drop the account that asks for it without a word, and the next
     /// sign-in fails.
     static func dropRefusal(_ account: AccountInfo, in listing: AccountListing? = nil) -> String? {
         if account.isPermanent { return L("The server keeps this account.") }
+        if account.hasEmptyHost { return emptyHost }
         if listing?.isOwn(account) == true { return L("You are signed in with this account.") }
         return account.name.database.map { L("It exists only in the database “\($0)”.") }
     }
@@ -48,7 +53,7 @@ enum UserAccessText {
     /// has one.
     static func passwordRefusal(_ account: AccountInfo) -> String? {
         switch account.kind {
-        case .password: nil
+        case .password: account.hasEmptyHost ? emptyHost : nil
         case .windowsUser, .windowsGroup: L("Windows keeps its password.")
         case .entraUser, .entraGroup: L("Microsoft Entra ID keeps its password.")
         case .external(let method): L("It signs in with \(method), not with a password kept on this server.")
@@ -59,7 +64,8 @@ enum UserAccessText {
 
     /// Why the access of an account cannot be changed here, nil when it can.
     static func accessRefusal(_ account: AccountInfo) -> String? {
-        account.kind == .role ? L("What a role may do reaches everybody in it. Only users are changed here.") : nil
+        if account.hasEmptyHost { return emptyHost }
+        return account.kind == .role ? L("What a role may do reaches everybody in it. Only users are changed here.") : nil
     }
 
     /// The predefined roles of PostgreSQL that lead out of the database

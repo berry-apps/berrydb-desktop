@@ -146,6 +146,10 @@ struct UserAccessModelTests {
         #expect(UserAccessText.dropRefusal(AccountInfo(AccountName("sa"), isPermanent: true)) == "The server keeps this account.")
         #expect(UserAccessText.dropRefusal(AccountInfo(AccountName("app", database: "shop")))
             == "It exists only in the database “shop”.")
+        let emptyHost = AccountInfo(AccountName("app", host: ""))
+        #expect(UserAccessText.dropRefusal(emptyHost) == UserAccessText.emptyHost)
+        #expect(UserAccessText.passwordRefusal(emptyHost) == UserAccessText.emptyHost)
+        #expect(UserAccessText.accessRefusal(emptyHost) == UserAccessText.emptyHost)
     }
 
     @Test func aDeniedColumnIsSaid() {

@@ -73,6 +73,10 @@ extension MySQLDialect: AccessChanging {
 
     public func proposal(for request: AccessRequest, basis: AccessChangeBasis, scope: AccessScope) -> AccessProposal {
         var proposal = AccessProposal()
+        guard !request.account.hasEmptyHost else {
+            proposal.refusal = .hostIsEmpty
+            return proposal
+        }
         let account = request.account.name, database = request.place.database ?? ""
         let own = basis.grants.filter { $0.holder == account && $0.kind != .owned }
         // The texts of grants that name this database alone. A wider pattern
@@ -100,7 +104,7 @@ extension MySQLDialect: AccessChanging {
         let held = Set(named.filter { $0.kind == .granted }.flatMap(\.privileges))
         guard !lifted.isEmpty || !held.isSuperset(of: words) else { return proposal }
         proposal.edits.append(AccessEdit(
-            "GRANT \(words.joined(separator: ", ")) ON \(quoteIdentifier(text)).* TO \(exactText(account))",
+            "GRANT \(words.joined(separator: ", ")) ON \(quoteIdentifier(text)).* TO \(quotedUserAt(account.name, account.host))",
             gives: [AccessGrant(account, words, on: AccessObject(.database, database: text))], takes: lifted
         ))
         return proposal
@@ -111,7 +115,7 @@ extension MySQLDialect: AccessChanging {
         into proposal: inout AccessProposal
     ) {
         guard request.preset != .readWrite else { return }
-        let account = exactText(request.account.name), database = request.place.database ?? ""
+        let account = quotedUserAt(request.account.name.name, request.account.name.host), database = request.place.database ?? ""
         func taken(_ grant: AccessGrant) -> AccessGrant? {
             guard grant.kind == .granted else { return nil }
             var part = grant

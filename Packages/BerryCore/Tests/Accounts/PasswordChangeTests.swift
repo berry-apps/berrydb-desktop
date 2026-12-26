@@ -163,22 +163,36 @@ struct PasswordChangeTests {
         #expect(try await statement(plugin: "x' BY", needsCurrent: .null, isOwn: false) == "ALTER USER `app`@`10.%` IDENTIFIED BY 'n'")
     }
 
-    /// An empty host is an account of its own, not the one at `%`.
     @Test func mariaDBGetsAHashUnlessItChecksPasswords() async throws {
         func statement(plugin: String, validates: Bool) async throws -> String? {
             let row = ActivityRows(columns: ["plugin", "needs_current"], rows: [[.text(plugin), .null]])
             let found = ActivityRows(columns: ["found"], rows: [[.int(validates ? 1 : 0)]])
             let catalog = Catalog([("FROM mysql.user", row), ("PASSWORD VALIDATION", found)])
-            let account = AccountInfo(AccountName("app", host: ""))
+            let account = AccountInfo(AccountName("app", host: "10.%"))
             let scope = AccessScope(reader: AccountName("me", host: "%"), product: .mariadb)
             let method = try await MySQLDialect().passwordMethod(for: account, isOwn: true, catalog, scope: scope)
             return MySQLDialect().passwordStatement(for: account, password: "pencil", current: nil, method: method, scope: scope)
         }
-        let hash = "SET PASSWORD FOR `app`@'' = '*7614BE58636C810A9D8970A50B3B2A78450413E4'"
+        let hash = "SET PASSWORD FOR `app`@`10.%` = '*7614BE58636C810A9D8970A50B3B2A78450413E4'"
         #expect(try await statement(plugin: "mysql_native_password", validates: false) == hash)
         #expect(try await statement(plugin: "", validates: false) == hash)
-        #expect(try await statement(plugin: "mysql_native_password", validates: true) == "SET PASSWORD FOR `app`@'' = PASSWORD('pencil')")
-        #expect(try await statement(plugin: "ed25519", validates: false) == "SET PASSWORD FOR `app`@'' = PASSWORD('pencil')")
+        #expect(try await statement(plugin: "mysql_native_password", validates: true) == "SET PASSWORD FOR `app`@`10.%` = PASSWORD('pencil')")
+        #expect(try await statement(plugin: "ed25519", validates: false) == "SET PASSWORD FOR `app`@`10.%` = PASSWORD('pencil')")
+    }
+
+    /// The server may read an empty host as every host, so nothing is made
+    /// for the account that has one.
+    @Test func anAccountWithAnEmptyHostGetsNoStatement() {
+        let account = AccountInfo(AccountName("app", host: "")), dialect = MySQLDialect()
+        for product in [AccessScope.Product.mariadb, .mysql(matchesWildcards: true)] {
+            let scope = AccessScope(reader: AccountName("me", host: "%"), product: product)
+            for value in [PasswordMethod.Value.plain, .nativeHash] {
+                #expect(dialect.passwordStatement(for: account, password: "n", current: nil, method: PasswordMethod(value), scope: scope) == nil)
+            }
+        }
+        #expect(dialect.dropStatement(for: account) == nil)
+        #expect(!AccountInfo(AccountName("staff", host: ""), kind: .role).hasEmptyHost)
+        #expect(!AccountInfo(AccountName("app")).hasEmptyHost)
     }
 
     @Test func sqlServerNamesTheOldPasswordOnlyWhereItHasTo() async throws {

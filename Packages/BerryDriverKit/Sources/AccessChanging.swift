@@ -149,6 +149,8 @@ public struct AccessProposal: Sendable {
         case ownsDatabase
         /// The database has a user of the login's name that is not its user.
         case nameIsTaken(String)
+        /// See `AccountInfo.hasEmptyHost`.
+        case hostIsEmpty
     }
 
     public var edits: [AccessEdit] = []

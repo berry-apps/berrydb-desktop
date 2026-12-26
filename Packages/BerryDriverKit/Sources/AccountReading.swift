@@ -84,6 +84,15 @@ public struct AccountInfo: Sendable, Hashable, Identifiable {
     }
 }
 
+extension AccountInfo {
+    /// An account of MySQL or MariaDB whose host is the empty text. It is not
+    /// the one at `%`, but a server may read `'app'@''` as that: whether it
+    /// does is not documented for `DROP USER`, `SET PASSWORD` and `REVOKE`, so
+    /// no statement is made for one. A role of MariaDB has no host and is
+    /// named without.
+    public var hasEmptyHost: Bool { kind != .role && !name.isEveryone && name.host?.isEmpty == true }
+}
+
 /// `member` holds `role`.
 public struct RoleMembership: Sendable, Hashable {
     public var member: AccountName
@@ -343,8 +352,8 @@ public protocol AccountReading: SQLDialect {
     /// and, on SQL Server, of its database user.
     func statements(for memberships: [RoleMembership]) -> [String]
     /// The statement that drops `account`, or nil for one that this
-    /// statement cannot name: an account of a single database, or one the
-    /// server keeps.
+    /// statement cannot name: an account of a single database, one the server
+    /// keeps, or one with an empty host.
     func dropStatement(for account: AccountInfo) -> String?
 }
 

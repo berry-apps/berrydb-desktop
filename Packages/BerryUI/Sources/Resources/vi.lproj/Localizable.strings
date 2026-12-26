@@ -1565,6 +1565,7 @@
 "Not included: access through Windows and Entra groups, row-level security, and permissions on endpoints, types, assemblies, certificates and keys." = "Không gồm: truy cập qua nhóm Windows và Entra, bảo mật theo dòng, và quyền trên endpoint, kiểu, assembly, chứng chỉ và khóa.";
 "The server keeps this account." = "Server luôn giữ tài khoản này.";
 "You are signed in with this account." = "Kết nối này đang đăng nhập bằng chính tài khoản này.";
+"Its host is empty, which the server may take for the account of this name at every host. It is not changed or dropped here, so that no other account is." = "Host của tài khoản này để trống, và server có thể hiểu đó là tài khoản cùng tên dùng cho mọi host. Tài khoản không được sửa hay xóa tại đây để tránh ảnh hưởng tới tài khoản khác.";
 "It exists only in the database “%@”." = "Chỉ tồn tại trong cơ sở dữ liệu “%@”.";
 "Reaches the files or programs of the server, which can be used to become a superuser." = "Dùng được tệp hoặc chương trình của server, từ đó có thể trở thành superuser.";
 "Also a role for others" = "Cũng là vai trò của tài khoản khác";

@@ -67,6 +67,7 @@ enum AccessChangeText {
             return [Line(L("“\(account)” owns this database, so it has every right in it. Nothing can be added or taken away."), .stop)]
         case .nameIsTaken(let name):
             return [Line(L("The database already has a user named “\(name)” that does not belong to this login. Connect that user to the login first, or drop it."), .stop)]
+        case .hostIsEmpty: return [Line(UserAccessText.emptyHost, .stop)]
         case nil: break
         }
         guard proposal.missing.isEmpty else {
