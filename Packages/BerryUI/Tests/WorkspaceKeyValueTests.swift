@@ -338,7 +338,9 @@ struct WorkspaceKeyValueTests {
             (["SELECT 2", "MULTI", "SET a", "EXEC", "SELECT 3"], 3),
             (["MULTI", "SELECT 5", "DISCARD"], 3),
             (["MULTI", "SELECT 5", "SELECT 9999", "EXEC"], 5),
-            (["MULTI", "SELECT 6", "SET a", "EXEC"], 5),
+            // The console lets a read through behind SELECT, and the server
+            // refuses this one for its missing key, so EXEC does nothing.
+            (["MULTI", "SELECT 6", "GET", "EXEC"], 5),
         ]
         for ending in endings {
             for line in ending.lines { await run(line, in: console) }
@@ -346,7 +348,9 @@ struct WorkspaceKeyValueTests {
             await run("CLIENT INFO", in: console)
             let info = console.entries.last?.reply.text ?? ""
             #expect(info.contains(" db=\(ending.database) "), "\(info)")
-            #expect(info.contains(" multi=-1 "), "\(info)")
+            // `x` stands for an open transaction. The number behind `multi=`
+            // is -1 without one before Valkey 9 and 0 since.
+            #expect(info.contains(" flags=N "), "\(info)")
         }
         vm.disconnect()
     }

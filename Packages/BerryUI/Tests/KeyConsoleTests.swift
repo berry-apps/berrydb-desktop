@@ -141,7 +141,7 @@ struct KeyConsoleTests {
 
     /// The lines behind it were written for what the transaction does.
     @Test func aTransactionThatWasNotCarriedOutStopsTheLinesBehindIt() async {
-        let console = makeConsole()
+        let console = makeConsole(GateTestPrompter(.approve))
         server.answer("INCR k", .status("QUEUED"))
         server.answer("EXEC", .null)
         await run("WATCH k\nMULTI\nINCR k\nEXEC\nDEL lock", in: console)
