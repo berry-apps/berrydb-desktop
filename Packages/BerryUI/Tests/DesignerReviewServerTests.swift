@@ -1,3 +1,4 @@
+import BerryDiagram
 import BerryDriverKit
 import BerryDriverMySQL
 import BerryDriverTestKit
@@ -80,6 +81,40 @@ struct DesignerReviewServerTests {
             #expect(review.error?.contains("berry_no_such_type") == true)
             guard case .table(let state)? = workspace.activeTab else { Issue.record("no grid"); return }
             #expect(state.object.name == "purchases")
+        }
+    }
+
+    /// What ran leaves the plan of the diagram, and the rest stays in it for
+    /// the names that the server has by now.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aPlanThatFailsHalfwayKeepsTheRest(server: TestServer) async throws {
+        try await withWorkspace(server) { workspace, _ in
+            let orders = try #require(workspace.objects.first { $0.name == "orders" })
+            workspace.openDiagram(.schema(orders.database, name: "review", catalog: orders.catalog))
+            guard case .diagram(let state)? = workspace.activeTab else { Issue.record("no diagram"); return }
+            try await waitUntil { state.reading != nil }
+            @MainActor func card(_ name: String) -> DiagramNodeID? { state.reading?.model.tables.first { $0.ref.name == name }?.id }
+
+            await workspace.plan(.renameTable(try #require(card("orders"))), on: state)?.value
+            guard case .table(let table)? = state.schemaForm else { Issue.record("no form"); return }
+            table.design.name = "purchases"
+            table.save()
+            await workspace.plan(.addColumn(try #require(card("customers"))), on: state)?.value
+            guard case .column(let column)? = state.schemaForm else { Issue.record("no form"); return }
+            column.column.name = "x"
+            column.column.type = "berry_no_such_type"
+            column.save()
+            let edits = workspace.plannedSchema(in: state.subject.catalog)
+            await workspace.reviewPlannedSchema(on: state)
+            let review = try #require(state.schemaReview, "\(edits.failure ?? "no review")")
+            await review.commit()?.value
+
+            #expect(review.error?.contains("berry_no_such_type") == true)
+            #expect(review.isPartlyApplied && !review.canCommit)
+            #expect(edits.tables.map(\.name) == ["customers"])
+            #expect(edits.tables.flatMap(\.edits).map(\.name) == ["x"])
+            try await waitUntil { card("purchases") != nil }
+            #expect(card("purchases") != nil && card("orders") == nil)
         }
     }
 

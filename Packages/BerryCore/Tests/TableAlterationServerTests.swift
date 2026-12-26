@@ -1169,7 +1169,8 @@ extension SQLServerColumnChangeTests {
 extension AlterationFixture {
     /// `usr` with a row, an index and a key from `orders`; then in one go
     /// `usr` becomes `users`, `orders` gets a column, and two new tables refer
-    /// to each other and to `users`. All names begin with `prefix`.
+    /// to each other and to `users`. At the end one of them goes again. All
+    /// names begin with `prefix`.
     fileprivate func expectDesignIsApplied(prefix: String, database: String?, integer: String, isUndone: Bool) async throws {
         func ref(_ name: String) -> TableRef { TableRef(database: database, name: prefix + name) }
         let usr = try await design(ref("usr")), orders = try await design(ref("orders"))
@@ -1222,8 +1223,18 @@ extension AlterationFixture {
             try await alteration([users, edited, new("late", [])]).apply(on: session)
         }
         #expect(refused is TableChangedError || refused is DriverError)
-        let known = try await session.connection.introspector.objects(in: database)
-        #expect(!known.contains { $0.name == prefix + "late" })
+
+        // A table goes, with the keys to it that the others have.
+        var found: [TableDesign] = []
+        for name in ["users", "orders", "teams", "members"] { found.append(try await design(ref(name))) }
+        let all = SchemaDesign(tables: found)
+        let without = all.removing(table: found[2].id, of: all)
+        try await TableAlteration(original: all, edited: without, driver: driver).apply(on: session)
+        #expect(try await design(ref("orders")).foreignKeys.map(\.referencedTable) == [prefix + "users"])
+        #expect(try await design(ref("members")).foreignKeys.map(\.referencedTable) == [prefix + "members"])
+        let known = Set(try await session.connection.introspector.objects(in: database).map(\.name))
+        #expect(known.contains(prefix + "users"))
+        #expect(!known.contains(prefix + "late") && !known.contains(prefix + "teams"))
     }
 
     /// The tables `expectDesignIsApplied` starts with.

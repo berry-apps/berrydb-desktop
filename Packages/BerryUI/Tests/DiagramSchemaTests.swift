@@ -40,7 +40,7 @@ struct DiagramSchemaTests {
 
     /// A database with `orders`, which refers to `customers`, and `notes`,
     /// with the diagram of all.
-    private func withShop(isReadOnly: Bool = false, _ body: (Shop) async throws -> Void) async throws {
+    private func withShop(isReadOnly: Bool = false, isProduction: Bool = false, _ body: (Shop) async throws -> Void) async throws {
         DriverRegistry.register(SQLiteDriver.self)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-diagram-edit-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -59,6 +59,7 @@ struct DiagramSchemaTests {
         let workspace = try WorkspaceViewModel(storePath: folder.appendingPathComponent("store.sqlite").path)
         var profile = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: database)
         profile.isReadOnly = isReadOnly
+        if isProduction { profile.environment = .production }
         workspace.save(profile: profile, secrets: ConnectionSecrets())
         await workspace.connect(profile: profile)
         let session = try #require(workspace.session, "\(workspace.errorMessage ?? "no session")")
@@ -120,6 +121,9 @@ struct DiagramSchemaTests {
             await review.commit()?.value
             #expect(review.error == nil)
             #expect(try await shop.columns(of: "memos") == [.text("id"), .text("body")])
+            try await waitUntil { !shownColumns(of: Self.id("memos"), on: shop.state).isEmpty }
+            #expect(shownColumns(of: Self.id("memos"), on: shop.state) == ["id", "body"])
+            #expect(shownColumns(of: Self.notes, on: shop.state).isEmpty)
         }
     }
 
@@ -174,7 +178,97 @@ struct DiagramSchemaTests {
         }
     }
 
+    /// The file has what the review shows, and nothing ran for it.
+    @Test func thePlanIsSavedAsAFile() async throws {
+        try await withShop { shop in
+            try await planColumn("note", in: shop)
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            let review = try #require(shop.state.schemaReview, "\(shop.edits.failure ?? "no review")")
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-plan-\(UUID().uuidString).sql")
+            defer { try? FileManager.default.removeItem(at: file) }
+            review.save { _ in file.deletingLastPathComponent().appendingPathComponent("no such folder/plan.sql") }
+            #expect(review.fileError != nil)
+            review.save { _ in file }
+            #expect(review.fileError == nil)
+            #expect(try String(contentsOf: file, encoding: .utf8) == review.script + "\n")
+            #expect(review.script.contains("ADD COLUMN"))
+            #expect(try await shop.columns(of: "orders") == [.text("id"), .text("customer_id")])
+            #expect(shop.edits.hasEdits)
+
+            // A designer has one table, and its review no file.
+            let draft = try #require(shop.edits.draftOf(TableRef(name: "orders")))
+            let designer = try #require(shop.workspace.reviewAlteration(original: draft.original, edited: draft.design) {})
+            #expect(designer.fileName == nil)
+        }
+    }
+
     // MARK: What stops it
+
+    /// The question of the designer, once for the whole plan.
+    @Test func aProtectedConnectionAsksAsForTheDesigner() async throws {
+        try await withShop(isProduction: true) { shop in
+            try await planColumn("note", in: shop)
+            try await planColumn("remark", in: shop)
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            let review = try #require(shop.state.schemaReview, "\(shop.edits.failure ?? "no review")")
+            let draft = try #require(shop.edits.draftOf(TableRef(name: "orders")))
+            let designer = try #require(shop.workspace.reviewAlteration(original: draft.original, edited: draft.design) {})
+            #expect(review.level == designer.level)
+            #expect(review.question != nil && review.question == designer.question)
+            let name = try #require(review.expectedName)
+            #expect(name == designer.expectedName)
+
+            #expect(!review.canCommit)
+            #expect(review.commit() == nil)
+            #expect(try await shop.columns(of: "orders") == [.text("id"), .text("customer_id")])
+            review.typedName = name
+            await review.commit()?.value
+            #expect(review.error == nil)
+            #expect(try await shop.columns(of: "orders").suffix(2) == [.text("note"), .text("remark")])
+        }
+    }
+
+    /// SQLite adds no key to a table that is there.
+    @Test func anEditTheEngineCannotMakeHoldsTheReviewBack() async throws {
+        try await withShop { shop in
+            try await planColumn("note", in: shop)
+            await shop.perform(.addKey(from: Self.notes, column: "id", to: Self.customers, referencedColumn: "id"))
+            guard case .key(let form)? = shop.state.schemaForm else { Issue.record("no form"); return }
+            await form.loadParent()
+            #expect(form.canSave)
+            form.save()
+            let planned = try #require(shop.edits.tables.first { $0.name == "notes" })
+            #expect(planned.blocked.map(\.reason) == [.foreignKeyAdded])
+            #expect(SchemaChangesBar.reason(in: shop.edits.tables, of: shop.edits) != nil)
+            // Also for the column, which could be added by itself.
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            #expect(shop.state.schemaReview == nil)
+            #expect(try await shop.columns(of: "orders") == [.text("id"), .text("customer_id")])
+
+            shop.edits.undo()
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            #expect(shop.state.schemaReview != nil)
+        }
+    }
+
+    /// Between the review and its Commit.
+    @Test func aTableThatChangesBehindTheReviewStopsIt() async throws {
+        try await withShop { shop in
+            try await planColumn("note", in: shop)
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            let review = try #require(shop.state.schemaReview, "\(shop.edits.failure ?? "no review")")
+            try await shop.run("ALTER TABLE orders ADD COLUMN theirs TEXT")
+            await review.commit()?.value
+            #expect(review.error?.contains("orders") == true && review.error?.contains("nothing was applied") == true)
+            #expect(!review.isPartlyApplied)
+            #expect(try await shop.columns(of: "orders").last == .text("theirs"))
+            #expect(shop.edits.tables.flatMap(\.edits).map(\.name) == ["note"])
+
+            shop.state.schemaReview = nil
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            #expect(shop.state.schemaReview == nil && shop.edits.conflicts.map(\.name) == ["orders"])
+        }
+    }
 
     @Test func aTableThatChangedMeanwhileIsShownBeforeTheReview() async throws {
         try await withShop { shop in

@@ -63,7 +63,7 @@ struct DiagramPictures {
     }
 
     /// What is planned on the diagram and in its list, what holds it back,
-    /// and the three forms.
+    /// the three forms, the review, and a connection that is read-only.
     @Test func planned() async throws {
         try await withSample { vm in
             let state = try await diagram(of: "orders", in: vm)
@@ -73,6 +73,11 @@ struct DiagramPictures {
                 state.show(vm.plan(for: state))
                 try await ViewSnapshot.write(name, size: size, settle: .milliseconds(700), WorkspaceDiagramTab(viewModel: vm, state: state))
             }
+            await vm.plan(.newTable, on: state)?.value
+            guard case .table(let table)? = state.schemaForm else { Issue.record("no form"); return }
+            table.design.name = "orders"
+            try await ViewSnapshot.write("diagram-form-table", size: CGSize(width: 460, height: 260), SchemaFormSheet(form: .table(table)))
+            state.schemaForm = nil
             await vm.plan(.addColumn(id("orders")), on: state)?.value
             guard case .column(let column)? = state.schemaForm else { Issue.record("no form"); return }
             column.column.name = "note"
@@ -86,6 +91,15 @@ struct DiagramPictures {
             state.schemaForm = nil
             try await write("diagram-planned")
             try await write("diagram-planned-narrow", size: CGSize(width: 700, height: 520))
+            await vm.reviewPlannedSchema(on: state)
+            let review = try #require(state.schemaReview, "\(edits.failure ?? "no review")")
+            try await ViewSnapshot.write("diagram-planned-review", size: CGSize(width: 720, height: 520), ReviewChangesSheet(model: review))
+            state.schemaReview = nil
+            let refused = DiagramSchemaEditing(perform: { _ in }, refusal: ReadOnlyText.reason, steps: DiagramUndo(state: state, edits: nil))
+            try await ViewSnapshot.write(
+                "diagram-read-only", size: CGSize(width: 1100, height: 620), settle: .milliseconds(400),
+                DiagramTabView(state: state, objects: vm.objects, isConnectionLost: false, schema: refused, onTable: { _, _ in })
+            )
 
             await vm.plan(.removeTable(id("customers")), on: state)?.value
             try await write("diagram-planned-removal")

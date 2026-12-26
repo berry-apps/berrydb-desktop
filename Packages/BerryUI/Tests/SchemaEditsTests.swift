@@ -161,6 +161,42 @@ struct SchemaEditsTests {
         #expect(!edits.hasEdits)
     }
 
+    /// The server's version of the table counts, and undo brings the plan back.
+    @Test func aPlanThatIsGivenUpLeavesTheLaterReading() {
+        let edits = emptyPlan()
+        let draft = edits.take(table("t"))
+        addColumn("mine", to: draft, in: edits)
+        edits.restart(draft, from: table("t", ["id", "name", "theirs"]))
+        #expect(!edits.hasEdits)
+        #expect(draft.design.columns.map(\.name) == ["id", "name", "theirs"])
+        edits.undo()
+        #expect(draft.design.columns.map(\.name) == ["id", "name", "theirs", "mine"])
+    }
+
+    /// The parent was renamed by statements that ran, in a designer or as the
+    /// first part of a plan.
+    @Test func plannedKeysFollowARenameThatRan() {
+        let edits = emptyPlan()
+        let orders = edits.take(table("orders", ["id", "customer_id"]))
+        let invoices = edits.take(table("invoices", ["id", "customer_id"], referring: "customers"))
+        edits.change { edited, _ in
+            edited.tables[0].foreignKeys = [ForeignKeyDesign(column: "customer_id", referencedTable: "customers", referencedColumn: "id")]
+        }
+        addColumn("note", to: invoices, in: edits)
+        edits.follow([
+            .renameTable(TableRef(name: "customers"), to: "clients"), .renameColumn(TableRef(name: "clients"), from: "id", to: "number"),
+        ])
+        #expect(orders.design.foreignKeys.map(\.referencedTable) == ["clients"])
+        #expect(orders.design.foreignKeys.first?.referencedColumn == "number")
+        // One that was read is read again with the names it has by now.
+        #expect(invoices.design.foreignKeys == invoices.original.foreignKeys)
+        edits.undo()
+        edits.undo()
+        #expect(!edits.hasEdits)
+        edits.redo()
+        #expect(orders.design.foreignKeys.map(\.referencedTable) == ["clients"])
+    }
+
     @Test func aTableThatWasMadeMeanwhileIsEditedFromThen() {
         let edits = emptyPlan()
         let new = table("made", ["id", "name"])
