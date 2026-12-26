@@ -7,7 +7,8 @@ import Foundation
 /// the dialect's `stringLiteral`, the escaping every other generated
 /// statement uses. A time is written as a grid edit sends it, since how a
 /// server reads another form can depend on the session: without a zone it is
-/// one of the zone the column is shown in. `contains` and `startsWith` match
+/// one of the zone the column is shown in. One that the cell input refuses is
+/// refused here as well (`refusal(of:input:)`). `contains` and `startsWith` match
 /// the typed value as text: the dialect's `likePattern` escapes its wildcards.
 /// Anything more expressive (OR, functions, subqueries, a pattern with
 /// wildcards) still uses the raw WHERE field, which stays the source of
@@ -32,6 +33,16 @@ public enum FilterBuilder {
             default: true
             }
         }
+
+        fileprivate var matchesText: Bool { self == .contains || self == .startsWith }
+
+        /// The operators for a column. The text of a moment is in UTC in the
+        /// grid and in the time zone of the session on the server, so one that
+        /// matches the text would match another one than is shown.
+        public static func offered(for input: ColumnInput?) -> [Operator] {
+            guard case .temporal(let column)? = input?.input, column.clock == .moment else { return allCases }
+            return allCases.filter { !$0.matchesText }
+        }
     }
 
     public struct Condition: Identifiable, Sendable, Equatable {
@@ -48,9 +59,26 @@ public enum FilterBuilder {
         }
     }
 
+    /// Why the value of `condition` cannot be compared with a column of days
+    /// or times, nil when it can. A server may read a text in no known form as
+    /// another time, and one with more digits than the column keeps is never
+    /// equal to a stored one.
+    public static func refusal(of condition: Condition, input: ColumnInput?) -> CellInput.Refusal? {
+        guard condition.op.needsValue, !condition.op.matchesText, !condition.value.isEmpty,
+              let entry = input?.input, case .temporal = entry
+        else { return nil }
+        do {
+            _ = try entry.sent(condition.value)
+            return nil
+        } catch {
+            return error
+        }
+    }
+
     /// Render one condition, or nil when it can't form a valid predicate
-    /// (no column, or a value operator with an empty value). `input` is how
-    /// the column is entered, nil when its type is not known.
+    /// (no column, a value operator with an empty value, or a value that is
+    /// refused). `input` is how the column is entered, nil when its type is
+    /// not known.
     public static func render(_ condition: Condition, dialect: any SQLDialect, input: ColumnInput? = nil) -> String? {
         let column = condition.column.trimmingCharacters(in: .whitespaces)
         guard !column.isEmpty else { return nil }
@@ -60,7 +88,7 @@ public enum FilterBuilder {
         case .isNull: return "\(ident) IS NULL"
         case .isNotNull: return "\(ident) IS NOT NULL"
         default:
-            guard !condition.value.isEmpty else { return nil }
+            guard !condition.value.isEmpty, refusal(of: condition, input: input) == nil else { return nil }
             let value = condition.value
             let written = literal(of: value, dialect: dialect, input: input)
             switch condition.op {
@@ -77,12 +105,10 @@ public enum FilterBuilder {
         }
     }
 
-    /// What is in no form of a time that is known here, such as PostgreSQL's
-    /// `yesterday`, is left to the server.
     private static func literal(of value: String, dialect: any SQLDialect, input: ColumnInput?) -> String {
-        guard let input, case .temporal(let column) = input.input, column.clock != nil,
-              let sent = try? input.input.sent(value)
-        else { return dialect.stringLiteral(value) }
+        guard let input, case .temporal = input.input, let sent = try? input.input.sent(value) else {
+            return dialect.stringLiteral(value)
+        }
         return dialect.literalWriter(to: input.type)(.text(sent))
     }
 

@@ -196,14 +196,7 @@ final class CellInputModel {
 
     var note: String? {
         guard case .temporal(let column) = input else { return nil }
-        return switch column.clock {
-        case nil: L("Year, month and day, such as 2025-01-31")
-        case .local where !column.hasDay: L("Hours, minutes and seconds, such as 14:30:00")
-        case .local: L("Without a time zone")
-        case .moment: L("With a time zone. Times are shown and entered in UTC; add an offset such as +07:00 for another one.")
-        case .connection: L("Stored with a time zone. Times are in the time zone of the connection.")
-        case .offset: L("With a time zone, written as an offset such as +07:00. A time without one is in UTC.")
-        }
+        return column.note
     }
 
     /// The keys for what else a click does (`CellInputPopover.handle`).
@@ -216,6 +209,20 @@ final class CellInputModel {
         if let defaultName { keys.append("⌃⌘U " + defaultName) }
         // A key stays on the line of what it does.
         return keys.isEmpty ? nil : keys.map { $0.replacingOccurrences(of: " ", with: "\u{A0}") }.joined(separator: "   ")
+    }
+}
+
+extension TemporalColumn {
+    /// The form of a value, and the zone a time is read in.
+    var note: String {
+        switch clock {
+        case nil: L("Year, month and day, such as 2025-01-31")
+        case .local where !hasDay: L("Hours, minutes and seconds, such as 14:30:00")
+        case .local: L("Without a time zone")
+        case .moment: L("With a time zone. Times are shown and entered in UTC; add an offset such as +07:00 for another one.")
+        case .connection: L("Stored with a time zone. Times are in the time zone of the connection.")
+        case .offset: L("With a time zone, written as an offset such as +07:00. A time without one is in UTC.")
+        }
     }
 }
 

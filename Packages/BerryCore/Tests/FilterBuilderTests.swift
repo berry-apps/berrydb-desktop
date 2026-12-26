@@ -47,10 +47,42 @@ struct FilterBuilderTests {
         #expect(render("2024-03-04T10:00:00.500", local, .postgres, postgres) == "\"at\" < '2024-03-04T10:00:00.5'")
         let offset = render("2024-03-04 10:00:00-03:30", "datetimeoffset(7)", .sqlserver, sqlServer)
         #expect(offset?.hasSuffix("'2024-03-04T10:00:00-03:30'") == true)
-        // In a form that only the server knows, and no time at all.
-        #expect(render("yesterday", moment, .postgres, postgres) == "\"at\" < 'yesterday'")
-        #expect(render("2024-3-4", "date", .postgres, postgres) == "\"at\" < '2024-3-4'")
+        #expect(render("2024-3-4", "date", .postgres, postgres) == "\"at\" < '2024-03-04'")
         #expect(render("007", "integer", .postgres, postgres) == "\"at\" < '007'")
+    }
+
+    /// The end of a day is often written with more digits than the column
+    /// keeps. SQL Server read such a text by the language of the login, and
+    /// MySQL in the time zone of the session.
+    @Test func aTimeTheInputRefusesIsNotSent() {
+        let cases: [(value: String, type: String, driver: DriverID, refusal: CellInput.Refusal)] = [
+            ("2024-03-04 23:59:59", "smalldatetime", .sqlserver, .tooPreciseForMinutes),
+            ("2024-03-04 23:59:59.999", "datetime", .sqlserver, .betweenTicks),
+            ("2024-03-04 23:59:59.999", "timestamp", .mysql, .tooPrecise(0)),
+            ("2039-01-01", "timestamp", .mysql, .outOfRange("1970-01-02", "2038-01-18")),
+            ("yesterday", "timestamp with time zone", .postgres, .notTemporal(example: "2025-01-31 14:30:00+07:00")),
+        ]
+        for (value, type, driver, refusal) in cases {
+            let input = ColumnInput(catalogType: type, driver: driver, isNullable: true)
+            let typed = condition("at", .lessOrEqual, value)
+            #expect(FilterBuilder.refusal(of: typed, input: input) == refusal, "\(value)")
+            #expect(FilterBuilder.render(typed, dialect: dialect, input: input) == nil, "\(value)")
+            #expect(FilterBuilder.refusal(of: condition("at", .contains, value), input: input) == nil)
+            #expect(FilterBuilder.refusal(of: condition("at", .isNull, value), input: input) == nil)
+            #expect(FilterBuilder.refusal(of: typed, input: nil) == nil)
+        }
+        let number = ColumnInput(catalogType: "integer", driver: .postgres, isNullable: true)
+        #expect(FilterBuilder.refusal(of: condition("n", .equals, "x"), input: number) == nil)
+    }
+
+    @Test func theTextOfAMomentIsNotMatched() {
+        func offers(_ type: String, _ driver: DriverID, inUTC: Bool = false) -> Bool {
+            let input = ColumnInput(catalogType: type, driver: driver, isNullable: true)
+            return FilterBuilder.Operator.offered(for: inUTC ? input.shownInUTC : input).contains(.contains)
+        }
+        #expect(!offers("timestamp with time zone", .postgres) && !offers("timestamp", .mysql, inUTC: true))
+        #expect(offers("timestamp", .mysql) && offers("datetime", .mysql, inUTC: true) && offers("text", .postgres))
+        #expect(FilterBuilder.Operator.offered(for: nil) == FilterBuilder.Operator.allCases)
     }
 
     /// The typed value matches as text: `%`, `_` and the escape character
