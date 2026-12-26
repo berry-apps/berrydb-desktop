@@ -223,6 +223,11 @@ final class KeyConsoleModel {
                 $0.listsKeys = ["KEYS", "SCAN", "RANDOMKEY", "CLUSTER GETKEYSINSLOT"].contains(command.info?.name ?? "")
             }
             return true
+        } catch let error as WriteNotApprovedError {
+            // Nothing was sent, so the connection is as it was, and DISCARD
+            // still ends its transaction.
+            set(id) { $0.outcome = .failed(error.localizedDescription) }
+            return false
         } catch {
             let lost = state
             forgetConnection()

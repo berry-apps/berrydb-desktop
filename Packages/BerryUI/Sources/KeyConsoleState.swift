@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import BerryKeyValueKit
 
@@ -141,11 +142,25 @@ struct KeyCommandStep {
     let command: KeyValueCommand
     /// Nil for a command that does the same wherever it runs.
     var prompt: String?
+    /// The commands in front of it that wait for EXEC; nil when they are not
+    /// known.
+    var waiting: [KeyValueCommand]? = []
 
     var operation: ClassifiedOperation {
         let operation = command.operation
         guard let prompt else { return operation }
         return ClassifiedOperation(effect: operation.effect, display: "\(prompt) \(operation.display)", typedName: operation.typedName)
+    }
+
+    /// EXEC is what makes the writes that wait for it, and they can have been
+    /// queued before read-only mode was turned on, so there it counts as one
+    /// of them. Elsewhere it asks nothing: each was asked about when it was
+    /// queued.
+    func classified(isReadOnly: Bool) -> ClassifiedOperation {
+        guard isReadOnly, command.info?.name == "EXEC" else { return operation }
+        guard let waiting else { return ClassifiedOperation(effect: .unknown, display: operation.display) }
+        let write = waiting.map(\.operation).first { ReadOnlyMode.refusal(of: [$0]) != nil }
+        return ClassifiedOperation(effect: write?.effect ?? operation.effect, display: operation.display)
     }
 }
 
@@ -157,7 +172,8 @@ extension KeyConsoleState {
         var steps: [KeyCommandStep] = []
         for command in commands {
             if planned.holdsBack(command), let unknown = planned.unknown { throw KeyConsoleModel.Refusal(message: unknown) }
-            steps.append(KeyCommandStep(command: command, prompt: planned.prompt))
+            let waiting: [KeyValueCommand]? = planned.isTransactionKnown ? planned.queued ?? [] : nil
+            steps.append(KeyCommandStep(command: command, prompt: planned.prompt, waiting: waiting))
             planned.follow(command, planned.answerWhenAllIsWell(to: command))
         }
         return steps

@@ -324,7 +324,7 @@ enum KeyValueWriteGate {
     static func write(
         _ change: KeyValueChangeSet, on session: KeyValueSession, authorization: WriteAuthorization
     ) async throws {
-        try spend(authorization, on: operations(for: change), session: session)
+        try spend(authorization, on: operations(for: change), session: session, under: policy(for: session))
         try await session.connection.write(change)
     }
 
@@ -334,9 +334,10 @@ enum KeyValueWriteGate {
     static func authorize(
         _ steps: [KeyCommandStep], on session: KeyValueSession, presenter: (any WritePrompter)?
     ) async -> WriteAuthorization? {
-        await ProtectionGate.authorize(
-            .classified(steps.map(\.operation), target: target(for: session)),
-            policy: policy(for: session), presenter: presenter
+        let current = policy(for: session)
+        let operations = steps.map { $0.classified(isReadOnly: current.protection.isReadOnly) }
+        return await ProtectionGate.authorize(
+            .classified(operations, target: target(for: session)), policy: current, presenter: presenter
         )
     }
 
@@ -345,14 +346,16 @@ enum KeyValueWriteGate {
         _ step: KeyCommandStep, through channel: any KeyValueChannel, of session: KeyValueSession,
         authorization: WriteAuthorization
     ) async throws -> KeyValueReply {
-        try spend(authorization, on: [step.operation], session: session)
+        let current = policy(for: session)
+        let operation = step.classified(isReadOnly: current.protection.isReadOnly)
+        try spend(authorization, on: [operation], session: session, under: current)
         return try await channel.send(step.command.arguments, waits: step.command.info?.waits ?? false)
     }
 
     private static func spend(
-        _ authorization: WriteAuthorization, on operations: [ClassifiedOperation], session: KeyValueSession
+        _ authorization: WriteAuthorization, on operations: [ClassifiedOperation], session: KeyValueSession,
+        under policy: ProtectionPolicy
     ) throws {
-        let policy = policy(for: session)
         for operation in operations {
             guard authorization.covers(operation, sessionID: session.id, policy: policy) else {
                 throw WriteNotApprovedError()

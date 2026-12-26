@@ -66,8 +66,12 @@ extension FakeKeyChannels {
     /// Through the gate the app uses, on a connection of its own.
     @MainActor
     func access(isProduction: Bool = false, prompter: (any WritePrompter)? = nil) -> KeyChannelAccess {
-        let session = GateTestSessions.keyValue(GateTestKeyValueConnection(), isProduction: isProduction)
-        return KeyChannelAccess(
+        access(on: GateTestSessions.keyValue(GateTestKeyValueConnection(), isProduction: isProduction), prompter: prompter)
+    }
+
+    @MainActor
+    func access(on session: KeyValueSession, prompter: (any WritePrompter)?) -> KeyChannelAccess {
+        KeyChannelAccess(
             open: { [self] database, _ in try open(database) },
             authorize: { await KeyValueWriteGate.authorize($0, on: session, presenter: prompter) },
             send: { try await KeyValueWriteGate.send($0, through: $1, of: session, authorization: $2) }
@@ -80,7 +84,7 @@ extension FakeKeyChannels {
 struct KeyConsoleTests {
     private let server = FakeKeyChannels()
 
-    private func console(isProduction: Bool = false, _ prompter: GateTestPrompter = GateTestPrompter(.decline)) -> KeyConsoleModel {
+    private func makeConsole(isProduction: Bool = false, _ prompter: GateTestPrompter = GateTestPrompter(.decline)) -> KeyConsoleModel {
         KeyConsoleModel(database: 0, access: server.access(isProduction: isProduction, prompter: prompter))
     }
 
@@ -91,7 +95,7 @@ struct KeyConsoleTests {
     }
 
     @Test func aReplyFollowsItsCommand() async {
-        let console = console()
+        let console = makeConsole()
         server.answer("GET k", .bytes("a b"))
         await run("GET k", in: console)
         #expect(console.entries.map(\.command) == ["GET k"])
@@ -105,7 +109,7 @@ struct KeyConsoleTests {
     }
 
     @Test func pastedLinesStopAtTheFirstError() async {
-        let console = console()
+        let console = makeConsole()
         server.answer("INCR k", .error("ERR value is not an integer"))
         await run("SET k v\n\nINCR k\r\nGET k\nSET l 1", in: console)
         #expect(server.sent == ["SET k v", "INCR k"])
@@ -116,7 +120,7 @@ struct KeyConsoleTests {
 
     @Test(arguments: ["GET k\nSET k \"v", "GET k\nSUBSCRIBE c", "HELLO 3 AUTH ann s3cret", "RESET", "QUIT"])
     func aLineThatCannotRunStopsAllOfThem(_ text: String) async {
-        let console = console()
+        let console = makeConsole()
         await run(text, in: console)
         #expect(console.problem?.contains("s3cret") == false)
         #expect(console.input == text)
@@ -129,7 +133,7 @@ struct KeyConsoleTests {
 
     @Test func aWriteOnProductionAsks() async {
         let declined = GateTestPrompter(.decline)
-        let console = console(isProduction: true, declined)
+        let console = makeConsole(isProduction: true, declined)
         await run("GET k", in: console)
         #expect(declined.prompts.isEmpty)
         for line in ["SET k v", "FROB k"] {
@@ -144,16 +148,16 @@ struct KeyConsoleTests {
     @Test(arguments: [true, false])
     func emptyingADatabaseIsTypedEverywhere(_ isProduction: Bool) async {
         let wrong = GateTestPrompter(.type("other"))
-        await run("FLUSHALL", in: console(isProduction: isProduction, wrong))
+        await run("FLUSHALL", in: makeConsole(isProduction: isProduction, wrong))
         #expect(wrong.levels == [.typedConfirm(objectName: GateTestSessions.connectionName, reason: .emptyDatabase)])
         #expect(server.sent.isEmpty)
-        await run("FLUSHDB", in: console(isProduction: isProduction, GateTestPrompter(.approve)))
+        await run("FLUSHDB", in: makeConsole(isProduction: isProduction, GateTestPrompter(.approve)))
         #expect(server.sent == ["FLUSHDB"])
     }
 
     @Test func thePromptShowsNoPassword() async {
         let prompter = GateTestPrompter(.approve)
-        let console = console(isProduction: true, prompter)
+        let console = makeConsole(isProduction: true, prompter)
         server.answer("CONFIG SET requirepass s3cret", .error("ERR s3cret is short"))
         await run("CONFIG SET requirepass s3cret", in: console)
         await run("GET k", in: console)
@@ -167,7 +171,7 @@ struct KeyConsoleTests {
     // MARK: The connection
 
     @Test func aCommandThatWaitsEndsWithStop() async throws {
-        let console = console(GateTestPrompter(.approve))
+        let console = makeConsole(GateTestPrompter(.approve))
         server.hold("BLPOP q 0")
         console.input = "SELECT 3\nBLPOP q 0\nGET k"
         console.run()
@@ -182,7 +186,7 @@ struct KeyConsoleTests {
     }
 
     @Test func aLostConnectionIsSaidAndNothingRepeated() async {
-        let console = console()
+        let console = makeConsole()
         await run("MULTI", in: console)
         #expect(console.isInTransaction)
         server.fail("INCR k", KeyValueConnectionError.lost)
@@ -198,7 +202,7 @@ struct KeyConsoleTests {
     }
 
     @Test func theDatabaseIsTheOneTheServerChose() async {
-        let console = console()
+        let console = makeConsole()
         await run("SELECT 2", in: console)
         #expect(console.database == 2)
         server.answer("SELECT 99", .error("ERR DB index is out of range"))
@@ -217,7 +221,7 @@ struct KeyConsoleTests {
     /// The server gives up a transaction when a line of it was refused, and
     /// what is typed next runs at once.
     @Test func aRefusedTransactionIsOver() async {
-        let console = console()
+        let console = makeConsole()
         server.answer("SET a", .error("ERR wrong number of arguments for 'set' command"))
         server.answer("EXEC", .error("EXECABORT Transaction discarded because of previous errors."))
         for line in ["MULTI", "SET a", "EXEC"] { await run(line, in: console) }
@@ -233,7 +237,7 @@ struct KeyConsoleTests {
     /// The question named the database that a queued SELECT was to choose.
     @Test func whatWasApprovedForOneDatabaseDoesNotRunOnAnother() async {
         let prompter = GateTestPrompter(.approve)
-        let console = console(prompter)
+        let console = makeConsole(prompter)
         server.answer("SELECT 5", .status("QUEUED"))
         server.answer("EXEC", .null)
         await run("MULTI\nSELECT 5\nEXEC\nFLUSHDB", in: console)
@@ -246,7 +250,7 @@ struct KeyConsoleTests {
     }
 
     @Test func nothingIsWrittenWhileTheStateIsNotKnown() async {
-        let console = console(GateTestPrompter(.approve))
+        let console = makeConsole(GateTestPrompter(.approve))
         server.answer("SET k v", .status("QUEUED"))
         server.answer("GET k", .status("QUEUED"))
         server.answer("EXEC", .error("NOPERM this user has no permissions to run the 'exec' command or its subcommand"))
@@ -269,7 +273,7 @@ struct KeyConsoleTests {
     /// The next connection is signed in as the settings say, which can be
     /// with more rights.
     @Test func aLostSignInIsSaid() async {
-        let console = console()
+        let console = makeConsole()
         await run("AUTH ann s3cret\nSELECT 2", in: console)
         server.fail("GET k", KeyValueConnectionError.lost)
         await run("GET k", in: console)
@@ -284,7 +288,7 @@ struct KeyConsoleTests {
 
     /// The connection can go after the server has run the commands.
     @Test func aLostExecIsNotSaidToHaveDoneNothing() async {
-        let console = console()
+        let console = makeConsole()
         server.fail("EXEC", KeyValueConnectionError.lost)
         await run("MULTI\nEXEC", in: console)
         let expected = L("Connection lost") + ". " + L("Whether the transaction was carried out is not known.")
@@ -294,7 +298,7 @@ struct KeyConsoleTests {
     // MARK: Typing
 
     @Test func theArrowsRecallEarlierLines() async {
-        let console = console()
+        let console = makeConsole()
         await run("GET a\nGET \"b c\"\nGET \"b c\"", in: console)
         console.input = "dra"
         #expect(!console.recall(1))
@@ -312,7 +316,7 @@ struct KeyConsoleTests {
     }
 
     @Test func aNameIsCompleted() throws {
-        let console = console()
+        let console = makeConsole()
         console.input = "GET k\nclient l"
         let first = try #require(console.suggestions.first)
         #expect(first.name == "CLIENT LIST")
@@ -326,7 +330,7 @@ struct KeyConsoleTests {
 
     /// The keys reach the field, and it leaves quotes as they are typed.
     @Test func theFieldTakesArrowsAndTab() async throws {
-        let console = console()
+        let console = makeConsole()
         await run("GET a", in: console)
         let host = NSHostingView(rootView: KeyConsoleView(model: console, listDatabase: 0, onOpenKey: { _ in }))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
@@ -334,7 +338,7 @@ struct KeyConsoleTests {
         window.contentView = host
         defer { window.contentView = nil }
         host.layoutSubtreeIfNeeded()
-        func editor(in view: NSView) -> NSTextView? {
+        @MainActor func editor(in view: NSView) -> NSTextView? {
             if let text = view as? NSTextView, text.isEditable { return text }
             if let field = view as? NSTextField, field.isEditable {
                 window.makeFirstResponder(field)
@@ -347,7 +351,7 @@ struct KeyConsoleTests {
         #expect(!text.isAutomaticQuoteSubstitutionEnabled)
         #expect(!text.isAutomaticDashSubstitutionEnabled)
         window.makeFirstResponder(text)
-        func press(_ character: Int, code: UInt16) throws {
+        @MainActor func press(_ character: Int, code: UInt16) throws {
             let characters = String(UnicodeScalar(character)!)
             window.sendEvent(try #require(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
@@ -387,7 +391,7 @@ struct KeyConsoleTests {
     }
 
     @Test func aLongReplyShowsItsStart() async {
-        let console = console()
+        let console = makeConsole()
         server.answer("LRANGE l 0 -1", .list((0..<100_000).map { .integer($0) }))
         await run("LRANGE l 0 -1", in: console)
         #expect(console.entries[0].lines.count == KeyConsoleModel.linesAtFirst)
