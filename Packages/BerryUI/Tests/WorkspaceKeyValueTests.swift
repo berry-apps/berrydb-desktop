@@ -169,25 +169,25 @@ struct WorkspaceKeyValueTests {
         let session = try #require(vm.keyValueSession)
         #expect(session.driverDisplayName == "Redis")
 
-        let key = "berry_ui_conf_\(UUID().uuidString.prefix(8))"
+        let key: KeyValueBytes = "berry_ui_conf_\(UUID().uuidString.prefix(8))"
         let writeError = await vm.writeKeyValue(.create(key: key, value: "hello", ttl: nil))
         #expect(writeError == nil)
 
         var found = false
         var cursor: String?
         repeat {
-            let page = try await vm.scanKeys(pattern: "\(key)*", cursor: cursor)
+            let page = try await vm.scanKeys(pattern: "\(key.display)*", cursor: cursor)
             if page.entries.contains(where: { $0.key == key && $0.type == .string }) { found = true }
             cursor = page.nextCursor
         } while cursor != nil
         #expect(found)
 
-        let value = try await vm.getKeyValue(key)
+        let value = try await vm.keyValuePage(key).value
         #expect(value == .string("hello"))
 
         let deleteError = await vm.writeKeyValue(.delete(key: key), presenter: nil)
         #expect(deleteError == nil)
-        let afterDelete = try await vm.getKeyValue(key)
+        let afterDelete = try await vm.keyValuePage(key).value
         #expect(afterDelete == .none)
 
         vm.disconnect()
@@ -212,24 +212,24 @@ struct WorkspaceKeyValueTests {
         let session = try #require(vm.keyValueSession)
         #expect(session.isProduction)
 
-        let key = "berry_ui_gate_\(UUID().uuidString.prefix(8))"
+        let key: KeyValueBytes = "berry_ui_gate_\(UUID().uuidString.prefix(8))"
         let set = KeyValueChangeSet.create(key: key, value: "hello", ttl: nil)
 
         let declinedSet = GateTestPrompter(.decline)
         #expect(await vm.writeKeyValue(set, presenter: declinedSet) != nil)
         #expect(declinedSet.levels == [.confirm(.writeOnProduction)])
-        #expect(try await vm.getKeyValue(key) == KeyValueValue.none)
+        #expect(try await vm.keyValuePage(key).value == KeyValueValue.none)
 
         #expect(await vm.writeKeyValue(set, presenter: GateTestPrompter(.approve)) == nil)
-        #expect(try await vm.getKeyValue(key) == .string("hello"))
+        #expect(try await vm.keyValuePage(key).value == .string("hello"))
 
         let declinedDelete = GateTestPrompter(.decline)
         #expect(await vm.writeKeyValue(.delete(key: key), presenter: declinedDelete) != nil)
-        #expect(declinedDelete.levels == [.typedConfirm(objectName: key, reason: .dropOnProduction)])
-        #expect(try await vm.getKeyValue(key) == .string("hello"))
+        #expect(declinedDelete.levels == [.typedConfirm(objectName: key.display, reason: .dropOnProduction)])
+        #expect(try await vm.keyValuePage(key).value == .string("hello"))
 
         #expect(await vm.writeKeyValue(.delete(key: key), presenter: GateTestPrompter(.approve)) == nil)
-        #expect(try await vm.getKeyValue(key) == KeyValueValue.none)
+        #expect(try await vm.keyValuePage(key).value == KeyValueValue.none)
 
         vm.disconnect()
     }
@@ -256,18 +256,18 @@ struct WorkspaceKeyValueTests {
         let session = try #require(vm.keyValueSession)
         #expect(session.database == 3)
 
-        let key = "berry_ui_db_switch_\(UUID().uuidString.prefix(8))"
+        let key: KeyValueBytes = "berry_ui_db_switch_\(UUID().uuidString.prefix(8))"
         let writeError = await vm.writeKeyValue(.create(key: key, value: "on-db-3", ttl: nil))
         #expect(writeError == nil)
 
         let switchError = await vm.selectKeyValueDatabase(4)
         #expect(switchError == nil)
-        let onOtherDB = try await vm.scanKeys(pattern: "\(key)*", cursor: nil)
+        let onOtherDB = try await vm.scanKeys(pattern: "\(key.display)*", cursor: nil)
         #expect(!onOtherDB.entries.contains(where: { $0.key == key }), "switching DB must change the live key space")
 
         let switchBackError = await vm.selectKeyValueDatabase(3)
         #expect(switchBackError == nil)
-        let backOnOriginalDB = try await vm.scanKeys(pattern: "\(key)*", cursor: nil)
+        let backOnOriginalDB = try await vm.scanKeys(pattern: "\(key.display)*", cursor: nil)
         #expect(backOnOriginalDB.entries.contains(where: { $0.key == key }))
 
         let deleteError = await vm.writeKeyValue(.delete(key: key), presenter: nil)
@@ -298,7 +298,7 @@ struct WorkspaceKeyValueTests {
             host: server.host, port: server.port, tlsMode: TLSMode.disable.rawValue
         ))
         #expect(vm.errorMessage == nil)
-        let key = "berry_ui_switch_\(UUID().uuidString.prefix(8))"
+        let key: KeyValueBytes = "berry_ui_switch_\(UUID().uuidString.prefix(8))"
         for database in [3, 4] {
             #expect(await vm.selectKeyValueDatabase(database) == nil)
             #expect(await vm.writeKeyValue(.create(key: key, value: "kept", ttl: 300), presenter: GateTestPrompter(.approve)) == nil)
@@ -309,8 +309,44 @@ struct WorkspaceKeyValueTests {
         #expect(await vm.writeKeyValue(.delete(key: key), presenter: switching) != nil)
         for database in [4, 3] {
             #expect(await vm.selectKeyValueDatabase(database) == nil)
-            #expect(try await vm.getKeyValue(key) == .string("kept"))
-            #expect(await vm.writeKeyValue(.delete(key: key), presenter: GateTestPrompter(.approve)) == nil)
+            #expect(try await vm.keyValuePage(key).value == .string("kept"))
+            let prompter = GateTestPrompter(.approve)
+            #expect(await vm.writeKeyValue(.delete(key: key), presenter: prompter) == nil)
+            #expect(prompter.prompts.first?.operations.first?.display.hasPrefix("DB \(database)> DEL ") == true)
+        }
+        vm.disconnect()
+    }
+
+    private func run(_ line: String, in console: KeyConsoleModel) async {
+        console.input = line
+        console.run()
+        await console.waitUntilDone()
+    }
+
+    /// After each way a transaction ends, the server is asked which database
+    /// the connection of the console is on.
+    @Test func theConsoleIsWhereItSays() async throws {
+        guard #available(macOS 15, *) else { return }
+        KeyValueRegistry.register(RedisDriver.self)
+        let vm = try WorkspaceViewModel(storePath: tempStorePath())
+        await vm.connectKeyValue(profile: ConnectionProfile(
+            driverID: "redis", name: "test-redis-console", host: server.host, port: server.port, tlsMode: TLSMode.disable.rawValue
+        ))
+        #expect(vm.errorMessage == nil)
+        let console = try #require(vm.keyWorkspace?.console)
+        let endings: [(lines: [String], database: Int)] = [
+            (["SELECT 2", "MULTI", "SET a", "EXEC", "SELECT 3"], 3),
+            (["MULTI", "SELECT 5", "DISCARD"], 3),
+            (["MULTI", "SELECT 5", "SELECT 9999", "EXEC"], 5),
+            (["MULTI", "SELECT 6", "SET a", "EXEC"], 5),
+        ]
+        for ending in endings {
+            for line in ending.lines { await run(line, in: console) }
+            #expect(console.state.prompt == "DB \(ending.database)>", "\(ending.lines)")
+            await run("CLIENT INFO", in: console)
+            let info = console.entries.last?.reply.text ?? ""
+            #expect(info.contains(" db=\(ending.database) "), "\(info)")
+            #expect(info.contains(" multi=-1 "), "\(info)")
         }
         vm.disconnect()
     }

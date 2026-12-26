@@ -13,6 +13,7 @@
 #   BERRYDB_TEST_DYNAMODB=127.0.0.1:48000
 #   BERRYDB_TEST_SSH=127.0.0.1:22229:berry:berrypass
 #   BERRYDB_TEST_REDIS=127.0.0.1:63799
+#   BERRYDB_TEST_REDIS_BUSY=127.0.0.1:63809
 #   BERRYDB_TEST_LIBSQL=127.0.0.1:18080
 #   BERRYDB_TEST_TLS_SSH and BERRYDB_TEST_TLS_CA, see tls-tunnel/compose.yml
 #
@@ -325,6 +326,22 @@ services:
     image: valkey/valkey:9.2.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91
     profiles: [kv]
     ports: ["127.0.0.1:63799:6379"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      - berry-test-net
+
+  valkey-busy:
+    # For the tests that keep the server busy with a script: every other
+    # client is refused then, so the suites on `valkey92` would fail. The
+    # server counts as busy after a tenth of a second instead of five.
+    image: valkey/valkey:9.2.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91
+    command: ["valkey-server", "--busy-reply-threshold", "100"]
+    profiles: [kv]
+    ports: ["127.0.0.1:63809:6379"]
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 2s

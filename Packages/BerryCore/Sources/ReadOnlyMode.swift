@@ -15,7 +15,7 @@ package enum ReadOnlyMode {
             case .read, .transactionControl, .sessionState: continue
             case .unknown: refusal = .unrecognized
             case .lockingRead, .dataWrite, .schemaChange, .dataLossDDL, .schemaDrop, .privilege, .accountDrop,
-                 .sessionControl, .serverSideEffect, .procedural, .statistics:
+                 .sessionControl, .serverSideEffect, .serverWide, .procedural, .statistics:
                 return .change
             }
         }

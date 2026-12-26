@@ -160,7 +160,7 @@ struct ConnectionProtectionSection<CertificateCheck: View>: View {
         if isProduction { return L("A production connection always asks before every write.") }
         return switch confirmation {
         case nil: L("Asks before statements that delete or drop something, unless that warning is turned off for the whole app.")
-        case .never: L("Statements you run start at once. Ending a session and dropping an account still ask, and the assistant still waits for your approval.")
+        case .never: L("Statements you run start at once. Ending a session, dropping an account and emptying a whole database with FLUSHDB or FLUSHALL still ask, and the assistant still waits for your approval.")
         case .destructive: L("Asks before statements that delete or drop something, and once before each script, whatever is set for the whole app.")
         case .everyWrite: L("Asks before every statement that is not known to only read. A run of several asks once.")
         }

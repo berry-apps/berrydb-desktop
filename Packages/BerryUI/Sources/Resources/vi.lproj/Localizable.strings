@@ -2910,7 +2910,7 @@
 "Before every write" = "Trước mọi lệnh ghi";
 "A production connection always asks before every write." = "Kết nối production luôn hỏi trước mọi lệnh ghi.";
 "Asks before statements that delete or drop something, unless that warning is turned off for the whole app." = "Hỏi trước lệnh xoá dữ liệu hoặc đối tượng, trừ khi cảnh báo đó đã tắt cho toàn ứng dụng.";
-"Statements you run start at once. Ending a session and dropping an account still ask, and the assistant still waits for your approval." = "Câu lệnh chạy ngay. Kết thúc phiên và xoá tài khoản vẫn hỏi, trợ lý vẫn chờ duyệt.";
+"Statements you run start at once. Ending a session, dropping an account and emptying a whole database with FLUSHDB or FLUSHALL still ask, and the assistant still waits for your approval." = "Câu lệnh chạy ngay. Kết thúc phiên, xoá tài khoản và xoá sạch cơ sở dữ liệu bằng FLUSHDB hoặc FLUSHALL vẫn hỏi, trợ lý vẫn chờ duyệt.";
 "Asks before statements that delete or drop something, and once before each script, whatever is set for the whole app." = "Hỏi trước lệnh xoá dữ liệu hoặc đối tượng, và một lần trước mỗi script, bất kể thiết lập của toàn ứng dụng.";
 "Asks before every statement that is not known to only read. A run of several asks once." = "Hỏi trước mọi câu lệnh không chắc là chỉ đọc. Một lượt nhiều câu lệnh chỉ hỏi một lần.";
 "Writes run without a question, also those that delete or drop something." = "Lệnh ghi chạy mà không hỏi, kể cả lệnh xoá dữ liệu hoặc đối tượng.";
@@ -2919,7 +2919,7 @@
 "A production connection asks before every write." = "Kết nối production hỏi trước mọi lệnh ghi.";
 "This connection asks before every write." = "Kết nối này hỏi trước mọi lệnh ghi.";
 "This connection asks before statements that delete or drop something." = "Kết nối này hỏi trước lệnh xoá dữ liệu hoặc đối tượng.";
-"This connection asks only before a session is ended or an account is dropped." = "Kết nối này chỉ hỏi trước khi kết thúc phiên hoặc xoá tài khoản.";
+"This connection asks only before a session is ended, an account is dropped, a database is emptied or a log is cleared." = "Kết nối này chỉ hỏi trước khi kết thúc phiên, xoá tài khoản, xoá sạch cơ sở dữ liệu hoặc xoá nhật ký.";
 "This statement writes." = "Câu lệnh này ghi dữ liệu.";
 "This statement is not recognized as a read." = "Không nhận ra câu lệnh này là lệnh đọc.";
 "Run %lld statements that write?" = "Chạy %lld câu lệnh ghi?";
@@ -3308,3 +3308,174 @@
 "%@, current value" = "%@, giá trị hiện tại";
 "The calendar cannot show this value. It can be edited as text." = "Lịch không hiển thị được giá trị này. Có thể sửa dưới dạng văn bản.";
 "Press Return to choose a value" = "Nhấn Return để chọn giá trị";
+
+/* Key browser of a key-value connection */
+"End of the list" = "Phía thêm vào danh sách";
+"%@ of %@ loaded" = "Đã tải %@ trên %@";
+"Read the value again" = "Đọc lại giá trị";
+"The value could not be read" = "Không đọc được giá trị";
+"The key does not exist" = "Key không tồn tại";
+"This value cannot be shown" = "Không hiển thị được giá trị này";
+"It has the type %@, which a module of the server adds. The commands of the module read it in the console." = "Giá trị có kiểu %@, do một module của máy chủ thêm vào. Dùng lệnh của module đó trong bảng lệnh để đọc.";
+"The server did not tell the type of this key." = "Máy chủ không cho biết kiểu của key này.";
+"The key has expired" = "Key đã hết hạn";
+"The time of the key is up" = "Key đã hết thời hạn";
+"The server has not said whether the key is gone. Somebody can have given it more time." = "Máy chủ chưa cho biết key còn hay đã mất. Có thể ai đó đã gia hạn cho key.";
+"On the server now:" = "Hiện có trên máy chủ:";
+"Use the server's value" = "Dùng giá trị của máy chủ";
+"Keep what I typed" = "Giữ nội dung đã nhập";
+"What you typed is not saved." = "Nội dung đã nhập chưa được lưu.";
+"Show as" = "Hiển thị dạng";
+"One Line" = "Một dòng";
+"Takes out the line breaks and the indentation. What stands in the editor is what is saved." = "Bỏ các dấu xuống dòng và thụt lề. Nội dung trong khung soạn thảo là nội dung được lưu.";
+"Revert" = "Hoàn lại";
+"Load All" = "Tải toàn bộ";
+"The first part of %@." = "Phần đầu của %@.";
+"The first part of %@. A value this long cannot be opened here." = "Phần đầu của %@. Giá trị dài như vậy không mở được ở đây.";
+"%@, not text, so it cannot be edited here." = "%@, không phải văn bản nên không sửa được ở đây.";
+"The value is not text, so it cannot be edited here." = "Giá trị không phải văn bản nên không sửa được ở đây.";
+"View Whole Value…" = "Xem toàn bộ giá trị…";
+"Remove %@" = "Xóa %@";
+"It is not on the server any more." = "Mục này không còn trên máy chủ.";
+
+/* The time a key has left */
+"Expires in %@" = "Hết hạn sau %@";
+"No expiry" = "Không hết hạn";
+"Change when the key expires" = "Đổi thời điểm key hết hạn";
+"Expires" = "Hết hạn";
+"At" = "Vào lúc";
+"Unit" = "Đơn vị";
+"Set" = "Đặt";
+"The key stays until it is deleted." = "Key còn đó cho đến khi bị xóa.";
+"Enter a time to come. At a time that is over, the server deletes the key." = "Nhập một thời điểm trong tương lai. Với thời điểm đã qua, máy chủ sẽ xóa key.";
+
+/* Why a write to a key was not made */
+"“%@” is already there, so nothing was changed. Edit it in the list, or load more to find it." = "“%@” đã có nên chưa có gì thay đổi. Sửa mục này trong danh sách, hoặc tải thêm để tìm.";
+"The key is gone: it expired or was deleted. Nothing was changed." = "Key không còn: đã hết hạn hoặc đã bị xóa. Chưa có gì thay đổi.";
+"The value was changed on the server after it was read, so nothing was written." = "Giá trị trên máy chủ đã thay đổi sau khi được đọc nên chưa ghi gì.";
+"The value was removed on the server after it was read, so nothing was written." = "Giá trị trên máy chủ đã bị xóa sau khi được đọc nên chưa ghi gì.";
+"The server did not answer in time." = "Máy chủ không trả lời kịp thời.";
+
+/* What is wrong in a JSON document */
+"seconds" = "giây";
+"minutes" = "phút";
+"hours" = "giờ";
+"days" = "ngày";
+
+/* The tree of keys and the scan */
+"Tree" = "Cây";
+"List" = "Danh sách";
+"Separator" = "Dấu phân tách";
+"What stands between the levels of a key name" = "Ký tự ngăn cách các cấp trong tên key";
+"%@ keys scanned, more on the server" = "Đã quét %@ key, trên máy chủ còn nữa";
+"%@ keys found, more on the server" = "Đã tìm thấy %@ key, trên máy chủ còn nữa";
+"%@ keys" = "%@ key";
+"Scan All" = "Quét hết";
+"Scan This Folder" = "Quét thư mục này";
+"None of the keys looked at so far match. There are more on the server." = "Chưa có key nào trong số đã xem khớp mẫu. Trên máy chủ còn nữa.";
+"Show more of the %@ hidden rows" = "Hiện thêm trong số %@ dòng đang ẩn";
+"All keys of this folder were found" = "Đã tìm thấy mọi key của thư mục này";
+"More keys of this folder can be on the server" = "Trên máy chủ có thể còn key của thư mục này";
+"Folder %@, level %lld, %@ keys" = "Thư mục %@, cấp %lld, %@ key";
+"Folder %@, level %lld, at least %@ keys" = "Thư mục %@, cấp %lld, ít nhất %@ key";
+"Key %@, level %lld" = "Key %@, cấp %lld";
+"open" = "đang mở";
+"closed" = "đang đóng";
+"Measure Memory" = "Đo bộ nhớ";
+"Asks the server how much memory each of the scanned keys takes" = "Hỏi máy chủ mỗi key đã quét chiếm bao nhiêu bộ nhớ";
+"With this pattern a folder cannot be scanned by itself." = "Với mẫu này thì không quét riêng một thư mục được.";
+"%@ in %@ keys" = "%@ trong %@ key";
+"%@ in %@ of %@ keys" = "%@ trong %@ trên %@ key";
+"MEMORY USAGE did not work: %@" = "Không chạy được MEMORY USAGE: %@";
+"Open the folder to see its keys" = "Mở thư mục để xem các key";
+
+/* The console of a key-value connection */
+"Tool" = "Công cụ";
+"Console" = "Bảng lệnh";
+"Command" = "Lệnh";
+"Type a command and press Return. Pasted lines run one after the other." = "Gõ một lệnh rồi nhấn Return. Các dòng được dán chạy lần lượt.";
+"Not run, because of the error above:" = "Chưa chạy, vì lỗi ở trên:";
+"Commands of the transaction that failed: %lld. The others were carried out." = "Số lệnh của giao dịch bị lỗi: %lld. Các lệnh còn lại đã được thực hiện.";
+"KEYS goes through all keys at once, and every other client waits until it is done. SCAN reads them in parts." = "KEYS duyệt toàn bộ key trong một lần, và mọi client khác phải chờ đến khi xong. SCAN đọc từng phần.";
+"Copy the whole reply" = "Sao chép toàn bộ kết quả";
+"%@ of %@ lines" = "%@ trên %@ dòng";
+"Show More" = "Hiện thêm";
+"Open this key" = "Mở key này";
+"Open as Key" = "Mở như một key";
+"Clear the replies" = "Xóa các kết quả";
+"Closes the connection of the console, which ends the command" = "Đóng kết nối của bảng lệnh để kết thúc lệnh";
+"The console is on database %lld, the key list on %lld. Names in replies open only when both are the same." = "Bảng lệnh ở cơ sở dữ liệu %lld, danh sách key ở %lld. Tên trong kết quả chỉ mở được khi hai bên giống nhau.";
+"Line %lld: a quote is not closed. Nothing was run." = "Dòng %lld: dấu ngoặc kép chưa đóng. Chưa chạy gì.";
+"Line %lld: a space is missing behind a closing quote. Nothing was run." = "Dòng %lld: thiếu dấu cách sau dấu ngoặc đóng. Chưa chạy gì.";
+"%@ takes over the connection, so that the reply to the next command could not be read. It does not run here. Nothing was run." = "%@ chiếm kết nối nên không đọc được kết quả của lệnh kế tiếp. Lệnh này không chạy ở đây. Chưa chạy gì.";
+"Stopped. The next command opens a new connection." = "Đã dừng. Lệnh kế tiếp mở một kết nối mới.";
+"The open transaction was not run." = "Giao dịch đang mở chưa được chạy.";
+"The server's answer does not say whether a transaction is still open. DISCARD ends one. Until then only commands that read run here." = "Câu trả lời của máy chủ không cho biết giao dịch còn mở hay không. DISCARD kết thúc giao dịch. Từ giờ đến lúc đó chỉ lệnh đọc chạy được ở đây.";
+"The server's answer does not say which database is chosen. SELECT with a number chooses one. Until then only commands that read run here." = "Câu trả lời của máy chủ không cho biết đang ở cơ sở dữ liệu nào. SELECT kèm một số sẽ chọn lại. Từ giờ đến lúc đó chỉ lệnh đọc chạy được ở đây.";
+"SELECT waits for EXEC, and only then the server says whether it takes the number. If it does not, the commands behind it run on database %lld. Choose the database before MULTI." = "SELECT đang chờ EXEC, và đến lúc đó máy chủ mới cho biết có nhận số này không. Nếu không, các lệnh phía sau chạy trên cơ sở dữ liệu %lld. Hãy chọn cơ sở dữ liệu trước MULTI.";
+"Not run: the line was meant for %@ and the console is at %@." = "Chưa chạy: dòng này dành cho %@ còn bảng lệnh đang ở %@.";
+"Whether the transaction was carried out is not known." = "Không biết giao dịch đã được thực hiện hay chưa.";
+"Whether the command was carried out is not known." = "Không biết lệnh đã được thực hiện hay chưa.";
+"SELECT takes the number of a database, and “%@” is none. Nothing was run." = "SELECT cần số của một cơ sở dữ liệu, còn “%@” không phải là số đó. Chưa chạy lệnh nào.";
+"A watched key was changed meanwhile, so the server carried out nothing of the transaction." = "Một key đang được WATCH đã bị thay đổi trong lúc đó, nên máy chủ không thực hiện lệnh nào của giao dịch.";
+"The console could not be opened on database %lld. SELECT with another number, such as SELECT 0, opens it there." = "Không mở được console trên cơ sở dữ liệu %lld. Lệnh SELECT với một số khác, ví dụ SELECT 0, mở console ở đó.";
+"Whether the change was made is not known." = "Không biết thay đổi đã được thực hiện hay chưa.";
+"AUTH had signed in as %@. The new connection is signed in as the settings of the connection say." = "AUTH đã đăng nhập bằng %@. Kết nối mới đăng nhập theo cài đặt của kết nối.";
+
+/* Confirmations of the console */
+"This removes every key of the database." = "Lệnh này xóa mọi key của cơ sở dữ liệu.";
+"This stops the server for everyone, or lets another one take over from it." = "Lệnh này dừng máy chủ đối với mọi người, hoặc để một máy chủ khác thay nó.";
+"This swaps two whole databases for every client of the server." = "Lệnh này đổi chỗ toàn bộ hai cơ sở dữ liệu cho mọi client của máy chủ.";
+"This removes or replaces every key of ALL databases of the server, whichever one is chosen." = "Lệnh này xóa hoặc thay mọi key của TẤT CẢ cơ sở dữ liệu trên máy chủ, dù đang chọn cơ sở dữ liệu nào.";
+"This clears a record that the server keeps, for everyone who looks at it." = "Lệnh này xóa một nhật ký do máy chủ lưu, với mọi người xem nhật ký đó.";
+"database emptied" = "xóa sạch cơ sở dữ liệu";
+"server stop" = "dừng máy chủ";
+"databases swapped" = "đổi chỗ cơ sở dữ liệu";
+"all databases emptied" = "xóa sạch mọi cơ sở dữ liệu";
+"server record cleared" = "xóa nhật ký máy chủ";
+"Removes every key of a database" = "Xóa mọi key của một cơ sở dữ liệu";
+"Stops the server, or lets another one take over" = "Dừng máy chủ, hoặc để máy chủ khác thay nó";
+"Swaps two whole databases" = "Đổi chỗ toàn bộ hai cơ sở dữ liệu";
+"Removes every key of all databases" = "Xóa mọi key của tất cả cơ sở dữ liệu";
+"Clears a record of the server" = "Xóa một nhật ký của máy chủ";
+
+/* The state of a key-value server */
+"Overview" = "Tổng quan";
+"Clients" = "Máy khách";
+"Slow Commands" = "Lệnh chậm";
+"%@ These are the figures of %@." = "%@ Đây là số liệu lúc %@.";
+"The server refused %@: %@" = "Máy chủ từ chối %@: %@";
+"One node of a cluster, on port %@. The figures are of this node alone." = "Một nút của cụm, ở cổng %@. Số liệu chỉ của nút này.";
+"Node ID: %@" = "ID của nút: %@";
+"How often the figures on screen are read again." = "Bao lâu đọc lại số liệu trên màn hình một lần.";
+"How much happens per second is known from the second reading on." = "Số lượng mỗi giây chỉ có từ lần đọc thứ hai.";
+"Keys per database" = "Số key theo cơ sở dữ liệu";
+"%@ of them expire" = "%@ key trong đó có hạn";
+"Address" = "Địa chỉ";
+"Last Command" = "Lệnh gần nhất";
+"Memory" = "Bộ nhớ";
+"When" = "Thời điểm";
+"The server records no slow commands." = "Máy chủ không ghi lại lệnh chậm.";
+"Recorded from %@ on." = "Ghi lại từ %@ trở lên.";
+"Clear List…" = "Xóa danh sách…";
+"Open this key in the database of the key list. The server does not say which one the command ran on." = "Mở key này trong cơ sở dữ liệu của danh sách key. Máy chủ không cho biết lệnh đã chạy ở cơ sở dữ liệu nào.";
+"Running for" = "Đã chạy";
+"Role" = "Vai trò";
+"Replica" = "Bản sao";
+"Primary" = "Máy chính";
+"of %@, connected" = "của %@, đang kết nối";
+"of %@, not connected" = "của %@, mất kết nối";
+"%@ replicas" = "%@ bản sao";
+"no limit" = "không giới hạn";
+"When memory is full" = "Khi bộ nhớ đầy";
+"Connected clients" = "Máy khách đang kết nối";
+"of %@ at most" = "tối đa %@";
+"%@ per second" = "%@ mỗi giây";
+"Commands" = "Lệnh đã chạy";
+"Hit rate" = "Tỷ lệ tìm thấy key";
+"since the last reading" = "từ lần đọc trước";
+"Evicted keys" = "Key bị loại bỏ";
+"Expired keys" = "Key đã hết hạn";
+"%@ in all" = "%@ tổng cộng";
+"%@ ms" = "%@ ms";
+"no key was asked for since the last reading" = "chưa có key nào được hỏi từ lần đọc trước";

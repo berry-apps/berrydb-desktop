@@ -117,8 +117,8 @@ public enum ProtectionGate {
             }
             let typed = asking.filter(\.isTyped)
             if typed.count == 1 { return typed[0].level(target: target) }
-            if let first = typed.first {
-                return .typedConfirm(objectName: target.confirmationName, reason: first.reason)
+            if !typed.isEmpty {
+                return .typedConfirm(objectName: target.confirmationName, reason: mostSevere(typed).reason)
             }
             let worst = mostSevere(asking).reason
             // The number says less than the sharpest warnings do.
@@ -140,9 +140,9 @@ public enum ProtectionGate {
         /// The name to type; nil asks for the database name.
         let typedName: String?
 
-        /// Reaches beyond the user's own data, so no question about a whole
-        /// file stands in for it.
-        var isAskedByItself: Bool { reason == .dropAccount || reason == .terminateSession }
+        /// Reaches beyond the user's own data or empties a whole database, so
+        /// no question about a whole file stands in for it.
+        var isAskedByItself: Bool { [.dropAccount, .terminateSession, .stopServer, .emptyDatabase, .emptyServer].contains(reason) }
 
         func level(target: WriteTarget) -> DangerLevel {
             guard isTyped else { return .confirm(reason) }
@@ -159,10 +159,21 @@ public enum ProtectionGate {
             policy.isProduction ? typed(production) : confirm(elsewhere)
         }
 
+        // Asked on every connection, whatever its level says, so this stands
+        // before the levels.
+        let fixed: Ask? = switch operation.effect {
+        case .schemaDrop(.database): typed(.emptyDatabase)
+        case .schemaDrop(.server): typed(.emptyServer)
+        case .schemaDrop(.records): confirm(.clearRecords)
+        default: nil
+        }
+        if let fixed { return fixed }
+
         switch policy.protection.confirmation {
         case .never:
             switch operation.effect {
             case .sessionControl: return confirm(.terminateSession)
+            case .serverWide(.stop): return confirm(.stopServer)
             case .accountDrop: return typed(.dropAccount)
             default: return nil
             }
@@ -174,12 +185,18 @@ public enum ProtectionGate {
                 return strict(.dropOnProduction, elsewhere: .dropObject)
             case .schemaDrop(.truncate):
                 return strict(.truncateOnProduction, elsewhere: .truncateTable)
+            case .schemaDrop(.database), .schemaDrop(.server), .schemaDrop(.records):
+                return fixed
             case .dataLossDDL:
                 return strict(.dropColumn, elsewhere: .dropColumn)
             case .sessionControl:
                 return strict(.terminateSession, elsewhere: .terminateSession)
+            case .serverWide(.stop):
+                return strict(.stopServer, elsewhere: .stopServer)
             case .accountDrop:
                 return typed(.dropAccount)
+            case .serverWide(.swapDatabases):
+                return confirm(.swapDatabases)
             case .dataWrite(.update, hasTopLevelWhere: false):
                 return confirm(.updateWithoutWhere)
             case .dataWrite(.delete, hasTopLevelWhere: false):
@@ -206,6 +223,10 @@ public enum ProtectionGate {
                 ask = confirm(.dropColumn)
             case .sessionControl:
                 ask = confirm(.terminateSession)
+            case .serverWide(.stop):
+                ask = confirm(.stopServer)
+            case .serverWide(.swapDatabases):
+                ask = confirm(.swapDatabases)
             case .accountDrop:
                 // Typed on every connection, like dropping a MongoDB user,
                 // and not lowered by the soft deletion switch.
@@ -228,7 +249,7 @@ public enum ProtectionGate {
         guard !asks.isEmpty else { return nil }
         let typed = asks.filter(\.isTyped)
         if typed.count == 1 { return typed[0] }
-        if let first = typed.first { return Ask(reason: first.reason, isTyped: true, typedName: nil) }
+        if !typed.isEmpty { return Ask(reason: mostSevere(typed).reason, isTyped: true, typedName: nil) }
         return mostSevere(asks)
     }
 
@@ -240,7 +261,9 @@ public enum ProtectionGate {
     /// Ties keep the first statement's reason.
     private static func severity(_ reason: DangerReason) -> Int {
         switch reason {
-        case .updateWithoutWhere, .deleteWithoutWhere: 6
+        case .emptyServer: 8
+        case .emptyDatabase: 7
+        case .updateWithoutWhere, .deleteWithoutWhere, .swapDatabases, .stopServer: 6
         case .terminateSession: 5
         case .unrecognizedOnProduction, .unrecognized: 4
         case .writeOnProduction, .write: 3
@@ -573,7 +596,11 @@ extension ProtectionGate {
     static func approves(_ prompt: WritePrompt, policy: ProtectionPolicy, presenter: (any WritePrompter)?) async -> Bool {
         if prompt.level == .safe { return true }
         if let name = prompt.expectedTypedName, name.isEmpty { return false }
-        guard let presenter else { return policy.protection.confirmation != .everyWrite }
+        guard let presenter else {
+            // A database is never emptied unasked.
+            let emptiesDatabase = prompt.operations.contains { [.schemaDrop(.database), .schemaDrop(.server)].contains($0.effect) }
+            return policy.protection.confirmation != .everyWrite && !emptiesDatabase
+        }
         switch await presenter.present(prompt) {
         case .declined:
             return false

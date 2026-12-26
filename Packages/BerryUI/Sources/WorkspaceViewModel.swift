@@ -393,7 +393,17 @@ public final class WorkspaceViewModel {
     public private(set) var collections: [CollectionRef] = []
  // Key-value (Redis) — third sibling, mutually
     // exclusive with both `session` and `dataSourceSession` above.
-    public private(set) var keyValueSession: KeyValueSession?
+    public private(set) var keyValueSession: KeyValueSession? {
+        didSet {
+            keyWorkspace?.close()
+            keyWorkspace = keyValueSession.map(makeKeyWorkspace)
+            keyValueDatabase = keyValueSession?.database ?? 0
+        }
+    }
+    /// The numbered database that the key list reads and writes.
+    @ObservationIgnored private var keyValueDatabase = 0
+    /// What is open of `keyValueSession`, with what is typed there.
+    private(set) var keyWorkspace: KeyValueWorkspace?
     /// Sidebar/tree selection for collections — kept separate from
     /// `selectedObjectID` (SQL-shaped `SchemaObject.ID`) even though both
     /// happen to be `String`, so the two session kinds' state stays distinct.
@@ -5630,14 +5640,40 @@ public final class WorkspaceViewModel {
         return try await keyValueSession.connection.scan(pattern: pattern, cursor: cursor)
     }
 
-    public func getKeyValue(_ key: String) async throws -> KeyValueValue {
+    /// The part of a value that `next` of the part before asks for; nil asks
+    /// for the first.
+    func keyValuePage(_ key: KeyValueBytes, after next: String? = nil) async throws -> KeyValuePage {
         guard let keyValueSession else { throw KeyValueViewModelError.noConnection }
-        return try await keyValueSession.connection.get(key)
+        return try await keyValueSession.connection.page(key, after: next)
     }
 
-    public func keyTTL(_ key: String) async -> TimeInterval? {
-        guard let keyValueSession else { return nil }
-        return try? await keyValueSession.connection.ttl(key)
+    private func makeKeyWorkspace(for session: KeyValueSession) -> KeyValueWorkspace {
+        KeyValueWorkspace(browser: makeKeyBrowser(for: session), channels: KeyChannelAccess(
+            open: { try await session.connection.openChannel(database: $0, timeLimit: $1) },
+            authorize: { await KeyValueWriteGate.authorize($0, on: session, presenter: QueryService.writePrompter) },
+            send: { try await KeyValueWriteGate.send($0, through: $1, of: session, authorization: $2) }
+        ))
+    }
+
+    private func makeKeyBrowser(for session: KeyValueSession) -> KeyBrowserModel {
+        let settings = KeyBrowserSettings(profileID: session.profileID, defaults: .standard)
+        return KeyBrowserModel(capabilities: session.capabilities, database: session.database, settings: settings, access: KeyValueAccess(
+            scan: { [weak self] pattern, cursor in
+                guard let self else { throw KeyValueViewModelError.noConnection }
+                return try await scanKeys(pattern: pattern, cursor: cursor)
+            },
+            page: { [weak self] key, next in
+                guard let self else { throw KeyValueViewModelError.noConnection }
+                return try await keyValuePage(key, after: next)
+            },
+            ttl: { key in try await session.connection.ttl(key) },
+            memory: { keys in try await session.connection.memoryUsage(of: keys) },
+            write: { [weak self] change in
+                guard let self else { throw KeyValueViewModelError.noConnection }
+                try await runKeyValueWrite(change, presenter: QueryService.writePrompter)
+            },
+            selectDatabase: { [weak self] index in await self?.selectKeyValueDatabase(index) }
+        ))
     }
 
     /// Switches the active numbered database (Redis/Valkey: 0–15) without
@@ -5653,22 +5689,34 @@ public final class WorkspaceViewModel {
         }
         do {
             try await keyValueSession.connection.selectDatabase(index)
+            keyValueDatabase = index
             return nil
         } catch {
-            return error.localizedDescription
+            return KeyValueWriteGate.message(for: error)
+        }
+    }
+
+    /// `runKeyValueWrite` with an error message, also when the confirmation
+    /// was declined, and nil on success.
+    public func writeKeyValue(
+        _ change: KeyValueChangeSet, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> String? {
+        do {
+            try await runKeyValueWrite(change, presenter: presenter)
+            return nil
+        } catch {
+            return KeyValueWriteGate.message(for: error)
         }
     }
 
     /// The one path a key-value write takes: `KeyValueWriteGate` asks
     /// before it where the protection policy says so, so no view confirms a
-    /// write by itself. Returns an error message, also when the confirmation
-    /// was declined, and nil on success.
-    public func writeKeyValue(
-        _ change: KeyValueChangeSet, presenter: (any WritePrompter)? = QueryService.writePrompter
-    ) async -> String? {
-        guard let keyValueSession else { return L("No connection") }
+    /// write by itself.
+    private func runKeyValueWrite(_ change: KeyValueChangeSet, presenter: (any WritePrompter)?) async throws {
+        guard let keyValueSession else { throw KeyValueViewModelError.noConnection }
         let finished = finishedKeyValueSwitches
-        return await KeyValueWriteGate.apply(change, on: keyValueSession, presenter: presenter) {
+        let database = keyValueSession.capabilities.numberedDatabases ? keyValueDatabase : nil
+        try await KeyValueWriteGate.run(change, in: database, on: keyValueSession, presenter: presenter) {
             openKeyValueSwitches == 0 && finishedKeyValueSwitches == finished
         }
     }

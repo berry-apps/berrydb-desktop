@@ -360,58 +360,138 @@ enum KeyValueWriteGate {
         WriteTarget(sessionID: session.id, connectionName: session.displayName, databaseName: nil, driver: nil)
     }
 
-    static func operations(for change: KeyValueChangeSet) -> [ClassifiedOperation] {
-        KeyValueDangerGuard.classify(change, display: KeyValueCommandPreview.render(change))
+    /// The question names the database as the one of the console does, and an
+    /// approval holds only there: the same key can be another one elsewhere.
+    ///
+    /// - Parameter database: nil for a store without numbered databases.
+    static func operations(for change: KeyValueChangeSet, in database: Int?) -> [ClassifiedOperation] {
+        let command = KeyValueCommandPreview.render(change)
+        let place = database.map { KeyConsoleState(database: $0).prompt + " " } ?? ""
+        return KeyValueDangerGuard.classify(change, display: place + command)
     }
 
     /// One approval for `changes` as a whole. Nil when refused.
     static func authorize(
-        _ changes: [KeyValueChangeSet], on session: KeyValueSession, presenter: (any WritePrompter)?
+        _ changes: [KeyValueChangeSet], in database: Int? = nil, on session: KeyValueSession, presenter: (any WritePrompter)?
     ) async -> WriteAuthorization? {
         await ProtectionGate.authorize(
-            .classified(changes.flatMap(operations(for:)), target: target(for: session)),
+            .classified(changes.flatMap { operations(for: $0, in: database) }, target: target(for: session)),
             policy: policy(for: session), presenter: presenter
         )
     }
 
     static func write(
-        _ change: KeyValueChangeSet, on session: KeyValueSession, authorization: WriteAuthorization
+        _ change: KeyValueChangeSet, in database: Int? = nil, on session: KeyValueSession, authorization: WriteAuthorization
     ) async throws {
-        let policy = policy(for: session)
-        for operation in operations(for: change) {
+        try spend(authorization, on: operations(for: change, in: database), session: session, under: policy(for: session))
+        do {
+            try await session.connection.write(change)
+        } catch let reason as KeyValueConnectionError {
+            throw OutcomeUnknownError(reason: reason)
+        }
+    }
+
+    /// One approval for commands that somebody typed, as a whole. Each is
+    /// classified as a read, a write or more; an unknown one is no read. The
+    /// question names the database of each.
+    static func authorize(
+        _ steps: [KeyCommandStep], on session: KeyValueSession, presenter: (any WritePrompter)?
+    ) async -> WriteAuthorization? {
+        let current = policy(for: session)
+        let operations = steps.map { $0.classified(isReadOnly: current.protection.isReadOnly) }
+        return await ProtectionGate.authorize(
+            .classified(operations, target: target(for: session)), policy: current, presenter: presenter
+        )
+    }
+
+    /// The only way a typed command reaches the server.
+    static func send(
+        _ step: KeyCommandStep, through channel: any KeyValueChannel, of session: KeyValueSession,
+        authorization: WriteAuthorization
+    ) async throws -> KeyValueReply {
+        let current = policy(for: session)
+        let operation = step.classified(isReadOnly: current.protection.isReadOnly)
+        try spend(authorization, on: [operation], session: session, under: current)
+        return try await channel.send(step.command.arguments, waits: step.command.info?.waits ?? false)
+    }
+
+    private static func spend(
+        _ authorization: WriteAuthorization, on operations: [ClassifiedOperation], session: KeyValueSession,
+        under policy: ProtectionPolicy
+    ) throws {
+        for operation in operations {
             guard authorization.covers(operation, sessionID: session.id, policy: policy) else {
                 throw WriteNotApprovedError()
             }
         }
-        try await session.connection.write(change)
     }
 
-    /// Approves `change`, then writes it. Nil on success; otherwise the
-    /// error, which for a declined confirmation is `WriteNotApprovedError`'s
-    /// description.
+    /// Approves `change`, then writes it.
     ///
     /// `isStillShown` says whether the database that `change` was made for is
     /// still the chosen one once the approval is there.
-    static func apply(
-        _ change: KeyValueChangeSet, on session: KeyValueSession, presenter: (any WritePrompter)?,
+    static func run(
+        _ change: KeyValueChangeSet, in database: Int?, on session: KeyValueSession, presenter: (any WritePrompter)?,
         isStillShown: @MainActor () -> Bool = { true }
-    ) async -> String? {
-        guard let authorization = await authorize([change], on: session, presenter: presenter) else {
-            return WriteNotApprovedError().localizedDescription
+    ) async throws {
+        guard let authorization = await authorize([change], in: database, on: session, presenter: presenter) else {
+            throw WriteNotApprovedError()
         }
         defer { authorization.finish() }
-        guard await isStillShown() else {
-            return L("Another database was chosen meanwhile, so nothing was changed.")
-        }
+        guard await isStillShown() else { throw DatabaseChangedError() }
+        try await write(change, in: database, on: session, authorization: authorization)
+    }
+
+    /// `run` with nil on success; otherwise the error, which for a declined
+    /// confirmation is `WriteNotApprovedError`'s description.
+    static func apply(
+        _ change: KeyValueChangeSet, in database: Int? = nil, on session: KeyValueSession, presenter: (any WritePrompter)?,
+        isStillShown: @MainActor () -> Bool = { true }
+    ) async -> String? {
         do {
-            try await write(change, on: session, authorization: authorization)
+            try await run(change, in: database, on: session, presenter: presenter, isStillShown: isStillShown)
             return nil
-        } catch KeyValueWriteError.keyExists(let key) {
-            return L("A key named “\(key)” already exists. Choose another name.")
-        } catch KeyValueWriteError.listChanged {
-            return L("The list had changed, so nothing was removed. This is how it is now.")
         } catch {
-            return error.localizedDescription
+            return message(for: error)
         }
+    }
+
+    static func message(for error: any Error) -> String {
+        switch error {
+        case KeyValueWriteError.keyExists(let key):
+            L("A key named “\(key.display)” already exists. Choose another name.")
+        case KeyValueWriteError.memberExists(let name):
+            L("“\(name.display)” is already there, so nothing was changed. Edit it in the list, or load more to find it.")
+        case KeyValueWriteError.keyMissing:
+            L("The key is gone: it expired or was deleted. Nothing was changed.")
+        case KeyValueWriteError.listChanged:
+            L("The list had changed, so nothing was removed. This is how it is now.")
+        case KeyValueWriteError.valueChanged(now: nil):
+            L("The value was removed on the server after it was read, so nothing was written.")
+        case KeyValueWriteError.valueChanged:
+            L("The value was changed on the server after it was read, so nothing was written.")
+        case KeyValueConnectionError.lost:
+            L("Connection lost")
+        case KeyValueConnectionError.noAnswer:
+            L("The server did not answer in time.")
+        default:
+            error.localizedDescription
+        }
+    }
+
+    /// The connection ended before the answer to a write came, and the server
+    /// can have carried it out.
+    struct OutcomeUnknownError: LocalizedError {
+        let reason: KeyValueConnectionError
+        var errorDescription: String? {
+            KeyValueWriteGate.sentence(KeyValueWriteGate.message(for: reason)) + " " + L("Whether the change was made is not known.")
+        }
+    }
+
+    /// `text` as one of several sentences.
+    static func sentence(_ text: String) -> String { text.hasSuffix(".") ? text : text + "." }
+
+    struct DatabaseChangedError: LocalizedError {
+        var errorDescription: String? { L("Another database was chosen meanwhile, so nothing was changed.") }
     }
 }

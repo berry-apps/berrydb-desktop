@@ -2910,7 +2910,7 @@
 "Before every write" = "Before every write";
 "A production connection always asks before every write." = "A production connection always asks before every write.";
 "Asks before statements that delete or drop something, unless that warning is turned off for the whole app." = "Asks before statements that delete or drop something, unless that warning is turned off for the whole app.";
-"Statements you run start at once. Ending a session and dropping an account still ask, and the assistant still waits for your approval." = "Statements you run start at once. Ending a session and dropping an account still ask, and the assistant still waits for your approval.";
+"Statements you run start at once. Ending a session, dropping an account and emptying a whole database with FLUSHDB or FLUSHALL still ask, and the assistant still waits for your approval." = "Statements you run start at once. Ending a session, dropping an account and emptying a whole database with FLUSHDB or FLUSHALL still ask, and the assistant still waits for your approval.";
 "Asks before statements that delete or drop something, and once before each script, whatever is set for the whole app." = "Asks before statements that delete or drop something, and once before each script, whatever is set for the whole app.";
 "Asks before every statement that is not known to only read. A run of several asks once." = "Asks before every statement that is not known to only read. A run of several asks once.";
 "Writes run without a question, also those that delete or drop something." = "Writes run without a question, also those that delete or drop something.";
@@ -2919,7 +2919,7 @@
 "A production connection asks before every write." = "A production connection asks before every write.";
 "This connection asks before every write." = "This connection asks before every write.";
 "This connection asks before statements that delete or drop something." = "This connection asks before statements that delete or drop something.";
-"This connection asks only before a session is ended or an account is dropped." = "This connection asks only before a session is ended or an account is dropped.";
+"This connection asks only before a session is ended, an account is dropped, a database is emptied or a log is cleared." = "This connection asks only before a session is ended, an account is dropped, a database is emptied or a log is cleared.";
 "This statement writes." = "This statement writes.";
 "This statement is not recognized as a read." = "This statement is not recognized as a read.";
 "Run %lld statements that write?" = "Run %lld statements that write?";
@@ -3308,3 +3308,174 @@
 "%@, current value" = "%@, current value";
 "The calendar cannot show this value. It can be edited as text." = "The calendar cannot show this value. It can be edited as text.";
 "Press Return to choose a value" = "Press Return to choose a value";
+
+/* Key browser of a key-value connection */
+"End of the list" = "End of the list";
+"%@ of %@ loaded" = "%@ of %@ loaded";
+"Read the value again" = "Read the value again";
+"The value could not be read" = "The value could not be read";
+"The key does not exist" = "The key does not exist";
+"This value cannot be shown" = "This value cannot be shown";
+"It has the type %@, which a module of the server adds. The commands of the module read it in the console." = "It has the type %@, which a module of the server adds. The commands of the module read it in the console.";
+"The server did not tell the type of this key." = "The server did not tell the type of this key.";
+"The key has expired" = "The key has expired";
+"The time of the key is up" = "The time of the key is up";
+"The server has not said whether the key is gone. Somebody can have given it more time." = "The server has not said whether the key is gone. Somebody can have given it more time.";
+"On the server now:" = "On the server now:";
+"Use the server's value" = "Use the server's value";
+"Keep what I typed" = "Keep what I typed";
+"What you typed is not saved." = "What you typed is not saved.";
+"Show as" = "Show as";
+"One Line" = "One Line";
+"Takes out the line breaks and the indentation. What stands in the editor is what is saved." = "Takes out the line breaks and the indentation. What stands in the editor is what is saved.";
+"Revert" = "Revert";
+"Load All" = "Load All";
+"The first part of %@." = "The first part of %@.";
+"The first part of %@. A value this long cannot be opened here." = "The first part of %@. A value this long cannot be opened here.";
+"%@, not text, so it cannot be edited here." = "%@, not text, so it cannot be edited here.";
+"The value is not text, so it cannot be edited here." = "The value is not text, so it cannot be edited here.";
+"View Whole Value…" = "View Whole Value…";
+"Remove %@" = "Remove %@";
+"It is not on the server any more." = "It is not on the server any more.";
+
+/* The time a key has left */
+"Expires in %@" = "Expires in %@";
+"No expiry" = "No expiry";
+"Change when the key expires" = "Change when the key expires";
+"Expires" = "Expires";
+"At" = "At";
+"Unit" = "Unit";
+"Set" = "Set";
+"The key stays until it is deleted." = "The key stays until it is deleted.";
+"Enter a time to come. At a time that is over, the server deletes the key." = "Enter a time to come. At a time that is over, the server deletes the key.";
+
+/* Why a write to a key was not made */
+"“%@” is already there, so nothing was changed. Edit it in the list, or load more to find it." = "“%@” is already there, so nothing was changed. Edit it in the list, or load more to find it.";
+"The key is gone: it expired or was deleted. Nothing was changed." = "The key is gone: it expired or was deleted. Nothing was changed.";
+"The value was changed on the server after it was read, so nothing was written." = "The value was changed on the server after it was read, so nothing was written.";
+"The value was removed on the server after it was read, so nothing was written." = "The value was removed on the server after it was read, so nothing was written.";
+"The server did not answer in time." = "The server did not answer in time.";
+
+/* What is wrong in a JSON document */
+"seconds" = "seconds";
+"minutes" = "minutes";
+"hours" = "hours";
+"days" = "days";
+
+/* The tree of keys and the scan */
+"Tree" = "Tree";
+"List" = "List";
+"Separator" = "Separator";
+"What stands between the levels of a key name" = "What stands between the levels of a key name";
+"%@ keys scanned, more on the server" = "%@ keys scanned, more on the server";
+"%@ keys found, more on the server" = "%@ keys found, more on the server";
+"%@ keys" = "%@ keys";
+"Scan All" = "Scan All";
+"Scan This Folder" = "Scan This Folder";
+"None of the keys looked at so far match. There are more on the server." = "None of the keys looked at so far match. There are more on the server.";
+"Show more of the %@ hidden rows" = "Show more of the %@ hidden rows";
+"All keys of this folder were found" = "All keys of this folder were found";
+"More keys of this folder can be on the server" = "More keys of this folder can be on the server";
+"Folder %@, level %lld, %@ keys" = "Folder %@, level %lld, %@ keys";
+"Folder %@, level %lld, at least %@ keys" = "Folder %@, level %lld, at least %@ keys";
+"Key %@, level %lld" = "Key %@, level %lld";
+"open" = "open";
+"closed" = "closed";
+"Measure Memory" = "Measure Memory";
+"Asks the server how much memory each of the scanned keys takes" = "Asks the server how much memory each of the scanned keys takes";
+"With this pattern a folder cannot be scanned by itself." = "With this pattern a folder cannot be scanned by itself.";
+"%@ in %@ keys" = "%@ in %@ keys";
+"%@ in %@ of %@ keys" = "%@ in %@ of %@ keys";
+"MEMORY USAGE did not work: %@" = "MEMORY USAGE did not work: %@";
+"Open the folder to see its keys" = "Open the folder to see its keys";
+
+/* The console of a key-value connection */
+"Tool" = "Tool";
+"Console" = "Console";
+"Command" = "Command";
+"Type a command and press Return. Pasted lines run one after the other." = "Type a command and press Return. Pasted lines run one after the other.";
+"Not run, because of the error above:" = "Not run, because of the error above:";
+"Commands of the transaction that failed: %lld. The others were carried out." = "Commands of the transaction that failed: %lld. The others were carried out.";
+"KEYS goes through all keys at once, and every other client waits until it is done. SCAN reads them in parts." = "KEYS goes through all keys at once, and every other client waits until it is done. SCAN reads them in parts.";
+"Copy the whole reply" = "Copy the whole reply";
+"%@ of %@ lines" = "%@ of %@ lines";
+"Show More" = "Show More";
+"Open this key" = "Open this key";
+"Open as Key" = "Open as Key";
+"Clear the replies" = "Clear the replies";
+"Closes the connection of the console, which ends the command" = "Closes the connection of the console, which ends the command";
+"The console is on database %lld, the key list on %lld. Names in replies open only when both are the same." = "The console is on database %lld, the key list on %lld. Names in replies open only when both are the same.";
+"Line %lld: a quote is not closed. Nothing was run." = "Line %lld: a quote is not closed. Nothing was run.";
+"Line %lld: a space is missing behind a closing quote. Nothing was run." = "Line %lld: a space is missing behind a closing quote. Nothing was run.";
+"%@ takes over the connection, so that the reply to the next command could not be read. It does not run here. Nothing was run." = "%@ takes over the connection, so that the reply to the next command could not be read. It does not run here. Nothing was run.";
+"Stopped. The next command opens a new connection." = "Stopped. The next command opens a new connection.";
+"The open transaction was not run." = "The open transaction was not run.";
+"The server's answer does not say whether a transaction is still open. DISCARD ends one. Until then only commands that read run here." = "The server's answer does not say whether a transaction is still open. DISCARD ends one. Until then only commands that read run here.";
+"The server's answer does not say which database is chosen. SELECT with a number chooses one. Until then only commands that read run here." = "The server's answer does not say which database is chosen. SELECT with a number chooses one. Until then only commands that read run here.";
+"SELECT waits for EXEC, and only then the server says whether it takes the number. If it does not, the commands behind it run on database %lld. Choose the database before MULTI." = "SELECT waits for EXEC, and only then the server says whether it takes the number. If it does not, the commands behind it run on database %lld. Choose the database before MULTI.";
+"Not run: the line was meant for %@ and the console is at %@." = "Not run: the line was meant for %@ and the console is at %@.";
+"Whether the transaction was carried out is not known." = "Whether the transaction was carried out is not known.";
+"Whether the command was carried out is not known." = "Whether the command was carried out is not known.";
+"SELECT takes the number of a database, and “%@” is none. Nothing was run." = "SELECT takes the number of a database, and “%@” is none. Nothing was run.";
+"A watched key was changed meanwhile, so the server carried out nothing of the transaction." = "A watched key was changed meanwhile, so the server carried out nothing of the transaction.";
+"The console could not be opened on database %lld. SELECT with another number, such as SELECT 0, opens it there." = "The console could not be opened on database %lld. SELECT with another number, such as SELECT 0, opens it there.";
+"Whether the change was made is not known." = "Whether the change was made is not known.";
+"AUTH had signed in as %@. The new connection is signed in as the settings of the connection say." = "AUTH had signed in as %@. The new connection is signed in as the settings of the connection say.";
+
+/* Confirmations of the console */
+"This removes every key of the database." = "This removes every key of the database.";
+"This stops the server for everyone, or lets another one take over from it." = "This stops the server for everyone, or lets another one take over from it.";
+"This swaps two whole databases for every client of the server." = "This swaps two whole databases for every client of the server.";
+"This removes or replaces every key of ALL databases of the server, whichever one is chosen." = "This removes or replaces every key of ALL databases of the server, whichever one is chosen.";
+"This clears a record that the server keeps, for everyone who looks at it." = "This clears a record that the server keeps, for everyone who looks at it.";
+"database emptied" = "database emptied";
+"server stop" = "server stop";
+"databases swapped" = "databases swapped";
+"all databases emptied" = "all databases emptied";
+"server record cleared" = "server record cleared";
+"Removes every key of a database" = "Removes every key of a database";
+"Stops the server, or lets another one take over" = "Stops the server, or lets another one take over";
+"Swaps two whole databases" = "Swaps two whole databases";
+"Removes every key of all databases" = "Removes every key of all databases";
+"Clears a record of the server" = "Clears a record of the server";
+
+/* The state of a key-value server */
+"Overview" = "Overview";
+"Clients" = "Clients";
+"Slow Commands" = "Slow Commands";
+"%@ These are the figures of %@." = "%@ These are the figures of %@.";
+"The server refused %@: %@" = "The server refused %@: %@";
+"One node of a cluster, on port %@. The figures are of this node alone." = "One node of a cluster, on port %@. The figures are of this node alone.";
+"Node ID: %@" = "Node ID: %@";
+"How often the figures on screen are read again." = "How often the figures on screen are read again.";
+"How much happens per second is known from the second reading on." = "How much happens per second is known from the second reading on.";
+"Keys per database" = "Keys per database";
+"%@ of them expire" = "%@ of them expire";
+"Address" = "Address";
+"Last Command" = "Last Command";
+"Memory" = "Memory";
+"When" = "When";
+"The server records no slow commands." = "The server records no slow commands.";
+"Recorded from %@ on." = "Recorded from %@ on.";
+"Clear List…" = "Clear List…";
+"Open this key in the database of the key list. The server does not say which one the command ran on." = "Open this key in the database of the key list. The server does not say which one the command ran on.";
+"Running for" = "Running for";
+"Role" = "Role";
+"Replica" = "Replica";
+"Primary" = "Primary";
+"of %@, connected" = "of %@, connected";
+"of %@, not connected" = "of %@, not connected";
+"%@ replicas" = "%@ replicas";
+"no limit" = "no limit";
+"When memory is full" = "When memory is full";
+"Connected clients" = "Connected clients";
+"of %@ at most" = "of %@ at most";
+"%@ per second" = "%@ per second";
+"Commands" = "Commands";
+"Hit rate" = "Hit rate";
+"since the last reading" = "since the last reading";
+"Evicted keys" = "Evicted keys";
+"Expired keys" = "Expired keys";
+"%@ in all" = "%@ in all";
+"%@ ms" = "%@ ms";
+"no key was asked for since the last reading" = "no key was asked for since the last reading";
