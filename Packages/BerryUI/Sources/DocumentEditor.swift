@@ -360,7 +360,8 @@ final class DocumentEditor: Identifiable {
             switch answer {
             case .text(let text): self?.enter(text, at: path)
             case .null: self?.setType(.null, at: path)
-            case .useDefault: nil
+            // A document has no default and no foreign key.
+            case .useDefault, .key: nil
             }
         })
     }
