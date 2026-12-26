@@ -8,10 +8,10 @@ import Foundation
 /// that a statement went to one connection and never to another without a
 /// database server, which CI does not run.
 ///
-/// It conforms to the read-only, statement-bounding, catalog-read-scope and
-/// transaction-state contracts that callers look for with `as?`, so it
-/// cannot stand in for a connection without the read-only contract. It
-/// does not conform to `PartitionQuerying`, so a caller that requires
+/// It conforms to the read-only, statement-bounding, parameter-binding,
+/// catalog-read-scope and transaction-state contracts that callers look for
+/// with `as?`, so it cannot stand in for a connection without the read-only
+/// contract. It does not conform to `PartitionQuerying`, so a caller that requires
 /// partition queries treats it as a connection without them.
 /// The read-only path works unless a test scripts a failure for it; the
 /// per-statement bound and the catalog read scope are off until a test
@@ -21,7 +21,7 @@ import Foundation
 /// The same holds for what a probe for that state finds, and it does not say
 /// which database is current until a test does or `setDatabase` succeeds.
 public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting, CatalogReadScoping,
-    TransactionStateReporting, TransactionStateProbing, CurrentDatabaseAnnouncing {
+    TransactionStateReporting, TransactionStateProbing, CurrentDatabaseAnnouncing, ParameterBinding {
     /// How a statement is matched against a reply's text.
     public enum Matching: Sendable {
         /// The statement equals the reply's text once runs of whitespace are
@@ -291,6 +291,12 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
 
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
         run(sql, entryPoint: .execute, timeout: nil, parameterCount: 0)
+    }
+
+    public nonisolated func execute(
+        _ sql: String, binding: [TypedParameter], in database: String?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        run(sql, entryPoint: .execute, timeout: nil, parameterCount: binding.count)
     }
 
     /// Only counted: a statement here ends when its stream does.

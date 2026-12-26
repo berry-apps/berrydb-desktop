@@ -51,6 +51,8 @@ public struct AlertWritePrompter: WritePrompter {
             lines.append(size.map { "\(name) (\($0))" } ?? name)
         }
         lines += WriteEstimateText.lines(for: prompt)
+        lines += objectLines(prompt)
+        lines += parameterLines(prompt.parameters)
         lines.append(levelText(of: prompt.protection))
         guard let typed = ask(
             message: message,
@@ -182,6 +184,51 @@ public struct AlertWritePrompter: WritePrompter {
         }.joined(separator: "\n")
     }
 
+    /// What the statements create or change by name, and how often a batch
+    /// runs.
+    static func objectLines(_ prompt: WritePrompt) -> [String] {
+        let shown = 6
+        let changes = prompt.operations.lazy.filter { $0.effect == .schemaChange }.map(\.display).uniqued()
+        let objects = changes.compactMap { CreatedObject($0, driver: prompt.target.driver) }.uniqued()
+        var lines = objects.prefix(shown).map { object in
+            switch object.change {
+            case .creates: L("Creates \(object.name)")
+            case .createsOrReplaces: L("Creates or replaces \(object.name)")
+            case .changes: L("Changes \(object.name)")
+            }
+        }
+        if objects.count > shown {
+            lines.append(String(localized: "…and \(objects.count - shown) more", bundle: berryModuleBundle))
+        }
+        var repeats = prompt.batchRepeats
+        if case .script(let script)? = prompt.estimate { repeats += script.batchRepeats }
+        return lines + repeats.map { L("GO \($0) runs its batch \($0) times.") }
+    }
+
+    /// The values the statements run with. A long one is cut, and past
+    /// twelve only their number is told.
+    static func parameterLines(_ parameters: [TypedParameter]) -> [String] {
+        guard !parameters.isEmpty else { return [] }
+        let shown = 12
+        var lines = parameters.prefix(shown).map { "\($0.name) = \(text(of: $0.value))" }
+        if parameters.count > shown {
+            lines.append(String(localized: "…and \(parameters.count - shown) more", bundle: berryModuleBundle))
+        }
+        return [L("Parameter values:")] + lines
+    }
+
+    private static func text(of value: SQLParameter) -> String {
+        switch value {
+        case .null: return "NULL"
+        case .bool(let value): return String(value)
+        case .int(let value): return String(value)
+        case .double(let value): return String(value)
+        case .text(let value):
+            let line = value.split(whereSeparator: \.isNewline).joined(separator: " ")
+            return "“" + (line.count > 80 ? line.prefix(80) + "…" : line) + "”"
+        }
+    }
+
     private static func location(of prompt: WritePrompt) -> String {
         let place = location(of: prompt.target)
         guard let label = prompt.protection.label else { return place }
@@ -277,6 +324,8 @@ public struct AlertWritePrompter: WritePrompter {
             String(localized: "This statement is not recognized as a read.", bundle: berryModuleBundle)
         case .batch(let count):
             String(localized: "Run \(count) statements that write?", bundle: berryModuleBundle)
+        case .repeatedBatch(let count):
+            String(localized: "Run \(count) statements?", bundle: berryModuleBundle)
         case .script(let name):
             String(localized: "Run the script “\(name)”?", bundle: berryModuleBundle)
         case .importRows(let table):

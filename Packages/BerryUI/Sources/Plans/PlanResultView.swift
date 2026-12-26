@@ -178,8 +178,8 @@ struct PlanResultView: View {
             EvidenceLabel(mark: mark, text: kind)
             if let cost { Text(verbatim: " · " + cost) }
             Text(verbatim: " · \(plan.engineName) · \(plan.connectionName)").lineLimit(1).truncationMode(.middle)
-            if let rowLimit = plan.rowLimitText {
-                Text(verbatim: " · " + rowLimit).lineLimit(1).layoutPriority(1)
+            ForEach(plan.differencesFromRun, id: \.self) {
+                Text(verbatim: " · " + $0).lineLimit(1).layoutPriority(1)
             }
         }
         .font(.caption)

@@ -112,6 +112,9 @@ public enum ReadOnlyRefusal: Equatable, Sendable {
     /// The plan of a statement that writes, which MySQL and MariaDB do not
     /// make in a read-only transaction.
     case planOfWrite
+    /// A batch that runs several times, as `GO 5` asks for. It is held to the
+    /// rule for scripts, also when its statements only read.
+    case repeatedBatch
 }
 
 extension DriverID {

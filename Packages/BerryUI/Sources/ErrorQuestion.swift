@@ -381,7 +381,7 @@ extension EditorDocument: FailedQueryTab {
         let statement = failed.sql, driver = session.config.driver
         return FailedQuery(
             id: failed.id, tab: self, statement: statement, language: .sql(driver), engine: session.driverDisplayName,
-            failure: failure, marked: failurePlace?.marked, names: {
+            failure: failure.masked(failed.parameters), marked: failurePlace?.marked, names: {
                 let places = Set(objects.flatMap { [$0.database, $0.catalog] } + [session.config.database]).compactMap(\.self)
                 return (objects.filter(\.kind.isRelational).map(\.name), places + objects.filter { !$0.kind.isRelational }.map(\.name))
             }

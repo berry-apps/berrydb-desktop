@@ -48,6 +48,8 @@ public enum DangerReason: Equatable, Sendable {
     case unrecognized
     case batch(count: Int)
     case script(name: String)
+    /// Statements of which some stand in a batch that runs several times.
+    case repeatedBatch(count: Int)
     case importRows(table: String)
     case externalTool(tool: String, destructive: Bool)
     /// A script file run on production, approved as a whole.

@@ -33,6 +33,8 @@ public struct EditorResult: Identifiable {
     let rowLimit: Int?
     /// Nothing was sent: the text could not be read as statements.
     var isRefused = false
+    /// The values it was sent with, by the names in `sql`.
+    var parameters: [TypedParameter] = []
     /// The plan this result is, on an engine whose plans BerryDB reads. Nil
     /// for rows, and for the plan of any other engine, which is shown as the
     /// rows it came in.
@@ -42,8 +44,9 @@ public struct EditorResult: Identifiable {
     let editing = ResultEditState()
 
     /// Whether Save for Replay is offered for this result: only a statement
-    /// that ran here and finished has a measured time to keep.
-    var offersSaveForReplay: Bool { origin == .run && buffer.stats != nil }
+    /// that ran here and finished has a measured time to keep. One with
+    /// parameters could not be run again, since its values are not stored.
+    var offersSaveForReplay: Bool { origin == .run && buffer.stats != nil && parameters.isEmpty }
 
     /// The start of the statement on one line, for the run log and the error
     /// panel, without its passwords and the comments before it, which can be
@@ -68,7 +71,7 @@ public struct EditorResult: Identifiable {
     /// plan are never a table's, whatever `sql` names.
     func resolveEditing(objects: [SchemaObject], catalog: SchemaCatalog?) async {
         guard origin != .plan else { return }
-        await editing.resolve(sql: sql, buffer: buffer, objects: objects, catalog: catalog)
+        await editing.resolve(sql: sql, parameters: parameters, buffer: buffer, objects: objects, catalog: catalog)
     }
 }
 
@@ -83,6 +86,9 @@ public final class EditorDocument: Identifiable {
     }
     public private(set) var results: [EditorResult] = []
     public private(set) var isRunning = false
+    /// How many statements the last run came to, each round of a repeated
+    /// batch counted. A plan is not a run.
+    private(set) var startedCount = 0
     /// How many statements the last run left out, after a failure or a stop.
     private(set) var notRunCount = 0
     /// The line the last run failed on, as it was when the run began.
@@ -97,9 +103,15 @@ public final class EditorDocument: Identifiable {
         mark.message = String(failure.message.prefix(1_000))
         return mark
     }
+    /// Whether the last run started a statement that can have changed the
+    /// list of tables.
+    @ObservationIgnored private(set) var mayHaveChangedSchema = false
+    let parameters = EditorParameters()
+    /// The statement Run takes at the caret, for the mark beside it.
+    var statementAtCaret: NSRange?
     /// What is open in the results pane.
     var pane = ResultPaneState()
-    /// The statements of the run in progress, plans apart.
+    /// The statements of the run in progress, each once, plans apart.
     @ObservationIgnored private var running: (statements: [String], driver: DriverID)?
     /// Whether the run in progress has a statement that changes something
     /// beside the session. Read from the text on each call.
@@ -163,7 +175,7 @@ public final class EditorDocument: Identifiable {
     public var formatRequestID: Int = 0
     /// Why the last Format left the text as it was. Shown above the editor
     /// until the text changes, another Format works or it is closed.
-    var formatRefusal: SQLFormatter.Refusal?
+    var formatNotice: FormatNotice?
  /// One-shot ⌘/ trigger: the editor view toggles line comments on
     /// the current selection when this changes.
     public var commentToggleRequestID: Int = 0
@@ -243,7 +255,7 @@ public final class EditorDocument: Identifiable {
         presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
     ) {
         do {
-            let script = try script(for: mode, driver: session.config.driver)
+            let script = try runnable(mode, driver: session.config.driver)
             runStatements(
                 script, on: session, objects: objects, autoLimit: autoLimit, presenter: presenter,
                 onCompleted: onCompleted
@@ -264,11 +276,11 @@ public final class EditorDocument: Identifiable {
     ) async {
         guard !isRunning else { return }
         do {
-            let script = try script(for: mode, driver: session.config.driver)
+            let script = try runnable(mode, driver: session.config.driver)
             guard !script.statements.isEmpty else { return }
             let stops = self.stops
             // Asked here, so that a declined run has sent nothing yet.
-            guard let authorization = await QueryService.authorize(script.sql, on: session, presenter: presenter) else { return }
+            guard let authorization = await script.authorize(on: session, presenter: presenter) else { return }
             guard stops == self.stops, await transaction.beginIfNeeded(session: session),
                   stops == self.stops, !Task.isCancelled, !isRunning else {
                 return authorization.finish()
@@ -299,22 +311,26 @@ public final class EditorDocument: Identifiable {
         guard !isRunning, session.capabilities.explain, let (script, atCaret) = statementToPlan(on: session) else { return }
         let statement = atCaret.sql
         startRun()
-        let plan = planResult(of: statement, on: session)
+        let values = script.values.ofStatements.first ?? []
+        let plan = planResult(of: statement, on: session, with: values)
 
         let stops = self.stops
         Task { [weak self] in
             guard let self else { return }
             defer { self.isRunning = false }
-            let steps: PlanSteps
+            var steps: PlanSteps
             do {
                 steps = try QueryService.planSteps(for: statement, detail: .structured, on: session)
+                steps.binding = values
             } catch {
                 await self.showPlan(plan, of: statement, on: session, objects: objects, from: Task { throw error })
                 return
             }
             var authorization: WriteAuthorization?
             if !steps.switchesSession {
-                authorization = await QueryService.authorize([steps.plan], on: session, presenter: presenter)
+                authorization = await QueryService.authorize(
+                    [steps.plan], on: session, presenter: script.presenter(presenter)
+                )
                 guard authorization != nil else { return }
             }
             guard stops == self.stops else {
@@ -323,17 +339,18 @@ public final class EditorDocument: Identifiable {
             }
             await self.showPlan(
                 plan, of: steps.plan, on: session, objects: objects,
-                from: Self.capture(steps, on: session, through: router, authorization: authorization), through: router
+                from: Self.capture(steps, on: session, through: router, authorization: authorization), through: router,
+                parameters: values
             )
             self.findPlace(of: atCaret, sent: steps.plan, in: script, on: session)
         }
     }
 
-    /// The statement at the cursor. Shows the reason when the text cannot be
-    /// cut into statements.
+    /// The statement at the cursor with its values. Shows the reason when the
+    /// text cannot be cut into statements or a parameter has no value.
     private func statementToPlan(on session: Session) -> (Script, StatementSplitter.Statement)? {
         do {
-            let script = try self.script(for: .current(selection: nil), driver: session.config.driver)
+            let script = try runnable(.current(selection: nil), driver: session.config.driver)
             return script.statements.first.map { (script, $0) }
         } catch {
             show(error, on: session, origin: .plan)
@@ -352,7 +369,8 @@ public final class EditorDocument: Identifiable {
         isRunning = true
         let stops = self.stops
         Task { [weak self] in
-            let prepared = Task { try await StatementMeasurement.prepare(atCaret.sql, on: session) }
+            let values = script.values.ofStatements.first ?? []
+            let prepared = Task { try await StatementMeasurement.prepare(atCaret.sql, binding: values, on: session) }
             let outcome = await prepared.result
             guard let self else { return }
             self.isRunning = false
@@ -387,7 +405,7 @@ public final class EditorDocument: Identifiable {
         measured = review
         let measurement = review.measurement, stops = self.stops
         Task { [weak self] in
-            let approved = await measurement.authorize(on: session, presenter: presenter)
+            let approved = await measurement.authorize(on: session, presenter: review.script.presenter(presenter))
             guard let self else {
                 approved?.finish()
                 return
@@ -396,8 +414,11 @@ public final class EditorDocument: Identifiable {
             guard let authorization = approved else { return }
             guard stops == self.stops else { return authorization.finish() }
             self.startRun()
-            var plan = self.planResult(of: measurement.statement, on: session)
+            let values = review.script.values.ofStatements.first ?? []
+            var plan = self.planResult(of: measurement.statement, on: session, with: values)
             plan?.work = .measuring
+            // It runs with the values, so its plan is the one for them.
+            plan?.isForAnyValue = false
             let stop = MeasurementStop()
             self.measuring = stop
             defer { self.measuring = nil }
@@ -410,7 +431,7 @@ public final class EditorDocument: Identifiable {
                         driverType: measurementDriver
                     )
                 },
-                through: router, measurement: measurement
+                through: router, measurement: measurement, parameters: values
             )
             self.findPlace(of: review.source, sent: measurement.statement, in: review.script, on: session)
         }
@@ -448,11 +469,12 @@ public final class EditorDocument: Identifiable {
 
     private func showPlan(
         _ plan: PlanResult?, of sql: String, on session: Session, objects: [SchemaObject],
-        from capture: Task<MeasuredStatement, any Error>, through router: PlanRouter? = nil, measurement: StatementMeasurement? = nil
+        from capture: Task<MeasuredStatement, any Error>, through router: PlanRouter? = nil, measurement: StatementMeasurement? = nil,
+        parameters: [TypedParameter] = []
     ) async {
         let buffer = ResultBuffer()
         let result = EditorResult(
-            sql: sql, buffer: buffer, origin: .plan, sessionID: session.id, rowLimit: nil, plan: plan
+            sql: sql, buffer: buffer, origin: .plan, sessionID: session.id, rowLimit: nil, parameters: parameters, plan: plan
         )
         results.append(result)
         if plan != nil {
@@ -504,12 +526,16 @@ public final class EditorDocument: Identifiable {
 
     /// The plan of `statement` before it has arrived; nil on an engine whose
     /// plans are shown as rows.
-    private func planResult(of statement: String, on session: Session) -> PlanResult? {
+    private func planResult(
+        of statement: String, on session: Session, with values: [TypedParameter] = []
+    ) -> PlanResult? {
         guard PlanReader.format(of: session.config.driver) != nil else { return nil }
         let limited = QueryService.limited(
             statement, dialect: session.dialect, driver: session.config.driver, limit: autoLimit
         )
-        return PlanResult(statement: statement, session: session, missingRowLimit: limited.addedLimit)
+        var plan = PlanResult(statement: statement, session: session, missingRowLimit: limited.addedLimit)
+        plan.isGivenValues = !values.isEmpty
+        return plan
     }
 
     /// Reads the rows of the result `id` as a plan. The result is looked up
@@ -544,6 +570,10 @@ public final class EditorDocument: Identifiable {
     /// names the line the reason is about.
     private func show(_ refusal: any Error, on session: Session, origin: EditorResult.Origin) {
         guard !isRunning else { return }
+        if refusal is ValuesMissing {
+            NSAccessibility.announce("\(title): \(L("Nothing was run. Fill in the marked parameters."))")
+            return
+        }
         startRun()
         let buffer = ResultBuffer()
         let result = EditorResult(
@@ -577,7 +607,8 @@ public final class EditorDocument: Identifiable {
 
     private func refusedLine(of refusal: any Error) -> String {
         let lines = text.components(separatedBy: "\n")
-        guard let number = (refusal as? ScriptRefusal)?.lineNumber, lines.indices.contains(number - 1) else {
+        let line = (refusal as? ScriptRefusal)?.lineNumber ?? (refusal as? ParameterRefusal)?.lineNumber
+        guard let number = line, lines.indices.contains(number - 1) else {
             return String(text.prefix(200))
         }
         return lines[number - 1].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -626,7 +657,8 @@ public final class EditorDocument: Identifiable {
         // An earlier result may still be loading more rows.
         for result in results { result.buffer.cancel() }
         results = []
-        notRunCount = 0
+        (startedCount, notRunCount) = (0, 0)
+        mayHaveChangedSchema = false
         failurePlace = nil
         failedText = nil
         mark = nil
@@ -656,7 +688,7 @@ public final class EditorDocument: Identifiable {
         guard !isRunning, !script.statements.isEmpty else { return }
 
         startRun()
-        running = (script.sql, session.config.driver)
+        running = (script.sql.uniqued(), session.config.driver)
 
         let stops = self.stops
         Task { [weak self] in
@@ -668,7 +700,7 @@ public final class EditorDocument: Identifiable {
             // database name. A statement the approval did not name, such as
             // one the run never listed, still asks on its own.
             let approved = if let given { given } else {
-                await QueryService.authorize(script.sql, on: session, presenter: presenter)
+                await script.authorize(on: session, presenter: presenter)
             }
             guard let authorization = approved else {
                 self.isRunning = false
@@ -676,7 +708,10 @@ public final class EditorDocument: Identifiable {
             }
             defer { authorization.finish() }
 
-            for source in script.statements {
+            // The result and the history of a repeated statement, by where
+            // it stands.
+            var rounds: [Int: (index: Int, history: RepeatedRounds?)] = [:]
+            for (source, values) in zip(script.statements, script.values.ofStatements) {
                 let statement = source.sql
                 guard stops == self.stops else { break }
                 let buffer = ResultBuffer()
@@ -685,13 +720,25 @@ public final class EditorDocument: Identifiable {
                 )
                 let result = EditorResult(
                     sql: statement, buffer: buffer, origin: .run,
-                    sessionID: session.id, rowLimit: limited.addedLimit
+                    sessionID: session.id, rowLimit: limited.addedLimit, parameters: values
                 )
-                self.results.append(result)
+                // The next round takes the place of the last one.
+                if let round = rounds[source.range.location] {
+                    self.results[round.index] = result
+                } else {
+                    if source.repeats > 1 {
+                        let history = QueryService.historySink.map { RepeatedRounds(source.repeats, into: $0) }
+                        rounds[source.range.location] = (index: self.results.count, history: history)
+                    }
+                    self.results.append(result)
+                    if Self.changesSchema(statement) { self.mayHaveChangedSchema = true }
+                }
+                self.startedCount += 1
                 let run = StatementRun()
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
-                    authorization: authorization, run: run
+                    authorization: authorization, run: run, parameters: values,
+                    history: rounds[source.range.location]?.history
                 ), rowLimit: limited.rowsToKeep, run: run)
                 await buffer.waitUntilFinished()
                 if result.failure != nil {
@@ -700,16 +747,24 @@ public final class EditorDocument: Identifiable {
                 }
                 if PlanReader.isPlan(buffer.columns, buffer.rows, of: statement, driver: session.config.driver),
                    let index = self.results.firstIndex(where: { $0.id == result.id }) {
-                    self.results[index].plan = PlanResult(statement: statement, session: session)
+                    var plan = PlanResult(statement: statement, session: session)
+                    plan.isGivenValues = !values.isEmpty
+                    self.results[index].plan = plan
                     await self.readPlan(of: result.id, on: session, objects: objects)
                 }
                 if buffer.state == .cancelled { break }
             }
-            self.notRunCount = script.statements.count - self.results.count
+            for round in rounds.values.sorted(by: { $0.index < $1.index }) { round.history?.finish() }
+            self.notRunCount = script.statements.count - self.startedCount
             if let failed = self.failedResult { self.openFailure(of: failed, on: session) }
             self.isRunning = false
             onCompleted?()
         }
+    }
+
+    private static func changesSchema(_ sql: String) -> Bool {
+        let upper = sql.uppercased()
+        return ["CREATE ", "DROP ", "ALTER ", "TRUNCATE ", "RENAME "].contains { upper.contains($0) }
     }
 
     /// Stops the run for the user, who then sees how its statement ended.
@@ -765,7 +820,23 @@ public final class EditorDocument: Identifiable {
  /// selection/cursor logic for the AI run_tab_statements tool.
     /// The text is read by the rules of `driver`. Throws a `ScriptRefusal`
     /// when these cannot tell where a statement ends.
-    func statements(for mode: RunMode, driver: DriverID?) throws -> [String] { try script(for: mode, driver: driver).sql }
+    /// Throws `ParametersForUser` for one with parameters, whose values are
+    /// the user's, and `RepeatedBatchForUser` for a batch that runs several
+    /// times.
+    func statements(for mode: RunMode, driver: DriverID?) throws -> [String] {
+        let script = try self.script(for: mode, driver: driver), statements = script.sql
+        guard script.batchRepeats.isEmpty else { throw RepeatedBatchForUser(counts: script.batchRepeats) }
+        let names = statements.flatMap { StatementParameters.uses(in: $0, driver: driver).map(\.name) }
+        guard names.isEmpty else { throw ParametersForUser(names: names.uniqued()) }
+        return statements
+    }
+
+    /// The statements of `mode` with the values they run with.
+    private func runnable(_ mode: RunMode, driver: DriverID) throws -> Script {
+        var script = try self.script(for: mode, driver: driver)
+        script.values = try parameters.values(for: script.statements, in: text, driver: driver)
+        return script
+    }
 
     /// Statements with the text they were cut from, which can change while
     /// they run.
@@ -774,12 +845,28 @@ public final class EditorDocument: Identifiable {
         let statements: [StatementSplitter.Statement]
         /// Whether `statements` are all there are in `text`.
         let isWhole: Bool
+        var values = EditorParameters.Values()
         var sql: [String] { statements.map(\.sql) }
+
+        /// The counts after `GO`, each once.
+        var batchRepeats: [Int] { statements.map(\.repeats).filter { $0 > 1 }.uniqued() }
+
+        /// `presenter`, told the values.
+        func presenter(_ base: (any WritePrompter)?) -> (any WritePrompter)? {
+            guard let base, !values.shown.isEmpty else { return base }
+            return RunPrompter(base: base, values: values.shown)
+        }
+
+        /// One approval for the whole run.
+        @MainActor
+        func authorize(on session: Session, presenter base: (any WritePrompter)?) async -> WriteAuthorization? {
+            await QueryService.authorize(sql, batchRepeats: batchRepeats, on: session, presenter: self.presenter(base))
+        }
 
         /// All statements of `text`, also those that were not to run. None
         /// when it cannot be cut.
         func surroundings(_ driver: DriverID?) -> [StatementSplitter.Statement] {
-            isWhole ? statements : (try? StatementSplitter.split(text, driver: driver)) ?? []
+            isWhole && !statements.contains { $0.repeats > 1 } ? statements : (try? StatementSplitter.split(text, driver: driver)) ?? []
         }
     }
 

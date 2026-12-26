@@ -53,12 +53,23 @@ package enum ReadOnlyMode {
 
     static func refusal(of request: WriteRequest) -> ReadOnlyRefusal? {
         switch request {
-        case .sqlStatements(let statements, let target):
-            statements.lazy.compactMap { refusal(of: $0, driver: target.driver) }.first
+        case .sqlStatements(let statements, let target): refusal(ofAny: statements, driver: target.driver)
+        // What a statement does says more than how often it runs.
+        case .repeatedBatch(let statements, _, let target):
+            refusal(ofAny: statements, driver: target.driver) ?? .repeatedBatch
         case .accountCreation: .change
         case .sqlStream, .externalTool: .file
         case .classified(let operations, _): refusal(of: operations)
         }
+    }
+
+    /// Reads a statement that stands there more than once only the first time.
+    private static func refusal(ofAny statements: [String], driver: DriverID?) -> ReadOnlyRefusal? {
+        var seen: Set<String> = []
+        for sql in statements where seen.insert(sql).inserted {
+            if let refusal = refusal(of: sql, driver: driver) { return refusal }
+        }
+        return nil
     }
 
     // MARK: Statements that classify as harmless

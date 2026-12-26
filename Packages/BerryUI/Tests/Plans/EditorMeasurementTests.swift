@@ -56,6 +56,26 @@ struct EditorMeasurementTests {
         #expect(main.statements.isEmpty && side.statements.last == "ROLLBACK")
     }
 
+    @Test func aStatementIsMeasuredWithItsValues() async throws {
+        let main = RecordedConnection(matching: .contains), side = RecordedConnection(matching: .contains, replies: [Self.plan])
+        let plans = SplitPlans(main: main, side: side), document = self.document("SELECT * FROM orders WHERE id = :id")
+        document.measure(on: plans.session)
+        #expect(!document.isRunning && document.results.isEmpty)
+        #expect(document.parameters.problems == [":id": .missing])
+        #expect(main.statements.isEmpty && side.statements.isEmpty)
+
+        document.parameters.inputs[":id"] = ParameterInput(type: .integer, text: "1")
+        document.measure(on: plans.session)
+        let result = try await finish(document)
+        guard case .plan? = result.plan?.reading else {
+            Issue.record("not read")
+            return
+        }
+        let sent = side.calls.filter { $0.parameterCount > 0 }
+        #expect(sent.count == 1 && sent.first?.sql?.hasSuffix("WHERE id = $1::integer") == true)
+        #expect(result.plan?.holdsParameterValues == true && result.parameters.map(\.name) == [":id"])
+    }
+
     @Test func aWriteIsShownBeforeItRuns() async throws {
         let side = RecordedConnection(matching: .contains, replies: [Self.plan])
         let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = self.document(Self.write)
@@ -221,6 +241,7 @@ struct EditorMeasurementTests {
         let errors: [any Error] = [
             MeasurementRefused.onlyEstimates, MeasurementRefused.notOneStatement, MeasurementRefused.otherStatement,
             MeasurementRefused.asksForPlan, MeasurementRefused.actsOutside, MeasurementRefused.insertOnMySQL,
+            MeasurementRefused.parametersOnMariaDB,
             MeasurementRefused.oneTableOnMySQL, MeasurementRefused.needsNewerServer(version: "8.0.40"),
             MeasurementRefused.tableWithoutTransactions("t"), MeasurementRefused.view("v"), MeasurementRefused.unclear,
             MeasurementRefused.runsProcedure, MeasurementRefused.otherServer, MeasurementRefused.foreignTable("t"), MeasurementEnded.stopped,

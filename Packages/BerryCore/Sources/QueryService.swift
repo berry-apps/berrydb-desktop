@@ -65,6 +65,13 @@ public enum QueryService {
     /// what became of it. It also takes that the caller keeps no more rows. A
     /// connection that can then ends the statement on the server, if it is a
     /// single query; any other one is read to its end.
+    ///
+    /// `parameters` has the values of the places `StatementParameters` finds
+    /// in `sql`. They go to the session's own connection apart from the text,
+    /// which is what is approved and recorded, and never into the history.
+    ///
+    /// `history` takes the entry in place of the installed sink, for a
+    /// caller that makes one entry of several runs.
     public static func execute(
         _ sql: String,
         on session: Session,
@@ -74,15 +81,31 @@ public enum QueryService {
         isBackground: Bool = false,
         countingRows: Bool = false,
         run: StatementRun? = nil,
+        parameters: [TypedParameter] = [],
+        history: (any QueryHistorySink)? = nil,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let effectiveSQL = applyAutoLimitIfNeeded(
             sql, dialect: session.dialect, driver: session.config.driver, limit: autoLimit
         )
+        let bound: StatementParameters.Bound?
+        do {
+            bound = parameters.isEmpty
+                ? nil : try StatementParameters.bind(effectiveSQL, to: parameters, driver: session.config.driver)
+        } catch {
+            return AsyncThrowingStream { $0.finish(throwing: error) }
+        }
         return instrumented(
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
-            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil, run: run
+            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil, run: run,
+            bound: bound, history: history
         ) {
+            if let bound {
+                guard let connection = session.connection as? any ParameterBinding else {
+                    return AsyncThrowingStream { $0.finish(throwing: StatementParameters.Refusal.engine) }
+                }
+                return connection.execute(bound.sql, binding: bound.values, in: session.requiredDatabase)
+            }
             if countingRows, let counting = session.connection as? any AffectedRowCounting {
                 return counting.executeCountingRows(effectiveSQL, in: session.requiredDatabase)
             }
@@ -108,13 +131,19 @@ public enum QueryService {
     /// One approval for a run of statements, asked through `presenter`,
     /// the installed prompter unless a caller passes its own. Nil when
     /// refused.
+    ///
+    /// `batchRepeats` has the counts after `GO` of the batches that
+    /// `statements` came from, whose statements are listed as often as they
+    /// run. See `WriteRequest.repeatedBatch`.
     public static func authorize(
-        _ statements: [String], on session: Session, presenter: (any WritePrompter)? = writePrompter
+        _ statements: [String], batchRepeats: [Int] = [], on session: Session,
+        presenter: (any WritePrompter)? = writePrompter
     ) async -> WriteAuthorization? {
-        await ProtectionGate.authorize(
-            .sqlStatements(statements, target: WriteTarget(session: session)),
-            policy: policy(for: session), presenter: presenter
-        )
+        let target = WriteTarget(session: session)
+        let request: WriteRequest = batchRepeats.isEmpty
+            ? .sqlStatements(statements, target: target)
+            : .repeatedBatch(statements, counts: batchRepeats, target: target)
+        return await ProtectionGate.authorize(request, policy: policy(for: session), presenter: presenter)
     }
 
     /// One approval for creating an account with its grants. See
@@ -344,6 +373,8 @@ public enum QueryService {
         isBackground: Bool = false,
         tracksSessionState: Bool = true,
         run: StatementRun? = nil,
+        bound: StatementParameters.Bound? = nil,
+        history: (any QueryHistorySink)? = nil,
         check: (@Sendable () async throws -> Void)? = nil,
         makeInner: @escaping @Sendable () -> AsyncThrowingStream<ResultEvent, Error>
     ) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -378,14 +409,17 @@ public enum QueryService {
  // opt out so they don't masquerade as user history;
  // lets a connection disable history entirely.
                     guard shouldRecord else { return }
-                    historySink?.record(ExecutedStatement(
+                    (history ?? historySink)?.record(ExecutedStatement(
                         profileID: profileID,
                         sql: SQLSecretRedactor.redact(sql, driver: driver),
                         startedAt: startedAt,
                         duration: clock.now - began,
                         status: status,
                         rowCount: sawRows ? rowCount : nil,
-                        errorMessage: error.map { SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver) }
+                        errorMessage: error.map {
+                            let message = SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver)
+                            return bound?.masked(message) ?? message
+                        }
                     ))
                 }
 
@@ -514,7 +548,8 @@ public enum QueryService {
                         }
                     }
                     finish()
-                } catch let error as DriverError {
+                } catch let sent as DriverError {
+                    let error = bound?.translated(sent) ?? sent
                     if case .cancelled = error {
                         report(run.cancellation())
                     } else {

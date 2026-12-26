@@ -256,6 +256,12 @@ public enum ProtectionGate {
 public enum WriteRequest: Sendable {
     /// Statements known up front, such as an editor run or a designer's DDL.
     case sqlStatements([String], target: WriteTarget)
+    /// Statements known up front, of which some stand in a batch that runs
+    /// several times, as SQL Server's `GO 5` asks for. Each is listed as
+    /// often as it runs, and `counts` has the numbers after `GO`. Such a run
+    /// is held to the rule for scripts: it is asked about once wherever a
+    /// script is, whatever its statements do, and refused in read-only mode.
+    case repeatedBatch([String], counts: [Int], target: WriteTarget)
     /// The statements that create an account and make its grants.
     /// `highPrivileges` names the grants that give control over the server,
     /// which the dialect knows and the statement text does not say.
@@ -274,7 +280,7 @@ public enum WriteRequest: Sendable {
     var target: WriteTarget {
         switch self {
         case .sqlStatements(_, let target), .accountCreation(_, _, let target), .sqlStream(_, _, _, let target),
-             .externalTool(_, let target), .classified(_, let target):
+             .externalTool(_, let target), .classified(_, let target), .repeatedBatch(_, _, let target):
             target
         }
     }
@@ -300,6 +306,16 @@ public struct WritePrompt: Sendable {
     public internal(set) var externalTool: ExternalToolRun?
     /// What reading ahead in the file found; nil when nothing was counted.
     public internal(set) var estimate: WriteEstimate?
+    /// The values the statements run with, which their text does not show.
+    public private(set) var parameters: [TypedParameter] = []
+    /// The counts after `GO`, each once.
+    public internal(set) var batchRepeats: [Int] = []
+
+    public func showing(_ parameters: [TypedParameter]) -> WritePrompt {
+        var prompt = self
+        prompt.parameters = parameters
+        return prompt
+    }
 
     /// The text a typed confirmation must match, when the level needs one.
     public var expectedTypedName: String? {
@@ -462,11 +478,26 @@ extension ProtectionGate {
         var byteCount: Int64?
         var externalTool: ExternalToolRun?
         var estimate: WriteEstimate?
+        var batchRepeats: [Int] = []
         switch request {
-        case .sqlStatements(let statements, let requestTarget):
+        case .sqlStatements(let statements, let requestTarget), .repeatedBatch(let statements, _, let requestTarget):
             target = requestTarget
-            let classified = statements.map { DangerGuard.classify($0, driver: requestTarget.driver) }
-            level = self.level(for: classified, policy: policy, target: requestTarget)
+            // A repeated batch has each statement once for each round.
+            var known: [String: [ClassifiedOperation]] = [:]
+            let classified = statements.map { sql -> [ClassifiedOperation] in
+                if let operations = known[sql] { return operations }
+                let operations = DangerGuard.classify(sql, driver: requestTarget.driver)
+                known[sql] = operations
+                return operations
+            }
+            let asked = self.level(for: classified, policy: policy, target: requestTarget)
+            if case .repeatedBatch(_, let counts, _) = request {
+                batchRepeats = counts
+                level = asked == .safe
+                    ? self.level(forRepeating: statements.count, policy: policy, target: requestTarget) : asked
+            } else {
+                level = asked
+            }
             operations = classified.flatMap { $0 }
             allowance = .init(statements: statements)
         case .accountCreation(let statements, let highPrivileges, let requestTarget):
@@ -510,6 +541,7 @@ extension ProtectionGate {
         )
         prompt.externalTool = externalTool
         prompt.estimate = estimate
+        prompt.batchRepeats = batchRepeats
         guard await approves(prompt, policy: policy, presenter: presenter) else { return nil }
         return WriteAuthorization(
             sessionID: target.sessionID, policy: policy, allowance: allowance, externalTool: externalTool
@@ -534,6 +566,15 @@ extension ProtectionGate {
         let reason = DangerReason.importOnProduction(table: rows.table)
         return rows.tableContents == .empty
             ? .confirm(reason) : .typedConfirm(objectName: target.confirmationName, reason: reason)
+    }
+
+    /// What a run with a repeated batch asks when none of its `count`
+    /// statements asks by itself.
+    private static func level(forRepeating count: Int, policy: ProtectionPolicy, target: WriteTarget) -> DangerLevel {
+        guard policy.asksBeforeScripts else { return .safe }
+        return policy.isProduction
+            ? .typedConfirm(objectName: target.confirmationName, reason: .batchOnProduction(count: count))
+            : .confirm(.repeatedBatch(count: count))
     }
 
     static func approves(_ prompt: WritePrompt, policy: ProtectionPolicy, presenter: (any WritePrompter)?) async -> Bool {

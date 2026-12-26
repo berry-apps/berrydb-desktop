@@ -136,7 +136,7 @@ struct EditorStatementTests {
         ("SELECT 1;\nCREATE PROCEDURE p() BEGIN DELETE FROM b; END;", DriverID.mysql, SQLStreamError.unmarkedBody(lineNumber: 2)),
         ("DELIMITER //\nCREATE PROCEDURE p() BEGIN DELETE FROM b; END\nDELIMITER ;", .mysql, .delimiterInsideStatement(lineNumber: 3)),
         ("SELECT 1;\nDELIMITER\n", .mysql, .delimiterWithoutString(lineNumber: 2)),
-        ("SELECT 1\nGO 5", .sqlserver, .batchCount("5", lineNumber: 2)),
+        ("SELECT 1\nGO 0", .sqlserver, .batchCount("0", lineNumber: 2)),
         ("SELECT 1\nGO;", .sqlserver, .batchSeparatorLine(lineNumber: 2)),
         ("SELECT 1;\nCREATE TRIGGER t AFTER INSERT ON a BEGIN DELETE FROM b; END;", .postgres, .unmarkedBody(lineNumber: 2)),
         ("\\d t", .postgres, .psqlCommand("d", lineNumber: 1)),
@@ -177,7 +177,7 @@ struct EditorStatementTests {
 
     /// The batch before a refused `GO` line is whole, so Explain and the
     /// assistant can take a statement of it.
-    @Test(arguments: ["GO 5", "GO;"])
+    @Test(arguments: ["GO 10001", "GO;"])
     func aStatementBeforeARefusedBatchSeparatorCanBeTaken(line: String) throws {
         let script = "SELECT 1;\nINSERT INTO a VALUES (1);\n\(line)\nSELECT 2;"
         #expect(try StatementSplitter.statement(at: 3, in: script, driver: .sqlserver)?.sql == "SELECT 1")
@@ -186,6 +186,19 @@ struct EditorStatementTests {
             try StatementSplitter.statement(at: script.utf16.count, in: script, driver: .sqlserver)
         }
         #expect(throws: SQLStreamError.self) { try split(script, .sqlserver) }
+    }
+
+    /// Each round runs the statements of the batch in their order.
+    @Test func aCountAfterGoRepeatsTheBatch() throws {
+        let script = "SELECT 'đ';\nGO\nINSERT INTO a VALUES (1);\nSELECT 2\nGO 3\nSELECT 3"
+        let found = try StatementSplitter.split(script, driver: .sqlserver)
+        let round = ["INSERT INTO a VALUES (1)", "SELECT 2"]
+        #expect(found.map(\.sql) == ["SELECT 'đ'"] + round + round + round + ["SELECT 3"])
+        #expect(found.map(\.repeats) == [1, 3, 3, 3, 3, 3, 3, 1])
+        #expect(found.allSatisfy { (script as NSString).substring(with: $0.range) == $0.sql })
+        let selection = (script as NSString).range(of: "SELECT 2\nGO 3")
+        #expect(try StatementSplitter.split(selection: selection, of: script, driver: .sqlserver).map(\.repeats) == [3, 3, 3])
+        #expect(try StatementSplitter.statement(at: selection.location, in: script, driver: .sqlserver)?.sql == "SELECT 2")
     }
 
     /// Explain takes one statement only, and the assistant asks for the one
@@ -239,12 +252,12 @@ struct EditorStatementTests {
     /// ran before, laid out again.
     @Test(arguments: [
         ("select 1\ngo\nselect 2;delete from t where a=1\nGO -- c\nselect 3\n  go 1\nselect 4", DriverID.sqlserver),
-        ("create procedure p as select 1;delete from t where a=1;\ngo\nexec p", .sqlserver),
+        ("create procedure p as select 1;delete from t where a=1;\ngo\nselect 2", .sqlserver),
         ("delimiter //\ncreate procedure p() begin delete from b;delete from c; end //\ndelimiter ;\nselect 1;select 2", .mysql),
         ("create trigger t after insert on a begin delete from b;delete from c; end;select 1", .sqlite),
     ])
     func theFormattedTextHoldsTheSameStatements(script: String, driver: DriverID) throws {
-        guard case .formatted(let formatted) = SQLFormatter.format(script, driver: driver) else {
+        guard case .formatted(let formatted, _) = SQLFormatter.format(script, driver: driver) else {
             Issue.record("Not formatted")
             return
         }
@@ -264,7 +277,7 @@ struct EditorStatementTests {
     @Test func aDelimiterCommandAfterAStatementIsNotSent() throws {
         let script = "select 1; delimiter //\ncreate procedure p() begin delete from b; end //"
         #expect(try split(script, .mysql) == ["select 1", "create procedure p() begin delete from b; end"])
-        if case .formatted(let text) = SQLFormatter.format(script, driver: .mysql) {
+        if case .formatted(let text, _) = SQLFormatter.format(script, driver: .mysql) {
             Issue.record("Formatted to \(text)")
         }
     }

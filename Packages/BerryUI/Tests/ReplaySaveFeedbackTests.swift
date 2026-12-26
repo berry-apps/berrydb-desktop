@@ -121,9 +121,10 @@ struct ReplaySaveFeedbackTests {
         let messages = [
             ReplaySaveOutcome.notSaved(.featureUnavailable), .notSaved(.noProfile), .notSaved(.noStore),
             .notSaved(.snapshotResult), .notSaved(.password), .notSaved(.tooLarge), .failed(message: "disk full"),
+            .notSaved(.parameterValues),
         ].compactMap { ReplaySaveFeedback($0).message }
 
-        #expect(Set(messages).count == 7)
+        #expect(Set(messages).count == 8)
     }
 
     @Test func failedSaveShowsTheStoreError() {

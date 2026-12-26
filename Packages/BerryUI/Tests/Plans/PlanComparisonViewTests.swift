@@ -184,6 +184,10 @@ struct PlanComparisonViewTests {
         #expect(outcome(library(nil), plan()) == .notSaved(.noStore))
         #expect(outcome(library(store, nil), plan()) == .notSaved(.noProfile))
         #expect(outcome(library(store), plan(statement: "ALTER ROLE app PASSWORD 'hunter2'")) == .notSaved(.password))
+        #expect(
+            library(store).save(plan(), isMeasured: true, milliseconds: 2, note: nil, holdsParameterValues: true)
+                == .notSaved(.parameterValues)
+        )
         var unlicensed = library(store)
         unlicensed.maySave = false
         #expect(outcome(unlicensed, plan()) == .notSaved(.featureUnavailable))

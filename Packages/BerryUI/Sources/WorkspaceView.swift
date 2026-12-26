@@ -1256,7 +1256,7 @@ public struct WorkspaceView: View {
         }
         if objectTypeFilter == .all || objectTypeFilter == .view {
             if !views.isEmpty || objectTypeFilter == .view {
-                sectionHeader(L("Views (\(views.count))"), binding: expanded(.view), onAdd: { createViewTemplate() })
+                sectionHeader(L("Views (\(views.count))"), binding: expanded(.view), onAdd: creating(.view))
                 if expanded(.view).wrappedValue {
                     ForEach(views) { object in
                         objectRow(object, icon: "rectangle.on.rectangle")
@@ -1266,7 +1266,7 @@ public struct WorkspaceView: View {
         }
         if objectTypeFilter == .all || objectTypeFilter == .function {
             if !functions.isEmpty || objectTypeFilter == .function {
-                sectionHeader(L("Functions (\(functions.count))"), binding: expanded(.function), onAdd: { createFunctionTemplate() })
+                sectionHeader(L("Functions (\(functions.count))"), binding: expanded(.function), onAdd: creating(.function))
                 if expanded(.function).wrappedValue {
                     ForEach(functions) { object in
                         objectRow(object, icon: "function")
@@ -1274,7 +1274,7 @@ public struct WorkspaceView: View {
                 }
             }
             if !procedures.isEmpty || objectTypeFilter == .function {
-                sectionHeader(L("Procedures (\(procedures.count))"), binding: expanded(.procedure), onAdd: { createProcedureTemplate() })
+                sectionHeader(L("Procedures (\(procedures.count))"), binding: expanded(.procedure), onAdd: creating(.procedure))
                 if expanded(.procedure).wrappedValue {
                     ForEach(procedures) { object in
                         objectRow(object, icon: "gearshape.2")
@@ -1284,7 +1284,7 @@ public struct WorkspaceView: View {
         }
         if objectTypeFilter == .all || objectTypeFilter == .trigger {
             if !triggers.isEmpty || objectTypeFilter == .trigger {
-                sectionHeader(L("Triggers (\(triggers.count))"), binding: expanded(.trigger), onAdd: { createTriggerTemplate() })
+                sectionHeader(L("Triggers (\(triggers.count))"), binding: expanded(.trigger), onAdd: creating(.trigger))
                 if expanded(.trigger).wrappedValue {
                     ForEach(triggers) { object in
                         objectRow(object, icon: "bolt")
@@ -1553,7 +1553,7 @@ public struct WorkspaceView: View {
         if objectTypeFilter == .all || objectTypeFilter == .view {
             if !views.isEmpty || objectTypeFilter == .view {
                 if hasMultipleKinds && objectTypeFilter == .all {
-                    subgroupHeader(L("Views (\(views.count))"), kind: .view, onAdd: { createViewTemplate() })
+                    subgroupHeader(L("Views (\(views.count))"), kind: .view, onAdd: creating(.view))
                 }
                 if isKindExpanded(.view) || objectTypeFilter == .view {
                     ForEach(views) { object in
@@ -1565,7 +1565,7 @@ public struct WorkspaceView: View {
         if objectTypeFilter == .all || objectTypeFilter == .function {
             if !functions.isEmpty || objectTypeFilter == .function {
                 if hasMultipleKinds && objectTypeFilter == .all {
-                    subgroupHeader(L("Functions (\(functions.count))"), kind: .function, onAdd: { createFunctionTemplate() })
+                    subgroupHeader(L("Functions (\(functions.count))"), kind: .function, onAdd: creating(.function))
                 }
                 if isKindExpanded(.function) || objectTypeFilter == .function {
                     ForEach(functions) { object in
@@ -1575,7 +1575,7 @@ public struct WorkspaceView: View {
             }
             if !procedures.isEmpty || objectTypeFilter == .function {
                 if hasMultipleKinds && objectTypeFilter == .all {
-                    subgroupHeader(L("Procedures (\(procedures.count))"), kind: .procedure, onAdd: { createProcedureTemplate() })
+                    subgroupHeader(L("Procedures (\(procedures.count))"), kind: .procedure, onAdd: creating(.procedure))
                 }
                 if isKindExpanded(.procedure) || objectTypeFilter == .function {
                     ForEach(procedures) { object in
@@ -1587,7 +1587,7 @@ public struct WorkspaceView: View {
         if objectTypeFilter == .all || objectTypeFilter == .trigger {
             if !triggers.isEmpty || objectTypeFilter == .trigger {
                 if hasMultipleKinds && objectTypeFilter == .all {
-                    subgroupHeader(L("Triggers (\(triggers.count))"), kind: .trigger, onAdd: { createTriggerTemplate() })
+                    subgroupHeader(L("Triggers (\(triggers.count))"), kind: .trigger, onAdd: creating(.trigger))
                 }
                 if isKindExpanded(.trigger) || objectTypeFilter == .trigger {
                     ForEach(triggers) { object in
@@ -2056,103 +2056,11 @@ public struct WorkspaceView: View {
         }
     }
 
-    private func createViewTemplate() {
-        let sql = """
-        CREATE VIEW new_view AS
-        SELECT * FROM table_name;
-        """
-        viewModel.newEditorTab(text: sql, title: "new_view.sql")
-    }
-
-    private func createFunctionTemplate() {
-        let driver = viewModel.session?.config.driver
-        let sql: String
-        switch driver {
-        case .postgres:
-            sql = """
-            CREATE OR REPLACE FUNCTION new_function()
-            RETURNS void AS $$
-            BEGIN
-                -- Function logic here
-            END;
-            $$ LANGUAGE plpgsql;
-            """
-        case .mysql:
-            sql = """
-            CREATE FUNCTION `new_function`()
-            RETURNS INT
-            DETERMINISTIC
-            BEGIN
-                RETURN 0;
-            END;
-            """
-        default:
-            sql = """
-            -- Note: SQLite does not support CREATE FUNCTION via DDL.
-            """
-        }
-        viewModel.newEditorTab(text: sql, title: "new_function.sql")
-    }
-
-    private func createProcedureTemplate() {
-        let driver = viewModel.session?.config.driver
-        let sql: String
-        switch driver {
-        case .postgres:
-            sql = """
-            CREATE OR REPLACE PROCEDURE new_procedure()
-            LANGUAGE plpgsql
-            AS $$
-            BEGIN
-                -- Procedure logic here
-            END;
-            $$;
-            """
-        case .mysql:
-            sql = """
-            CREATE PROCEDURE `new_procedure`()
-            BEGIN
-                -- Procedure logic here
-            END;
-            """
-        default:
-            sql = """
-            -- Note: Engine does not support CREATE PROCEDURE via DDL.
-            """
-        }
-        viewModel.newEditorTab(text: sql, title: "new_procedure.sql")
-    }
-
-    private func createTriggerTemplate() {
-        let driver = viewModel.session?.config.driver
-        let sql: String
-        switch driver {
-        case .postgres:
-            sql = """
-            CREATE TRIGGER new_trigger
-            BEFORE INSERT ON table_name
-            FOR EACH ROW
-            EXECUTE FUNCTION trigger_function();
-            """
-        case .mysql:
-            sql = """
-            CREATE TRIGGER `new_trigger`
-            BEFORE INSERT ON `table_name`
-            FOR EACH ROW
-            BEGIN
-                -- Trigger logic here
-            END;
-            """
-        default: // sqlite
-            sql = """
-            CREATE TRIGGER new_trigger
-            AFTER INSERT ON table_name
-            BEGIN
-                -- Trigger logic here
-            END;
-            """
-        }
-        viewModel.newEditorTab(text: sql, title: "new_trigger.sql")
+    /// Opens the statement that creates an object of `kind`; nil where the
+    /// engine has none.
+    private func creating(_ kind: SchemaObjectKind) -> (() -> Void)? {
+        guard let sql = ObjectTemplate.sql(for: kind, driver: viewModel.session?.config.driver) else { return nil }
+        return { viewModel.newEditorTab(text: sql, title: "new_\(kind.rawValue).sql") }
     }
 
     /// Whether connecting the profile opens a SQL session, the only kind whose

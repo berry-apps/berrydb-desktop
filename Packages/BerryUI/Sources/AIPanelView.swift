@@ -1604,7 +1604,7 @@ struct AIPanelView: View {
         case .unrecognizedOnProduction: L("Not recognized as a read on a production database")
         case .externalToolOnProduction(let tool, _): L("Runs \(tool) on a production database")
         case .highPrivilegeGrant(let names): L("Grants \(names.joined(separator: ", ")) on a production server")
-        case .write, .unrecognized, .batch, .script, .importRows, .externalTool: AlertWritePrompter.message(for: reason)
+        case .write, .unrecognized, .batch, .repeatedBatch, .script, .importRows, .externalTool: AlertWritePrompter.message(for: reason)
         case .batchOnProduction(let count): L("Contains \(count) statements for a production database")
         case .scriptOnProduction(let name): L("Runs \(name) on a production database")
         case .importOnProduction(let table): L("Imports rows into \(table) on a production database")

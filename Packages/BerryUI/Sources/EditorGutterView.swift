@@ -37,6 +37,8 @@ class EditorGutterView: NSView {
         let place: Int
     }
     private(set) var error: ErrorSpan?
+    /// The lines of the statement that runs at the caret.
+    private(set) var statement: ClosedRange<Int>?
     /// The sign the error has in the results pane.
     private static let errorSign = NSImage(systemSymbolName: "xmark.octagon.fill", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 10, weight: .regular).applying(.init(paletteColors: [.white, .systemRed])))
@@ -82,9 +84,13 @@ class EditorGutterView: NSView {
         return true
     }
 
-    func show(_ lines: [EditorLine], current: ClosedRange<Int>, band: Bool, error: ErrorSpan?) {
-        guard lines != self.lines || current != self.current || band != hasBand || error != self.error else { return }
+    func show(
+        _ lines: [EditorLine], current: ClosedRange<Int>, band: Bool, error: ErrorSpan?, statement: ClosedRange<Int>? = nil
+    ) {
+        guard lines != self.lines || current != self.current || band != hasBand || error != self.error
+            || statement != self.statement else { return }
         self.error = error
+        self.statement = statement
         self.lines = lines
         self.current = current
         hasBand = band
@@ -114,6 +120,9 @@ class EditorGutterView: NSView {
             }
             if let error, error.statement.contains(line.number) {
                 drawError(at: band, baseline: y + line.baseline - line.minY, isPlace: line.number == error.place)
+            } else if statement?.contains(line.number) == true {
+                EditorColors.statementAtCaret.setFill()
+                NSRect(x: Self.markWidth - 3, y: y, width: 2, height: line.height).fill()
             }
             (isCurrent ? EditorColors.currentLineNumber : EditorColors.lineNumber).setFill()
             var x = bounds.width - Self.trailingSpace
@@ -253,6 +262,7 @@ enum EditorColors {
         }
     }
     static let currentLineNumber = NSColor.labelColor
+    static let statementAtCaret = NSColor.controlAccentColor.withAlphaComponent(0.45)
     static let currentLine = NSColor(name: nil) { appearance in
         switch look(appearance) {
         case .darkAqua: NSColor(white: 1, alpha: 0.07)

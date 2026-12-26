@@ -42,6 +42,17 @@ struct EditorSettingsTests {
         #expect(read.size == 72 && read.tabWidth == 1)
     }
 
+    @Test func theLayoutOfFormatIsKept() {
+        #expect(settings.format == SQLFormatter.Style())
+        settings.format.indent = 2
+        settings.format.uppercasesKeywords = false
+        settings.format.commasLead = true
+        #expect(EditorSettings(defaults: defaults).format == settings.format)
+        let host = EditorHost("select a,b From t", settings: settings)
+        host.coordinator.performFormat()
+        #expect(host.text == "select a\n  , b\nFrom t")
+    }
+
     @Test func aChangeReachesEveryOpenEditorAndNotTheText() async throws {
         let hosts = [EditorHost("SELECT 1;\nSELECT 2;", settings: settings), EditorHost("SELECT đơn", settings: settings)]
         for host in hosts {

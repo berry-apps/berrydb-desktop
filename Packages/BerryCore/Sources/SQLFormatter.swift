@@ -2,7 +2,7 @@ import BerryDriverKit
 import Foundation
 
 /// Lays SQL out again: major clauses on their own lines, lists and
-/// parenthesised groups indented, keywords in upper case.
+/// nested queries indented, keywords in upper case.
 ///
 /// A statement has to do the same after formatting as before, so the text is
 /// never put together from tokens. `SQLLexer` reads it the way the connected
@@ -12,9 +12,21 @@ import Foundation
 /// tokens or comments differ is thrown away.
 public enum SQLFormatter {
     public enum Outcome: Equatable, Sendable {
-        /// What to put in place of the text, or of the selected part of it.
-        case formatted(String)
+        /// What to put in place of the text, or of the selected part of it,
+        /// and why some of its statements are left as they were.
+        case formatted(String, leaving: Refusal? = nil)
         case unchanged(Refusal)
+    }
+
+    /// What a person can choose. The rest of the layout is the same for all.
+    public struct Style: Equatable, Sendable {
+        /// The spaces of one step.
+        public var indent = 4
+        public var uppercasesKeywords = true
+        /// A list has its commas at the start of its lines.
+        public var commasLead = false
+
+        public init() {}
     }
 
     /// Why a text is left as it was.
@@ -28,28 +40,107 @@ public enum SQLFormatter {
         /// The layout would be read as something else by the server or, when
         /// no engine is known, by one of the engines.
         case meaningWouldChange
+        /// A routine or a trigger. Its body has a layout of its own, which
+        /// the rules for a query would take apart.
+        case routine
     }
 
     /// Formats `sql`, or the part of it in `selection`, for the engine of
     /// `driver`. The whole text is read either way: where a selection starts
     /// inside a string or a comment, the part alone reads as something else.
-    public static func format(_ sql: String, driver: DriverID?, selection: NSRange? = nil) -> Outcome {
+    public static func format(
+        _ sql: String, driver: DriverID?, selection: NSRange? = nil, style: Style = Style()
+    ) -> Outcome {
         var part = sql.startIndex..<sql.endIndex
         if let selection {
             guard let selected = Range(selection, in: sql) else { return .unchanged(.meaningWouldChange) }
             part = selected
         }
         let source = SQLFormatterText(sql, driver: driver)
-        if let refusal = source.refusal {
-            // What one engine takes for an open string, another may not.
+        // What a backslash belongs to is not known, and an engine that is
+        // not known can end an open string elsewhere.
+        if let refusal = source.refusal, refusal == .backslash || driver == nil {
             let isShared = engines(for: driver).allSatisfy { SQLFormatterText(sql, driver: $0).refusal == refusal }
             return .unchanged(isShared ? refusal : .meaningWouldChange)
         }
+        if let refusal = source.refusal, source.pieces.isEmpty { return .unchanged(refusal) }
 
-        let edits = SQLFormatterLayout(source, driver: driver).edits(within: part)
-        let whole = apply(edits, to: sql, within: sql.startIndex..<sql.endIndex)
-        guard readsTheSame(sql, whole, driver: driver) else { return .unchanged(.meaningWouldChange) }
-        return .formatted(selection == nil ? whole : apply(edits, to: sql, within: part))
+        let whole = sql.startIndex..<sql.endIndex
+        var left = statementsToLeave(in: source, of: sql, driver: driver)
+        var layout = SQLFormatterLayout(source, driver: driver, style: style, kept: left.map(\.tokens))
+        func isSafe() -> Bool { readsTheSame(sql, apply(layout.edits(within: whole), to: sql, within: whole), driver: driver) }
+        if !isSafe() {
+            // A statement that would read as another one is left as it is.
+            left = statements(in: source, of: sql, driver: driver).ranges.compactMap { tokens in
+                if let known = left.first(where: { $0.tokens.overlaps(tokens) }) { return known }
+                let range = source.pieces[tokens.lowerBound].range.lowerBound..<source.pieces[tokens.upperBound].range.upperBound
+                let after = apply(layout.edits(within: range), to: sql, within: range)
+                return readsTheSame(String(sql[range]), after, driver: driver) ? nil : Left(tokens: tokens, reason: .meaningWouldChange)
+            }
+            layout = SQLFormatterLayout(source, driver: driver, style: style, kept: left.map(\.tokens))
+            guard isSafe() else { return .unchanged(.meaningWouldChange) }
+        }
+
+        let edits = layout.edits(within: part)
+        let reason = left.first {
+            source.pieces[$0.tokens.lowerBound].range.lowerBound < part.upperBound
+                && part.lowerBound < source.pieces[$0.tokens.upperBound].range.upperBound
+        }?.reason
+        if let reason, edits.isEmpty { return .unchanged(reason) }
+        return .formatted(apply(edits, to: sql, within: part), leaving: reason)
+    }
+
+    /// A statement that stays as it is written.
+    private struct Left {
+        let tokens: ClosedRange<Int>
+        let reason: Refusal
+    }
+
+    private static func statementsToLeave(in source: SQLFormatterText, of sql: String, driver: DriverID?) -> [Left] {
+        let (ranges, areWhole) = statements(in: source, of: sql, driver: driver)
+        var left: [Left] = []
+        for tokens in ranges {
+            let words = source.pieces[tokens].lazy.filter { $0.depth == 0 }.compactMap(\.word)
+            guard StatementParameters.definesRoutine(words) else { continue }
+            // Where its end is not known, the rest can be its body.
+            left.append(Left(tokens: areWhole ? tokens : tokens.lowerBound...(source.pieces.count - 1), reason: .routine))
+            if !areWhole { break }
+        }
+        if source.refusal == .unterminated, let last = ranges.last {
+            // Any quote can be the one without a partner, and then what
+            // follows it is read inside out: strings as code, code as strings.
+            let quote = source.pieces.firstIndex(where: \.isQuoted) ?? last.lowerBound
+            let doubtful = ranges.first { $0.upperBound >= quote } ?? last
+            // A routine that is left alone up to the end can begin before.
+            let routine = left.first { $0.tokens.upperBound >= doubtful.lowerBound }
+            let start = min(routine?.tokens.lowerBound ?? doubtful.lowerBound, doubtful.lowerBound)
+            left.removeAll { $0.tokens.upperBound >= start }
+            left.append(Left(tokens: start...(source.pieces.count - 1), reason: .unterminated))
+        }
+        return left
+    }
+
+    /// The tokens of each statement, as the editor would run them. A text it
+    /// would not run is cut at each `;` instead, and `areWhole` is false.
+    private static func statements(
+        in source: SQLFormatterText, of sql: String, driver: DriverID?
+    ) -> (ranges: [ClosedRange<Int>], areWhole: Bool) {
+        let pieces = source.pieces
+        guard let split = try? StatementSplitter.split(sql, driver: driver) else {
+            let ends = pieces.indices.filter { pieces[$0].isPunctuation(";") && pieces[$0].depth == 0 }
+            let starts = [0] + ends.map { $0 + 1 }
+            return (zip(starts, ends + [pieces.count - 1]).filter { $0 <= $1 }.map { $0...$1 }, false)
+        }
+        var next = 0
+        var ranges: [ClosedRange<Int>] = []
+        for statement in split {
+            guard let range = Range(statement.range, in: sql) else { continue }
+            while next < pieces.count, pieces[next].range.lowerBound < range.lowerBound { next += 1 }
+            let first = next
+            while next < pieces.count, pieces[next].range.upperBound <= range.upperBound { next += 1 }
+            if first < next { ranges.append(first...(next - 1)) }
+        }
+        return (ranges, true)
     }
 
     private static func apply(_ edits: [SQLFormatterEdit], to sql: String, within part: Range<String.Index>) -> String {
@@ -125,6 +216,13 @@ struct SQLFormatterText {
         let depth: Int
 
         func isPunctuation(_ scalar: Unicode.Scalar) -> Bool { kind == .punctuation(scalar) }
+
+        var isQuoted: Bool {
+            switch kind {
+            case .string, .quotedIdentifier, .dollarBody: true
+            default: false
+            }
+        }
     }
 
     /// What stands between two tokens. White space at both ends may change;
@@ -316,99 +414,6 @@ extension SQLFormatterText {
     }
 }
 
-// MARK: - Layout
-
-/// Chooses the white space for each gap and the case of each word.
-private struct SQLFormatterLayout {
-    private let source: SQLFormatterText
-    private let words: SQLFormatterWords
-    /// Gaps on either side of a client command, which has its line to itself.
-    private var aroundCommands: Set<Int> = []
-    private var insideCommands: Set<Int> = []
-
-    init(_ source: SQLFormatterText, driver: DriverID?) {
-        self.source = source
-        words = SQLFormatterWords(source, driver: driver)
-        for command in source.clientCommands(for: driver) {
-            aroundCommands.formUnion([command.lowerBound, command.upperBound + 1])
-            insideCommands.formUnion(command.dropFirst())
-        }
-    }
-
-    /// The edits, in order, that lie within `part`. A gap or a word that
-    /// reaches beyond it stays as it is.
-    func edits(within part: Range<String.Index>) -> [SQLFormatterEdit] {
-        func isInside(_ range: Range<String.Index>) -> Bool {
-            part.lowerBound <= range.lowerBound && range.upperBound <= part.upperBound
-        }
-        func isAtEdge(_ gap: SQLFormatterText.Gap) -> Bool {
-            gap.isEmpty && (gap.range.lowerBound == part.lowerBound || gap.range.upperBound == part.upperBound)
-        }
-        var edits: [SQLFormatterEdit] = []
-        for (index, gap) in source.gaps.enumerated() {
-            if isInside(gap.range), !isAtEdge(gap), !insideCommands.contains(index), !source.joinsStrings(before: index) {
-                edits += self.edits(of: gap, before: index)
-            }
-            guard let piece = source.piece(index), let word = piece.word, word != piece.text else { continue }
-            if isInside(piece.range), words.isKeyword(index) {
-                edits.append(SQLFormatterEdit(range: piece.range, text: word))
-            }
-        }
-        return edits
-    }
-
-    private func edits(of gap: SQLFormatterText.Gap, before index: Int) -> [SQLFormatterEdit] {
-        let spaces: [(Substring.UnicodeScalarView, String)] = gap.core.isEmpty
-            ? [(gap.leading, plainSpace(gap, before: index))]
-            : [(gap.leading, spaceBeforeComment(gap, before: index)), (gap.trailing, spaceAfterComment(gap, before: index))]
-        return spaces.compactMap { old, new in
-            old.elementsEqual(new.unicodeScalars) ? nil : SQLFormatterEdit(range: old.startIndex..<old.endIndex, text: new)
-        }
-    }
-
-    private func newLine(before index: Int) -> String {
-        guard let piece = source.piece(index) else { return "\n" }
-        // The items of a list outside parentheses stand one step under their
-        // clause, those inside at the indent of the parentheses.
-        let isListItem = piece.depth == 0 && source.piece(index - 1)?.isPunctuation(",") == true
-        return "\n" + String(repeating: "    ", count: isListItem ? 1 : piece.depth)
-    }
-
-    /// A comment stays at the end of its line, or on a line of its own.
-    private func spaceBeforeComment(_ gap: SQLFormatterText.Gap, before index: Int) -> String {
-        if index == 0 || gap.leading.isEmpty { return "" }
-        return gap.leading.contains(where: SQLFormatterText.Gap.isLineBreak) ? newLine(before: index) : " "
-    }
-
-    /// A line break after a comment stays: without it a `--` comment takes in
-    /// the code that follows.
-    private func spaceAfterComment(_ gap: SQLFormatterText.Gap, before index: Int) -> String {
-        if index == source.pieces.count || gap.trailing.isEmpty { return "" }
-        let breaks = gap.startsLine || aroundCommands.contains(index) || words.startsClause(index)
-        return breaks ? newLine(before: index) : " "
-    }
-
-    private func plainSpace(_ gap: SQLFormatterText.Gap, before index: Int) -> String {
-        guard let left = source.piece(index - 1), let right = source.piece(index) else { return "" }
-        if aroundCommands.contains(index) { return "\n" }
-        let asWritten = gap.isEmpty ? "" : " "
-        guard source.mayTouchOrNot(before: index) else {
-            return !gap.isEmpty && words.startsClause(index) ? newLine(before: index) : asWritten
-        }
-        if left.isPunctuation(",") { return newLine(before: index) }
-        if left.isPunctuation(";") {
-            // `;;` can be a delimiter of the mysql client.
-            let endsStatement = left.depth == 0 && !(gap.isEmpty && right.word == nil)
-            return endsStatement ? newLine(before: index) : asWritten
-        }
-        if words.startsClause(index) { return newLine(before: index) }
-        if left.isPunctuation("(") || right.isPunctuation(")") || right.isPunctuation(",") || right.isPunctuation(";") { return "" }
-        if source.isSpacedOperator(at: index - 1) || source.isSpacedOperator(at: index) { return " " }
-        if right.isPunctuation("("), words.isKeyword(index - 1) { return " " }
-        return asWritten
-    }
-}
-
 // MARK: - Keywords
 
 /// Tells a keyword from a name spelled like one. A line break before either
@@ -428,7 +433,8 @@ struct SQLFormatterWords {
     static let keywords: Set<String> = clauses.union([
         "AND", "OR", "NOT", "AS", "IN", "IS", "NULL", "LIKE", "BETWEEN",
         "DISTINCT", "INTO", "CREATE", "ALTER", "DROP", "TABLE", "VIEW",
-        "INDEX", "BY", "ASC", "DESC", "OUTER",
+        "INDEX", "BY", "ASC", "DESC", "OUTER", "CASE", "WHEN", "THEN", "ELSE",
+        "END", "EXISTS", "ALL", "USING", "OVER", "PARTITION",
     ])
     private static let joinModifiers: Set<String> = ["LEFT", "RIGHT", "INNER", "FULL", "CROSS", "OUTER"]
     private static let afterJoinModifier: Set<String> = ["JOIN", "OUTER"]
@@ -465,6 +471,15 @@ struct SQLFormatterWords {
         // PostgreSQL folds every unquoted name to lower case
         // (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-IDENTIFIERS).
         if driver == .postgres { return true }
+        switch word {
+        // The layout knows the one that closes a `CASE`. MySQL and SQLite
+        // take any other for a name.
+        case "END": return false
+        // Not reserved on MariaDB and SQLite.
+        case "OVER": return source.piece(index - 1)?.isPunctuation(")") == true && source.piece(index + 1)?.isPunctuation("(") == true
+        case "PARTITION": return source.piece(index + 1)?.word == "BY"
+        default: break
+        }
         switch driver {
         case .mysql: return isKeywordInMySQL(word, at: index)
         case .sqlserver: return isKeywordInSQLServer(word, at: index)
@@ -472,7 +487,7 @@ struct SQLFormatterWords {
         }
     }
 
-    private func standsAlone(_ index: Int) -> Bool {
+    func standsAlone(_ index: Int) -> Bool {
         guard let word = source.piece(index)?.word else { return false }
         if let left = source.piece(index - 1) {
             if left.isPunctuation(".") { return false }
@@ -509,11 +524,11 @@ struct SQLFormatterWords {
         }
     }
 
-    /// Three of the words are missing from
+    /// Four of the words are missing from
     /// https://learn.microsoft.com/en-us/sql/t-sql/language-elements/reserved-keywords-transact-sql.
     private func isKeywordInSQLServer(_ word: String, at index: Int) -> Bool {
         switch word {
-        case "LIMIT", "RETURNING": false
+        case "LIMIT", "RETURNING", "USING": false
         case "OFFSET": precedesCount(index)
         default: true
         }
@@ -569,7 +584,7 @@ struct SQLFormatterWords {
     private func followsOperand(_ index: Int) -> Bool {
         guard let left = source.piece(index - 1) else { return false }
         switch left.kind {
-        case .word: return !Self.keywords.contains(left.word ?? "")
+        case .word: return left.word == "END" || !Self.keywords.contains(left.word ?? "")
         case .punctuation(let scalar): return scalar == ")" || scalar == "]"
         case .executableComment: return false
         case .string, .quotedIdentifier, .dollarBody, .number: return true

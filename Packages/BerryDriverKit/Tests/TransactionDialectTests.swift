@@ -126,6 +126,10 @@ struct TransactionDialectTests {
             "This connection is read-only. This would end the read-only mode, so it was not sent. Turn the mode off in the settings of the connection, then connect again."
         ),
         (.refusedReadOnly(.file), "This connection is read-only. Scripts, backups and files of rows cannot be brought in."),
+        (
+            .refusedReadOnly(.repeatedBatch),
+            "This connection is read-only. A batch that GO repeats does not run there. Remove the number after GO to run it once."
+        ),
     ])
     func whatWasNotDoneIsTranslated(error: DriverError, key: String) throws {
         let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

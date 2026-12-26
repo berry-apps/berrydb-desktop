@@ -227,6 +227,7 @@ Rules of a table on Postgres
 Rules of a table on SQL Server
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
+Scripts with routines on servers
 SQL Server app transactions
 SQL Server backup round trip
 SQL Server bulk introspection
@@ -266,6 +267,7 @@ SSH tunnel to the bastion itself
 Skipped comments on MySQL
 SQL Server read-only mode
 Statement measurement on servers
+Statement parameters on a server
 Statistics on MySQL
 Statistics on Postgres
 Structured plans on Postgres

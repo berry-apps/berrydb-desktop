@@ -69,12 +69,12 @@ struct EditorTabView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: document.text) {
-            document.formatRefusal = nil
+            document.formatNotice = nil
             warmReferencedColumns()
             schedulePersist()
         }
         .onChange(of: document.autoLimit) { schedulePersist() }
-        .onChange(of: session?.config.driver) { document.formatRefusal = nil }
+        .onChange(of: session?.config.driver) { document.formatNotice = nil }
         .onDisappear {
             warmTask?.cancel()
             persistTask?.cancel()
@@ -143,9 +143,8 @@ struct EditorTabView: View {
                     }
                     .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
                     .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-                    .keyboardShortcut("l", modifiers: [.command, .shift])
                     .disabled(document.text.isEmpty)
-                    .help(Text(L("Format")) + Text(verbatim: "  ⇧⌘L"))
+                    .help(Text(L("Format")) + Text(verbatim: "  " + ShortcutStore.shared.shortcut(for: .format).display))
                 },
                 trailing: {
                     if session == nil || document.isDetached {
@@ -170,8 +169,8 @@ struct EditorTabView: View {
                 }
             )
             Divider()
-            if let refusal = document.formatRefusal {
-                FormatRefusalNotice(refusal: refusal, driver: session?.config.driver) { document.formatRefusal = nil }
+            if let notice = document.formatNotice {
+                FormatRefusalNotice(notice: notice, driver: session?.config.driver) { document.formatNotice = nil }
                 Divider()
             }
 
@@ -188,11 +187,12 @@ struct EditorTabView: View {
                 driver: session?.config.driver,
                 // The editor formats while SwiftUI updates it, when state
                 // must not change.
-                onFormat: { refusal in DispatchQueue.main.async { document.formatRefusal = refusal } },
+                onFormat: { notice in DispatchQueue.main.async { document.formatNotice = notice } },
                 onShowTables: onShowTables,
                 commentToggleRequestID: document.commentToggleRequestID,
                 goToLineRequestID: document.goToLineRequestID,
                 errorMark: document.errorMark,
+                statementAtCaret: document.statementAtCaret,
                 goToErrorRequestID: goToErrorRequestID,
                 completionItems: { script, cursor in
                     let dialect = session?.dialect
@@ -223,6 +223,8 @@ struct EditorTabView: View {
                 pendingEdit: $document.pendingEdit
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { CaretStatementReader(document: document, driver: session?.config.driver) }
+            ParameterPanel(parameters: document.parameters, text: document.text, driver: session?.config.driver)
         }
     }
 
@@ -646,8 +648,10 @@ struct EditorTabView: View {
         let rows = document.results.reduce(0) { $0 + $1.buffer.rowCount }
         return ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                summaryRow(L("Statements"), "\(document.results.count + document.notRunCount)")
-                summaryRow(L("Succeeded"), "\(document.count(of: .complete))")
+                summaryRow(L("Statements"), "\(document.statementCount)")
+                // Of a repeated statement only the last round is a result.
+                let earlierRounds = max(document.startedCount - document.results.count, 0)
+                summaryRow(L("Succeeded"), "\(document.count(of: .complete) + earlierRounds)")
                 if document.failedResult != nil { summaryRow(L("Failed"), "1") }
                 if stopped > 0 { summaryRow(L("Stopped"), "\(stopped)") }
                 if document.notRunCount > 0 { summaryRow(L("Not run"), "\(document.notRunCount)") }
@@ -763,16 +767,10 @@ struct EditorTabView: View {
         // actually waiting on. Running now always wins.
         warmTask?.cancel()
         let handleCompletion = {
-            // The text can have changed since the run into one that cannot
-            // be cut.
-            let statements = (try? document.statements(for: mode, driver: session.config.driver)) ?? []
-            let hasDDL = statements.contains { sql in
-                let upper = sql.uppercased()
-                return upper.contains("CREATE ") || upper.contains("DROP ") || upper.contains("ALTER ") || upper.contains("TRUNCATE ") || upper.contains("RENAME ")
-            }
-            if hasDDL {
+            let isElsewhere = document.results.contains { $0.buffer.stats?.database != listedDatabase }
+            if document.mayHaveChangedSchema {
                 onRefreshSchema?()
-            } else if document.results.contains(where: { $0.buffer.stats?.database != listedDatabase }) {
+            } else if isElsewhere {
                 onDatabaseMayHaveChanged?()
             }
         }

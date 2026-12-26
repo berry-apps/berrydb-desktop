@@ -25,6 +25,9 @@ public struct StatementMeasurement: Sendable {
     let format: PlanFormat
     /// Switches the connection to answering with what it measured.
     let setup: [String]
+    /// The values of the parameters in `statement`. They go to the server
+    /// apart from `text`.
+    var binding: [TypedParameter] = []
 
     public struct Unseen: OptionSet, Sendable {
         public let rawValue: Int
@@ -65,6 +68,9 @@ public enum MeasurementRefused: Error, Sendable, Equatable {
     case otherServer
     /// MySQL measures no INSERT.
     case insertOnMySQL
+    /// MariaDB measures with `ANALYZE`, and `StatementParameters` gives no
+    /// values to a statement that begins with that word.
+    case parametersOnMariaDB
     /// MySQL measures an UPDATE or DELETE only when it names several tables.
     case oneTableOnMySQL
     case needsNewerServer(version: String)
@@ -189,10 +195,17 @@ public final class MeasurementStop: Sendable {
 
 extension StatementMeasurement {
     /// Looks at `statement` and at the tables it names. Throws
-    /// `MeasurementRefused` for one that cannot be measured, or not undone.
-    public static func prepare(_ statement: String, on session: Session) async throws -> StatementMeasurement {
+    /// `MeasurementRefused` for one that cannot be measured, or not undone,
+    /// and an error for one with a parameter that `binding` has no value for.
+    public static func prepare(
+        _ statement: String, binding: [TypedParameter] = [], on session: Session
+    ) async throws -> StatementMeasurement {
         let driver = session.config.driver
         let isWrite = try check(statement, driver: driver)
+        let filled = Set(binding.map(\.name))
+        for use in StatementParameters.uses(in: statement, driver: driver) where !filled.contains(use.name) {
+            throw ParameterMissing(name: use.name)
+        }
         var unseen: Unseen = []
         let tracker = SessionStateTracker.shared
         let state = tracker.state(for: session.id)
@@ -203,7 +216,8 @@ extension StatementMeasurement {
 
         func measurement(_ text: String, _ format: PlanFormat, setup: [String] = []) -> StatementMeasurement {
             StatementMeasurement(
-                statement: statement, isWrite: isWrite, unseen: unseen, text: text, format: format, setup: setup
+                statement: statement, isWrite: isWrite, unseen: unseen, text: text, format: format, setup: setup,
+                binding: binding
             )
         }
         switch driver {
@@ -220,6 +234,7 @@ extension StatementMeasurement {
         case .mysql:
             let version = try await value(of: "SELECT VERSION()", on: session)
             let isMariaDB = version.contains("MariaDB")
+            if isMariaDB, !binding.isEmpty { throw MeasurementRefused.parametersOnMariaDB }
             if !isMariaDB { try checkMySQL(statement, version: version) }
             if isWrite { try await checkTables(of: statement, on: session) }
             // https://mariadb.com/kb/en/analyze-format-json/
@@ -463,7 +478,7 @@ extension StatementMeasurement {
         do {
             let events = QueryService.execute(
                 text, on: session, autoLimit: nil, recordHistory: false, authorization: authorization, run: stop.run,
-                via: { connection.execute($0) }
+                via: StatementParameters.runner(on: connection, binding: binding, driver: session.config.driver)
             )
             for try await event in events {
                 switch event {

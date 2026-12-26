@@ -119,6 +119,41 @@ struct ConfirmationLevelTests {
         }
     }
 
+    /// Its statements only read, so nothing but the rule for scripts asks.
+    @Test(arguments: [
+        (nil, .staging, nil), (.never, .staging, nil),
+        (.destructive, .staging, .confirm(.repeatedBatch(count: 3))),
+        (.everyWrite, .staging, .confirm(.repeatedBatch(count: 3))),
+        (nil, .production, .typedConfirm(objectName: "appdb", reason: .batchOnProduction(count: 3))),
+    ] as [(WriteConfirmation?, EnvironmentLabel, DangerLevel?)])
+    func aRepeatedBatchAsksOnceLikeAScript(
+        level: WriteConfirmation?, label: EnvironmentLabel, expected: DangerLevel?
+    ) async throws {
+        let policy = Self.policy(level, label: label, soft: true)
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let approval = try #require(await ProtectionGate.authorize(
+            .repeatedBatch(["SELECT 1", "SELECT 1", "SELECT 1"], counts: [3], target: Self.target), policy: policy,
+            presenter: prompter
+        ))
+        #expect(prompter.prompts.map(\.level) == [expected].compactMap { $0 })
+        #expect(prompter.prompts.allSatisfy { $0.batchRepeats == [3] })
+        let read = DangerGuard.classify("SELECT 1", driver: .postgres)
+        for isCovered in [true, true, true, false] {
+            #expect(approval.covers("SELECT 1", operations: read, sessionID: Self.target.sessionID, policy: policy) == isCovered)
+        }
+    }
+
+    /// What a statement of the batch asks by itself says more.
+    @Test func aRepeatedDeletionIsAskedAboutAsOne() async throws {
+        let prompter = RecordingPrompter(.typeExpectedName)
+        _ = try #require(await ProtectionGate.authorize(
+            .repeatedBatch(["DELETE FROM t", "DELETE FROM t"], counts: [2], target: Self.target),
+            policy: Self.policy(.destructive), presenter: prompter
+        ))
+        #expect(prompter.prompts.map(\.level) == [.confirm(.deleteWithoutWhere)])
+        #expect(prompter.prompts.first?.batchRepeats == [2])
+    }
+
     @Test func aClientToolAsksLikeAScript() async {
         let file = URL(filePath: "/dev/null")
         let run = ExternalToolRun(plan: ExternalToolPlan(executable: .psql, executableURL: file, fileURL: file), estimate: nil)

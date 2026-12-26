@@ -242,6 +242,11 @@ extension DriverError: LocalizedError {
                 localized: "This connection is read-only. MySQL and MariaDB make no plan there for a statement that writes, so it was not sent.",
                 bundle: driverKitModuleBundle
             )
+        case .refusedReadOnly(.repeatedBatch):
+            return String(
+                localized: "This connection is read-only. A batch that GO repeats does not run there. Remove the number after GO to run it once.",
+                bundle: driverKitModuleBundle
+            )
         }
     }
 }

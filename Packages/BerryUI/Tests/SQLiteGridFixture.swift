@@ -55,13 +55,17 @@ struct SQLiteGridFixture {
     /// The buffer is returned as well, because the editing state holds it
     /// weakly.
     func openResult(_ sql: String, table: String = "t") async -> (state: ResultEditState, buffer: ResultBuffer) {
+        let result = await openEditorResult(sql, parameters: [], table: table)
+        return (result.editing, result.buffer)
+    }
+
+    func openEditorResult(_ sql: String, parameters: [TypedParameter], table: String = "t") async -> EditorResult {
         let buffer = ResultBuffer()
-        buffer.consume(QueryService.execute(sql, on: session, recordHistory: false))
-        let state = ResultEditState()
-        await state.resolve(
-            sql: sql, buffer: buffer, objects: [SchemaObject(kind: .table, name: table)],
-            catalog: SchemaCatalog(session: session)
+        buffer.consume(QueryService.execute(sql, on: session, recordHistory: false, parameters: parameters))
+        let result = EditorResult(
+            sql: sql, buffer: buffer, origin: .run, sessionID: session.id, rowLimit: nil, parameters: parameters
         )
-        return (state, buffer)
+        await result.resolveEditing(objects: [SchemaObject(kind: .table, name: table)], catalog: SchemaCatalog(session: session))
+        return result
     }
 }

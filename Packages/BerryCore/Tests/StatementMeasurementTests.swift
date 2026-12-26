@@ -323,6 +323,42 @@ struct StatementMeasurementTests {
         #expect(main.statements.count == 1 && main.statements[0].contains("pg_foreign_table"))
     }
 
+    /// The approved text is the one as written, and the values go apart from it.
+    @Test func theValuesOfParametersAreBound() async throws {
+        let statement = "SELECT * FROM t WHERE id = :id"
+        let value = TypedParameter(name: ":id", type: .integer, value: .int(7))
+        let own = RecordedConnection(matching: .contains, replies: [Self.plan]), session = self.session(own: own)
+        let measurement = try await StatementMeasurement.prepare(statement, binding: [value], on: session)
+        #expect(measurement.text.hasSuffix(statement))
+        let authorization = try #require(await measurement.authorize(on: session, presenter: Answers(isApproved: true)))
+        let measured = try await measurement.run(
+            on: session, limit: .seconds(3_600), authorization: authorization, stop: MeasurementStop(),
+            driverType: { _ in Driver.self }
+        )
+        #expect(measured.plan.rows == [[.json("[]")]])
+        let sent = try #require(own.calls.first { $0.parameterCount > 0 })
+        #expect(sent.sql?.hasSuffix("WHERE id = $1::integer") == true && sent.parameterCount == 1)
+        #expect(own.calls.filter { $0.parameterCount > 0 }.count == 1)
+        #expect(!own.statements.contains { $0.contains(":id") })
+    }
+
+    @Test func aStatementWithoutAllItsValuesIsNotMeasured() async throws {
+        let value = TypedParameter(name: ":id", type: .integer, value: .int(7))
+        let main = RecordedConnection(matching: .contains), session = self.session(main: main)
+        await #expect(throws: ParameterMissing(name: ":name")) {
+            try await StatementMeasurement.prepare("DELETE FROM t WHERE id = :id AND name = :name", binding: [value], on: session)
+        }
+        #expect(main.statements.isEmpty)
+        let maria = RecordedConnection(matching: .contains, replies: [
+            .rows("VERSION()", columns: ["v"], rows: [[.text("11.8.10-MariaDB")]])
+        ])
+        await #expect(throws: MeasurementRefused.parametersOnMariaDB) {
+            try await StatementMeasurement.prepare(
+                "SELECT * FROM t WHERE id = :id", binding: [value], on: self.session(.mysql, main: maria)
+            )
+        }
+    }
+
     /// PostgreSQL refuses a write in it, also one of a function.
     @Test func aReadRunsInAReadOnlyTransaction() async throws {
         let own = RecordedConnection(matching: .contains, replies: [Self.plan])

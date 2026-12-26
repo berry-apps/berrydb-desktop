@@ -346,8 +346,12 @@ public struct PlanRouter: Sendable {
         try await onReadOnlyConnection(of: session, in: surroundings) { connection in
             try await QueryService.capturePlan(
                 steps, on: session,
-                via: { connection.executeReadOnly($0, timeout: timeout) }, authorization: authorization,
-                isBackground: isBackground
+                via: {
+                    StatementParameters.stream($0, binding: steps.binding, driver: session.config.driver) {
+                        connection.executeReadOnly($0, parameters: $1.map(\.value), timeout: timeout)
+                    }
+                },
+                authorization: authorization, isBackground: isBackground
             )
         }
     }

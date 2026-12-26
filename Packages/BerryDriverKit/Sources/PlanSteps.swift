@@ -82,6 +82,8 @@ public struct PlanSteps: Sendable, Equatable {
     public var format: PlanFormat
     /// `actual` when the server runs the statement to answer `plan`.
     public var kind: PlanKind
+    /// The values of the parameters in `plan` and `fallback`.
+    public var binding: [TypedParameter] = []
 
     public init(
         setup: [String] = [], plan: String, fallback: String? = nil, cleanup: [String] = [], format: PlanFormat,
