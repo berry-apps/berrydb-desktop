@@ -200,10 +200,15 @@ struct StatementListView: View {
                 Text(L("BerryDB changes nothing on the server.")).font(.caption)
             }
         } actions: {
-            if let statement { CopyTextButton(title: L("Copy Statement for the Administrator"), text: statement) }
-            if let page = model.statistics?.documentation(missing.version) { Link(L("Documentation of \(source)"), destination: page) }
-            Button(L("Try Again")) { model.reload() }
+            // Side by side they get one width, that of the longest, and make
+            // the whole message wider than its pane.
+            VStack(spacing: BerryTheme.Space.sm) {
+                if let statement { CopyTextButton(title: L("Copy Statement for the Administrator"), text: statement) }
+                if let page = model.statistics?.documentation(missing.version) { Link(L("Documentation of \(source)"), destination: page) }
+                Button(L("Try Again")) { model.reload() }
+            }
         }
+        .scrollsWhereLow()
     }
 
     private var table: some View {
