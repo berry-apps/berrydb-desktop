@@ -33,10 +33,6 @@ struct ComparableSpelling: Sendable, Equatable {
     private(set) var tableNames: [String: String] = [:]
     /// The columns that go by another name here, by the table.
     private(set) var columns: [Table: [String: String]] = [:]
-    /// The names that the sides write in another case and the engine takes for
-    /// one, as `Engine.folded` gives them, with the one to use. Both sides
-    /// have the same: a text need not write a name as the catalog does.
-    var cases: [String: String] = [:]
 
     /// By its name on this side.
     struct Table: Sendable, Hashable {
@@ -44,9 +40,11 @@ struct ComparableSpelling: Sendable, Equatable {
         let name: String
     }
 
-    mutating func rename(_ table: Table, to name: String) {
+    /// - Parameter inTexts: false where a text with the name can mean another
+    ///   table.
+    mutating func rename(_ table: Table, to name: String, inTexts: Bool = true) {
         tables[table] = name
-        if tableNames[table.name] == nil { tableNames[table.name] = name }
+        if inTexts, tableNames[table.name] == nil { tableNames[table.name] = name }
     }
 
     mutating func rename(_ column: String, of table: Table, to name: String) { columns[table, default: [:]][column] = name }
@@ -384,9 +382,7 @@ struct ComparableSpelling: Sendable, Equatable {
     }
 
     private func renamed(_ name: String, columns: [String: String]) -> String? {
-        let known = columns[name] ?? tableNames[name]
-        guard !cases.isEmpty else { return known }
-        return cases[engine.folded(known ?? name)] ?? known
+        columns[name] ?? tableNames[name]
     }
 
     private static func quoted(_ name: String, like token: Token) -> String {

@@ -312,10 +312,15 @@ private struct Matching {
         takesCasesForOne = one.takesCasesForOne && snapshot.takesCasesForOne
         cases = takesCasesForOne ? Self.casePairs(in: one, snapshot, besides: renames, schema) : [:]
         let paired = cases.values.flatMap { $0 }
+        // A column in another case is followed in the texts of its own table
+        // alone. In a query the word can be a table, an alias or a text, so a
+        // view that names such a column counts as different.
+        let ambiguous = paired.isEmpty ? [] : Self.spelledTwice(in: one).union(Self.spelledTwice(in: snapshot))
         // The name of each renamed table in the target, for its columns.
         var moved: [ComparableSpelling.Table: String] = [:]
         for rename in renames + paired where rename.column == nil {
-            target.rename(.init(schema: schema(rename), name: rename.target), to: rename.table)
+            let isAmbiguous = ambiguous.contains(one.engine.folded(rename.target))
+            target.rename(.init(schema: schema(rename), name: rename.target), to: rename.table, inTexts: !isAmbiguous)
             moved[.init(schema: rename.schema, name: rename.table)] = rename.target
         }
         for rename in renames + paired {
@@ -323,11 +328,6 @@ private struct Matching {
             let table = moved[.init(schema: rename.schema, name: rename.table)] ?? rename.table
             target.rename(rename.target, of: .init(schema: schema(rename), name: table), to: column)
         }
-        for rename in paired {
-            let name = rename.column ?? rename.table
-            source.cases[one.engine.folded(name)] = name
-        }
-        target.cases = source.cases
         // Those of the same default would only be written at every column.
         if one.engine == .sqlserver, let first = one.facts?.collation, let second = snapshot.facts?.collation, first != second {
             (source.defaultCollation, target.defaultCollation) = (first, second)
@@ -363,6 +363,18 @@ private struct Matching {
             result.append(rename)
         }
         return result
+    }
+
+    /// The names, folded, that a schema has in two spellings, as MySQL allows
+    /// for tables. In a text each of them means a table of its own.
+    private static func spelledTwice(in side: SchemaSnapshot) -> Set<String> {
+        struct Name: Hashable { let schema: String?, folded: String }
+        var spellings: [Name: Set<String>] = [:]
+        for object in side.objects {
+            let name = Name(schema: object.key.database, folded: side.engine.folded(object.key.name))
+            spellings[name, default: []].insert(object.key.name)
+        }
+        return Set(spellings.filter { $0.value.count > 1 }.keys.map(\.folded))
     }
 
     /// The names without an exact partner that have one in another case. MySQL

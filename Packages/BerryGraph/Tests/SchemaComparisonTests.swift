@@ -905,7 +905,7 @@ struct SchemaComparisonTests {
             Compared.table("lines", in: "shop", [Compared.column("order_id", "int")], rules: TableRules(
                 foreignKeys: [Compared.key("k", ["order_id"], to: table, in: "shop", [column])]
             )),
-            Compared.view("v", in: "shop", "select `\(table)`.`\(column)` from `\(table)`"),
+            Compared.view("v", in: "shop", "select `\(table)`.`note` from `\(table)`"),
         ]
     }
 
@@ -953,6 +953,36 @@ struct SchemaComparisonTests {
             let result = try SchemaComparison(source: side(one, collation), target: side(other, collation))
             #expect((result.entries.first?.definition == nil) == isOne)
         }
+    }
+
+    /// The names are one for the comparison of the objects, and two in a text
+    /// that can mean something else by them.
+    @Test(arguments: [Set<SchemaComparison.Ignorable>(), [.nameCase]])
+    func aNameInAnotherCaseMakesNoOtherTextEqual(ignored: Set<SchemaComparison.Ignorable>) throws {
+        let settings = SchemaComparison.Settings(ignored: ignored)
+        func outcome(_ one: [SchemaSnapshot.Object], _ other: [SchemaSnapshot.Object]) throws -> SchemaComparison.Outcome? {
+            try compare(.mysql, one, other, settings).entries.first { $0.id.name == "v" }?.outcome
+        }
+        // A column of a third table does not make two tables one.
+        func side(_ name: String) -> [SchemaSnapshot.Object] {
+            let both = ["Status", "status"].map { Compared.table($0, in: "shop", [Compared.column("id", "int")]) }
+            let third = Compared.table("third", in: "shop", [Compared.column(name, "int")])
+            return both + [third, Compared.view("v", in: "shop", "select `\(name)`.`id` from `\(name)`")]
+        }
+        #expect(try outcome(side("Status"), side("status")) == .different)
+        // Nor does a table of one database those of another one.
+        func databases(_ name: String) -> [SchemaSnapshot.Object] {
+            let both = ["Orders", "orders"].map { Compared.table($0, in: "old", [Compared.column("id", "int")]) }
+            let view = Compared.view("v", in: "old", "select `old`.`\(name)`.`id` from `old`.`\(name)`")
+            return both + [view, Compared.table(name, in: "shop", [Compared.column("id", "int")])]
+        }
+        #expect(try outcome(databases("Orders"), databases("orders")) == .different)
+        // A database that was not read can have both.
+        func elsewhere(_ name: String) -> [SchemaSnapshot.Object] {
+            let view = Compared.view("v", in: "shop", "select `far`.`\(name)`.`id` from `far`.`\(name)`")
+            return [view, Compared.table("third", in: "shop", [Compared.column(name, "int")])]
+        }
+        #expect(try outcome(elsewhere("Status"), elsewhere("status")) == .different)
     }
 
     /// Beside renames that were confirmed.
