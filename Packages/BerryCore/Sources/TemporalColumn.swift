@@ -76,9 +76,9 @@ public struct TemporalColumn: Equatable, Sendable {
         return (hasDay ? "2025-01-31 " : "") + time + zone
     }
 
-    /// A text of the grid as it is edited. The grid ends every time with a
-    /// `Z`, also one that is not in UTC, while a `Z` that was entered means
-    /// UTC.
+    /// A text of the grid as it is edited: without the `Z` of a moment, since
+    /// a time without a zone is one in UTC there. A moment that is copied to a
+    /// column without a zone keeps the time that was shown.
     func edited(_ text: String) -> String {
         clock != .offset && text.hasSuffix("Z") ? String(text.dropLast()) : text
     }

@@ -76,6 +76,7 @@ struct PostgresTemporalLiteralTests {
             #expect(row[0].isTimestamp(hasTimezone: true), "\(server.label): \(row[0])")
             #expect(row[1].isTimestamp(hasTimezone: false), "\(server.label): \(row[1])")
             #expect(row[2] == .date(DateComponents(year: 2024, month: 3, day: 10)), "\(server.label): \(row[2])")
+            #expect(row.map(\.displayString) == ["2024-03-10T23:30:00.123456Z", "2024-03-10T23:30:00.123456", "2024-03-10"])
 
             var insert = ChangeSet(table: table, pkColumns: ["id"])
             insert.stageInsert(values: ["id": .int(2), "at": row[0], "wall": row[1], "day": row[2]])

@@ -51,8 +51,7 @@ struct GridCopyTests {
         ])
     }
 
-    /// The way to duplicate a row. Its times are shown with a `Z` that none of
-    /// these columns takes as UTC, and one of its texts has a tab.
+    /// The way to duplicate a row. One of its texts has a tab.
     @Test func aCopiedRowIsPastedAsItIs() async throws {
         let types = [("id", "integer"), ("at", "timestamp(3)"), ("day", "datetime(3)"), ("mood", "enum('sad','ok')"), ("note", "text")]
         let source = ResultBuffer()
@@ -117,7 +116,7 @@ struct GridCopyTests {
             .int(1), .timestamp(time, hasTimezone: false), .null, .text(""), number, number,
         ]])
         let text = try #require(GridCopy.text(format: .csv, buffer: buffer, rowIndexes: [0], tableRef: nil, dialect: nil, in: source))
-        #expect(text == "user_id,at,status,note,price,ratio\n1,2024-01-02T03:04:05.125Z,,\"\",1.23,1.23\n")
+        #expect(text == "user_id,at,status,note,price,ratio\n1,2024-01-02T03:04:05.125,,\"\",1.23,1.23\n")
 
         let names = ["id", "t", "s", "n", "p", "ratio"]
         for isNullable in [true, false] {
