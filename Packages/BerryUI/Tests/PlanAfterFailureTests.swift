@@ -794,8 +794,9 @@ struct PlanAfterFailureTests {
         let (server, other) = (Server([[Server.table("t")]]), Server([[Server.table("t")]]))
         let (vm, workspace) = (try await server.workspace(), try await other.workspace())
         let (own, former) = (try #require(vm.session), try #require(workspace.session))
-        vm.openRestoring(["ALTER TABLE t ADD CONSTRAINT k"], of: own)
-        vm.openRestoring(["ALTER TABLE t ADD CONSTRAINT k"], of: former)
+        let key = "ALTER TABLE t ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES u (a)"
+        vm.openRestoring([key], of: own)
+        vm.openRestoring([key], of: former)
         #expect(vm.tabs.map(\.title) == ["Restore foreign key", "Restore foreign key (\(former.displayName))"])
         vm.disconnect()
         workspace.disconnect()

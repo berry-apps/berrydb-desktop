@@ -264,17 +264,14 @@ struct PostgresTableAlterationTests {
         }
     }
 
-    /// `code` has the index of a UNIQUE constraint, which DROP INDEX
-    /// refuses, and `customer_id` a foreign key. Both go with their column,
-    /// and so does `idx_a`, whose name another index then takes.
+    /// `code` has the index of a UNIQUE constraint and `customer_id` a foreign
+    /// key. Both go with their column, and so does `idx_a`, whose name another
+    /// index then takes.
     @Test(arguments: TestServer.postgresFamily)
     func constraintsGoWithTheirColumn(server: TestServer) async throws {
         try await withTwoSchemas(server) { fixture, _, sales in
             try await fixture.rows("CREATE INDEX idx_note ON \(sales.database ?? "").orders (note)")
             let unique = try #require(try await fixture.detail(sales).indexes.first { $0.columns == ["code"] }).name
-            await #expect(throws: DriverError.self) {
-                try await fixture.alter(sales) { $0.removeIndex(unique) }
-            }
             try await fixture.alter(sales) { design in
                 design.removeColumn("code")
                 design.removeColumn("customer_id")

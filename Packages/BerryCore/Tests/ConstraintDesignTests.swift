@@ -354,7 +354,7 @@ struct ConstraintDesignTests {
             table.columns[1].isNullable = false
             let emitter = try #require(driver.schemaChangeEmitter)
             let statements = try emitter.statements(for: plan(table, on: driver, move), dialect: driver.testDialect)
-            return SchemaServer(driver: driver, version: version).costs(of: statements)
+            return SchemaServer(driver: driver, version: version).costs(of: statements, storage: [Self.table: "InnoDB"])
         }
         let locksAll = StatementCost(blocked: .everything, work: nil)
         #expect(try costs(.mysql, "8.4.13") == [StatementCost(blocked: .nothing, work: .writesRows)])
