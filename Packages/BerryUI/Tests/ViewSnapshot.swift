@@ -7,8 +7,9 @@ import Testing
 /// With `BERRYDB_PICTURES` set to a folder, `write` also saves the pictures
 /// there as `<name>.<light|dark>.png`, for a person to look at. Nothing
 /// compares them: fonts and materials differ between versions of macOS. The
-/// texts are in the language of the test process, which is English. Another
-/// one takes a build whose `en.lproj` has that language's strings.
+/// texts are in the language of the test process, which is English;
+/// `scripts/with-picture-language.sh vi` before the command makes them
+/// Vietnamese.
 @MainActor
 enum ViewSnapshot {
     enum Look: String, CaseIterable {
