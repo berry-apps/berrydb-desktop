@@ -153,6 +153,15 @@ struct AlterationReviewTests {
         let uses = RemovedColumnUses(table: table, column: "gone", dependents: [index])
         let warnings = alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.dataLoss(column: "gone"), .columnUsed(uses)])], bundle: english)
         #expect(warnings.first == #"Removed together with column "orders.gone": unique index "one_active"."#)
+        // The sheet tells its warnings apart by their text.
+        let second = ColumnDependent(column: "code", kind: .uniqueIndex, name: "folded", outcome: .removed)
+        let others = RemovedColumnUses(table: table, column: "code", dependents: [second])
+        let both = alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.columnUsed(uses), .columnUsed(others)])], bundle: english)
+        #expect(both == [
+            #"Removed together with column "orders.code": unique index "folded"."#,
+            "Without its unique index the table accepts duplicate values that it refuses now.",
+            #"Removed together with column "orders.gone": unique index "one_active"."#,
+        ])
         let review = AlterationReview(droppedColumns: ["gone"], columnUses: [uses])
         #expect(review.notes(ofRemoving: "gone").count == 2 && review.notes(ofRemoving: "kept").isEmpty)
     }

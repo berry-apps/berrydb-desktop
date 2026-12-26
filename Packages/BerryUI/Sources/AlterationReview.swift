@@ -280,5 +280,7 @@ func alterationWarnings(
             bundle: bundle
         ))
     }
-    return warnings
+    // Two removed columns can mean the same for the table.
+    var said: Set<String> = []
+    return warnings.filter { said.insert($0).inserted }
 }
