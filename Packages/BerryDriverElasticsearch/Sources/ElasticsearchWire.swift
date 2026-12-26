@@ -106,6 +106,68 @@ enum ElasticsearchWire {
         }
     }
 
+    /// The parts of a hit that are there only because the search asked for
+    /// them.
+    private static let requestedParts = [
+        "highlight", "fields", "sort", "inner_hits", "matched_queries", "_version", "_seq_no", "_primary_term", "_explanation",
+    ]
+
+    /// `document(fromHitJSON:)` and what else the body of the search asked
+    /// for. A scroll sorts by itself, so its sort values say nothing.
+    static func searchDocument(fromHitJSON json: [String: Any]) -> BerryDocument {
+        guard case .object(var fields) = document(fromHitJSON: json) else { return .null }
+        for name in requestedParts {
+            guard let value = json[name] else { continue }
+            fields.append((name, BerryDocument(jsonObject: value)))
+        }
+        return .object(fields)
+    }
+
+    /// The value of `key` in the outermost object of `json`, character by
+    /// character as the server wrote it. Nil when it has no such key.
+    static func text(of key: String, in json: Data) -> String? {
+        let bytes = [UInt8](json)
+        let name = Array("\"\(key)\"".utf8)
+        let quote = UInt8(ascii: "\""), comma = UInt8(ascii: ","), colon = UInt8(ascii: ":")
+        var depth = 0
+        var isInText = false
+        var start: Int?
+        /// The last byte outside of a text that is not white space.
+        var previous: UInt8 = 0
+        var index = 0
+        while index < bytes.count {
+            let byte = bytes[index]
+            if isInText {
+                if byte == UInt8(ascii: "\\") { index += 1 }
+                if byte == quote { isInText = false }
+                index += 1
+                continue
+            }
+            switch byte {
+            case quote:
+                // After a colon it is a value and not a key.
+                if start == nil, depth == 1, previous != colon, bytes[index...].starts(with: name) {
+                    start = index + name.count
+                }
+                isInText = true
+            case UInt8(ascii: "{"), UInt8(ascii: "["):
+                depth += 1
+            case UInt8(ascii: "}"), UInt8(ascii: "]"), comma:
+                if byte != comma { depth -= 1 }
+                let isEnd = depth == (byte == comma ? 1 : 0)
+                if let start, isEnd {
+                    let value = bytes[start..<index].drop { $0 == colon || $0 <= UInt8(ascii: " ") }
+                    return String(decoding: value, as: UTF8.self)
+                }
+            default:
+                break
+            }
+            if byte > UInt8(ascii: " ") { previous = byte }
+            index += 1
+        }
+        return nil
+    }
+
     /// The `sort` array on a hit — the tiebreaker values `search_after` needs
  /// to resume from this hit on the next page.
     static func sortValues(fromHitJSON json: [String: Any]) -> [Any]? {
@@ -147,6 +209,22 @@ enum ElasticsearchWire {
         if case .object(let fields) = query, fields.isEmpty { return ["match_all": [String: Any]()] }
         if case .null = query { return ["match_all": [String: Any]()] }
         return (query.jsonObject as? [String: Any]) ?? ["match_all": [String: Any]()]
+    }
+
+    /// The fields of a `_field_caps` answer by name, without what the server
+    /// keeps for itself (`_id`, `_seq_no`) and without the objects that only
+    /// hold other fields. A nested field stays: a query names it as a path.
+    static func fields(fromCapabilities json: [String: Any]) -> [SearchField] {
+        var fields: [SearchField] = []
+        for (name, raw) in json["fields"] as? [String: [String: Any]] ?? [:] {
+            let types = raw.filter { type, details in
+                let isMetadata = (details as? [String: Any])?["metadata_field"] as? Bool ?? false
+                return type != "object" && !isMetadata
+            }
+            guard !types.isEmpty else { continue }
+            fields.append(SearchField(name: name, type: types.keys.sorted().joined(separator: ", ")))
+        }
+        return fields.sorted { $0.name < $1.name }
     }
 
     /// Short label for the field-type schema shown alongside the real ES

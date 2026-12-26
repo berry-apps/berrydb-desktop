@@ -25,17 +25,35 @@ public struct QueryStats: Sendable {
     /// can change it (`DatabaseSwitching`). Nil when it has none, when it is
     /// not known, and when the statement itself changed it.
     public var database: String?
+    public let notices: [ResultNotice]
 
     public init(
         rowsAffected: Int64?, duration: Duration, resume: PageCursor? = nil, consumedCapacity: Double? = nil,
-        database: String? = nil
+        database: String? = nil, notices: [ResultNotice] = []
     ) {
         self.rowsAffected = rowsAffected
         self.duration = duration
         self.resume = resume
         self.consumedCapacity = consumedCapacity
         self.database = database
+        self.notices = notices
     }
+}
+
+/// What the rows of a statement that succeeded do not say by themselves.
+public enum ResultNotice: Sendable, Hashable {
+    /// Some of the data did not answer, with the server's reason.
+    case partial(reason: String?)
+    /// The statement names no limit, the server set this one, and as many
+    /// rows came.
+    case limitOfServer(Int)
+    /// As many rows came as the server gives at most, and the statement asks
+    /// for more.
+    case maximumOfServer(Int)
+    /// Columns that are empty because the server cannot read their type.
+    case unreadable(columns: [String])
+    /// The server's own words.
+    case warning(String)
 }
 
 /// Result stream event

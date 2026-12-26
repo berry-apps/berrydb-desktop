@@ -1988,6 +1988,9 @@ public struct WorkspaceView: View {
                 Button(L("New Elasticsearch Query")) {
                     viewModel.newElasticsearchQueryTab(index: ref.name, title: ref.name)
                 }
+                Button(L("New ES|QL Query")) {
+                    viewModel.newElasticsearchQueryTab(rawJSON: ESQL.query(reading: ref.name), title: ref.name)
+                }
                 Divider()
                 Button(L("Truncate Collection…"), role: .destructive) {
                     Task {
@@ -2604,7 +2607,8 @@ public struct WorkspaceView: View {
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
+                onWrite: { changes in await viewModel.applyCollectionWrites(changes) },
+                onFindSimilar: { viewModel.findSimilar(to: $0, by: $1, in: $2) }
             )
             .id(ObjectIdentifier(state))
         case .mongoShell(let state):
@@ -2622,7 +2626,8 @@ public struct WorkspaceView: View {
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() },
-                onSave: { viewModel.saveActiveQdrantQuery() }
+                onSave: { viewModel.saveActiveQdrantQuery() },
+                onFindSimilar: { viewModel.findSimilar(to: $0, by: $1, in: $2) }
             )
         case .elasticsearchQuery(let state):
             ElasticsearchQueryTabView(

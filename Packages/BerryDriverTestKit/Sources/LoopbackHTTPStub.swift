@@ -21,7 +21,7 @@ public final class LoopbackHTTPStub: @unchecked Sendable {
     }
 
     public enum Reply: Sendable {
-        case answer(String, status: Int = 200)
+        case answer(String, status: Int = 200, headers: [String: String] = [:])
         /// Closes the connection without an answer.
         case close
         /// Leaves the request without an answer until the client gives up.
@@ -32,12 +32,16 @@ public final class LoopbackHTTPStub: @unchecked Sendable {
     private let listener: Int32
     private let reply: @Sendable (Request) -> Reply
     private let lock = NSLock()
-    /// Both protected by `lock`.
+    /// All protected by `lock`.
     private var received: [Request] = []
     private var connections = 0
+    private var givenUp = 0
 
     /// Every request read so far, answered or not.
     public var requests: [Request] { lock.withLock { received } }
+
+    /// How many requests the client gave up while they were held.
+    public var abandoned: Int { lock.withLock { givenUp } }
 
     public func requests(to path: String) -> [Request] {
         requests.filter { $0.line.contains(path) }
@@ -134,14 +138,16 @@ public final class LoopbackHTTPStub: @unchecked Sendable {
                 return received[received.count - 1]
             }
             switch reply(request) {
-            case .answer(let json, let status):
-                let response = "HTTP/1.1 \(status) Stub\r\nContent-Type: application/json\r\n"
+            case .answer(let json, let status, let headers):
+                let others = headers.map { "\($0.key): \($0.value)\r\n" }.joined()
+                let response = "HTTP/1.1 \(status) Stub\r\nContent-Type: application/json\r\n\(others)"
                     + "Content-Length: \(json.utf8.count)\r\n\r\n\(json)"
                 _ = response.withCString { write(socket, $0, strlen($0)) }
             case .close:
                 return
             case .hold:
                 while readMore() {}
+                lock.withLock { givenUp += 1 }
                 return
             }
         }

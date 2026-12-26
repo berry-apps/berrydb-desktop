@@ -415,7 +415,8 @@ extension QueryStats {
     /// would skip the rows that were left out.
     fileprivate func withoutResume() -> QueryStats {
         QueryStats(
-            rowsAffected: rowsAffected, duration: duration, consumedCapacity: consumedCapacity, database: database
+            rowsAffected: rowsAffected, duration: duration, consumedCapacity: consumedCapacity, database: database,
+            notices: notices
         )
     }
 }

@@ -68,6 +68,7 @@ struct ElasticsearchHTTPClient: Sendable {
             throw DataSourceError.connectionFailed("Invalid request URL")
         }
         if let documentID {
+            guard !Self.readsAsPath(documentID) else { throw DataSourceError.refused(.idReadsAsPath(documentID)) }
             // An id can hold any character, a slash too.
             let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
             components.percentEncodedPath += "/" + (documentID.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")
@@ -97,7 +98,29 @@ struct ElasticsearchHTTPClient: Sendable {
         return req
     }
 
+    /// Whether a proxy that resolves the dots and joins the slashes of a
+    /// path (https://www.rfc-editor.org/rfc/rfc3986#section-6.2.2.3) could
+    /// make another document of `id`, or none: `DELETE /logs/_doc/..` is then
+    /// the request that deletes the index. Encoding does not prevent it, since
+    /// a proxy can decode the path first, as nginx does
+    /// (https://nginx.org/en/docs/http/ngx_http_core_module.html#location).
+    private static func readsAsPath(_ id: String) -> Bool {
+        let parts = id.split { $0 == "/" || $0 == "\\" }
+        if parts.contains(".") || parts.contains("..") { return true }
+        return id.contains("/") && id.split(separator: "/").count < 2
+    }
+
+    private struct Answer {
+        let json: [String: Any]
+        let data: Data
+        let response: HTTPURLResponse
+    }
+
     private func send(_ request: URLRequest, _ effect: HTTPRequestEffect) async throws -> [String: Any] {
+        try await answer(to: request, effect).json
+    }
+
+    private func answer(to request: URLRequest, _ effect: HTTPRequestEffect) async throws -> Answer {
         let data: Data
         let response: URLResponse
         do {
@@ -119,7 +142,7 @@ struct ElasticsearchHTTPClient: Sendable {
         guard let json else {
             throw DataSourceError.queryFailed("Elasticsearch returned a non-JSON response (HTTP \(http.statusCode))")
         }
-        return json
+        return Answer(json: json, data: data, response: http)
     }
 
     private static func errorMessage(status: Int, json: [String: Any]?) -> String {
@@ -147,17 +170,45 @@ struct ElasticsearchHTTPClient: Sendable {
         }
     }
 
+    /// `GET /_resolve/index/*`, with the aliases and the data streams that
+    /// `listIndices` leaves out
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-indices-resolve-index).
+    func searchNames() async throws -> [SearchName] {
+        let json = try await send(request(method: "GET", path: "_resolve/index/*"), .reads)
+        let kinds: [(key: String, kind: SearchName.Kind)] = [
+            ("indices", .index), ("aliases", .alias), ("data_streams", .dataStream),
+        ]
+        var names: [SearchName] = []
+        for (key, kind) in kinds {
+            for entry in json[key] as? [[String: Any]] ?? [] {
+                if let name = entry["name"] as? String { names.append(SearchName(name: name, kind: kind)) }
+            }
+        }
+        return names
+    }
+
+    /// `GET /{index}/_field_caps`, one flat list where `_mapping` has a tree
+    /// for each index: nested fields, multi-fields, runtime fields and aliases
+    /// are all in it, and it takes aliases, data streams and patterns
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-field-caps).
+    func fields(of index: String) async throws -> [SearchField] {
+        let json = try await send(request(method: "GET", path: "\(Self.onePart(index))/_field_caps", query: [
+            URLQueryItem(name: "fields", value: "*"), URLQueryItem(name: "ignore_unavailable", value: "true"),
+        ]), .reads)
+        return ElasticsearchWire.fields(fromCapabilities: json)
+    }
+
     /// `PUT /{name}` with an empty body — dynamic mapping infers field types
     /// from the first document indexed, so no upfront mapping is required.
     func createIndex(name: String, body: [String: Any]? = nil) async throws {
-        let req = try request(method: "PUT", path: name, jsonBody: body)
+        let req = try request(method: "PUT", path: Self.onePart(name), jsonBody: body)
         _ = try await send(req, .writesOnce)
     }
 
     /// The aliases, the mappings and the settings of an index
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-indices-get).
     func definition(index: String) async throws -> BerryDocument {
-        let json = try await send(request(method: "GET", path: index), .reads)
+        let json = try await send(request(method: "GET", path: Self.onePart(index)), .reads)
         guard let entry = json[index] as? [String: Any] else {
             throw DataSourceError.queryFailed("Elasticsearch did not describe the index")
         }
@@ -172,21 +223,21 @@ struct ElasticsearchHTTPClient: Sendable {
     }
 
     func putSetting(index: String, name: String, value: BerryDocument) async throws {
-        let req = try request(method: "PUT", path: "\(index)/_settings", jsonBody: ["index": [name: value.jsonObject]])
+        let req = try request(method: "PUT", path: "\(Self.onePart(index))/_settings", jsonBody: ["index": [name: value.jsonObject]])
         _ = try await send(req, .writesTheSame)
     }
 
     /// Not sent again: a program that keeps writing can have created the
     /// index anew since the first request dropped it.
     func dropIndex(name: String) async throws {
-        let req = try request(method: "DELETE", path: name)
+        let req = try request(method: "DELETE", path: Self.onePart(name))
         _ = try await send(req, .writes)
     }
 
     /// `GET /{name}/_mapping` — a real, authoritative field/type catalog
     /// (unlike Mongo's sample-based inference), flattened to dot-path keys.
     func mapping(index: String) async throws -> [String: String] {
-        let req = try request(method: "GET", path: "\(index)/_mapping")
+        let req = try request(method: "GET", path: "\(Self.onePart(index))/_mapping")
         let json = try await send(req, .reads)
         guard let indexEntry = json[index] as? [String: Any],
               let mappings = indexEntry["mappings"] as? [String: Any],
@@ -214,23 +265,101 @@ struct ElasticsearchHTTPClient: Sendable {
         /// More documents match after these.
         let hasMore: Bool
         let missing: MissingResults?
+        /// See `DataSourceStats.aggregations`.
+        let aggregations: String?
 
         var startIndex: Int { hits.startIndex }
         var endIndex: Int { hits.endIndex }
         subscript(position: Int) -> [String: Any] { hits[position] }
     }
 
-    func search(index: String, query: BerryDocument, from: Int, size: Int) async throws -> ElasticsearchSearchResults {
-        let body: [String: Any] = ["query": ElasticsearchWire.queryDSLBody(query), "from": from, "size": size]
-        let req = try request(method: "POST", path: "\(index)/_search", jsonBody: body)
-        let json = try await send(req, .reads)
+    /// The name of an index in the path of a request. A slash in it would make
+    /// that another request: a search of `logs/_doc` is
+    /// `POST /logs/_doc/_search`, which saves a document with the id `_search`
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-index),
+    /// and a read is never asked about. So would the first word of another
+    /// route: `POST /_index_template/_search` saves a template. No index has
+    /// such a name
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-indices-create);
+    /// `_all` stands for every index.
+    private static func onePart(_ index: String) throws -> String {
+        guard !index.contains("/") else { throw DataSourceError.refused(.indexHasSlash(index)) }
+        let first = index.prefix { $0 != "," }
+        guard !first.hasPrefix("_") || first == "_all", index != ".", index != ".." else {
+            throw DataSourceError.refused(.noIndexName(index))
+        }
+        return index
+    }
+
+    /// `parts` holds the keys of the body other than `query`, `from` and
+    /// `size`.
+    func search(
+        index: String, query: BerryDocument, from: Int, size: Int, parts: BerryDocument = .null
+    ) async throws -> ElasticsearchSearchResults {
+        let name = try Self.onePart(index)
+        var body = parts.jsonObject as? [String: Any] ?? [:]
+        body["query"] = ElasticsearchWire.queryDSLBody(query)
+        body["from"] = from
+        body["size"] = size
+        let req = try request(method: "POST", path: "\(name)/_search", jsonBody: body)
+        let reply = try await answer(to: req, .reads)
+        let json = reply.json
         let hitsWrapper = json["hits"] as? [String: Any]
         let hits = (hitsWrapper?["hits"] as? [[String: Any]]) ?? []
+        // `search_after` and `collapse` leave out documents that the count has.
+        let isFull = !hits.isEmpty && hits.count >= size
         return ElasticsearchSearchResults(
             hits: hits,
-            hasMore: !hits.isEmpty && ElasticsearchWire.matchesMore(than: from + hits.count, inSearchJSON: json) == true,
-            missing: ElasticsearchWire.missingResults(fromSearchJSON: json)
+            hasMore: isFull && ElasticsearchWire.matchesMore(than: from + hits.count, inSearchJSON: json) == true,
+            missing: ElasticsearchWire.missingResults(fromSearchJSON: json),
+            aggregations: json["aggregations"] == nil ? nil : ElasticsearchWire.text(of: "aggregations", in: reply.data)
         )
+    }
+
+    /// `POST /_query`, from Elasticsearch 8.11 on
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-esql-query).
+    /// The server cancels the query when the connection closes, which is what
+    /// ending the task does
+    /// (https://github.com/elastic/elasticsearch/blob/v8.11.0/x-pack/plugin/esql/src/main/java/org/elasticsearch/xpack/esql/action/RestEsqlQueryAction.java).
+    func rows(of query: String) async throws -> ElasticsearchRows {
+        var req = try request(method: "POST", path: "_query", jsonBody: ["query": query])
+        // It sends nothing before the query is done, and the usual minute
+        // would end one that reads much. Stop ends it sooner.
+        req.timeoutInterval = 600
+        let onlyReads = ESQL.classify(query).effect == .read
+        let reply: Answer
+        do {
+            reply = try await answer(to: req, onlyReads ? .reads : .writes)
+        } catch DataSourceError.queryFailed(let message) where message.contains(Self.noHandler) {
+            throw await missingESQL()
+        }
+        guard reply.json["columns"] is [Any] else {
+            throw DataSourceError.queryFailed("Elasticsearch did not return columns")
+        }
+        return ElasticsearchRows(
+            fromJSON: reply.json, warnings: reply.response.value(forHTTPHeaderField: "Warning"), limit: ESQL(query).limit
+        )
+    }
+
+    /// Part of the answer for a path or a method the server does not have:
+    /// "no handler found for uri [/_query] and method [POST]" or "Incorrect
+    /// HTTP method for uri [/_query] and method [POST], allowed: …"
+    /// (https://github.com/elastic/elasticsearch/blob/main/server/src/main/java/org/elasticsearch/rest/RestController.java).
+    private static let noHandler = "for uri ["
+
+    /// Why the server has no ES|QL. OpenSearch says what it is in the answer
+    /// to `GET /`
+    /// (https://github.com/opensearch-project/OpenSearch/blob/main/server/src/main/java/org/opensearch/action/main/MainResponse.java),
+    /// which a user without the privilege for it cannot read.
+    private func missingESQL() async -> DataSourceError {
+        let root = try? await send(request(method: "GET", path: ""), .reads)
+        let version = root?["version"] as? [String: Any]
+        let number = version?["number"] as? String
+        if version?["distribution"] as? String == "opensearch" { return .refused(.openSearchHasNoESQL(version: number)) }
+        if let number, number.compare("8.11", options: .numeric) == .orderedAscending {
+            return .refused(.tooOldForESQL(version: number))
+        }
+        return .refused(.esqlNotOffered)
     }
 
     /// One page per call, `pageToken` opaquely carrying `(pit_id,
@@ -296,7 +425,8 @@ struct ElasticsearchHTTPClient: Sendable {
     private static let pitKeepAlive = "1m"
 
     private func openPIT(index: String) async throws -> String {
-        let req = try request(method: "POST", path: "\(index)/_pit", query: [URLQueryItem(name: "keep_alive", value: Self.pitKeepAlive)])
+        let name = try Self.onePart(index)
+        let req = try request(method: "POST", path: "\(name)/_pit", query: [URLQueryItem(name: "keep_alive", value: Self.pitKeepAlive)])
         let json = try await send(req, .reads)
         guard let id = json["id"] as? String else {
             throw DataSourceError.queryFailed("Elasticsearch did not return a point-in-time id")
@@ -332,7 +462,7 @@ struct ElasticsearchHTTPClient: Sendable {
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-index).
     func indexDocument(index: String, id: String?, routing: String? = nil, source: [String: Any]) async throws -> String {
         let req = try request(
-            method: id == nil ? "POST" : "PUT", path: "\(index)/_doc", documentID: id,
+            method: id == nil ? "POST" : "PUT", path: "\(Self.onePart(index))/_doc", documentID: id,
             query: Self.refreshTrue + (routing.map { [URLQueryItem(name: "routing", value: $0)] } ?? []), jsonBody: source
         )
         let json = try await send(req, id == nil ? .writes : .writesTheSame)
@@ -349,13 +479,16 @@ struct ElasticsearchHTTPClient: Sendable {
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-update).
     func updateDocument(index: String, id: String, patch: [String: Any]) async throws {
         let req = try request(
-            method: "POST", path: "\(index)/_update", documentID: id, query: Self.refreshTrue, jsonBody: ["doc": patch]
+            method: "POST", path: "\(Self.onePart(index))/_update", documentID: id,
+            query: Self.refreshTrue, jsonBody: ["doc": patch]
         )
         _ = try await send(req, .writesTheSame)
     }
 
     func deleteDocument(index: String, id: String) async throws {
-        let req = try request(method: "DELETE", path: "\(index)/_doc", documentID: id, query: Self.refreshTrue)
+        let req = try request(
+            method: "DELETE", path: "\(Self.onePart(index))/_doc", documentID: id, query: Self.refreshTrue
+        )
         _ = try await send(req, .writesOnce)
     }
 
@@ -364,7 +497,9 @@ struct ElasticsearchHTTPClient: Sendable {
     /// again: it would also delete what was added since the first request.
     func deleteByQuery(index: String, query: BerryDocument) async throws -> Int {
         let body: [String: Any] = ["query": ElasticsearchWire.queryDSLBody(query)]
-        let req = try request(method: "POST", path: "\(index)/_delete_by_query", query: Self.refreshTrue, jsonBody: body)
+        let req = try request(
+            method: "POST", path: "\(Self.onePart(index))/_delete_by_query", query: Self.refreshTrue, jsonBody: body
+        )
         let json = try await send(req, .writes)
         return (json["deleted"] as? NSNumber)?.intValue ?? 0
     }

@@ -102,7 +102,8 @@ public struct DetachedTabWindow: View {
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
+                onWrite: { changes in await viewModel.applyCollectionWrites(changes) },
+                onFindSimilar: { viewModel.findSimilar(to: $0, by: $1, in: $2) }
             )
         case .mongoShell(let state):
             MongoShellTabView(
@@ -116,7 +117,8 @@ public struct DetachedTabWindow: View {
                 state: state,
                 session: viewModel.dataSourceSession,
                 collections: viewModel.collections.map(\.name),
-                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
+                onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
+                onFindSimilar: { viewModel.findSimilar(to: $0, by: $1, in: $2) }
             )
         case .elasticsearchQuery(let state):
             ElasticsearchQueryTabView(
