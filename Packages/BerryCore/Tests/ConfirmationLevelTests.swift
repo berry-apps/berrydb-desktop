@@ -156,6 +156,16 @@ struct ConfirmationLevelTests {
         #expect(approval != nil && prompter.prompts.isEmpty)
     }
 
+    /// The INSERT runs once, beside a batch that reads twice.
+    @Test func aWriteBesideARepeatedBatchIsNotRepeated() async {
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let approval = await ProtectionGate.authorize(
+            .repeatedBatch(["INSERT INTO t VALUES (1)", "SELECT 1", "SELECT 1"], counts: [2], target: Self.target),
+            policy: Self.policy(.destructive), presenter: prompter
+        )
+        #expect(approval != nil && prompter.prompts.isEmpty)
+    }
+
     /// What a statement of the batch asks by itself says more.
     @Test func aRepeatedDeletionIsAskedAboutAsOne() async throws {
         let prompter = RecordingPrompter(.typeExpectedName)

@@ -258,9 +258,9 @@ public enum WriteRequest: Sendable {
     case sqlStatements([String], target: WriteTarget)
     /// Statements known up front, of which some stand in a batch that runs
     /// several times, as SQL Server's `GO 5` asks for. Each is listed as
-    /// often as it runs, and `counts` has the numbers after `GO`. With a
-    /// statement that writes, or that is not recognized, such a run is asked
-    /// about once wherever a script is. One that only reads is a read.
+    /// often as it runs, and `counts` has the numbers after `GO`. When one
+    /// that is repeated writes, or is not recognized, the run is asked about
+    /// once wherever a script is. A batch that only reads is a read.
     case repeatedBatch([String], counts: [Int], target: WriteTarget)
     /// The statements that create an account and make its grants.
     /// `highPrivileges` names the grants that give control over the server,
@@ -493,9 +493,10 @@ extension ProtectionGate {
             let asked = self.level(for: classified, policy: policy, target: requestTarget)
             if case .repeatedBatch(_, let counts, _) = request {
                 batchRepeats = counts
-                let writing = classified.filter { ReadOnlyMode.refusal(of: $0) != nil }.count
-                let asksAsScript = asked == .safe && writing > 0 && policy.asksBeforeScripts
-                level = asksAsScript ? .confirm(.batch(count: writing)) : asked
+                let writing = zip(statements, classified).filter { ReadOnlyMode.refusal(of: $0.1) != nil }.map(\.0)
+                let isWriteRepeated = Set(writing).count < writing.count
+                let asksAsScript = asked == .safe && isWriteRepeated && policy.asksBeforeScripts
+                level = asksAsScript ? .confirm(.batch(count: writing.count)) : asked
             } else {
                 level = asked
             }
