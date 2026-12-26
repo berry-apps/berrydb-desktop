@@ -423,6 +423,15 @@ struct ResultChartCard: View {
         [], [6, 3], [2, 2], [10, 3, 2, 3], [1, 4], [12, 4], [6, 2, 2, 2, 2, 2], [3, 6], [14, 2, 2, 2], [1, 1], [8, 8], [4, 2, 1, 2, 1, 2],
     ]
 
+    /// The lines of the marks and of the legend. The legend draws the line of
+    /// a group through its symbol, and with a width of 0 the symbol alone
+    /// (seen on macOS 27.3).
+    static func lineStyles(of chart: ResultChart) -> [StrokeStyle] {
+        dashes.prefix(max(1, chart.series.count)).enumerated().map { series, dash in
+            StrokeStyle(lineWidth: series == chart.unjoinedSeries ? 0 : 2, dash: dash)
+        }
+    }
+
     /// Totals of nine digits are common, and the axis would write them as
     /// 1.5E8.
     private static let amount = FloatingPointFormatStyle<Double>.number.notation(.compactName).precision(.significantDigits(1 ... 4))
@@ -461,7 +470,7 @@ struct ResultChartCard: View {
                 plot(letters: max(20, (Double(geometry.size.width) - 40) / 6.5))
                     .chartForegroundStyleScale(domain: groups)
                     .chartSymbolScale(domain: groups, range: Array(Self.symbols.prefix(groups.count)))
-                    .chartLineStyleScale(domain: groups, range: Self.dashes.prefix(groups.count).map { StrokeStyle(lineWidth: 2, dash: $0) })
+                    .chartLineStyleScale(domain: groups, range: Self.lineStyles(of: chart))
                     .chartLegend(chart.series.isEmpty ? .hidden : .visible)
                     .chartXAxisLabel(xTitle)
                     .chartYAxisLabel(yTitle)

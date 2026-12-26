@@ -276,7 +276,7 @@ struct ResultChartTests {
     }
 
     /// Fourteen groups with a row for each of six X values.
-    @Test func noLineJoinsPointsOfDifferentGroups() throws {
+    @MainActor @Test func noLineJoinsPointsOfDifferentGroups() throws {
         var rows: [[BerryValue]] = []
         for group in 0 ..< 14 {
             for x in 0 ..< 6 { rows.append([.int(Int64(x)), .double(Double(group * 3 + x)), .text("g\(group)")]) }
@@ -285,6 +285,9 @@ struct ResultChartTests {
         let everyRow = try chart(Request(kind: .line, x: 0, y: 1, split: 2), rows)
         #expect(everyRow.series.last == "Other")
         #expect(everyRow.unjoinedSeries == 11)
+        // The legend draws the line of a group too.
+        let widths: [CGFloat] = ResultChartCard.lineStyles(of: everyRow).map { $0.lineWidth }
+        #expect(widths == Array(repeating: 2, count: 11) + [0])
         // The rows of the three groups are all there, each as it is.
         let others: [Double] = everyRow.points.filter { $0.series == 11 }.map(\.y)
         let expected: [Double] = [33, 34, 35, 36, 37, 38, 36, 37, 38, 39, 40, 41, 39, 40, 41, 42, 43, 44]
@@ -296,6 +299,7 @@ struct ResultChartTests {
         // One value for each X value is a line of its own.
         let sums = try chart(Request(kind: .line, x: 0, y: 1, split: 2, combine: .sum), rows)
         #expect(sums.unjoinedSeries == nil)
+        #expect(ResultChartCard.lineStyles(of: sums).allSatisfy { $0.lineWidth == 2 })
         let joined = sums.points.filter { $0.series == 11 }
         #expect(joined.map(\.label) == ["0", "1", "2", "3", "4", "5"])
         #expect(ResultChartText.notices(for: sums, isCutOff: false) == ["The 3 smallest groups are drawn as one, Other"])
