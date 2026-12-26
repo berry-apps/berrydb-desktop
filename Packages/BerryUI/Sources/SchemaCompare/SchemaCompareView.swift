@@ -285,7 +285,8 @@ struct SchemaCompareView: View {
             }
             .padding(BerryTheme.Space.sm)
             if model.sections.isEmpty {
-                Text(L("Nothing to show with this search and filter."))
+                let isWithoutAny = model.filter == .differences && outcome.comparison.differences == 0
+                Text(isWithoutAny ? L("There are no differences to list.") : L("Nothing to show with this search and filter."))
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

@@ -371,6 +371,24 @@ struct SchemaCompareModelTests {
         }
     }
 
+    @Test func aResultWithOnlyGapsOpensOnThem() async throws {
+        let orders = ComparedShops.table("orders", [("id", "integer")])
+        let hidden = ComparedShops.table("orders", [], unread: .refused("no"))
+        let whole = ComparedShops.snapshot([orders]), open = ComparedShops.snapshot([hidden]), empty = ComparedShops.snapshot([])
+        let reads = Counter()
+        let model = makeModel { _, _, _ in
+            reads.count += 1
+            return reads.count == 1 ? (whole, open) : (whole, empty)
+        }
+        model.compare()
+        try await wait { model.phase == .done }
+        #expect(model.filter == .notCompared && model.selectedID?.name == "orders")
+        // The next one has a difference, which must not be hidden by that.
+        model.compare()
+        try await wait { model.phase == .done }
+        #expect(model.filter == .differences && model.sections.map(\.outcome) == [.onlyInSource])
+    }
+
     @Test func aFailureNamesItsSide() async throws {
         let model = makeModel { _, _, _ in throw SchemaSidesReader.SideFailure(side: .target, error: DriverError.connectionLost("reset by peer")) }
         model.compare()

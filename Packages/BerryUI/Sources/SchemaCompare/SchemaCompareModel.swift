@@ -137,6 +137,8 @@ final class SchemaCompareModel {
     var search = "" { didSet { if search != oldValue { choose() } } }
     var filter: Filter = .differences { didSet { if filter != oldValue { choose() } } }
     var kinds: Kinds = .all { didSet { if kinds != oldValue { choose() } } }
+    /// Whether the filter was set for the person and not by them.
+    @ObservationIgnored private var opensOnGaps = false
     var selectedID: SchemaObjectKey?
     /// The rows that pass the search and the filters, by outcome.
     private(set) var sections: [Section] = []
@@ -250,6 +252,8 @@ final class SchemaCompareModel {
         comparedSides = [self.source, self.target]
         if let open = saved.first(where: { $0.id == openSavedID }), !isOf(open, source, target) { openSavedID = nil }
         outcome = nil
+        if opensOnGaps, filter == .notCompared { filter = .differences }
+        opensOnGaps = false
         sections = []
         selectedID = nil
         // Before anything is opened. A saved comparison can name connections
@@ -330,8 +334,13 @@ final class SchemaCompareModel {
         self.comparing = nil
         switch result {
         case let .success(found):
+            let isNew = outcome == nil
             outcome = found
             phase = .done
+            if isNew, filter == .differences, found.comparison.differences == 0, found.rows.contains(where: \.hasGaps) {
+                opensOnGaps = true
+                filter = .notCompared
+            }
             choose()
         case let .failure(error):
             phase = .failed(SchemaCompareText.failure(error, source.name, target.name))
