@@ -95,7 +95,7 @@ struct DiagramPictures {
             let review = try #require(state.schemaReview, "\(edits.failure ?? "no review")")
             try await ViewSnapshot.write("diagram-planned-review", size: CGSize(width: 720, height: 520), ReviewChangesSheet(model: review))
             state.schemaReview = nil
-            try await partialFailure(of: edits, in: vm)
+            try await partialFailure(in: vm)
             let refused = DiagramSchemaEditing(perform: { _ in }, refusal: ReadOnlyText.reason, steps: DiagramUndo(state: state, edits: nil))
             try await ViewSnapshot.write(
                 "diagram-read-only", size: CGSize(width: 1100, height: 620), settle: .milliseconds(400),
@@ -118,11 +118,14 @@ struct DiagramPictures {
     }
 
     /// The review after its first statement stayed applied and the second was
-    /// refused, with the tables read again and without. The run is a closure:
-    /// SQLite, which the sample is, undoes everything.
-    private func partialFailure(of edits: SchemaEdits, in vm: WorkspaceViewModel) async throws {
+    /// refused, with the tables read again and without. The statements
+    /// and the run are made up: SQLite, which the sample is, undoes everything.
+    private func partialFailure(in vm: WorkspaceViewModel) async throws {
         let session = try #require(vm.session)
-        let statements = try edits.alteration.plannedStatements(dialect: session.dialect)
+        let statements = [
+            PlannedStatement(sql: "ALTER TABLE `orders` ADD COLUMN `note` TEXT"),
+            PlannedStatement(sql: "ALTER TABLE `orders` ADD CONSTRAINT `orders_note_fkey` FOREIGN KEY (`note`) REFERENCES `customers` (`id`)"),
+        ]
         let failure = PartialApplyError(
             applied: [statements[0].sql], failedStatement: statements[1].sql, notRun: [], total: 2,
             failedAt: StatementFailure(index: 1, line: nil, error: DriverError.queryFailed(message: "Duplicate column name 'note'", code: 1060)),
