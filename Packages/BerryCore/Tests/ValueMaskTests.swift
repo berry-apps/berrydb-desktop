@@ -234,6 +234,10 @@ struct ValueMaskTests {
         #expect(mask.mask(statement: "SELECT archive('Max', 'it is an email')") == "SELECT NAME_1('VALUE_1', 'VALUE_2')")
         #expect(mask.mask(statement: "SELECT id FROM users WHERE name = Max OR city = \"email\"") == "SELECT id FROM users WHERE name = NAME_2 OR city = \"NAME_3\"")
         #expect(mask.resemblances.isEmpty)
+        // In quotes, and only a part of the value.
+        mask = makeMask(.sql(.postgres))
+        #expect(mask.mask(statement: "SELECT archive('5 Order Items')") == "SELECT NAME_1('VALUE_1')")
+        #expect(mask.mask(statement: "SELECT id FROM \"Order Items\"") == "SELECT id FROM \"NAME_2\"")
     }
 
     @Test func aLongErrorIsCutAlsoWithItsValues() {
