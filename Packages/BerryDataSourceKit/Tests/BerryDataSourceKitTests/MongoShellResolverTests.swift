@@ -71,7 +71,7 @@ struct MongoShellResolverTests {
         let statements = try MongoShellParser.parse(
             #"db.users.updateOne({ email: "a@x.com" }, { $set: { age: 29 }, $push: { skills: "x" } });"#
         )
-        guard case .write(.updateByFilter(let collection, let filter, let update, let multi)) =
+        guard case .write(.updateByFilter(let collection, let filter, let update, let multi, _)) =
             try MongoShellResolver.resolve(statements[0])
         else {
             Issue.record("expected .write(.updateByFilter)")
@@ -88,7 +88,7 @@ struct MongoShellResolverTests {
 
     @Test func resolvesUpdateManyWithMultiTrue() throws {
         let statements = try MongoShellParser.parse(#"db.users.updateMany({ role: "guest" }, { $set: { banned: true } });"#)
-        guard case .write(.updateByFilter(_, _, _, let multi)) = try MongoShellResolver.resolve(statements[0]) else {
+        guard case .write(.updateByFilter(_, _, _, let multi, _)) = try MongoShellResolver.resolve(statements[0]) else {
             Issue.record("expected .write(.updateByFilter)")
             return
         }
@@ -161,7 +161,7 @@ struct MongoShellResolverTests {
 
     @Test func resolvesReplaceOne() throws {
         let statements = try MongoShellParser.parse(#"db.users.replaceOne({ email: "a@x.com" }, { name: "New Name" });"#)
-        guard case .write(.updateByFilter(let collection, let filter, let update, let multi)) =
+        guard case .write(.updateByFilter(let collection, let filter, let update, let multi, _)) =
             try MongoShellResolver.resolve(statements[0])
         else {
             Issue.record("expected .write(.updateByFilter)")
@@ -195,7 +195,7 @@ struct MongoShellResolverTests {
 
     @Test func resolvesFindOneAndReplaceAsUpdateByFilter() throws {
         let statements = try MongoShellParser.parse(#"db.users.findOneAndReplace({ email: "a@x.com" }, { name: "New" });"#)
-        guard case .write(.updateByFilter(_, _, _, let multi)) = try MongoShellResolver.resolve(statements[0]) else {
+        guard case .write(.updateByFilter(_, _, _, let multi, _)) = try MongoShellResolver.resolve(statements[0]) else {
             Issue.record("expected .write(.updateByFilter)")
             return
         }
@@ -204,7 +204,7 @@ struct MongoShellResolverTests {
 
     @Test func resolvesFindOneAndUpdateAsUpdateByFilter() throws {
         let statements = try MongoShellParser.parse(#"db.users.findOneAndUpdate({ email: "a@x.com" }, { $set: { age: 30 } });"#)
-        guard case .write(.updateByFilter(_, _, _, let multi)) = try MongoShellResolver.resolve(statements[0]) else {
+        guard case .write(.updateByFilter(_, _, _, let multi, _)) = try MongoShellResolver.resolve(statements[0]) else {
             Issue.record("expected .write(.updateByFilter)")
             return
         }
@@ -377,7 +377,7 @@ struct MongoShellResolverTests {
         }
         #expect(collection1 == "users")
         #expect(document == .object([("name", .string("A"))]))
-        guard case .updateByFilter(_, let filter, let update, let multi) = changes[1] else {
+        guard case .updateByFilter(_, let filter, let update, let multi, _) = changes[1] else {
             Issue.record("expected changes[1] to be .updateByFilter")
             return
         }
@@ -400,7 +400,7 @@ struct MongoShellResolverTests {
             return
         }
         #expect(changes.count == 1)
-        guard case .updateByFilter(_, _, let update, let multi) = changes[0] else {
+        guard case .updateByFilter(_, _, let update, let multi, _) = changes[0] else {
             Issue.record("expected .updateByFilter")
             return
         }
@@ -452,7 +452,7 @@ struct MongoShellResolverTests {
             return
         }
         #expect(changes.count == 1)
-        guard case .updateByFilter(_, let filter, let update, let multi) = changes[0] else {
+        guard case .updateByFilter(_, let filter, let update, let multi, _) = changes[0] else {
             Issue.record("expected changes[0] to be .updateByFilter")
             return
         }

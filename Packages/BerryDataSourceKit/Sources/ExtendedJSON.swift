@@ -19,12 +19,55 @@ public enum ExtendedJSON {
 
     /// Reads both forms of Extended JSON v2.
     public static func parse(_ text: String) throws -> BerryDocument {
-        try parse(text, takesShellForms: false)
+        var parser = JSONTextParser(text)
+        return try typed(try parser.parse(), field: "")
     }
 
-    private static func parse(_ text: String, takesShellForms: Bool) throws -> BerryDocument {
-        var parser = JSONTextParser(text, takesShellForms: takesShellForms)
-        return try typed(try parser.parse(), field: "")
+    /// What a person types into, which decides how a text may be written.
+    public enum Input: Sendable {
+        /// The text of a whole document; see `parseTyped`.
+        case document
+        /// A filter for MongoDB; see `DocumentFilter`.
+        case filter
+        /// JSON without the types of MongoDB, for the other stores.
+        case plainJSON
+
+        func parser(of text: String) -> JSONTextParser {
+            JSONTextParser(text, takesShellForms: self != .plainJSON, isFilter: self == .filter)
+        }
+    }
+
+    public static func read(_ text: String, as input: Input) throws -> BerryDocument {
+        var parser = input.parser(of: text)
+        let plain = try parser.parse()
+        return input == .plainJSON ? plain : try typed(plain, field: "")
+    }
+
+    /// Where in `text` the cause of `error` is, in the UTF-16 units a text
+    /// view counts in. Nil when the text does not tell, such as for a field
+    /// whose name is there more than once.
+    public static func offset(of error: any Error, in text: String, as input: Input) -> Int? {
+        switch error as? ExtendedJSONError {
+        case .syntax, .tooDeep:
+            var parser = input.parser(of: text)
+            return (try? parser.parse()) == nil ? parser.offset : nil
+        case .value(let name, let marker): return offset(ofName: name.isEmpty ? marker : name, in: text)
+        case .unknownType(let name): return offset(ofName: name, in: text)
+        case .notADocument, .nullCharacter, nil: return nil
+        }
+    }
+
+    static func offset(ofName name: String, in text: String) -> Int? {
+        let pattern = #"(?<![\w$.])["']?"# + NSRegularExpression.escapedPattern(for: name) + #"["']?\s*:"#
+        guard let expression = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let matches = expression.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        return matches.count == 1 ? matches[0].range.location : nil
+    }
+
+    /// The value `marker` stands for with `content`, which is how the
+    /// constructors of the shell are read.
+    static func value(of marker: String, _ content: BerryDocument) throws -> BerryDocument {
+        try typed(.object([(marker, content)]), field: "")
     }
 
     /// Reads what a person typed: one document, in which a `$` name that is
@@ -32,8 +75,14 @@ public enum ExtendedJSON {
     /// the text was made from, holds it too. A value may also be written the
     /// way the shell does, such as `ISODate("2026-01-31T09:30:00Z")`.
     public static func parseTyped(_ text: String, replacing opened: BerryDocument) throws -> BerryDocument {
-        let document = try parse(text, takesShellForms: true)
+        let document = try valueTyped(text, replacing: opened)
         guard case .object = document else { throw ExtendedJSONError.notADocument }
+        return document
+    }
+
+    /// The same for a value of any type inside of a document.
+    public static func valueTyped(_ text: String, replacing opened: BerryDocument) throws -> BerryDocument {
+        let document = try read(text, as: .document)
         let unknown = dollarNames(in: document).subtracting(dollarNames(in: opened)).subtracting(["$ref", "$id", "$db"])
         if let name = unknown.min() { throw ExtendedJSONError.unknownType(name) }
         return document

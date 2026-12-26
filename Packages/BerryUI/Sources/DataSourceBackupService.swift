@@ -842,7 +842,7 @@ enum DataSourceBackupService {
     }
 
     private static func hasNoFields(_ doc: BerryDocument, kind: DataSourceKind) -> Bool {
-        kind == .search && doc.fields.allSatisfy { ["_id", "_routing", "_score"].contains($0.0) }
+        kind == .search && doc.fields.allSatisfy { ["_id", "_index", "_routing", "_score"].contains($0.0) }
     }
 
     private static func line(_ doc: BerryDocument, kind: DataSourceKind) throws -> String {

@@ -706,10 +706,15 @@ actor MongoWireClient {
         return Int(reply["n"]?.integer ?? 0)
     }
 
-    func update(database: String, collection: String, filter: BerryDocument, update: BerryDocument, multi: Bool) async throws -> Int {
+    func update(
+        database: String, collection: String, filter: BerryDocument, update: BerryDocument, multi: Bool,
+        collation: BerryDocument? = nil
+    ) async throws -> Int {
+        var statement: [(String, BerryDocument)] = [("q", filter), ("u", update), ("multi", .bool(multi))]
+        if let collation { statement.append(("collation", collation)) }
         let reply = try await runCommand(.object([
             ("update", .string(collection)),
-            ("updates", .array([.object([("q", filter), ("u", update), ("multi", .bool(multi))])])),
+            ("updates", .array([.object(statement)])),
         ]), database: database)
         return try Self.writtenCount(reply)
     }

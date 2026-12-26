@@ -403,6 +403,11 @@ struct ElasticsearchHTTPClient: Sendable {
             asksForVectors = false
             body["_source"] = nil
             json = try await send(request(method: "POST", path: "_search", jsonBody: body), .reads)
+        } catch DataSourceError.queryFailed(let message) where pageToken != nil && message.hasPrefix("HTTP 404") {
+            // The request names no index, so nothing but the point in time
+            // can be missing
+            // (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-open-point-in-time).
+            throw DataSourceError.expiredPage
         }
         let hitsWrapper = json["hits"] as? [String: Any]
         let hits = (hitsWrapper?["hits"] as? [[String: Any]]) ?? []
@@ -422,7 +427,8 @@ struct ElasticsearchHTTPClient: Sendable {
         )
     }
 
-    private static let pitKeepAlive = "1m"
+    /// How long the next page may be asked for. A person reads one before that.
+    private static let pitKeepAlive = "5m"
 
     private func openPIT(index: String) async throws -> String {
         let name = try Self.onePart(index)
@@ -454,42 +460,126 @@ struct ElasticsearchHTTPClient: Sendable {
         return (pitID, searchAfter, json["vectors"] as? Bool ?? false)
     }
 
+    /// Reads documents of one index past the search index, which a write
+    /// reaches only with the next refresh. Nil stands for one that is not
+    /// there. The ids are in the body, so that one with a slash is no other
+    /// path
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-mget).
+    ///
+    /// From 9.2 on the answer leaves vectors out of `_source` unless it is
+    /// told not to
+    /// (https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/dense-vector).
+    /// That takes a parameter here: `_source` in the body of this request has
+    /// room only for `includes` and `excludes`
+    /// (https://github.com/elastic/elasticsearch/blob/v9.2.0/server/src/main/java/org/elasticsearch/action/get/MultiGetRequest.java).
+    /// An earlier server leaves none out and refuses the parameter by its
+    /// name, so it is asked again without it. Any other failure stays one:
+    /// documents that lack their vectors look like any other.
+    ///
+    /// `name` is what the documents are shown under, such as an alias of
+    /// `index`.
+    func documents(
+        index: String, shownAs name: String, ids: [ElasticsearchDocumentID], withVectors: Bool
+    ) async throws -> [BerryDocument?] {
+        let parts = ids.map { id -> [String: Any] in
+            var part: [String: Any] = ["_id": id.id]
+            if let routing = id.routing { part["routing"] = routing }
+            return part
+        }
+        let option = "_source_exclude_vectors"
+        let query = withVectors ? [URLQueryItem(name: option, value: "false")] : []
+        let path = try Self.onePart(index) + "/_mget"
+        let json: [String: Any]
+        do {
+            json = try await send(request(method: "POST", path: path, query: query, jsonBody: ["docs": parts]), .reads)
+        } catch DataSourceError.queryFailed(let message)
+            where withVectors && message.hasPrefix("HTTP 400") && message.contains(option) {
+            json = try await send(request(method: "POST", path: path, jsonBody: ["docs": parts]), .reads)
+        }
+        let answers = (json["docs"] as? [[String: Any]]) ?? []
+        guard answers.count == ids.count else {
+            throw DataSourceError.queryFailed("Elasticsearch did not answer for each document")
+        }
+        return try answers.map { answer in
+            if let error = answer["error"] as? [String: Any] {
+                throw DataSourceError.queryFailed(error["reason"] as? String ?? "Elasticsearch could not read the document")
+            }
+            return answer["found"] as? Bool == true ? ElasticsearchWire.document(fromGetJSON: answer, of: name) : nil
+        }
+    }
+
+    private static func query(of id: ElasticsearchDocumentID) -> [URLQueryItem] {
+        id.parameters.map { URLQueryItem(name: $0.name, value: $0.value) }
+    }
+
  // MARK: Write
 
     /// `id` nil lets Elasticsearch auto-generate one; the response's `_id`
     /// becomes the caller's `insertedID`. Sent again, that insert would add a
     /// second document, while one under a given id replaces itself
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-index).
-    func indexDocument(index: String, id: String?, routing: String? = nil, source: [String: Any]) async throws -> String {
+    ///
+    /// Nil when `id` asks for a new document and the index already has one
+    /// with this `_id`.
+    func indexDocument(index: String, id: ElasticsearchDocumentID?, source: [String: Any]) async throws -> String? {
+        let name = try Self.onePart(id?.index ?? index)
+        let query = Self.refreshTrue + (id.map { Self.query(of: $0) } ?? [])
         let req = try request(
-            method: id == nil ? "POST" : "PUT", path: "\(Self.onePart(index))/_doc", documentID: id,
-            query: Self.refreshTrue + (routing.map { [URLQueryItem(name: "routing", value: $0)] } ?? []), jsonBody: source
+            method: id == nil ? "POST" : "PUT", path: "\(name)/_doc", documentID: id?.id, query: query, jsonBody: source
         )
-        let json = try await send(req, id == nil ? .writes : .writesTheSame)
+        let json: [String: Any]
+        do {
+            json = try await send(req, id == nil ? .writes : .writesTheSame)
+        } catch DataSourceError.queryFailed(let message) where id?.condition == .isNew && message.hasPrefix("HTTP 409") {
+            return nil
+        }
         guard let insertedID = json["_id"] as? String else {
             throw DataSourceError.queryFailed("Elasticsearch did not return an _id for the indexed document")
         }
         return insertedID
     }
 
-    /// `POST /{index}/_update/{id}` with `{"doc": patch}` — a partial merge,
-    /// matching `DataSourceChangeSet.update`'s "leaves every field not in
-    /// patch untouched" contract. The same patch a second time changes
-    /// nothing, and Elasticsearch answers `noop`
+    /// `POST /{index}/_update/{id}` with the body of
+    /// `DocumentEdit.elasticsearchBody`, which leaves every field that is not
+    /// in the patch as it is. The same patch a second time changes nothing
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-update).
-    func updateDocument(index: String, id: String, patch: [String: Any]) async throws {
+    ///
+    /// False when `id` asks for a version that the document no longer has, or
+    /// the document is gone. That is also the answer to a request that was
+    /// sent once more after the first one was carried out.
+    func updateDocument(index: String, id: ElasticsearchDocumentID, body: [String: Any]) async throws -> Bool {
+        let name = try Self.onePart(id.index ?? index)
         let req = try request(
-            method: "POST", path: "\(Self.onePart(index))/_update", documentID: id,
-            query: Self.refreshTrue, jsonBody: ["doc": patch]
+            method: "POST", path: "\(name)/_update", documentID: id.id,
+            query: Self.refreshTrue + Self.query(of: id), jsonBody: body
         )
-        _ = try await send(req, .writesTheSame)
+        do {
+            _ = try await send(req, .writesTheSame)
+            return true
+        } catch DataSourceError.queryFailed(let message) where id.condition != .none && Self.isUnmet(message) {
+            return false
+        }
     }
 
-    func deleteDocument(index: String, id: String) async throws {
+    /// Whether the server refused a write since the document is not in the
+    /// state that the write asked for: 409 for another version, 404 for none.
+    private static func isUnmet(_ message: String) -> Bool {
+        message.hasPrefix("HTTP 409") || message.hasPrefix("HTTP 404")
+    }
+
+    /// False as for `updateDocument`
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-delete).
+    func deleteDocument(index: String, id: ElasticsearchDocumentID) async throws -> Bool {
+        let name = try Self.onePart(id.index ?? index)
         let req = try request(
-            method: "DELETE", path: "\(Self.onePart(index))/_doc", documentID: id, query: Self.refreshTrue
+            method: "DELETE", path: "\(name)/_doc", documentID: id.id, query: Self.refreshTrue + Self.query(of: id)
         )
-        _ = try await send(req, .writesOnce)
+        do {
+            _ = try await send(req, .writesOnce)
+            return true
+        } catch DataSourceError.queryFailed(let message) where id.condition != .none && Self.isUnmet(message) {
+            return false
+        }
     }
 
     /// `POST /{index}/_delete_by_query` — an empty/`match_all` query is the

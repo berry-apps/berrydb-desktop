@@ -322,10 +322,10 @@ struct QdrantPointTests {
         #expect(pasteboard.string(forType: .string)?.hasPrefix("{") == true)
     }
 
-    /// A payload without the vectors is merged into the stored one, where a
-    /// field that was removed would stay.
-    @Test func aPointIsOpenedAndSavedWhole() async {
-        let state = collection(PointStore(points: [.number(.max): Self.whole]))
+    /// The point is found again by its id, which no filter could say.
+    @Test func aPointIsOpenedWholeAndItsChangeIsSaved() async throws {
+        let store = PointStore(points: [.number(.max): Self.whole])
+        let state = collection(store)
         #expect(await state.whole(Self.bare) == Self.whole)
         #expect(await state.whole(.object([("id", .int(5))])) == nil)
         #expect(state.writeError == PointProblem.gone.errorDescription)
@@ -335,38 +335,63 @@ struct QdrantPointTests {
             sent += changes
             return DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded)
         }
-        #expect(await state.save(Self.bare, opened: Self.bare, write: write) == PointProblem.vectorsNotRead.errorDescription)
-        #expect(sent.isEmpty)
-        #expect(await state.save(Self.whole, opened: Self.whole, write: write) == nil)
-        #expect(sent.count == 1)
+        #expect(try state.edit(Self.whole, of: Self.whole) == nil)
+        let text = DocumentCellViewerSheet.text(of: Self.whole, kind: .vector).replacingOccurrences(of: "\"vi\"", with: "\"en\"")
+        let edited = try DocumentCellViewerSheet.parse(text, kind: .vector, replacing: Self.whole)
+        let edit = try #require(try state.edit(edited, of: Self.whole))
+        #expect(await state.save(edit, of: Self.whole, write: write) == .saved)
+        guard case .update("docs", .int(-1), let patch)? = sent.first else {
+            Issue.record("expected an update by id")
+            return
+        }
+        #expect(patch == .object([("payload", .object([("lang", .string("en"))]))]))
+        let areFiltered = store.queries.contains { query in
+            if case .qdrantScroll(_, nil, _, _) = query { false } else { true }
+        }
+        #expect(!areFiltered)
+    }
+
+    @Test func anIDThatIsTakenIsNamedAsTheServerHasIt() async throws {
+        let state = collection(PointStore(points: [.number(.max): Self.whole]))
+        let new = BerryDocument.object([("id", .int(-1)), ("payload", .object([])), ("vector", .vector([1]))])
+        let edit = try #require(try state.edit(new, of: nil))
+        let result = await state.save(edit, of: nil) { _ in
+            Issue.record("the point that is there was replaced")
+            return DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded)
+        }
+        guard case .refused(let reason) = result else {
+            Issue.record("the new point was not refused")
+            return
+        }
+        #expect(reason.contains("18446744073709551615"))
     }
 
     /// The sheet closes on success, so what was typed and not saved is lost.
     @Test(arguments: [
-        (#"{"id": 1, "payload": {}}"#, PointProblem.vectorUnreadable),
-        (#"{"id": 1, "payload": {}, "vector": null}"#, .vectorUnreadable),
-        (#"{"id": 1, "payload": {}, "vector": "abc"}"#, .vectorUnreadable),
-        (#"{"id": 1, "payload": "abc", "vector": [1, 2]}"#, .hasOtherParts),
-        (#"{"id": 1, "payload": {}, "vector": [1, 2], "lang": "vi"}"#, .hasOtherParts),
-        (#"{"id": 2, "payload": {}, "vector": [1, 2]}"#, .hasOtherParts),
+        (#"{"id": 1, "payload": {}}"#, DocumentEdit.Problem.noVector),
+        (#"{"id": 1, "payload": {}, "vector": null}"#, .noVector),
+        (#"{"id": 1, "payload": {}, "vector": "abc"}"#, .noVector),
+        (#"{"id": 1, "vector": {}}"#, .noVector),
+        (#"{"id": 1, "payload": "abc", "vector": [1, 2]}"#, .fieldsNotAnObject("payload")),
+        (#"{"id": 1, "payload": {}, "vector": [1, 2], "lang": "vi"}"#, .outsideOfFields("lang", part: "payload")),
+        (#"{"id": 2, "payload": {}, "vector": [1, 2]}"#, .changedPointID),
         (#"{"id": 1, "payload": {}, "vector": [1, 2]}"#, nil),
-        (#"{"id": 1, "vector": {}}"#, nil),
-    ] as [(String, PointProblem?)])
-    func aPointIsSavedOnlyAsAWhole(text: String, problem: PointProblem?) async throws {
+    ] as [(String, DocumentEdit.Problem?)])
+    func whatAPointCannotHoldIsNotSaved(text: String, problem: DocumentEdit.Problem?) throws {
         let opened = BerryDocument.object([
             ("id", .int(1)), ("payload", .object([("lang", .string("vi"))])), ("vector", .vector([1, 2])),
         ])
         let edited = try DocumentCellViewerSheet.parse(text, kind: .vector, replacing: opened)
-        var sent: [DataSourceChangeSet] = []
-        let shown = await collection(PointStore()).save(edited, opened: opened) { changes in
-            sent += changes
-            return DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded)
+        let state = collection(PointStore())
+        if let problem {
+            #expect(throws: problem) { try state.edit(edited, of: opened) }
+            return
         }
-        #expect(shown == problem?.errorDescription)
-        #expect(sent.count == (problem == nil ? 1 : 0))
-        guard case .update(_, _, let patch)? = sent.first else { return }
-        // With the vector the whole point is replaced, also its payload.
-        #expect(patch["vector"] != nil)
+        guard case .update(_, .int(1), let patch)? = try state.edit(edited, of: opened)?.command else {
+            Issue.record("expected an update by id")
+            return
+        }
+        #expect(patch == .object([("removedPayload", .array([.string("lang")]))]))
     }
 
     @Test func browsingAsksForTheVectorsOnlyWhenTheyAreShown() async {

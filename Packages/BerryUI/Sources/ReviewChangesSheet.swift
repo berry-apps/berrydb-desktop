@@ -1,5 +1,6 @@
 import AppKit
 import BerryCore
+import BerryDriverKit
 import SwiftUI
 
 /// The SQL of staged grid edits or of a designer's changes, shown before any
@@ -87,34 +88,10 @@ struct ReviewChangesSheet: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let question = model.question {
-                Label(question, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(model.session.isProduction ? .red : .orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 4) {
-                    Text(AlertWritePrompter.levelText(of: model.session.protection)).foregroundStyle(.secondary)
-                    if let openSettings = WorkspaceViewModel.protectionEditor(ofSession: model.session.id) {
-                        Button(L("Connection Settings…")) {
-                            dismiss()
-                            openSettings()
-                        }
-                        .buttonStyle(.link)
-                        .disabled(model.isCommitting)
-                        .help(L("Runs nothing and opens the settings of this connection."))
-                    }
-                }
-                .font(.caption)
-            }
-            if let name = model.expectedName {
-                HStack {
-                    Text(L("Type “\(name)” to confirm."))
-                    TextField(name, text: $model.typedName)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 260)
-                        .disabled(model.isCommitting)
-                        .accessibilityLabel(L("Type “\(name)” to confirm."))
-                }
-            }
+            WriteQuestionView(
+                level: model.level, protection: model.session.protection, sessionID: model.session.id,
+                isRunning: model.isCommitting, typedName: $model.typedName
+            )
             if let error = model.error {
                 // The end of a long message names what was not applied.
                 CappedScrollView(limit: 100) {
@@ -182,6 +159,51 @@ struct CappedScrollView<Content: View>: View {
         }
         .frame(height: min(contentHeight, limit))
         .scrollIndicatorsFlash(onAppear: true)
+    }
+}
+
+/// The question of the gate in the sheet that shows what will run, with the
+/// name to type where a click is not enough. Nothing when it asks nothing.
+struct WriteQuestionView: View {
+    let level: DangerLevel
+    let protection: ConnectionProtection
+    let sessionID: UUID
+    let isRunning: Bool
+    @Binding var typedName: String
+    /// Whether the sheet can be left for the settings of the connection
+    /// without losing what was edited in it.
+    var linksToSettings = true
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if let question = level.question {
+            Label(question, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(protection.isProduction ? .red : .orange)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 4) {
+                Text(AlertWritePrompter.levelText(of: protection)).foregroundStyle(.secondary)
+                if linksToSettings, let openSettings = WorkspaceViewModel.protectionEditor(ofSession: sessionID) {
+                    Button(L("Connection Settings…")) {
+                        dismiss()
+                        openSettings()
+                    }
+                    .buttonStyle(.link)
+                    .disabled(isRunning)
+                    .help(L("Runs nothing and opens the settings of this connection."))
+                }
+            }
+            .font(.caption)
+        }
+        if let name = level.expectedName {
+            HStack {
+                Text(L("Type “\(name)” to confirm."))
+                TextField(name, text: $typedName)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 260)
+                    .disabled(isRunning)
+                    .accessibilityLabel(L("Type “\(name)” to confirm."))
+            }
+        }
     }
 }
 

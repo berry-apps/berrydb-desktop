@@ -73,46 +73,11 @@ struct PointGrid {
 enum PointProblem: LocalizedError {
     case gone
     case noVector
-    case vectorsNotRead
-    case vectorUnreadable
-    case hasOtherParts
-
-    /// Why saving `edited` would leave out a part of it without an error; nil
-    /// when all of it is saved. `opened` is nil for a new point.
-    init?(saving edited: BerryDocument, over opened: BerryDocument?) {
-        if let opened, opened[PointGrid.key] == nil {
-            self = .vectorsNotRead
-            return
-        }
-        switch edited[PointGrid.key] {
-        case .vector?, .array?, .object?: break
-        default:
-            self = .vectorUnreadable
-            return
-        }
-        let isPayload = switch edited["payload"] {
-        case .object?, .null?, nil: true
-        default: false
-        }
-        let parts: Set<String> = ["id", "score", "payload", PointGrid.key]
-        let keepsID = opened == nil || edited["id"] == nil || edited["id"] == opened?["id"]
-        guard case .object(let fields) = edited, isPayload, keepsID, fields.allSatisfy({ parts.contains($0.0) }) else {
-            self = .hasOtherParts
-            return
-        }
-        return nil
-    }
 
     var errorDescription: String? {
         switch self {
         case .gone: L("This point is no longer in the collection.")
         case .noVector: L("This point has no such vector.")
-        case .vectorsNotRead:
-            L("The vectors of this point were not read, so nothing was saved. Close this window and open the point again.")
-        case .vectorUnreadable:
-            L("The vector of this point is missing or cannot be read, so nothing was saved. Restore it, or close this window and open the point again.")
-        case .hasOtherParts:
-            L("Besides its id, which stays as it is, a point has a vector and a payload, and the payload is a JSON object. Put other fields into the payload. Nothing was saved.")
         }
     }
 }

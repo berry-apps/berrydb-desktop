@@ -5930,7 +5930,10 @@ public final class WorkspaceViewModel {
             activeTabID = tabID
             return
         }
-        let state = CollectionTabState(ref: ref, kind: dataSourceSession.kind, connection: dataSourceSession.connection)
+        let state = CollectionTabState(
+            ref: ref, kind: dataSourceSession.kind, connection: dataSourceSession.connection,
+            stopRead: { await dataSourceSession.stopRead(tagged: $0) }
+        )
         state.run()
         tabs.append(.collection(state))
         activeTabID = tabID
@@ -5954,12 +5957,18 @@ public final class WorkspaceViewModel {
         if session != nil {
             newEditorTab()
         } else {
-            switch dataSourceSession?.kind {
-            case .document: newMongoShellTab()
-            case .vector: newQdrantQueryTab()
-            case .search: newElasticsearchQueryTab()
-            case nil: break
-            }
+            newQueryTab(text: "", title: nil)
+        }
+    }
+
+    /// A query tab of the connected store with `text`, which runs only when
+    /// the user runs it.
+    func newQueryTab(text: String, title: String?) {
+        switch dataSourceSession?.kind {
+        case .document: newMongoShellTab(text: text, title: title)
+        case .vector: newQdrantQueryTab(rawJSON: text, title: title)
+        case .search: newElasticsearchQueryTab(rawJSON: text, title: title)
+        case nil: break
         }
     }
 

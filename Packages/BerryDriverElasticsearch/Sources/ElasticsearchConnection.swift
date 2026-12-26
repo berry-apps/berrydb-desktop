@@ -155,7 +155,7 @@ public actor ElasticsearchConnection: DataSourceConnection {
         let started = clock.now
         do {
             let page = try await client.scroll(index: index, query: query, pageToken: pageToken, size: Self.batchSize, withVectors: withVectors)
-            let docs = page.hits.map(ElasticsearchWire.document(fromHitJSON:))
+            let docs = page.hits.map { ElasticsearchWire.document(fromHitJSON: $0, of: index) }
             if !docs.isEmpty { continuation.yield(.items(docs)) }
             continuation.yield(.complete(
                 DataSourceStats(
@@ -222,36 +222,50 @@ public actor ElasticsearchConnection: DataSourceConnection {
         guard case .object(var fields) = document else {
             throw DataSourceError.queryFailed("Insert requires a document object")
         }
-        let explicitID: String? = if case .string(let s)? = document["_id"] { s } else { nil }
-        var routing: String?
+        if document["_id"] == .string("") { throw DataSourceError.queryFailed("The _id of a document cannot be empty") }
+        // An `_id` that is an object also says in which state the document has
+        // to be.
+        var target = document["_id"].flatMap { ElasticsearchDocumentID($0) }
+        // The document goes where the write says, and nowhere else.
+        target?.index = nil
         if case .object(let found)? = document["_source"] {
             fields = found
-            if case .string(let value)? = document["_routing"] { routing = value }
+            if case .string(let routing)? = document["_routing"] { target?.routing = routing }
         } else {
             fields.removeAll { $0.0 == "_id" }
         }
         let source = (BerryDocument.object(fields).jsonObject as? [String: Any]) ?? [:]
-        let insertedID = try await client.indexDocument(index: index, id: explicitID, routing: routing, source: source)
+        guard let insertedID = try await client.indexDocument(index: index, id: target, source: source) else {
+            return DataSourceWriteResult(affectedCount: 0)
+        }
         return DataSourceWriteResult(affectedCount: 1, insertedID: .string(insertedID))
     }
 
     private func update(index: String, id: BerryDocument, patch: BerryDocument) async throws -> DataSourceWriteResult {
-        guard case .string(let docID) = id, !docID.isEmpty else {
+        guard let target = ElasticsearchDocumentID(id) else {
             throw DataSourceError.queryFailed("Update requires a document _id")
         }
-        guard let patchObject = patch.jsonObject as? [String: Any] else {
+        // Sent without the numbers, it would overwrite any version.
+        guard target.condition != .version(nil) else {
+            throw DataSourceError.queryFailed("Update requires the version of the document that was read")
+        }
+        guard case .object = patch, let body = DocumentEdit.elasticsearchBody(patch).jsonObject as? [String: Any] else {
             throw DataSourceError.queryFailed("Update patch must be an object")
         }
-        try await client.updateDocument(index: index, id: docID, patch: patchObject)
-        return DataSourceWriteResult(affectedCount: 1)
+        let isUpdated = try await client.updateDocument(index: index, id: target, body: body)
+        return DataSourceWriteResult(affectedCount: isUpdated ? 1 : 0)
     }
 
     private func delete(index: String, id: BerryDocument) async throws -> DataSourceWriteResult {
-        guard case .string(let docID) = id else {
+        guard let target = ElasticsearchDocumentID(id) else {
             throw DataSourceError.queryFailed("Delete requires a document _id")
         }
-        try await client.deleteDocument(index: index, id: docID)
-        return DataSourceWriteResult(affectedCount: 1)
+        // Sent without the numbers, it would delete any version.
+        guard target.condition != .version(nil) else {
+            throw DataSourceError.queryFailed("Delete requires the version of the document that was read")
+        }
+        let isDeleted = try await client.deleteDocument(index: index, id: target)
+        return DataSourceWriteResult(affectedCount: isDeleted ? 1 : 0)
     }
 
     // MARK: - Control
@@ -338,5 +352,35 @@ extension Array {
         return stride(from: 0, to: count, by: size).map {
             Array(self[$0..<Swift.min($0 + size, count)])
         }
+    }
+}
+
+extension ElasticsearchConnection: DocumentLookup {
+    public func document(_ id: BerryDocument, in collection: String) async throws -> BerryDocument? {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        guard let target = ElasticsearchDocumentID(id) else { return nil }
+        let found = try await client.documents(
+            index: target.index ?? collection, shownAs: collection, ids: [target], withVectors: true
+        )
+        return found.first ?? nil
+    }
+
+    public func documents(_ ids: [BerryDocument], in collection: String) async throws -> [BerryDocument?] {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        var asked: [String: [(place: Int, id: ElasticsearchDocumentID)]] = [:]
+        for (place, id) in ids.enumerated() {
+            guard let target = ElasticsearchDocumentID(id) else { continue }
+            asked[target.index ?? collection, default: []].append((place: place, id: target))
+        }
+        var found = [BerryDocument?](repeating: nil, count: ids.count)
+        for (index, targets) in asked {
+            for part in targets.chunked(into: Self.batchSize) {
+                let answers = try await client.documents(
+                    index: index, shownAs: collection, ids: part.map(\.id), withVectors: false
+                )
+                for (target, answer) in zip(part, answers) { found[target.place] = answer }
+            }
+        }
+        return found
     }
 }

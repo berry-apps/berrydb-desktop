@@ -85,6 +85,8 @@ public struct DataSourceStats: Sendable {
 public enum DataSourceChangeSet: Sendable {
     case insert(collection: String, document: BerryDocument)
     /// Grid-driven edit: the row's exact `_id`/point-id is already known.
+    /// `DocumentEdit` makes the patches of the document editor and says how
+    /// one removes a field.
     case update(collection: String, id: BerryDocument, patch: BerryDocument)
     /// Grid-driven delete: the row's exact `_id`/point-id is already known.
     case delete(collection: String, id: BerryDocument)
@@ -92,7 +94,11 @@ public enum DataSourceChangeSet: Sendable {
     /// filter rather than a known id. `update` carries the full update
     /// document as written (e.g. `{ $set: {...}, $push: {...} }`), not just
     /// a patch — unlike `.update`, which the caller wraps in `$set` itself.
-    case updateByFilter(collection: String, filter: BerryDocument, update: BerryDocument, multi: Bool)
+    /// `collation` says how the filter compares texts; nil leaves that to
+    /// the collection.
+    case updateByFilter(
+        collection: String, filter: BerryDocument, update: BerryDocument, multi: Bool, collation: BerryDocument? = nil
+    )
     /// Shell-script-driven: `deleteOne`/`deleteMany` target by an arbitrary
     /// filter rather than a known id.
     case deleteByFilter(collection: String, filter: BerryDocument, multi: Bool)
@@ -117,7 +123,7 @@ public enum DataSourceChangeSet: Sendable {
         case .insert(let c, _),
              .update(let c, _, _),
              .delete(let c, _),
-             .updateByFilter(let c, _, _, _),
+             .updateByFilter(let c, _, _, _, _),
              .deleteByFilter(let c, _, _),
              .dropCollection(let c),
              .createIndex(let c, _, _),

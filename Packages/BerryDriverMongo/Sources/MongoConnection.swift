@@ -273,8 +273,11 @@ public actor MongoConnection: DataSourceConnection {
             return try await update(collection: collection, id: id, patch: patch)
         case .delete(let collection, let id):
             return try await delete(collection: collection, id: id)
-        case .updateByFilter(let collection, let filter, let update, let multi):
-            return try await updateByFilter(collection: collection, filter: filter, update: update, multi: multi)
+        case .updateByFilter(let collection, let filter, let update, let multi, let collation):
+            let count = try await client.update(
+                database: database, collection: collection, filter: filter, update: update, multi: multi, collation: collation
+            )
+            return DataSourceWriteResult(affectedCount: count)
         case .deleteByFilter(let collection, let filter, let multi):
             return try await deleteByFilter(collection: collection, filter: filter, multi: multi)
         case .dropCollection(let collection):
@@ -312,16 +315,6 @@ public actor MongoConnection: DataSourceConnection {
     private func delete(collection: String, id: BerryDocument) async throws -> DataSourceWriteResult {
         let count = try await client.delete(
             database: database, collection: collection, filter: .object([("_id", id)]), multi: false
-        )
-        return DataSourceWriteResult(affectedCount: count)
-    }
-
-    /// Unlike `update(collection:id:patch:)`, this update document already carries its own operators (e.g. `$set`/`$push`) — do not wrap it in `$set` again.
-    private func updateByFilter(
-        collection: String, filter: BerryDocument, update: BerryDocument, multi: Bool
-    ) async throws -> DataSourceWriteResult {
-        let count = try await client.update(
-            database: database, collection: collection, filter: filter, update: update, multi: multi
         )
         return DataSourceWriteResult(affectedCount: count)
     }

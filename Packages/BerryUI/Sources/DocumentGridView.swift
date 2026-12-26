@@ -21,6 +21,16 @@ public struct DocumentGridView: NSViewRepresentable {
     var showsPoints = false
     /// For a store of vectors, once its vectors are known.
     var points: PointGrid?
+    /// The order of the documents, as an arrow in the header of its column.
+    var sortedBy: DocumentSort?
+    /// Whether a click on the header of a column sorts by it.
+    var canSort: ((String) -> Bool)?
+    var onSort: ((DocumentSort) -> Void)?
+    /// Asks for the documents whose field at a path holds the same value; nil
+    /// stands for a document without the field.
+    var onFilter: (([String], BerryDocument?) -> Void)?
+    /// The store of the documents, which decides what a filter can compare.
+    var kind: DataSourceKind = .document
 
     public init(
         buffer: DataSourceResultBuffer,
@@ -30,6 +40,19 @@ public struct DocumentGridView: NSViewRepresentable {
         self.buffer = buffer
         self.onViewDocument = onViewDocument
         self.onDelete = onDelete
+    }
+
+    /// The grid of a collection, which can be filtered and sorted in place.
+    init(
+        browsing collection: CollectionTabState,
+        onViewDocument: @escaping (BerryDocument) -> Void, onDelete: @escaping ([BerryDocument]) -> Void
+    ) {
+        self.init(buffer: collection.buffer, onViewDocument: onViewDocument, onDelete: onDelete)
+        sortedBy = collection.shown.sort
+        canSort = { collection.sortProblem($0) == nil }
+        onSort = { collection.sort(by: $0) }
+        onFilter = { collection.filter(by: $0, $1) }
+        kind = collection.kind
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -74,6 +97,9 @@ public struct DocumentGridView: NSViewRepresentable {
         /// The read of `buffer` that was drawn last. Within one read a
         /// document keeps its row.
         private var drawnRead = 0
+        /// Drawn for every row that has no such field, which is not the same
+        /// as one that holds null.
+        private static let noField = L("No field")
         private var columns: [String] = []
         /// Shown after `columns`, in place of the field that holds them.
         private var vectors: [VectorField] = []
@@ -111,6 +137,26 @@ public struct DocumentGridView: NSViewRepresentable {
             // Also for as many rows as before: another buffer, or the same one
             // read again, can hold other documents.
             tableView.reloadData()
+            showSort(in: tableView)
+        }
+
+        private func showSort(in tableView: NSTableView) {
+            guard parent?.onSort != nil else { return }
+            let shown = (parent?.sortedBy).map { [NSSortDescriptor(key: $0.field, ascending: $0.ascending)] } ?? []
+            if tableView.sortDescriptors != shown { tableView.sortDescriptors = shown }
+        }
+
+        public func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+            guard let descriptor = tableView.sortDescriptors.first, let field = descriptor.key else { return }
+            let sort = DocumentSort(field: field, ascending: descriptor.ascending)
+            // Set by `showSort`, not by a click.
+            if sort == parent?.sortedBy { return }
+            DispatchQueue.main.async { [weak self] in
+                // The click has turned the arrow already, while the documents
+                // stay in their order until the new ones are there.
+                self?.showSort(in: tableView)
+                self?.parent?.onSort?(sort)
+            }
         }
 
         private func columnsChanged(_ columns: [String], in tableView: NSTableView) -> Bool {
@@ -119,14 +165,21 @@ public struct DocumentGridView: NSViewRepresentable {
         }
 
         private func rebuildColumns(_ columns: [String], in tableView: NSTableView) {
-            for column in tableView.tableColumns.reversed() {
-                tableView.removeTableColumn(column)
+            // A further page can only add fields. The columns that are there
+            // keep the width they were given.
+            let shown = tableView.tableColumns
+            let keepsColumns = zip(shown, columns).allSatisfy { $0.0.title == $0.1 } && shown.count <= columns.count
+            if !keepsColumns {
+                for column in shown.reversed() { tableView.removeTableColumn(column) }
             }
-            for (index, name) in columns.enumerated() {
+            for (index, name) in columns.enumerated().dropFirst(keepsColumns ? shown.count : 0) {
                 let column = NSTableColumn(identifier: .init("col\(index)"))
                 column.title = name
                 column.width = 160
                 column.minWidth = 40
+                if parent?.onSort != nil, parent?.canSort?(name) == true {
+                    column.sortDescriptorPrototype = NSSortDescriptor(key: name, ascending: true)
+                }
                 tableView.addTableColumn(column)
             }
         }
@@ -171,10 +224,11 @@ public struct DocumentGridView: NSViewRepresentable {
             }
             cell.toolTip = nil
             let name = columns[columnIndex]
-            let value = buffer.items[row][name] ?? .null
+            let value = buffer.items[row][name]
             let isPointID = name == "id" && parent?.showsPoints == true
-            cell.stringValue = (isPointID ? PointID(value)?.text : nil) ?? value.gridCellString
-            cell.textColor = value == .null ? .tertiaryLabelColor : .labelColor
+            let pointID = isPointID ? value.flatMap { PointID($0) } : nil
+            cell.stringValue = pointID?.text ?? value?.gridCellString ?? Self.noField
+            cell.textColor = (value ?? .null) == .null ? .tertiaryLabelColor : .labelColor
             return cell
         }
 
@@ -207,6 +261,7 @@ extension DocumentGridView.Coordinator: NSMenuDelegate {
             menu.addItem(view)
         }
 
+        addFilterItems(to: menu, document: buffer.items[tableView.clickedRow], column: tableView.clickedColumn)
         let clicked = tableView.clickedColumn - columns.count
         let vector = vectors.indices.contains(clicked) ? vectors[clicked] : nil
         for item in parent.points?.menuItems(for: buffer.items[tableView.clickedRow], field: vector) ?? [] {
@@ -225,6 +280,47 @@ extension DocumentGridView.Coordinator: NSMenuDelegate {
         delete.target = self
         delete.representedObject = documents
         menu.addItem(delete)
+    }
+
+    /// "Filter by This Value" for the clicked cell, and for a document in it
+    /// each of its fields.
+    private func addFilterItems(to menu: NSMenu, document: BerryDocument, column: Int) {
+        guard let parent, parent.onFilter != nil, columns.indices.contains(column) else { return }
+        let path = [columns[column]], value = document[columns[column]]
+        if DocumentFilter.matching(path, value, kind: parent.kind) != nil {
+            let isMissing = value == nil
+            menu.addItem(filterItem(isMissing ? L("Filter by This Field Missing") : L("Filter by This Value"), path, value))
+        }
+        guard let value else { return }
+        let fields = Self.fields(of: value, at: path).filter { DocumentFilter.matching($0.path, $0.value, kind: parent.kind) != nil }
+        guard !fields.isEmpty else { return }
+        let submenu = NSMenu()
+        for field in fields {
+            let name = field.path.dropFirst().joined(separator: "."), text = field.value.gridCellString
+            let shown: String = text.count > 40 ? String(text.prefix(40)) + "…" : text
+            submenu.addItem(filterItem("\(name) = \(shown)", field.path, field.value))
+        }
+        let item = NSMenuItem(title: L("Filter by a Field"), action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        menu.addItem(item)
+    }
+
+    private func filterItem(_ title: String, _ path: [String], _ value: BerryDocument?) -> NSMenuItem {
+        ActionMenuItem(title, key: "", isEnabled: true) { [weak self] in self?.parent?.onFilter?(path, value) }
+    }
+
+    /// The single values in `value`, as many as a menu can hold.
+    static func fields(of value: BerryDocument, at path: [String]) -> [(path: [String], value: BerryDocument)] {
+        guard case .object(let fields) = value, path.count < 4 else { return [] }
+        var found: [(path: [String], value: BerryDocument)] = []
+        for (name, inner) in fields where found.count < 30 && DocumentFilter.isPathName(name) {
+            switch inner {
+            case .object: found += Self.fields(of: inner, at: path + [name])
+            case .array, .vector: break
+            default: found.append((path + [name], inner))
+            }
+        }
+        return found
     }
 
     // The documents are those the menu was opened on: the collection can be

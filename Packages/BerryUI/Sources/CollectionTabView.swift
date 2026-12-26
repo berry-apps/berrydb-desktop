@@ -1,20 +1,25 @@
+import BerryCore
 import BerryDataSourceKit
 import SwiftUI
 
-/// One collection or point-collection tab: query parameters, result grid
+/// One collection or point-collection tab: filter and order, result grid
 /// and write actions. Every write goes through `onWrite`
-/// (`WorkspaceViewModel.applyDataSourceWrite`), which approves the changes
+/// (`WorkspaceViewModel.applyCollectionWrites`), which approves the changes
 /// it is given together, so nothing bypasses the protection gate. Mirrors
 /// `TableTabView`'s shape, simplified: writes are single-shot, not staged
-/// (see `CollectionTabState`).
+/// (see `CollectionTabState`). The filter only ever goes into a read.
 struct CollectionTabView: View {
     @Bindable var state: CollectionTabState
     let session: DataSourceSession?
-    let onWrite: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
+    let onWrite: DocumentEditor.Write
     var onFindSimilar: ((PointID, VectorField, String) -> Void)?
+    /// Opens a query tab with a text, which runs when the person runs it.
+    var onOpenQuery: ((String) -> Void)?
 
-    @State private var viewerTarget: DocumentTarget?
-    @State private var showInsertSheet = false
+    /// The document in the sheet.
+    @State private var editor: DocumentEditor?
+    /// Reads the document that was chosen last.
+    @State private var opening: Task<Void, Never>?
 
  /// Label mode for the exec cluster — shared app-wide setting,
     /// matches `EditorTabView`/`MongoShellTabView`'s toolbar.
@@ -23,34 +28,32 @@ struct CollectionTabView: View {
     var body: some View {
         VStack(spacing: 0) {
             headerBar
+            CollectionFilterBar(state: state, openQuery: onOpenQuery)
             Divider()
             grid
             statusBar
         }
-        .task(id: state.buffer.state) {
-            if state.buffer.state == .complete { await state.readVectorFields() }
+        // Not the state, which stays the same when the points are read again.
+        .task(id: state.buffer.isReading) {
+            if !state.buffer.isReading, state.buffer.state == .complete { await state.readVectorFields() }
         }
         .onChange(of: state.loadsVectors) { state.run() }
-        .sheet(item: $viewerTarget) { target in
-            DocumentCellViewerSheet(
-                title: state.ref.name,
-                document: target.document,
-                kind: state.kind,
-                collection: state,
-                onSave: target.editable ? { edited in
-                    await state.save(edited, opened: target.document, write: onWrite)
-                } : nil
-            )
+        .sheet(item: $editor) { editor in
+            DocumentCellViewerSheet(editor: editor, session: session, canWrite: canWrite, write: onWrite)
         }
-        .sheet(isPresented: $showInsertSheet) {
-            DocumentCellViewerSheet(
-                title: L("Insert Document"),
-                document: .object([]),
-                kind: state.kind,
-                collection: state,
-                onSave: { document in await state.save(document, opened: nil, write: onWrite) }
-            )
+    }
+
+    private func open(_ document: BerryDocument) {
+        opening?.cancel()
+        opening = Task {
+            guard let whole = await state.whole(document), !Task.isCancelled else { return }
+            editor = DocumentEditor(whole, isNew: false, canWrite: canWrite, collection: state)
         }
+    }
+
+    private func openNew() {
+        opening?.cancel()
+        editor = DocumentEditor(.object([]), isNew: true, canWrite: canWrite, collection: state)
     }
 
     @Environment(\.isReadOnlyConnection) private var isReadOnly
@@ -62,7 +65,7 @@ struct CollectionTabView: View {
             .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
 
-            if state.buffer.state == .running {
+            if state.buffer.isReading {
                 ProgressView().controlSize(.small)
                 Button {
                     state.cancel()
@@ -74,7 +77,7 @@ struct CollectionTabView: View {
             }
 
             Button {
-                showInsertSheet = true
+                openNew()
             } label: {
                 Label(L("Insert…"), systemImage: "plus")
             }
@@ -97,12 +100,12 @@ struct CollectionTabView: View {
         .background(.bar)
     }
 
-
-
     @ViewBuilder
     private var grid: some View {
         if case .failed(let message) = state.buffer.state {
             QueryErrorView(message: message)
+        } else if state.buffer.state == .complete, state.buffer.itemCount == 0 {
+            nothingToShow
         } else {
             documents
         }
@@ -110,9 +113,11 @@ struct CollectionTabView: View {
 
     private var documents: DocumentGridView {
         var grid = DocumentGridView(
-            buffer: state.buffer,
-            onViewDocument: { document in Task { await open(document) } },
-            onDelete: { documents in Task { await state.delete(documents, write: onWrite) } }
+            browsing: state,
+            onViewDocument: { open($0) },
+            onDelete: { documents in
+                Task { await state.delete(documents) { await onWrite($0, QueryService.writePrompter) } }
+            }
         )
         grid.showsPoints = state.kind == .vector
         if let onFindSimilar, !state.vectorFields.isEmpty {
@@ -125,22 +130,22 @@ struct CollectionTabView: View {
         return grid
     }
 
-    private func open(_ document: BerryDocument) async {
-        guard let whole = await state.whole(document) else { return }
-        viewerTarget = DocumentTarget(
-            id: CollectionTabState.id(of: whole, kind: state.kind), document: whole, editable: canWrite
-        )
+    @ViewBuilder
+    private var nothingToShow: some View {
+        if state.shown.filter == nil {
+            ContentUnavailableView(L("This collection is empty"), systemImage: "tray")
+        } else {
+            ContentUnavailableView {
+                Label(L("No records match"), systemImage: "line.3.horizontal.decrease.circle")
+            } description: {
+                Text(L("The collection has no record with these values."))
+            } actions: {
+                Button(L("Clear Filter")) { state.clearFilter() }
+            }
+        }
     }
 
     private var statusBar: some View {
-        DataSourceStatusBar(
-            buffer: state.buffer, writeError: state.writeError, isBrowsing: true
-        )
+        DataSourceStatusBar(buffer: state.buffer, writeError: state.writeError, collection: state)
     }
-}
-
-private struct DocumentTarget: Identifiable {
-    let id: BerryDocument
-    let document: BerryDocument
-    let editable: Bool
 }

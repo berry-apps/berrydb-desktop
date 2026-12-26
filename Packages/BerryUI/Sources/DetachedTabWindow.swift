@@ -115,9 +115,12 @@ public struct DetachedTabWindow: View {
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                onWrite: { changes in await viewModel.applyCollectionWrites(changes) },
+                onWrite: { changes, prompter in await viewModel.applyCollectionWrites(changes, presenter: prompter) },
                 onFindSimilar: { point, vector, name in
                     viewModel.open(from: tabID) { viewModel.findSimilar(to: point, by: vector, in: name) }
+                },
+                onOpenQuery: { text in
+                    viewModel.open(from: tabID) { viewModel.newQueryTab(text: text, title: state.ref.name) }
                 }
             )
         case .mongoShell(let state):
