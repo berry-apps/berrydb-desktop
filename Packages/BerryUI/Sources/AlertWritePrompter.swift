@@ -81,7 +81,20 @@ public struct AlertWritePrompter: WritePrompter {
     static func approvalTitle(for prompt: WritePrompt) -> String {
         if let action = prompt.sessionAction { return ProcessListText.title(of: action, on: prompt.session) }
         guard case .rowImport(let rows)? = prompt.estimate else { return L("Run Statement") }
-        return rows.mode == .replace ? L("Replace Rows") : L("Import")
+        return rows.mode == .replace ? replaceTitle : L("Import")
+    }
+
+    private static var replaceTitle: String { L("Replace Rows") }
+
+    /// Return is pressed out of habit, and rows that were replaced cannot be
+    /// brought back once they are saved. So it cancels there, as Escape does.
+    @MainActor
+    static func setReturn(of alert: NSAlert, approval: String) {
+        guard approval == replaceTitle, let approve = alert.buttons.first, let decline = alert.buttons.dropFirst().first else { return }
+        approve.keyEquivalent = ""
+        approve.hasDestructiveAction = true
+        decline.keyEquivalent = "\r"
+        alert.answerEscape(with: decline)
     }
 
     /// Nil when cancelled; otherwise the typed text, or nil text when no
@@ -132,6 +145,7 @@ public struct AlertWritePrompter: WritePrompter {
             alert.addButton(withTitle: L("Connection Settings…")).toolTip = L("Runs nothing and opens the settings of this connection.")
         }
         if typedName != nil { alert.window.initialFirstResponder = field }
+        setReturn(of: alert, approval: approval)
 
         return withExtendedLifetime(expander) {
             while true {

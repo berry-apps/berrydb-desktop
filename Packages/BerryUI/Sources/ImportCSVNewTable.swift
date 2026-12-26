@@ -30,6 +30,9 @@ final class ImportCSVNewTable {
     private(set) var failure: String?
     /// The reading in progress or the last one, for tests to wait for.
     @ObservationIgnored private(set) var profiling: Task<Void, Never>?
+    /// The character set of a text that names none, nil until it is known.
+    private(set) var characterSet: String?
+    @ObservationIgnored private(set) var characterSetReading: Task<Void, Never>?
 
     init(driver: DriverID, file: URL?, schemas: [String]) {
         self.driver = driver
@@ -60,6 +63,11 @@ final class ImportCSVNewTable {
 
     func stop() { profiling?.cancel() }
 
+    func readCharacterSet(_ read: @escaping @MainActor () async -> String?) {
+        guard driver == .mysql else { return }
+        characterSetReading = Task { characterSet = await read() }
+    }
+
     private nonisolated static func profiles(
         of rows: CSVFile.Rows, columnCount: Int, nullMarker: String
     ) async -> Result<[CSVColumnProfile], any Error> {
@@ -76,8 +84,11 @@ final class ImportCSVNewTable {
     }
 
     func type(of index: Int, as kind: CSVValueKind) -> String? {
-        let profile = profiles.indices.contains(index) ? profiles[index] : CSVColumnProfile()
-        return profile.type(for: kind, on: driver, isKey: columns[index].isKey)
+        profile(of: index).type(for: kind, on: driver, isKey: columns[index].isKey)
+    }
+
+    private func profile(of index: Int) -> CSVColumnProfile {
+        profiles.indices.contains(index) ? profiles[index] : CSVColumnProfile()
     }
 
     private var included: [Int] { columns.indices.filter { columns[$0].isIncluded } }
@@ -96,8 +107,11 @@ final class ImportCSVNewTable {
     var design: TableDesign {
         TableDesign(name: name, database: schema, columns: included.map { index in
             let info = column(at: index)
+            let declared = profile(of: index).declaration(
+                for: kind(of: index), on: driver, isKey: info.isPrimaryKey, characterSet: characterSet
+            )
             return ColumnDesign(
-                name: info.name, type: info.declaredType, isNullable: info.isNullable, isPrimaryKey: info.isPrimaryKey
+                name: info.name, type: declared ?? "", isNullable: info.isNullable, isPrimaryKey: info.isPrimaryKey
             )
         })
     }
@@ -108,9 +122,13 @@ final class ImportCSVNewTable {
     /// (https://dev.mysql.com/doc/refman/8.4/en/identifier-case-sensitivity.html).
     private func distinct(_ name: String) -> String { driver == .postgres ? name : name.lowercased() }
 
-    /// Whether `object` takes the name of this table. A routine or a trigger
-    /// does so on SQL Server alone (checked on servers by the suites “CSV file
-    /// into a new table”).
+    /// Whether `object` takes the name of this table. On SQL Server a routine
+    /// does so too: it is an object of the schema like a table
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-objects-transact-sql),
+    /// where its name has to be unique
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-function-transact-sql).
+    /// `aProcedureTakesItsName` and `aFunctionLeavesItsNameFree` are the tests
+    /// that ask the servers.
     func isNamed(as object: SchemaObject) -> Bool {
         guard object.kind.isRelational || driver == .sqlserver, distinct(object.name) == distinct(name) else { return false }
         guard let schema, let other = object.database else { return true }

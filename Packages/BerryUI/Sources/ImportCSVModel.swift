@@ -39,10 +39,16 @@ final class ImportCSVModel {
     let driver: DriverID?
     /// What the database holds now.
     private let objects: () -> [SchemaObject]
+    /// Reads the character set that a new table has unless it names one.
+    private let characterSet: @MainActor () async -> String?
 
-    init(driver: DriverID?, objects: @escaping () -> [SchemaObject] = { [] }) {
+    init(
+        driver: DriverID?, objects: @escaping () -> [SchemaObject] = { [] },
+        characterSet: @escaping @MainActor () async -> String? = { nil }
+    ) {
         self.driver = driver
         self.objects = objects
+        self.characterSet = characterSet
     }
 
     private(set) var url: URL?
@@ -237,7 +243,9 @@ final class ImportCSVModel {
         guard let driver else { return }
         reset(to: nil)
         isLoadingColumns = false
-        newTable = ImportCSVNewTable(driver: driver, file: url, schemas: schemas)
+        let table = ImportCSVNewTable(driver: driver, file: url, schemas: schemas)
+        table.readCharacterSet(characterSet)
+        newTable = table
         findHeader()
         matchColumns()
     }
@@ -252,6 +260,13 @@ final class ImportCSVModel {
         knownColumns = []
         matches = []
         outcome = nil
+    }
+
+    /// Whether the rows are being read for the types of a new table. In a
+    /// file without rows there is nothing to read.
+    var isReadingTypes: Bool {
+        guard let newTable, let rows, rows.count > 0 else { return false }
+        return newTable.profiles.isEmpty && newTable.failure == nil
     }
 
     private func readTypes(after delay: Duration = .zero) {

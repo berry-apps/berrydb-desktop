@@ -361,7 +361,7 @@ public enum CSVImporter {
     /// no rows, so one that has some was made by somebody else.
     private static func isNewTableThere(_ table: TableRef, on session: Session) async -> Bool? {
         // The task of a stopped import is cancelled, and would send nothing.
-        await Task {
+        await Task { () -> Bool? in
             do {
                 return try await QueryService.holdsRows(table, on: session).map { !$0 }
             } catch DriverError.queryFailed(_, code: 1146?, _) {
@@ -415,9 +415,13 @@ public enum CSVImporter {
         // Of all rows sent.
         var firstLine: Int?, lastLine: Int?
         var isReadyToCommit = false
+        // Whether the rows go into a transaction that the user opened. Until
+        // the scope has asked the server, the statements sent so far tell.
+        let tracker = SessionStateTracker.shared
+        var isJoined = tracker.openTransactionOrigin(for: session.id) != nil
         // Nothing says how many of the rows stayed.
         func unconfirmed(_ error: any Error) -> Result {
-            let failure = Failure(FailedBatch(records: sent, error: error), on: session, undoesRows: true)
+            let failure = Failure(FailedBatch(records: sent, error: error), on: session, undoesRows: true, isJoined: isJoined)
             return Result(insertedRows: 0, failure: Failure(
                 line: firstLine, lastLine: lastLine, message: failure.message,
                 cause: error.isCancellation ? .stopped : .unanswered, kind: failure.kind
@@ -427,6 +431,7 @@ public enum CSVImporter {
         do {
             outcome = try await TransactionScope.run(on: session, options: options) { runner -> (FailedBatch?, TransactionScope.End) in
                 do {
+                    isJoined = tracker.isTransactionJoined(for: session.id)
                     // In here, where it waits for its turn as the rows do.
                     if undoesRows == true { undoesRows = try await Self.undoesRows(of: table, on: session) }
                     guard mode == .add || undoesRows == true else { throw ModeNeedsTransactions() }
@@ -472,15 +477,19 @@ public enum CSVImporter {
         } catch where undoesRows == false && firstLine != nil {
             // What ended the transaction left the rows where they are.
             let isComplete = inserted == records.count && (error.isCancellation || Failure.isUnanswered(error, on: session))
+            let batch = FailedBatch(records: sent, error: error)
             return Result(
                 insertedRows: inserted,
-                failure: isComplete ? nil : Failure(FailedBatch(records: sent, error: error), on: session, undoesRows: false)
+                failure: isComplete ? nil : Failure(batch, on: session, undoesRows: false, isJoined: isJoined)
             )
-        } catch where !error.isCancellation && Failure.isUnanswered(error, on: session) && inserted == records.count {
-            // The transaction went with the connection unless it was the
-            // COMMIT that got no answer.
-            let cause: Failure.Cause = isReadyToCommit ? .unanswered : .failed
-            return Result(insertedRows: 0, failure: Failure(line: nil, message: error.localizedDescription, cause: cause))
+        } catch where !error.isCancellation && Failure.isUnanswered(error, on: session) {
+            // The server undoes a transaction whose connection is gone, so
+            // only a COMMIT without an answer can have saved the rows. None
+            // was sent for a transaction of the user's.
+            return Result(insertedRows: 0, failure: Failure(
+                line: nil, message: error.localizedDescription, cause: isReadyToCommit && !isJoined ? .unanswered : .failed,
+                kind: isJoined && error.isLostConnection ? .endedOpenTransaction : .reported
+            ))
         }
         guard let failed = outcome.value else {
             let mayOutlive = session.supportsTransactions && undoesRows != true
@@ -492,12 +501,14 @@ public enum CSVImporter {
         if let refusal = failed.error as? Refusal { return Result(insertedRows: 0, failure: refusal.failure) }
         if failed.error is ModeNeedsTransactions { throw failed.error }
         if undoesRows == nil, firstLine != nil { return unconfirmed(failed.error) }
-        let failure = Failure(failed, on: session, undoesRows: undoesRows != false)
+        let failure = Failure(failed, on: session, undoesRows: undoesRows != false, isJoined: isJoined)
         guard outcome.isAtomic, undoesRows != false else { return Result(insertedRows: inserted, failure: failure) }
         // A replay finds the line the server refuses; no line caused these.
         // A lost connection has undone the transaction.
         if failure.cause == .unanswered {
-            return Result(insertedRows: 0, failure: Failure(line: failure.line, lastLine: failure.lastLine, message: failure.message))
+            return Result(insertedRows: 0, failure: Failure(
+                line: failure.line, lastLine: failure.lastLine, message: failure.message, kind: failure.kind
+            ))
         }
         if failed.records.isEmpty || failed.error.isCancellation { throw failed.error }
         if case .databaseChanged? = failed.error as? DriverError { throw failed.error }
@@ -573,8 +584,11 @@ extension CSVImporter.Failure {
     /// The failure of `batch` as a whole. In a table whose rows it cannot
     /// undo, MySQL keeps those that an `INSERT` stored before the refused one
     /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sql-mode-strict).
-    fileprivate init(_ batch: CSVImporter.FailedBatch, on session: Session, undoesRows: Bool) {
+    /// `isJoined` when the user had a transaction open, which ends with the
+    /// connection too.
+    fileprivate init(_ batch: CSVImporter.FailedBatch, on session: Session, undoesRows: Bool, isJoined: Bool) {
         let lost = batch.error as? OpenTransactionLost
+        let endsTransaction = lost != nil || (isJoined && batch.error.isLostConnection)
         let isPartway = !undoesRows && session.config.driver == .mysql && batch.records.count > 1
         self.init(
             line: batch.records.first?.line, lastLine: batch.records.last?.line,
@@ -582,7 +596,7 @@ extension CSVImporter.Failure {
             cause: batch.error.isCancellation ? .stopped
                 : Self.isUnanswered(batch.error, on: session) ? .unanswered
                 : isPartway ? .failedPartway(maximum: batch.records.count - 1) : .failed,
-            kind: lost != nil ? .endedOpenTransaction : batch.error is CSVFile.Changed ? .fileChanged : .reported
+            kind: endsTransaction ? .endedOpenTransaction : batch.error is CSVFile.Changed ? .fileChanged : .reported
         )
     }
 

@@ -57,6 +57,8 @@ private struct CSVNumber {
     private(set) var fractionDigits = 0
     private(set) var significantDigits = 0
     private(set) var hasExponent = false
+    /// The digits behind the point end with a zero, or are nothing else.
+    private(set) var endsWithZero = false, hasOnlyZeros = false
     var isWhole: Bool { fractionDigits == 0 && !hasExponent }
 
     init?(_ value: String) {
@@ -70,6 +72,8 @@ private struct CSVNumber {
             let fraction = scanner.digits()
             guard !fraction.isEmpty else { return nil }
             fractionDigits = fraction.count
+            endsWithZero = fraction.last == UInt8(ascii: "0")
+            hasOnlyZeros = fraction.allSatisfy { $0 == UInt8(ascii: "0") }
             digits += fraction
         }
         if scanner.take("e") || scanner.take("E") {
@@ -182,8 +186,13 @@ public struct CSVColumnProfile: Sendable, Equatable {
     public private(set) var hasValues = false
     private var hasExponent = false
     private var wholeDigits = 1, fractionDigits = 0
+    /// How the numbers of the column are written.
+    private var fractionLength: Int?, hasWholeNumber = false
+    private var fractionsDiffer = false, aFractionEndsWithZero = false, aFractionHasOnlyZeros = false
     /// In UTF-16 units, as SQL Server counts, and never fewer than characters.
     private var longestLength = 0, longestLine = 0, mostBytes = 0
+    /// A letter takes more bytes than UTF-16 units unless it is an ASCII one.
+    private var isASCII = true
     /// The first line where the field is the text for NULL, is empty, or is
     /// written as `""`.
     private var markerLine: Int?, bareLine: Int?, quotedLine: Int?
@@ -222,7 +231,9 @@ public struct CSVColumnProfile: Sendable, Equatable {
         hasValues = true
         let length = value.utf16.count
         if length > longestLength { (longestLength, longestLine) = (length, record.line) }
-        mostBytes = max(mostBytes, value.utf8.count)
+        let byteCount = value.utf8.count
+        mostBytes = max(mostBytes, byteCount)
+        if byteCount != length { isASCII = false }
         // Text fits always, and most columns are found to be text early.
         guard misfits.count < CSVValueKind.allCases.count - 1 else { return }
         let number = CSVNumber(value), moment = CSVMoment(value)?.kind
@@ -235,7 +246,26 @@ public struct CSVColumnProfile: Sendable, Equatable {
             }
             if !fits { misfits[kind] = Cell(line: record.line, value: String(value.prefix(100))) }
         }
-        if number?.hasExponent == true { hasExponent = true }
+        if let number { note(number) }
+    }
+
+    private mutating func note(_ number: CSVNumber) {
+        if number.hasExponent { hasExponent = true }
+        guard number.fractionDigits > 0 else {
+            hasWholeNumber = true
+            return
+        }
+        if let fractionLength, fractionLength != number.fractionDigits { fractionsDiffer = true }
+        fractionLength = number.fractionDigits
+        if number.endsWithZero { aFractionEndsWithZero = true }
+        if number.hasOnlyZeros { aFractionHasOnlyZeros = true }
+    }
+
+    /// Numbers have the same count of digits behind the point, or no zeros at
+    /// their end. In a column that has both, `1.1` and `1.10`, or `1` and
+    /// `1.0`, can be two versions, and as numbers they would be one value.
+    private var canHoldVersions: Bool {
+        (fractionsDiffer && aFractionEndsWithZero) || (hasWholeNumber && aFractionHasOnlyZeros)
     }
 
     /// The first line that has NULL in the column, when its empty fields are
@@ -252,13 +282,13 @@ public struct CSVColumnProfile: Sendable, Equatable {
     // MARK: Types
 
     /// The kind that every value has. Text when there is no value to tell,
-    /// and for numbers with an exponent: `12e5` can be a part number.
+    /// for numbers with an exponent, since `12e5` can be a part number, and
+    /// for those that can be versions.
     public func likelyKind(on driver: DriverID) -> CSVValueKind {
         guard hasValues else { return .text }
-        let kinds: [CSVValueKind] = [.wholeNumber, .trueOrFalse, .date, .time, .dateTime, .instant, .decimal, .floating]
-        return kinds.first { kind in
-            misfits[kind] == nil && type(for: kind, on: driver, isKey: false) != nil && !(kind == .floating && hasExponent)
-        } ?? .text
+        var kinds: [CSVValueKind] = [.wholeNumber, .trueOrFalse, .date, .time, .dateTime, .instant]
+        if !hasExponent, !canHoldVersions { kinds += [.decimal, .floating] }
+        return kinds.first { misfits[$0] == nil && type(for: $0, on: driver, isKey: false) != nil } ?? .text
     }
 
     /// The type of a column of `kind`, nil on an engine that has none which
@@ -292,6 +322,21 @@ public struct CSVColumnProfile: Sendable, Equatable {
         case .text:
             return textType(on: driver, isKey: isKey)
         }
+    }
+
+    /// As `type(for:on:isKey:)`, with what else a new table has to say. A text
+    /// without a character set gets that of the database on MySQL and MariaDB
+    /// (https://dev.mysql.com/doc/refman/8.4/en/charset-table.html), and one
+    /// that is not listed here has no place for some letters
+    /// (https://dev.mysql.com/doc/refman/8.4/en/charset-unicode.html).
+    /// `characterSet` is that of the database, and nil when it is not known.
+    /// Then the values of the file decide.
+    public func declaration(for kind: CSVValueKind, on driver: DriverID, isKey: Bool, characterSet: String?) -> String? {
+        guard let plain = type(for: kind, on: driver, isKey: isKey) else { return nil }
+        guard driver == .mysql, kind == .text else { return plain }
+        let takesEveryLetter = ["utf8mb4", "utf16", "utf16le", "utf32"]
+        let isEnough = characterSet.map { takesEveryLetter.contains($0.lowercased()) } ?? isASCII
+        return isEnough ? plain : plain + " CHARACTER SET utf8mb4"
     }
 
     private func textType(on driver: DriverID, isKey: Bool) -> String {

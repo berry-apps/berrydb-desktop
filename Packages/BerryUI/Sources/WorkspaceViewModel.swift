@@ -3326,6 +3326,13 @@ public final class WorkspaceViewModel {
         return target
     }
 
+    /// The character set that a table made by an import has, nil when it is
+    /// not known.
+    func characterSetOfNewTables() async -> String? {
+        guard let catalog else { return nil }
+        return try? await catalog.characterSetOfNewTables(in: listedDatabase)
+    }
+
     /// Columns of a table a foreign key references, for the designer's
     /// suggestions. Without a schema in `table`, the first one of its name.
     func columns(ofReferenced table: TableRef) async -> [String] {
@@ -3471,8 +3478,8 @@ public final class WorkspaceViewModel {
                     : L("The server may have created the table all the same. Look for it before you import the file again."))
             } else if !error.isLostConnection, !(error is OpenTransactionLost),
                       let unchanged = Self.whatIsUnchanged(by: mode, berryModuleBundle) {
-                // A connection that is lost may have saved the import before,
-                // and a transaction that is lost had changed the rows, too.
+                // A transaction of the user's that is lost, also with the
+                // connection, had changed the rows, too.
                 addition = "\n" + unchanged
             }
             return switch error {
@@ -4161,11 +4168,18 @@ public final class WorkspaceViewModel {
         if !tabs.contains(where: { $0.id == tabID }) {
             if kind == .timeline { timelineObject = nil }
             if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
-            if kind == .importCSV { csvImport = ImportCSVModel(driver: session?.config.driver, objects: { [weak self] in self?.objects ?? [] }) }
+            if kind == .importCSV { csvImport = makeCSVImport() }
             if kind == .processes { processes = makeProcessList() }
             tabs.append(.tool(kind))
         }
         activeTabID = tabID
+    }
+
+    private func makeCSVImport() -> ImportCSVModel {
+        ImportCSVModel(
+            driver: session?.config.driver, objects: { [weak self] in self?.objects ?? [] },
+            characterSet: { [weak self] in await self?.characterSetOfNewTables() }
+        )
     }
 
     private var startOfNewTable: TableDesign {
