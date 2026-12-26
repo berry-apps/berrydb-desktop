@@ -28,6 +28,7 @@ struct AccessChangeServerTests {
         let found = try await planner(name, on: session, server).access(to: place)
         // The forecast is what the server then has.
         #expect(verbs(found) == verbs(change.after))
+        #expect(change.difference(from: found) == nil)
         return found
     }
 
@@ -226,6 +227,45 @@ struct AccessChangeSQLServerTests {
         await server.connections.closeAll()
         await server.clean(
             "USE [master]", "ALTER DATABASE \(db) SET SINGLE_USER WITH ROLLBACK IMMEDIATE", "DROP DATABASE \(db)", "DROP LOGIN \(l)"
+        )
+        await server.close()
+    }
+
+    /// What another user granted. The sheet says that it may stay, because the
+    /// documentation does not settle which grantor a REVOKE without AS takes.
+    /// Here it is expected to stay; when it does not, the forecast can be firm.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func whatAnotherUserGrantedMayStay(server: TestServer) async throws {
+        let server = try await AccountServer(server)
+        let lead = server.name("lead"), login = server.name("app"), database = server.name("grantors"), password = AccountServer.password()
+        let (g, l, db) = (server.quoted(lead), server.quoted(login), server.quoted(database))
+        let bound = server.session.requiring(database: database)
+        func can(_ sql: String) async -> Bool { (try? await server.signIn(login, password, database: database, run: sql)) != nil }
+        do {
+            try await server.run(
+                "CREATE DATABASE \(db)", "CREATE TABLE \(db).dbo.orders (id int)", "CREATE LOGIN \(g) WITH PASSWORD = N'\(password)'",
+                "CREATE LOGIN \(l) WITH PASSWORD = N'\(password)'",
+                "EXEC \(db).sys.sp_executesql N'CREATE USER \(g) FOR LOGIN \(g); CREATE USER \(l) FOR LOGIN \(l)'",
+                "EXEC \(db).sys.sp_executesql N'GRANT SELECT ON dbo.orders TO \(g) WITH GRANT OPTION'"
+            )
+            try await server.signIn(lead, password, database: database, run: "GRANT SELECT ON dbo.orders TO \(l)")
+            #expect(await can("SELECT * FROM dbo.orders"))
+            let place = AccessObject(.schema, database: database, schema: "dbo")
+            let planner = try await AccessChangeServerTests.planner(AccountName(login), on: bound, server)
+            let change = planner.change(.noAccess, in: place)
+            #expect(change.staying.doubtful.map(\.entry.grant.grantor?.name) == [lead])
+            #expect(try await change.apply(on: bound, presenter: nil))
+            let found = try await AccessChangeServerTests.planner(AccountName(login), on: bound, server).access(to: place)
+            let canRead = await can("SELECT * FROM dbo.orders")
+            #expect(canRead)
+            #expect((change.difference(from: found) != nil) == canRead)
+        } catch {
+            Issue.record(error)
+        }
+        await server.connections.closeAll()
+        await server.clean(
+            "USE [master]", "ALTER DATABASE \(db) SET SINGLE_USER WITH ROLLBACK IMMEDIATE", "DROP DATABASE \(db)", "DROP LOGIN \(l)",
+            "DROP LOGIN \(g)"
         )
         await server.close()
     }
