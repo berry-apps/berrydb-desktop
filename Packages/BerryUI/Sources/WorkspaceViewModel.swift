@@ -2176,7 +2176,10 @@ public final class WorkspaceViewModel {
 
     /// What the screens that work from the stored schema say about it.
     var schemaStatus: StoredSchemaStatus {
-        guard let session else { return StoredSchemaStatus(connection: .notCovered, state: nil) }
+        guard let session else {
+            let isOther = dataSourceSession != nil || keyValueSession != nil
+            return StoredSchemaStatus(connection: isOther ? .notCovered : .notOpen, state: nil)
+        }
         guard session.profileID != nil else { return StoredSchemaStatus(connection: .unsaved, state: nil) }
         return StoredSchemaStatus(
             connection: isSchemaReadOff ? .production : .saved(hasSchemas: !availableSchemas.isEmpty),

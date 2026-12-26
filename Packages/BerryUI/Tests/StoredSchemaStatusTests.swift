@@ -39,6 +39,7 @@ struct StoredSchemaStatusTests {
             (.showing(.production), .production, []),
             (.showing(.unsaved), .unsaved, []),
             (.showing(.notCovered), .notCovered, []),
+            (.showing(.notOpen), .notConnected, []),
         ]
         for (panel, situation, actions) in all {
             #expect(panel.status.situation == situation && panel.status.actions == actions)
@@ -83,7 +84,7 @@ struct StoredSchemaSessionTests {
 
     @Test func aFailedReadKeepsTheCopyAndSaysWhy() async throws {
         let vm = try WorkspaceViewModel(storePath: path("store"))
-        #expect(vm.schemaStatus.situation == .notCovered)
+        #expect(vm.schemaStatus.situation == .notConnected)
         await vm.connect(profile: makeProfile())
         let session = try #require(vm.session)
         for try await _ in session.connection.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY)") {}
@@ -100,7 +101,13 @@ struct StoredSchemaSessionTests {
         await vm.harvestGraphNow()
         #expect(vm.schemaStatus.situation == .current)
         vm.disconnect()
-        #expect(vm.schemaStatus.situation == .notCovered)
+        #expect(vm.schemaStatus.situation == .notConnected)
+    }
+
+    @Test func aWindowWithoutAConnectionSaysSo() throws {
+        let vm = try WorkspaceViewModel(storePath: path("store"))
+        #expect(vm.schemaStatus.title == L("No connection"))
+        #expect(vm.schemaStatus.explanation == L("Open a connection to use this screen."))
     }
 
     @Test func aConnectionMarkedAsProductionOffersToDeleteItsCopy() async throws {
@@ -142,7 +149,7 @@ struct StoredSchemaPictures {
         let empty: [(String, StoredSchemaPanel)] = [
             ("never", .showing()), ("reading", .showing(isReading: true)), ("no-tables", .showing(checked: day)),
             ("failed", .showing(error: .permissionDenied)), ("production", .showing(.production)), ("unsaved", .showing(.unsaved)),
-            ("not-covered", .showing(.notCovered)),
+            ("not-covered", .showing(.notCovered)), ("not-connected", .showing(.notOpen)),
         ]
         let copy: [(String, StoredSchemaPanel)] = [
             ("checked", .checked), ("reading-again", .showing(checked: day, objects: 3, isReading: true)),

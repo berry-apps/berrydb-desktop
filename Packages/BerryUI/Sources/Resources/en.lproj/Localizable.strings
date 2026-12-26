@@ -642,6 +642,7 @@
 "This database has more than 20,000 tables. Choose which schemas to read." = "This database has more than 20,000 tables. Choose which schemas to read.";
 "BerryDB does not read or update the stored schema of a production connection." = "BerryDB does not read or update the stored schema of a production connection.";
 "Save the connection to use this screen." = "Save the connection to use this screen.";
+"Open a connection to use this screen." = "Open a connection to use this screen.";
 "This screen does not support this kind of database." = "This screen does not support this kind of database.";
 "Delete the stored schema of this connection?" = "Delete the stored schema of this connection?";
 "The recorded schema changes are deleted with it. Nothing changes in the database." = "The recorded schema changes are deleted with it. Nothing changes in the database.";

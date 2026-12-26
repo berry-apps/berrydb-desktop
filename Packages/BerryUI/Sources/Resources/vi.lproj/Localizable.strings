@@ -642,6 +642,7 @@
 "This database has more than 20,000 tables. Choose which schemas to read." = "Cơ sở dữ liệu này có hơn 20.000 bảng. Hãy chọn schema cần đọc.";
 "BerryDB does not read or update the stored schema of a production connection." = "BerryDB không đọc hay cập nhật schema đã lưu của kết nối production.";
 "Save the connection to use this screen." = "Lưu kết nối để dùng màn hình này.";
+"Open a connection to use this screen." = "Mở một kết nối để dùng màn hình này.";
 "This screen does not support this kind of database." = "Màn hình này không hỗ trợ loại cơ sở dữ liệu này.";
 "Delete the stored schema of this connection?" = "Xoá schema đã lưu của kết nối này?";
 "The recorded schema changes are deleted with it. Nothing changes in the database." = "Các thay đổi schema đã ghi cũng bị xoá theo. Cơ sở dữ liệu không thay đổi.";

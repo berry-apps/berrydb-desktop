@@ -12,13 +12,14 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case production, unsaved
         /// The app reads no schema of this kind of database.
         case notCovered
+        case notOpen
     }
 
     enum Situation: Equatable, Sendable {
         case neverRead, reading, current
         /// The last read did not complete; nil when the cause is not known.
         case stopped(HarvestErrorCode?)
-        case tooManyTables, production, unsaved, notCovered
+        case tooManyTables, production, unsaved, notCovered, notConnected
     }
 
     /// What a person can do about it. Never one that cannot succeed.
@@ -44,6 +45,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
         revision = state?.revision
         rulesFrom = state?.rulesFrom
         situation = switch connection {
+        case .notOpen: .notConnected
         case .notCovered: .notCovered
         case .unsaved: .unsaved
         case .production: .production
@@ -66,7 +68,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case .neverRead, .stopped: [.read]
         case .tooManyTables: [.chooseSchemas]
         case .production: hasCopy ? [.deleteCopy] : []
-        case .reading, .current, .unsaved, .notCovered: []
+        case .reading, .current, .unsaved, .notCovered, .notConnected: []
         }
     }
 
@@ -81,7 +83,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case .stopped(let code) where checkedAt != nil: L("The last attempt failed: \(SchemaCheckNote.reason(.failed(code))).")
         case .stopped(let code) where objectCount > 0:
             L("The schema was read only in part: \(SchemaCheckNote.reason(.failed(code))).")
-        case .neverRead, .stopped, .tooManyTables, .production, .unsaved, .notCovered: explanation
+        case .neverRead, .stopped, .tooManyTables, .production, .unsaved, .notCovered, .notConnected: explanation
         }
         guard situation != .current, let age else { return said }
         return situation == .reading ? said + " " + age : age + " " + said
@@ -98,6 +100,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case .production: L("Production connection")
         case .unsaved: L("This connection is not saved")
         case .notCovered: L("Not available for this database")
+        case .notConnected: L("No connection")
         }
     }
 
@@ -111,6 +114,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case .production: L("BerryDB does not read or update the stored schema of a production connection.")
         case .unsaved: L("Save the connection to use this screen.")
         case .notCovered: L("This screen does not support this kind of database.")
+        case .notConnected: L("Open a connection to use this screen.")
         }
     }
 
@@ -125,6 +129,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case .stopped, .tooManyTables: "exclamationmark.triangle"
         case .production: "lock"
         case .unsaved, .notCovered: "info.circle"
+        case .notConnected: "bolt.slash"
         }
     }
 }
