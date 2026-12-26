@@ -80,10 +80,15 @@ public protocol QueryHistorySink: Sendable {
     /// (`SessionStateTracker.state(for:)`), and which of its statements that
     /// undid is not told.
     func transactionEnded(sessionID: UUID, isSaved: Bool)
+    /// The transaction left open by statements of the session can have been
+    /// saved or undone, and nothing tells which: the COMMIT got no answer. A
+    /// sink that passes statements on has to pass this on too.
+    func transactionEndedUnknown(sessionID: UUID)
 }
 
 extension QueryHistorySink {
     public func transactionEnded(sessionID _: UUID, isSaved _: Bool) {}
+    public func transactionEndedUnknown(sessionID _: UUID) {}
 }
 
 /// Digital Twin seed: receives the object

@@ -39,6 +39,10 @@ struct StoreHistorySink: QueryHistorySink {
             try? store.endTransaction(sessionID: sessionID, isSaved: isSaved)
         }
     }
+
+    func transactionEndedUnknown(sessionID: UUID) {
+        try? store.leaveTransactionUnsettled(sessionID: sessionID)
+    }
 }
 
 /// Digital Twin seed: normalizes the object list, hashes it and lets

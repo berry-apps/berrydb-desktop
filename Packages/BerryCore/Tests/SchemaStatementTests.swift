@@ -390,6 +390,33 @@ struct StatementTransactionTests {
         #expect(recorded.map(\.transaction) == [.open, nil, .open, .undone])
     }
 
+    /// The COMMIT can have gone through. What the connection says of its
+    /// transaction afterwards does not tell.
+    @Test(arguments: [("COMMIT", ServerTransactionState.none), ("COMMIT; BEGIN", .open)])
+    func aCommitWithoutAnAnswerSettlesNothing(end: String, state: ServerTransactionState) async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .fails("COMMIT", with: DriverError.writeOutcomeUnknown),
+        ])
+        let session = makeSession(connection, .libsql)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let ends = RecordedHistory.Ends(of: session)
+        let recorded = try await RecordedHistory.statements(of: session, ends: ends) {
+            ends.clear()
+            await connection.reportServerTransactionState(.open)
+            for sql in ["BEGIN", "ALTER TABLE t ADD a int"] {
+                for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+            }
+            await connection.reportServerTransactionState(state)
+            await #expect(throws: DriverError.self) {
+                for try await _ in QueryService.execute(end, on: session, autoLimit: nil) {}
+            }
+        }
+        let expected: [Bool?] = [nil]
+        #expect(ends.all == expected)
+        #expect(recorded.map(\.status) == [.success, .success, .unconfirmed])
+        #expect(recorded.map(\.transaction) == [.open, .open, nil])
+    }
+
     /// The server can go on with a statement whose connection is gone, which
     /// one that it refused cannot.
     @Test func aStatementThatLostItsConnectionHasNoKnownEnd() async throws {

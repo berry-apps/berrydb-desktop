@@ -24,7 +24,7 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
     public var transactionState: TransactionState?
     /// When the transaction ended that was open as the statement ran, or when
     /// a part of it was undone. `transactionState` is nil in the second case,
-    /// and the end is not known.
+    /// and where the COMMIT got no answer: the end is not known.
     public var settledAt: Date?
 
     /// Whether nothing says how the statement ended: it was stopped, or its

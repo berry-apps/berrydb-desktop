@@ -410,6 +410,9 @@ public enum QueryService {
                 // left.
                 var took: Duration?
                 var before: (rollbacks: Int, isOpen: Bool)?
+                // Set for a statement without an answer that can have saved
+                // the transaction it ran in.
+                var isTransactionEndUnknown = false
 
                 func report(
                     _ status: ExecutedStatement.Status, error: String? = nil, transaction: ExecutedStatement.Transaction? = nil
@@ -445,6 +448,13 @@ public enum QueryService {
                 /// of a script.
                 func settleTransaction(succeeded: Bool) -> ExecutedStatement.Transaction? {
                     guard tracksSessionState, session.recordHistory, let before else { return nil }
+                    // Before the state of the connection is read, which tells
+                    // whether a transaction is open now and not how the one
+                    // before it ended.
+                    if before.isOpen, isTransactionEndUnknown {
+                        (history ?? historySink)?.transactionEndedUnknown(sessionID: sessionID)
+                        return nil
+                    }
                     let tracker = SessionStateTracker.shared
                     let isUndone = tracker.rollbackCount(for: sessionID) != before.rollbacks
                     let isOpen = tracker.openTransactionOrigin(for: sessionID) != nil
@@ -604,6 +614,9 @@ public enum QueryService {
                         // with the next transaction of the session.
                         let transaction: ExecutedStatement.Transaction? = isLost && status == .failed ? .open : nil
                         report(status, error: error.localizedDescription, transaction: transaction)
+                        // A driver reports this inside a transaction only for
+                        // a text that can end it.
+                        isTransactionEndUnknown = error.isWriteOutcomeUnknown
                     }
                     if tracksSessionState, case .commitRolledBack = error {
                         // The answer itself says what became of the

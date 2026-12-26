@@ -45,12 +45,20 @@ public final class RepeatedRounds: QueryHistorySink, @unchecked Sendable {
         next.transactionEnded(sessionID: sessionID, isSaved: isSaved)
     }
 
-    /// The transaction that the rounds left open has ended. Rounds of which
-    /// some were saved before can have left one open too.
-    fileprivate func settle(isSaved: Bool) {
+    public func transactionEndedUnknown(sessionID: UUID) {
+        settle(isSaved: nil)
+        next.transactionEndedUnknown(sessionID: sessionID)
+    }
+
+    /// The transaction that the rounds left open has ended, with nil when
+    /// nothing tells how. Rounds of which some were saved before can have
+    /// left one open too.
+    fileprivate func settle(isSaved: Bool?) {
         lock.withLock {
-            guard let all = succeeded, all.transaction == .open || isSaved && all.transaction == .saved else { return }
-            succeeded = all.with(transaction: isSaved ? .saved : .undone, settledAt: Date())
+            guard let all = succeeded, all.transaction == .open || isSaved == true && all.transaction == .saved else { return }
+            var end: ExecutedStatement.Transaction?
+            if let isSaved { end = isSaved ? .saved : .undone }
+            succeeded = all.with(transaction: end, settledAt: Date())
         }
     }
 
@@ -117,6 +125,11 @@ public final class RepeatedRun: QueryHistorySink {
     public func transactionEnded(sessionID: UUID, isSaved: Bool) {
         for rounds in statements.withLock({ $0 }) { rounds.settle(isSaved: isSaved) }
         next.transactionEnded(sessionID: sessionID, isSaved: isSaved)
+    }
+
+    public func transactionEndedUnknown(sessionID: UUID) {
+        for rounds in statements.withLock({ $0 }) { rounds.settle(isSaved: nil) }
+        next.transactionEndedUnknown(sessionID: sessionID)
     }
 
     /// Records what is still held, and lets go of the statements, which hold

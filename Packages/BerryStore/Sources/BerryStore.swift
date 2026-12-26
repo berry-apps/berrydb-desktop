@@ -2167,9 +2167,9 @@ public final class BerryStore: Sendable {
         }
     }
 
-    /// Records that a part of the open transaction of a session was undone.
-    /// Which of its statements that were is not known, also once the rest of
-    /// it is saved.
+    /// Records that a part of the open transaction of a session was undone, or
+    /// that all of it was saved or undone and nothing tells which. What became
+    /// of its statements is not known, also once the rest of it is saved.
     public func leaveTransactionUnsettled(sessionID: UUID, at rollback: Date = Date()) throws {
         try write { db in
             try db.execute(sql: """
