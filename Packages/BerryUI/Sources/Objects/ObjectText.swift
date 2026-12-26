@@ -49,18 +49,12 @@ enum ObjectText {
         }
     }
 
-    /// What the object is and where: "Table in schema public of database shop".
-    static func headline(of object: SchemaObject, in database: String, driver: DriverID) -> String {
-        let noun = Self.kind(object.kind)
-        switch driver {
-        case .postgres, .sqlserver:
-            guard let schema = object.database else { return L("\(noun) in database \(database)") }
-            return L("\(noun) in schema \(schema) of database \(database)")
-        case .mysql:
-            return L("\(noun) in database \(database)")
-        default:
-            return L("\(noun) in \(database)")
-        }
+    /// What the object is and where, below its name: the kind, the schema
+    /// and the database. One name is not said twice.
+    static func place(of object: SchemaObject, in database: String) -> [String] {
+        let schema: String? = object.database == database ? nil : object.database
+        let parts: [String?] = [kind(object.kind), schema, database]
+        return parts.compactMap(\.self)
     }
 
     /// Where the object is and what it is called, for the line at the bottom.
@@ -314,9 +308,10 @@ enum ObjectPart: CaseIterable, Identifiable {
 
     var id: Self { self }
 
-    var title: String {
+    /// DynamoDB describes only the attributes that a key or an index uses.
+    func title(on driver: DriverID) -> String {
         switch self {
-        case .columns: L("Columns")
+        case .columns: driver == .dynamodb ? L("Key Attributes") : L("Columns")
         case .indexes: L("Indexes")
         case .foreignKeys: L("Foreign Keys")
         case .referencedBy: L("Referenced By")

@@ -61,6 +61,8 @@ struct ObjectTabView: View {
         }
         .buttonStyle(IconButtonStyle(showsLabel: showsLabels))
         .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
+        // The buttons have a margin of their own, with which their text is in
+        // line with the page below.
         .padding(.horizontal, 6)
         .frame(height: 24)
         .background(.bar)
@@ -212,12 +214,13 @@ struct ObjectTabView: View {
                 Text(verbatim: message)
                     .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)
-            } else {
+            } else if state.section == .definition {
+                // The overview has it at the top.
                 let path = ObjectText.path(of: state.object, in: state.database)
                 Text(verbatim: path)
                     .truncationMode(.middle)
                     .help(path)
-                if state.section == .definition, state.canCopy {
+                if state.canCopy {
                     Text(verbatim: ObjectText.lines(state.lineCount))
                         .monospacedDigit()
                         .layoutPriority(1)
@@ -242,7 +245,7 @@ struct ObjectTabView: View {
         }
         .font(.caption)
         .lineLimit(1)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, BerryTheme.Space.md)
         .padding(.vertical, 4)
         .background(.bar)
     }

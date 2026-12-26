@@ -958,6 +958,7 @@
 "The database does not list it any more: it was dropped or renamed." = "The database does not list it any more: it was dropped or renamed.";
 "The database does not list it any more: it was dropped or renamed. What is shown was read before." = "The database does not list it any more: it was dropped or renamed. What is shown was read before.";
 "The connection to the server was lost. What is shown was read before." = "The connection to the server was lost. What is shown was read before.";
+"Key Attributes" = "Key Attributes";
 "Estimate for all partitions (%@)" = "Estimate for all partitions (%@)";
 "With its indexes, all partitions (%@)" = "With its indexes, all partitions (%@)";
 "Rows read at %@" = "Rows read at %@";
@@ -990,9 +991,6 @@
 "View" = "View";
 "Function" = "Function";
 "Trigger" = "Trigger";
-"%@ in %@" = "%@ in %@";
-"%@ in database %@" = "%@ in database %@";
-"%@ in schema %@ of database %@" = "%@ in schema %@ of database %@";
 "Counting…" = "Counting…";
 "Counted" = "Counted";
 "Estimate of the database" = "Estimate of the database";
@@ -1019,7 +1017,6 @@
 "No indexes." = "No indexes.";
 "Refers to no other table." = "Refers to no other table.";
 "No table refers to this one." = "No table refers to this one.";
-"This kind of database has no foreign keys." = "This kind of database has no foreign keys.";
 "1 line" = "1 line";
 "%@ lines" = "%@ lines";
 

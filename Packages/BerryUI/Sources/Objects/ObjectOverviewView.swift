@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import SwiftUI
@@ -17,10 +18,13 @@ struct ObjectOverviewView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let widths = ObjectListWidths(total: geometry.size.width)
+            // A scroll bar that always shows takes its width from the page.
+            let isLegacy = NSScroller.preferredScrollerStyle == .legacy
+            let bar = isLegacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+            let widths = ObjectListWidths(total: geometry.size.width - bar)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    header
+                    header(widths)
                     ForEach(parts) { part in
                         partHeader(part, widths)
                         rows(of: part, widths)
@@ -38,26 +42,33 @@ struct ObjectOverviewView: View {
     /// A view has no keys of its own, and only a materialized one has
     /// indexes.
     private var parts: [ObjectPart] {
-        if object.kind == .table { return ObjectPart.allCases }
+        if object.kind == .table { return state.hasForeignKeys ? ObjectPart.allCases : [.columns, .indexes] }
         return detail.indexes.isEmpty ? [.columns] : [.columns, .indexes]
     }
 
     // MARK: What it is
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
+    private func header(_ widths: ObjectListWidths) -> some View {
+        let facts = facts, place = ObjectText.place(of: object, in: state.database)
+        return VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
             VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-                Text(verbatim: ObjectText.headline(of: object, in: state.database, driver: state.driver))
-                    .font(.title3.weight(.semibold))
+                Text(verbatim: object.name)
+                    .font(.title2.weight(.semibold))
+                    .fontDesign(.monospaced)
                     .accessibilityAddTraits(.isHeader)
-                if let comment = ObjectText.comment(of: object, on: state.driver, state.stats.value) {
-                    Text(verbatim: comment).font(.callout)
-                }
+                Text(verbatim: place.joined(separator: " · "))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(place.joined(separator: ", "))
+                if ObjectText.hasComments(state.driver) { comment }
             }
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 170), spacing: BerryTheme.Space.md, alignment: .topLeading)],
+                columns: Array(
+                    repeating: GridItem(.flexible(maximum: ObjectListWidths.widestFact), spacing: ObjectListWidths.gap, alignment: .topLeading),
+                    count: widths.factColumns(for: facts.count)
+                ),
                 alignment: .leading, spacing: BerryTheme.Space.md
             ) {
                 ForEach(facts) { fact in
@@ -70,7 +81,16 @@ struct ObjectOverviewView: View {
                 }
             }
         }
-        .padding(.top, BerryTheme.Space.md)
+        .padding(.top, BerryTheme.Space.lg)
+    }
+
+    /// It comes with the numbers, after the columns. One line has its place
+    /// from the start, so that a comment does not push them down.
+    private var comment: some View {
+        let text = ObjectText.comment(of: object, on: state.driver, state.stats.value)
+        return Text(verbatim: text ?? " ")
+            .font(.callout)
+            .accessibilityHidden(text == nil)
     }
 
     private var facts: [ObjectFact] {
@@ -82,7 +102,7 @@ struct ObjectOverviewView: View {
     private func partHeader(_ part: ObjectPart, _ widths: ObjectListWidths) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(part.title).font(.headline)
+                Text(verbatim: part.title(on: state.driver)).font(.headline)
                 if let number = count(of: part), number > 0 {
                     Text(verbatim: number.formatted())
                         .font(.callout)
@@ -117,11 +137,13 @@ struct ObjectOverviewView: View {
             ForEach(detail.columns.indices, id: \.self) { index in
                 let column = detail.columns[index]
                 ObjectColumnRow(column: column, role: ObjectText.role(of: column, in: detail, keys: state.keys.value), widths: widths)
+                    .objectRow(index)
             }
         case .indexes:
             if detail.indexes.isEmpty { note(ObjectText.empty(part)) }
             ForEach(detail.indexes.indices, id: \.self) { index in
                 ObjectIndexRow(index: detail.indexes[index], widths: widths)
+                    .objectRow(index)
             }
         case .foreignKeys, .referencedBy:
             keyRows(of: part, widths)
@@ -130,9 +152,7 @@ struct ObjectOverviewView: View {
 
     @ViewBuilder
     private func keyRows(of part: ObjectPart, _ widths: ObjectListWidths) -> some View {
-        if !state.hasForeignKeys {
-            note(L("This kind of database has no foreign keys."))
-        } else if let keys = state.keys.value {
+        if let keys = state.keys.value {
             let list = part == .foreignKeys ? keys.outgoing : keys.incoming
             if list.isEmpty { note(ObjectText.empty(part)) }
             ForEach(list.indices, id: \.self) { index in
@@ -140,6 +160,7 @@ struct ObjectOverviewView: View {
                     key: list[index], isIncoming: part == .referencedBy, object: object, widths: widths,
                     isUsable: isUsable, onAction: onAction
                 )
+                .objectRow(index)
             }
         } else if let failure = state.keys.failure {
             EvidenceLabel(mark: .notChecked, text: L("Not read: \(failure.message)"))
@@ -185,16 +206,20 @@ struct ObjectListWidths: Equatable {
     /// Wider, and the eye loses the row on its way.
     static let widest: CGFloat = 1_100
     static let nullability: CGFloat = 72
+    /// The value of a fact on one line, and its note on two or three.
+    static let narrowestFact: CGFloat = 130
+    static let widestFact: CGFloat = 260
 
     /// One value under another instead of beside it.
     let isNarrow: Bool
+    private let inner: CGFloat
     let name: CGFloat
     let type: CGFloat
     let defaultValue: CGFloat
     let role: CGFloat
 
     init(total: CGFloat) {
-        let inner = max(0, min(total, Self.widest) - 2 * Self.margin)
+        inner = max(0, min(total, Self.widest) - 2 * Self.margin)
         isNarrow = inner < 600
         let shared = max(0, inner - Self.nullability - 4 * Self.gap)
         name = (shared * 0.30).rounded(.down)
@@ -203,9 +228,32 @@ struct ObjectListWidths: Equatable {
         role = (shared * 0.22).rounded(.down)
     }
 
+    /// As many facts in a line as there is room for, at least one.
+    func factColumns(for count: Int) -> Int {
+        let fitting = Int((inner + Self.gap) / (Self.narrowestFact + Self.gap))
+        return max(1, min(count, fitting))
+    }
+
     /// The second and third column of a list with three.
     var middle: CGFloat { type + Self.nullability + Self.gap }
     var last: CGFloat { defaultValue + role + Self.gap }
+}
+
+private extension View {
+    /// Every second row has a band, as in a table of the system, so that the
+    /// eye keeps the row. It reaches a little beyond the text, which stays in
+    /// line with the titles.
+    func objectRow(_ index: Int) -> some View {
+        let colors = NSColor.alternatingContentBackgroundColors, reach: CGFloat = 6
+        return frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, reach)
+            .background {
+                if !index.isMultiple(of: 2), let band = colors.last {
+                    RoundedRectangle(cornerRadius: BerryTheme.Radius.control).fill(Color(nsColor: band))
+                }
+            }
+            .padding(.horizontal, -reach)
+    }
 }
 
 private struct ObjectFactView: View {
@@ -300,8 +348,7 @@ private struct ObjectColumnRow: View {
             cell(type, widths.type)
             cell(ObjectText.nullability(column), ObjectListWidths.nullability)
                 .foregroundStyle(column.isNullable ? .secondary : .primary)
-            cell(column.defaultValue ?? L("None"), widths.defaultValue)
-                .foregroundStyle(column.defaultValue == nil ? .secondary : .primary)
+            cell(column.defaultValue ?? "", widths.defaultValue)
             Text(verbatim: role ?? "")
                 .help(role ?? "")
                 .frame(width: widths.role, alignment: .leading)

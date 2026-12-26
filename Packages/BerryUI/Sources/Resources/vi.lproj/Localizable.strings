@@ -958,6 +958,7 @@
 "The database does not list it any more: it was dropped or renamed." = "Cơ sở dữ liệu không còn liệt kê đối tượng này: nó đã bị xóa hoặc đổi tên.";
 "The database does not list it any more: it was dropped or renamed. What is shown was read before." = "Cơ sở dữ liệu không còn liệt kê đối tượng này: nó đã bị xóa hoặc đổi tên. Nội dung bên dưới được đọc từ trước.";
 "The connection to the server was lost. What is shown was read before." = "Đã mất kết nối tới máy chủ. Nội dung bên dưới được đọc từ trước.";
+"Key Attributes" = "Thuộc tính khóa";
 "Estimate for all partitions (%@)" = "Ước lượng cho mọi phân vùng (%@)";
 "With its indexes, all partitions (%@)" = "Gồm chỉ mục, mọi phân vùng (%@)";
 "Rows read at %@" = "Các dòng được đọc lúc %@";
@@ -990,9 +991,6 @@
 "View" = "View";
 "Function" = "Hàm";
 "Trigger" = "Trigger";
-"%@ in %@" = "%@ trong %@";
-"%@ in database %@" = "%@ trong cơ sở dữ liệu %@";
-"%@ in schema %@ of database %@" = "%@ trong schema %@ của cơ sở dữ liệu %@";
 "Counting…" = "Đang đếm…";
 "Counted" = "Đã đếm";
 "Estimate of the database" = "Ước tính của cơ sở dữ liệu";
@@ -1019,7 +1017,6 @@
 "No indexes." = "Không có index nào.";
 "Refers to no other table." = "Không tham chiếu tới bảng nào khác.";
 "No table refers to this one." = "Không có bảng nào tham chiếu tới bảng này.";
-"This kind of database has no foreign keys." = "Loại cơ sở dữ liệu này không có khóa ngoại.";
 "1 line" = "1 dòng";
 "%@ lines" = "%@ dòng";
 

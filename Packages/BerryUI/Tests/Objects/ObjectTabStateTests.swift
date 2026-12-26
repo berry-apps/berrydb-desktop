@@ -591,14 +591,27 @@ struct ObjectTextTests {
         #expect(ObjectText.comment(of: table, on: .postgres, stats(comment: "")) == nil)
     }
 
-    @Test func theHeadlineSaysWhatItIsAndWhere() {
+    @Test func theLineBelowTheNameSaysWhatItIsAndWhere() {
         let table = ObjectSamples.object(schema: "sales")
-        #expect(ObjectText.headline(of: table, in: "shop", driver: .postgres) == "Table in schema sales of database shop")
-        #expect(ObjectText.headline(of: table, in: "sales", driver: .mysql) == "Table in database sales")
-        #expect(ObjectText.headline(of: ObjectSamples.object("v", .view, schema: nil), in: "shop.db", driver: .sqlite) == "View in shop.db")
+        #expect(ObjectText.place(of: table, in: "shop") == ["Table", "sales", "shop"])
+        // The schema of MySQL is the database.
+        #expect(ObjectText.place(of: table, in: "sales") == ["Table", "sales"])
+        #expect(ObjectText.place(of: ObjectSamples.object("v", .view, schema: nil), in: "shop.db") == ["View", "shop.db"])
         #expect(ObjectText.path(of: table, in: "shop") == "shop › sales › orders")
         #expect(ObjectText.path(of: table, in: "sales") == "sales › orders")
         #expect(ObjectText.path(of: ObjectSamples.object(schema: nil), in: "shop.db") == "shop.db › orders")
+    }
+
+    /// Two in the narrowest pane, and all of them side by side where there is
+    /// room, instead of a tall column that pushes the page down.
+    @Test(arguments: [(320, 3, 2), (320, 1, 1), (640, 3, 3), (1_600, 3, 3), (100, 3, 1), (0, 3, 1)])
+    func theFactsUseTheWidth(_ width: Int, _ count: Int, _ columns: Int) {
+        #expect(ObjectListWidths(total: CGFloat(width)).factColumns(for: count) == columns)
+    }
+
+    @Test func theAttributesOfDynamoDBAreThoseOfItsKeys() {
+        #expect(ObjectPart.columns.title(on: .dynamodb) == "Key Attributes")
+        #expect(ObjectPart.columns.title(on: .postgres) == "Columns")
     }
 
     @Test func theRulesOfAKeyLeaveOutTheOrdinary() {

@@ -80,6 +80,31 @@ struct ObjectTabPictures {
         try await write("object-dynamodb", await makeState(of: ObjectSamples.object(schema: nil), driver: .dynamodb, database: "eu-west-1", dynamo))
     }
 
+    @Test func aPartitionedTable() async throws {
+        let server = ObjectServer()
+        server.change {
+            $0.stats = TableStats(
+                estimatedRowCount: 412_000_000, sizeBytes: 98_784_247_808, engine: nil, comment: "One row for each reading.", partitionCount: 24
+            )
+        }
+        try await write("object-partitioned", await makeState(server))
+        try await write("object-partitioned-narrow", await makeState(server), size: Self.narrowest)
+    }
+
+    /// Nothing may move between this one and `object-overview`.
+    @Test func theNumbersAreStillRead() async throws {
+        let server = ObjectServer()
+        server.ignore([.stats])
+        let state = ObjectTabState(
+            ObjectSamples.object(), at: .overview, driver: .postgres, database: "shop", reader: server.reader,
+            pasteboard: .withUniqueName(), now: { ObjectSamples.day }
+        )
+        state.show(.overview)
+        try await write("object-overview-numbers-reading", state)
+        state.close()
+        server.answer()
+    }
+
     @Test func aView() async throws {
         let server = ObjectServer()
         server.change {
