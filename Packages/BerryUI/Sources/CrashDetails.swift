@@ -152,14 +152,16 @@ struct CrashDetails: Equatable, Sendable {
     }
 
     /// The thread that crashed, or all of them when macOS does not say which
-    /// one it was.
+    /// one it was. A record can also mark a thread and hold no calls of it;
+    /// the other threads are then all there is to go by.
     private static func stacks(in tree: Any?, binaries: Set<String>) -> [Stack] {
         let entries = (tree as? [AnyHashable: Any])?["callStacks"] as? [[AnyHashable: Any]] ?? []
         let all = entries.map { entry in
             Stack(isCrashed: entry["threadAttributed"] as? Bool == true, frames: frames(of: entry, binaries: binaries))
         }
-        let crashed = all.filter(\.isCrashed)
-        return crashed.isEmpty ? all : crashed
+        let filled = all.filter { !$0.frames.isEmpty }
+        let crashed = filled.filter(\.isCrashed)
+        return crashed.isEmpty ? filled : crashed
     }
 
     /// The innermost call comes first, and the one frame below each is its
@@ -183,6 +185,7 @@ struct CrashDetails: Equatable, Sendable {
     /// is cut in the middle: a GitHub issue takes 65,536 characters, and an
     /// endless recursion repeats itself.
     private static func trace(_ stacks: [Stack]) -> [String] {
+        if stacks.isEmpty { return ["", "The record holds no calls."] }
         var lines: [String] = []
         var others: [String] = []
         var builds: [String] = []

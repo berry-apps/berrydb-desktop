@@ -151,6 +151,16 @@ struct CrashDetailsTests {
         #expect(!text.contains("Crashed thread"))
     }
 
+    /// macOS can mark a thread as the one that crashed and leave it empty.
+    @Test func aMarkedThreadWithoutCallsDoesNotHideTheOthers() throws {
+        let empty: [String: Any] = ["threadAttributed": true, "callStackRootFrames": [[String: Any]]()]
+        let other = Self.stack(of: ["BerryDB"], crashed: false)
+        let text = try Self.details(stacks: [empty, other]).text
+        #expect(text.contains("\nThread\n0  BerryDB + 0x100\n") && !text.contains("Crashed thread"))
+        let bare = try Self.details(stacks: [empty]).text
+        #expect(bare.hasSuffix("\n\nThe record holds no calls.\n") && !bare.contains("Crashed thread"))
+    }
+
     // MARK: What is a crash
 
     @Test func anAppThatWasEndedDidNotCrash() {
