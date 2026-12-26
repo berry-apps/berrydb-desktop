@@ -52,7 +52,7 @@ public struct ChangeSet: Sendable {
     /// How a row is written with the values of its generated columns, for one
     /// that is put back.
     var insertRules = TableInsertRules()
-    /// What the rows with these keys have to hold. Written into the statements
+    /// What the rows with these keys have to hold. Written into the UPDATE
     /// of an engine without transactions; elsewhere the rows are read first
     /// (`SaveObserver`).
     var expected: [RowKey: [Cell]] = [:]
@@ -184,8 +184,7 @@ public struct ChangeSet: Sendable {
                 guard rule == .identityInsert else { return insert }
                 return "SET IDENTITY_INSERT \(target) ON; \(insert); SET IDENTITY_INSERT \(target) OFF"
             case .delete(let pk):
-                let conditions = [whereClause(pk: pk, dialect: dialect)] + expectedConditions(pk, dialect: dialect)
-                return "DELETE FROM \(dialect.qualifiedName(of: table)) WHERE " + conditions.joined(separator: " AND ")
+                return "DELETE FROM \(dialect.qualifiedName(of: table)) WHERE \(whereClause(pk: pk, dialect: dialect))"
             }
         }
     }

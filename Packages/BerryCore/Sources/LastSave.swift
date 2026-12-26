@@ -54,6 +54,13 @@ public struct LastSave: Sendable {
         case notRead
         /// The server made the key of the added row and did not say which.
         case keyUnknown
+        /// The row was added or deleted on an engine without transactions,
+        /// where only the statement itself can compare it, and none can say
+        /// that an item has no other attribute
+        /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.OperatorsAndFunctions.html).
+        /// Deleting an added item could take what others gave it, and a
+        /// deleted one can have held more than was read before.
+        case notComparable
     }
 
     public struct CurrentCell: Equatable, Sendable {
@@ -112,7 +119,7 @@ public actor SaveRecorder: SaveObserver {
         for (index, change) in changes.changes.enumerated() {
             switch change {
             case .insert: break
-            case .delete: deleted.append(index)
+            case .delete: if session.supportsTransactions { deleted.append(index) }
             case .update(_, let cells):
                 edited.append(index)
                 for cell in cells {
@@ -229,7 +236,7 @@ public actor SaveRecorder: SaveObserver {
             case .insert(let values): rows.append(added(index, values, in: changes, on: session))
             case .delete(let key):
                 // Another client had deleted it.
-                if let before, before[index] == nil { continue }
+                if session.supportsTransactions, let before, before[index] == nil { continue }
                 rows.append(deleted(index, key, in: changes, on: session))
             }
         }
@@ -285,9 +292,8 @@ public actor SaveRecorder: SaveObserver {
         _ index: Int, _ values: ChangeSet.RowKey, in changes: ChangeSet, on session: Session
     ) -> LastSave.Row {
         guard session.supportsTransactions else {
-            let cells = values.map { LastSave.Cell(column: $0.key, earlier: nil, saved: $0.value) }
             let key = SavedRowReader.key(ofInserted: values, in: changes, driver: session.config.driver)
-            return LastSave.Row(kind: .added, key: key, cells: cells, obstacle: key == nil ? .keyUnknown : indistinct(cells, in: changes, on: session))
+            return LastSave.Row(kind: .added, key: key, cells: [], obstacle: .notComparable)
         }
         guard let key = keys[index] else { return LastSave.Row(kind: .added, key: nil, cells: [], obstacle: .keyUnknown) }
         guard let row = after?[index] else { return LastSave.Row(kind: .added, key: key, cells: [], obstacle: .notRead) }
@@ -302,6 +308,10 @@ public actor SaveRecorder: SaveObserver {
 
     private func deleted(_ index: Int, _ key: ChangeSet.RowKey, in changes: ChangeSet, on session: Session) -> LastSave.Row {
         var row = LastSave.Row(kind: .deleted, key: key, cells: [])
+        guard session.supportsTransactions else {
+            row.obstacle = .notComparable
+            return row
+        }
         guard let earlier = before?[index] else {
             row.obstacle = .notRead
             return row

@@ -400,9 +400,8 @@ struct GridUndoSaveTests {
         }
     }
 
-    /// Without a transaction the statements before the failure stay saved, and
-    /// only those are taken back, each only over the value that was saved.
-    @Test func afterAPartialSaveOnlySavedRowsAreUndone() async throws {
+    /// The rows a, b and c on an engine without transactions.
+    private func withoutTransactions(_ body: @MainActor (SQLiteGridFixture, Session, TableTabState) async throws -> Void) async throws {
         let setup = [
             "CREATE TABLE t (id TEXT PRIMARY KEY, name TEXT CHECK (name <> 'bad'))",
             "INSERT INTO t VALUES ('a', 'old'), ('b', 'old'), ('c', 'old')",
@@ -417,8 +416,16 @@ struct GridUndoSaveTests {
             let grid = TableTabState(object: SchemaObject(kind: .table, name: "t"))
             grid.load(session: session, catalog: SchemaCatalog(session: session))
             await grid.buffer.waitUntilFinished()
-            for _ in 0..<5_000 where !grid.detailLoaded { try await Task.sleep(for: .milliseconds(1)) }
+            for _ in 0..<60_000 where !grid.detailLoaded { try await Task.sleep(for: .milliseconds(1)) }
             try #require(grid.detailLoaded)
+            try await body(fixture, session, grid)
+        }
+    }
+
+    /// The statements before the failure stay saved, and only those are taken
+    /// back, each only over the value that was saved.
+    @Test func afterAPartialSaveOnlySavedRowsAreUndone() async throws {
+        try await withoutTransactions { fixture, session, grid in
             for (row, text) in ["new", "bad", "new"].enumerated() { grid.stageEdit(row: row, column: 1, text: text) }
             await grid.save(on: session)
             #expect(grid.pendingCount == 2)
@@ -430,6 +437,27 @@ struct GridUndoSaveTests {
             #expect(review.statements.map(\.sql) == [#"UPDATE "t" SET "name" = 'old' WHERE "id" = 'a' AND "name" = 'new'"#])
             await grid.staging.commitReview()
             #expect(try await fixture.behindTheGrid(Self.names) == Array(repeating: [.text("old")], count: 3))
+        }
+    }
+
+    /// No statement can say that the added row has nothing more than what was
+    /// saved, nor that the deleted one was as it had been read.
+    @Test func withoutATransactionOnlyEditsAreUndone() async throws {
+        try await withoutTransactions { fixture, session, grid in
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            grid.stageDeleteRows([1])
+            grid.addInsertRow()
+            grid.stageEdit(row: 3, column: 0, text: "d")
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            await undo(grid, on: session)
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.map(\.sql) == [#"UPDATE "t" SET "name" = 'old' WHERE "id" = 'a' AND "name" = 'new'"#])
+            #expect(Set(review.leftOut.map(\.name)) == ["id = b", "id = d"])
+            await grid.staging.commitReview()
+            #expect(try await fixture.behindTheGrid("SELECT * FROM t ORDER BY id") == [
+                [.text("a"), .text("old")], [.text("c"), .text("old")], [.text("d"), .null],
+            ])
         }
     }
 

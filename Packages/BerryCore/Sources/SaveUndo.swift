@@ -163,14 +163,13 @@ extension LastSave {
                 changes.stageUpdate(pk: key, column: cell.column, value: cell.earlier ?? .null, original: cell.saved)
             }
             if cells.isEmpty { return false }
+            changes.expected[key] = row.cells.compactMap { cell in cell.saved.map { ChangeSet.Cell(column: cell.column, value: $0) } }
         case .added:
             changes.stageDelete(pk: key)
         case .deleted:
             let written = row.cells.filter { !changes.insertRules.generatedColumns.contains($0.column) }
             changes.stageInsert(values: Dictionary(written.map { ($0.column, $0.earlier ?? .null) }) { first, _ in first })
         }
-        let saved = row.cells.compactMap { cell in cell.saved.map { ChangeSet.Cell(column: cell.column, value: $0) } }
-        if !saved.isEmpty { changes.expected[key] = saved }
         return true
     }
 }

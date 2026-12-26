@@ -2980,6 +2980,7 @@
 "A later change of these columns could not be told from what was saved: %@." = "A later change of these columns could not be told from what was saved: %@.";
 "The save was too large to keep its earlier values." = "The save was too large to keep its earlier values.";
 "The server made its key and did not say which." = "The server made its key and did not say which.";
+"Only edits can be undone in this database, since it cannot check that a whole row is as it was saved." = "Only edits can be undone in this database, since it cannot check that a whole row is as it was saved.";
 "It could not be found out whether rows of other tables change with it." = "It could not be found out whether rows of other tables change with it.";
 "Its values could not be read when it was saved." = "Its values could not be read when it was saved.";
 "Nothing was undone: the server did not store the earlier values of the row “%@” (%@). A trigger or a setting of the session may set others." = "Nothing was undone: the server did not store the earlier values of the row “%@” (%@). A trigger or a setting of the session may set others.";
