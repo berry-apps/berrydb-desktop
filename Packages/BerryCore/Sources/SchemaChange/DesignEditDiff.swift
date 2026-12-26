@@ -214,7 +214,7 @@ private struct Comparison {
         let checks = constraints.checks()
         blocked += primaryKey.blocked + checks.blocked
         rebuild?.changePrimaryKey(to: edited)
-        let copied = rebuild?.finish(renamed: renamedTable) ?? ([], [])
+        let copied = rebuild?.finish(renamed: renamedTable) ?? (rebuilt: [], altered: [])
         blocked += rebuild?.blocked ?? []
         converted.formUnion(rebuild?.converted ?? [])
         // MySQL drops and adds the primary key in one statement, or the table
