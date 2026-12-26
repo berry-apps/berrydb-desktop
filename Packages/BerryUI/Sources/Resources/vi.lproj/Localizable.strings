@@ -3043,3 +3043,4 @@
 "Your changes do not fit into the new version, because a field or an item you changed is no longer there as it was." = "Các thay đổi không áp dụng được vào bản mới, vì một trường hoặc phần tử đã sửa không còn như trước.";
 "This document was deleted" = "Document này đã bị xoá";
 "Someone deleted it after you opened it, so nothing was saved, and it was not created again. Copy your version if you still need it." = "Document đã bị xoá sau khi được mở, nên chưa có gì được lưu và document không được tạo lại. Hãy sao chép bản đang sửa nếu vẫn cần.";
+"There is already a document with the id “%@”, so nothing was saved. Go back and give the new one another id, or open the other document to change it." = "Đã có một document với id “%@”, nên chưa có gì được lưu. Hãy quay lại và đặt id khác cho document mới, hoặc mở document kia để sửa.";

@@ -3043,3 +3043,4 @@
 "Your changes do not fit into the new version, because a field or an item you changed is no longer there as it was." = "Your changes do not fit into the new version, because a field or an item you changed is no longer there as it was.";
 "This document was deleted" = "This document was deleted";
 "Someone deleted it after you opened it, so nothing was saved, and it was not created again. Copy your version if you still need it." = "Someone deleted it after you opened it, so nothing was saved, and it was not created again. Copy your version if you still need it.";
+"There is already a document with the id “%@”, so nothing was saved. Go back and give the new one another id, or open the other document to change it." = "There is already a document with the id “%@”, so nothing was saved. Go back and give the new one another id, or open the other document to change it.";

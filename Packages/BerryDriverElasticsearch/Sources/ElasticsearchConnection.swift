@@ -176,10 +176,13 @@ public actor ElasticsearchConnection: DataSourceConnection {
         guard case .object(var fields) = document else {
             throw DataSourceError.queryFailed("Insert requires a document object")
         }
-        let explicitID: String? = if case .string(let s)? = document["_id"] { s } else { nil }
+        if document["_id"] == .string("") { throw DataSourceError.queryFailed("The _id of a document cannot be empty") }
+        let target = document["_id"].flatMap { ElasticsearchDocumentID($0) }
         fields.removeAll { $0.0 == "_id" }
         let source = (BerryDocument.object(fields).jsonObject as? [String: Any]) ?? [:]
-        let insertedID = try await client.indexDocument(index: index, id: explicitID, source: source)
+        guard let insertedID = try await client.indexDocument(index: index, id: target, source: source) else {
+            return DataSourceWriteResult(affectedCount: 0)
+        }
         return DataSourceWriteResult(affectedCount: 1, insertedID: .string(insertedID))
     }
 

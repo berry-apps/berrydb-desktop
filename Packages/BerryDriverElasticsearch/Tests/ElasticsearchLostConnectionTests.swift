@@ -96,6 +96,29 @@ struct ElasticsearchLostConnectionTests {
         #expect(requests.allSatisfy { $0.line.contains("if_seq_no=7&if_primary_term=2") })
     }
 
+    /// The document that is there stays, and the insert says that it made
+    /// none.
+    @Test func aNewDocumentDoesNotReplaceOne() async throws {
+        let server = try LoopbackHTTPStub { request in
+            guard request.line.hasPrefix("PUT ") else { return .answer(Self.answer) }
+            return .answer(#"{"error":{"reason":"document already exists"}}"#, status: 409)
+        }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        func insert(_ condition: ElasticsearchDocumentID.Condition) async throws -> DataSourceWriteResult {
+            let id = ElasticsearchDocumentID(id: "1", condition: condition).document
+            let document = BerryDocument.object([("_id", id), ("a", .int(1))])
+            return try await within { try await connection.write(.insert(collection: "i", document: document)) }
+        }
+        let result = try await insert(.isNew)
+        #expect(result.affectedCount == 0 && result.insertedID == nil)
+        let sent = try #require(server.requests(to: "/i/_doc/1?").first)
+        #expect(sent.line.contains("op_type=create"))
+        #expect(!String(decoding: sent.body, as: UTF8.self).contains("_id"))
+        // Any other refusal stays an error.
+        await #expect(throws: DataSourceError.self) { _ = try await insert(.none) }
+    }
+
     /// Only a write that asks for a version can find another one.
     @Test func anUpdateThatIsRefusedIsAnErrorWithoutACondition() async throws {
         let server = try LoopbackHTTPStub { request in

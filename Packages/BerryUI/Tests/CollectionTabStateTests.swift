@@ -310,6 +310,36 @@ struct CollectionTabStateTests {
         #expect(try await saveInSearch(VersionsConnection([nil], found: [Self.hit("ann")])).result == .deletedMeanwhile)
     }
 
+    /// A write under an id that exists would replace what is there.
+    @Test func aNewDocumentUnderATakenIDIsNotSaved() async throws {
+        func refusal(_ result: CollectionTabState.SaveResult?) -> String? {
+            if case .refused(let reason)? = result { reason } else { nil }
+        }
+        let typed = BerryDocument.object([("_id", .string("1")), ("name", .string("bob"))])
+        func insert(over stored: BerryDocument?) async throws -> CollectionTabState.SaveResult? {
+            let connection = VersionsConnection([stored])
+            let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .search, connection: connection)
+            return try await state.save(typed, opened: nil) { _ in
+                DataSourceBatchOutcome(succeeded: 1, affected: 0, outcome: .succeeded)
+            }
+        }
+        let other = refusal(try await insert(over: Self.hit("ann", version: 1)))
+        #expect(other?.contains("“1”") == true)
+        // The own one, from an attempt whose answer was lost.
+        #expect(try await insert(over: Self.hit("bob", version: 1)) == .saved)
+        #expect(refusal(try await insert(over: nil)) != nil)
+
+        func point(_ name: String) -> BerryDocument {
+            .object([("id", .int(1)), ("vector", .vector([1, 0])), ("payload", .object([("name", .string(name))]))])
+        }
+        let taken = try await save(point("bob"), opened: nil, kind: .vector, stored: point("ann"))
+        #expect(refusal(taken.result)?.contains("“1”") == true && taken.changes.isEmpty)
+        let own = try await save(point("bob"), opened: nil, kind: .vector, stored: point("bob"))
+        #expect(own.result == .saved && own.changes.isEmpty)
+        let new = try await save(point("bob"), opened: nil, kind: .vector, stored: nil)
+        #expect(new.result == .saved && new.changes.count == 1)
+    }
+
     @Test func aNewDocumentIsInsertedWithItsTypes() async throws {
         let document = try DocumentCellViewerSheet.parse(
             #"{"at": {"$date": "2026-01-31T09:30:00Z"}}"#, kind: .document, replacing: .object([])

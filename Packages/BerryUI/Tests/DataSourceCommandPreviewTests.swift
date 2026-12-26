@@ -73,6 +73,18 @@ struct DataSourceCommandPreviewTests {
             == "PUT /collections/vecs/points\n" + #"{"points":[{"id":5,"payload":{"a":1},"vector":[1]}]}"#)
     }
 
+    @Test func elasticsearchInsertRendersTheRequestThatIsSent() {
+        func render(_ id: BerryDocument?) -> String {
+            let fields: [(String, BerryDocument)] = id.map { [("_id", $0)] } ?? []
+            let document = BerryDocument.object(fields + [("a", .int(1))])
+            return DataSourceCommandPreview.render(.insert(collection: "logs", document: document), kind: .search)
+        }
+        let new = ElasticsearchDocumentID(id: "7", condition: .isNew).document
+        #expect(render(new) == "PUT /logs/_doc/7?op_type=create\n" + #"{"a":1}"#)
+        #expect(render(.string("7")) == "PUT /logs/_doc/7\n" + #"{"a":1}"#)
+        #expect(render(nil) == "POST /logs/_doc\n" + #"{"a":1}"#)
+    }
+
     @Test func elasticsearchUpdateRendersTheRequestThatIsSent() {
         let patch = BerryDocument.object([("a", .int(1))])
         let update = DataSourceChangeSet.update(collection: "logs", id: .string("7"), patch: patch)

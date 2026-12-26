@@ -26,7 +26,12 @@ public struct DocumentEdit: Sendable {
     /// `DocumentDifference.isReordered`.
     public let isReordered: Bool
     public let command: DataSourceChangeSet
+    /// The document as it is read after the write, for a write that decides
+    /// all of it.
+    public let whole: BerryDocument?
 
+    /// Elasticsearch is asked for a document that is new, since a write under
+    /// an `_id` that exists replaces the document there.
     public init(inserting document: BerryDocument, into collection: String, kind: DataSourceKind) throws {
         try Self.requireInsertable(document, kind: kind)
         var fields: [(String, BerryDocument)] = []
@@ -34,7 +39,21 @@ public struct DocumentEdit: Sendable {
         changes = fields.map { DocumentChange(path: [$0.0], old: nil, new: $0.1) }
         vector = nil
         isReordered = false
-        command = .insert(collection: collection, document: document)
+        guard kind == .search else {
+            whole = document
+            command = .insert(collection: collection, document: document)
+            return
+        }
+        let source = ("_source", BerryDocument.object(fields.filter { $0.0 != "_id" }))
+        guard case .string(let id)? = document["_id"] else {
+            whole = .object([source])
+            command = .insert(collection: collection, document: document)
+            return
+        }
+        whole = .object([("_id", .string(id)), source])
+        let target = ElasticsearchDocumentID(id: id, condition: .isNew).document
+        let written = fields.map { $0.0 == "_id" ? ($0.0, target) : $0 }
+        command = .insert(collection: collection, document: .object(written))
     }
 
     /// Nil when nothing changed.
@@ -53,6 +72,7 @@ public struct DocumentEdit: Sendable {
         guard !difference.isEmpty || vector != nil else { return nil }
         changes = difference.changes
         isReordered = difference.isReordered
+        whole = nil
         switch kind {
         case .document:
             command = MongoDocumentEdit.command(for: difference, from: opened, to: edited, in: collection)
@@ -323,10 +343,35 @@ public struct DocumentEdit: Sendable {
     public func isApplied(to stored: BerryDocument, kind: DataSourceKind) -> Bool {
         guard !isReordered, vector == nil else { return false }
         let fields = Self.fields(of: stored, kind: kind)
+        if let whole {
+            let isSame = DocumentDifference(from: Self.fields(of: whole, kind: kind), to: fields, kind: kind).isEmpty
+            return isSame && (kind != .vector || Self.hasSameVector(whole, stored))
+        }
         return changes.allSatisfy { change in
             let current = fields.value(at: change.path)
             guard let new = change.new, let held = current else { return change.new == nil && current == nil }
             return DocumentDifference(from: held, to: new, kind: kind).isEmpty
+        }
+    }
+
+    /// Whether two points have one vector as Qdrant keeps it, which is with
+    /// the precision of a `Float`.
+    private static func hasSameVector(_ one: BerryDocument, _ other: BerryDocument) -> Bool {
+        let first = floats(in: one["vector"] ?? .null), second = floats(in: other["vector"] ?? .null)
+        return DocumentDifference(from: first, to: second, kind: .vector).isEmpty
+    }
+
+    private static func floats(in value: BerryDocument) -> BerryDocument {
+        switch value {
+        case .int(let number): return .double(Double(Float(number)))
+        case .double(let number): return .double(Double(Float(number)))
+        case .array(let items): return .array(items.map { floats(in: $0) })
+        case .object(let parts):
+            // The indices of a sparse vector are no numbers to round.
+            let hasIndices = isSparse(numbers(in: value))
+            return .object(parts.map { ($0.0, hasIndices && $0.0 == "indices" ? $0.1 : floats(in: $0.1)) })
+        case .vector: return numbers(in: value)
+        default: return value
         }
     }
 

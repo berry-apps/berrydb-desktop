@@ -158,6 +158,45 @@ struct DocumentEditTests {
         #expect(try edit(opened, document(#""\#(score)":1,"#, value: 2), kind) != nil)
     }
 
+    /// A write under an `_id` that exists would replace the document there.
+    @Test func aNewDocumentOfElasticsearchHasToBeNew() throws {
+        func command(_ text: String) throws -> DataSourceChangeSet {
+            try DocumentEdit(inserting: read(text, .search), into: "c", kind: .search).command
+        }
+        guard case .insert("c", let document) = try command(#"{"_id":"5","a":1}"#), let id = document["_id"] else {
+            Issue.record("expected an insert")
+            return
+        }
+        #expect(ElasticsearchDocumentID(id) == ElasticsearchDocumentID(id: "5", condition: .isNew))
+        #expect(document["a"] == .int(1))
+        guard case .insert("c", let unnamed) = try command(#"{"a":1}"#) else {
+            Issue.record("expected an insert")
+            return
+        }
+        #expect(unnamed == .object([("a", .int(1))]))
+    }
+
+    /// After an attempt whose answer was lost, the document is its own.
+    @Test func aNewDocumentIsKnownAgain() throws {
+        let hit = try DocumentEdit(inserting: read(#"{"_id":"5","a":1}"#, .search), into: "c", kind: .search)
+        #expect(try hit.isApplied(to: read(#"{"_id":"5","_source":{"a":1}}"#, .search), kind: .search))
+        #expect(try !hit.isApplied(to: read(#"{"_id":"5","_source":{"a":1,"b":2}}"#, .search), kind: .search))
+        #expect(try !hit.isApplied(to: read(#"{"_id":"5","_source":{"a":2}}"#, .search), kind: .search))
+
+        let text = #"{"id":1,"vector":{"image":[0.1,1],"words":{"indices":[4294967295],"values":[0.1]}},"payload":{"a":1}}"#
+        let point = try DocumentEdit(inserting: read(text, .vector), into: "c", kind: .vector)
+        func stored(_ first: Float, index: Int64, a: Int64) -> BerryDocument {
+            let words = BerryDocument.object([("indices", .array([.int(index)])), ("values", .vector([0.1]))])
+            let vector = BerryDocument.object([("image", .vector([first, 1])), ("words", words)])
+            return .object([("id", .int(1)), ("payload", .object([("a", .int(a))])), ("vector", vector)])
+        }
+        // Qdrant gives back the nearest `Float`.
+        #expect(point.isApplied(to: stored(0.1, index: 4_294_967_295, a: 1), kind: .vector))
+        #expect(!point.isApplied(to: stored(0.2, index: 4_294_967_295, a: 1), kind: .vector))
+        #expect(!point.isApplied(to: stored(0.1, index: 4_294_967_294, a: 1), kind: .vector))
+        #expect(!point.isApplied(to: stored(0.1, index: 4_294_967_295, a: 2), kind: .vector))
+    }
+
     @Test func aNewDocumentLeavesNothingOut() throws {
         func insert(_ text: String, _ kind: DataSourceKind) throws -> DocumentEdit {
             try DocumentEdit(inserting: read(text, kind), into: "c", kind: kind)

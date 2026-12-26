@@ -107,7 +107,11 @@ public enum DataSourceCommandPreview {
     private static func elasticsearch(_ change: DataSourceChangeSet) -> String {
         switch change {
         case .insert(let index, let document):
-            return "POST /\(index)/_doc\n\(json(document))"
+            guard case .object(let fields) = document else { return "POST /\(index)/_doc\n\(json(document))" }
+            // The `_id` is in the path and no field of the document.
+            let body = json(.object(fields.filter { $0.0 != "_id" }))
+            guard let id = document["_id"], ElasticsearchDocumentID(id) != nil else { return "POST /\(index)/_doc\n\(body)" }
+            return "PUT \(path(to: id, in: index, "_doc"))\n\(body)"
         case .update(let index, let id, let patch):
             return "POST \(path(to: id, in: index, "_update"))\n\(json(DocumentEdit.elasticsearchBody(patch)))"
         case .delete(let index, let id):

@@ -294,6 +294,10 @@ struct ElasticsearchHTTPClient: Sendable {
         return answer["found"] as? Bool == true ? ElasticsearchWire.document(fromGetJSON: answer, of: index) : nil
     }
 
+    private static func query(of id: ElasticsearchDocumentID) -> [URLQueryItem] {
+        id.parameters.map { URLQueryItem(name: $0.name, value: $0.value) }
+    }
+
     private static func parameters(_ routing: String?) -> [URLQueryItem] {
         routing.map { [URLQueryItem(name: "routing", value: $0)] } ?? []
     }
@@ -304,10 +308,19 @@ struct ElasticsearchHTTPClient: Sendable {
     /// becomes the caller's `insertedID`. Sent again, that insert would add a
     /// second document, while one under a given id replaces itself
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-index).
-    func indexDocument(index: String, id: String?, source: [String: Any]) async throws -> String {
-        let path = id.map { "\(index)/_doc/\($0)" } ?? "\(index)/_doc"
-        let req = try request(method: id == nil ? "POST" : "PUT", path: path, query: Self.refreshTrue, jsonBody: source)
-        let json = try await send(req, id == nil ? .writes : .writesTheSame)
+    ///
+    /// Nil when `id` asks for a new document and the index already has one
+    /// with this `_id`.
+    func indexDocument(index: String, id: ElasticsearchDocumentID?, source: [String: Any]) async throws -> String? {
+        let path = id.map { "\($0.index ?? index)/_doc/\($0.id)" } ?? "\(index)/_doc"
+        let query = Self.refreshTrue + (id.map { Self.query(of: $0) } ?? [])
+        let req = try request(method: id == nil ? "POST" : "PUT", path: path, query: query, jsonBody: source)
+        let json: [String: Any]
+        do {
+            json = try await send(req, id == nil ? .writes : .writesTheSame)
+        } catch DataSourceError.queryFailed(let message) where id?.condition == .isNew && message.hasPrefix("HTTP 409") {
+            return nil
+        }
         guard let insertedID = json["_id"] as? String else {
             throw DataSourceError.queryFailed("Elasticsearch did not return an _id for the indexed document")
         }
@@ -323,10 +336,8 @@ struct ElasticsearchHTTPClient: Sendable {
     /// the document is gone. That is also the answer to a request that was
     /// sent once more after the first one was carried out.
     func updateDocument(index: String, id: ElasticsearchDocumentID, body: [String: Any]) async throws -> Bool {
-        let parameters = id.parameters.map { URLQueryItem(name: $0.name, value: $0.value) }
-        let req = try request(
-            method: "POST", path: "\(id.index ?? index)/_update/\(id.id)", query: Self.refreshTrue + parameters, jsonBody: body
-        )
+        let query = Self.refreshTrue + Self.query(of: id)
+        let req = try request(method: "POST", path: "\(id.index ?? index)/_update/\(id.id)", query: query, jsonBody: body)
         do {
             _ = try await send(req, .writesTheSame)
             return true

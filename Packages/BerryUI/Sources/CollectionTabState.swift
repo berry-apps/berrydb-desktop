@@ -343,6 +343,12 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     ) async -> SaveResult {
         var command = edit.command
+        // Qdrant has no write for a point that has to be new in all versions
+        // that are supported, so the point is looked for right before it.
+        if kind == .vector, opened == nil, let held = await findHeld(edit) {
+            readAgain()
+            return held
+        }
         if kind != .document, let opened {
             switch await find(opened, edit) {
             case .asOpened(let stored): command = edit.command(on: stored)
@@ -366,6 +372,8 @@ public final class CollectionTabState: @preconcurrency Identifiable {
                     result = .refused(L("The server did not find the document as it was opened, so nothing was saved. Close this window, reload the collection and open the document again."))
                 case .ended(let meanwhile): result = meanwhile
                 }
+            } else if kind == .search, opened == nil, batch.affected == 0 {
+                result = await findHeld(edit) ?? .refused(Self.isTaken(edit.whole?["_id"]))
             }
             readAgain()
             return result
@@ -404,6 +412,24 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         let isSameVector = edit.vector == nil || stored["vector"] == opened["vector"]
         if isSame && isSameVector { return .asOpened(stored) }
         return .ended(.changedMeanwhile(kind == .search ? ElasticsearchDocumentID.withoutVersion(stored) : stored))
+    }
+
+    /// What a new document finds under its id: itself, after an attempt whose
+    /// answer was lost, or another one, which stays as it is. Nil when there
+    /// is nothing.
+    private func findHeld(_ edit: DocumentEdit) async -> SaveResult? {
+        guard let whole = edit.whole, let id = whole[kind == .vector ? "id" : "_id"] else { return nil }
+        do {
+            guard let stored = try await readStored(whole) else { return nil }
+            return edit.isApplied(to: stored, kind: kind) ? .saved : .refused(Self.isTaken(id))
+        } catch {
+            return .refused(error.localizedDescription)
+        }
+    }
+
+    private static func isTaken(_ id: BerryDocument?) -> String {
+        let text = id.map { $0.gridCellString } ?? ""
+        return L("There is already a document with the id “\(text)”, so nothing was saved. Go back and give the new one another id, or open the other document to change it.")
     }
 
     /// Whether a document that was not found by its id is still there under a

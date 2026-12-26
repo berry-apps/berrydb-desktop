@@ -166,6 +166,21 @@ struct ElasticsearchConformanceTests {
         }
     }
 
+    @Test func aNewDocumentLeavesTheOneWithItsID() async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8).lowercased())"
+        let connection = try makeConnection()
+        defer { Task { await connection.close(); await deleteIndex(name) } }
+        func insert(_ n: Int64) async throws -> Int {
+            let document = BerryDocument.object([("_id", .string("1")), ("n", .int(n))])
+            let edit = try DocumentEdit(inserting: document, into: name, kind: .search)
+            return try await connection.write(edit.command).affectedCount
+        }
+        #expect(try await insert(1) == 1)
+        #expect(try await insert(2) == 0)
+        let stored = try #require(try await connection.document(.string("1"), in: name))
+        #expect(stored["_source"] == .object([("n", .int(1))]))
+    }
+
     /// Without its routing the server looks for the document on another shard.
     /// With eight shards some of the ten ids are on another one than their
     /// routing says.
