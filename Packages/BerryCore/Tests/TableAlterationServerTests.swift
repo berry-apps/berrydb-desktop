@@ -1079,6 +1079,70 @@ extension SQLServerColumnChangeTests {
     }
 }
 
+// MARK: - New names of columns that other tables refer to
+
+extension AlterationFixture {
+    /// In one go `p.id` becomes `uid`, the key from `c` gets another action,
+    /// and a new table `n` refers to the column by the name it had. Without
+    /// the new name in both keys the server refuses the last statements, when
+    /// MySQL has already dropped the old key.
+    fileprivate func expectKeysFollowARenamedColumn(prefix: String, database: String?) async throws {
+        func ref(_ name: String) -> TableRef { TableRef(database: database, name: prefix + name) }
+        let parent = try await design(ref("p")), child = try await design(ref("c"))
+        var renamed = parent, edited = child
+        try renamed.rename(column: "id", to: "uid")
+        edited.foreignKeys[0].onDelete = .cascade
+        let new = TableDesign(
+            name: prefix + "n", database: database,
+            columns: [
+                ColumnDesign(name: "id", type: "int", isNullable: false, isPrimaryKey: true), ColumnDesign(name: "p_id", type: "int"),
+            ],
+            foreignKeys: [ForeignKeyDesign(column: "p_id", referencedTable: prefix + "p", referencedColumn: "id")]
+        )
+        try await TableAlteration(
+            original: SchemaDesign(tables: [parent, child]), edited: SchemaDesign(tables: [renamed, edited, new]),
+            driver: session.config.driver
+        ).apply(on: session)
+        for name in ["c", "n"] {
+            let key = try #require(try await keys(ref(name)).first)
+            #expect(key.target.name == prefix + "p")
+            #expect(key.pairs.map(\.referencedColumn) == ["uid"])
+        }
+        #expect(try await keys(ref("c")).first?.onDelete == .cascade)
+    }
+}
+
+extension PostgresColumnChangeTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func keysFollowARenamedColumn(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_parent")
+        try await AlterationFixture.run(config(.postgres, server), setup: [
+            "CREATE SCHEMA \(schema)", "CREATE TABLE \(schema).p (id int PRIMARY KEY)",
+            "CREATE TABLE \(schema).c (id int PRIMARY KEY, p_id int, CONSTRAINT k FOREIGN KEY (p_id) REFERENCES \(schema).p (id))",
+        ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
+            try await fixture.expectKeysFollowARenamedColumn(prefix: "", database: schema)
+        }
+    }
+}
+
+extension MySQLColumnChangeTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func keysFollowARenamedColumn(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let prefix = AlterationFixture.uniqueName("berry_parent") + "_"
+        try await AlterationFixture.run(config(.mysql, server), setup: [
+            "CREATE TABLE \(prefix)p (id int PRIMARY KEY) ENGINE = InnoDB",
+            """
+            CREATE TABLE \(prefix)c (id int PRIMARY KEY, p_id int, CONSTRAINT \(prefix)k FOREIGN KEY (p_id) REFERENCES \(prefix)p (id))
+                ENGINE = InnoDB
+            """,
+        ], cleanup: ["n", "c", "p"].map { "DROP TABLE IF EXISTS \(prefix)\($0)" }) { fixture in
+            try await fixture.expectKeysFollowARenamedColumn(prefix: prefix, database: server.database)
+        }
+    }
+}
+
 // MARK: - What an index has beyond its columns
 
 extension AlterationFixture {

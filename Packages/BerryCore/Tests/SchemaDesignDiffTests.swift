@@ -227,21 +227,23 @@ struct SchemaDesignDiffTests {
     /// A key that was read means the column it was read with, also when a new
     /// column takes the name. A name typed since means the new one.
     @Test func aNameThatIsTakenAgainIsTheColumnOfItsTime() {
-        let parent = table("users"), child = table("orders", keys: [("user_id", "users"), ("payer_id", "users")])
+        let parent = table("users")
+        var child = table("orders", keys: [("user_id", "users"), ("payer_id", "users")])
+        for place in child.foreignKeys.indices { child.foreignKeys[place].constraintName = "k\(place)" }
         var renamed = parent, edited = child
         renamed.columns[0].name = "uid"
         renamed.columns.append(ColumnDesign(name: "id", type: "int"))
-        for place in child.foreignKeys.indices { edited.foreignKeys[place].constraintName = "k\(place)" }
-        let original = edited
         edited.foreignKeys[0].onDelete = .cascade
         edited.foreignKeys[1] = ForeignKeyDesign(column: "payer_id", referencedTable: "users", referencedColumn: "id")
-        #expect(addedKeys(plan([parent, original], [renamed, edited])) == ["orders -> users.uid", "orders -> users.id"])
+        #expect(addedKeys(plan([parent, child], [renamed, edited])) == ["orders -> users.uid", "orders -> users.id"])
     }
 
     /// No statement is sent for a key whose column another table loses.
     @Test(arguments: [DriverID.postgres, .mysql, .sqlserver])
     func aRemovedColumnOfTheParentBlocksItsKeys(driver: DriverID) throws {
-        let parent = table("users"), child = table("orders", keys: [("user_id", "users")])
+        let parent = table("users")
+        var child = table("orders", keys: [("user_id", "users")])
+        child.foreignKeys[0].constraintName = "k"
         var less = parent
         less.columns = [ColumnDesign(name: "name", type: "int")]
         var edited = child
@@ -260,7 +262,7 @@ struct SchemaDesignDiffTests {
         // With its key gone too, the column can go.
         edited.foreignKeys = []
         edited.columns.removeLast()
-        #expect(plan([parent, child], [less, edited], driver).blocked.map(\.reason).allSatisfy { $0 == .foreignKeyUnread })
+        #expect(plan([parent, child], [less, edited], driver).blocked.isEmpty)
     }
 
     @Test func aDroppedKeyFollowsARenamedTable() {
