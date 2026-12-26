@@ -145,26 +145,39 @@ extension MySQLIntrospector: TableRulesReading {
 
     /// A server before MySQL 8.0.16 reads a check and forgets it
     /// (https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html).
+    ///
+    /// Two statements put together here: joined by the server, MySQL 8.4
+    /// compared every check with every other, 6 s for 500 of 2,000 tables.
     private func checks(_ tables: [TableRef], shape: CatalogShape) async throws -> [(table: String, check: TableRules.Constraint)] {
         guard shape.contains("CHECK_CONSTRAINTS.CHECK_CLAUSE") else { return [] }
-        let condition = Self.condition(tables, "t.TABLE_SCHEMA", "t.TABLE_NAME")
-        let isEnforced = shape.contains("TABLE_CONSTRAINTS.ENFORCED") ? "t.ENFORCED" : "NULL"
+        let isEnforced = shape.contains("TABLE_CONSTRAINTS.ENFORCED") ? "ENFORCED" : "NULL"
         let rows = try await connection.queryAll(
             """
-            SELECT t.TABLE_SCHEMA, t.TABLE_NAME, c.CONSTRAINT_NAME, c.CHECK_CLAUSE, \(isEnforced)
-            FROM information_schema.TABLE_CONSTRAINTS t
-            JOIN information_schema.CHECK_CONSTRAINTS c
-              ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME
-             \(shape.isMariaDB ? "AND c.TABLE_NAME = t.TABLE_NAME" : "")
-            WHERE t.CONSTRAINT_TYPE = 'CHECK' AND \(condition)
-            ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME, c.CONSTRAINT_NAME
+            SELECT TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, \(isEnforced), CONSTRAINT_SCHEMA
+            FROM information_schema.TABLE_CONSTRAINTS
+            WHERE CONSTRAINT_TYPE = 'CHECK' AND \(Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME"))
+            ORDER BY TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME
             """
         )
+        guard !rows.isEmpty else { return [] }
+        let owner = shape.isMariaDB ? "TABLE_NAME" : "NULL"
+        let names = Set(rows.compactMap { $0.text(2) }).sorted().map { MySQLStringLiteral.render($0) }
+        let schemas = Set(rows.compactMap { $0.text(4) }).sorted().map { MySQLStringLiteral.render($0) }
+        var clauses: [[String?]: String] = [:]
+        for row in try await connection.queryAll(
+            """
+            SELECT CONSTRAINT_SCHEMA, \(owner), CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS
+            WHERE CONSTRAINT_SCHEMA IN (\(schemas.joined(separator: ", "))) AND CONSTRAINT_NAME IN (\(names.joined(separator: ", ")))
+            """
+        ) {
+            clauses[[row.text(0), row.text(1), row.text(2)]] = row.text(3)
+        }
         return rows.compactMap { row in
             guard let table = Self.table(row) else { return nil }
-            let text = row.text(3).map { Self.unescaped($0, isMariaDB: shape.isMariaDB) }
+            let key = [row.text(4), shape.isMariaDB ? row.text(1) : nil, row.text(2)]
+            let text = clauses[key].map { Self.unescaped($0, isMariaDB: shape.isMariaDB) }
             var check = TableRules.Constraint(name: row.text(2), kind: .check, definition: text)
-            check.isEnforced = row.text(4).map { $0.uppercased() == "YES" }
+            check.isEnforced = row.text(3).map { $0.uppercased() == "YES" }
             check.unknown = text == nil ? ["definition"] : nil
             return (table, check)
         }
