@@ -142,6 +142,22 @@ public struct BlockedEdit: Sendable, Equatable, Identifiable {
         case checkOfColumn
         /// The check would lose this when it is made again.
         case checkHas([String])
+        /// The engine makes the change with a copy of the table, and a
+        /// virtual table cannot be copied.
+        case tableIsVirtual
+        /// The copy could lose a part of the table that was not understood.
+        case tableUnreadable
+        /// This connection has a temporary object that belongs to the table
+        /// or hides it.
+        case temporaryObject
+        /// SQLite numbers new rows with this column as long as it is what it
+        /// is.
+        case numbersItself(String)
+        /// The key uses a column that the same edit adds.
+        case usesNewColumn(String)
+        /// The key refers to a table or a column that takes a name another
+        /// one has until then.
+        case usesTakenName(String)
     }
 
     public let subject: Subject
@@ -168,7 +184,7 @@ extension BlockedEdit {
     public func reverted(in edited: TableDesign, original: TableDesign) -> TableDesign {
         var design = edited
         switch (subject, reason) {
-        case (_, .unsupportedEngine):
+        case (_, .unsupportedEngine), (.table, .tableUnreadable):
             design = original
         case (.table, _):
             design.name = original.name
@@ -211,7 +227,11 @@ extension BlockedEdit {
 
     private func revertColumn(_ id: UUID, in design: inout TableDesign, original: TableDesign) {
         guard let before = original.columns.first(where: { $0.id == id }) else {
-            if reason == .primaryKeyChanged || reason == .keyUnread {
+            let isAboutTheKey = switch reason {
+            case .primaryKeyChanged, .keyUnread, .usesNewColumn: true
+            default: false
+            }
+            if isAboutTheKey {
                 Self.update(id, in: &design.columns) { $0.isPrimaryKey = false }
             } else {
                 design.columns.removeAll { $0.id == id }
@@ -224,7 +244,8 @@ extension BlockedEdit {
             case .nullabilityChanged: column.isNullable = before.isNullable
             case .defaultChanged: column.defaultValue = before.defaultValue
             case .primaryKeyChanged, .keyUnread: column.isPrimaryKey = before.isPrimaryKey
-            case .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas, .checkNamesColumn:
+            case .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas, .checkNamesColumn, .numbersItself,
+                 .tableIsVirtual, .tableUnreadable, .temporaryObject:
                 // A column of the primary key takes no NULL, which is then
                 // the change that was blocked.
                 if before.isNullable, !before.isPrimaryKey { column.isPrimaryKey = false }

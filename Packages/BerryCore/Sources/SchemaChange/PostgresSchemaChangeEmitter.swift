@@ -51,6 +51,8 @@ struct PostgresSchemaChangeEmitter: StatementPerChangeEmitter {
             return "\(alter) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
         case .renameConstraint(_, let from, let to):
             return "\(alter) RENAME CONSTRAINT \(dialect.quoteIdentifier(from)) TO \(dialect.quoteIdentifier(to))"
+        case .rebuildTable:
+            throw SchemaChangeNotExpressible(change: change)
         }
     }
 

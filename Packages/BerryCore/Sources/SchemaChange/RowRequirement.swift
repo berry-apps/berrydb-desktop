@@ -37,18 +37,27 @@ public struct RowRequirement: Sendable, Hashable {
 extension SchemaServer {
     /// What each statement of one review asks of the rows, by its position.
     public func requirements(of statements: [PlannedStatement], dialect: any SQLDialect) -> [[RowRequirement]] {
-        let names = NamesBefore(statements.flatMap(\.changes))
-        let writer = RowQueryWriter(names: names, dialect: dialect, usesTop: engine == .sqlserver)
+        let changes = statements.flatMap(\.changes)
+        let usesTop = engine == .sqlserver
+        let writer = RowQueryWriter(names: NamesBefore(changes), dialect: dialect, usesTop: usesTop)
+        let copyWriter = RowQueryWriter(names: .copying(changes), dialect: dialect, usesTop: usesTop)
         // One change can take several statements.
         var seen: Set<RowRequirement> = []
         return statements.map { statement in
-            let all = statement.changes.compactMap { requirement(of: $0, writer: writer) }
+            let all = statement.changes.flatMap { change -> [RowRequirement] in
+                guard case .rebuildTable(_, let rebuild) = change else {
+                    return [requirement(of: change, writer: writer)].compactMap { $0 }
+                }
+                // Its rows meet the new rules when they are copied.
+                guard statement.sql.hasPrefix(TableRebuild.copies) else { return [] }
+                return rebuild.changes.compactMap { requirement(of: $0, writer: copyWriter) }
+            }
             return all.filter { seen.insert($0).inserted }
         }
     }
 
     private func requirement(of change: SchemaChange, writer: RowQueryWriter) -> RowRequirement? {
-        guard let table = writer.names.table(change.table) else { return nil }
+        guard let table = writer.names.table(of: change) else { return nil }
         switch change {
         case .addColumn(_, let column):
             // InnoDB gives the rows 0 or '' instead
@@ -80,7 +89,7 @@ extension SchemaServer {
                 queries: writer.orphans(of: key, in: ref, now: table)
             )
         case .createTable, .dropTable, .renameTable, .dropColumn, .renameColumn, .dropIndex, .renameIndex, .dropForeignKey, .dropKey,
-             .dropCheck, .renameConstraint:
+             .dropCheck, .renameConstraint, .rebuildTable:
             return nil
         }
     }

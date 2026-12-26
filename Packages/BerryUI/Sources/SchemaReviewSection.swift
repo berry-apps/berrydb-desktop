@@ -35,7 +35,9 @@ struct SchemaReviewSection: View {
             }
             if let facts = details.facts {
                 group(L("The tables now")) {
-                    lines(SchemaReviewText.facts(facts, of: details.tables, on: details.server, ddl: details.ddl))
+                    lines(SchemaReviewText.facts(
+                        facts, of: details.tables, on: details.server, ddl: details.ddl, copiesTable: details.copiesTable
+                    ))
                 }
             }
         }

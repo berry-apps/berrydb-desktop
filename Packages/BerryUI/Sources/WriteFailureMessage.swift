@@ -62,6 +62,8 @@ func writeFailureMessage(
             localized: "The table \"\(changed.table.name)\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.",
             bundle: bundle
         )
+    case let failure as TableRebuildError:
+        return message(for: failure, bundle: bundle)
     case let refused as BlockedEditsError:
         return refused.edits.map { blockedEditMessage($0, bundle: bundle) }.joined(separator: "\n")
     case let incomplete as CSVImporter.IncompleteBinaryValue:
@@ -92,6 +94,38 @@ func writeFailureMessage(
         return DriverError.cancelled.localizedDescription
     default:
         return error.localizedDescription
+    }
+}
+
+private func message(for failure: TableRebuildError, bundle: Bundle) -> String {
+    switch failure {
+    case .transactionOpen:
+        String(
+            localized: "A transaction is open, and SQLite can't replace a table inside it. Commit it or roll it back first. Nothing was changed.",
+            bundle: bundle
+        )
+    case .settingIgnored(let name):
+        String(
+            localized: "SQLite did not take the setting \(name), without which other tables could lose rows. Nothing was changed.",
+            bundle: bundle
+        )
+    case .fileLocked:
+        String(localized: "Another program is using the file. Nothing was changed. Close it there and try again.", bundle: bundle)
+    case .nullValues(let column, let table):
+        String(
+            localized: "Column \"\(column)\" of \"\(table)\" is to refuse NULL, and there are rows that hold NULL in it. Give them a value first. Nothing was changed.",
+            bundle: bundle
+        )
+    case .rowsMissing(let table, let before, let after):
+        String(
+            localized: "The copy of \"\(table)\" has \(after) rows instead of \(before), so it was discarded. Nothing was changed.",
+            bundle: bundle
+        )
+    case .brokenKey(let table, let parent, let rows):
+        String(
+            localized: "Rows of \"\(table)\" that would refer to a missing row of \"\(parent)\": \(rows). Nothing was changed.",
+            bundle: bundle
+        )
     }
 }
 

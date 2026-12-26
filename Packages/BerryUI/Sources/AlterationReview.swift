@@ -139,6 +139,18 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
     case .checkHas(let properties):
         let list = properties.joined(separator: ", ")
         return text("The check \"\(name)\" can't be made again here as it is: \(list). It can be removed.")
+    case .tableIsVirtual:
+        return text("SQLite would have to copy the table for this change. This is a virtual table or a part of one, which can't be copied.")
+    case .tableUnreadable:
+        return text("SQLite would have to copy the table for this change. BerryDB can't read the whole definition of this table, so the copy could lose a part of it.")
+    case .temporaryObject:
+        return text("SQLite would have to copy the table for this change. A temporary table, view or trigger of this connection belongs to it or has its name. Remove that first.")
+    case .numbersItself(let column):
+        return text("SQLite numbers new rows with column \"\(column)\" because it is the INTEGER PRIMARY KEY. After this change it would stop.")
+    case .usesNewColumn(let column):
+        return text("Column \"\(column)\" is new here, and a key can't use it in the same step. Apply the new column first, then the key.")
+    case .usesTakenName(let table):
+        return text("Names of \"\(table)\" change places in the same step, so the foreign key on \"\(name)\" could lead to the wrong one. Apply the new names first, then the key.")
     }
 }
 
@@ -212,7 +224,20 @@ func alterationWarnings(
     var warnings = uses.sorted { ($0.table.name, $0.column) < ($1.table.name, $1.column) }.flatMap {
         removedColumnNotes($0, column: "\($0.table.name).\($0.column)", bundle: bundle)
     }
-    if risks.contains(where: { if case .valuesConverted = $0 { true } else { false } }) {
+    // First, since it is the only one that says what to do before.
+    if risks.contains(.tableCopied) {
+        warnings.insert(String(
+            localized: "SQLite can't make this change in the table itself. The table is made again under another name, its rows are copied, and the copy takes its place. All of it is one transaction: if a step fails or you stop it, the table is as it was. Make a backup first.",
+            bundle: bundle
+        ), at: 0)
+    }
+    let converts = risks.contains { if case .valuesConverted = $0 { true } else { false } }
+    if converts, driver == .sqlite {
+        warnings.append(String(
+            localized: "SQLite converts the values of a changed column where the new type prefers another kind, without an error. Text such as 0123 becomes the number 123, and text that is no number stays text.",
+            bundle: bundle
+        ))
+    } else if converts {
         warnings.append(String(
             localized: "The server converts the values of a changed column and may lock the table while it does. Digits, times or text that the new type can't hold may be rounded or cut without an error.",
             bundle: bundle

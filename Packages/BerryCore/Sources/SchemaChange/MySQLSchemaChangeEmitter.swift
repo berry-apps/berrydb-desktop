@@ -92,7 +92,7 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
     /// as a syntax error.
     private func clause(for change: SchemaChange, dialect: any SQLDialect) throws -> String {
         switch change {
-        case .createTable, .dropTable, .renameConstraint:
+        case .createTable, .dropTable, .renameConstraint, .rebuildTable:
             // The first two are not clauses of an ALTER TABLE;
             // `statements(for:dialect:)` writes them. A unique constraint is
             // renamed as its index, and no clause renames a check.

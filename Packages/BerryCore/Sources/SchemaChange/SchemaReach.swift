@@ -20,7 +20,16 @@ public struct ChangedName: Sendable, Hashable {
         let names = NamesBefore(changes)
         var found: [ChangedName] = []
         for change in changes {
-            guard let table = names.table(change.table) else { continue }
+            guard let table = names.table(of: change) else { continue }
+            if case .rebuildTable(_, let rebuild) = change {
+                // Its columns keep their names, and one of another type can
+                // answer otherwise.
+                for case .alterColumn(_, let old, let new) in rebuild.changes where old.type != new.type {
+                    let name = ChangedName(table: table, column: old.name)
+                    if !found.contains(name) { found.append(name) }
+                }
+                continue
+            }
             let column: String?
             switch change {
             case .renameTable, .dropTable: column = nil
@@ -30,7 +39,7 @@ public struct ChangedName: Sendable, Hashable {
                 guard old.type != new.type || old.name != new.name else { continue }
                 column = names.renames(of: ref)[new.name] ?? new.name
             case .createTable, .addColumn, .createIndex, .dropIndex, .renameIndex, .addForeignKey, .dropForeignKey, .addKey, .dropKey,
-                 .addCheck, .dropCheck, .renameConstraint: continue
+                 .addCheck, .dropCheck, .renameConstraint, .rebuildTable: continue
             }
             let name = ChangedName(table: table, column: column)
             if !found.contains(name) { found.append(name) }

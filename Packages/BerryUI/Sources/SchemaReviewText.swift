@@ -106,6 +106,37 @@ enum SchemaReviewText {
         return texts.map { SchemaNote(mark: .measured, text: $0) }
     }
 
+    /// What is done around a statement that belongs to the copy of a SQLite
+    /// table.
+    static func copying(in statement: PlannedStatement, bundle: Bundle = berryModuleBundle) -> [SchemaNote] {
+        guard copiesTable([statement]) else { return [] }
+        let sql = statement.sql
+        var text: String?
+        if sql.hasPrefix("PRAGMA foreign_key_check") {
+            text = String(localized: "If a row would lose the row it refers to, everything is undone.", bundle: bundle)
+        } else if sql.hasPrefix("PRAGMA ") {
+            text = String(localized: "Only for this change. The setting is put back afterwards, also when the change fails.", bundle: bundle)
+        } else if isCopy(statement) {
+            text = String(localized: "If the copy doesn't have the same number of rows, everything is undone.", bundle: bundle)
+        }
+        return text.map { [SchemaNote(mark: .measured, text: $0)] } ?? []
+    }
+
+    static func copiesTable(_ statements: [PlannedStatement]) -> Bool {
+        statements.contains { $0.changes.contains { if case .rebuildTable = $0 { true } else { false } } }
+    }
+
+    private static func isCopy(_ statement: PlannedStatement) -> Bool {
+        copiesTable([statement]) && statement.sql.hasPrefix("INSERT OR ABORT")
+    }
+
+    /// How far a run is that can be stopped.
+    static func step(_ position: Int, of statements: [PlannedStatement], bundle: Bundle = berryModuleBundle) -> String {
+        let text = String(localized: "Step \(position + 1) of \(statements.count)", bundle: bundle)
+        guard statements.indices.contains(position), isCopy(statements[position]) else { return text }
+        return text + " · " + String(localized: "Copying the rows…", bundle: bundle)
+    }
+
     /// The names that stop working with the statement.
     static func oldNames(in statement: PlannedStatement, bundle: Bundle = berryModuleBundle) -> [SchemaNote] {
         guard !statement.sql.hasPrefix("PRAGMA ") else { return [] }
@@ -135,7 +166,7 @@ enum SchemaReviewText {
     /// so that is said too.
     static func facts(
         _ facts: SchemaFacts, of tables: [TableRef], on server: SchemaServer, ddl: TransactionDialect.DDLBehavior,
-        bundle: Bundle = berryModuleBundle
+        copiesTable: Bool = false, bundle: Bundle = berryModuleBundle
     ) -> [SchemaNote] {
         let engine = server.engine
         var notes: [SchemaNote] = []
@@ -155,6 +186,11 @@ enum SchemaReviewText {
             } else {
                 notes.append(SchemaNote(mark: .notChecked, text: String(localized: "Whether this server has replicas was not read.", bundle: bundle)))
             }
+        }
+        if engine == .sqlite {
+            notes.append(SchemaNote(mark: .measured, text: copiesTable
+                ? String(localized: "The table is copied, and the copy takes its place.", bundle: bundle)
+                : String(localized: "The table is changed where it is and not copied.", bundle: bundle)))
         }
         if let text = undone(ddl, bundle) { notes.append(SchemaNote(mark: .measured, text: text)) }
         notes.append(SchemaNote(

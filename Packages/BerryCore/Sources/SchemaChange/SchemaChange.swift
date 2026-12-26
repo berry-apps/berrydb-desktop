@@ -119,6 +119,8 @@ public enum SchemaChange: Sendable, Hashable {
     case dropCheck(TableRef, CheckSpec)
     /// Of a unique constraint or a check.
     case renameConstraint(TableRef, from: String, to: String)
+    /// On SQLite: a copy with another definition takes the table's place.
+    case rebuildTable(TableRef, TableRebuild)
 
     public var table: TableRef {
         switch self {
@@ -128,7 +130,7 @@ public enum SchemaChange: Sendable, Hashable {
              .createIndex(let table, _), .dropIndex(let table, _), .renameIndex(let table, _, _),
              .addForeignKey(let table, _), .dropForeignKey(let table, _),
              .addKey(let table, _), .dropKey(let table, _), .addCheck(let table, _), .dropCheck(let table, _),
-             .renameConstraint(let table, _, _):
+             .renameConstraint(let table, _, _), .rebuildTable(let table, _):
             table
         }
     }
@@ -155,6 +157,7 @@ public enum SchemaChange: Sendable, Hashable {
         case .addCheck(let table, let check): .dropCheck(table, check)
         case .dropCheck(let table, let check): .addCheck(table, check)
         case .renameConstraint(let table, let from, let to): .renameConstraint(table, from: to, to: from)
+        case .rebuildTable(let table, let rebuild): .rebuildTable(table, rebuild.inverse)
         }
     }
 }
@@ -204,6 +207,8 @@ public enum ChangeRisk: Sendable, Hashable {
     case valuesReplaced(column: String)
     /// Every value is kept, and the server writes the whole table again.
     case tableRewritten
+    /// The table is removed and a copy of it takes its place.
+    case tableCopied
     /// PostgreSQL: the sequence that numbers a widened column is not widened
     /// with it, and can end where the old type did
     /// (https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-SERIAL).

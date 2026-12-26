@@ -102,7 +102,7 @@ extension SchemaServer {
             let addsKey = statement.changes.contains { if case .addKey = $0 { true } else { false } }
             for change in statement.changes {
                 if engine == .mysql, addsKey, case .dropKey = change { continue }
-                guard let table = names.table(change.table), !Self.isSetting(statement) else { continue }
+                guard let table = names.table(of: change), !Self.isSetting(statement) else { continue }
                 let next = self.cost(of: change, in: statement.sql, storage: storage[table]?.lowercased())
                 cost = cost?.joined(with: next) ?? next
             }
@@ -128,7 +128,7 @@ extension SchemaServer {
         let names = NamesBefore(changes)
         var found: [TableRef] = []
         for change in changes {
-            if let table = names.table(change.table), !found.contains(table) { found.append(table) }
+            if let table = names.table(of: change), !found.contains(table) { found.append(table) }
         }
         return found
     }
@@ -149,7 +149,7 @@ extension SchemaServer {
         case .sqlserver:
             return isAtLeast(11) ? Self.sqlServer(change, in: sql) : .unknown
         case .sqlite:
-            return Self.sqlite(change, journal: storage)
+            return Self.sqlite(change, in: sql, journal: storage)
         case .libsql, nil:
             return .unknown
         }
@@ -174,6 +174,7 @@ extension SchemaServer {
         case .alterColumn(_, let old, let new): StatementCost(blocked: .everything, work: postgresWork(from: old, to: new))
         case .createIndex, .addForeignKey: StatementCost(blocked: .writes, work: .readsRows)
         case .renameIndex: StatementCost(blocked: .nothing, work: .definition)
+        case .rebuildTable: .unknown
         }
     }
 
@@ -228,7 +229,7 @@ extension SchemaServer {
         case .dropKey(_, let key):
             return key.isPrimary ? StatementCost(blocked: .writes, work: .writesRows) : StatementCost(blocked: .nothing, work: .definition)
         // The page has no line on checks.
-        case .addCheck, .dropCheck, .renameConstraint: return .unknown
+        case .addCheck, .dropCheck, .renameConstraint, .rebuildTable: return .unknown
         }
     }
 
@@ -248,7 +249,7 @@ extension SchemaServer {
         case .alterColumn(_, let old, let new): return Self.innoDB(from: old, to: new, copying: copying)
         case .createIndex: return StatementCost(blocked: .nothing, work: .readsRows)
         case .addForeignKey: return StatementCost(blocked: copying, work: .writesRows)
-        case .addKey, .dropKey, .addCheck, .dropCheck, .renameConstraint: return .unknown
+        case .addKey, .dropKey, .addCheck, .dropCheck, .renameConstraint, .rebuildTable: return .unknown
         }
     }
 
@@ -280,7 +281,7 @@ extension SchemaServer {
     private static func sqlServer(_ change: SchemaChange, in sql: String) -> StatementCost {
         switch change {
         case .createTable: StatementCost(blocked: .nothing, work: .definition)
-        case .renameTable, .renameColumn, .renameIndex, .renameConstraint: .unknown
+        case .renameTable, .renameColumn, .renameIndex, .renameConstraint, .rebuildTable: .unknown
         case .dropForeignKey, .dropCheck: StatementCost(blocked: .everything, work: .definition)
         // A clustered index leaves its rows to be written elsewhere.
         case .dropTable, .dropIndex, .dropKey: StatementCost(blocked: .everything, work: nil)
@@ -304,7 +305,7 @@ extension SchemaServer {
     /// (https://www.sqlite.org/wal.html), in the other modes the file is
     /// taken from them too while it is written
     /// (https://www.sqlite.org/lockingv3.html).
-    private static func sqlite(_ change: SchemaChange, journal: String?) -> StatementCost {
+    private static func sqlite(_ change: SchemaChange, in sql: String, journal: String?) -> StatementCost {
         let blocked: StatementCost.Blocked? = switch journal {
         case nil: nil
         case "wal": .writes
@@ -314,9 +315,21 @@ extension SchemaServer {
         case .createTable, .renameTable, .addColumn, .renameColumn, .dropIndex, .renameIndex: .definition
         case .dropColumn: .writesRows
         case .createIndex: .readsRows
-        case .dropTable, .alterColumn, .addForeignKey, .dropForeignKey, .addKey, .dropKey, .addCheck, .dropCheck, .renameConstraint: nil
+        // Refusing NULL is a check of every row, and taking it changes the
+        // text of the table alone.
+        case .alterColumn(_, _, let new): new.isNullable ? .definition : .readsRows
+        case .rebuildTable: rebuildWork(sql)
+        case .dropTable, .addForeignKey, .dropForeignKey, .addKey, .dropKey, .addCheck, .dropCheck, .renameConstraint: nil
         }
         return StatementCost(blocked: blocked, work: work)
+    }
+
+    /// Of one of the statements that copy a table and replace it.
+    private static func rebuildWork(_ sql: String) -> StatementCost.Work? {
+        if sql.hasPrefix(TableRebuild.copies) { return .writesRows }
+        if sql.hasPrefix("CREATE INDEX") || sql.hasPrefix("CREATE UNIQUE INDEX") { return .readsRows }
+        // The pages of the old table are put on the list of free ones.
+        return sql.hasPrefix("DROP TABLE") ? nil : .definition
     }
 }
 
@@ -343,12 +356,42 @@ struct NamesBefore {
                 if old.type != new.type { changed[table, default: []].insert(new.name) }
             case .dropTable, .dropColumn, .createIndex, .dropIndex, .renameIndex, .addForeignKey, .dropForeignKey, .addKey, .dropKey,
                  .addCheck, .dropCheck, .renameConstraint: break
+            case .rebuildTable: break
+            }
+        }
+        // A copy is made before the renames and named by what is there then.
+        for case .rebuildTable(let before, let rebuild) in changes {
+            let table = tables.first { $0.value == before }?.key ?? before
+            for case .alterColumn(_, let old, let new) in rebuild.changes where old.type != new.type {
+                let name = columns[table]?.first { $0.value == new.name }?.key ?? new.name
+                changed[table, default: []].insert(name)
             }
         }
     }
 
+    /// For what the copies of tables themselves do, which run while every
+    /// table and column still has its old name.
+    static func copying(_ changes: [SchemaChange]) -> NamesBefore {
+        NamesBefore(changes.flatMap { change -> [SchemaChange] in
+            if case .rebuildTable(_, let rebuild) = change { rebuild.changes } else { [] }
+        })
+    }
+
     /// Nil for a table that is not there before.
     func table(_ table: TableRef) -> TableRef? { created.contains(table) ? nil : tables[table] ?? table }
+
+    /// The table a change is about. What is removed or copied goes before the
+    /// tables are renamed, so its name can be one that another table takes.
+    func table(of change: SchemaChange) -> TableRef? {
+        switch change {
+        case .renameTable, .dropTable, .dropColumn, .dropIndex, .dropForeignKey, .dropKey, .dropCheck, .rebuildTable:
+            if tables.values.contains(change.table) { return change.table }
+        case .createTable, .addColumn, .renameColumn, .alterColumn, .createIndex, .renameIndex, .addForeignKey, .addKey, .addCheck,
+             .renameConstraint:
+            break
+        }
+        return table(change.table)
+    }
 
     /// Nil for a column that is not there before, or holds other values than
     /// it will.

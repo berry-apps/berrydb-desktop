@@ -14,6 +14,9 @@ public struct SchemaDesign: Sendable, Equatable {
 /// a step is done for all of them before the next begins, since a change of
 /// one can need a change of another: a new key needs the index it refers to.
 struct TableChanges {
+    /// Before everything else and by the names from before the edit. The
+    /// text of a table can only be read before other statements change it.
+    var rebuilt: [SchemaChange] = []
     var droppedKeys: [SchemaChange] = []
     var droppedIndexes: [SchemaChange] = []
     var droppedColumns: [SchemaChange] = []

@@ -345,3 +345,9 @@ extension SQLiteIntrospector: TableRulesReading {
         try await SQLiteRules(dialect: dialect) { [connection] in try await connection.queryAll($0) }.rules(of: refs)
     }
 }
+
+extension SQLiteIntrospector: TableSourceReading {
+    package func tableSource(of ref: TableRef) async throws -> SQLiteTableSource? {
+        try await SQLiteTableSourceReader(dialect: dialect) { [connection] in try await connection.queryAll($0) }.source(of: ref.name)
+    }
+}

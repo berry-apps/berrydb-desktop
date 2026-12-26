@@ -3247,3 +3247,27 @@
 /* What a removed column loses */
 "Once it is committed, only a backup brings back the values of \"%@\"." = "Once it is committed, only a backup brings back the values of \"%@\".";
 "Indexes, checks and other objects that go with it and have to be made again by hand: %lld." = "Indexes, checks and other objects that go with it and have to be made again by hand: %lld.";
+
+/* Copying a SQLite table */
+"SQLite would have to copy the table for this change. This is a virtual table or a part of one, which can't be copied." = "SQLite would have to copy the table for this change. This is a virtual table or a part of one, which can't be copied.";
+"SQLite would have to copy the table for this change. BerryDB can't read the whole definition of this table, so the copy could lose a part of it." = "SQLite would have to copy the table for this change. BerryDB can't read the whole definition of this table, so the copy could lose a part of it.";
+"SQLite would have to copy the table for this change. A temporary table, view or trigger of this connection belongs to it or has its name. Remove that first." = "SQLite would have to copy the table for this change. A temporary table, view or trigger of this connection belongs to it or has its name. Remove that first.";
+"SQLite numbers new rows with column \"%@\" because it is the INTEGER PRIMARY KEY. After this change it would stop." = "SQLite numbers new rows with column \"%@\" because it is the INTEGER PRIMARY KEY. After this change it would stop.";
+"Column \"%@\" is new here, and a key can't use it in the same step. Apply the new column first, then the key." = "Column \"%@\" is new here, and a key can't use it in the same step. Apply the new column first, then the key.";
+"Names of \"%@\" change places in the same step, so the foreign key on \"%@\" could lead to the wrong one. Apply the new names first, then the key." = "Names of \"%1$@\" change places in the same step, so the foreign key on \"%2$@\" could lead to the wrong one. Apply the new names first, then the key.";
+"SQLite can't make this change in the table itself. The table is made again under another name, its rows are copied, and the copy takes its place. All of it is one transaction: if a step fails or you stop it, the table is as it was. Make a backup first." = "SQLite can't make this change in the table itself. The table is made again under another name, its rows are copied, and the copy takes its place. All of it is one transaction: if a step fails or you stop it, the table is as it was. Make a backup first.";
+"SQLite converts the values of a changed column where the new type prefers another kind, without an error. Text such as 0123 becomes the number 123, and text that is no number stays text." = "SQLite converts the values of a changed column where the new type prefers another kind, without an error. Text such as 0123 becomes the number 123, and text that is no number stays text.";
+"A transaction is open, and SQLite can't replace a table inside it. Commit it or roll it back first. Nothing was changed." = "A transaction is open, and SQLite can't replace a table inside it. Commit it or roll it back first. Nothing was changed.";
+"SQLite did not take the setting %@, without which other tables could lose rows. Nothing was changed." = "SQLite did not take the setting %@, without which other tables could lose rows. Nothing was changed.";
+"Another program is using the file. Nothing was changed. Close it there and try again." = "Another program is using the file. Nothing was changed. Close it there and try again.";
+"Column \"%@\" of \"%@\" is to refuse NULL, and there are rows that hold NULL in it. Give them a value first. Nothing was changed." = "Column \"%1$@\" of \"%2$@\" is to refuse NULL, and there are rows that hold NULL in it. Give them a value first. Nothing was changed.";
+"The copy of \"%@\" has %lld rows instead of %lld, so it was discarded. Nothing was changed." = "The copy of \"%1$@\" has %2$lld rows instead of %3$lld, so it was discarded. Nothing was changed.";
+"Rows of \"%@\" that would refer to a missing row of \"%@\": %lld. Nothing was changed." = "Rows of \"%1$@\" that would refer to a missing row of \"%2$@\": %3$lld. Nothing was changed.";
+"If a row would lose the row it refers to, everything is undone." = "If a row would lose the row it refers to, everything is undone.";
+"Only for this change. The setting is put back afterwards, also when the change fails." = "Only for this change. The setting is put back afterwards, also when the change fails.";
+"If the copy doesn't have the same number of rows, everything is undone." = "If the copy doesn't have the same number of rows, everything is undone.";
+"Step %lld of %lld" = "Step %1$lld of %2$lld";
+"Copying the rows…" = "Copying the rows…";
+"The table is copied, and the copy takes its place." = "The table is copied, and the copy takes its place.";
+"The table is changed where it is and not copied." = "The table is changed where it is and not copied.";
+"Undoes what has run and leaves the table as it was." = "Undoes what has run and leaves the table as it was.";

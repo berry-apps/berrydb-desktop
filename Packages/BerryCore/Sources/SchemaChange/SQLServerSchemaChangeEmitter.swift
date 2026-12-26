@@ -52,6 +52,8 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
         case .renameConstraint(let ref, let from, let to):
             // A constraint is an object of the schema, not of its table.
             return rename(dialect.qualifiedName(of: TableRef(database: ref.database, name: from)), to: to, kind: "OBJECT")
+        case .rebuildTable:
+            throw SchemaChangeNotExpressible(change: change)
         }
     }
 

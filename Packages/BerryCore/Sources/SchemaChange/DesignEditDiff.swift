@@ -8,7 +8,7 @@ import Foundation
 /// keeps. Matched by name, a renamed column would read as one column removed
 /// and another added, and its values would be deleted.
 public enum DesignEditDiff {
-    /// `driver` decides which edits are blocked: SQLite adds no foreign key
+    /// `driver` decides which edits are blocked: libSQL adds no foreign key
     /// to an existing table, for example.
     public static func plan(original: TableDesign, edited: TableDesign, driver: DriverID) -> SchemaChangePlan {
         var edited = edited
@@ -42,7 +42,8 @@ public enum DesignEditDiff {
         parts += creations(of: new, beside: Set(existing.map { $1.plainRef }), driver: driver, names: names)
         let renames = tableRenames(existing.filter { !$1.name.isBlank && $0.name != $1.name })
         func all(_ step: KeyPath<TableChanges, [SchemaChange]>) -> [SchemaChange] { parts.flatMap { $0[keyPath: step] } }
-        var changes = all(\.droppedKeys) + all(\.droppedIndexes) + all(\.droppedColumns)
+        var changes = all(\.rebuilt)
+        changes += all(\.droppedKeys) + all(\.droppedIndexes) + all(\.droppedColumns)
         changes += renames.changes + all(\.renamedParts) + all(\.alteredColumns)
         changes += all(\.created) + all(\.addedColumns) + all(\.createdIndexes) + all(\.addedKeys)
         return SchemaChangePlan(
@@ -181,6 +182,9 @@ private struct Comparison {
     private let finalNames: [UUID: String]
     private var blocked: [BlockedEdit] = []
     private var converted: Set<String> = []
+    /// Takes the edits that SQLite has no statement for. Nil on every other
+    /// engine and for a table that cannot be copied.
+    private var rebuild: SQLiteRebuild?
 
     init(original: TableDesign, edited: TableDesign, driver: DriverID, names: DesignNames) {
         self.names = names
@@ -194,6 +198,7 @@ private struct Comparison {
         var names = editedNames.byID
         for (id, name) in originalNames.byID where names[id]?.isBlank == true { names[id] = name }
         finalNames = names
+        rebuild = driver == .sqlite ? SQLiteRebuild(original) : nil
     }
 
     mutating func changes() -> TableChanges {
@@ -208,13 +213,18 @@ private struct Comparison {
         let primaryKey = constraints.primaryKey()
         let checks = constraints.checks()
         blocked += primaryKey.blocked + checks.blocked
+        rebuild?.changePrimaryKey(to: edited)
+        let copied = rebuild?.finish(renamed: renamedTable) ?? ([], [])
+        blocked += rebuild?.blocked ?? []
+        converted.formUnion(rebuild?.converted ?? [])
         // MySQL drops and adds the primary key in one statement, or the table
         // would be without one when the server refuses the new one.
         let isOneStatement = driver == .mysql && !primaryKey.added.isEmpty
         return TableChanges(
-            droppedKeys: keys.dropped + checks.dropped, droppedIndexes: indexes.dropped + (isOneStatement ? [] : primaryKey.dropped),
+            rebuilt: copied.rebuilt, droppedKeys: keys.dropped + checks.dropped,
+            droppedIndexes: indexes.dropped + (isOneStatement ? [] : primaryKey.dropped),
             droppedColumns: columns.dropped, renamedParts: indexes.renamed + columns.renamed + checks.renamed,
-            alteredColumns: columns.altered, addedColumns: columns.added,
+            alteredColumns: columns.altered + copied.altered, addedColumns: columns.added,
             createdIndexes: (isOneStatement ? primaryKey.dropped : []) + primaryKey.added + indexes.created + checks.added,
             addedKeys: keys.added, blocked: blocked, rebuiltIndexes: indexes.rebuilt, convertedColumns: converted,
             columnUses: usesOfRemovedColumns(besides: indexes.dropped + primaryKey.dropped + checks.dropped)
@@ -230,8 +240,10 @@ private struct Comparison {
     /// Whether the flags of the columns can become another primary key.
     private var changesPrimaryKey: Bool { original.keys != nil && driver.changesConstraints }
     private var primaryKeyObstacle: BlockedEdit.Reason {
-        driver.changesConstraints ? .keyUnread : .primaryKeyChanged
+        driver.changesConstraints ? .keyUnread : rebuildObstacle ?? .primaryKeyChanged
     }
+    /// Why the table cannot be copied, where that is how it would change.
+    private var rebuildObstacle: BlockedEdit.Reason? { driver == .sqlite ? original.rebuildSource?.obstacle?.reason : nil }
 
     private mutating func block(_ subject: BlockedEdit.Subject, _ name: String, _ reason: BlockedEdit.Reason) {
         blocked.append(BlockedEdit(subject: subject, name: name, reason: reason))
@@ -252,7 +264,7 @@ private struct Comparison {
                 if column.name.isBlank {
                     block(subject, "", .incomplete)
                 } else if column.isPrimaryKey, !changesPrimaryKey {
-                    block(subject, column.name, primaryKeyObstacle)
+                    block(subject, column.name, rebuild == nil ? primaryKeyObstacle : .usesNewColumn(column.name))
                 } else {
                     // The key is a change of its own.
                     var spec = ColumnSpec(column)
@@ -271,7 +283,9 @@ private struct Comparison {
             if !column.name.isBlank, column.name != before.name, !isRenamedWithIt {
                 renames.append(Rename(id: column.id, from: before.name, to: column.name))
             }
-            if column.isPrimaryKey != before.isPrimaryKey, !changesPrimaryKey { block(subject, before.name, primaryKeyObstacle) }
+            if column.isPrimaryKey != before.isPrimaryKey, !changesPrimaryKey, rebuild == nil {
+                block(subject, before.name, primaryKeyObstacle)
+            }
         }
         // A generated column goes before those it is computed from, which the
         // server keeps as long as it is there.
@@ -297,11 +311,25 @@ private struct Comparison {
         var old = ColumnSpec(before)
         var new = ColumnSpec(column)
         // No engine takes NULL in a primary key, and SQL Server refuses the
-        // key for a column that allows it.
-        if column.isPrimaryKey, !before.isPrimaryKey, changesPrimaryKey { new.isNullable = false }
+        // key for a column that allows it. SQLite takes one unless the column
+        // says NOT NULL, and then finds no row by it
+        // (https://www.sqlite.org/lang_createtable.html#primkeyconst).
+        if column.isPrimaryKey, !before.isPrimaryKey, changesPrimaryKey || rebuild != nil { new.isNullable = false }
         let isRetyped = old.type != new.type
         guard isRetyped || old.isNullable != new.isNullable || old.defaultValue != new.defaultValue else { return nil }
         let subject = BlockedEdit.Subject.column(column.id)
+        if rebuild != nil {
+            if new.type.isBlank, isRetyped { block(subject, before.name, .typeMissing) }
+            guard !new.name.isBlank, !new.type.isBlank || !isRetyped else { return nil }
+            let finalName = new.name
+            new.name = old.name
+            rebuild?.columns.append(.init(subject: subject, old: old, new: new, finalName: finalName))
+            return nil
+        }
+        if let obstacle = rebuildObstacle {
+            block(subject, before.name, obstacle)
+            return nil
+        }
         if driver == .sqlite || driver == .libsql {
             if isRetyped { block(subject, before.name, .typeChanged) }
             if old.isNullable != new.isNullable { block(subject, before.name, .nullabilityChanged) }
@@ -562,6 +590,8 @@ private struct Comparison {
     private mutating func compareForeignKeys() -> (dropped: [SchemaChange], added: [SchemaChange]) {
         let originals = Dictionary(original.foreignKeys.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let isFixed = driver == .sqlite || driver == .libsql
+        let copyObstacle = rebuildObstacle
+        let changeObstacle: BlockedEdit.Reason = copyObstacle ?? .foreignKeyChanged
         var replaced: [SchemaChange] = []
         var added: [SchemaChange] = []
         for key in edited.foreignKeys {
@@ -588,12 +618,14 @@ private struct Comparison {
                 let hasSameRules = key.onDelete == before.onDelete && key.onUpdate == before.onUpdate
                 if leadsToTheSame, hasSameRules, columns == before.pairs.map({ originalReference($0.column) }) { continue }
             }
-            if let before, let reason = isFixed ? .foreignKeyChanged : Self.obstacle(toReplacing: before) {
+            if rebuild != nil {
+                rebuildKey(key, before: before, columns: columns, target: target, isOwn: isOwn)
+            } else if let before, let reason = isFixed ? changeObstacle : Self.obstacle(toReplacing: before) {
                 block(subject, before.title, reason)
             } else if !key.isComplete {
                 block(subject, before?.title ?? key.title, .incomplete)
             } else if before == nil, isFixed {
-                block(subject, key.title, .foreignKeyAdded)
+                block(subject, key.title, copyObstacle ?? .foreignKeyAdded)
             } else {
                 if let before { replaced.append(.dropForeignKey(table, ForeignKeySpec(before))) }
                 var spec = ForeignKeySpec(key)
@@ -605,8 +637,10 @@ private struct Comparison {
         let kept = Set(edited.foreignKeys.map(\.id))
         var removed: [SchemaChange] = []
         for key in original.foreignKeys where !kept.contains(key.id) {
-            if isFixed {
-                block(.foreignKey(key.id), key.title, .foreignKeyRemoved)
+            if rebuild != nil {
+                rebuild?.removeForeignKey(key)
+            } else if isFixed {
+                block(.foreignKey(key.id), key.title, copyObstacle ?? .foreignKeyRemoved)
             } else if key.isUnread {
                 block(.foreignKey(key.id), key.title, .foreignKeyUnread)
             } else {
@@ -614,6 +648,47 @@ private struct Comparison {
             }
         }
         return (replaced + removed, added)
+    }
+
+    /// SQLite: writes a new or changed key into the copy of the table, by the
+    /// names that tables and columns have before the renames, which then
+    /// change them here too.
+    private mutating func rebuildKey(
+        _ key: ForeignKeyDesign, before: ForeignKeyDesign?, columns: [ColumnReference], target: [ColumnReference], isOwn: Bool
+    ) {
+        let subject = BlockedEdit.Subject.foreignKey(key.id)
+        let title = before?.title ?? key.title
+        guard key.isComplete else { return block(subject, title, .incomplete) }
+        let own = columns.compactMap { nameNow($0) }
+        var parents = key.pairs.map(\.referencedColumn)
+        if isOwn { parents = target.compactMap { nameNow($0) } }
+        guard own.count == columns.count, parents.count == target.count else {
+            let new = (columns + target).first { nameNow($0) == nil }
+            return block(subject, title, .usesNewColumn(new.map { finalName($0) } ?? ""))
+        }
+        var spec = ForeignKeySpec(key)
+        spec.pairs = zip(own, parents).map { .init(column: $0, referencedColumn: $1) }
+        if isOwn {
+            spec.referencedTable = original.name
+        } else {
+            // What the renames make of the names has to be what is meant.
+            let schema = referencedSchema(key)
+            let meant = referencedTable(key, before: before)
+            let parent = TableRef(database: schema, name: meant)
+            let becomes = parents.map { names.column($0, of: parent, isKept: true).name }
+            guard names.after(key.referencedTable, in: schema, isKept: true) == meant, becomes == target.map({ finalName($0) }) else {
+                return block(subject, title, .usesTakenName(meant))
+            }
+        }
+        rebuild?.addForeignKey(spec, for: key, replacing: before)
+    }
+
+    /// The name from before the edit; nil for a column it adds.
+    private func nameNow(_ reference: ColumnReference) -> String? {
+        switch reference {
+        case .column(let id): originalNames.byID[id]
+        case .removed(let name), .unknown(let name): name
+        }
     }
 
     private func references(_ names: [String], before: [String]?) -> [ColumnReference] {

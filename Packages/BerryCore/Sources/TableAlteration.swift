@@ -67,8 +67,14 @@ public struct TableAlteration: Sendable {
     /// from `original`, and a column added or renamed since could be the one
     /// they drop. The tables are read after the approval, which can stay on
     /// screen for minutes.
+    ///
+    /// A plan that makes a table again throws a `TableRebuildError` for what
+    /// SQLite itself does not refuse. `onStep` gets the position of each of
+    /// its statements before it runs.
     @discardableResult
-    public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
+    public func apply(
+        on session: Session, authorization: WriteAuthorization? = nil, onStep: (@Sendable (Int) async -> Void)? = nil
+    ) async throws -> Int {
         let blocked = plan.blocked
         guard blocked.isEmpty else { throw BlockedEditsError(edits: blocked) }
         let session = session.requiring(database: edited.tables.first?.catalog)
@@ -76,14 +82,28 @@ public struct TableAlteration: Sendable {
         let sqls = planned.map(\.sql)
         guard !sqls.isEmpty else { return 0 }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
+        let copied = Set(planned.flatMap(\.changes).compactMap { change -> TableRef? in
+            if case .rebuildTable(let table, _) = change { table } else { nil }
+        })
+        let isSQLite = driver == .sqlite
+        let check: @Sendable () async throws -> Void = { [original] in
+            for table in original.tables {
+                let current = try await TableDesign.load(table.ref, from: session.introspector)
+                guard current.hasSameDefinition(as: table) else { throw TableChangedError(table: table.ref) }
+                // A copy is made from the texts of the table, its indexes and
+                // its triggers, so all of them have to be the same.
+                guard !copied.contains(table.plainRef) || current.rebuildSource == table.rebuildSource else {
+                    throw TableChangedError(table: table.ref)
+                }
+            }
+            if isSQLite { try await Self.refuseNulls(for: planned, on: session) }
+        }
+        if !copied.isEmpty {
+            return try await SQLiteRebuildRun(session: session, planned: planned, approval: approval, check: check, onStep: onStep).run()
+        }
         let legacyRename = await legacyRenameSetting(for: planned, on: session)
         do {
-            let count = try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: { [original] in
-                for table in original.tables {
-                    let current = try await TableDesign.load(table.ref, from: session.introspector)
-                    guard current.hasSameDefinition(as: table) else { throw TableChangedError(table: table.ref) }
-                }
-            })
+            let count = try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: check)
             await restore(legacyRename, on: session)
             return count
         } catch {

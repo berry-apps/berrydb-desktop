@@ -53,6 +53,8 @@ final class SchemaReviewDetails {
         requirements = server.requirements(of: statements, dialect: dialect)
     }
 
+    var copiesTable: Bool { SchemaReviewText.copiesTable(statements) }
+
     /// Whether there is anything the rows could be asked.
     var canCheck: Bool { requirements.contains { !$0.isEmpty } }
 
@@ -111,7 +113,9 @@ final class SchemaReviewDetails {
         for requirement in requirements[index] {
             notes.append(SchemaReviewText.note(of: requirement, result: results[requirement]))
         }
-        return notes + SchemaReviewText.oldNames(in: statements[index]) + SchemaReviewText.losses(in: statements[index])
+        let statement = statements[index]
+        notes += SchemaReviewText.copying(in: statement)
+        return notes + SchemaReviewText.oldNames(in: statement) + SchemaReviewText.losses(in: statement)
     }
 }
 

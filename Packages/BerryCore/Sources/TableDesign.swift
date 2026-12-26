@@ -171,6 +171,9 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
     /// designer. Nil when the server did not give it. An edit leaves it as it
     /// is.
     public var dependents: [ColumnDependent]? = []
+    /// What making the table again takes, for a table of a SQLite file. An
+    /// edit leaves it as it is.
+    package var rebuildSource: SQLiteTableSource?
 
     public init(
         name: String = "",
@@ -248,6 +251,9 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
             }
             let listed = try await orNil { try await reader.columnDependents(of: ref) } ?? nil
             design.dependents = listed ?? rules?.dependents(of: design.columns.map(\.name))
+        }
+        if let reader = introspector as? any TableSourceReading {
+            design.rebuildSource = try await orNil { try await reader.tableSource(of: ref) } ?? nil
         }
         return design
     }

@@ -2973,7 +2973,7 @@ public final class WorkspaceViewModel {
         let bound = session.requiring(database: database)
         return ReviewChangesSheetModel(
             statements: statements, notes: notes, changesSchema: true, details: schemaReviewDetails(of: statements, on: bound),
-            session: bound, keepsPart: { outcome.isPartial }
+            session: bound, keepsPart: { outcome.isPartial }, step: { outcome.step }
         ) { [weak self] authorization in
             guard self?.session?.id == session.id else { return L("No connection") }
             if let error = await apply(authorization) { return error }
@@ -3051,7 +3051,10 @@ public final class WorkspaceViewModel {
         guard let session else { return L("No connection") }
         let catalog = alteration.edited.tables.first?.catalog
         do {
-            try await alteration.apply(on: session, authorization: authorization)
+            outcome?.step = nil
+            try await alteration.apply(on: session, authorization: authorization) { step in
+                await MainActor.run { outcome?.step = step }
+            }
             followRenames(among: alteration.plan.changes, in: catalog)
             if alteration.original.tables.isEmpty {
                 try await refreshObjects(harvestReason: .ownDDL)
@@ -5812,9 +5815,13 @@ extension Notification.Name {
     public static let berryDBOpenSQLFile = Notification.Name("BerryDBOpenSQLFile")
 }
 
-/// What a run of schema statements left behind, for the sheet that shows them.
+/// How far a run of schema statements is and what it left behind, for the
+/// sheet that shows them.
 @MainActor
+@Observable
 private final class SchemaRunOutcome {
     /// A statement failed and those before it stay applied.
     var isPartial = false
+    /// The position of the statement that runs, where that is reported.
+    var step: Int?
 }

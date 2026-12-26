@@ -152,10 +152,21 @@ struct ReviewChangesSheet: View {
                     Text(BufferStatusBar.pendingText(count: progress.total, progress: progress))
                         .foregroundStyle(.secondary)
                 }
-                Button(model.isPartlyApplied ? L("Close") : L("Cancel")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(model.isCommitting)
-                    .accessibilityHint(L("Runs nothing and keeps the changes."))
+                if let step = model.stepText {
+                    Text(verbatim: step).foregroundStyle(.secondary).monospacedDigit()
+                }
+                if model.canStop {
+                    Button(L("Stop")) { model.stop() }
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(model.isStopping)
+                        .help(L("Undoes what has run and leaves the table as it was."))
+                        .accessibilityHint(L("Undoes what has run and leaves the table as it was."))
+                } else {
+                    Button(model.isPartlyApplied ? L("Close") : L("Cancel")) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(model.isCommitting)
+                        .accessibilityHint(L("Runs nothing and keeps the changes."))
+                }
                 Button { model.commit() } label: {
                     if model.isCommitting {
                         ProgressView().controlSize(.small)

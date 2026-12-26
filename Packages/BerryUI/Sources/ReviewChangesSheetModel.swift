@@ -41,7 +41,11 @@ final class ReviewChangesSheetModel: Identifiable {
     /// Some of the statements stay applied after the last Commit, so the same
     /// ones cannot run again.
     private(set) var isPartlyApplied = false
+    /// Stop was pressed, and what ran is being undone.
+    private(set) var isStopping = false
 
+    @ObservationIgnored private let step: @MainActor () -> Int?
+    @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private let savedSoFar: @MainActor () -> ApplyProgress?
     @ObservationIgnored private let keepsPart: @MainActor () -> Bool
     @ObservationIgnored private let run: Run
@@ -50,7 +54,8 @@ final class ReviewChangesSheetModel: Identifiable {
         statements: [PlannedStatement], notes: [Int: String] = [:], summary: String? = nil, explanation: String? = nil,
         changesSchema: Bool = false, details: SchemaReviewDetails? = nil, session: Session,
         progress: @escaping @MainActor () -> ApplyProgress? = { nil },
-        keepsPart: @escaping @MainActor () -> Bool = { false }, run: @escaping Run
+        keepsPart: @escaping @MainActor () -> Bool = { false }, step: @escaping @MainActor () -> Int? = { nil },
+        run: @escaping Run
     ) {
         self.statements = statements
         self.notes = notes
@@ -62,6 +67,7 @@ final class ReviewChangesSheetModel: Identifiable {
         level = QueryService.level(of: statements.map(\.sql), on: session)
         savedSoFar = progress
         self.keepsPart = keepsPart
+        self.step = step
         self.run = run
 
         var warnings = alterationWarnings(for: statements, driver: session.config.driver)
@@ -98,6 +104,22 @@ final class ReviewChangesSheetModel: Identifiable {
     /// How far a save without a transaction got.
     var progress: ApplyProgress? { isCommitting ? savedSoFar() : nil }
 
+    /// Which statement runs now, where the run says so.
+    var stepText: String? {
+        guard isCommitting, let position = step() else { return nil }
+        return SchemaReviewText.step(position, of: statements)
+    }
+
+    /// Copying a large table takes long enough to change one's mind, and up
+    /// to its end nothing is permanent.
+    var canStop: Bool { isCommitting && SchemaReviewText.copiesTable(statements) }
+
+    func stop() {
+        guard canStop, !isStopping else { return }
+        isStopping = true
+        work?.cancel()
+    }
+
     var canCommit: Bool {
         guard !isCommitting, !isPartlyApplied, !statements.isEmpty else { return false }
         guard let expectedName else { return true }
@@ -118,7 +140,7 @@ final class ReviewChangesSheetModel: Identifiable {
         error = nil
         // A check reads the table that the statements are about to lock.
         details?.stop()
-        return Task {
+        let task = Task {
             if let authorization = await authorize() {
                 error = await run(authorization)
                 isPartlyApplied = keepsPart()
@@ -127,7 +149,10 @@ final class ReviewChangesSheetModel: Identifiable {
                 error = L("Not approved. Check what is asked and commit again.")
             }
             isCommitting = false
+            isStopping = false
         }
+        work = task
+        return task
     }
 
     private func authorize() async -> WriteAuthorization? {

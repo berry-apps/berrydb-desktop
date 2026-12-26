@@ -88,6 +88,8 @@ public enum TransactionScope {
         /// Joins an open transaction and opens none, for a statement that
         /// needs no transaction but must not break the user's.
         var joinsOnly = false
+        /// Opens the transaction in place of the dialect's own statement.
+        var begin: String?
         /// Asks a driver for the rows each statement of the body changed,
         /// where it does not say so by itself (`AffectedRowCounting`).
         var countsRows = false
@@ -359,7 +361,7 @@ public actor TransactionScopeRunner {
     // MARK: Opening and ending
 
     func open() async throws {
-        guard options.opensTransaction, session.supportsTransactions, let begin = transactions.begin else { return }
+        guard options.opensTransaction, session.supportsTransactions, let begin = options.begin ?? transactions.begin else { return }
         try Task.checkCancellation()
         let savepoint = "berrydb_apply_\(tracker.nextSavepointNumber(for: session.id))"
         let found = try await openTransaction(probedWith: savepoint)
