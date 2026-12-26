@@ -63,6 +63,29 @@ struct StatementParametersTests {
         #expect(StatementParameters.refusal(of: "EXECUTE p (:id)", driver: .postgres) == .statement(lead: "EXECUTE"))
     }
 
+    /// Statements that share a variable are sent as one text, and the table
+    /// can be made by any of them.
+    @Test(arguments: [
+        "DECLARE @d date = :d; SELECT * INTO #t FROM a WHERE day = @d",
+        "DECLARE @d date = :d; CREATE TABLE #t (day date); INSERT INTO #t VALUES (@d)",
+        "SELECT a, (SELECT 1) AS b INTO [#t] FROM a WHERE day = :d",
+    ])
+    func aTemporaryTableIsFoundInEveryPart(sql: String) {
+        #expect(StatementParameters.refusal(of: sql, driver: .sqlserver) == .temporaryTable)
+    }
+
+    /// `##t` belongs to the session, and OUTPUT writes to a table that is
+    /// there already.
+    @Test(arguments: [
+        "SELECT * INTO ##t FROM a WHERE day = :d",
+        "DELETE FROM a OUTPUT deleted.id INTO #t WHERE day = :d",
+        "INSERT INTO a (day) OUTPUT inserted.id INTO #t SELECT day FROM b WHERE day = :d",
+        "MERGE INTO #t USING a ON #t.id = a.id WHEN MATCHED THEN UPDATE SET day = :d;",
+    ])
+    func aTableThatStaysIsNoTemporaryOne(sql: String) {
+        #expect(StatementParameters.refusal(of: sql, driver: .sqlserver) == nil)
+    }
+
     @Test func eachEngineIsSentItsOwnPlaceholders() throws {
         let sql = "SELECT :a, :b::text, :a"
         let given = [text(":a", "x"), text(":b", "y"), text(":other", "z")]

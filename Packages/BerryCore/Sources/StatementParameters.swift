@@ -133,10 +133,11 @@ public enum StatementParameters {
     public static func refusal(of statement: String, driver: DriverID) -> Refusal? {
         guard !uses(in: statement, driver: driver).isEmpty else { return nil }
         guard let taking = leads[driver] else { return .engine }
-        let tokens = SQLLexer.lex(statement, driver: driver).statements.first?.tokens ?? []
-        let words = tokens.filter { $0.kind == .word }.map { $0.text(in: statement).uppercased() }
-        guard let lead = words.first, taking.contains(lead) else { return .statement(lead: words.first ?? "") }
-        if driver == .sqlserver, fillsTemporaryTable(tokens, in: statement) { return .temporaryTable }
+        let parts = SQLLexer.lex(statement, driver: driver).statements.map(\.tokens)
+        let lead = parts.first?.first { $0.kind == .word }?.text(in: statement).uppercased() ?? ""
+        guard taking.contains(lead) else { return .statement(lead: lead) }
+        // Statements that share a variable are sent as one text.
+        if driver == .sqlserver, parts.contains(where: { makesTemporaryTable($0, in: statement) }) { return .temporaryTable }
         return nil
     }
 
@@ -156,14 +157,29 @@ public enum StatementParameters {
         .sqlserver: common.subtracting(["EXPLAIN"]).union(["MERGE", "EXEC", "EXECUTE", "DECLARE", "IF", "WHILE", "PRINT"]),
     ]
 
-    private static func fillsTemporaryTable(_ tokens: [SQLToken], in text: String) -> Bool {
+    /// Whether a `CREATE TABLE` or a `SELECT … INTO` makes a `#table`. One
+    /// with two `#` stays until the session ends
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-transact-sql#temporary-tables),
+    /// and the `INTO` of an `OUTPUT` names a table that is there.
+    private static func makesTemporaryTable(_ tokens: [SQLToken], in text: String) -> Bool {
         let words = tokens.map { $0.text(in: text).uppercased() }
-        return zip(words.indices, words).contains { index, word in
-            guard word == "INTO", index + 1 < words.count, index > 0, words[index - 1] != "INSERT", words[index - 1] != "MERGE" else {
-                return false
+        var verb = ""
+        for (index, word) in words.enumerated() where tokens[index].kind == .word && tokens[index].depth == 0 {
+            switch word {
+            case "SELECT", "INSERT", "MERGE", "OUTPUT", "CREATE":
+                verb = word
+            case "INTO" where verb == "SELECT", "TABLE" where verb == "CREATE":
+                // The last part of a name such as `tempdb..#t`.
+                var last = index + 1
+                while last < words.count, words[last] == "." || (last + 1 < words.count && words[last + 1] == ".") { last += 1 }
+                guard last < words.count else { return false }
+                let name = words[last].drop { $0 == "[" || $0 == "\"" }
+                if name.hasPrefix("#"), !name.hasPrefix("##") { return true }
+            default:
+                break
             }
-            return words[index + 1].drop { $0 == "[" }.hasPrefix("#")
         }
+        return false
     }
 
     // MARK: - The statement as it is sent
