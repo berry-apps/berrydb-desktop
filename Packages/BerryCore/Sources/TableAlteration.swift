@@ -60,9 +60,7 @@ public struct TableAlteration: Sendable {
             }
         }
         let done = planned.prefix(applied).map(\.changes)
-        // A constraint that is only to be checked is there already.
-        let left = planned.dropFirst(applied).filter { if case .validation? = $0.online { false } else { true } }
-        let missing = Set(left.flatMap(\.changes).compactMap(label))
+        let missing = Set(planned.dropFirst(applied).flatMap(\.changes).compactMap(label))
         var lost: [SchemaChange] = []
         for (place, changes) in done.enumerated() {
             for change in changes {
@@ -188,17 +186,10 @@ public struct TableAlteration: Sendable {
         }
     }
 
-    /// `error` with the statements that bring back what was dropped, and with
-    /// what the failed step left behind.
-    private func explained(_ error: any Error, of steps: [PlannedStatement], on session: Session) async -> any Error {
-        var cause = error
-        var failed = 0
-        if var partial = error as? PartialApplyError {
-            failed = partial.applied.count
-            partial.restoring = (try? restoring(steps, applied: failed, dialect: session.dialect)) ?? []
-            cause = partial
-        }
-        guard steps.indices.contains(failed), !(error is TableChangedError), !(error is OpenTransactionRefusal) else { return cause }
+    /// `cause` with what the failed step left behind.
+    private func explained(_ cause: any Error, of steps: [PlannedStatement], on session: Session) async -> any Error {
+        let failed = (cause as? PartialApplyError)?.applied.count ?? 0
+        guard steps.indices.contains(failed), !(cause is TableChangedError), !(cause is OpenTransactionRefusal) else { return cause }
         let dialect = session.dialect
         switch steps[failed].online {
         case .concurrentIndex(let index):

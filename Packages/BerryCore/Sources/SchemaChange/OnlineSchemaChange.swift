@@ -55,23 +55,69 @@ public enum OnlineSchemaChange: Sendable, Equatable {
     }
 
     /// Whether `statements` have a gentler form that can be offered. Not when
-    /// no table among them was there before, and not when a refusal would
-    /// leave the table without something that is dropped to be added again:
-    /// MySQL adds a foreign key by copying the table, which LOCK=NONE does not
-    /// allow (https://dev.mysql.com/doc/refman/8.4/en/innodb-online-ddl-operations.html),
-    /// and the text of an old check names a renamed column by its old name.
+    /// no table among them was there before, and not when one statement
+    /// removes what a later one puts back in another form: each is permanent
+    /// by itself, so the table would be without it while the new one is built,
+    /// and stay so when the server refuses it. SQL Server runs all of them in
+    /// one transaction.
     public func suits(_ statements: [PlannedStatement]) -> Bool {
         guard !SchemaServer.tables(before: statements).isEmpty else { return false }
-        let changes = statements.flatMap(\.changes)
-        switch self {
-        case .mysql: return !statements.contains { $0.risks.contains(.foreignKeyGap) }
-        case .sqlServer: return true
-        case .postgres:
-            let dropped = Set(changes.compactMap { change -> String? in if case .dropCheck(_, let check) = change { check.name } else { nil } })
-            let isReplaced = changes.contains { if case .addCheck(_, let check) = $0 { dropped.contains(check.name ?? "") } else { false } }
-            let isRenamed = changes.contains { if case .renameColumn = $0 { true } else { false } }
-            return !(isReplaced && isRenamed)
+        return self == .sqlServer || !Self.replaces(statements)
+    }
+
+    private static func replaces(_ statements: [PlannedStatement]) -> Bool {
+        let names = NamesBefore(statements.flatMap(\.changes))
+        var removed: Set<[String]> = []
+        for statement in statements {
+            let isRebuilt = statement.risks.contains(.indexRebuild)
+            var parts: Set<[String]> = []
+            for change in statement.changes {
+                if !removed.isDisjoint(with: added(by: change, names)) { return true }
+                parts.formUnion(Self.removed(by: change, isRebuilt: isRebuilt))
+            }
+            removed.formUnion(parts)
         }
+        return false
+    }
+
+    /// What an index, a key or a check that is removed is known by. One with
+    /// another name on the same column takes its place too. A check does not
+    /// say what it is about, so any new one counts.
+    private static func removed(by change: SchemaChange, isRebuilt: Bool) -> Set<[String]> {
+        let table = change.table.spelledOut
+        switch change {
+        case .dropIndex(_, let index):
+            return parts("index", index.name, index.columns, table).union(isRebuilt ? [["any index", table]] : [])
+        case .dropKey(_, let key):
+            var found = parts("index", key.name, key.columns, table)
+            if key.isPrimary { found.insert(["primary key", table]) }
+            return isRebuilt ? found.union([["any index", table]]) : found
+        case .dropForeignKey(_, let key): return parts("foreign key", key.constraintName, key.pairs.map(\.column), table)
+        case .dropCheck: return [["check", table]]
+        default: return []
+        }
+    }
+
+    /// The same for one that is added, by the names from before the change.
+    private static func added(by change: SchemaChange, _ names: NamesBefore) -> Set<[String]> {
+        guard let table = names.table(of: change)?.spelledOut else { return [] }
+        let before = names.renames(of: change.table)
+        func now(_ columns: [String]) -> [String] { columns.map { before[$0] ?? $0 } }
+        switch change {
+        case .createIndex(_, let index): return parts("index", index.name, now(index.columns), table).union([["any index", table]])
+        case .addKey(_, let key):
+            let found = parts("index", key.name, now(key.columns), table).union([["any index", table]])
+            return key.isPrimary ? found.union([["primary key", table]]) : found
+        case .addForeignKey(_, let key): return parts("foreign key", key.constraintName, now(key.pairs.map(\.column)), table)
+        case .addCheck: return [["check", table]]
+        default: return []
+        }
+    }
+
+    private static func parts(_ kind: String, _ name: String?, _ columns: [String], _ table: String) -> Set<[String]> {
+        var parts = Set(columns.map { [kind, table, "column", $0] })
+        if let name { parts.insert([kind, table, "name", name]) }
+        return parts
     }
 
     /// `statements` in their gentler form, behind the limit on waiting.

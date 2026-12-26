@@ -104,6 +104,31 @@ struct PostgresBusyTableTests {
         }
     }
 
+    /// The rows hold the same code twice, so neither a unique index nor a key
+    /// on it can be made, and the old one has to be there afterwards.
+    @Test(arguments: TestServer.postgresFamily)
+    func whatCannotBeReplacedStays(server: TestServer) async throws {
+        try await run(on: server)() { fixture, _, table, name in
+            let index = "\(table.name)_id"
+            try await fixture.rows("CREATE UNIQUE INDEX \(index) ON \(name) (id)")
+            let before = try await fixture.design(table)
+            await #expect(throws: (any Error).self) {
+                try await fixture.alterOnline(table) { design in
+                    for place in design.indexes.indices where design.indexes[place].name == index { design.indexes[place].columns = ["code"] }
+                }
+            }
+            #expect(try await fixture.design(table).hasSameDefinition(as: before))
+            await #expect(throws: (any Error).self) {
+                try await fixture.alterOnline(table) { design in
+                    design.columns[0].isPrimaryKey = false
+                    design.columns[1].isPrimaryKey = true
+                    design.indexes.append(IndexDesign(name: "\(table.name)_other", columns: ["id", "code"], isUnique: false))
+                }
+            }
+            #expect(try await fixture.design(table).hasSameDefinition(as: before))
+        }
+    }
+
     @Test(arguments: TestServer.postgresFamily)
     func whatAFailedStepLeavesIsNamed(server: TestServer) async throws {
         try await run(on: server)() { fixture, _, table, _ in

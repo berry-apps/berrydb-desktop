@@ -100,18 +100,58 @@ struct OnlineSchemaChangeTests {
         ])
     }
 
-    /// Dropped first and then refused, the key would be gone.
+    private static let users = TableRef(name: "users")
+
+    private func isOffered(_ changes: [SchemaChange], _ online: OnlineSchemaChange = .postgres) -> Bool {
+        online.suits(changes.map { PlannedStatement(sql: "x", changes: [$0]) })
+    }
+
+    /// Removed first and then refused, it would be gone. What only shares the
+    /// table is another matter.
     @Test func whatARefusalWouldLoseIsNotOffered() {
-        let table = TableRef(name: "users")
-        let gap = PlannedStatement(sql: "x", risks: [.foreignKeyGap], changes: [.renameTable(table, to: "y")])
-        #expect(!OnlineSchemaChange.mysql.suits([gap]))
-        #expect(OnlineSchemaChange.sqlServer.suits([gap]))
-        let check = CheckSpec(name: "c", condition: "id > 0")
-        let replaced = PlannedStatement(sql: "x", changes: [.dropCheck(table, check), .addCheck(table, check)])
-        let renamed = PlannedStatement(sql: "x", changes: [.renameColumn(table, from: "id", to: "key")])
-        #expect(OnlineSchemaChange.postgres.suits([replaced]) && !OnlineSchemaChange.postgres.suits([replaced, renamed]))
-        let created = PlannedStatement(sql: "x", changes: [.createTable(table, TableSpec(columns: []))])
-        #expect(!OnlineSchemaChange.postgres.suits([created]))
+        let users = Self.users
+        let email = IndexSpec(name: "i", columns: ["email"], isUnique: true)
+        let named = IndexSpec(name: "i", columns: ["id"])
+        let wider = IndexSpec(name: "j", columns: ["email", "id"], isUnique: true)
+        let key = ForeignKeySpec(constraintName: "k", column: "id", referencedTable: "ages", referencedColumn: "id")
+        var cascading = key
+        cascading.onDelete = .cascade
+        let primary = KeySpec(name: "p", columns: ["id"], isPrimary: true)
+        let moved = KeySpec(name: "p2", columns: ["email"], isPrimary: true)
+        let positive = CheckSpec(name: "c", condition: "id > 0")
+        let small = CheckSpec(name: "d", condition: "id < 9")
+        let replaced: [[SchemaChange]] = [
+            [.dropIndex(users, email), .createIndex(users, named)], [.dropIndex(users, email), .createIndex(users, wider)],
+            [.dropIndex(users, email), .addKey(users, KeySpec(name: "u", columns: ["email"]))],
+            [.dropForeignKey(users, key), .addForeignKey(users, cascading)], [.dropKey(users, primary), .addKey(users, moved)],
+            [.dropCheck(users, positive), .addCheck(users, small)],
+        ]
+        for changes in replaced {
+            #expect(!isOffered(changes) && !isOffered(changes, .mysql), "\(changes)")
+            #expect(isOffered(changes, .sqlServer), "\(changes)")
+            // One statement does both or neither.
+            #expect(OnlineSchemaChange.mysql.suits([PlannedStatement(sql: "x", changes: changes)]), "\(changes)")
+        }
+        let other = IndexSpec(name: "j", columns: ["id"])
+        #expect(isOffered([.dropIndex(users, email), .createIndex(users, other)]))
+        #expect(isOffered([.dropIndex(users, email), .createIndex(TableRef(name: "people"), email)]))
+        #expect(isOffered([.dropCheck(users, positive), .createIndex(users, other)]))
+        #expect(!isOffered([.createTable(users, TableSpec(columns: []))]))
+    }
+
+    /// The names a table and a column get in the same change hide nothing, nor
+    /// does an index that gets another name and other columns at once.
+    @Test func aReplacementIsFoundUnderItsNewName() {
+        let people = TableRef(name: "people")
+        #expect(!isOffered([
+            .dropIndex(Self.users, IndexSpec(name: "i", columns: ["email"])), .renameTable(Self.users, to: "people"),
+            .renameColumn(people, from: "email", to: "mail"), .createIndex(people, IndexSpec(name: "j", columns: ["mail"])),
+        ]))
+        let rebuilt = PlannedStatement(
+            sql: "x", risks: [.indexRebuild], changes: [.dropIndex(Self.users, IndexSpec(name: "i", columns: ["email"]))]
+        )
+        let created = PlannedStatement(sql: "x", changes: [.createIndex(Self.users, IndexSpec(name: "j", columns: ["id"]))])
+        #expect(!OnlineSchemaChange.postgres.suits([rebuilt, created]))
     }
 
     @Test func theCostIsThatOfTheFormThatRuns() throws {
@@ -209,11 +249,13 @@ struct OnlineSchemaChangeTests {
         await #expect(throws: DriverError.self) { try await apply(alteration(.postgres, addIndex), on: clean) }
     }
 
-    @Test func anIndexThatWasToBeReplacedCanBeBroughtBack() async throws {
+    /// With the option on too, so that a refusal undoes the removal.
+    @Test func anIndexIsReplacedInOneTransaction() async throws {
         let connection = postgres([.fails("CREATE INDEX")])
         let replaced = alteration(.postgres) { $0.indexes = [IndexDesign(name: "idx_email", columns: ["email"], isUnique: false)] }
-        let error = try await #require(throws: PartialApplyError.self) { try await apply(replaced, on: connection) }
-        #expect(error.applied.count == 1 && error.restoring == [#"CREATE UNIQUE INDEX "idx_email" ON "users" ("email")"#])
+        await #expect(throws: DriverError.self) { try await apply(replaced, on: connection) }
+        let sent = connection.statementsWithoutProbe
+        #expect(sent.first == "BEGIN" && sent.last == "ROLLBACK" && !sent.contains { $0.contains("CONCURRENTLY") })
     }
 
     @Test func aConstraintThatARowBreaksStaysUnchecked() async throws {
