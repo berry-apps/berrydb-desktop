@@ -37,6 +37,8 @@ struct ImportCSVNewTableColumns: View {
             set: { if table.columns.indices.contains(index) { table.columns[index] = $0 } }
         )
         let isIncluded = column.wrappedValue.isIncluded
+        // Only spoken, where nothing else says which column it is.
+        func label(_ text: String) -> String { "\(name): \(text)" }
         return GridRow {
             HStack(spacing: 6) {
                 Toggle(name, isOn: column.isIncluded)
@@ -48,18 +50,18 @@ struct ImportCSVNewTableColumns: View {
                 .font(.system(.callout, design: .monospaced))
                 .frame(minWidth: 90)
                 .disabled(!isIncluded)
-            Picker(L("Type"), selection: Binding(get: { kind }, set: { column.wrappedValue.chosenKind = $0 })) {
+            Picker(label(L("Type")), selection: Binding(get: { kind }, set: { column.wrappedValue.chosenKind = $0 })) {
                 ForEach(kinds, id: \.kind) { choice in
                     Text(verbatim: "\(Self.label(of: choice.kind)) (\(choice.type))").tag(choice.kind)
                 }
             }
             .frame(width: 210)
             .disabled(!isIncluded || table.profiles.isEmpty)
-            Toggle(L("The column takes NULL"), isOn: Binding(
+            Toggle(label(L("The column takes NULL")), isOn: Binding(
                 get: { column.wrappedValue.isNullable && !column.wrappedValue.isKey }, set: { column.wrappedValue.isNullable = $0 }
             ))
             .disabled(!isIncluded || column.wrappedValue.isKey)
-            Toggle(L("Primary key"), isOn: column.isKey).disabled(!isIncluded)
+            Toggle(label(L("Primary key")), isOn: column.isKey).disabled(!isIncluded)
             ImportCSVEmptyFields(value: model.emptyFieldValue(for: index), choices: model.emptyFieldChoices(for: index)) {
                 model.choose(emptyFields: $0, for: index)
             }

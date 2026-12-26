@@ -102,10 +102,17 @@ final class ImportCSVNewTable {
         })
     }
 
-    /// Whether `object` has the name of this table. No server keeps two that
-    /// differ in case alone, or not on every system.
+    /// What tells two names apart. PostgreSQL keeps `"Orders"` beside `orders`
+    /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-IDENTIFIERS).
+    /// Elsewhere it takes a setting of the server, if it can be had at all
+    /// (https://dev.mysql.com/doc/refman/8.4/en/identifier-case-sensitivity.html).
+    private func distinct(_ name: String) -> String { driver == .postgres ? name : name.lowercased() }
+
+    /// Whether `object` takes the name of this table. A routine or a trigger
+    /// does so on SQL Server alone (checked on servers by the suites “CSV file
+    /// into a new table”).
     func isNamed(as object: SchemaObject) -> Bool {
-        guard object.name.caseInsensitiveCompare(name) == .orderedSame else { return false }
+        guard object.kind.isRelational || driver == .sqlserver, distinct(object.name) == distinct(name) else { return false }
         guard let schema, let other = object.database else { return true }
         return schema == other
     }
@@ -135,7 +142,7 @@ final class ImportCSVNewTable {
             let column = columns[index].name
             if column.allSatisfy(\.isWhitespace) {
                 problems.append(String(localized: "The column for “\(names[index])” needs a name.", bundle: bundle))
-            } else if !taken.insert(column.lowercased()).inserted {
+            } else if !taken.insert(distinct(column)).inserted {
                 problems.append(String(localized: "Two columns are called “\(column)”.", bundle: bundle))
             }
             guard profiles.indices.contains(index) else { continue }

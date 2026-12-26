@@ -57,6 +57,17 @@ struct ImportCSVPictures {
             model.choose(target: nil, for: 1)
             model.choose(way: .skip, key: keys[1])
             try await write(model, "csv-key-missing")
+            model.choose(way: .update, key: keys[0])
+            let (saved, save) = AsyncStream<Void>.makeStream()
+            model.run { report in
+                report(3)
+                for await _ in saved {}
+                return ImportOutcome(text: "", kind: .cancelled)
+            }
+            try await until { await model.rowsDone != nil }
+            try await write(model, "csv-saving")
+            save.finish()
+            try await until { await !model.isRunning }
             model.choose(way: .replace)
             model.run { _ in ImportOutcome(text: "Rows deleted: 12. Rows added: 3.", kind: .done) }
             try await until { await model.outcome != nil }

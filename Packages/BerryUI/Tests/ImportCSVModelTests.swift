@@ -426,6 +426,9 @@ struct ImportCSVModelTests {
             #expect(model.key.map(model.isPrimary) == true)
             model.choose(way: .skip, key: Self.keys[1])
             #expect(model.mode == .skip(key: ["code"]))
+            // The chosen key stays, whatever is done by it.
+            model.choose(way: .update)
+            #expect(model.mode == .update(key: ["code"]))
             model.choose(way: .replace)
             #expect(model.mode == .replace)
             #expect(model.canImport)
@@ -433,6 +436,8 @@ struct ImportCSVModelTests {
             // Nothing is deleted from a table because of a choice for another.
             await choose(Self.keys, in: model)
             #expect(model.mode == .add)
+            model.choose(way: .update)
+            #expect(model.mode == .update(key: ["id"]))
         }
     }
 
@@ -518,7 +523,7 @@ struct ImportCSVModelTests {
             "The file is empty, so there is nothing to import.",
             "Import mode", "Key", "Add rows only", "Update rows by key", "Skip rows by key", "Replace the content",
             "Every row of the table is deleted, then the rows of the file are added. Triggers run for both, and foreign keys can delete or change rows in other tables. If the import fails or is stopped, the earlier rows are still there.",
-            "Rows with the same key get the values of the file, and columns that are not imported stay as they are. The other rows are added.",
+            "Rows with the same key get the values of the file, and columns that are not imported stay as they are. An empty field that is imported as NULL clears the value in the table. The other rows are added.",
             "Rows of the file whose key is in the table are left out. The others are added.",
             "The storage engine of the table cannot undo an import, so rows can only be added.",
             "The storage engine of the table could not be read, so rows can only be added.",

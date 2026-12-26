@@ -2772,7 +2772,9 @@ public struct WorkspaceView: View {
                     onRemove: { table in Task { await viewModel.removeTableLeftByImport(table) } },
                     onClose: close
                 )
-                .openTransactionBanner(viewModel.transaction, session: viewModel.session)
+                .openTransactionBanner(
+                    viewModel.transaction, session: viewModel.session, changesSchema: model.newTable != nil
+                )
             }
         case .processes:
             if let model = viewModel.processes {

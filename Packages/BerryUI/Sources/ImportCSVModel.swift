@@ -379,10 +379,11 @@ final class ImportCSVModel {
     }
 
     /// A chosen way allows the same file once more: an update after an import
-    /// that only added rows, for example.
+    /// that only added rows, for example. Without a `key` the chosen one
+    /// stays.
     func choose(way: Way, key: UniqueKey? = nil) {
         self.way = way
-        chosenKey = key
+        if let key { chosenKey = key }
         outcome = nil
     }
 

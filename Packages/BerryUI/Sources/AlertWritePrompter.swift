@@ -43,10 +43,17 @@ public struct AlertWritePrompter: WritePrompter {
             message: message,
             details: lines.joined(separator: "\n"),
             statements: prompt.operations.map(\.display),
-            typedName: prompt.expectedTypedName, action: prompt.sessionAction,
+            typedName: prompt.expectedTypedName, action: prompt.sessionAction, approval: approvalTitle(for: prompt),
             critical: prompt.expectedTypedName != nil || prompt.isProduction
         ) else { return .declined }
         return .approved(typed: typed)
+    }
+
+    /// The button that approves, called by what it does.
+    static func approvalTitle(for prompt: WritePrompt) -> String {
+        if let action = prompt.sessionAction { return ProcessListText.title(of: action) }
+        guard case .rowImport(let rows)? = prompt.estimate else { return L("Run Statement") }
+        return rows.mode == .replace ? L("Replace Rows") : L("Import")
     }
 
     /// Nil when cancelled; otherwise the typed text, or nil text when no
@@ -54,7 +61,8 @@ public struct AlertWritePrompter: WritePrompter {
     /// a typo does not throw away the whole run.
     @MainActor
     private static func ask(
-        message: String, details: String, statements: [String], typedName: String?, action: SessionAction?, critical: Bool
+        message: String, details: String, statements: [String], typedName: String?, action: SessionAction?,
+        approval: String, critical: Bool
     ) -> String?? {
         let alert = NSAlert()
         alert.alertStyle = critical ? .critical : .warning
@@ -87,7 +95,7 @@ public struct AlertWritePrompter: WritePrompter {
             stack.frame = NSRect(origin: .zero, size: stack.fittingSize)
             alert.accessoryView = stack
         }
-        alert.addButton(withTitle: action.map(ProcessListText.title(of:)) ?? L("Run Statement"))
+        alert.addButton(withTitle: approval)
         // "Cancel" beside "Cancel Statement" would read as the same thing.
         let decline = alert.addButton(withTitle: action == .cancelStatement ? L("Keep Running") : L("Cancel"))
         decline.keyEquivalent = "\u{1b}"

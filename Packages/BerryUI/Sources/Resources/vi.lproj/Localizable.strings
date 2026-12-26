@@ -468,7 +468,7 @@
 "Skip rows by key" = "Bỏ qua theo khóa";
 "Replace the content" = "Thay toàn bộ nội dung";
 "Every row of the table is deleted, then the rows of the file are added. Triggers run for both, and foreign keys can delete or change rows in other tables. If the import fails or is stopped, the earlier rows are still there." = "Mọi dòng của bảng bị xóa, sau đó các dòng của tệp được thêm vào. Trigger chạy ở cả hai bước, và khóa ngoại có thể xóa hoặc sửa dòng ở bảng khác. Nếu lần nhập thất bại hoặc bị dừng, các dòng cũ vẫn còn.";
-"Rows with the same key get the values of the file, and columns that are not imported stay as they are. The other rows are added." = "Dòng có cùng khóa nhận giá trị của tệp, các cột không được nhập giữ nguyên. Các dòng còn lại được thêm vào.";
+"Rows with the same key get the values of the file, and columns that are not imported stay as they are. An empty field that is imported as NULL clears the value in the table. The other rows are added." = "Dòng có cùng khóa nhận giá trị của tệp, các cột không được nhập giữ nguyên. Ô trống được nhập là NULL sẽ xóa giá trị đang có trong bảng. Các dòng còn lại được thêm vào.";
 "Rows of the file whose key is in the table are left out. The others are added." = "Dòng của tệp có khóa đã nằm trong bảng thì bị bỏ qua. Các dòng còn lại được thêm vào.";
 "The storage engine of the table cannot undo an import, so rows can only be added." = "Bộ máy lưu trữ của bảng không hoàn tác được lần nhập, nên chỉ có thể thêm dòng.";
 "The storage engine of the table could not be read, so rows can only be added." = "Không đọc được bộ máy lưu trữ của bảng, nên chỉ có thể thêm dòng.";

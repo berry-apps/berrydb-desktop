@@ -101,10 +101,15 @@ struct ImportCSVNewTableTests {
     @Test func namesAreCheckedBeforehand() async throws {
         let existing = [
             SchemaObject(kind: .view, name: "Orders", database: "public"), SchemaObject(kind: .table, name: "log", database: "audit"),
+            SchemaObject(kind: .function, name: "total", database: "public"),
         ]
         try await open("a,b\n1,2\n", existing: existing) { model, table in
-            table.name = "orders"
-            #expect(blocking(model).first?.hasPrefix("“orders” exists already") == true)
+            table.name = "Orders"
+            #expect(blocking(model).first?.hasPrefix("“Orders” exists already") == true)
+            for free in ["orders", "total"] {
+                table.name = free
+                #expect(model.canImport, "\(free)")
+            }
             table.name = "log"
             #expect(model.canImport)
             table.schema = "audit"
@@ -114,10 +119,32 @@ struct ImportCSVNewTableTests {
             #expect(blocking(model) == ["The new table needs a name.", "The column for “a” needs a name."])
             table.name = "t"
             table.columns[0].name = "B"
+            // PostgreSQL keeps two names apart that differ in case.
+            #expect(model.canImport)
+            table.columns[0].name = "b"
             #expect(blocking(model) == ["Two columns are called “b”."])
             table.columns[0].isIncluded = false
             table.columns[1].isIncluded = false
             #expect(blocking(model) == ["The new table needs a column."])
+        }
+    }
+
+    /// Whether such a name is free on the other engines is for the server's
+    /// settings to say, and SQL Server gives a table no name that a procedure
+    /// has.
+    @Test func aNameThatMayBeTakenIsRefusedElsewhere() async throws {
+        let existing = [SchemaObject(kind: .table, name: "Orders"), SchemaObject(kind: .procedure, name: "total")]
+        for (driver, isTotalFree) in [(DriverID.mysql, true), (.sqlite, true), (.sqlserver, false)] {
+            try await open("a,b\n1,2\n", on: driver, existing: existing) { model, table in
+                table.schema = nil
+                table.name = "orders"
+                #expect(!model.canImport)
+                table.name = "total"
+                #expect(model.canImport == isTotalFree)
+                table.name = "t"
+                table.columns[0].name = "B"
+                #expect(blocking(model) == ["Two columns are called “b”."])
+            }
         }
     }
 

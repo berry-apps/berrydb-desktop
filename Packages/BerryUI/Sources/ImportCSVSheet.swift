@@ -150,7 +150,7 @@ struct ImportCSVSheet: View {
     @ViewBuilder
     private func newTableOptions(_ table: ImportCSVNewTable) -> some View {
         @Bindable var table = table
-        TextField(L("Table name"), text: $table.name)
+        LabeledContent(L("Table name")) { TextField(L("Table name"), text: $table.name).labelsHidden() }
         if schemas.count > 1 {
             Picker(L("Schema"), selection: $table.schema) {
                 ForEach(schemas, id: \.self) { Text($0).tag(Optional($0)) }
@@ -186,7 +186,7 @@ struct ImportCSVSheet: View {
         if model.way == .replace {
             caption(L("Every row of the table is deleted, then the rows of the file are added. Triggers run for both, and foreign keys can delete or change rows in other tables. If the import fails or is stopped, the earlier rows are still there."), systemImage: "trash", tint: .red)
         } else if model.way == .update {
-            caption(L("Rows with the same key get the values of the file, and columns that are not imported stay as they are. The other rows are added."))
+            caption(L("Rows with the same key get the values of the file, and columns that are not imported stay as they are. An empty field that is imported as NULL clears the value in the table. The other rows are added."))
         } else if model.way == .skip {
             caption(L("Rows of the file whose key is in the table are left out. The others are added."))
         }
@@ -432,16 +432,20 @@ struct ImportCSVEmptyFields: View {
     }
 }
 
-/// A view of its own, so that a finished batch redraws nothing else.
+/// A view of its own, so that a finished batch redraws nothing else. Once all
+/// rows were sent, how long the server takes with them is not known.
 private struct ImportProgress: View {
     let model: ImportCSVModel
 
     var body: some View {
-        if let done = model.rowsDone, let total = model.rows?.count {
+        if let done = model.rowsDone, let total = model.rows?.count, done < total {
             ProgressView(value: Double(min(done, total)), total: Double(max(total, 1))).frame(width: 160)
             Text(L("\(done) of \(total) rows")).font(.callout).monospacedDigit()
         } else {
             ProgressView().controlSize(.small)
+            if model.rowsDone != nil {
+                Text(model.way.comparesKeys ? L("Comparing with the table and saving…") : L("Saving…")).font(.callout)
+            }
         }
     }
 }

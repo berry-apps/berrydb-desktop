@@ -267,6 +267,19 @@ struct WorkspaceCSVImportTests {
         ])
     }
 
+    @Test func theButtonSaysWhatIsApproved() {
+        func title(_ mode: CSVImporter.Mode) -> String {
+            var prompt = WritePrompt(
+                level: .safe, operations: [], scriptName: nil, byteCount: nil,
+                target: WriteTarget(sessionID: UUID(), connectionName: "", databaseName: "", driver: .postgres), isProduction: true
+            )
+            prompt.estimate = .rowImport(RowImportEstimate(table: "t", rowCount: 5, tableContents: .holdsRows, mode: mode))
+            return AlertWritePrompter.approvalTitle(for: prompt)
+        }
+        #expect(title(.replace) == L("Replace Rows"))
+        #expect(title(.update(key: ["a"])) == L("Import"))
+    }
+
     /// A refused file is answered in the user's words, and the log names
     /// none of its values.
     @Test func aShortenedBinaryValueIsRefusedByLine() async throws {

@@ -363,7 +363,9 @@ public enum CSVNames {
         return reserved.contains(name.lowercased()) ? name + "_" : name
     }
 
-    /// Servers compare the names of columns without regard to case.
+    /// MySQL, for one, takes two names that differ in case for the same column
+    /// (https://dev.mysql.com/doc/refman/8.4/en/identifier-case-sensitivity.html).
+    /// The names for PostgreSQL are in lower case already.
     private static func unique(_ name: String, among taken: inout Set<String>) -> String {
         var candidate = name, number = 2
         while !taken.insert(candidate.lowercased()).inserted {
