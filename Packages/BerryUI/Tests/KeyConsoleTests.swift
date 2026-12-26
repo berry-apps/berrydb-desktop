@@ -118,6 +118,22 @@ struct KeyConsoleTests {
         #expect(console.entries[2].outcome == .notRun(["GET k", "SET l 1"]))
     }
 
+    /// The others of the transaction were carried out all the same.
+    @Test func aCommandRefusedInATransactionStopsTheLinesBehindIt() async {
+        let console = makeConsole(GateTestPrompter(.approve))
+        for line in ["INCR k", "CONFIG SET requirepass s3cret", "INCR l"] { server.answer(line, .status("QUEUED")) }
+        server.answer("EXEC", .list([.integer(1), .error("ERR s3cret is short"), .error("ERR value is not an integer")]))
+        await run("MULTI\nINCR k\nCONFIG SET requirepass s3cret\nINCR l\nEXEC\nGET k", in: console)
+        #expect(server.sent.last == "EXEC")
+        #expect(console.entries.last?.outcome == .notRun(["GET k"]))
+        let answer = console.entries.dropLast().last
+        #expect(answer?.outcome == .reply)
+        #expect(answer?.refusedCommands == 2)
+        #expect(answer?.lines.map(\.text) == ["(integer) 1", "(error) ERR •••••• is short", "(error) ERR value is not an integer"])
+        #expect(answer?.reply.items.count == 3)
+        #expect(answer.map { KeyReplyLine.text(of: $0.reply).contains("s3cret") } == false)
+    }
+
     @Test(arguments: ["GET k\nSET k \"v", "GET k\nSUBSCRIBE c", "HELLO 3 AUTH ann s3cret", "RESET", "QUIT"])
     func aLineThatCannotRunStopsAllOfThem(_ text: String) async {
         let console = makeConsole()
@@ -423,6 +439,44 @@ struct KeyConsoleTests {
         #expect(console.entries[0].lineCount == 100_000)
         console.showMore(of: console.entries[0].id)
         #expect(console.entries[0].lines.count == KeyConsoleModel.linesAtFirst * 5)
+    }
+
+    /// The cursor of SCAN is no key, and neither is what GET answers.
+    @Test func onlyTheNamesInAReplyAreKeys() async {
+        let console = makeConsole()
+        let names = KeyValueReply.list([.bytes("a"), .bytes("b")])
+        server.answer("SCAN 0", .list([.bytes("17"), names]))
+        server.answer("KEYS *", names)
+        server.answer("RANDOMKEY", .bytes("c"))
+        server.answer("GET k", .bytes("v"))
+        await run("SCAN 0\nKEYS *\nRANDOMKEY\nGET k", in: console)
+        let keys = console.entries.map { entry in entry.lines.compactMap { entry.key(in: $0) } }
+        #expect(keys == [["a", "b"], ["a", "b"], ["c"], []])
+    }
+
+    @Test func largeRepliesAreNotAllKept() async {
+        let console = KeyConsoleModel(database: 0, access: server.access(), keptBytes: 3000)
+        server.answer("GET k", .bytes(KeyValueBytes(String(repeating: "x", count: 1000))))
+        for _ in 0..<4 { await run("GET k", in: console) }
+        #expect(console.entries.count == 2)
+        #expect(console.entries.last?.lineCount == 1)
+        server.answer("GET l", .bytes(KeyValueBytes(String(repeating: "x", count: 5000))))
+        await run("GET l", in: console)
+        #expect(console.entries.map(\.command) == ["GET l"], "the last reply stays, however large it is")
+        await run("PING", in: console)
+        #expect(console.entries.map(\.command) == ["PING"])
+    }
+
+    @Test func whatHoldsUpTheServerIsSaid() {
+        let console = makeConsole()
+        for line in ["keys *", "GET k\n  KEYS user:*", "KEYS"] {
+            console.input = line
+            #expect(console.warning != nil, "\(line)")
+        }
+        for line in ["", "SCAN 0", "GET KEYS", "KEYSPACE"] {
+            console.input = line
+            #expect(console.warning == nil, "\(line)")
+        }
     }
 
     @Test func aPageOfTextIsShownAsLines() {

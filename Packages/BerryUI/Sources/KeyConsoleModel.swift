@@ -39,12 +39,24 @@ final class KeyConsoleModel {
         /// The first part of the reply.
         var lines: [KeyReplyLine] = []
         var lineCount = 0
-        /// The names in the reply are names of keys.
-        var listsKeys = false
+        /// How deep in the reply the names of keys stand; nil when it is not
+        /// known to have any.
+        var keyLevel: Int?
         var reply: KeyValueReply = .null
+        /// About how much memory the reply takes.
+        var size = 0
+        /// How many commands of the transaction the server refused. The
+        /// others were carried out all the same.
+        var refusedCommands = 0
+
+        /// The key that `line` names.
+        func key(in line: KeyReplyLine) -> KeyValueBytes? { line.level == keyLevel ? line.bytes : nil }
     }
 
     static let keptEntries = 200
+    /// The replies that are kept take about this much memory together, or the
+    /// last one alone.
+    static let keptBytes = 64 << 20
     static let linesAtFirst = 200
     static let recalled = 200
 
@@ -65,10 +77,12 @@ final class KeyConsoleModel {
     @ObservationIgnored private var recall: (index: Int, draft: String)?
     @ObservationIgnored private var ids = 0
     @ObservationIgnored private let access: KeyChannelAccess
+    @ObservationIgnored private let keptBytes: Int
 
-    init(database: Int, access: KeyChannelAccess) {
+    init(database: Int, access: KeyChannelAccess, keptBytes: Int = KeyConsoleModel.keptBytes) {
         state = KeyConsoleState(database: database)
         self.access = access
+        self.keptBytes = keptBytes
     }
 
     var database: Int { state.database }
@@ -90,6 +104,16 @@ final class KeyConsoleModel {
     var hint: KeyValueCommandInfo? {
         guard let arguments = try? KeyValueCommandLine.arguments(of: lastLine) else { return nil }
         return KeyValueCommandInfo.info(for: arguments)
+    }
+
+    /// What a typed command does to others. KEYS is a read, so nothing asks
+    /// before it, but the server answers nobody else until it is through:
+    /// https://valkey.io/commands/keys/
+    var warning: String? {
+        let lines = input.split(whereSeparator: \.isNewline)
+        let readsAll = lines.contains { $0.split(separator: " ", maxSplits: 1).first?.uppercased() == "KEYS" }
+        guard readsAll else { return nil }
+        return L("KEYS goes through all keys at once, and every other client waits until it is done. SCAN reads them in parts.")
     }
 
     func complete(_ command: KeyValueCommandInfo) {
@@ -209,20 +233,27 @@ final class KeyConsoleModel {
                 channel = try await access.open(state.database, nil)
                 self.channel = channel
             }
-            let reply = try await access.send(step, channel, authorization)
-            state.follow(command, reply)
+            let answer = try await access.send(step, channel, authorization)
+            let reply = state.shown(answer, to: command)
+            state.follow(command, answer)
             if case .error(let message) = reply {
                 set(id) { $0.outcome = .failed(command.withoutSecrets(message)) }
                 return false
             }
-            let (lines, count) = KeyReplyLine.lines(of: reply, id: id, limit: Self.linesAtFirst)
+            let limit = Self.linesAtFirst
+            // All of it is counted, and a reply can have a million elements.
+            let start = await Task.detached { KeyReplyLine.Start(of: reply, id: id, limit: limit) }.value
+            let refused = command.info?.name == "EXEC" ? reply.items.filter(\.isError).count : 0
             set(id) {
                 $0.outcome = .reply
                 $0.reply = reply
-                ($0.lines, $0.lineCount) = (lines, count)
-                $0.listsKeys = ["KEYS", "SCAN", "RANDOMKEY", "CLUSTER GETKEYSINSLOT"].contains(command.info?.name ?? "")
+                $0.size = start.size
+                ($0.lines, $0.lineCount) = (start.lines, start.count)
+                $0.keyLevel = Self.keyLevel(in: command)
+                $0.refusedCommands = refused
             }
-            return true
+            dropOldEntries()
+            return refused == 0
         } catch let error as WriteNotApprovedError {
             // Nothing was sent, so the connection is as it was, and DISCARD
             // still ends its transaction.
@@ -243,6 +274,15 @@ final class KeyConsoleModel {
             let message = sentences.map { isOne || $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
             set(id) { $0.outcome = .failed(command.withoutSecrets(message)) }
             return false
+        }
+    }
+
+    /// SCAN answers with its cursor and, one level below, the names.
+    private static func keyLevel(in command: KeyValueCommand) -> Int? {
+        switch command.info?.name {
+        case "KEYS", "RANDOMKEY", "CLUSTER GETKEYSINSLOT": 0
+        case "SCAN": 1
+        default: nil
         }
     }
 
@@ -275,8 +315,19 @@ final class KeyConsoleModel {
         ids += 1
         let database = state.isKnown && !isInTransaction ? state.database : nil
         entries.append(Entry(id: ids, prompt: state.prompt, database: database, command: command, outcome: outcome))
-        entries.removeFirst(max(entries.count - Self.keptEntries, 0))
+        dropOldEntries()
         return ids
+    }
+
+    private func dropOldEntries() {
+        var dropped = max(entries.count - Self.keptEntries, 0)
+        var size = 0
+        for entry in entries.dropFirst(dropped) { size += entry.size }
+        while size > keptBytes, dropped < entries.count - 1 {
+            size -= entries[dropped].size
+            dropped += 1
+        }
+        if dropped > 0 { entries.removeFirst(dropped) }
     }
 
     private func set(_ id: Int, _ change: (inout Entry) -> Void) {
@@ -313,6 +364,20 @@ struct KeyReplyLine: Identifiable, Equatable {
     var bytes: KeyValueBytes?
 
     static let longestText = 2000
+
+    /// What a reply is shown with at first.
+    struct Start: Sendable {
+        let lines: [KeyReplyLine]
+        let count: Int
+        let size: Int
+
+        init(of reply: KeyValueReply, id: Int, limit: Int) {
+            let shown = KeyReplyLine.lines(of: reply, id: id, limit: limit)
+            lines = shown.lines
+            count = shown.count
+            size = reply.size
+        }
+    }
 
     /// The first `limit` lines and the number of all. Values are cut unless
     /// `isWhole`.
@@ -377,6 +442,23 @@ struct KeyReplyLine: Identifiable, Equatable {
             for (place, item) in items.enumerated() {
                 add(item, level: label.isEmpty ? level : level + 1, label: "\(place + 1)\(mark)")
             }
+        }
+    }
+}
+
+extension KeyValueReply {
+    var isError: Bool { if case .error = self { true } else { false } }
+
+    /// About how many bytes of memory it takes. An element takes some however
+    /// short its value is.
+    var size: Int {
+        let place = 64
+        switch self {
+        case .null, .integer, .double, .bool: return place
+        case .status(let text), .error(let text): return place + text.utf8.count
+        case .bytes(let bytes): return place + bytes.data.count
+        case .list(let items), .set(let items): return items.reduce(place) { $0 + $1.size }
+        case .map(let pairs): return pairs.reduce(place) { $0 + $1.key.size + $1.value.size }
         }
     }
 }

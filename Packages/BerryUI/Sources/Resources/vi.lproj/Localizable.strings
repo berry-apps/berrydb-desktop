@@ -3040,6 +3040,8 @@
 "Command" = "Lệnh";
 "Type a command and press Return. Pasted lines run one after the other." = "Gõ một lệnh rồi nhấn Return. Các dòng được dán chạy lần lượt.";
 "Not run, because of the error above:" = "Chưa chạy, vì lỗi ở trên:";
+"Commands of the transaction that failed: %lld. The others were carried out." = "Số lệnh của giao dịch bị lỗi: %lld. Các lệnh còn lại đã được thực hiện.";
+"KEYS goes through all keys at once, and every other client waits until it is done. SCAN reads them in parts." = "KEYS duyệt toàn bộ key trong một lần, và mọi client khác phải chờ đến khi xong. SCAN đọc từng phần.";
 "Copy the whole reply" = "Sao chép toàn bộ kết quả";
 "%@ of %@ lines" = "%@ trên %@ dòng";
 "Show More" = "Hiện thêm";

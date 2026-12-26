@@ -74,6 +74,13 @@ struct KeyConsoleView: View {
             case .failed(let message):
                 Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red).textSelection(.enabled)
             case .reply, .notRun:
+                if entry.refusedCommands > 0 {
+                    Label(
+                        L("Commands of the transaction that failed: \(entry.refusedCommands). The others were carried out."),
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .foregroundStyle(.red).textSelection(.enabled)
+                }
                 ForEach(entry.lines) { line in lineView(line, in: entry) }
                 if entry.lines.count < entry.lineCount {
                     HStack {
@@ -90,8 +97,8 @@ struct KeyConsoleView: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             if !line.label.isEmpty { Text(verbatim: line.label).foregroundStyle(.secondary) }
             // A key of another database would open one of the same name here.
-            if entry.listsKeys, entry.database == listDatabase, let bytes = line.bytes {
-                Button { onOpenKey(bytes) } label: { Text(verbatim: line.text) }
+            if entry.database == listDatabase, let key = entry.key(in: line) {
+                Button { onOpenKey(key) } label: { Text(verbatim: line.text) }
                     .buttonStyle(.link)
                     .help(L("Open this key"))
             } else {
@@ -125,6 +132,9 @@ struct KeyConsoleView: View {
 
     private var typing: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+            if let warning = model.warning {
+                Text(warning).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             help
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: model.state.prompt).foregroundStyle(.secondary)

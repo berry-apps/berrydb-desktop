@@ -88,6 +88,20 @@ struct KeyConsoleState: Equatable {
         }
     }
 
+    /// `reply` as it can be shown. In the answers to the commands of a
+    /// transaction an error can repeat a password of one of them.
+    func shown(_ reply: KeyValueReply, to command: KeyValueCommand) -> KeyValueReply {
+        guard command.info?.name == "EXEC", case .list(let replies) = reply else { return reply }
+        let secret = (queued ?? []).filter(\.hasSecrets)
+        guard !secret.isEmpty else { return reply }
+        return .list(replies.map { (answer: KeyValueReply) -> KeyValueReply in
+            guard case .error(let message) = answer else { return answer }
+            var text = message
+            for command in secret { text = command.withoutSecrets(text) }
+            return .error(text)
+        })
+    }
+
     private mutating func endTransaction() { (queued, isTransactionKnown) = (nil, true) }
 
     /// What a command did that ran, by itself or in a transaction.

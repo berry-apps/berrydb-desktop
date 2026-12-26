@@ -3040,6 +3040,8 @@
 "Command" = "Command";
 "Type a command and press Return. Pasted lines run one after the other." = "Type a command and press Return. Pasted lines run one after the other.";
 "Not run, because of the error above:" = "Not run, because of the error above:";
+"Commands of the transaction that failed: %lld. The others were carried out." = "Commands of the transaction that failed: %lld. The others were carried out.";
+"KEYS goes through all keys at once, and every other client waits until it is done. SCAN reads them in parts." = "KEYS goes through all keys at once, and every other client waits until it is done. SCAN reads them in parts.";
 "Copy the whole reply" = "Copy the whole reply";
 "%@ of %@ lines" = "%@ of %@ lines";
 "Show More" = "Show More";
