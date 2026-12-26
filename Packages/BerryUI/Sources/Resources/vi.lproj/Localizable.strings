@@ -1425,6 +1425,9 @@
 "Structure and data" = "Cấu trúc và dữ liệu";
 "Checking %@…" = "Đang kiểm tra %@…";
 "Checking the file…" = "Đang kiểm tra file…";
+"Reading the file…" = "Đang đọc file…";
+"Downloading the backup, which is not on this Mac…" = "Đang tải về bản backup chưa có trên máy Mac…";
+"Downloading “%@”, which is not on this Mac…" = "Đang tải về “%@”, chưa có trên máy Mac…";
 "The check was stopped." = "Đã dừng kiểm tra.";
 "Checked: the backup is as it was written." = "Đã kiểm tra: backup đúng như lúc được ghi.";
 "Checked: it can be read to its end, but it has no checksum to compare." = "Đã kiểm tra: đọc được đến cuối, nhưng không có checksum để so sánh.";
@@ -2818,6 +2821,7 @@
 "Mixed" = "Khác nhau";
 "Skip" = "Bỏ qua";
 "“%@” is already there and is not a backup of BerryDB, so it stays. Choose another name." = "“%@” đã có sẵn và không phải backup của BerryDB, nên được giữ nguyên. Hãy chọn tên khác.";
+"BerryDB is not allowed to save in “%@”. Choose another folder, or change its permissions in the Finder." = "BerryDB không được phép lưu vào “%@”. Hãy chọn thư mục khác, hoặc đổi quyền của thư mục trong Finder.";
 "The earlier backup stays until the new one is complete, and is then moved to the Trash. On a disk without a Trash it is deleted." = "Backup cũ được giữ đến khi backup mới hoàn tất, sau đó chuyển vào Thùng rác. Trên ổ đĩa không có Thùng rác, backup cũ bị xoá.";
 "The backup is saved under another name" = "Backup đã được lưu dưới tên khác";
 "It is saved as “%@”. Something else was saved under the chosen name after this backup had started, and that was kept." = "Backup được lưu thành “%@”. Sau khi lượt backup này bắt đầu, một mục khác đã được lưu dưới tên đã chọn, và mục đó được giữ nguyên.";
@@ -2844,6 +2848,11 @@
 "It was stopped." = "Lượt phục hồi đã được dừng.";
 "Dropped, and not or only in part there again: %@" = "Đã xoá và chưa phục hồi được, hoặc chỉ phục hồi được một phần: %@";
 "The restore ended early. %@" = "Lượt phục hồi kết thúc sớm. %@";
+"“%@” was not replaced." = "“%@” chưa bị thay thế.";
+"“%@” is restored only in part, with %lld document(s)." = "“%@” chỉ được phục hồi một phần, với %lld document.";
+"It is not known whether “%@” was created." = "Chưa rõ “%@” đã được tạo hay chưa.";
+"Collections not started: %lld." = "Số collection chưa bắt đầu: %lld.";
+"The protection of this connection was changed and no longer allows these writes." = "Mức bảo vệ của kết nối này đã thay đổi và không còn cho phép ghi.";
 "Drops %lld collection(s): %@" = "Xoá %1$lld collection: %2$@";
 "They are dropped before the new ones are filled. If the restore is cut off then, their data is gone." = "Các collection này bị xoá trước khi ghi dữ liệu mới. Nếu lượt phục hồi bị ngắt lúc đó, dữ liệu của chúng sẽ mất.";
 "It is not known whether “%@” was dropped. %@" = "Chưa rõ “%@” đã bị xoá hay chưa. %@";

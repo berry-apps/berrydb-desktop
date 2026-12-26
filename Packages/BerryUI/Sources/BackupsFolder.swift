@@ -88,7 +88,7 @@ enum BackupsFolder {
     }
 
     private static func isTaken(_ url: URL) -> Bool {
-        FileManager.default.fileExists(atPath: url.path) || PartialFile.isBeingWritten(url)
+        PartialFile.isTaken(url) || PartialFile.isBeingWritten(url)
     }
 
     /// Backups in `directory`, newest first. A directory counts only when it
@@ -147,6 +147,12 @@ enum BackupsFolder {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return true }
         return info.st_flags & UInt32(SF_DATALESS) == 0
+    }
+
+    /// Whether to open the backup at `url` waits for a download. Of a bundle,
+    /// that is its manifest.
+    static func needsDownload(_ url: URL) -> Bool {
+        !isDownloaded(url) || !isDownloaded(url.appendingPathComponent("manifest.json"))
     }
 
     /// A backup can be the only copy of its rows, so it is not removed at

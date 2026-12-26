@@ -1,6 +1,7 @@
 import AppKit
 import BerryCore
 import Foundation
+import os
 import Testing
 
 @testable import BerryUI
@@ -82,6 +83,35 @@ struct ReplaceBackupTests {
         }
     }
 
+    /// To open the earlier one can wait for a download, during which the
+    /// window has to answer and Cancel to count.
+    @Test func theEarlierBackupIsNotOpenedOnTheMainThread() async throws {
+        try await inFolder { folder in
+            let url = folder.appendingPathComponent("shop.sql")
+            try Data("-- BerryDB backup — shop\n".utf8).write(to: url)
+            let wasOnMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+            let isBackup: @Sendable (URL) -> Bool = { _ in
+                wasOnMain.withLock { $0 = Thread.isMainThread }
+                return true
+            }
+            let mayWrite = try await ReplaceBackupAlert.mayWrite(to: url, ask: { _ in true }, isBackup: isBackup)
+            let onMain: Bool? = wasOnMain.withLock { $0 }
+            #expect(mayWrite && onMain == false)
+
+            let asked = OSAllocatedUnfairLock(initialState: false)
+            let cancelled = Task { @MainActor in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await ReplaceBackupAlert.mayWrite(to: url, ask: { _ in
+                    asked.withLock { $0 = true }
+                    return true
+                }, isBackup: isBackup)
+            }
+            await #expect(throws: CancellationError.self) { _ = try await cancelled.value }
+            let isAsked: Bool = asked.withLock { $0 }
+            #expect(!isAsked)
+        }
+    }
+
     /// A folder of the user can have the name of the backup.
     @Test func onlyABackupIsReplaced() async throws {
         try await inFolder { folder in
@@ -140,6 +170,46 @@ struct ReplaceBackupTests {
             let place = try await save(at: url) { try FileManager.default.removeItem(at: $0) }
             #expect(place.savedInstead == nil)
             #expect(try text(url) == "mine")
+        }
+    }
+
+    /// The app sees no file through it, and nothing can be moved to its place,
+    /// so the finished backup would be lost.
+    @Test func aLinkThatLeadsNowhereTakesItsName() async throws {
+        try await inFolder { folder in
+            let url = folder.appendingPathComponent("shop.sql")
+            func link(_ url: URL) throws { try FileManager.default.createSymbolicLink(atPath: url.path, withDestinationPath: "gone.sql") }
+            func text(_ name: String) throws -> String { try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) }
+            try link(url)
+            #expect(BackupsFolder.freeName("shop", isBundle: false, in: folder) == "shop 2")
+            await #expect(throws: NotABackup.self) { _ = try await ReplaceBackupAlert.mayWrite(to: url, ask: { _ in true }) }
+
+            // It appeared while the backup was made.
+            try FileManager.default.removeItem(at: url)
+            let place = try await save(at: url) { place in
+                try FileManager.default.createSymbolicLink(atPath: place.path, withDestinationPath: "gone.sql")
+            }
+            #expect(place.savedInstead?.lastPathComponent == "shop 2.sql")
+            #expect(try text("shop 2.sql") == "mine")
+
+            let other = folder.appendingPathComponent("other.sql")
+            try link(other)
+            try await PartialFile.write(to: other) { @Sendable partial in try Data("new".utf8).write(to: partial) }
+            #expect(try text("other.sql") == "new")
+        }
+    }
+
+    /// Its name is said, and not that of the hidden part.
+    @Test func aFolderThatMayNotBeWrittenToIsNamed() async throws {
+        try await inFolder { folder in
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+            let error = await #expect(throws: PartialFile.FolderNotWritable.self) {
+                try await PartialFile.write(to: folder.appendingPathComponent("shop.sql")) { @Sendable (_: URL) async throws -> Void in
+                    Issue.record("The backup was begun.")
+                }
+            }
+            #expect(error?.folder == folder.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
         }
     }
 
