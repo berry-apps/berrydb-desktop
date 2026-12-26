@@ -109,7 +109,7 @@ struct KeyValueCommandTests {
         #expect(try command("FLUSHDB ASYNC").operation.typedName == nil)
     }
 
-    @Test(arguments: ["SUBSCRIBE c", "psubscribe *", "MONITOR", "RESET", "HELLO 3", "QUIT", "CLIENT REPLY OFF", "client tracking on"])
+    @Test(arguments: ["SUBSCRIBE c", "psubscribe *", "MONITOR", "script debug yes", "RESET", "HELLO 3", "QUIT", "CLIENT REPLY OFF", "client tracking on"])
     func whatTakesTheConnectionIsKnown(_ line: String) throws {
         #expect(try command(line).takesConnection)
     }

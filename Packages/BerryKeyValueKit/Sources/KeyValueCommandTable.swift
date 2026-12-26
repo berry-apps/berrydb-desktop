@@ -392,6 +392,7 @@ public struct KeyValueCommandInfo: Sendable {
     N PUNSUBSCRIBE | [pattern …]
     N SUNSUBSCRIBE | [channel …]
     N MONITOR
+    N SCRIPT DEBUG | YES | SYNC | NO
     N SYNC
     N PSYNC | id offset
     N REPLCONF
