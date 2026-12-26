@@ -62,6 +62,25 @@ struct DataSourceCommandPreviewTests {
         #expect(preview.contains("\"points\""))
     }
 
+    @Test func elasticsearchShowsAnIDWithASlashAsOnePart() {
+        let change = DataSourceChangeSet.delete(collection: "logs", id: .string("a/b"))
+        #expect(DataSourceCommandPreview.render(change, kind: .search) == "DELETE /logs/_doc/a%2Fb")
+    }
+
+    /// What is confirmed names the point that is written.
+    @Test func qdrantShowsTheNumberOfALargeID() {
+        let id = PointID.number(.max).document
+        let changes: [DataSourceChangeSet] = [
+            .insert(collection: "vecs", document: .object([("id", id), ("vector", .vector([1, 0]))])),
+            .update(collection: "vecs", id: id, patch: .object([("payload", .object([]))])),
+            .delete(collection: "vecs", id: id),
+        ]
+        for change in changes {
+            let preview = DataSourceCommandPreview.render(change, kind: .vector)
+            #expect(preview.contains("18446744073709551615"), "\(preview)")
+        }
+    }
+
     @Test func qdrantDeleteWithEmptyFilterRendersFilterDeleteEverything() {
         let change = DataSourceChangeSet.deleteByFilter(collection: "vecs", filter: .object([]), multi: true)
         let preview = DataSourceCommandPreview.render(change, kind: .vector)

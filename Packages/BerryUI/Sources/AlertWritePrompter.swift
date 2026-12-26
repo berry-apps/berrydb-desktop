@@ -51,6 +51,8 @@ public struct AlertWritePrompter: WritePrompter {
             lines.append(size.map { "\(name) (\($0))" } ?? name)
         }
         lines += WriteEstimateText.lines(for: prompt)
+        lines += objectLines(prompt)
+        lines += parameterLines(prompt.parameters)
         lines.append(levelText(of: prompt.protection))
         guard let typed = ask(
             message: message,
@@ -79,7 +81,20 @@ public struct AlertWritePrompter: WritePrompter {
     static func approvalTitle(for prompt: WritePrompt) -> String {
         if let action = prompt.sessionAction { return ProcessListText.title(of: action, on: prompt.session) }
         guard case .rowImport(let rows)? = prompt.estimate else { return L("Run Statement") }
-        return rows.mode == .replace ? L("Replace Rows") : L("Import")
+        return rows.mode == .replace ? replaceTitle : L("Import")
+    }
+
+    private static var replaceTitle: String { L("Replace Rows") }
+
+    /// Return is pressed out of habit, and rows that were replaced cannot be
+    /// brought back once they are saved. So it cancels there, as Escape does.
+    @MainActor
+    static func setReturn(of alert: NSAlert, approval: String) {
+        guard approval == replaceTitle, let approve = alert.buttons.first, let decline = alert.buttons.dropFirst().first else { return }
+        approve.keyEquivalent = ""
+        approve.hasDestructiveAction = true
+        decline.keyEquivalent = "\r"
+        alert.answerEscape(with: decline)
     }
 
     /// Nil when cancelled; otherwise the typed text, or nil text when no
@@ -130,6 +145,7 @@ public struct AlertWritePrompter: WritePrompter {
             alert.addButton(withTitle: L("Connection Settings…")).toolTip = L("Runs nothing and opens the settings of this connection.")
         }
         if typedName != nil { alert.window.initialFirstResponder = field }
+        setReturn(of: alert, approval: approval)
 
         return withExtendedLifetime(expander) {
             while true {
@@ -182,6 +198,51 @@ public struct AlertWritePrompter: WritePrompter {
         }.joined(separator: "\n")
     }
 
+    /// What the statements create or change by name, and how often a batch
+    /// runs.
+    static func objectLines(_ prompt: WritePrompt) -> [String] {
+        let shown = 6
+        let changes = prompt.operations.lazy.filter { $0.effect == .schemaChange }.map(\.display).uniqued()
+        let objects = changes.compactMap { CreatedObject($0, driver: prompt.target.driver) }.uniqued()
+        var lines = objects.prefix(shown).map { object in
+            switch object.change {
+            case .creates: L("Creates \(object.name)")
+            case .createsOrReplaces: L("Creates or replaces \(object.name)")
+            case .changes: L("Changes \(object.name)")
+            }
+        }
+        if objects.count > shown {
+            lines.append(String(localized: "…and \(objects.count - shown) more", bundle: berryModuleBundle))
+        }
+        var repeats = prompt.batchRepeats
+        if case .script(let script)? = prompt.estimate { repeats += script.batchRepeats }
+        return lines + repeats.map { L("GO \($0) runs its batch \($0) times.") }
+    }
+
+    /// The values the statements run with. A long one is cut, and past
+    /// twelve only their number is told.
+    static func parameterLines(_ parameters: [TypedParameter]) -> [String] {
+        guard !parameters.isEmpty else { return [] }
+        let shown = 12
+        var lines = parameters.prefix(shown).map { "\($0.name) = \(text(of: $0.value))" }
+        if parameters.count > shown {
+            lines.append(String(localized: "…and \(parameters.count - shown) more", bundle: berryModuleBundle))
+        }
+        return [L("Parameter values:")] + lines
+    }
+
+    private static func text(of value: SQLParameter) -> String {
+        switch value {
+        case .null: return "NULL"
+        case .bool(let value): return String(value)
+        case .int(let value): return String(value)
+        case .double(let value): return String(value)
+        case .text(let value):
+            let line = value.split(whereSeparator: \.isNewline).joined(separator: " ")
+            return "“" + (line.count > 80 ? line.prefix(80) + "…" : line) + "”"
+        }
+    }
+
     private static func location(of prompt: WritePrompt) -> String {
         let place = location(of: prompt.target)
         guard let label = prompt.protection.label else { return place }
@@ -203,7 +264,7 @@ public struct AlertWritePrompter: WritePrompter {
         case .everyWrite where protection.isProduction: L("A production connection asks before every write.")
         case .everyWrite: L("This connection asks before every write.")
         case .destructive: L("This connection asks before statements that delete or drop something.")
-        case .never: L("This connection asks only before a session is ended or an account is dropped.")
+        case .never: L("This connection asks only before a session is ended, an account is dropped, a database is emptied or a log is cleared.")
         }
     }
 
@@ -234,10 +295,15 @@ public struct AlertWritePrompter: WritePrompter {
         case .schemaChange: String(localized: "schema change", bundle: berryModuleBundle)
         case .schemaDrop(.drop): "DROP"
         case .schemaDrop(.truncate): "TRUNCATE"
+        case .schemaDrop(.database): String(localized: "database emptied", bundle: berryModuleBundle)
+        case .schemaDrop(.server): String(localized: "all databases emptied", bundle: berryModuleBundle)
+        case .schemaDrop(.records): String(localized: "server record cleared", bundle: berryModuleBundle)
         case .privilege: String(localized: "privilege change", bundle: berryModuleBundle)
         case .accountDrop: String(localized: "account drop", bundle: berryModuleBundle)
         case .sessionControl: String(localized: "session termination", bundle: berryModuleBundle)
         case .serverSideEffect: String(localized: "server-side effect", bundle: berryModuleBundle)
+        case .serverWide(.stop): String(localized: "server stop", bundle: berryModuleBundle)
+        case .serverWide(.swapDatabases): String(localized: "databases swapped", bundle: berryModuleBundle)
         case .procedural: String(localized: "procedure or block", bundle: berryModuleBundle)
         case .unknown: String(localized: "unrecognized statement", bundle: berryModuleBundle)
         }
@@ -258,17 +324,27 @@ public struct AlertWritePrompter: WritePrompter {
         case .deleteData:
             String(localized: "This DELETE will remove data.", bundle: berryModuleBundle)
         case .dropObject:
-            String(localized: "DROP removes the object and its data.", bundle: berryModuleBundle)
+            String(localized: "DROP removes the object, with the data in it if it holds any.", bundle: berryModuleBundle)
         case .truncateTable:
             String(localized: "TRUNCATE removes every row in the table.", bundle: berryModuleBundle)
         case .deleteBatch(let count):
             String(localized: "This run contains \(count) data-deleting statement(s). Run them all?", bundle: berryModuleBundle)
         case .dropColumn:
-            String(localized: "This drops a column or constraint and the data in it.", bundle: berryModuleBundle)
+            String(localized: "This drops a constraint, or a column with the data in it.", bundle: berryModuleBundle)
         case .terminateSession:
             String(localized: "This ends another database session.", bundle: berryModuleBundle)
+        case .stopServer:
+            String(localized: "This stops the server for everyone, or lets another one take over from it.", bundle: berryModuleBundle)
         case .dropAccount:
             String(localized: "This drops a database account.", bundle: berryModuleBundle)
+        case .emptyDatabase:
+            String(localized: "This removes every key of the database.", bundle: berryModuleBundle)
+        case .emptyServer:
+            String(localized: "This removes or replaces every key of ALL databases of the server, whichever one is chosen.", bundle: berryModuleBundle)
+        case .swapDatabases:
+            String(localized: "This swaps two whole databases for every client of the server.", bundle: berryModuleBundle)
+        case .clearRecords:
+            String(localized: "This clears a record that the server keeps, for everyone who looks at it.", bundle: berryModuleBundle)
         case .unrecognizedOnProduction:
             String(localized: "Statement not recognized as a read on a PRODUCTION connection.", bundle: berryModuleBundle)
         case .write:

@@ -44,8 +44,9 @@ extension EditorResult {
     /// columns for an empty table, so it keeps its tab, with columns seeded
     /// from the catalog. A failed statement has the error tab, and this one
     /// only for rows that came before the failure.
-    fileprivate var isResultSet: Bool {
+    var isResultSet: Bool {
         if failure != nil { return buffer.rowCount > 0 }
+        if followsResultSet, buffer.state == .running { return true }
         // A plan that has no steps is still the answer to Explain.
         if !buffer.columns.isEmpty || plan != nil { return true }
         guard buffer.state == .complete else { return false }
@@ -85,6 +86,9 @@ extension EditorDocument {
         return resultSets.first.map { .result($0.result.id) } ?? .message
     }
 
+    /// The statements of the last run, those it did not come to included.
+    var statementCount: Int { max(startedCount, results.count) + notRunCount }
+
     func count(of state: ResultBuffer.State) -> Int { results.count(where: { $0.buffer.state == state }) }
 
     /// That the text was edited since, then which statement of a script
@@ -92,10 +96,17 @@ extension EditorDocument {
     /// left out after it.
     func failureNotes(driver: DriverID?) -> [String] {
         var notes = failurePlace != nil && failedText != text ? [L("The line is counted in the text as it was run.")] : []
-        let total = results.count + notRunCount
+        let total = statementCount
         guard total > 1, let index = results.firstIndex(where: { $0.failure != nil }) else { return notes }
         let hasLine = failurePlace?.hasLine == true
-        notes.append(L("Statement \(index + 1) of \(total)") + (hasLine ? "" : ": " + results[index].label(driver: driver)))
+        // The run stopped at it, so it is the last one that started.
+        let number = total - notRunCount
+        notes.append(L("Statement \(number) of \(total)") + (hasLine ? "" : ": " + results[index].label(driver: driver)))
+        switch number {
+        case 1: break
+        case 2: notes.append(L("The statement before it ran."))
+        default: notes.append(L("The \(number - 1) statements before it ran."))
+        }
         switch notRunCount {
         case 0: break
         case 1: notes.append(L("1 statement was not run."))

@@ -32,11 +32,11 @@ struct PostgresTimeDecodeTests {
     }
 
     @Test func timestampsBeyondADateKeepEveryDigit() {
-        for type in [PostgresDataType.timestamp, .timestamptz] {
+        for (type, zone) in [(PostgresDataType.timestamp, ""), (PostgresDataType.timestamptz, "Z")] {
             #expect(text(type, .max) == .text("infinity") && text(type, .min) == .text("-infinity"))
             // 2200-01-01 00:00:00.123457 and 1700-01-01 23:59:59.999999.
-            #expect(text(type, 6_311_433_600_123_457) == .text("2200-01-01T00:00:00.123457Z"))
-            #expect(text(type, -9_466_934_400_000_001) == .text("1700-01-01T23:59:59.999999Z"))
+            #expect(text(type, 6_311_433_600_123_457) == .text("2200-01-01T00:00:00.123457" + zone))
+            #expect(text(type, -9_466_934_400_000_001) == .text("1700-01-01T23:59:59.999999" + zone))
         }
         #expect(text(.timestamp, -64_464_465_600_000_000) == .text("0044-03-15 12:00:00 BC"))
         #expect(text(.timestamptz, -64_464_465_600_000_000) == .text("0044-03-15 12:00:00+00 BC"))

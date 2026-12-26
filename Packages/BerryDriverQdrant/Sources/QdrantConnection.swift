@@ -21,7 +21,9 @@ public actor QdrantConnection: DataSourceConnection {
 
     let client: QdrantHTTPClient
     private nonisolated let cancelBox = QdrantCancelBox()
-    private var isClosed = false
+    private(set) var isClosed = false
+    /// Read when the first search needs it.
+    var knownVersion: String?
 
     /// Batch/page size for scroll and for chunking search results. Search
     /// top-K is usually small, but scroll must batch/paginate so a large
@@ -74,26 +76,39 @@ public actor QdrantConnection: DataSourceConnection {
             let body = BerryDocument.object(required + settings.map { ($0.name, $0.value) })
             try await client.createCollection(name: collection, body: body.jsonObject as? [String: Any] ?? [:])
         }
+        // From here on the collection is there, and an error would say that
+        // it is not.
         if hasShardKeys { refused.append(.shardKeysOfPoints) }
         for (field, schema) in (definition["payload_schema"] ?? .null).fields {
             do {
                 try await client.createPayloadIndex(collection: collection, field: field, schema: schema)
-            } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
-                refused.append(RefusedSetting(name: "payload_schema.\(field)", reason: reason))
+            } catch {
+                refused.append(RefusedSetting(name: "payload_schema.\(field)", reason: Self.reason(error)))
             }
         }
         guard case .array(let aliases)? = definition["aliases"] else { return refused }
-        let taken = try await client.aliases()
+        let taken: [(alias: String, collection: String)]
+        do { taken = try await client.aliases() } catch {
+            return refused + [RefusedSetting(name: "aliases", reason: Self.reason(error))]
+        }
         for case .string(let alias) in aliases {
             if let owner = taken.first(where: { $0.alias == alias })?.collection {
                 refused.append(.aliasInUse(alias, by: owner))
                 continue
             }
-            do { try await client.createAlias(alias, of: collection) } catch DataSourceError.queryFailed(let reason), DataSourceError.notAllowed(let reason) {
-                refused.append(RefusedSetting(name: "aliases." + alias, reason: reason))
+            do { try await client.createAlias(alias, of: collection) } catch {
+                refused.append(RefusedSetting(name: "aliases." + alias, reason: Self.reason(error)))
             }
         }
         return refused
+    }
+
+    /// The words of the server alone, where there are any.
+    private static func reason(_ error: any Error) -> String {
+        switch error as? DataSourceError {
+        case .queryFailed(let reason)?, .notAllowed(let reason)?: reason
+        default: error.localizedDescription
+        }
     }
 
     public func gaps(of collection: String, definition: BerryDocument) async throws -> [RefusedSetting] {
@@ -139,20 +154,23 @@ public actor QdrantConnection: DataSourceConnection {
                 collection: collection, vector: vector, filter: filter,
                 topK: topK, scoreThreshold: scoreThreshold, continuation: continuation
             )
-        case .qdrantScroll(let collection, let filter, let pageToken):
-            await runScroll(collection: collection, filter: filter, pageToken: pageToken, continuation: continuation)
+        case .qdrantScroll(let collection, let filter, let pageToken, let withVectors):
+            await runScroll(
+                collection: collection, filter: filter, pageToken: pageToken, withVectors: withVectors,
+                continuation: continuation
+            )
         }
     }
 
     private func runSearch(
-        collection: String, vector: [Float], filter: BerryDocument?, topK: Int, scoreThreshold: Double?,
+        collection: String, vector: VectorQuery, filter: BerryDocument?, topK: Int, scoreThreshold: Double?,
         continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
     ) async {
         let clock = ContinuousClock()
         let started = clock.now
         do {
-            let points = try await client.search(
-                collection: collection, vector: vector, filter: filter, topK: topK, scoreThreshold: scoreThreshold
+            let points = try await nearest(
+                to: vector, in: collection, filter: filter, topK: topK, scoreThreshold: scoreThreshold
             )
             let docs = points.map(QdrantWire.document(fromPointJSON:))
             for chunk in docs.chunked(into: Self.batchSize) {
@@ -168,7 +186,7 @@ public actor QdrantConnection: DataSourceConnection {
     }
 
     private func runScroll(
-        collection: String, filter: BerryDocument?, pageToken: String?,
+        collection: String, filter: BerryDocument?, pageToken: String?, withVectors: Bool,
         continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
     ) async {
         let clock = ContinuousClock()
@@ -176,7 +194,7 @@ public actor QdrantConnection: DataSourceConnection {
         do {
             let page = try await client.scroll(
                 collection: collection, filter: filter, pageToken: pageToken,
-                limit: Self.batchSize, withVector: true
+                limit: Self.batchSize, withVector: withVectors
             )
             let docs = page.points.map(QdrantWire.document(fromPointJSON:))
             if !docs.isEmpty { continuation.yield(.items(docs)) }
@@ -234,9 +252,8 @@ public actor QdrantConnection: DataSourceConnection {
         }
         let idDoc = document["id"] ?? .string(UUID().uuidString)
         let pointID = QdrantWire.pointID(from: idDoc)
-        try await client.upsertPoint(
-            collection: collection, id: pointID, vector: vector, payload: Self.payloadDict(from: document["payload"])
-        )
+        let payload = try Self.payloadDict(from: document["payload"])
+        try await client.upsertPoint(collection: collection, id: pointID, vector: vector, payload: payload)
         return DataSourceWriteResult(affectedCount: 1, insertedID: idDoc)
     }
 
@@ -245,11 +262,15 @@ public actor QdrantConnection: DataSourceConnection {
     /// it can never accidentally wipe the point's vector.
     private func update(collection: String, id: BerryDocument, patch: BerryDocument) async throws -> DataSourceWriteResult {
         let pointID = QdrantWire.pointID(from: id)
-        if let vectorDoc = patch["vector"], let vector = QdrantWire.vectorValue(from: vectorDoc) {
-            try await client.upsertPoint(
-                collection: collection, id: pointID, vector: vector, payload: Self.payloadDict(from: patch["payload"])
-            )
-        } else if let payload = Self.payloadDict(from: patch["payload"]) {
+        let payload = try Self.payloadDict(from: patch["payload"])
+        if let vectorDoc = patch["vector"] {
+            // Without it the payload would be merged and the vector stay,
+            // which is not what the patch says.
+            guard let vector = QdrantWire.vectorValue(from: vectorDoc) else {
+                throw DataSourceError.queryFailed("Update patch has a \"vector\" that is none")
+            }
+            try await client.upsertPoint(collection: collection, id: pointID, vector: vector, payload: payload)
+        } else if let payload {
             try await client.setPayload(collection: collection, id: pointID, payload: payload)
         } else {
             throw DataSourceError.queryFailed("Update patch must include \"vector\" and/or \"payload\"")
@@ -270,8 +291,9 @@ public actor QdrantConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: 1)
     }
 
-    private static func payloadDict(from doc: BerryDocument?) -> [String: Any]? {
-        guard let doc, case .object = doc else { return nil }
+    private static func payloadDict(from doc: BerryDocument?) throws -> [String: Any]? {
+        guard let doc, doc != .null else { return nil }
+        guard case .object = doc else { throw DataSourceError.queryFailed("\"payload\" has to be an object") }
         return doc.jsonObject as? [String: Any]
     }
 

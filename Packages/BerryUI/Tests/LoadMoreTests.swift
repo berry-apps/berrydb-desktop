@@ -321,6 +321,24 @@ struct DynamoDBLoadMoreLiveTests {
         #expect(tab.applyError == nil)
         #expect(tab.pendingCount == 0)
         #expect(tab.buffer.rowCount == 6)
+
+        // The last save can be taken back, but not over a later change.
+        let before = Set(tab.buffer.rows)
+        tab.stageEdit(row: try row("item-1"), column: 1, text: "newer")
+        tab.stageNull(row: try row("item-0"), column: 1)
+        tab.stageEdit(row: try row("item-3"), column: 1, text: "mine")
+        tab.stageDeleteRows([try row("item-4")])
+        tab.pasteRows("added\trow")
+        await tab.save(on: session)
+        #expect(tab.applyError == nil)
+        for try await _ in connection.execute("UPDATE \"\(table)\" SET \"name\" = 'theirs' WHERE \"id\" = 'item-3'") {}
+        await tab.openUndo(session: session)?.value
+        let review = try #require(tab.staging.review)
+        #expect(review.leftOut.map(\.name) == ["id = item-3"])
+        #expect(review.statements.count == 4)
+        await tab.staging.commitReview()
+        #expect(tab.applyError == nil)
+        #expect(Set(tab.buffer.rows.filter { $0[0] != .text("item-3") }) == before.filter { $0[0] != .text("item-3") })
     }
 
     /// DynamoDB converts no string to a number and refuses one for a number

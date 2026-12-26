@@ -1,4 +1,5 @@
 import AppKit
+import BerryCore
 import Observation
 
 /// How every query editor sets its text.
@@ -52,6 +53,7 @@ final class EditorSettings {
     private enum Key {
         static let family = "berry.editor.fontFamily", size = "berry.editor.fontSize"
         static let tabWidth = "berry.editor.tabWidth", wrapsLines = "berry.editor.wrapsLines"
+        static let indent = "berry.format.indent", keywords = "berry.format.uppercasesKeywords", commas = "berry.format.commasLead"
     }
 
     private let defaults: UserDefaults
@@ -68,8 +70,22 @@ final class EditorSettings {
         }
     }
 
+    /// How Format lays SQL out, for every connection.
+    var format: SQLFormatter.Style {
+        didSet {
+            defaults.set(format.indent, forKey: Key.indent)
+            defaults.set(format.uppercasesKeywords, forKey: Key.keywords)
+            defaults.set(format.commasLead, forKey: Key.commas)
+        }
+    }
+
     init(defaults: UserDefaults) {
         self.defaults = defaults
+        var format = SQLFormatter.Style()
+        if defaults.integer(forKey: Key.indent) == 2 { format.indent = 2 }
+        format.uppercasesKeywords = defaults.object(forKey: Key.keywords) as? Bool ?? format.uppercasesKeywords
+        format.commasLead = defaults.bool(forKey: Key.commas)
+        self.format = format
         var style = EditorStyle()
         style.family = defaults.string(forKey: Key.family) ?? style.family
         style.size = (defaults.object(forKey: Key.size) as? Double ?? style.size).clamped(to: EditorStyle.sizes)

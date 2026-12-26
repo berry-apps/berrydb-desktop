@@ -9,42 +9,46 @@ import SwiftUI
 /// `SchemaHistoryModel` reads through the view model, in tasks, a page at a
 /// time, never in `body`.
 struct TimeMachineView: View {
-    /// When the stored schema last changed; a new value reloads the marks.
-    let graphChangedAt: Date?
+    /// The stored schema; the marks load again when its revision moves.
+    let schema: StoredSchemaPanel
     /// The change to open at, when the history was opened for one.
     let start: WorkspaceViewModel.TimelineStart?
     /// The one table or view whose changes are shown, or nil for all.
     @Binding var object: SchemaObjectKey?
-    /// What is said while no change is recorded.
-    let emptyText: String
     /// The action that opens an object in the sidebar, or nil when the
     /// object list of the connection does not hold it.
     let reveal: (SchemaObjectKey) -> (() -> Void)?
     /// The tables and views to choose from.
     let recorded: SchemaHistoryModel.ReadRecorded
+    /// Moves when the query history is cleared.
+    let historyClears: Int
+    let showStatement: (UUID) -> Void
     let onClose: () -> Void
 
     @State private var model: SchemaHistoryModel
     @State private var isChoosing = false
 
     init(
-        graphChangedAt: Date?, start: WorkspaceViewModel.TimelineStart? = nil, object: Binding<SchemaObjectKey?> = .constant(nil),
-        emptyText: String = SchemaChangeText.emptyHistory,
+        schema: StoredSchemaPanel, start: WorkspaceViewModel.TimelineStart? = nil, object: Binding<SchemaObjectKey?> = .constant(nil),
         marks: @escaping SchemaHistoryModel.ReadMarks,
         entries: @escaping SchemaHistoryModel.ReadEntries,
         reveal: @escaping (SchemaObjectKey) -> (() -> Void)?,
         recorded: @escaping SchemaHistoryModel.ReadRecorded = { [] },
+        origins: @escaping SchemaHistoryModel.ReadOrigins = { _, _ in nil }, historyClears: Int = 0,
+        showStatement: @escaping (UUID) -> Void = { _ in },
         onClose: @escaping () -> Void
     ) {
-        self.graphChangedAt = graphChangedAt
+        self.schema = schema
         self.start = start
         _object = object
-        self.emptyText = emptyText
         self.reveal = reveal
         self.recorded = recorded
+        self.historyClears = historyClears
+        self.showStatement = showStatement
         self.onClose = onClose
         _model = State(initialValue: SchemaHistoryModel(
-            startID: start?.changeID, object: object.wrappedValue, marks: marks, entries: entries, recorded: recorded
+            startID: start?.changeID, object: object.wrappedValue, marks: marks, entries: entries, recorded: recorded,
+            origins: origins
         ))
     }
 
@@ -58,10 +62,15 @@ struct TimeMachineView: View {
             }
             .padding()
             Divider()
-            content
+            if case .loaded(let marks) = model.marks {
+                StoredSchemaFrame(panel: schema, isEmpty: marks.isEmpty) { content }
+            } else {
+                content
+            }
         }
-        .task(id: graphChangedAt) { await model.loadMarks() }
+        .task(id: schema.status.revision) { await model.loadMarks() }
         .onChange(of: start) { _, start in model.open(at: start?.changeID) }
+        .onChange(of: historyClears) { Task { await model.loadOrigins() } }
         .onChange(of: object) { _, object in model.show(only: object) }
     }
 
@@ -105,14 +114,14 @@ struct TimeMachineView: View {
             } actions: {
                 Button(L("Try Again")) { Task { await model.loadMarks() } }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollsWhereLow()
         case let .loaded(marks) where marks.isEmpty:
             ContentUnavailableView(
                 L("No recorded changes yet"),
                 systemImage: "clock.arrow.circlepath",
-                description: Text(emptyText)
+                description: Text(SchemaChangeText.emptyHistory)
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollsWhereLow()
         case let .loaded(marks) where model.shown.marks.isEmpty:
             let name = model.shown.object?.qualifiedName ?? ""
             ContentUnavailableView {
@@ -130,7 +139,7 @@ struct TimeMachineView: View {
             } actions: {
                 Button(L("Show All Changes")) { object = nil }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollsWhereLow()
         case let .loaded(marks):
             HStack(spacing: 0) {
                 markPicker(marks)
@@ -147,6 +156,13 @@ struct TimeMachineView: View {
     }
 
     private static var oldChanges: String { L("Details of old changes are not kept, so some can be missing here.") }
+
+    /// For a history that is older than the reading of rules.
+    private func rulesNote(_ marks: [SchemaChangeRecord]) -> String? {
+        guard let from = schema.status.rulesFrom, let oldest = marks.last, oldest.at < from else { return nil }
+        let date = from.formatted(date: .abbreviated, time: .shortened)
+        return L("Changes of constraints, foreign key rules, index conditions and view queries are recorded from \(date).")
+    }
 
     private func summary(of mark: SchemaChangeRecord, among marks: [SchemaChangeRecord]) -> String {
         if let object = model.shown.object { return SchemaChangeText.summary(of: mark, only: object) }
@@ -179,8 +195,10 @@ struct TimeMachineView: View {
         }
         .accessibilityLabel(L("Recorded schema changes"))
         .safeAreaInset(edge: .bottom) {
-            if model.shown.object != nil {
-                note(Self.oldChanges).padding(BerryTheme.Space.md).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
+            let notes = [model.shown.object == nil ? nil : Self.oldChanges, rulesNote(marks)].compactMap { $0 }
+            if !notes.isEmpty {
+                note(notes.joined(separator: "\n\n")).padding(BerryTheme.Space.md).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.bar)
             }
         }
         .frame(minWidth: 200, idealWidth: 240, maxWidth: 280)
@@ -199,8 +217,11 @@ struct TimeMachineView: View {
                         note(SchemaChangeText.summary(of: mark, isFirstRecord: true))
                         note(L("Nothing earlier to compare against."))
                     }
+                    if detail.origins == .notLogged {
+                        note(L("Query logging is off for this connection, so it cannot be said which statement made a change."))
+                    }
                     ForEach(detail.groups.groups) { group in
-                        changeGroup(group)
+                        changeGroup(group, in: isSample(mark, among: marks) ? nil : detail)
                     }
                     if detail.isLoading {
                         HStack(spacing: BerryTheme.Space.sm) {
@@ -228,7 +249,7 @@ struct TimeMachineView: View {
                 systemImage: "sidebar.left",
                 description: Text(L("Pick a date to see what changed."))
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollsWhereLow()
         }
     }
 
@@ -247,7 +268,7 @@ struct TimeMachineView: View {
         }
     }
 
-    private func changeGroup(_ group: SchemaChangeGroup) -> some View {
+    private func changeGroup(_ group: SchemaChangeGroup, in detail: SchemaHistoryModel.Detail?) -> some View {
         let open = reveal(group.id)
         return VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
             HStack(alignment: .firstTextBaseline) {
@@ -255,7 +276,7 @@ struct TimeMachineView: View {
                     Text(group.id.qualifiedName).font(.subheadline.weight(.semibold)).textSelection(.enabled)
                     Text(SchemaChangeText.caption(of: group)).font(.caption).foregroundStyle(.secondary)
                 } icon: {
-                    Image(systemName: SchemaChangeText.symbol(group.change)).foregroundStyle(tint(group.change))
+                    Image(systemName: SchemaChangeText.icon(of: group)).foregroundStyle(tint(group.change))
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
@@ -280,6 +301,12 @@ struct TimeMachineView: View {
             ForEach(group.rows) { row in
                 changeRow(row)
             }
+            if let detail, case let .known(origins)? = detail.origins {
+                ForEach(Array(detail.parts[group.id, default: []].enumerated()), id: \.offset) { _, part in
+                    Divider()
+                    SchemaChangeOriginView(part: part, after: origins.after, until: origins.until, show: showStatement)
+                }
+            }
         }
         .bentoCard()
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -296,14 +323,23 @@ struct TimeMachineView: View {
                 } else {
                     Text(SchemaChangeText.caption(of: row)).font(.callout)
                 }
-                if !row.attributes.isEmpty {
+                if row.subject == .viewQuery, let query = row.attributes.first {
+                    TextComparisonView(before: SchemaChangeText.value(query.before), after: SchemaChangeText.value(query.after)).equatable()
+                        .padding(.top, 2)
+                } else if !row.attributes.isEmpty {
                     Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: BerryTheme.Space.sm, verticalSpacing: 2) {
                         ForEach(Array(row.attributes.enumerated()), id: \.offset) { _, attribute in
                             GridRow {
                                 Text(SchemaChangeText.name(of: attribute.name)).foregroundStyle(.secondary)
-                                Text(SchemaChangeText.value(attribute.before)).strikethrough().monospaced().textSelection(.enabled)
-                                Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityLabel(L("changed to"))
-                                Text(SchemaChangeText.value(attribute.after)).monospaced().textSelection(.enabled)
+                                if row.kind == .changed || attribute.before != .none {
+                                    Text(SchemaChangeText.value(attribute.before)).strikethrough().monospaced().textSelection(.enabled)
+                                }
+                                if row.kind == .changed {
+                                    Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityLabel(L("changed to"))
+                                }
+                                if row.kind != .removed {
+                                    Text(SchemaChangeText.value(attribute.after)).monospaced().textSelection(.enabled)
+                                }
                             }
                         }
                     }

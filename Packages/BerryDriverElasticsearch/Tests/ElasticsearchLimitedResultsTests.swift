@@ -60,7 +60,8 @@ struct ElasticsearchLimitedResultsTests {
     /// The count is of the whole scroll and not of what is left.
     @Test func aLaterPageGoesOnWhileItIsFull() async throws {
         let first = try await stats(scroll, returned: 500, total: #"{"value":501,"relation":"eq"}"#).stats
-        let next = DataSourceQuery.esScroll(index: "i", query: .null, pageToken: try #require(first.nextPageToken))
+        let token: String = try #require(first.nextPageToken)
+        let next = DataSourceQuery.esScroll(index: "i", query: .null, pageToken: token)
         #expect(try await stats(next, returned: 500, total: #"{"value":500,"relation":"eq"}"#).stats.nextPageToken != nil)
     }
 

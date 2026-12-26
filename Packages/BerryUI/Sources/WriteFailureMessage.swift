@@ -86,6 +86,10 @@ func writeFailureMessage(
         )
     case let conflict as RowConflictError:
         return message(for: conflict, bundle: bundle)
+    case let repeated as RepeatedHourError:
+        return message(for: repeated, bundle: bundle)
+    case let changed as TimeZoneChangedError:
+        return message(for: changed, bundle: bundle)
     case let changed as TableChangedError:
         return String(
             localized: "The table \"\(changed.table.name)\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.",
@@ -241,6 +245,33 @@ private func statementList(_ statements: [String], bundle: Bundle) -> String {
     return lines.joined(separator: "\n")
 }
 
+private func message(for repeated: RepeatedHourError, bundle: Bundle) -> String {
+    let (value, column) = (repeated.value, repeated.column)
+    guard let line = repeated.line else {
+        return String(
+            localized: "Not saved: “\(value)” in “\(column)” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could take one for the other. Take this change back to save the others. To make it, run SET time_zone = '+00:00' and reload the rows, which tells the two apart but drops all changes here.",
+            bundle: bundle
+        )
+    }
+    return String(
+        localized: "Line \(line): “\(value)” for “\(column)” is in an hour that comes twice in the time zone of the connection, when the clocks go back. The server could store the other one. Run SET time_zone = '+00:00' before the import. Nothing was imported.",
+        bundle: bundle
+    )
+}
+
+private func message(for changed: TimeZoneChangedError, bundle: Bundle) -> String {
+    guard let zone = changed.zone else {
+        return String(
+            localized: "Not saved: the time zone of the connection may not be the one these rows were read in, so a time without a zone could mean another row. Reload the rows, which drops these changes, and make them again. If the rows come from a statement with a comment such as /*! … */ or with SET_VAR, run it without that.",
+            bundle: bundle
+        )
+    }
+    return String(
+        localized: "Not saved: these rows were read in the time zone “\(zone)”, which the connection no longer has, so a time without a zone could mean another row. Run SET time_zone = '\(zone)' and save again. Reloading the rows would drop these changes.",
+        bundle: bundle
+    )
+}
+
 private func message(for conflict: RowConflictError, bundle: Bundle) -> String {
     let table = conflict.table.name
     let row = conflict.rowName ?? String(localized: "new row", bundle: bundle)
@@ -275,6 +306,11 @@ private func message(for conflict: RowConflictError, bundle: Bundle) -> String {
             localized: "Not saved: the server did not delete the row \"\(row)\" in \"\(table)\". A trigger or rule may prevent it.",
             bundle: bundle
         )
+    // Only an undo looks for these, with messages of its own.
+    case .notRestored(let names), .isReferenced(let names):
+        names.joined(separator: ", ")
+    case .setupChanged:
+        conflict.localizedDescription
     case .notInserted:
         String(
             localized: "Not saved: the server did not add the row \"\(row)\" to \"\(table)\". A trigger or rule may prevent it.",
@@ -317,6 +353,11 @@ private func message(for refusal: OpenTransactionRefusal, bundle: Bundle) -> Str
     case .statementMayCommitWithoutAutocommit:
         String(
             localized: "The statement can commit the transaction that is always open while autocommit is off, so it was not run. Commit or roll back, then run SET autocommit = 1.",
+            bundle: bundle
+        )
+    case .accountChange:
+        String(
+            localized: "A transaction is open. A change to an account made in it would be undone with it. Commit or roll back first.",
             bundle: bundle
         )
     }

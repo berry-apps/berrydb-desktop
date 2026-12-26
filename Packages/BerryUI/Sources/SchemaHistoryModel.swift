@@ -30,6 +30,10 @@ final class SchemaHistoryModel {
         /// The oldest record: what the first check found, which is not a
         /// change, so nothing of it is read or listed.
         var isFirstRecord = false
+        /// Where its changes came from; nil until they are all read.
+        var origins: SchemaChangeOrigins.Reading?
+        /// The origins of each table or view.
+        var parts: [SchemaObjectKey: [SchemaChangeOrigins.Part]] = [:]
     }
 
     private(set) var marks: Marks = .loading
@@ -47,6 +51,8 @@ final class SchemaHistoryModel {
     typealias ReadEntries = @MainActor (_ changeID: Int64, _ only: SchemaObjectKey?, _ cursor: String?) async throws -> Page
     @ObservationIgnored private let readMarks: ReadMarks
     @ObservationIgnored private let readEntries: ReadEntries
+    typealias ReadOrigins = @MainActor (_ mark: SchemaChangeRecord, _ earlier: SchemaChangeRecord?) async -> SchemaChangeOrigins.Reading?
+    @ObservationIgnored private let readOrigins: ReadOrigins
     typealias ReadRecorded = @MainActor () async throws -> [SchemaObjectKey]
     @ObservationIgnored private let readRecorded: ReadRecorded
     /// The change to open at, until the marks that hold it have loaded.
@@ -59,13 +65,14 @@ final class SchemaHistoryModel {
 
     init(
         startID: Int64? = nil, object: SchemaObjectKey? = nil, marks: @escaping ReadMarks, entries: @escaping ReadEntries,
-        recorded: @escaping ReadRecorded = { [] }
+        recorded: @escaping ReadRecorded = { [] }, origins: @escaping ReadOrigins = { _, _ in nil }
     ) {
         self.startID = startID
         self.object = object
         readMarks = marks
         readEntries = entries
         readRecorded = recorded
+        readOrigins = origins
     }
 
     /// Opens at `id` once it is among the marks; right away when it already
@@ -85,10 +92,13 @@ final class SchemaHistoryModel {
     }
 
     /// Reads the marks again. The selection stays when its mark is still
-    /// listed; otherwise the newest mark is selected.
+    /// listed; otherwise the newest mark is selected. A pass adds the rules
+    /// that changed to its mark last, which moves the end of the mark, so one
+    /// that ended later than before is read again.
     func loadMarks() async {
         let object = self.object
         do {
+            let known = self.shown.marks.first { $0.id == selectedID }
             let loaded = try await readMarks(nil)
             var shown = loaded
             var isRecorded = true
@@ -102,7 +112,9 @@ final class SchemaHistoryModel {
             marks = .loaded(loaded)
             self.shown = (shown, object, isRecorded)
             select()
-            if let detail, detail.object != object { loadDetail() }
+            let now = shown.first { $0.id == selectedID }
+            let hasMore = known != nil && now?.finishedAt != known?.finishedAt
+            if let detail, detail.object != object || hasMore { loadDetail() }
         } catch {
             guard !Task.isCancelled, object == self.object else { return }
             marks = .failed(error.localizedDescription)
@@ -121,6 +133,24 @@ final class SchemaHistoryModel {
         } else if selectedID.map(ids.contains) != true {
             selectedID = ids.first
         }
+    }
+
+    /// Looks up again which statements made the selected change, once all of
+    /// it is read.
+    func loadOrigins() async {
+        guard case let .loaded(marks) = marks, let detail, !detail.isLoading, !detail.isFirstRecord,
+              let place = marks.firstIndex(where: { $0.id == detail.markID }) else { return }
+        let earlier = marks.dropFirst(place + 1).first
+        let origins = await readOrigins(marks[place], earlier)
+        let groups = detail.groups.groups
+        // Each row is compared with each statement of the period.
+        let parts = await Task.detached(priority: .userInitiated) { () -> [SchemaObjectKey: [SchemaChangeOrigins.Part]] in
+            guard case .known(let known)? = origins else { return [:] }
+            return Dictionary(groups.map { ($0.id, known.parts(of: $0)) }, uniquingKeysWith: { first, _ in first })
+        }.value
+        guard self.detail?.markID == detail.markID, self.detail?.object == detail.object else { return }
+        self.detail?.origins = origins
+        self.detail?.parts = parts
     }
 
     /// Reads the selected change from its start. A mark's entries do not move
@@ -149,6 +179,7 @@ final class SchemaHistoryModel {
                     self.detail?.groups.append(page.entries)
                     self.detail?.isLoading = cursor != nil
                 } while cursor != nil
+                await self?.loadOrigins()
             } catch {
                 guard !Task.isCancelled, let self, self.detail?.markID == markID else { return }
                 self.detail?.isLoading = false

@@ -376,4 +376,19 @@ struct GridUndoTests {
             }
         }
     }
+
+    /// Sorted the other way there are as many rows, in other places.
+    @Test(arguments: 0..<10)
+    func textIsNotStagedOnRowsInAnotherOrder(_: Int) async throws {
+        try await with { fixture, grid in
+            try await inWindow(grid) { _, table in
+                _ = try type("typed", in: table, row: 0, column: 1)
+                grid.sort(by: "id", ascending: false, session: fixture.session)
+                await grid.buffer.waitUntilFinished()
+                try await untilShown { grid.editError != nil }
+                #expect(table.numberOfRows == 3 && grid.pendingCount == 0)
+                #expect(table.lastColumn == 1)
+            }
+        }
+    }
 }

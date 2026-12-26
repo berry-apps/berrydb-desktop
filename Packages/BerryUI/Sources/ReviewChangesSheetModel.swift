@@ -33,6 +33,7 @@ final class ReviewChangesSheetModel: Identifiable {
         let content: @MainActor (Bool) -> Content
     }
 
+    let title: String
     /// Exactly what runs, in this order.
     private(set) var statements: [PlannedStatement]
     /// What a statement does not say plainly, by its position.
@@ -41,6 +42,8 @@ final class ReviewChangesSheetModel: Identifiable {
     let summary: String?
     /// What happens around the statements that they do not show.
     let explanation: String?
+    /// What Cancel leaves behind.
+    let cancelHint: String
     /// What the statements cost beyond what they say.
     private(set) var warnings: [String]
     /// What a schema change costs and touches, where that is looked up.
@@ -48,6 +51,8 @@ final class ReviewChangesSheetModel: Identifiable {
     /// Nil where the statements have no such form.
     let onlineChoice: OnlineChoice?
     private(set) var isOnline = false
+    /// The rows of an undone save that stay as they are.
+    let leftOut: [RowLeftOut]
     let session: Session
     let target: WriteTarget
 
@@ -74,18 +79,23 @@ final class ReviewChangesSheetModel: Identifiable {
     @ObservationIgnored private var contents: [Bool: Content] = [:]
 
     init(
-        statements: [PlannedStatement], notes: [Int: String] = [:], summary: String? = nil, explanation: String? = nil,
+        title: String = L("Review Changes"), statements: [PlannedStatement], notes: [Int: String] = [:],
+        summary: String? = nil, explanation: String? = nil, cancelHint: String = L("Runs nothing and keeps the changes."),
+        notices: [String] = [], leftOut: [RowLeftOut] = [],
         changesSchema: Bool = false, details: SchemaReviewDetails? = nil, session: Session,
         progress: @escaping @MainActor () -> ApplyProgress? = { nil },
         keepsPart: @escaping @MainActor () -> Bool = { false }, step: @escaping @MainActor () -> Int? = { nil },
         run: @escaping Run
     ) {
+        self.title = title
+        self.leftOut = leftOut
         self.statements = statements
         self.notes = notes
         self.summary = summary
         self.explanation = explanation
         self.details = details
         onlineChoice = nil
+        self.cancelHint = cancelHint
         self.session = session
         target = WriteTarget(session: session)
         level = QueryService.level(of: statements.map(\.sql), on: session)
@@ -93,7 +103,7 @@ final class ReviewChangesSheetModel: Identifiable {
         self.keepsPart = keepsPart
         self.step = step
         self.run = run
-        warnings = Self.warnings(for: statements, changesSchema: changesSchema, on: session)
+        warnings = notices + Self.warnings(for: statements, changesSchema: changesSchema, on: session)
     }
 
     /// A schema change that can be written for tables in use.
@@ -101,6 +111,9 @@ final class ReviewChangesSheetModel: Identifiable {
         choice: OnlineChoice, session: Session, keepsPart: @escaping @MainActor () -> Bool = { false },
         step: @escaping @MainActor () -> Int? = { nil }
     ) {
+        title = L("Review Changes")
+        cancelHint = L("Runs nothing and keeps the changes.")
+        leftOut = []
         let content = choice.content(choice.isOn)
         statements = content.statements
         notes = content.notes

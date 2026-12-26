@@ -49,6 +49,20 @@ struct BerryStoreMigrationTests {
     }
 
     /// Written as SQL for the same reason as the profiles.
+    private func insert(_ entry: QueryHistoryEntry, into db: Database) throws {
+        try db.execute(
+            sql: """
+                INSERT INTO query_history (id, profileID, sql, startedAt, durationMS, status, rowCount, errorMessage)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+            arguments: [
+                entry.id, entry.profileID, entry.sql, entry.startedAt, entry.durationMS, entry.status, entry.rowCount,
+                entry.errorMessage,
+            ]
+        )
+    }
+
+    /// Written as SQL for the same reason as the profiles.
     private func insert(_ snapshot: QueryReplaySnapshotRecord, into db: Database) throws {
         try db.execute(
             sql: """
@@ -119,7 +133,7 @@ struct BerryStoreMigrationTests {
         let (queue, profiles) = try queueBeforeMigration()
         try queue.write { db in
             for item in cases {
-                try entry(item.sql, item.driver.map { profiles[$0]! } ?? UUID(), error: item.error).insert(db)
+                try insert(entry(item.sql, item.driver.map { profiles[$0]! } ?? UUID(), error: item.error), into: db)
             }
         }
         let original = try rows(queue, "query_history")
@@ -176,7 +190,7 @@ struct BerryStoreMigrationTests {
         try queue.write { db in
             for (driver, sql) in Self.lookalikes {
                 for profile in [profiles[driver], nil, UUID()] {
-                    try entry(sql, profile, error: "syntax error near 'hunter2' in \(sql)").insert(db)
+                    try insert(entry(sql, profile, error: "syntax error near 'hunter2' in \(sql)"), into: db)
                 }
                 try insert(QueryReplaySnapshotRecord(
                     profileID: profiles[driver]!, queryHash: QueryReplayRecord.hash(of: sql), sql: sql,
@@ -276,7 +290,8 @@ struct BerryStoreMigrationTests {
     private func leaveFreePages(at path: String) throws {
         let queue = try DatabaseQueue(path: path, configuration: configuration())
         try queue.write { db in
-            for index in 0..<200 { try entry("SELECT \(index) /*" + String(repeating: "x", count: 2_000) + "*/", nil).insert(db) }
+            let filler = String(repeating: "x", count: 2_000)
+            for index in 0..<200 { try insert(entry("SELECT \(index) /*\(filler)*/", nil), into: db) }
         }
         try queue.write { try $0.execute(sql: "DELETE FROM query_history WHERE sql LIKE 'SELECT %'") }
     }
@@ -288,8 +303,8 @@ struct BerryStoreMigrationTests {
             let (queue, profiles) = try queueBeforeMigration(path: path)
             try queue.write { db in
                 try db.execute(sql: "PRAGMA secure_delete = OFF")
-                try entry("CREATE USER a IDENTIFIED BY 'hunter2-kept'", profiles["mysql"]).insert(db)
-                try entry("CREATE USER b IDENTIFIED BY 'hunter2-deleted'", profiles["mysql"]).insert(db)
+                try insert(entry("CREATE USER a IDENTIFIED BY 'hunter2-kept'", profiles["mysql"]), into: db)
+                try insert(entry("CREATE USER b IDENTIFIED BY 'hunter2-deleted'", profiles["mysql"]), into: db)
             }
             try queue.write { try $0.execute(sql: "DELETE FROM query_history WHERE sql LIKE '%deleted%'") }
             try queue.close()
@@ -320,7 +335,7 @@ struct BerryStoreMigrationTests {
         defer { remove() }
         do {
             let (queue, profiles) = try queueBeforeMigration(path: path)
-            try queue.write { try entry("CREATE USER a IDENTIFIED BY 'hunter2'", profiles["mysql"]).insert($0) }
+            try queue.write { try insert(entry("CREATE USER a IDENTIFIED BY 'hunter2'", profiles["mysql"]), into: $0) }
             try queue.close()
         }
         let reader = try DatabasePool(path: path, configuration: configuration())
@@ -362,13 +377,16 @@ struct BerryStoreMigrationTests {
         }
         do {
             let (queue, _) = try queueBeforeMigration(path: path)
-            let store = BerryStore(dbQueue: queue)
             for (index, profile) in profiles.enumerated() {
-                _ = try store.applySchemaListing(profileID: profile, objects: ["a\(index)", "b\(index)"].map {
-                    SchemaListedObject(database: nil, name: $0, kind: "table", fingerprint: "f")
-                }, relations: nil, now: Date(timeIntervalSince1970: 1_000))
                 try queue.write { db in
                     for (name, tilt) in [("a\(index)", Float(1)), ("b\(index)", 5)] {
+                        try db.execute(
+                            sql: """
+                                INSERT INTO schema_object (profileID, name, kind, fingerprint, searchName, firstSeen)
+                                VALUES (?, ?, 'table', 'f', ?, ?)
+                                """,
+                            arguments: [profile, name, name, Date(timeIntervalSince1970: 1_000)]
+                        )
                         try db.execute(
                             sql: "INSERT INTO schema_object_embedding(objectKey, profileID, embedding) VALUES (?, ?, ?)",
                             arguments: [

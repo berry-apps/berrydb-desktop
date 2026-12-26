@@ -161,6 +161,9 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
     public var role: PlanStepRole
     public var estimate: PlanEstimate?
     public var measured: PlanMeasurement?
+    /// Nil for a step that was not measured, and on servers that tell only the
+    /// rows a step gave.
+    public var examined: PlanExamined?
     /// Everything the server told about the step, in its order.
     public var attributes: [PlanAttribute]
 

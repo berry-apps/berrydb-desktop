@@ -1,3 +1,4 @@
+import BerryCore
 import BerryGraph
 import Foundation
 import GRDB
@@ -623,6 +624,37 @@ struct MCPMetadataServiceTests {
         #expect(changed.at == later)
         #expect(changed.diff?.columnsAdded == ["note"])
         #expect(changed.diff?.columnsRemoved == [])
+    }
+
+    /// The default is stored as the server gave it, so that its table does not
+    /// read as changed, and masked only for the client.
+    @Test func schemaChangesHideThePasswordInADefault() throws {
+        let store = try makeStore(checkedAt: Self.harvestTime)
+        let service = try makeService(store: store)
+        func orders(_ password: String) throws -> SchemaDetailWrite {
+            try SchemaSeed.definition("orders", columns: [
+                SchemaSeed.column("id", primaryKey: true),
+                SchemaDefinition.Column(
+                    name: "source", type: "text", nullable: false,
+                    defaultValue: "'host=db password=\(password)'::text", primaryKey: false
+                ),
+            ])
+        }
+        for (step, password) in ["hunter2", "swordfish"].enumerated() {
+            let at = Self.harvestTime.addingTimeInterval(Double(step + 1) * 120)
+            _ = try store.applySchemaDetails(profileID: production.id, details: [try orders(password)], now: at, changeID: nil)
+            try store.updateSchemaGraphState(profileID: production.id) { $0.lastCheckedAt = at }
+        }
+
+        let page = try service.schemaChanges(in: project, connectionID: production.id, since: nil, limit: 50)
+        let change = try #require(page.changes.last?.diff?.columnsChanged.first)
+        let masked = "'host=db password=\(SQLSecretRedactor.mask)'::text"
+        #expect(change.name == "source")
+        #expect(change.from.defaultValue == masked && change.to.defaultValue == masked)
+        let sent = String(decoding: try JSONEncoder().encode(page.changes), as: UTF8.self)
+        #expect(!sent.contains("hunter2") && !sent.contains("swordfish"))
+        let stored = try GraphReader(store: store).changes(profileID: production.id, since: nil, limit: 50)
+        #expect(stored.entries.last?.diff?.columnsChanged.first?.to.defaultValue?.contains("swordfish") == true)
     }
 
     @Test func schemaChangesContinueFromNextSince() throws {

@@ -80,7 +80,7 @@ struct AIStandaloneQuestionTests {
         func ask(_ end: @escaping @MainActor () -> Void) async throws -> AITurn? {
             let question = try #require(session.admitAlone("why?", keptAs: "why?", title: "Explain: a"))
             let count = transport.requests.count
-            Task {
+            _ = Task {
                 while transport.requests.count == count || session.transcript.last?.text != "Use" { try await Task.sleep(nanoseconds: 1_000_000) }
                 end()
             }

@@ -41,6 +41,18 @@ struct WorkspaceKeyValueWriteTests {
             == L("The list had changed, so nothing was removed. This is how it is now."))
     }
 
+    /// The server can have done it before the connection went.
+    @Test func aWriteWithoutAnAnswerIsNotSaidToHaveFailed() async throws {
+        let unknown = L("Whether the change was made is not known.")
+        for (loss, reason) in [
+            (KeyValueConnectionError.lost, L("Connection lost") + "."), (.noAnswer, L("The server did not answer in time.")),
+        ] {
+            let session = GateTestSessions.keyValue(GateTestKeyValueConnection(loss: loss), isProduction: false)
+            let message = await KeyValueWriteGate.apply(set, on: session, presenter: nil)
+            #expect(message == reason + " " + unknown)
+        }
+    }
+
     /// `Int(_:)` stops the app on the first four.
     @Test(arguments: ["nan", "inf", "-inf", "1e30", "soon", ""])
     func aTimeToLiveThatIsNoNumberOfSecondsIsNone(_ text: String) {
@@ -64,6 +76,26 @@ struct WorkspaceKeyValueWriteTests {
 
         #expect(await KeyValueWriteGate.apply(delete, on: session, presenter: GateTestPrompter(.approve)) == nil)
         #expect(await connection.writes == [delete])
+    }
+
+    /// The same name can stand for another key in another database.
+    @Test func theQuestionNamesTheDatabaseAndTheApprovalHoldsThere() async throws {
+        let connection = GateTestKeyValueConnection()
+        let session = GateTestSessions.keyValue(connection, isProduction: true)
+        let changes: [KeyValueChangeSet] = [.delete(key: "session:1"), .expire(key: "session:1", ttl: 60), set]
+        let prompter = GateTestPrompter(.approve)
+        for change in changes {
+            let authorization = try #require(
+                await KeyValueWriteGate.authorize([change], in: 3, on: session, presenter: prompter)
+            )
+            await #expect(throws: WriteNotApprovedError.self) {
+                try await KeyValueWriteGate.write(change, in: 0, on: session, authorization: authorization)
+            }
+            try await KeyValueWriteGate.write(change, in: 3, on: session, authorization: authorization)
+        }
+        let shown = prompter.prompts.flatMap(\.operations).map(\.display)
+        #expect(shown == changes.map { "DB 3> " + KeyValueCommandPreview.render($0) })
+        #expect(await connection.writes == changes)
     }
 
     /// With no prompter installed nobody can confirm, so production refuses.

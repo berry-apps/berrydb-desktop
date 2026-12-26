@@ -378,7 +378,10 @@ public struct ImportSQLSheet: View {
                 bundle: bundle
             )
         case .damaged:
-            String(localized: "This file is damaged or was cut off: it is not as it was written. Nothing was run.", bundle: bundle)
+            String(
+                localized: "This backup is not as it was written: it was damaged, cut off or edited. An edited one runs as a plain script once the lines that start with “-- BerryDB” are removed. Nothing was run.",
+                bundle: bundle
+            )
         }
     }
 
@@ -393,7 +396,7 @@ public struct ImportSQLSheet: View {
             )
         case .batchCount(let count, let line):
             String(
-                localized: "Line \(line): GO \(count) runs a batch \(count) times, which this app does not do. Repeat the batch in the file, or run it with sqlcmd.",
+                localized: "Line \(line): GO \(count) cannot be run. A batch can be repeated up to 10,000 times if it is shorter than 1 MB, and all its rounds together can have at most 1,000,000 statements.",
                 bundle: bundle
             )
         case .batchSeparatorLine(let line):

@@ -177,7 +177,7 @@ struct WriteFailureMessageTests {
             OpenTransactionLost(cause: refused), OpenTransactionRefusal.openedElsewhere, OpenTransactionRefusal.standsAlone,
             OpenTransactionRefusal.schemaChange, OpenTransactionRefusal.schemaChangeWithoutAutocommit,
             OpenTransactionRefusal.statementMayCommit(line: 3),
-            OpenTransactionRefusal.statementMayCommitWithoutAutocommit(line: 3),
+            OpenTransactionRefusal.statementMayCommitWithoutAutocommit(line: 3), OpenTransactionRefusal.accountChange,
         ]
         for error in errors {
             #expect(writeFailureMessage(error, bundle: bundle) != writeFailureMessage(error))
@@ -281,6 +281,19 @@ struct WriteFailureMessageTests {
             """)
     }
 
+    /// No COMMIT was sent, so the rows are there for certain.
+    @Test func importMessageSaysThatALostConnectionLeftTheRows() throws {
+        let failure = CSVImporter.Failure(line: nil, message: "connection lost")
+        let text = try WorkspaceViewModel.importMessage(
+            for: .init(insertedRows: 0, failure: failure), mode: .replace, bundle: ExternalToolFixture.english()
+        )
+        #expect(text == """
+            Import failed: connection lost
+            Nothing was imported.
+            The rows that were in the table before are unchanged.
+            """)
+    }
+
     @Test func importMessageNamesTheOneLineOfARolledBackImport() throws {
         let bundle = try vietnamese()
         let failure = CSVImporter.Failure(line: 5, message: "refused")
@@ -363,10 +376,16 @@ struct WriteFailureMessageTests {
         let bundle = try vietnamese()
         for error: any Error in [
             CSVImporter.MissingKeyValue(line: 3, column: "code"), CSVImporter.ModeNeedsTransactions(),
-            CSVImporter.TableChangedDuringImport(),
+            CSVImporter.TableChangedDuringImport(), RepeatedHourError(column: "at", value: "2024-10-27T02:30:00.000"),
+            RepeatedHourError(column: "at", value: "2024-10-27T00:30:00Z", line: 3), TimeZoneChangedError(),
+            TimeZoneChangedError(zone: "Europe/Berlin"),
         ] {
             let message = writeFailureMessage(error, bundle: bundle)
             #expect(message != writeFailureMessage(error, bundle: try ExternalToolFixture.english()))
+        }
+        for bundle in [bundle, try ExternalToolFixture.english()] {
+            let known = writeFailureMessage(TimeZoneChangedError(zone: "Europe/Berlin"), bundle: bundle)
+            #expect(known.contains("SET time_zone = 'Europe/Berlin'"), "\(known)")
         }
     }
 }

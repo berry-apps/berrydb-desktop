@@ -83,6 +83,9 @@ public struct ScriptEstimate: Equatable, Sendable {
     /// Operations by effect, in the order each effect first appeared.
     public private(set) var effects: [EffectCount] = []
     public private(set) var statementCount = 0
+    /// The counts after `GO`, each once. Their batches are counted that
+    /// often.
+    public private(set) var batchRepeats: [Int] = []
     /// Bytes read from the start of the file.
     public internal(set) var scannedBytes: Int64 = 0
     /// False when reading stopped before the end of the file: at the byte
@@ -91,8 +94,9 @@ public struct ScriptEstimate: Equatable, Sendable {
 
     public init() {}
 
-    mutating func add(_ operations: [ClassifiedOperation]) {
+    mutating func add(_ operations: [ClassifiedOperation], repeats: Int = 1) {
         statementCount += 1
+        if repeats > 1, !batchRepeats.contains(repeats) { batchRepeats.append(repeats) }
         for operation in operations {
             if let index = effects.firstIndex(where: { $0.effect == operation.effect }) {
                 effects[index].count += 1
@@ -191,7 +195,7 @@ public enum SQLScriptPrescan {
 
     private static func count(_ statements: inout [SQLStreamStatement], into estimate: inout ScriptEstimate, driver: DriverID) {
         for statement in statements {
-            estimate.add(DangerGuard.classify(statement.sql, driver: driver))
+            estimate.add(DangerGuard.classify(statement.sql, driver: driver), repeats: statement.repeats)
         }
         statements.removeAll(keepingCapacity: true)
     }

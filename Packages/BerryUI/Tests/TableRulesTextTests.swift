@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import Testing
 
+@testable import BerryGraph
 @testable import BerryUI
 
 @Suite("Rules of a table in the Graph Explorer")
@@ -51,7 +52,7 @@ struct TableRulesTextTests {
         #expect(lines("Constraints", text) == [
             "orders_pkey|PRIMARY KEY (id)|",
             "orders_total_check|CHECK ((total >= (0)::numeric))|\(L("Existing rows not checked"))",
-            "secret_rule|CHECK|\(String(format: L("The server did not give: %@"), "definition"))",
+            "secret_rule|CHECK|\(String(format: L("The server did not give: %@"), L("Definition")))",
         ])
         #expect(lines("Foreign keys", text) == [
             "orders_customer_fkey|(region, customer_id) → shop.customers (region, id) ON DELETE CASCADE ON UPDATE NO ACTION|",
@@ -66,6 +67,15 @@ struct TableRulesTextTests {
         ])
     }
 
+    @Test func aKeyWhoseTableIsNotGivenIsNoticed() {
+        let key = ForeignKeyConstraint(
+            source: TableRef(name: "orders"), target: ForeignKeyConstraint.unknownTarget, name: "k", ordinal: 0,
+            pairs: [.init(column: "customer_id", referencedColumn: nil)], isEnforced: true, isValidated: true
+        )
+        #expect(TableRulesText(TableRules(foreignKeys: [.init(key)])).hidesTarget)
+        #expect(!TableRulesText(Self.sample).hidesTarget)
+    }
+
     @Test func aConditionWithoutItsWordGetsIt() {
         func check(_ definition: String) -> [String] {
             lines("Constraints", TableRulesText(TableRules(constraints: [.init(name: "c", kind: .check, definition: definition)])))
@@ -77,18 +87,30 @@ struct TableRulesTextTests {
     @Test func aViewShowsItsQueryOrThatItIsNotGiven() {
         #expect(lines("View query", TableRulesText(TableRules(viewText: " SELECT 1;\n"))) == ["|SELECT 1;|"])
         let hidden = TableRulesText(TableRules(unknown: ["view_text"]))
-        #expect(hidden.sections.isEmpty && hidden.notes == [String(format: L("The server did not give: %@"), "view text")])
+        #expect(hidden.sections.isEmpty && hidden.notes == [String(format: L("The server did not give: %@"), L("View query"))])
     }
 }
 
 @MainActor
 @Suite("Pictures of the Graph Explorer", .enabled(if: ViewSnapshot.folder != nil), .serialized)
-struct GraphExplorerPictures {
+struct GraphRulesPictures {
+    private static let graph: SchemaGraph = {
+        var graph = SchemaGraph()
+        for name in ["customers", "orders", "order_summary"] {
+            graph.addNode(GraphNode(id: name, kind: name == "order_summary" ? .view : .table, name: name))
+        }
+        // The key that the rules of `orders` list.
+        graph.addEdge(GraphEdge(src: "orders", dst: "customers", kind: .references, pairs: [
+            ColumnPair(column: "region", referencedColumn: "region"), ColumnPair(column: "customer_id", referencedColumn: "id"),
+        ]))
+        return graph
+    }()
+
     private func explorer(_ rules: TableRules?) -> some View {
         GraphExplorerView(
-            graphChangedAt: nil, rulesRevision: 0, tables: { ["customers", "orders", "order_summary"] },
-            overview: { TableGraphOverview(table: $0, dependsOn: ["customers"], dependents: [], blastRadius: []) },
-            simulateImpact: { _ in nil }, rules: { _ in rules }, onReveal: { _ in }, onClose: {}, selected: "orders"
+            schema: .checked, selected: "orders",
+            objects: { GraphObject.all(in: Self.graph) }, overview: { TableGraphOverview(of: $0, in: Self.graph) },
+            simulateImpact: { _ in nil }, rules: { _ in rules }, onReveal: { _ in }, onClose: {}
         )
     }
 

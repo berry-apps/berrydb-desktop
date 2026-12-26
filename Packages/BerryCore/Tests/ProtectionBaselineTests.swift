@@ -68,6 +68,8 @@ struct ProtectionBaselineTests {
         Row(.accountDrop, (.dropAccount, true), (.dropAccount, true), (.dropAccount, true)),
         Row(.sessionControl, (.terminateSession, true), (.terminateSession, false), (.terminateSession, false)),
         Row(.serverSideEffect, write, nil, nil),
+        Row(.serverWide(.stop), (.stopServer, true), (.stopServer, false), (.stopServer, false)),
+        Row(.serverWide(.swapDatabases), (.swapDatabases, false), (.swapDatabases, false), (.swapDatabases, false)),
         Row(.procedural, write, nil, nil),
         Row(.unknown, (.unrecognizedOnProduction, false), nil, nil),
     ]
@@ -143,8 +145,8 @@ struct ProtectionBaselineTests {
 
     /// Off production a script's statements meet the rules one by one: its
     /// approval stands in for the soft deletion confirms and for no other.
-    /// On production it stands in for all but ending a session and dropping
-    /// an account.
+    /// On production it stands in for all but ending a session, stopping the
+    /// server and dropping an account.
     @Test(arguments: rows)
     func aScriptsApprovalCovers(row: Row) async throws {
         let operation = ClassifiedOperation(effect: row.effect, display: "it", typedName: "thing")
@@ -153,7 +155,7 @@ struct ProtectionBaselineTests {
             let approval = try #require(await ProtectionGate.authorize(
                 stream, policy: policy, presenter: RecordingPrompter(.typeExpectedName)
             ))
-            let asksAlone = row.effect == .accountDrop || row.effect == .sessionControl
+            let asksAlone = [.accountDrop, .sessionControl, .serverWide(.stop)].contains(row.effect)
             let expected = policy == Self.production
                 ? !asksAlone : ask == nil || ask?.reason.isSoftDataDeletion == true
             #expect(approval.covers(operation, sessionID: Self.target.sessionID, policy: policy) == expected)

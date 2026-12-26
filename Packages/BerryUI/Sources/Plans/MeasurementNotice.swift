@@ -86,6 +86,8 @@ struct MeasurementNotice: Equatable, Sendable {
         case .runsProcedure: text("It runs a procedure or a text with EXEC, which can do more than a rollback undoes.")
         case .otherServer: text("It names a table of another server, where a rollback may not reach.")
         case .insertOnMySQL: text("MySQL does not measure an INSERT. Explain shows its estimated plan.")
+        case .parametersOnMariaDB:
+            text("BerryDB does not measure a statement with parameters on MariaDB. Write the values into the statement.")
         case .oneTableOnMySQL:
             text("MySQL measures an UPDATE or DELETE only when it names more than one table. Explain shows its estimated plan.")
         case .needsNewerServer(let version): text("This needs MySQL 8.3 or later. The server is version \(version).")

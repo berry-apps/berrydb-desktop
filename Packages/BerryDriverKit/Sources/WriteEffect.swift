@@ -15,6 +15,21 @@ public enum WriteEffect: Hashable, Sendable {
     public enum DropKind: Hashable, Sendable {
         case drop
         case truncate
+        /// Every key of a database.
+        case database
+        /// Every key of all databases of a server.
+        case server
+        /// What the server recorded for whoever looks after it, such as its
+        /// slow commands.
+        case records
+    }
+
+    /// What reaches everyone who uses the server.
+    public enum ServerWideKind: Hashable, Sendable {
+        /// The server ends, or another one takes over from it.
+        case stop
+        /// Two databases change places. A second time undoes it.
+        case swapDatabases
     }
 
     /// Returns rows and changes nothing.
@@ -44,6 +59,8 @@ public enum WriteEffect: Hashable, Sendable {
     /// maintenance, takes explicit locks, changes server settings, or calls
     /// a function with side effects.
     case serverSideEffect
+    /// Changes what every client of the server finds there.
+    case serverWide(ServerWideKind)
     /// Runs code the classifier cannot read: a procedure call or a block.
     case procedural
     case transactionControl

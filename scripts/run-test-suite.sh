@@ -20,6 +20,9 @@
 # run, with nothing wrong in what they test. The first process has every test
 # that the filters below leave out, so a new test target needs no change here.
 #
+# BerryUITests has several processes of its own, which
+# scripts/ui-test-parts.sh divides and explains.
+#
 # BerryMCPStdioTests has a process to itself. Its relay answers the helper
 # subprocess from a task on the test process's cooperative pool, and the
 # helper gives up after its shipped 30 s reply timeout.
@@ -79,6 +82,9 @@
 #   swift test call, so a run with `-c release -Xswiftc -enable-testing`
 #   tests the one configuration that the first call builds.
 set -u
+
+# shellcheck source=scripts/ui-test-parts.sh
+. "$(dirname "$0")/ui-test-parts.sh" || exit 1
 
 log="${1:-test-output.log}"
 [ "$#" -gt 0 ] && shift
@@ -212,13 +218,12 @@ set -m
         print_crash_reports "$(report_wait "$from")"
         [ "$failed" -ne 0 ] || failed=$status
     }
-    stdio='BerryMCPStdioTests' ui='BerryUITests\.' core='BerryCoreTests\.' ai='Berry(AI|DBMCP|MCP[A-Za-z]*)Tests\.'
-    # It lays out whole windows for minutes on the main actor, for which the
-    # time limits of the other tests of BerryUI leave no room.
-    windows='BerryUITests\.WindowFitTests'
-    part --skip "$stdio" --skip "$ui" --skip "$core" --skip "$ai" "$@"
-    part --skip-build --filter "$ui" --skip "$windows" "$@"
-    part --skip-build --filter "$windows" "$@"
+    # The tests of BerryUI, with the options for every call.
+    options=("$@")
+    ui_part() { part --skip-build "$@" ${options[@]+"${options[@]}"}; }
+    stdio='BerryMCPStdioTests' core='BerryCoreTests\.' ai='Berry(AI|DBMCP|MCP[A-Za-z]*)Tests\.'
+    part --skip "$stdio" --skip "$ui_tests" --skip "$core" --skip "$ai" "$@"
+    each_ui_part ui_part
     part --skip-build --filter "$core" "$@"
     part --skip-build --filter "$ai" --skip "$stdio" "$@"
     part --skip-build --filter "$stdio" "$@"

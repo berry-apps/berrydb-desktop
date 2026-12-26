@@ -172,6 +172,31 @@ struct PostgresTransactionScopeTests {
         }
     }
 
+    /// The person dropped the table in the transaction, and its details are
+    /// asked for once more.
+    @Test(arguments: TestServer.postgresFamily)
+    func readingADroppedTableKeepsTheTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let other = fixture.table + "_two"
+            for sql in ["BEGIN", "CREATE TABLE \(other) (id INT PRIMARY KEY)", "DROP TABLE \(other)"] {
+                try await fixture.rows(sql, on: fixture.session)
+            }
+            try await fixture.insert(1)
+            let catalog = SchemaCatalog(session: fixture.session)
+
+            await #expect(throws: DriverError.self) {
+                _ = try await catalog.keepingTransaction { try await catalog.tableDetail(TableRef(name: other)) }
+            }
+            // What the transaction made is seen on its own connection.
+            let table = TableRef(name: fixture.table)
+            let detail = try await catalog.keepingTransaction { try await catalog.tableDetail(table) }
+            #expect(detail.columns.map(\.name) == ["id"])
+
+            try await fixture.rows("COMMIT", on: fixture.session)
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+        }
+    }
+
     /// Another client dropped the table after the sidebar listed it. The
     /// refused DROP must not make the COMMIT a rollback, and the drop that
     /// ran before it is undone with it.

@@ -29,6 +29,8 @@ public final class StatementRun: Sendable {
     private let state = Mutex(State())
     /// The user's open transaction is gone with the statement.
     let hasUndoneTransaction = Atomic(false)
+    /// Where the statement ran, once it has ended.
+    let database = Mutex(StatementDatabase.unknown)
 
     public init() {}
 

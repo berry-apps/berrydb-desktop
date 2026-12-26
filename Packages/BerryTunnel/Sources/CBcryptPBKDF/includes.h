@@ -10,6 +10,12 @@
 #ifndef BERRYDB_BCRYPT_INCLUDES_H
 #define BERRYDB_BCRYPT_INCLUDES_H
 
+/*
+ * bcrypt_pbkdf.c marks a constant with __nonstring__, which only newer
+ * compilers know. It has no effect on the code.
+ */
+#pragma clang diagnostic ignored "-Wunknown-attributes"
+
 /* memset_s (C11 Annex K), which the compiler may not elide. */
 #define __STDC_WANT_LIB_EXT1__ 1
 

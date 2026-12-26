@@ -672,7 +672,7 @@ struct ErrorHelpTests {
                     AnyView(MongoShellTabView(state: state, session: session, collections: ["users"], onApplyWrites: refuse)))
         case .qdrant:
             let session = Self.store(.vector, "Qdrant", error)
-            let state = QdrantQueryTabState(title: "Q", rawJSON: #"{"op":"delete","collection":"users","ids":["ann@example.com"]}"#)
+            let state = QdrantQueryTabState(title: "Q", rawJSON: #"{"op":"delete","collection":"users","ids":[1],"note":"ann@example.com"}"#)
             state.mode = .json
             state.run(session: session, applyWrites: { await apply($0, session) })
             try await wait { !state.isRunning }
@@ -842,24 +842,26 @@ struct ErrorHelpTests {
     @Test func aLostConnectionOffersToReconnectAndNoFix() async throws {
         let assistant = try await Assistant(answer: nil)
         defer { assistant.server.stop() }
-        /// The picture, and whether "What Is Sent" is in it: a link is the
-        /// one button here that AppKit draws.
-        func shown(_ query: FailedQuery) async throws -> (picture: Data?, asks: Bool) {
-            var asks = false
+        /// The picture, and how many of its buttons AppKit draws: the link
+        /// "What Is Sent" always, the others on macOS 15 only.
+        func shown(_ query: FailedQuery) async throws -> (picture: Data?, buttons: Int) {
+            var count = 0
             let view = QueryErrorView(failure: query.failure, query: query).environment(assistant.workspace)
-            let picture = try await ViewSnapshot.picture(of: view, size: CGSize(width: 600, height: 200)) { asks = !buttons(in: $0).isEmpty }
-            return (picture.tiffRepresentation, asks)
+            let picture = try await ViewSnapshot.picture(of: view, size: CGSize(width: 600, height: 200)) { count = buttons(in: $0).count }
+            return (picture.tiffRepresentation, count)
         }
         let (_, plain) = try await failed(Self.insert)
         let (_, lost) = try await failed(Self.insert, on: Self.session(failing: .connectionLost("closed")))
-        #expect(try await shown(plain).asks)
+        let asking = try await shown(plain)
+        #expect(asking.buttons > 0)
         #expect(!assistant.workspace.canReconnect)
         let without = try await shown(lost)
 
         try await connect(assistant.workspace)
         #expect(assistant.workspace.canReconnect)
         let with = try await shown(lost)
-        #expect(!without.asks && !with.asks)
+        // Reconnect alone is less than the questions and their link.
+        #expect(without.buttons == 0 && with.buttons < asking.buttons)
         #expect(without.picture != with.picture)
 
         let session = assistant.workspace.session?.id

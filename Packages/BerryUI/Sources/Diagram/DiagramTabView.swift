@@ -6,23 +6,23 @@ import SwiftUI
 struct WorkspaceDiagramTab: View {
     let viewModel: WorkspaceViewModel
     let state: DiagramTabState
-    @State private var ddlObject: SchemaObject?
 
     var body: some View {
         DiagramTabView(
             state: state, objects: viewModel.objects, isConnectionLost: viewModel.isConnectionLost,
             onKeep: viewModel.canKeepDiagrams ? { viewModel.keepDiagram(state, named: $0) } : nil
         ) { action, id in
-            if let group = state.group(id) { return viewModel.openDiagram(group) }
-            guard let table = viewModel.table(id, on: state) else { return }
-            switch action {
-            case .openData: viewModel.select(table)
-            case .openDiagram: viewModel.openDiagram(of: table)
-            case .showDDL: ddlObject = table
-            }
+            viewModel.open(from: WorkspaceTab.diagram(state).id) { perform(action, on: id) }
         }
-        .sheet(item: $ddlObject) { table in
-            DDLSheet(session: viewModel.session, object: table, load: { await viewModel.ddl(of: table) })
+    }
+
+    private func perform(_ action: DiagramTableAction, on id: DiagramNodeID) {
+        if let group = state.group(id) { return viewModel.openDiagram(group) }
+        guard let table = viewModel.table(id, on: state) else { return }
+        switch action {
+        case .openData: viewModel.select(table)
+        case .openDiagram: viewModel.openDiagram(of: table)
+        case .showDDL: viewModel.showObject(table, at: .definition)
         }
     }
 }
@@ -50,11 +50,21 @@ struct DiagramTabView: View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-            if let other = state.keeper?.otherDatabase {
-                noticeRow(DiagramText.otherDatabase(state.database, now: other), isWarning: true) {
-                    Button(L("Read from “\(other)”")) { state.readFromOtherDatabase() }
+            if state.document.isDeleted {
+                noticeRow(DiagramText.deleted, isWarning: true) {
+                    if onKeep != nil { Button(L("Save Diagram…")) { startNaming() } }
                 }
                 Divider()
+            }
+            if let other = state.otherDatabase {
+                noticeRow(DiagramText.otherDatabase(state.database, now: other), isWarning: true) {
+                    Button(L("Read from “\(other)”")) { state.readFromOtherDatabase() }.disabled(state.isReading)
+                }
+                Divider()
+                if let failure = state.reloadFailure {
+                    noticeRow(failure, isWarning: true) {}
+                    Divider()
+                }
             } else if let notice = state.reloadFailure {
                 noticeRow(notice, interruption: .failed(notice))
                 Divider()
@@ -67,9 +77,9 @@ struct DiagramTabView: View {
                 noticeRow(DiagramText.unknownNames(state.unknownNames), interruption: nil)
                 Divider()
             }
-            if let tables = state.keeper?.newTables, !tables.isEmpty {
-                noticeRow(DiagramText.newTables(tables), isWarning: false) {
-                    Button(tables.count == 1 ? L("Add Table") : L("Add Tables")) { state.addNewTables() }.disabled(!state.canChange || !canReload)
+            if !state.newTables.isEmpty {
+                noticeRow(DiagramText.newTables(state.newTables), isWarning: false) {
+                    Button(state.newTables.count == 1 ? L("Add Table") : L("Add Tables")) { state.addNewTables() }.disabled(!state.canChange || !canReload)
                     Button(L("Not Now")) { state.dismissNewTables() }
                 }
                 Divider()

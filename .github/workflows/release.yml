@@ -281,6 +281,21 @@ jobs:
           test -n "$SIG" || { echo "empty edSignature — refusing to publish" >&2; exit 1; }
           echo "signature present, ${#SIG} chars"
 
+      - name: "Keep the debug symbols"
+        # Without them a crash report of this build names functions at best,
+        # never a file and a line, and they cannot be made afterwards
+        # (deploy/symbols.sh). Before anything is published, so a release
+        # that lost them stops here; on dry runs too, so a release is not the
+        # first run of this step. 90 days is the longest a public repository
+        # keeps an artifact; deploy/README.md says how to keep them longer.
+        # The attempt is in the name because a name is taken once per run.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: berrydb-symbols-direct-${{ steps.version.outputs.version }}-${{ github.run_attempt }}
+          path: dist/BerryDB-${{ steps.version.outputs.version }}-*-direct.dSYM.zip
+          if-no-files-found: error
+          retention-days: ${{ steps.version.outputs.dry_run == 'true' && 3 || 90 }}
+
       # Publishing is split into steps so that the Sparkle private key never
       # shares a step's environment with the R2 or Cloudflare credentials, and
       # so that no Python package is installed until the key has been used:

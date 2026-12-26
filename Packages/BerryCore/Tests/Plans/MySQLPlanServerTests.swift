@@ -34,7 +34,7 @@ struct MySQLPlanServerTests {
     }
 
     private func plan(of statement: String, on connection: any DriverConnection) async throws -> RawPlan {
-        let steps = try MySQLDialect().planSteps(
+        let steps = MySQLDialect().planSteps(
             for: PlanRequest(statement: statement, kind: .estimated, detail: .structured)
         )
         let answer = try await collect(connection.execute(steps.plan), format: steps.format)

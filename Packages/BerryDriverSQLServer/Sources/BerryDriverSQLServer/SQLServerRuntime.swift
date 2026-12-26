@@ -310,6 +310,7 @@ let sqlServerMessageHandler: MHANDLEFUNC = { dbproc, msgno, msgstate, severity, 
     fields.severity = Int(severity)
     fields.state = Int(msgstate)
     fields.isStop = msgno == SQLServerErrorBox.Note.lockTimeout.rawValue
+    fields.isRefusal = sqlServerRefusals.contains(Int32(msgno))
     let procedure = procname.map { String(cString: $0) } ?? ""
     if procedure.isEmpty {
         fields.place = sqlServerPlace(of: Int32(msgno), in: message, line: Int(line))
@@ -322,6 +323,12 @@ let sqlServerMessageHandler: MHANDLEFUNC = { dbproc, msgno, msgstate, severity, 
     )
     return 0
 }
+
+/// Permission denied on an object (229), a column (230), for a statement
+/// (262), for an action of the server (297), on a database or server scope
+/// (300), and a login that may not enter a database (916)
+/// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-0-to-999).
+let sqlServerRefusals: Set<Int32> = [229, 230, 262, 297, 300, 916]
 
 /// The server names a line, and in quotes what is wrong there: the token for
 /// a syntax error (102, 156), the name for a column (207) or an object (208)

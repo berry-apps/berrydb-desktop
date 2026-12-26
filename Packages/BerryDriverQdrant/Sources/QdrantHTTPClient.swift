@@ -44,7 +44,7 @@ struct QdrantHTTPClient: Sendable {
 
     // MARK: Request plumbing
 
-    private func request(
+    func request(
         method: String, path: String, query: [URLQueryItem] = [], jsonBody: [String: Any]? = nil
     ) throws -> URLRequest {
         guard var components = URLComponents(
@@ -72,7 +72,7 @@ struct QdrantHTTPClient: Sendable {
         return req
     }
 
-    private func send(_ request: URLRequest, _ effect: HTTPRequestEffect) async throws -> [String: Any] {
+    func send(_ request: URLRequest, _ effect: HTTPRequestEffect) async throws -> [String: Any] {
         let data: Data
         let response: URLResponse
         do {
@@ -218,13 +218,14 @@ struct QdrantHTTPClient: Sendable {
     }
 
     func search(
-        collection: String, vector: [Float], filter: BerryDocument?, topK: Int, scoreThreshold: Double?
+        collection: String, vector: [Float], filter: BerryDocument?, topK: Int, scoreThreshold: Double?,
+        loadsVectors: Bool = false
     ) async throws -> QdrantSearchResults {
         var body: [String: Any] = [
             "vector": vector.map(Double.init),
             "limit": topK,
             "with_payload": true,
-            "with_vector": false,
+            "with_vector": loadsVectors,
         ]
         if let filter { body["filter"] = filter.jsonObject }
         if let scoreThreshold { body["score_threshold"] = scoreThreshold }
@@ -328,7 +329,9 @@ struct QdrantHTTPClient: Sendable {
         return (try? await send(req, .reads)) != nil
     }
 
-    /// The root answers with the title and the version of the server.
+    /// The root answers with the title and the version of the server, without
+    /// the API key as well
+    /// (https://github.com/qdrant/qdrant/blob/v1.10.1/src/actix/mod.rs#L84).
     func serverVersion() async throws -> String? {
         try await send(request(method: "GET", path: ""), .reads)["version"] as? String
     }

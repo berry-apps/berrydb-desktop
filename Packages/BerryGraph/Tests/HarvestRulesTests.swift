@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import BerryStore
 import Foundation
@@ -6,7 +7,7 @@ import Testing
 @testable import BerryGraph
 
 /// The scripted catalog of the harvest tests with rules beside it.
-private final class RulesIntrospector: TableRulesReading, @unchecked Sendable {
+final class RulesIntrospector: TableRulesReading, @unchecked Sendable {
     let catalog = ScriptedIntrospector()
     private let lock = NSLock()
     private var stored: [TableRef: TableRules] = [:]
@@ -46,7 +47,7 @@ private final class RulesIntrospector: TableRulesReading, @unchecked Sendable {
 }
 
 /// Counts the calls of `onRulesRead`.
-private actor Landings {
+actor Landings {
     private(set) var count = 0
     func add() { count += 1 }
 }
@@ -86,8 +87,10 @@ struct HarvestRulesTests {
         #expect(try reader.rules(profileID: profile).count == 5)
     }
 
-    /// The fingerprint of a table does not see its checks.
-    @Test func aChangedCheckIsReadAndIsNoChangeOfTheSchema() async throws {
+    /// The fingerprint of a table does not see its checks, so the pass finds
+    /// the schema unchanged. The check is recorded all the same, on its own:
+    /// the rules had been read to the end before.
+    @Test func aChangedCheckIsReadAndRecordedByAPassThatFindsNothingElse() async throws {
         let fake = RulesIntrospector()
         fake.catalog.seed(tables: 2)
         await fake.gate.open()
@@ -98,7 +101,149 @@ struct HarvestRulesTests {
         guard case .unchanged = await coordinator.request(.ownDDL, for: profile) else { Issue.record("a change"); return }
         try await waitUntil { await landings.count == 2 }
         #expect(try GraphReader(store: store).rules(profileID: profile, of: first) == checked)
-        #expect(try store.schemaChangeMarks(profileID: profile).count == 1)
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        #expect(marks.map(\.rulesChanged) == [1, 0])
+        #expect(marks.map(\.added) == [0, 2])
+    }
+
+    /// The table `name` gets another type of its column.
+    private func change(_ name: String, in fake: RulesIntrospector, to type: String) throws {
+        let ref = TableRef(database: "shop", name: name)
+        let place = try #require(fake.catalog.summaries.firstIndex { $0.ref == ref })
+        fake.catalog.summaries[place] = SchemaObjectSummary(ref: ref, kind: .table, fingerprint: type)
+        let column = ColumnInfo(name: "id", declaredType: type, isNullable: false, defaultValue: nil, isPrimaryKey: true)
+        fake.catalog.details[ref] = TableDetail(ref: ref, columns: [column], indexes: [], foreignKeys: [])
+    }
+
+    /// Whichever pass gets to read the rules, one change is one entry, also
+    /// where the second pass finds the version of the catalog that the first
+    /// one stored.
+    @Test(arguments: [false, true])
+    func rulesOfAReadingThatWasStoppedBelongToTheChangeOfItsPass(hasVersions: Bool) async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 3)
+        fake.catalog.token = hasVersions ? "v1" : nil
+        await fake.gate.open()
+        let (store, coordinator, landings) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        try await waitUntil { await landings.count == 1 }
+
+        // The type of one table and the checks of two changed together, and
+        // the next request comes before the checks are read.
+        await fake.gate.close()
+        try change("t0", in: fake, to: "bigint")
+        fake.catalog.token = hasVersions ? "v2" : nil
+        fake.rules = [first: checked, TableRef(database: "shop", name: "t1"): checked]
+        guard case .updated = await coordinator.request(.userAction, for: profile) else { Issue.record("no change"); return }
+        try await waitUntil { fake.ruleReads.count == 2 }
+        let next = Task { await coordinator.request(.ownDDL, for: profile) }
+        try await waitUntil { await coordinator.waitingCount == 1 }
+        await fake.gate.open()
+        guard case .unchanged = await next.value else { Issue.record("a second change"); return }
+        try await waitUntil { await landings.count == 2 }
+
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        try #require(marks.count == 2)
+        #expect(marks[0].changed == 1 && marks[0].rulesChanged == 1)
+        let found = try store.schemaRulesChanges(profileID: profile, changeID: try #require(marks[0].id), limit: 10)
+        #expect(found.map(\.object.name).sorted() == ["t0", "t1"])
+        // The change covers the time until its rules were read.
+        let finished = try #require(marks[0].finishedAt)
+        #expect(finished >= marks[0].at)
+    }
+
+    /// The version of the catalog was stored before the rules were read, so it
+    /// does not tell that they are older.
+    @Test func rulesThatCouldNotBeReadAreReadByTheNextPass() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 2)
+        fake.catalog.token = "v1"
+        await fake.gate.open()
+        let (store, coordinator, landings) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        try await waitUntil { await landings.count == 1 }
+
+        fake.rules = [first: checked]
+        fake.failure = DriverError.queryFailed(message: "timeout", code: nil)
+        fake.catalog.token = "v2"
+        _ = await coordinator.request(.ownDDL, for: profile)
+        try await waitUntil { fake.catalog.calls.contains { $0.name == "refused rules" } }
+        fake.failure = nil
+        _ = await coordinator.request(.ownDDL, for: profile)
+        try await waitUntil { await landings.count == 2 }
+        #expect(try GraphReader(store: store).rules(profileID: profile, of: first) == checked)
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        try #require(marks.count == 2)
+        // The check can be as old as the last reading that saw the rules.
+        #expect(marks[0].rulesChanged == 1 && marks[0].previousCheckAt == marks[1].at)
+
+        // Read to the end, they are not read again for the same version.
+        _ = await coordinator.request(.ownDDL, for: profile)
+        _ = await coordinator.request(.ownDDL, for: profile)
+        #expect(fake.ruleReads == [2, 2, 2])
+    }
+
+    /// What is stored also reaches the assistant and MCP clients.
+    @Test func thePasswordInTheQueryOfAViewIsNotStored() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 1)
+        await fake.gate.open()
+        func rules(_ password: String) -> TableRules {
+            let source = "dblink('host=db password=\(password)', 'SELECT 1')"
+            var index = TableRules.Index(name: "i", method: nil, isUnique: false, parts: [.init("id"), .init(source, isExpression: true)])
+            index.filter = "id > 0"
+            return TableRules(
+                constraints: [.init(name: "c", kind: .check, definition: "id > 0")], indexes: [index],
+                viewText: "SELECT * FROM \(source) AS r (a int)"
+            )
+        }
+        fake.rules = [first: rules("hunter2")]
+        let (store, coordinator, landings) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        try await waitUntil { await landings.count == 1 }
+        let stored = try #require(try store.schemaRules(profileID: profile).first?.rules)
+        #expect(!stored.contains("hunter2"))
+        // The rest is as the server gave it.
+        #expect(TableRules(json: stored) == rules(SQLSecretRedactor.mask))
+    }
+
+    /// A pass that found a change of its own leaves the rules of the one
+    /// before where they belong.
+    @Test func rulesOfTwoChangesAreRecordedWithTheirOwn() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 2)
+        await fake.gate.open()
+        let clock = ManualClock()
+        let store = try BerryStore(path: ":memory:")
+        let landings = Landings()
+        let coordinator = HarvestCoordinator(
+            store: store, introspector: { _ in fake }, onRulesRead: { _ in await landings.add() }, now: { clock.now }
+        )
+        _ = await coordinator.request(.userAction, for: profile)
+        try await waitUntil { await landings.count == 1 }
+
+        await fake.gate.close()
+        clock.advance(by: 60)
+        try change("t0", in: fake, to: "bigint")
+        _ = await coordinator.request(.userAction, for: profile)
+        try await waitUntil { fake.ruleReads.count == 2 }
+        clock.advance(by: 60)
+        try change("t1", in: fake, to: "bigint")
+        fake.rules = [first: checked, TableRef(database: "shop", name: "t1"): checked]
+        let next = Task { await coordinator.request(.ownDDL, for: profile) }
+        try await waitUntil { await coordinator.waitingCount == 1 }
+        await fake.gate.open()
+        guard case .updated = await next.value else { Issue.record("no second change"); return }
+        try await waitUntil { await landings.count == 2 }
+
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        try #require(marks.count == 3)
+        #expect(marks.map(\.rulesChanged) == [0, 0, 0])
+        func names(_ mark: SchemaChangeRecord) throws -> [String] {
+            try store.schemaRulesChanges(profileID: profile, changeID: try #require(mark.id), limit: 10).map(\.object.name)
+        }
+        #expect(try names(marks[0]) == ["t1"])
+        #expect(try names(marks[1]) == ["t0"])
     }
 
     /// A store of an earlier version has objects and no rules.

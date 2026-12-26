@@ -184,6 +184,10 @@ struct PlanComparisonViewTests {
         #expect(outcome(library(nil), plan()) == .notSaved(.noStore))
         #expect(outcome(library(store, nil), plan()) == .notSaved(.noProfile))
         #expect(outcome(library(store), plan(statement: "ALTER ROLE app PASSWORD 'hunter2'")) == .notSaved(.password))
+        #expect(
+            library(store).save(plan(), isMeasured: true, milliseconds: 2, note: nil, holdsParameterValues: true)
+                == .notSaved(.parameterValues)
+        )
         var unlicensed = library(store)
         unlicensed.maySave = false
         #expect(outcome(unlicensed, plan()) == .notSaved(.featureUnavailable))
@@ -236,9 +240,10 @@ struct PlanComparisonViewTests {
         for second in [0.0, 60] {
             var sent = plan(milliseconds: 20, at: second)
             sent.addedRowLimit = 500
+            let stored: String = try #require(sent.stored)
             try library.store?.saveQueryReplaySnapshot(QueryReplaySnapshotRecord(
                 profileID: #require(library.profileID), queryHash: QueryReplayRecord.hash(of: Self.sql), sql: Self.sql,
-                ts: #require(sent.takenAt), durationMS: 20, planKind: .actual, keptPlan: #require(sent.stored)
+                ts: #require(sent.takenAt), durationMS: 20, planKind: .actual, keptPlan: stored
             ))
         }
         let saves = library.saves(of: plan())

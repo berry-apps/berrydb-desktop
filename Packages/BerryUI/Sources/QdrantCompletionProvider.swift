@@ -1,14 +1,19 @@
 import BerryCore
+import BerryDataSourceKit
 import Foundation
 
 /// Suggestions for the Qdrant JSON query editor — the vector
 /// sibling of `MongoShellCompletionProvider`. Token-position heuristics on the
 /// text before the cursor: top-level keys of the DSL, `op` values, and
-/// collection names right after `"collection":`.
+/// collection names right after `"collection":`, and those of its vectors
+/// right after `"using":`.
 enum QdrantCompletionProvider {
     private static let keys: [(String, String)] = [
         ("collection", "the target collection"),
         ("vector", "query vector [Float] — omit to scroll/browse"),
+        ("using", "name of the vector to search by"),
+        ("similar_to", "id of the point to find similar ones of"),
+        ("with_vector", "true loads the vectors of the points"),
         ("top", "max results (search)"),
         ("filter", "payload filter object"),
         ("score_threshold", "min similarity score (search)"),
@@ -17,7 +22,9 @@ enum QdrantCompletionProvider {
         ("ids", "point ids to delete"),
     ]
 
-    static func suggestions(text: String, utf16Cursor: Int, collections: [String]) -> [CompletionItem] {
+    static func suggestions(
+        text: String, utf16Cursor: Int, collections: [String], vectors: [VectorField] = []
+    ) -> [CompletionItem] {
         let ns = text as NSString
         let cursor = min(max(utf16Cursor, 0), ns.length)
         let prefix = ns.substring(to: cursor)
@@ -33,6 +40,13 @@ enum QdrantCompletionProvider {
         if prefix.range(of: "\"collection\"\\s*:\\s*\"?$", options: .regularExpression) != nil {
             return collections.sorted().map {
                 CompletionItem(display: $0, insert: $0, icon: "point.3.filled.connected.trianglepath.dotted", detail: L("collection"))
+            }
+        }
+
+        if prefix.range(of: "\"using\"\\s*:\\s*\"?$", options: .regularExpression) != nil {
+            return vectors.compactMap { field in
+                guard let name = field.name else { return nil }
+                return CompletionItem(display: name, insert: name, icon: "arrow.up.right", detail: field.summary)
             }
         }
 

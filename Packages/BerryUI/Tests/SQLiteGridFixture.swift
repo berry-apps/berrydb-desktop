@@ -12,9 +12,11 @@ struct SQLiteGridFixture {
     let session: Session
     let observer: SQLiteConnection
 
+    /// - Parameter namesFile: the configuration names the file, so that the
+    ///   app can open other connections to it.
     static func with(
         _ setup: [String], isProduction: Bool = false, protection: ConnectionProtection? = nil, recordHistory: Bool = false,
-        _ body: @MainActor (SQLiteGridFixture) async throws -> Void
+        namesFile: Bool = false, _ body: @MainActor (SQLiteGridFixture) async throws -> Void
     ) async throws {
         let path = NSTemporaryDirectory() + "berrydb-grid-\(UUID().uuidString).sqlite"
         FileManager.default.createFile(atPath: path, contents: nil)
@@ -23,7 +25,8 @@ struct SQLiteGridFixture {
         let observer = try SQLiteConnection(path: path)
         let session = Session(
             id: UUID(), profileID: UUID(), isProduction: isProduction, protection: protection,
-            config: ConnectionConfig(driver: .sqlite, name: "grid", database: "shop"), connection: connection,
+            config: ConnectionConfig(driver: .sqlite, name: "grid", filePath: namesFile ? path : nil, database: "shop"),
+            connection: connection,
             capabilities: SQLiteDriver.capabilities, dialect: SQLiteDriver.dialect,
             driverDisplayName: SQLiteDriver.displayName, tunnel: nil, recordHistory: recordHistory
         )
@@ -55,13 +58,17 @@ struct SQLiteGridFixture {
     /// The buffer is returned as well, because the editing state holds it
     /// weakly.
     func openResult(_ sql: String, table: String = "t") async -> (state: ResultEditState, buffer: ResultBuffer) {
+        let result = await openEditorResult(sql, parameters: [], table: table)
+        return (result.editing, result.buffer)
+    }
+
+    func openEditorResult(_ sql: String, parameters: [TypedParameter], table: String = "t") async -> EditorResult {
         let buffer = ResultBuffer()
-        buffer.consume(QueryService.execute(sql, on: session, recordHistory: false))
-        let state = ResultEditState()
-        await state.resolve(
-            sql: sql, buffer: buffer, objects: [SchemaObject(kind: .table, name: table)],
-            catalog: SchemaCatalog(session: session)
+        buffer.consume(QueryService.execute(sql, on: session, recordHistory: false, parameters: parameters))
+        let result = EditorResult(
+            sql: sql, buffer: buffer, origin: .run, sessionID: session.id, rowLimit: nil, parameters: parameters
         )
-        return (state, buffer)
+        await result.resolveEditing(objects: [SchemaObject(kind: .table, name: table)], catalog: SchemaCatalog(session: session))
+        return result
     }
 }

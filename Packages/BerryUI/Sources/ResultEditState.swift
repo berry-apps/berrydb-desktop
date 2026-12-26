@@ -23,8 +23,9 @@ final class ResultEditState: EditableGrid {
     /// nil when its text names the database or the connection cannot change
     /// it.
     private(set) var requiredDatabase: String?
-    /// The statement whose rows are edited.
+    /// The statement whose rows are edited, and the values it ran with.
     private var sql: String?
+    private var parameters: [TypedParameter] = []
 
     /// The resolved base table, set for any single-table SELECT that maps to a
     /// known table — even without a PK (needed for INSERT).
@@ -42,7 +43,9 @@ final class ResultEditState: EditableGrid {
     /// (EditableSelect) over a known relational object. Full edit needs the PK
     /// present in the result; otherwise only inserts are allowed. Sets
     /// `readOnlyReason` on every rejection so the UI can explain why.
-    func resolve(sql: String, buffer: ResultBuffer, objects: [SchemaObject], catalog: SchemaCatalog?) async {
+    func resolve(
+        sql: String, parameters: [TypedParameter] = [], buffer: ResultBuffer, objects: [SchemaObject], catalog: SchemaCatalog?
+    ) async {
         guard !resolved else { return }
         if catalog?.isReadOnly == true {
             resolved = true
@@ -50,6 +53,7 @@ final class ResultEditState: EditableGrid {
             return
         }
         self.sql = sql
+        self.parameters = parameters
         resolveCall += 1
         let call = resolveCall
         await buffer.waitUntilFinished()
@@ -178,7 +182,8 @@ final class ResultEditState: EditableGrid {
         guard let sql, SQLReadProof.isPortablyReadOnly(sql, driver: session.config.driver) else { return nil }
         let shown = staging.buffer?.rowCount ?? 0
         return QueryService.execute(
-            sql, on: session, autoLimit: rowLimit.map { max($0, shown) }, recordHistory: false, run: run
+            sql, on: session, autoLimit: rowLimit.map { max($0, shown) }, recordHistory: false, run: run,
+            parameters: parameters
         )
     }
 }

@@ -1065,7 +1065,7 @@ struct GraphReaderTests {
         let row = try #require(try store.currentSchemaObjects(profileID: profile).last)
         let keys = try store.currentSchemaRelations(profileID: profile)
         #expect(GraphReader.estimatedSize(of: row, foreignKeys: keys)
-            == 160 + "b".count + "shop".count + "a_id".count + "shop".count + "a".count + "id".count + 90)
+            == 160 + "b".count + "shop".count + "a_id".count + "shop".count + "a".count + "id".count + 120)
     }
 
     @Test func theCurrentGraphReadsNoPageCount() throws {
@@ -1089,7 +1089,7 @@ struct GraphReaderTests {
         #expect(Set(graph.nodes.keys) == ["table:shop.customers", "table:shop.orders", "view:shop.recent_orders"])
         #expect(graph.edges == [GraphEdge(
             src: "table:shop.orders", dst: "table:shop.customers", kind: .references,
-            attrs: ["column": "customer_id", "referencedColumn": "id"]
+            pairs: [ColumnPair(column: "customer_id", referencedColumn: "id")]
         )])
         #expect(graph.nodes.values.allSatisfy { $0.attrs.isEmpty })
         #expect(graph.nodes["view:shop.recent_orders"]?.kind == .view)
@@ -1236,5 +1236,84 @@ struct GraphReaderTests {
             profileID: profile, objects: [(database: "shop", name: "customers"), (database: "shop", name: "orders")]
         )
         #expect(rows.map(\.name).sorted() == ["customers", "orders"])
+    }
+
+    // MARK: - Keys and views
+
+    private func pair(
+        _ column: String, to target: String, _ referenced: String, name: String? = nil, key: String = "", position: Int = 0
+    ) -> SchemaListedRelation {
+        SchemaListedRelation(
+            srcDatabase: "shop", srcName: "lines", srcColumn: column, dstDatabase: "shop", dstName: target, dstColumn: referenced,
+            constraintName: name, keyID: key, position: position
+        )
+    }
+
+    private func names(_ store: BerryStore, _ objects: [(String, String)]) throws {
+        _ = try store.applySchemaListing(
+            profileID: profile,
+            objects: objects.map { SchemaListedObject(database: "shop", name: $0.0, kind: $0.1, fingerprint: nil) }, relations: nil, now: t1
+        )
+    }
+
+    /// Two keys to one table are two edges and one neighbour. Pairs an
+    /// earlier version stored without a key id stay a key each, beside the
+    /// ones that have it.
+    @Test func aKeyIsOneEdgeWithItsColumnsInOrder() throws {
+        let store = try BerryStore(path: ":memory:")
+        try names(store, [("lines", "table"), ("orders", "table")])
+        _ = try store.applySchemaRelations(profileID: profile, relations: [
+            pair("tenant_id", to: "orders", "tenant_id", key: "a", position: 0), pair("order_id", to: "orders", "id", key: "a", position: 1),
+            pair("tenant_id", to: "orders", "tenant_id", key: "b"), pair("first_id", to: "orders", "id"), pair("next_id", to: "orders", "id"),
+        ], now: t1, changeID: nil)
+        for graph in [
+            try GraphReader(store: store).tableGraph(profileID: profile), try GraphReader(store: store).fullGraph(profileID: profile, asOf: nil),
+        ] {
+            #expect(Set(graph.edges.map(\.pairs)) == [
+                [ColumnPair(column: "tenant_id", referencedColumn: "tenant_id"), ColumnPair(column: "order_id", referencedColumn: "id")],
+                [ColumnPair(column: "tenant_id", referencedColumn: "tenant_id")],
+                [ColumnPair(column: "first_id", referencedColumn: "id")], [ColumnPair(column: "next_id", referencedColumn: "id")],
+            ])
+            #expect(graph.edgeCount == 4)
+            #expect(graph.dependencies(of: "table:shop.orders", direction: .incoming).map(\.name) == ["lines"])
+        }
+    }
+
+    @Test func aChainOfViewsIsFollowedToItsEnd() throws {
+        let store = try BerryStore(path: ":memory:")
+        try names(store, [("orders", "table"), ("recent", "view"), ("top", "view"), ("hidden", "view")])
+        func source(_ name: String) -> SchemaViewSources.Name { .init(database: "shop", name: name) }
+        _ = try store.applySchemaViewSources(profileID: profile, views: [
+            SchemaViewSources(view: source("recent"), sources: [source("orders")]),
+            SchemaViewSources(view: source("top"), sources: [source("recent"), .init(database: "other", name: "rates")]),
+            // Dropped since it was read, so it is not brought back.
+            SchemaViewSources(view: source("dropped"), sources: [source("orders")]),
+        ])
+        let graph = try GraphReader(store: store).tableGraph(profileID: profile)
+        #expect(graph.blastRadius(of: "table:shop.orders") == ["view:shop.recent", "view:shop.top"])
+        #expect(graph.dependencies(of: "view:shop.top", direction: .outgoing).map(\.id) == ["table:other.rates", "view:shop.recent"])
+        #expect(graph.viewsWithUnknownSources == ["view:shop.hidden"])
+        #expect(!graph.nodes.keys.contains { $0.hasSuffix("dropped") })
+        let past = try GraphReader(store: store).fullGraph(profileID: profile, asOf: t1)
+        #expect(past.viewsWithUnknownSources.count == 3)
+    }
+
+    @Test func dependencyAnswersCountATableOnceAndSayWhatIsNotKnown() throws {
+        let store = try BerryStore(path: ":memory:")
+        try names(store, [("lines", "table"), ("orders", "table"), ("hidden", "view")])
+        _ = try store.applySchemaRelations(profileID: profile, relations: [
+            pair("tenant_id", to: "orders", "tenant_id", key: "a"), pair("order_id", to: "orders", "id", key: "a", position: 1),
+            pair("other_id", to: "orders", "id", key: "b"),
+        ], now: t1, changeID: nil)
+        let service = BerryGraphQueryService(reader: GraphReader(store: store))
+        let orders = try service.neighbors(profileID: profile, node: "orders")
+        #expect(orders.dependedOnBy == ["lines"] && orders.dependedOnByObjects.map(\.database) == ["shop"])
+        #expect(orders.dependsOnKnown && orders.viewsNotKnown == 1)
+        let hidden = try service.neighbors(profileID: profile, node: "hidden")
+        #expect(!hidden.dependsOnKnown && hidden.viewsNotKnown == 0)
+        #expect(try service.blastRadius(profileID: profile, node: "orders").viewsNotKnown == 1)
+        #expect(try service.topCentrality(profileID: profile, limit: 1).map(\.inDegree) == [2])
+        let listing = try service.schema(profileID: profile, objectNames: ["lines"], detail: .full, offset: 0, limit: 1, maxBytes: 9_999)
+        #expect(listing.objects.first?.detailPending == true)
     }
 }

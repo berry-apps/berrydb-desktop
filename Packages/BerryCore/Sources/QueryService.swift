@@ -65,6 +65,13 @@ public enum QueryService {
     /// what became of it. It also takes that the caller keeps no more rows. A
     /// connection that can then ends the statement on the server, if it is a
     /// single query; any other one is read to its end.
+    ///
+    /// `parameters` has the values of the places `StatementParameters` finds
+    /// in `sql`. They go to the session's own connection apart from the text,
+    /// which is what is approved and recorded, and never into the history.
+    ///
+    /// `history` takes the entry in place of the installed sink, for a
+    /// caller that makes one entry of several runs.
     public static func execute(
         _ sql: String,
         on session: Session,
@@ -74,15 +81,31 @@ public enum QueryService {
         isBackground: Bool = false,
         countingRows: Bool = false,
         run: StatementRun? = nil,
+        parameters: [TypedParameter] = [],
+        history: (any QueryHistorySink)? = nil,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let effectiveSQL = applyAutoLimitIfNeeded(
             sql, dialect: session.dialect, driver: session.config.driver, limit: autoLimit
         )
+        let bound: StatementParameters.Bound?
+        do {
+            bound = parameters.isEmpty
+                ? nil : try StatementParameters.bind(effectiveSQL, to: parameters, driver: session.config.driver)
+        } catch {
+            return AsyncThrowingStream { $0.finish(throwing: error) }
+        }
         return instrumented(
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
-            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil, run: run
+            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil, run: run,
+            bound: bound, history: history
         ) {
+            if let bound {
+                guard let connection = session.connection as? any ParameterBinding else {
+                    return AsyncThrowingStream { $0.finish(throwing: StatementParameters.Refusal.engine) }
+                }
+                return connection.execute(bound.sql, binding: bound.values, in: session.requiredDatabase)
+            }
             if countingRows, let counting = session.connection as? any AffectedRowCounting {
                 return counting.executeCountingRows(effectiveSQL, in: session.requiredDatabase)
             }
@@ -108,13 +131,19 @@ public enum QueryService {
     /// One approval for a run of statements, asked through `presenter`,
     /// the installed prompter unless a caller passes its own. Nil when
     /// refused.
+    ///
+    /// `batchRepeats` has the counts after `GO` of the batches that
+    /// `statements` came from, whose statements are listed as often as they
+    /// run. See `WriteRequest.repeatedBatch`.
     public static func authorize(
-        _ statements: [String], on session: Session, presenter: (any WritePrompter)? = writePrompter
+        _ statements: [String], batchRepeats: [Int] = [], on session: Session,
+        presenter: (any WritePrompter)? = writePrompter
     ) async -> WriteAuthorization? {
-        await ProtectionGate.authorize(
-            .sqlStatements(statements, target: WriteTarget(session: session)),
-            policy: policy(for: session), presenter: presenter
-        )
+        let target = WriteTarget(session: session)
+        let request: WriteRequest = batchRepeats.isEmpty
+            ? .sqlStatements(statements, target: target)
+            : .repeatedBatch(statements, counts: batchRepeats, target: target)
+        return await ProtectionGate.authorize(request, policy: policy(for: session), presenter: presenter)
     }
 
     /// One approval for creating an account with its grants. See
@@ -344,6 +373,8 @@ public enum QueryService {
         isBackground: Bool = false,
         tracksSessionState: Bool = true,
         run: StatementRun? = nil,
+        bound: StatementParameters.Bound? = nil,
+        history: (any QueryHistorySink)? = nil,
         check: (@Sendable () async throws -> Void)? = nil,
         makeInner: @escaping @Sendable () -> AsyncThrowingStream<ResultEvent, Error>
     ) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -372,21 +403,58 @@ public enum QueryService {
                 var began = clock.now
                 var rowCount = 0
                 var sawRows = false
+                // Set once the statement is about to be sent.
+                var startedIn: StatementDatabase?
+                var reported: String?
+                // Set once it has ended, before the server is asked what it
+                // left.
+                var took: Duration?
+                var before: (rollbacks: Int, isOpen: Bool)?
 
-                func report(_ status: ExecutedStatement.Status, error: String? = nil) {
+                func report(
+                    _ status: ExecutedStatement.Status, error: String? = nil, transaction: ExecutedStatement.Transaction? = nil
+                ) {
  // Background metadata harvesters (stats, EXPLAIN plans)
  // opt out so they don't masquerade as user history;
  // lets a connection disable history entirely.
+                    let database = startedIn.map {
+                        StatementDatabase.ofStatement(before: $0, after: .current(of: session), reported: reported)
+                    } ?? .unknown
+                    run.database.withLock { $0 = database }
                     guard shouldRecord else { return }
-                    historySink?.record(ExecutedStatement(
+                    (history ?? historySink)?.record(ExecutedStatement(
                         profileID: profileID,
                         sql: SQLSecretRedactor.redact(sql, driver: driver),
                         startedAt: startedAt,
-                        duration: clock.now - began,
+                        duration: took ?? clock.now - began,
                         status: status,
                         rowCount: sawRows ? rowCount : nil,
-                        errorMessage: error.map { SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver) }
+                        errorMessage: error.map {
+                            let message = SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver)
+                            return bound?.masked(message) ?? message
+                        },
+                        database: database.name,
+                        sessionID: sessionID,
+                        transaction: transaction
                     ))
+                }
+
+                /// What the statement left of the transaction, told to the
+                /// history for the statements that ran in it before. Also
+                /// for one that is itself not recorded, such as the COMMIT
+                /// of a script.
+                func settleTransaction(succeeded: Bool) -> ExecutedStatement.Transaction? {
+                    guard tracksSessionState, session.recordHistory, let before else { return nil }
+                    let tracker = SessionStateTracker.shared
+                    let isUndone = tracker.rollbackCount(for: sessionID) != before.rollbacks
+                    let isOpen = tracker.openTransactionOrigin(for: sessionID) != nil
+                    let isSavedByServer = succeeded && !isUndone && session.dialect.transactions.savesSchemaChange(sql)
+                    if isUndone || before.isOpen && (!isOpen || isSavedByServer) {
+                        (history ?? historySink)?.transactionEnded(sessionID: sessionID, isSaved: !isUndone)
+                    }
+                    // A change behind the ROLLBACK is not undone by it.
+                    if isUndone { return SchemaStatement.changes(in: sql, driver: driver).isEmpty ? .undone : nil }
+                    return isOpen && !isSavedByServer ? .open : .saved
                 }
 
                 func recordServerTransactionState(afterFailure: Bool) async {
@@ -447,6 +515,7 @@ public enum QueryService {
                 // The next in line must find what this statement recorded,
                 // and whoever reads the end of the stream that it has left.
                 func finish(throwing error: (any Error)? = nil) {
+                    if error != nil { _ = settleTransaction(succeeded: false) }
                     hold?.leave()
                     continuation.finish(throwing: error)
                 }
@@ -478,6 +547,11 @@ public enum QueryService {
                 // The history ranks statements by how long the server took.
                 startedAt = Date()
                 began = clock.now
+                startedIn = .current(of: session)
+                if tracksSessionState {
+                    let tracker = SessionStateTracker.shared
+                    before = (tracker.rollbackCount(for: sessionID), tracker.openTransactionOrigin(for: sessionID) != nil)
+                }
 
                 do {
                     var hasEnded = false
@@ -487,7 +561,9 @@ public enum QueryService {
                         case .rows(let batch):
                             sawRows = true
                             rowCount += batch.count
-                        case .complete: hasEnded = true
+                        case .complete(let stats):
+                            hasEnded = true
+                            reported = stats.database
                         }
                         continuation.yield(event)
                         // A result read as fast as the driver delivers it
@@ -497,7 +573,8 @@ public enum QueryService {
                     // The stream of a cancelled task ends without an error, as
                     // a finished one does.
                     if !hasEnded, Task.isCancelled { throw DriverError.cancelled }
-                    report(run.succeed())
+                    took = clock.now - began
+                    let status = run.succeed()
                     if tracksSessionState {
                         let tracker = SessionStateTracker.shared
                         switch tracker.recordSucceeded(sql, sessionID: sessionID, driver: driver) {
@@ -513,12 +590,15 @@ public enum QueryService {
                             tracker.recordAnswer(serverState, to: readings, sessionID: sessionID)
                         }
                     }
+                    report(status, transaction: settleTransaction(succeeded: true))
                     finish()
-                } catch let error as DriverError {
+                } catch let sent as DriverError {
+                    let error = bound?.translated(sent) ?? sent
                     if case .cancelled = error {
                         report(run.cancellation())
                     } else {
-                        report(.failed, error: error.localizedDescription)
+                        let isLost = if case .connectionLost = error { true } else { false }
+                        report(.failed, error: error.localizedDescription, transaction: isLost ? .open : nil)
                     }
                     if tracksSessionState, case .commitRolledBack = error {
                         // The answer itself says what became of the

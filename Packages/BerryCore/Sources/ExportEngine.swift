@@ -415,8 +415,8 @@ struct SQLInsertRowEncoder: RowEncoder {
         isWritten = columns.map { !rules.generatedColumns.contains($0.name) }
         columnNames = written(columns).map(\.name)
         takesIdentity = rules.identityColumn.map(columnNames.contains) ?? false
-        guard let ddlHeader, !ddlHeader.isEmpty else { return nil }
-        return Data((ddlHeader + "\n\n").utf8)
+        let header = [rules.opening.joined(separator: "\n"), ddlHeader ?? ""].filter { !$0.isEmpty }
+        return header.isEmpty ? nil : Data((header.joined(separator: "\n\n") + "\n\n").utf8)
     }
 
     mutating func encode(row: [BerryValue]) -> Data {
@@ -427,10 +427,13 @@ struct SQLInsertRowEncoder: RowEncoder {
     }
 
     mutating func end() -> Data? {
-        let last = flush()
-        guard hasIdentityInsertOn else { return last.isEmpty ? nil : last }
-        hasIdentityInsertOn = false
-        return last + Data("SET IDENTITY_INSERT \(dialect.qualifiedName(of: table)) OFF;\n".utf8)
+        var last = flush()
+        if hasIdentityInsertOn {
+            hasIdentityInsertOn = false
+            last += Data("SET IDENTITY_INSERT \(dialect.qualifiedName(of: table)) OFF;\n".utf8)
+        }
+        for line in rules.closing { last += Data((line + "\n").utf8) }
+        return last.isEmpty ? nil : last
     }
 
     /// `items`, one for each column, without those of generated columns.

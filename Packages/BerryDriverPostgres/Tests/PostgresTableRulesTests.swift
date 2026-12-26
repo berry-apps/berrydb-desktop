@@ -60,16 +60,32 @@ struct PostgresTableRulesTests {
             #expect(constraints["positive"]?.isValidated == false && constraints["positive"]?.isEnforced == true)
 
             let index = try #require(table.indexes.first { $0.name == "parts" })
-            #expect(index.method == "btree" && index.included == ["id"] && index.filter == "(z > 1)" && !index.isUnique)
+            #expect(index.method == "btree")
+            #expect(index.included == ["id"])
+            #expect(index.filter == "(z > 1)")
+            #expect(!index.isUnique)
             // `lower(x)` has the collation of `x`.
             #expect(index.parts == [
                 .init("lower(x)", isExpression: true, options: "COLLATE pg_catalog.\"C\" text_pattern_ops"), .init("y", options: "DESC"),
                 .init("z", options: "NULLS FIRST"), .init("x", options: "COLLATE pg_catalog.\"POSIX\""),
             ])
 
+            // With a path that finds the table, its schema is left out. In the
+            // transaction of a pass it is there whatever the path is.
+            #expect(all[ref("v")]?.viewText?.contains("\(Self.schema).t") == false)
+            _ = await connection.boundEachStatement(by: .seconds(30))
+            let inScope = try await introspector.withCatalogReads { try await introspector.tableRules([ref("v")]) }
+            #expect(inScope[ref("v")]?.viewText?.contains("\(Self.schema).t") == true)
+            #expect(try await connection.queryAll("SHOW search_path").first?.text(0) == Self.schema)
+
             let key = try #require(table.foreignKeys.first)
-            #expect(key.name == "up" && key.columns == ["y", "z"] && key.referencedColumns == ["b", "a"])
-            #expect(key.onDelete == "CASCADE" && key.onUpdate == "SET NULL" && key.isEnforced == true && key.isValidated == true)
+            #expect(key.name == "up")
+            #expect(key.columns == ["y", "z"])
+            #expect(key.referencedColumns == ["b", "a"])
+            #expect(key.onDelete == "CASCADE")
+            #expect(key.onUpdate == "SET NULL")
+            #expect(key.isEnforced == true)
+            #expect(key.isValidated == true)
         } catch {
             try? await exec([drop])
             await connection.close()

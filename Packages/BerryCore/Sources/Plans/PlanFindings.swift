@@ -27,6 +27,8 @@ public struct PlanFinding: Sendable, Equatable {
         public var isMeasured: Bool
         /// Whether the read can end before it has seen all of `read`.
         public var isAtMost = false
+        /// Whether the table is a collection of documents.
+        public var hasDocuments = false
         /// What the statement compares with a constant, and an index that
         /// begins with it could find.
         public var columns: [String] = []
@@ -204,6 +206,7 @@ public struct PlanFindings: Sendable, Equatable {
         if let measured = step.measured {
             guard measured.runs > 0 else { return nil }
             let rows = measured.rows / measured.runs
+            if step.examined != nil { return step.value("filter") == nil ? nil : rows }
             // MariaDB counts the rows before the condition.
             if let part = values.number("r_filtered") { return values["attached_condition"] == nil ? nil : rows * part / 100 }
             return values["Filter"] != nil || values["Predicate"] != nil ? rows : filterAbove(step, in: graph)?.rowsPerRun
@@ -233,7 +236,7 @@ public struct PlanFindings: Sendable, Equatable {
             guard runs > 0, read * runs / passes >= largeTable, kept <= read * smallPart else { return nil }
             var found = PlanFinding.FullRead(
                 table: object.name, read: read * runs, kept: kept * runs, runs: passes.rounded(),
-                isMeasured: step.measured != nil, isAtMost: step.measured == nil && !step.isCountedWhole
+                isMeasured: step.measured != nil, isAtMost: step.measured == nil && !step.isCountedWhole, hasDocuments: step.examined != nil
             )
             if let table = tables[step.id] {
                 found.columns = columns(of: conditions, in: table, named: object)
@@ -253,6 +256,7 @@ public struct PlanFindings: Sendable, Equatable {
         let values = PlanStepValues(step.attributes)
         if let measured = step.measured {
             guard measured.runs > 0 else { return nil }
+            if let examined = step.examined { return examined.documents }
             let rows = measured.rows / measured.runs
             if let removed = values.number("Rows Removed by Filter") { return rows + removed }
             if values["Predicate"] != nil { return values.number("ActualRowsRead").map { $0 / measured.runs } }
@@ -313,6 +317,8 @@ public struct PlanFindings: Sendable, Equatable {
         switch step.operation {
         // Each pass merges parts that were written to a file.
         case .sort where (values.number("r_sort_passes") ?? 0) > 0: return .sort(kilobytes: nil)
+        case .sort where values["usedDisk"] == "true": return .sort(kilobytes: nil)
+        case .aggregate where values["usedDisk"] == "true": return .grouping(kilobytes: nil)
         case .sort where values["Sort Space Type"] == "Disk": return .sort(kilobytes: values.number("Sort Space Used"))
         case .hash:
             guard let parts = values.number("Hash Batches"), parts > 1 else { return nil }
@@ -410,11 +416,24 @@ extension PlanGraph {
     /// By step, 0...1. Where the server does not say how the time is divided,
     /// what each step took beyond the steps right below it.
     fileprivate var shares: [Double]? {
+        if let sharesRead { return sharesRead }
         if let weights = weights.weights { return weights.shares }
         guard kind == .actual, let total = executionTime, total > 0 else { return nil }
         var own = steps.map { $0.measured?.time ?? 0 }
         for step in steps { if let parent = step.parent { own[parent] -= step.measured?.time ?? 0 } }
         return own.map { min(1, max(0, $0 / total)) }
+    }
+
+    /// By the documents each step looked at. MongoDB takes the time of a stage
+    /// only now and then, so it says less about where the work was. A step
+    /// that reads nothing itself, such as a sort, always counts.
+    private var sharesRead: [Double]? {
+        guard steps.contains(where: { $0.examined != nil }) else { return nil }
+        let all: Double = steps.compactMap { $0.examined?.documents }.reduce(0, +)
+        return steps.map { step in
+            guard let documents = step.examined?.documents else { return 1 }
+            return all > 0 ? documents / all : 0
+        }
     }
 
     fileprivate func sharesWithStepsBelow(_ own: [Double]) -> [Double] {

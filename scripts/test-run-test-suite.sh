@@ -144,19 +144,11 @@ if [ "$status" -eq 0 ] && grep -q "main suite" "$TMP/test-output.log" && grep -q
 else
     fail "all suites passing exits 0 and logs all" "status $status, log: $(cat "$TMP/test-output.log")"
 fi
-# A pattern that only the first or only a later call has would leave tests
-# out, or run them twice.
-patterns() { grep -oE -- "--$1 [^ ]+" | cut -d' ' -f2 | sort; }
-skipped=$(head -1 "$TMP/swift.calls" | patterns skip)
-# WindowFitTests is a suite of BerryUITests that has a call to itself.
-chosen=$(tail -n +2 "$TMP/swift.calls" | patterns filter | grep -v WindowFitTests)
-if [ -n "$chosen" ] && [ "$skipped" = "$chosen" ] \
-    && [ "$(tail -n +2 "$TMP/swift.calls" | grep MCP | grep -vc -- "--skip BerryMCPStdioTests")" -eq 1 ] \
-    && [ "$(grep -c -- '--filter BerryUITests\\. --skip BerryUITests\\.WindowFitTests' "$TMP/swift.calls")" -eq 1 ] \
-    && [ "$(grep -c -- '--filter BerryUITests\\.WindowFitTests' "$TMP/swift.calls")" -eq 1 ]; then
-    pass "each test runs in one of the calls"
+# Every test has to run in exactly one of the calls.
+if division=$(python3 -I "$(dirname "$SCRIPT")/check-test-division.py" "$TMP/swift.calls" 2>&1); then
+    pass "each test runs in one of the calls: $division"
 else
-    fail "each test runs in one of the calls" "calls: $(cat "$TMP/swift.calls")"
+    fail "each test runs in one of the calls" "$(echo "$division" | tail -n 20), calls: $(cat "$TMP/swift.calls")"
 fi
 
 # The suites after the failed one still run, and do not hide its status.

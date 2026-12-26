@@ -74,11 +74,12 @@ struct BackupManagerTests {
 
     /// A restore of a bundle reads its files one after the other, so the
     /// bundle must not be moved away under it.
-    @Test func aBackupThatIsBeingRestoredIsKnown() async throws {
+    @Test(arguments: [UnsavedWork.Item.runningRestore(of: "shop", isUndone: false), .runningReplace(of: "shop")])
+    func aBackupThatIsBeingRestoredIsKnown(restore: UnsavedWork.Item) async throws {
         let running = RunningWorkList()
         let (released, release) = AsyncStream.makeStream(of: Void.self)
         #expect(!running.isRestoring("shop"))
-        running.start(.runningRestore(of: "shop", isUndone: false)) { _ in for await _ in released { break } }
+        running.start(restore) { _ in for await _ in released { break } }
         running.start(.runningBackup(of: "stock")) { _ in }
         #expect(running.isRestoring("shop"))
         #expect(!running.isRestoring("stock") && !running.isRestoring("other"))

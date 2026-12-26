@@ -145,6 +145,8 @@ struct SQLStatementClassifier {
             let index = leadIndex + offset
             return index < tokens.count ? tokens[index].word : nil
         }
+        // SERVER alone names the source of foreign tables.
+        let isOfAccount = Self.accountWords.contains(word(1) ?? "") || (word(1) == "SERVER" && word(2) == "ROLE")
 
         // SQL Server runs any other word that opens a batch as a call of the
         // procedure of that name
@@ -218,17 +220,18 @@ struct SQLStatementClassifier {
             }
             return result + extras(tokens, from: leadIndex, readLike: false, operation: operation)
         case "CREATE":
-            let effect: WriteEffect = Self.accountWords.contains(word(1) ?? "") ? .privilege : .schemaChange
+            let effect: WriteEffect = isOfAccount ? .privilege : .schemaChange
             return [operation(effect)] + extras(tokens, from: leadIndex, readLike: false, operation: operation)
         case "ALTER":
-            if Self.accountWords.contains(word(1) ?? "") { return [operation(.privilege)] }
+            // The privileges it names, TRUNCATE for one, are not carried out.
+            if isOfAccount || (word(1) == "DEFAULT" && word(2) == "PRIVILEGES") { return [operation(.privilege)] }
             if word(1) == "SYSTEM" { return [operation(.serverSideEffect)] }
             if dropsData(tokens, leadIndex: leadIndex) {
                 return [operation(.dataLossDDL, objectName(tokens, from: leadIndex + 1, single: false))]
             }
             return [operation(.schemaChange)] + extras(tokens, from: leadIndex, readLike: false, operation: operation)
         case "DROP":
-            if Self.accountWords.contains(word(1) ?? "") {
+            if isOfAccount {
                 return [operation(.accountDrop, objectName(tokens, from: leadIndex + 1, single: true))]
             }
             // `DROP OWNED BY role` names a role, not the objects it drops.

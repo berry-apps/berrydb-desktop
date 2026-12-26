@@ -60,10 +60,10 @@ public enum SchemaAnalyzer {
             return DiagramTable(id: DiagramNodeID(ref(table)), ref: ref(table), columns: columns, state: .loaded)
         }
         let keys = graph.edges.compactMap { edge -> ForeignKeyConstraint? in
-            guard edge.kind == .references, let column = edge.attrs["column"], let child = graph.nodes[edge.src],
+            guard edge.kind == .references, !edge.pairs.isEmpty, let child = graph.nodes[edge.src],
                   let parent = graph.nodes[edge.dst] else { return nil }
-            let pair = ForeignKeyConstraint.Pair(column: column, referencedColumn: edge.attrs["referencedColumn"])
-            return ForeignKeyConstraint(source: ref(child), target: ref(parent), ordinal: 0, pairs: [pair], isEnforced: nil, isValidated: nil)
+            let pairs = edge.pairs.map { ForeignKeyConstraint.Pair(column: $0.column, referencedColumn: $0.referencedColumn) }
+            return ForeignKeyConstraint(source: ref(child), target: ref(parent), ordinal: 0, pairs: pairs, isEnforced: nil, isValidated: nil)
         }
         // Only a cancelled task makes it throw.
         return ((try? LikelyRelationships.find(in: tables, besides: keys)) ?? []).map(\.constraint).map { key in

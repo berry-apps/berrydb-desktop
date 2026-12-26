@@ -89,6 +89,8 @@ public enum PlanReader {
             MySQLPlanReader.read(plan, statement: statement, objects: objects, schema: schema, driver: driver)
         case .sqlServerShowplanXML:
             SQLServerPlanReader.read(plan)
+        case .mongoJSON:
+            MongoPlanReader.read(plan)
         case .postgresText, .mysqlTable, .mysqlTree:
             nil
         }

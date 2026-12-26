@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDataSourceKit
 import Foundation
@@ -28,11 +29,17 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     /// Qdrant: optional JSON payload filter, applies to both `.qdrantSearch`
     /// and `.qdrantScroll` — blank text means "no filter" (`nil`).
     public var payloadFilterText: String = ""
+    /// Qdrant: whether the points come with their vectors, which can be most
+    /// of what a point weighs.
+    var loadsVectors = false
+    /// The vectors that the points of the collection can have.
+    private(set) var vectorFields: [VectorField] = []
 
     /// Whether the document sheet holds text that was not saved.
     var isEditingDocument = false
-    /// Why the last delete failed, until the collection is read again. It is
-    /// kept here because the view goes away with the tab.
+    /// Why the last delete failed or a point could not be read, until the
+    /// collection is read again. It is kept here because the view goes away
+    /// with the tab.
     private(set) var writeError: String?
     /// The `_id` of the MongoDB document being inserted. It is chosen before
     /// the first attempt: one that the connection was lost on may have
@@ -76,11 +83,11 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         case .vector:
             if let vector = Self.parseVector(vectorText), !vector.isEmpty {
                 return .qdrantSearch(
-                    collection: ref.name, vector: vector, filter: filter,
+                    collection: ref.name, vector: VectorQuery(.dense(vector), loadsVectors: loadsVectors), filter: filter,
                     topK: topK, scoreThreshold: Self.parseScoreThreshold(scoreThresholdText)
                 )
             }
-            return .qdrantScroll(collection: ref.name, filter: filter, pageToken: nil)
+            return .qdrantScroll(collection: ref.name, filter: filter, pageToken: nil, withVectors: loadsVectors)
         case .search:
             // `payloadFilterText` doubles as the ES Query DSL filter — no
             // vector concept for Elasticsearch in v1, so vectorText/topK/
@@ -115,13 +122,39 @@ public final class CollectionTabState: @preconcurrency Identifiable {
             return QdrantQueryScript.json(for: .search(
                 collection: collection, vector: vector, filter: filter, topK: topK, scoreThreshold: threshold
             ))
-        case let .qdrantScroll(collection, filter, _):
-            return QdrantQueryScript.json(for: .scroll(collection: collection, filter: filter))
+        case let .qdrantScroll(collection, filter, _, withVectors):
+            return QdrantQueryScript.json(for: .scroll(collection: collection, filter: filter, withVectors: withVectors))
         case let .esScroll(index, query, _, _):
             return ElasticsearchQueryScript.json(for: .scroll(index: index, query: query))
         default:
             return "qdrant query"
         }
+    }
+
+    // MARK: - Points
+
+    /// Tried again after the next read when it failed.
+    func readVectorFields() async {
+        guard kind == .vector, vectorFields.isEmpty, let store = connection as? any VectorSearching else { return }
+        vectorFields = (try? await store.vectorFields(of: ref.name)) ?? []
+    }
+
+    /// The document to open, which for a point has its vectors: without them
+    /// a save would merge its payload into the stored one, and a field that
+    /// was removed would stay. Nil when it cannot be read.
+    func whole(_ document: BerryDocument) async -> BerryDocument? {
+        guard kind == .vector, let store = connection as? any VectorSearching else { return document }
+        writeError = nil
+        do {
+            return try await store.whole(document, in: ref.name)
+        } catch {
+            writeError = error.localizedDescription
+            return nil
+        }
+    }
+
+    func copyVector(_ field: VectorField, of document: BerryDocument, to pasteboard: NSPasteboard = .general) async {
+        writeError = await PointGrid.copy(field, of: document, in: ref.name, on: connection, to: pasteboard)
     }
 
     // MARK: - Text → query params
@@ -213,6 +246,7 @@ public final class CollectionTabState: @preconcurrency Identifiable {
 
     /// Nil when a MongoDB document was not changed.
     private func change(to edited: BerryDocument, from opened: BerryDocument?) throws -> DataSourceChangeSet? {
+        if kind == .vector, let problem = PointProblem(saving: edited, over: opened) { throw problem }
         guard let opened else {
             guard kind == .document, case .object(let fields) = edited, edited["_id"] == nil else {
                 return .insert(collection: ref.name, document: edited)

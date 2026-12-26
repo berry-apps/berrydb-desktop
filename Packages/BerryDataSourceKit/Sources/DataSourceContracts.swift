@@ -99,8 +99,7 @@ public protocol DataSourceConnection: Actor {
 
     /// Where the accounts are kept when that is not the working database.
     nonisolated var accountScope: DataSourceAccountScope? { get }
-    /// Lists this connection's users and their roles — matches
-    /// `SQLDialect.listUsersSQL()`'s intent for the DataSource family.
+    /// Lists this connection's users and their roles.
     func listUsers() async throws -> [DataSourceUserInfo]
     /// Creates a new user with an initial set of roles (curated built-in
     /// roles, e.g. Mongo's `read`/`readWrite`/`dbAdmin` — no custom-role
@@ -109,6 +108,14 @@ public protocol DataSourceConnection: Actor {
     /// Drops a user. Can fail server-side (e.g. insufficient privilege); that
     /// error is surfaced as-is, same as `SQLDialect.dropUserSQL`'s contract.
     func dropUser(username: String) async throws
+    /// Gives a user another password. When the connection signs in as that
+    /// user, what it opens from then on uses the new one.
+    func changePassword(of username: String, to password: String) async throws
+    /// Whether the connection signs in as this one of the listed users.
+    nonisolated func signsIn(as username: String) -> Bool
+    /// The password of its user was changed on another connection: what this
+    /// one opens from then on uses `password`.
+    nonisolated func useFromNowOn(password: String)
 }
 
 extension DataSourceConnection {
@@ -141,6 +148,14 @@ extension DataSourceConnection {
     public func dropUser(username: String) async throws {
         throw DataSourceError.unsupported("User management")
     }
+
+    public func changePassword(of username: String, to password: String) async throws {
+        throw DataSourceError.unsupported("User management")
+    }
+
+    public nonisolated func signsIn(as username: String) -> Bool { false }
+
+    public nonisolated func useFromNowOn(password: String) {}
 }
 
 /// Introspection for schema-less stores — deliberately narrower than

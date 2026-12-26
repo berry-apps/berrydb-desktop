@@ -177,6 +177,14 @@ final class FindBar: NSView, NSTextFieldDelegate {
         }
     }
 
+    /// False over a text that can only be read.
+    var canReplace = true {
+        didSet {
+            disclosure.isHidden = !canReplace
+            if !canReplace { isReplacing = false }
+        }
+    }
+
     var offersSelection = false {
         didSet { inSelection.isEnabled = offersSelection }
     }

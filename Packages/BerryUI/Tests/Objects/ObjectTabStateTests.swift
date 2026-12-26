@@ -1,0 +1,858 @@
+import AppKit
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// What the tab of an object reads and when, against a server that answers
+/// from memory.
+@MainActor
+@Suite("Object tab")
+struct ObjectTabStateTests {
+    private func makeState(
+        of object: SchemaObject = ObjectSamples.object(), at section: ObjectTabState.Section = .overview, driver: DriverID = .postgres,
+        _ server: ObjectServer, pasteboard: NSPasteboard = .withUniqueName()
+    ) -> ObjectTabState {
+        ObjectTabState(
+            object, at: section, driver: driver, database: "shop", reader: server.reader,
+            isTransactionOpen: { server.isTransactionOpen }, pasteboard: pasteboard, now: { ObjectSamples.day }
+        )
+    }
+
+    private func wait(_ location: SourceLocation = #_sourceLocation, until isTrue: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + hangLimit
+        while !isTrue(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(isTrue(), sourceLocation: location)
+    }
+
+    // MARK: Reading
+
+    @Test func theOverviewReadsColumnsThenKeysThenNumbers() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        #expect(server.asked.isEmpty)
+        state.show(.overview)
+        #expect(state.isReading)
+        #expect(!state.hasContent)
+        await state.waitUntilRead()
+
+        #expect(server.asked == [.detail, .keys, .stats])
+        #expect(!state.isReading)
+        #expect(state.detail.value?.columns.count == 5)
+        #expect(state.stats.value?.estimatedRowCount == 1_284_000)
+        #expect(state.readAt == ObjectSamples.day)
+        #expect(!state.wantsFocus)
+    }
+
+    @Test func keysAreToldApartByTheirDirection() {
+        let own = ObjectSamples.key("orders", ["parent_id"], to: "orders")
+        let hidden = ObjectSamples.key("orders", ["owner_id"], to: nil, nil)
+        let keys = ObjectKeys(ObjectSamples.orderKeys + [own, hidden], of: TableRef(database: "public", name: "orders", catalog: "shop"))
+        #expect(keys.outgoing.flatMap { $0.pairs.map(\.column) } == ["customer_id", "parent_id", "owner_id"])
+        #expect(keys.incoming.map(\.source.name) == ["order_items", "refunds", "orders"])
+    }
+
+    @Test func aSectionIsReadWhenItIsShownForTheFirstTime() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        state.section = .definition
+        await state.waitUntilRead()
+        #expect(server.asked == [.detail, .keys, .stats, .definition])
+        #expect(state.lineCount == 3)
+
+        state.section = .overview
+        state.section = .definition
+        #expect(!state.isReading)
+        #expect(server.asked.count == 4)
+    }
+
+    /// The menu asks for what the server says now, also when the tab is open.
+    @Test func openingItAgainReadsItAgain() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.definition)
+        await state.waitUntilRead()
+        #expect(state.wantsFocus)
+        server.change { $0.definition = "CREATE TABLE orders (id bigint);" }
+        state.show(.definition)
+        #expect(state.definition.value?.contains("integer") == true)
+        await state.waitUntilRead()
+
+        #expect(server.asked == [.definition, .definition])
+        #expect(state.definition.value == "CREATE TABLE orders (id bigint);")
+        #expect(state.lineCount == 1)
+    }
+
+    /// Counting the rows of a large SQLite table can take minutes.
+    @Test func theDefinitionDoesNotWaitForTheNumbers() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.ignore([.stats])
+        state.show(.overview)
+        try await wait { server.isHolding }
+        #expect(state.hasContent)
+        #expect(state.keys.value != nil)
+
+        state.section = .definition
+        await state.waitUntilRead()
+        #expect(state.definition.value != nil)
+        #expect(state.stats.isReading)
+
+        server.answer()
+        try await wait { !state.stats.isReading }
+        #expect(state.stats.value != nil)
+    }
+
+    /// The schema is listed again after each statement that changes it, and
+    /// rows are not counted for that.
+    @Test func aNewListOfTheSchemaReadsTheStructureAgain() async {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        let revision = state.revision
+
+        state.schemaWasListed()
+        #expect(state.revision == revision + 1)
+        #expect(!state.isReading)
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(server.asked == [.detail, .keys, .stats, .detail, .keys])
+        #expect(state.stats.value != nil)
+        state.readIfNeeded()
+        #expect(!state.isReading)
+    }
+
+    @Test func aClosedTabStopsReading() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.ignore([.detail])
+        state.show(.overview)
+        try await wait { server.isHolding }
+        state.close()
+        #expect(!state.isReading)
+        server.answer()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(state.detail.value == nil)
+        #expect(server.asked == [.detail])
+    }
+
+    // MARK: An open transaction
+
+    /// On PostgreSQL the read of a table that is gone is an error, and one
+    /// on the connection of the transaction would undo all of it.
+    @Test func aTableThatIsGoneFromTheListIsNotAskedFor() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        server.change { $0.isTransactionOpen = true }
+        let asked = server.asked.count
+
+        state.schemaWasListed(.gone)
+        state.readIfNeeded()
+        #expect(state.isGone)
+        #expect(state.hasContent)
+        state.section = .definition
+        #expect(!state.isReading)
+        #expect(server.asked.count == asked)
+
+        // The rollback brings it back.
+        server.change { $0.isTransactionOpen = false }
+        state.schemaWasListed(.listed)
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(!state.isGone)
+        #expect(state.definition.value != nil)
+    }
+
+    @Test func aChangedTableIsReadWhenTheTransactionHasEnded() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        server.change { $0.isTransactionOpen = true }
+        let asked = server.asked.count, key = state.readingKey
+
+        state.schemaWasListed(.listed)
+        #expect(state.readingKey != key)
+        state.readIfNeeded()
+        #expect(state.waiting == .changed)
+        #expect(state.hasContent)
+        #expect(!state.isReading)
+        #expect(server.asked.count == asked)
+
+        let waitingKey = state.readingKey
+        server.change { $0.isTransactionOpen = false }
+        #expect(state.readingKey != waitingKey)
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(state.waiting == nil)
+        #expect(server.asked.count > asked)
+        #expect(server.askedInTransaction.isEmpty)
+    }
+
+    /// Only a click reads on the connection of the transaction. What it
+    /// brought is read again when the transaction has ended, since a rollback
+    /// takes it back.
+    @Test func whatTheTransactionChangedIsReadOnRequest() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.includesOpenChanges == nil)
+        server.change { $0.isTransactionOpen = true }
+        #expect(state.includesOpenChanges == false)
+        state.schemaWasListed(.listed)
+
+        state.read()
+        await state.waitUntilRead()
+        #expect(server.askedInTransaction == [.detail, .keys, .stats])
+        #expect(state.waiting == nil)
+        #expect(state.includesOpenChanges == true)
+        // The definition still waits.
+        state.section = .definition
+        #expect(state.waiting == .changed)
+        #expect(!state.isReading)
+        state.section = .overview
+
+        server.change { $0.isTransactionOpen = false }
+        state.readIfNeeded()
+        #expect(state.isReading)
+        await state.waitUntilRead()
+        #expect(server.askedInTransaction.count == 3)
+    }
+
+    /// The transaction changed the table before the tab was opened, so the
+    /// tab shows what was there before. A commit does not list the schema
+    /// again.
+    @Test(arguments: ObjectTabState.Section.allCases)
+    func whatWasReadBesideATransactionIsReadAgainAfterIt(_ section: ObjectTabState.Section) async {
+        let server = ObjectServer(), state = makeState(at: section, server)
+        server.change { $0.isTransactionOpen = true }
+        state.show(section)
+        await state.waitUntilRead()
+        #expect(state.hasContent)
+        #expect(state.includesOpenChanges == false)
+        let asked = server.asked
+        state.readIfNeeded()
+        #expect(!state.isReading)
+
+        server.change { $0.isTransactionOpen = false }
+        state.readIfNeeded()
+        #expect(state.isReading)
+        await state.waitUntilRead()
+        #expect(server.asked == asked + asked)
+        state.readIfNeeded()
+        #expect(!state.isReading)
+    }
+
+    /// The answer to a question from before the commit is not shown as what
+    /// is there after it.
+    @Test func aTransactionThatEndsDuringTheReadingStartsItAgain() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.change { $0.isTransactionOpen = true }
+        server.ignore([.detail])
+        state.show(.overview)
+        try await wait { server.isHolding }
+
+        server.change { $0.isTransactionOpen = false }
+        state.readIfNeeded()
+        server.answer()
+        await state.waitUntilRead()
+        #expect(server.asked == [.detail, .detail, .keys, .stats])
+        #expect(state.hasContent)
+    }
+
+    /// Asked for again, the dropped table is still there for the other
+    /// connection. After the commit it is gone.
+    @Test func aDropIsSeenAfterTheCommit() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        server.change { $0.isTransactionOpen = true }
+        state.schemaWasListed(.gone)
+        state.read()
+        await state.waitUntilRead()
+        #expect(!state.isGone)
+        #expect(state.includesOpenChanges == false)
+
+        server.change {
+            $0.isTransactionOpen = false
+            $0.isListed = false
+        }
+        server.fail(.detail, with: DriverError.queryFailed(message: "does not exist", code: nil))
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(state.isGone)
+    }
+
+    @Test(arguments: ObjectTabState.Section.allCases)
+    func withOneConnectionNothingIsReadByItself(_ section: ObjectTabState.Section) async {
+        let server = ObjectServer(), state = makeState(at: section, server)
+        server.change {
+            $0.isTransactionOpen = true
+            $0.hasOneConnection = true
+        }
+        state.show(section)
+        await state.waitUntilRead()
+        #expect(state.waiting == .noConnection)
+        #expect(!state.isReading)
+        #expect(!state.hasContent)
+        #expect(state.failure == nil)
+        #expect(server.asked.isEmpty)
+
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.hasContent)
+        #expect(server.asked == server.askedInTransaction)
+    }
+
+    /// The other connection waited for a lock of the transaction until its
+    /// time limit. That is said, and not the limit. The answer to Read Now is
+    /// shown, also when it is an error.
+    @Test(arguments: ObjectTabState.Section.allCases)
+    func aFailureBehindATransactionNamesTheTransaction(_ section: ObjectTabState.Section) async {
+        let server = ObjectServer(), state = makeState(at: section, server)
+        let question: ObjectServer.Question = section == .overview ? .detail : .definition
+        server.fail(question, with: DriverError.queryFailed(message: "canceling statement due to statement timeout", code: nil))
+        server.change { $0.isTransactionOpen = true }
+        state.show(section)
+        await state.waitUntilRead()
+        guard case .waiting(.unseen)? = state.obstacle else {
+            Issue.record("\(String(describing: state.obstacle))")
+            return
+        }
+
+        server.fail(question, with: DriverError.queryFailed(message: "permission denied", code: nil))
+        state.read()
+        await state.waitUntilRead()
+        #expect(server.askedInTransaction.contains(question))
+        guard case .failed(let failure)? = state.obstacle else {
+            Issue.record("\(String(describing: state.obstacle))")
+            return
+        }
+        #expect(failure.message == "permission denied")
+
+        server.fail(question, with: nil)
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.obstacle == nil)
+    }
+
+    /// Another connection does not see a table that the transaction made.
+    @Test func aTableOfTheOpenTransactionIsNotGone() async {
+        let server = ObjectServer(), state = makeState(server)
+        server.fail(.detail, with: DriverError.queryFailed(message: "does not exist", code: nil))
+        server.change {
+            $0.isTransactionOpen = true
+            $0.isListed = false
+        }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(!state.isGone)
+        #expect(state.waiting == .unseen)
+
+        server.fail(.detail, with: nil)
+        server.change { $0.isTransactionOpen = false }
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(state.hasContent)
+    }
+
+    // MARK: Kinds of objects
+
+    @Test(arguments: [SchemaObjectKind.function, .procedure, .trigger])
+    func aRoutineHasOnlyItsDefinition(_ kind: SchemaObjectKind) async {
+        let server = ObjectServer(), state = makeState(of: ObjectSamples.object("refresh", kind), server)
+        #expect(!state.hasOverview)
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.section == .definition)
+        #expect(server.asked == [.definition])
+    }
+
+    /// SQLite counts the rows, and for a view that means to run it.
+    @Test(arguments: [DriverID.sqlite, .libsql, .postgres])
+    func aViewIsNotRunToCountItsRows(_ driver: DriverID) async {
+        let server = ObjectServer(), state = makeState(of: ObjectSamples.object("daily", .view), driver: driver, server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        let isAsked = driver == .postgres
+        let questions: [ObjectServer.Question] = isAsked ? [.detail, .stats] : [.detail]
+        #expect(server.asked == questions)
+        let rows = ObjectText.facts(of: state.object, on: driver, state.stats, isRead: state.readsStats).first
+        let mark: EvidenceMark = isAsked ? .estimated : .notChecked
+        #expect(rows?.mark == mark)
+    }
+
+    // MARK: Counting
+
+    /// The columns are there, and the rows wait for a click.
+    @Test(arguments: [ObjectReader.Refusal.countsOnlyWhenAsked, .countTookTooLong])
+    func aCountThatHoldsUpOthersWaitsForAClick(_ refusal: ObjectReader.Refusal) async throws {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        server.change { $0.countRefusal = refusal }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(server.asked == [.detail, .keys])
+        let reason: ObjectTabState.Uncounted = refusal == .countTookTooLong ? .tookTooLong : .onlyWhenAsked
+        #expect(state.uncounted == reason)
+        func rows() throws -> ObjectFact {
+            let facts = ObjectText.facts(
+                of: state.object, on: .sqlite, state.stats, isRead: state.readsStats, uncounted: state.uncounted
+            )
+            return try #require(facts.first)
+        }
+        #expect(try rows().value == nil)
+        #expect(try rows().mark == .notChecked)
+        #expect(try rows().action == .count)
+
+        state.countRows()
+        #expect(try rows().action == .stopCounting)
+        await state.waitUntilRead()
+        #expect(server.asked == [.detail, .keys, .stats])
+        #expect(state.uncounted == nil)
+        #expect(try rows().mark == .measured)
+    }
+
+    /// Hosted libSQL can charge for every row that is read.
+    @Test func libSQLCountsOnlyWhenAsked() async throws {
+        let server = ObjectServer(), state = makeState(of: ObjectSamples.object(schema: nil), driver: .libsql, server)
+        state.show(.overview)
+        #expect(!state.isCounting)
+        await state.waitUntilRead()
+        state.read()
+        await state.waitUntilRead()
+        state.schemaWasListed(.listed)
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(!server.asked.contains(.stats))
+        let rows = try #require(
+            ObjectText.facts(of: state.object, on: .libsql, state.stats, isRead: state.readsStats, uncounted: state.uncounted).first
+        )
+        #expect(rows.mark == .notChecked)
+        #expect(rows.action == .count)
+        #expect(rows.note == "Not counted, because the server would read the whole table")
+
+        state.countRows()
+        await state.waitUntilRead()
+        #expect(state.stats.value?.estimatedRowCount == 1_284_000)
+        // Reload reads the rest and keeps the number with its time.
+        state.read()
+        await state.waitUntilRead()
+        #expect(server.asked.count { $0 == .stats } == 1)
+        #expect(state.stats.value != nil)
+    }
+
+    /// The schema is listed again after each statement that changes it.
+    @Test func aCountThatTookTooLongIsNotBegunAgain() async {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        server.change { $0.countRefusal = .countTookTooLong }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(server.refusedCounts == 1)
+        state.schemaWasListed(.listed)
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(server.refusedCounts == 1)
+        #expect(state.uncounted == .tookTooLong)
+
+        // Another connection can be had by now.
+        server.change { $0.countRefusal = .countsOnlyWhenAsked }
+        state.read()
+        await state.waitUntilRead()
+        server.change { $0.countRefusal = nil }
+        state.schemaWasListed(.listed)
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(state.stats.value != nil)
+    }
+
+    @Test func aCountCanBeStopped() async throws {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        server.ignore([.stats])
+        state.show(.overview)
+        try await wait { server.isHolding }
+        #expect(state.isCounting)
+        state.stopCounting()
+        #expect(!state.isReading)
+        #expect(state.uncounted == .stopped)
+        server.answer()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(state.stats.value == nil)
+        #expect(state.hasContent)
+    }
+
+    /// The help says so before the click, and the count then belongs to what
+    /// is shown.
+    @Test func aCountThatHoldsUpStatementsSaysSo() async {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(!state.countHoldsUpStatements)
+
+        server.change { $0.isTransactionOpen = true }
+        #expect(!state.countHoldsUpStatements)
+        state.schemaWasListed(.listed)
+        #expect(state.countHoldsUpStatements)
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.waiting == nil)
+        #expect(state.countHoldsUpStatements)
+        let asked = server.askedInTransaction.count
+        state.countRows()
+        await state.waitUntilRead()
+        #expect(server.askedInTransaction.count == asked + 1)
+
+        server.change { $0.isTransactionOpen = false }
+        state.readIfNeeded()
+        await state.waitUntilRead()
+        #expect(!state.countHoldsUpStatements)
+    }
+
+    /// A change of the structure reads the columns again and leaves the count
+    /// of the rows alone.
+    @Test func aChangeOfTheStructureDoesNotCountAgain() async throws {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        server.ignore([.stats])
+        state.countRows()
+        try await wait { server.isHolding }
+        state.schemaWasListed(.listed)
+        state.readIfNeeded()
+        try await wait { !state.detail.isReading && !state.keys.isReading }
+        #expect(state.isCounting)
+        server.answer()
+        await state.waitUntilRead()
+        #expect(server.asked.count { $0 == .stats } == 2)
+        #expect(!state.isCounting)
+    }
+
+    // MARK: Failures
+
+    @Test func aFailureKeepsWhatWasReadBefore() async {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        server.fail(.detail, with: DriverError.queryFailed(message: "permission denied", code: nil))
+        state.read()
+        await state.waitUntilRead()
+
+        #expect(state.hasContent)
+        #expect(!state.isGone)
+        #expect(!state.isReading)
+        #expect(state.failure?.message.contains("permission denied") == true)
+
+        server.fail(.detail, with: nil)
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.failure == nil)
+    }
+
+    /// The columns are worth showing without the numbers.
+    @Test func eachPartFailsOnItsOwn() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.fail(.keys, with: DriverError.queryFailed(message: "no keys", code: nil))
+        server.fail(.stats, with: DriverError.queryFailed(message: "no numbers", code: nil))
+        state.show(.overview)
+        await state.waitUntilRead()
+
+        #expect(state.hasContent)
+        #expect(state.failure == nil)
+        #expect(state.keys.failure?.message.contains("no keys") == true)
+        let rows = try #require(ObjectText.facts(of: state.object, on: .postgres, state.stats, isRead: true).first)
+        #expect(rows.value == nil)
+        #expect(rows.mark == .notChecked)
+        #expect(rows.note?.contains("no numbers") == true)
+    }
+
+    @Test(arguments: ObjectTabState.Section.allCases)
+    func aDroppedObjectIsSaidToBeGone(_ section: ObjectTabState.Section) async {
+        let server = ObjectServer(), state = makeState(at: section, server)
+        state.show(section)
+        await state.waitUntilRead()
+        let failing: ObjectServer.Question = section == .overview ? .detail : .definition
+        server.fail(failing, with: DriverError.queryFailed(message: "does not exist", code: nil))
+        server.change { $0.isListed = false }
+        state.read()
+        await state.waitUntilRead()
+
+        #expect(state.isGone)
+        #expect(state.hasContent)
+        #expect(!state.isReading)
+
+        // Created again under the same name.
+        server.fail(failing, with: nil)
+        state.read()
+        await state.waitUntilRead()
+        #expect(!state.isGone)
+    }
+
+    /// `PRAGMA table_info` answers for a missing table with no rows.
+    @Test func aTableWithoutColumnsIsLookedUp() async {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        server.change {
+            $0.detail = ObjectSamples.detail("orders", [])
+            $0.isListed = false
+        }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(server.asked == [.detail, .listing])
+        #expect(state.isGone)
+        #expect(!state.hasContent)
+    }
+
+    /// libSQL answers for a missing object with an empty text, which must not
+    /// take the place of the definition that was read before.
+    @Test func aDefinitionStaysWhenItsObjectIsGone() async {
+        let server = ObjectServer(), state = makeState(at: .definition, driver: .libsql, server)
+        state.show(.definition)
+        await state.waitUntilRead()
+        let text = state.definition.value, lines = state.lineCount
+        server.change {
+            $0.definition = ""
+            $0.isListed = false
+        }
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.isGone)
+        #expect(state.definition.value == text)
+        #expect(state.lineCount == lines)
+        #expect(state.canCopy)
+
+        // Listed, and without a text.
+        server.change { $0.isListed = true }
+        state.read()
+        await state.waitUntilRead()
+        #expect(!state.isGone)
+        #expect(state.definition.value?.isEmpty == true)
+        #expect(!state.canCopy)
+    }
+
+    /// A server that answers nothing has not said that the object is gone.
+    @Test func aLostConnectionIsNotADroppedObject() async {
+        let server = ObjectServer(), state = makeState(server)
+        server.fail(.definition, with: DriverError.notConnected)
+        server.fail(.listing, with: DriverError.notConnected)
+        state.show(.definition)
+        await state.waitUntilRead()
+        #expect(!state.isGone)
+        #expect(state.failure != nil)
+    }
+
+    // MARK: The definition
+
+    /// On a slow server the text arrives while somebody types elsewhere.
+    @Test(arguments: [true, false])
+    func theDefinitionTakesTheKeyboardOnlyWhereItStillIs(_ hasMoved: Bool) async {
+        final class Text {}
+        let first = Text(), second = Text()
+        let server = ObjectServer(), keyboard = Keyboard(ObjectIdentifier(first))
+        let state = ObjectTabState(
+            ObjectSamples.object(), at: .definition, driver: .postgres, database: "shop", reader: server.reader,
+            pasteboard: .withUniqueName(), typedIn: { keyboard.text }
+        )
+        state.show(.definition)
+        #expect(state.wantsFocus)
+        if hasMoved { keyboard.text = ObjectIdentifier(second) }
+        await state.waitUntilRead()
+        #expect(state.wantsFocus == !hasMoved)
+        withExtendedLifetime((first, second)) {}
+    }
+
+    @MainActor
+    private final class Keyboard {
+        var text: ObjectIdentifier?
+
+        init(_ text: ObjectIdentifier?) { self.text = text }
+    }
+
+    @Test func theDefinitionIsCopiedAndSaved() async throws {
+        let server = ObjectServer(), pasteboard = NSPasteboard.withUniqueName()
+        let state = makeState(at: .definition, server, pasteboard: pasteboard)
+        #expect(!state.canCopy)
+        state.show(.definition)
+        await state.waitUntilRead()
+        let text = try #require(state.definition.value)
+
+        state.copyDefinition()
+        #expect(pasteboard.string(forType: .string) == text)
+        #expect(state.message == "Definition copied.")
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-ddl-\(UUID().uuidString).sql")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var proposed: String?
+        state.saveDefinition {
+            proposed = $0
+            return nil
+        }
+        #expect(proposed == "orders")
+        #expect(state.message == "Definition copied.")
+        state.saveDefinition { _ in file }
+        #expect(try String(contentsOf: file, encoding: .utf8) == text + "\n")
+        #expect(state.message == "Saved as \(file.lastPathComponent).")
+
+        state.saveDefinition { _ in URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)/orders.sql") }
+        #expect(state.message?.hasPrefix("Saved") == false)
+
+        // It was about the definition.
+        state.section = .overview
+        #expect(state.message == nil)
+        await state.waitUntilRead()
+    }
+
+    @Test(arguments: [("", 1), ("a", 1), ("a\nb", 2), ("a\r\nb\n", 3)])
+    func linesAreCountedAsTheEditorNumbersThem(_ text: String, _ count: Int) {
+        #expect(ObjectTabState.lines(in: text) == count)
+    }
+}
+
+@Suite("Texts of an object tab")
+struct ObjectTextTests {
+    private func facts(
+        _ driver: DriverID, _ stats: TableStats, _ kind: SchemaObjectKind = .table, at date: Date = ObjectSamples.day
+    ) -> [ObjectFact] {
+        var reading = ObjectReading<TableStats>()
+        reading.finish(stats, at: date)
+        return ObjectText.facts(of: ObjectSamples.object("orders", kind), on: driver, reading, isRead: true)
+    }
+
+    private func stats(rows: Int64? = 1_500, size: Int64? = 1_024, engine: String? = nil, undoes: Bool? = nil, comment: String? = nil) -> TableStats {
+        TableStats(estimatedRowCount: rows, sizeBytes: size, engine: engine, engineSupportsTransactions: undoes, comment: comment)
+    }
+
+    @Test func aNumberSaysWhetherItIsAnEstimate() {
+        #expect(facts(.sqlite, stats()).map(\.mark) == [.measured, .measured])
+        #expect(facts(.postgres, stats(comment: "x")).map(\.mark) == [.estimated, .measured])
+        #expect(facts(.mysql, stats(engine: "InnoDB", undoes: true, comment: "x")).map(\.mark) == [.estimated, .estimated, nil])
+        #expect(facts(.libsql, stats(size: nil)).map(\.kind) == [.rows])
+        #expect(facts(.dynamodb, stats()).map(\.mark) == [.estimated, .estimated])
+    }
+
+    /// The numbers are minutes or hours older than the columns when the rows
+    /// were counted before.
+    @Test func aNumberSaysWhenItWasRead() throws {
+        let now = ObjectSamples.day.addingTimeInterval(60)
+        for fact in facts(.sqlite, stats()) {
+            #expect(fact.readAt == ObjectSamples.day)
+            let note = try #require(fact.note), detail = try #require(fact.detail(now: now))
+            #expect(detail == note + " · " + ReadTime.text(ObjectSamples.day, now: now))
+        }
+    }
+
+    /// The numbers come a moment after the columns, whose time stands at the
+    /// bottom. The same minute is not said again.
+    @Test func aTimeThatIsOnThePageIsNotSaidAgain() throws {
+        // At noon, so that no time zone puts a minute into the next day.
+        let read = ObjectSamples.day.addingTimeInterval(12 * 3_600), now = read.addingTimeInterval(600)
+        let rows = try #require(facts(.sqlite, stats(), at: read.addingTimeInterval(20)).first)
+        #expect(rows.detail(now: now, besides: read) == "Counted")
+        #expect(rows.spoken(now: now, besides: read).hasSuffix("Counted"))
+        let time = ReadTime.text(read.addingTimeInterval(20), now: now), earlier = read.addingTimeInterval(-120)
+        #expect(rows.detail(now: now, besides: earlier) == "Counted · " + time)
+        #expect(rows.spoken(now: now, besides: earlier).hasSuffix("Read at " + time))
+        #expect(rows.detail(now: now) == "Counted · " + time)
+    }
+
+    /// The day is said when it is another one.
+    @Test func aTimeOfAnotherDaySaysTheDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let locale = Locale(identifier: "en_US")
+        func text(_ hours: Double) -> String {
+            ReadTime.text(ObjectSamples.day, now: ObjectSamples.day.addingTimeInterval(hours * 3_600), calendar: calendar, locale: locale)
+        }
+        #expect(!text(1).contains("2026"))
+        #expect(text(25).contains("2026"))
+        #expect(text(25).hasSuffix(text(1)))
+    }
+
+    /// The tiles have their places before the numbers are there.
+    @Test(arguments: [(DriverID.postgres, 2), (.mysql, 3), (.sqlite, 2), (.libsql, 1), (.dynamodb, 2)])
+    func nothingMovesWhenTheNumbersCome(_ driver: DriverID, _ count: Int) {
+        var reading = ObjectReading<TableStats>()
+        reading.begin()
+        let before = ObjectText.facts(of: ObjectSamples.object(), on: driver, reading, isRead: true)
+        #expect(before.count == count)
+        #expect(before.allSatisfy { $0.value == nil && $0.note != nil })
+        #expect(facts(driver, stats(engine: "InnoDB")).map(\.kind) == before.map(\.kind))
+    }
+
+    /// The parent holds no rows, so whose they are has to be said.
+    @Test func thePartitionsOfATableAreNamed() {
+        let stats = TableStats(estimatedRowCount: 1_500, sizeBytes: 1_024, engine: nil, comment: nil, partitionCount: 12)
+        #expect(facts(.postgres, stats).map(\.note) == ["Estimate for all partitions (12)", "With its indexes, all partitions (12)"])
+    }
+
+    /// Never a dash without a reason.
+    @Test func whatTheServerDidNotGiveIsSaid() {
+        for driver in [DriverID.postgres, .mysql, .sqlserver, .sqlite, .libsql, .dynamodb] {
+            for fact in facts(driver, stats(rows: nil, size: nil)) {
+                #expect(fact.value == nil)
+                #expect(fact.note?.isEmpty == false, "\(driver) \(fact.kind)")
+            }
+        }
+    }
+
+    @Test func anEngineThatCannotUndoSaysSo() throws {
+        let myISAM = try #require(facts(.mysql, stats(engine: "MyISAM", undoes: false)).first { $0.kind == .engine })
+        #expect(myISAM.note == "Cannot undo changes")
+        let innoDB = try #require(facts(.mysql, stats(engine: "InnoDB", undoes: true)).first { $0.kind == .engine })
+        #expect(innoDB.note == nil)
+        #expect(!facts(.postgres, stats(engine: "heap")).contains { $0.kind == .engine })
+    }
+
+    /// MySQL answers VIEW as the comment of each view.
+    @Test func aCommentIsOneSomebodyWrote() {
+        let view = ObjectSamples.object("daily", .view), table = ObjectSamples.object()
+        #expect(ObjectText.comment(of: view, on: .mysql, stats(comment: "VIEW")) == nil)
+        #expect(ObjectText.comment(of: table, on: .mysql, stats(comment: "VIEW")) == "VIEW")
+        #expect(ObjectText.comment(of: table, on: .postgres, stats(comment: "")) == nil)
+    }
+
+    @Test func theLineBelowTheNameSaysWhatItIsAndWhere() {
+        let table = ObjectSamples.object(schema: "sales")
+        #expect(ObjectText.place(of: table, in: "shop") == ["Table", "sales", "shop"])
+        // The schema of MySQL is the database.
+        #expect(ObjectText.place(of: table, in: "sales") == ["Table", "sales"])
+        #expect(ObjectText.place(of: ObjectSamples.object("v", .view, schema: nil), in: "shop.db") == ["View", "shop.db"])
+        #expect(ObjectText.path(of: table, in: "shop") == "shop › sales › orders")
+        #expect(ObjectText.path(of: table, in: "sales") == "sales › orders")
+        #expect(ObjectText.path(of: ObjectSamples.object(schema: nil), in: "shop.db") == "shop.db › orders")
+    }
+
+    /// Two in the narrowest pane, and all of them side by side where there is
+    /// room, instead of a tall column that pushes the page down.
+    @Test(arguments: [(320, 3, 2), (320, 1, 1), (640, 3, 3), (1_600, 3, 3), (100, 3, 1), (0, 3, 1)])
+    func theFactsUseTheWidth(_ width: Int, _ count: Int, _ columns: Int) {
+        #expect(ObjectListWidths(total: CGFloat(width)).factColumns(for: count) == columns)
+    }
+
+    @Test func theAttributesOfDynamoDBAreThoseOfItsKeys() {
+        #expect(ObjectPart.columns.title(on: .dynamodb) == "Key Attributes")
+        #expect(ObjectPart.columns.title(on: .postgres) == "Columns")
+    }
+
+    @Test func theRulesOfAKeyLeaveOutTheOrdinary() {
+        let plain = ObjectSamples.key("a", ["b_id"], to: "b")
+        #expect(ObjectText.rules(of: plain) == "a_b_id_fkey")
+        let loose = ObjectSamples.key("a", ["b_id"], to: "b", onDelete: .setNull, isEnforced: false, isValidated: false)
+        #expect(ObjectText.rules(of: loose) == "a_b_id_fkey · ON DELETE SET NULL · Not enforced · Existing rows not checked")
+    }
+
+    /// A key of two columns is one line, and one column of it the server does
+    /// not name makes the list useless.
+    @Test func theColumnsOfAKeyStayTogether() {
+        let both = ObjectSamples.key("lines", ["order_id", "shop_id"], to: "orders", ["id", "shop"])
+        #expect(ObjectText.columns(both.pairs.map(\.column)) == "(order_id, shop_id)")
+        #expect(ObjectText.referenced(by: both) == "(id, shop)")
+        #expect(ObjectText.referenced(by: ObjectSamples.key("lines", ["order_id"], to: nil, nil)) == nil)
+        let other = TableRef(database: "sales", name: "orders")
+        #expect(ObjectText.name(of: other, besides: ObjectSamples.object(schema: "sales")) == "orders")
+        #expect(ObjectText.name(of: other, besides: ObjectSamples.object(schema: "public")) == "sales.orders")
+    }
+
+    @Test func aColumnSaysWhichKeysItIsPartOf() {
+        let keys = ObjectKeys(ObjectSamples.orderKeys, of: TableRef(database: "public", name: "orders"))
+        let roles = ObjectSamples.orders.columns.map { ObjectText.role(of: $0, in: ObjectSamples.orders, keys: keys) }
+        #expect(roles == ["Primary key", "Foreign key", nil, nil, nil])
+    }
+}

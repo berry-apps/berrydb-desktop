@@ -171,21 +171,16 @@ enum StagedEdits {
 /// Saved edits as changes to the rows of a grid.
 @MainActor
 struct SavedEdits {
-    /// What reading the touched rows gave.
-    enum ReadBack {
-        /// The rows that were found, by position in `keys`.
-        case rows([Int: SavedRowReader.Row])
-        /// The rows were not read, or the read failed.
-        case nothing
-    }
-
+    /// `change` is the position of the change among the saved ones.
     private struct ChangedRow {
+        let change: Int
         let row: Int
         var key: ChangeSet.RowKey
         var sent: [Int: BerryValue] = [:]
     }
 
     private struct AddedRow {
+        let change: Int
         /// Nil when a key column was left to the server.
         let key: ChangeSet.RowKey?
         let sent: [BerryValue]
@@ -211,11 +206,11 @@ struct SavedEdits {
         storesWhatWasSent = driver == .dynamodb
         let rowOfKey = StagedEdits.rowsByKey(of: edits, in: buffer)
         var changedRows: [Int: ChangedRow] = [:]
-        for change in saved {
+        for (index, change) in saved.enumerated() {
             switch change {
             case .update(let key, let cells):
                 guard let row = rowOfKey[key] else { continue }
-                var changedRow = ChangedRow(row: row, key: key)
+                var changedRow = ChangedRow(change: index, row: row, key: key)
                 for cell in cells {
                     guard let column = columns.firstIndex(where: { $0.name == cell.column }) else { continue }
                     changedRow.sent[column] = cell.value
@@ -227,7 +222,7 @@ struct SavedEdits {
                 if let row = rowOfKey[key] { removed.insert(row) }
             case .insert(let values):
                 added.append(AddedRow(
-                    key: SavedRowReader.key(ofInserted: values, in: edits, driver: driver),
+                    change: index, key: SavedRowReader.key(ofInserted: values, in: edits, driver: driver),
                     sent: columns.map { values[$0.name] ?? .null }
                 ))
             }
@@ -241,18 +236,18 @@ struct SavedEdits {
         !edits.pkColumns.isEmpty && !storesWhatWasSent && added.contains { $0.key == nil }
     }
 
-    private var keys: [ChangeSet.RowKey] {
-        changed.map(\.key) + (storesWhatWasSent ? [] : added.compactMap(\.key))
-    }
-
-    func readBack(on session: Session) async -> ReadBack {
-        do {
-            return .rows(try await SavedRowReader.rows(withKeys: keys, of: edits, on: session))
-        } catch {
-            // The edits are saved whatever became of this read; the note on
-            // the grid says that the rows are not the server's.
-            return .nothing
+    /// The touched rows that the table has, by the position of their change;
+    /// nil when the read failed. The edits are saved whatever became of it,
+    /// and the note on the grid says that the rows are not the server's.
+    func readBack(on session: Session) async -> [Int: SavedRowReader.Row]? {
+        var changes = changed.map(\.change), keys = changed.map(\.key)
+        for row in added where !storesWhatWasSent {
+            guard let key = row.key else { continue }
+            changes.append(row.change)
+            keys.append(key)
         }
+        guard let read = try? await SavedRowReader.rows(withKeys: keys, of: edits, on: session) else { return nil }
+        return Dictionary(uniqueKeysWithValues: read.map { (changes[$0.key], $0.value) })
     }
 
     struct Rows {
@@ -263,14 +258,16 @@ struct SavedEdits {
         var notRead = 0
         /// Changed rows the table no longer has under their key.
         var notFound = 0
+        /// Those that the rows of the server were read in.
+        var timestampZones: Set<String> = []
     }
 
-    func rows(with readBack: ReadBack) -> Rows {
+    /// `found` are the rows the server has, nil when they were not read.
+    func rows(with found: [Int: SavedRowReader.Row]?) -> Rows {
         var rows = Rows(removed: removed)
-        var found: [Int: SavedRowReader.Row]?
-        if case .rows(let read) = readBack { found = read }
-        for (position, row) in changed.enumerated() where !removed.contains(row.row) {
-            let read = found?[position]
+        for row in (found ?? [:]).values { rows.timestampZones.formUnion(row.timestampZones) }
+        for row in changed where !removed.contains(row.row) {
+            let read = found?[row.change]
             var values = read.map(self.values(of:)) ?? shownRows[row.row]
             if storesWhatWasSent || found == nil {
                 for (column, value) in row.sent { values[column] = value }
@@ -280,13 +277,8 @@ struct SavedEdits {
             }
             rows.changed[row.row] = values
         }
-        var position = changed.count
         for row in added {
-            var read: SavedRowReader.Row?
-            if !storesWhatWasSent, row.key != nil {
-                read = found?[position]
-                position += 1
-            }
+            let read = storesWhatWasSent || row.key == nil ? nil : found?[row.change]
             rows.added.append(read.map(values(of:)) ?? row.sent)
             if read == nil, !storesWhatWasSent { rows.notRead += 1 }
         }

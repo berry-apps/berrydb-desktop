@@ -11,13 +11,10 @@ public struct EditorSettingsView: View {
     init(settings: EditorSettings) { self.settings = settings }
 
     private static let sample = """
-    -- Orders of this year
-    SELECT o.id, c.name, SUM(i.price) AS total
+    SELECT o.id, UPPER(c.name) AS customer -- of this year
     FROM orders o
     \tJOIN customers c ON c.id = o.customer_id
-    \tJOIN order_items i ON i.order_id = o.id
-    WHERE o.created_at >= '2026-01-01' AND c.city = 'Hanoi'
-    GROUP BY o.id, c.name;
+    WHERE o.created_at >= '2026-01-01' AND o.total > 100;
     """
 
     public var body: some View {
@@ -47,6 +44,19 @@ public struct EditorSettingsView: View {
                     LabeledContent(L("Tab Width"), value: L("\(settings.style.tabWidth) characters"))
                 }
                 Toggle(L("Wrap Long Lines"), isOn: $settings.style.wrapsLines)
+                Section(L("Format")) {
+                    Picker(L("Indent"), selection: $settings.format.indent) {
+                        ForEach([2, 4], id: \.self) { Text(L("\($0) spaces")).tag($0) }
+                    }
+                    Picker(L("Keywords"), selection: $settings.format.uppercasesKeywords) {
+                        Text(L("In capitals")).tag(true)
+                        Text(L("As typed")).tag(false)
+                    }
+                    Picker(L("Commas"), selection: $settings.format.commasLead) {
+                        Text(L("At the end of a line")).tag(false)
+                        Text(L("At the start of a line")).tag(true)
+                    }
+                }
             }
             .formStyle(.grouped)
             Text(L("Used by the query editors of all databases. ⌘+ and ⌘− change the size in one tab, and ⌘0 returns to this one."))
@@ -56,7 +66,9 @@ public struct EditorSettingsView: View {
             SQLEditorTextView(
                 text: .constant(Self.sample), onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {}, settings: settings, isSample: true
             )
-            .frame(maxWidth: .infinity, minHeight: 190)
+            .frame(maxWidth: .infinity)
+            // Its lines and no more, so that the form shows every choice.
+            .frame(height: 80)
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
         }

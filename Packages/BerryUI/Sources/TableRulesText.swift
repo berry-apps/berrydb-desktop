@@ -21,8 +21,11 @@ struct TableRulesText: Equatable {
 
     let sections: [Section]
     let notes: [String]
+    /// Whether the server did not give the table of a foreign key.
+    let hidesTarget: Bool
 
     init(_ rules: TableRules) {
+        hidesTarget = rules.foreignKeys.contains { $0.referencedTable == nil }
         typealias Entry = (title: String, text: String, notes: [String])
         func section(_ title: String, _ symbol: String, _ entries: [Entry]) -> Section? {
             guard !entries.isEmpty else { return nil }
@@ -44,7 +47,7 @@ struct TableRulesText: Equatable {
 
     private static func unknown(_ names: [String]?) -> [String] {
         guard let names, !names.isEmpty else { return [] }
-        let fields = names.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")
+        let fields = names.map(SchemaChangeText.ruleName).joined(separator: ", ")
         return [String(format: L("The server did not give: %@"), fields)]
     }
 
@@ -74,8 +77,8 @@ struct TableRulesText: Equatable {
         if let action = key.onDelete { text += " ON DELETE \(action)" }
         if let action = key.onUpdate { text += " ON UPDATE \(action)" }
         let missing = [
-            key.referencedTable == nil ? "referenced table" : nil,
-            key.onDelete == nil ? "ON DELETE" : nil, key.onUpdate == nil ? "ON UPDATE" : nil,
+            key.referencedTable == nil ? "referenced_table" : nil,
+            key.onDelete == nil ? "on_delete" : nil, key.onUpdate == nil ? "on_update" : nil,
         ].compactMap { $0 }
         return (key.name ?? "", text, state(isEnforced: key.isEnforced, isValidated: key.isValidated) + unknown(missing))
     }

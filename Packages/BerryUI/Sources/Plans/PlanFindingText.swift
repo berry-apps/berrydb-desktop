@@ -56,6 +56,7 @@ struct PlanFindingText: Equatable {
 
     private static func observation(_ read: PlanFinding.FullRead, _ text: PlanSummaryText.Lookup) -> String {
         let all = PlanNumberText.count(read.read), kept = PlanNumberText.count(read.kept), runs = PlanNumberText.count(read.runs)
+        if read.hasDocuments { return text("Examined \(all) documents to keep \(kept).") }
         switch (read.isMeasured, read.runs > 1) {
         case (true, false): return text("Read \(all) rows to keep \(kept).")
         case (true, true): return text("Read \(all) rows in \(runs) runs to keep \(kept).")

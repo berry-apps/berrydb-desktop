@@ -36,9 +36,6 @@ public final class DiagramTabState {
 
     let loader: DiagramLoader
     let exporter: DiagramExporter
-    /// The database that was read. The connection can move to another one
-    /// while the tab is open.
-    var database: String
     let driver: DriverID
 
     /// What the canvas shows: the finished diagram, or after a moment the one
@@ -67,27 +64,20 @@ public final class DiagramTabState {
     private(set) var unknownNames: [String] = []
     /// Set to select it on a canvas that is on the screen already.
     var wanted: DiagramTarget?
-    /// The tables whose cards a person opened to all of their columns.
-    @ObservationIgnored var expanded: Set<DiagramNodeID> = []
-    /// Set for a diagram that is kept under a name.
-    var keeper: DiagramKeeper?
-    /// Where its tables are, with the last change of a person.
-    @ObservationIgnored var board: DiagramBoard?
-    @ObservationIgnored var known: [String: Set<String>] = [:]
-    @ObservationIgnored var written: KeptDiagram?
-    @ObservationIgnored var writing: Task<Void, Never>?
+    /// What a person arranged, and the database that was read. The connection
+    /// can move to another one while the tab is open.
+    private(set) var document: DiagramDocument
+    /// The database that the connection of a kept diagram is in. Nil when it
+    /// makes no difference.
+    private(set) var connected: String?
+    /// The tables in the schemas of the diagram that were new when it was last
+    /// compared with them.
+    var unseen: [TableRef] = []
     /// All that are open, in every window.
     static let openTabs = NSHashTable<DiagramTabState>.weakObjects()
-    /// What another window changed while this one was still reading.
-    @ObservationIgnored var missed: DiagramShared?
-    /// Whether what is being laid out was written by another window.
-    @ObservationIgnored var isAdopting = false
     /// Whether to say that only a kept diagram can be changed. Nil until a
     /// person has tried, and said once.
     var keepingHint: Bool?
-    /// The steps to undo, and those that were undone.
-    var done: [DiagramStepBack] = []
-    var undone: [DiagramStepBack] = []
     /// Set to give the keyboard to a canvas that is on the screen already.
     var wantsFocus = false
 
@@ -104,9 +94,15 @@ public final class DiagramTabState {
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var arranging: Task<Void, Never>?
     /// What is not on the screen yet, and what to do once it is.
-    @ObservationIgnored private(set) var unshown: (reading: DiagramReading, arrangement: DiagramArrangement?, finish: (DiagramDrawing) -> Void)?
+    @ObservationIgnored private(set) var unshown: (reading: DiagramReading, finish: (DiagramDrawing) -> Void)?
     /// What the last reading was for. Nil when it was for all of the diagram.
     @ObservationIgnored private var addition: DiagramAddition?
+    /// The change and the tables that the last reading started from.
+    @ObservationIgnored private var start: (version: Int, tables: Set<DiagramNodeID>) = (0, [])
+    /// The database that is being read in place of the one the diagram is of.
+    /// The diagram moves to it once everything was read, so that a reading that
+    /// fails changes nothing in the other windows.
+    @ObservationIgnored private var next: String?
     @ObservationIgnored private var copying: Task<Void, Never>?
     @ObservationIgnored var searching: Task<Void, Never>?
     private var saving: Task<Void, Never>?
@@ -119,7 +115,7 @@ public final class DiagramTabState {
         picture: @escaping @Sendable (DiagramDrawing) -> Picture = { DiagramTabState.picture(of: $0) }
     ) {
         self.loader = loader
-        self.database = database
+        document = DiagramDocument(database: database)
         self.driver = driver
         self.patience = patience
         self.pasteboard = pasteboard
@@ -131,7 +127,7 @@ public final class DiagramTabState {
 
     var subject: DiagramSubject { loader.subject }
     var isReading: Bool { loader.progress != nil }
-    var isComplete: Bool { reading != nil && reading?.interruption == nil && keeper?.otherDatabase == nil }
+    var isComplete: Bool { reading != nil && reading?.interruption == nil && otherDatabase == nil }
     /// Whether tables can be added and taken off. Not before the last change
     /// is on the screen, or one of the two would be lost.
     var canChange: Bool { isComplete && !isReading && unshown == nil && !hasGroups }
@@ -154,6 +150,22 @@ public final class DiagramTabState {
     }
 
     // MARK: Reading
+
+    /// Before the first reading.
+    /// - Parameter connected: the database that the connection is in, where
+    ///   the names of the tables do not say it.
+    func open(_ document: DiagramDocument, connectedTo connected: String? = nil) {
+        (self.document, self.connected) = (document, connected)
+        Self.openTabs.add(self)
+    }
+
+    /// Reads the tables of these names from the database that the connection
+    /// is in, and keeps the diagram as one of that database from then on.
+    func readFromOtherDatabase() {
+        guard let otherDatabase, !isReading else { return }
+        next = otherDatabase
+        load()
+    }
 
     /// Reads the tables, or reads them again. A diagram that is complete stays
     /// on the screen until the next one is.
@@ -184,18 +196,19 @@ public final class DiagramTabState {
 
     private func read(_ addition: DiagramAddition?) {
         guard !isReading else { return }
-        if let other = keeper?.otherDatabase, case .saved(_, let tables, _, _) = subject {
+        if next == nil, let other = otherDatabase, case .saved(_, let tables, _, _) = subject {
             var reading = DiagramReading(root: nil, model: DiagramModelBuilder.model(
-                of: tables, details: [], keys: [], unread: .failed(DiagramText.columnsNotRead())
+                of: document.choice.tables(after: tables), details: [], keys: [], unread: .failed(DiagramText.columnsNotRead())
             ))
             reading.interruption = .failed(DiagramText.otherDatabase(database, now: other))
             return arrange(reading)
         }
         self.addition = addition
+        start = (document.version, Set((newest?.model.tables ?? []).map(\.id)))
         if addition == nil { joins = nil }
         message = nil
         // With a change that is still being laid out.
-        var choice = choiceLeft ?? (unshown?.reading ?? reading)?.choice ?? DiagramChoice()
+        var choice = isKept ? document.choice : newest?.choice ?? DiagramChoice()
         if case .tables(let tables, _)? = addition { choice.add(tables) }
         if addition == .takenOff { choice.putBack() }
         if case .path(let tables, _, let earlier)? = addition {
@@ -236,24 +249,27 @@ public final class DiagramTabState {
 
     /// Lays out what was read and shows it in one step: cards that appear one
     /// after the other would have to move for each other.
-    private func arrange(_ reading: DiagramReading) {
-        if let interruption = reading.interruption, isComplete {
+    private func arrange(_ read: DiagramReading) {
+        let moved = next
+        next = nil
+        if let interruption = read.interruption, isComplete || moved != nil {
             endProgress()
             // Whoever stopped it knows, and nothing on the screen changed.
             if case .failed(let reason) = interruption {
                 reloadFailure = addition == nil ? DiagramText.notReloaded(reason) : DiagramText.notAdded(reason)
             }
-            adoptMissed()
+            if canLayOut, isKept, document.version != start.version { layOutAgain() }
             return
         }
+        if let moved { (document.database, document.known) = (moved, [:]) }
+        let reading = withChanges(read)
         // Nothing is on both of a diagram of tables and one of groups.
         let earlier = isComplete && hasGroups != reading.groups.isEmpty ? drawing : nil
         var focus: DiagramTarget?
         // The diagram often looks the same as before.
         var text = DiagramText.reloaded(at: reading.readAt)
+        let new = addition == nil ? [] : read.model.tables.map(\.id).filter { !start.tables.contains($0) }
         if let addition {
-            let known = Set((self.reading?.model.tables ?? []).map(\.id))
-            let new = reading.model.tables.map(\.id).filter { !known.contains($0) }
             focus = (new.count == 1 ? new[0] : addition.table).map { .table($0) }
             text = addition.table.flatMap(ref).map { DiagramText.added(new.count, further: reading.furtherChildCount, to: $0.name, on: driver) }
                 ?? (addition == .takenOff ? DiagramText.putBack(new.count) : DiagramText.added(new.count, further: 0, to: "", on: driver))
@@ -263,7 +279,7 @@ public final class DiagramTabState {
         show(reading, after: earlier, anchor: addition?.table, focus: focus) { [self] drawing in
             endProgress()
             reloadFailure = nil
-            if earlier == nil, let kept = written?.viewport {
+            if earlier == nil, let kept = document.written?.viewport {
                 viewport = kept.moved(by: drawing.offset)
                 return
             }
@@ -271,19 +287,37 @@ public final class DiagramTabState {
             if case .path(_, let keys, _)? = addition, drawing.contains(.keys(keys)) { wanted = .keys(keys) }
             // The cards stand elsewhere than on one that was not complete.
             viewport = earlier.flatMap { earlier in viewport.map { drawing.viewport($0, after: earlier) } }
+            // Another change can have taken them off again.
+            guard new.isEmpty || new.contains(where: { drawing.frame(of: $0) != nil }) else { return }
             if earlier != nil, !drawing.cards.isEmpty { announce(text, for: addition == nil ? Self.messageDuration : Self.errorDuration) }
         }
+    }
+
+    /// With what other windows changed since the reading began.
+    private func withChanges(_ read: DiagramReading) -> DiagramReading {
+        guard document.version != start.version, read.interruption == nil, let now = document.reading else { return read }
+        var reading = now.updated(from: read)
+        guard addition != nil else { return reading }
+        let (tables, shown) = (Set(read.model.tables.map(\.id)), Set(reading.model.tables.map(\.id)))
+        // A path takes the tables of the one before it off.
+        for table in start.tables.subtracting(tables) where shown.contains(table) { reading.remove(table) }
+        let new = read.model.tables.filter { !start.tables.contains($0.id) && !shown.contains($0.id) }
+        let ids = Set(new.map(\.id))
+        reading.model.tables += new
+        reading.model.relationships += read.model.relationships.filter { ids.contains($0.child) }
+        reading.choice.add(new.map(\.ref))
+        return reading
     }
 
     /// Takes a table off the diagram. The one it was opened from stays, and
     /// so does the last one.
     func remove(_ table: DiagramNodeID) {
-        guard canChange, let earlier = drawing, var reading, table != reading.root, let ref = ref(of: table) else { return }
+        guard canChange, let earlier = drawing, var reading = newest, table != reading.root, let ref = ref(of: table) else { return }
         // Whoever goes through the tables by keyboard goes on from the next.
         let order = earlier.tablesInOrder
         guard order.count > 1 else { return }
         remember()
-        board?.remove(table)
+        document.board?.remove(table)
         reading.remove(table)
         let index = order.firstIndex(of: table) ?? 0
         let next = index + 1 < order.count ? order[index + 1] : order[max(index - 1, 0)]
@@ -297,24 +331,28 @@ public final class DiagramTabState {
     /// - Parameter column: one to go to on the open card.
     func toggleColumns(of table: DiagramNodeID, showing column: String? = nil) {
         remember()
-        expanded.formSymmetricDifference([table])
-        let focus = column.map { _ in DiagramTarget.table(table) }
-        if let unshown {
-            show(
-                unshown.reading, after: isComplete ? drawing : nil, anchor: table, focus: focus, column: column,
-                arranging: unshown.arrangement, finish: unshown.finish
-            )
-        } else if let reading {
-            show(reading, after: drawing, anchor: table, focus: focus, column: column)
-        }
+        document.expanded.formSymmetricDifference([table])
+        guard let reading = newest else { return }
+        show(
+            reading, after: unshown == nil || isComplete ? drawing : nil, anchor: table, focus: column.map { _ in .table(table) }, column: column,
+            finish: unshown?.finish ?? { _ in }
+        )
     }
 
+    /// - Parameter isOwn: false for a change that another window made and laid
+    ///   out. Where the cards are is kept from the window that made it alone,
+    ///   or two connections that know other columns would change it in turn.
     func show(
         _ reading: DiagramReading, after earlier: DiagramDrawing?, anchor: DiagramNodeID? = nil, focus: DiagramTarget? = nil,
-        column: String? = nil, arranging arrangement: DiagramArrangement? = nil, finish: @escaping (DiagramDrawing) -> Void = { _ in }
+        column: String? = nil, isOwn: Bool = true, finish: @escaping (DiagramDrawing) -> Void = { _ in }
     ) {
         arranging?.cancel()
-        unshown = (reading, arrangement, finish)
+        unshown = (reading, finish)
+        if isOwn {
+            document.version += 1
+            if isKept, reading.interruption == nil, otherDatabase == nil { document.reading = reading }
+        }
+        let (version, expanded, board, arrangement) = (document.version, document.expanded, document.board, document.arrangement)
         arranging = Task {
             guard let reading = await checked(reading),
                   var drawing = await Self.drawing(
@@ -326,11 +364,10 @@ public final class DiagramTabState {
             finish(drawing)
             self.reading = reading
             self.drawing = drawing
+            guard isOwn, isKept else { return }
             // Without its tables it has no lines to be kept.
-            guard isComplete, let board = drawing.board else { return }
-            self.board = board
-            if isAdopting, written?.database == database { adopted() } else { writeSoon() }
-            adoptMissed()
+            guard isComplete, let placed = drawing.board else { return document.handOver(from: self) }
+            if version == document.version { document.settle(placed, by: self) }
         }
     }
 
@@ -351,6 +388,7 @@ public final class DiagramTabState {
     func cancel() {
         write()
         Self.openTabs.remove(self)
+        if unshown != nil { document.handOver(from: self) }
         joins?.cancel()
         loader.cancel()
         waiting?.cancel()

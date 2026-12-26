@@ -52,6 +52,7 @@ private struct SettingsNote: View {
 
 struct GeneralSettingsView: View {
     @Bindable var language = LanguagePreference()
+    @Bindable var crashReports = CrashReports.shared
     /// The store that the reset deletes.
     var storeURL: () throws -> URL = { try BerryStore.defaultStoreURL() }
 
@@ -76,6 +77,10 @@ struct GeneralSettingsView: View {
             Section {
                 ButtonLabelsPicker()
                 SettingsNote(L("The names of the buttons beside their icons, in the toolbar and in every tab. Automatic shows them in table and diagram tabs only."))
+            }
+            Section {
+                Toggle(L("Offer Details After a Crash"), isOn: $crashReports.isOn)
+                SettingsNote(L("After a crash, BerryDB shows what macOS recorded about it, for a bug report. Nothing is sent. Turning this off deletes the details."))
             }
             LocalDataSection(storeURL: storeURL)
         }

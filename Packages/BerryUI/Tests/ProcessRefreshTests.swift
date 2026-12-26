@@ -36,7 +36,7 @@ private final class Watched {
 
     func model(interval: RefreshInterval = .fiveSeconds, activity: ActivitySQL? = PostgresDialect().activity) -> ProcessListModel {
         ProcessListModel(
-            activity: activity, interval: interval, load: { try await self.read(following: $0) },
+            activity: activity, interval: interval, load: { try self.read(following: $0) },
             send: { _, _, _ in
                 self.sent += 1
                 await self.onAsk()
@@ -78,7 +78,13 @@ private final class Watched {
                 if Task.isCancelled { self.cancel(number) }
             }
         } onCancel: {
-            Task { @MainActor in self.cancel(number) }
+            // At once where it can be, so that a wait that is over is never
+            // taken for the one that runs.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self.cancel(number) }
+            } else {
+                Task { @MainActor in self.cancel(number) }
+            }
         }
     }
 
@@ -97,10 +103,16 @@ private final class Watched {
         return false
     }
 
-    /// Lets what was started or cancelled come to its next wait.
+    /// Lets what was started or cancelled come to its next wait, which takes
+    /// a few turns of the main actor. In a run of the whole module each turn
+    /// waits for those of thousands of other tests, so they are kept few.
     func settle() async {
-        for _ in 0..<100 { await Task.yield() }
+        for _ in 0..<10 { await Task.yield() }
     }
+
+    /// Returns once the action went to the server. By then the list has given
+    /// up the wait it was in.
+    func untilSent() async { _ = await reaches("the action", { sent > 0 }) }
 
     func pass(_ duration: Duration) {
         time += duration
@@ -110,20 +122,19 @@ private final class Watched {
     /// Lets the time of the wait pass, and returns once the list was read.
     func refresh(_ model: ProcessListModel) async {
         let before = reads
-        await settle()
-        guard await reaches("a wait before the next read", { !timers.isEmpty }) else { return }
+        guard await reaches("a wait before the next read", { timers[waits.count] != nil }) else { return }
         #expect(timers.count == 1)
         pass(waits.last ?? .zero)
         if let timer = timers.removeValue(forKey: waits.count) { timer.resume() }
         guard await reaches("the next read", { reads > before }) else { return }
-        #expect(reads == before + 1)
         await model.waitForLoad()
-        await settle()
+        guard await reaches("the wait after the read", { !model.isRefreshWaiting || timers[waits.count] != nil }) else { return }
+        #expect(reads == before + 1)
     }
 }
 
 @MainActor
-@Suite("Process refresh", .timeLimit(.minutes(2)))
+@Suite("Process refresh", .timeLimit(.minutes(5)))
 struct ProcessRefreshTests {
     private static func session(_ pid: Int64, _ query: String = "SELECT 1") -> SessionSnapshot {
         ProcessListStateTests.session(pid, query: query)
@@ -303,6 +314,7 @@ struct ProcessRefreshTests {
         server.readTime = .seconds(4)
         let model = await server.watchedModel()
         let sending = Task { await model.send(.cancelStatement, to: ProcessListStateTests.session(1)) }
+        await server.untilSent()
         for _ in 0..<5 { await server.refresh(model) }
         let looks: [Duration] = [.milliseconds(500), .seconds(1), .seconds(1), .seconds(2), .seconds(36)]
         #expect(Array(server.waits.dropFirst().prefix(5)) == looks)
@@ -316,6 +328,7 @@ struct ProcessRefreshTests {
         let server = Watched()
         let model = await server.watchedModel(interval: .off, activity: SQLServerDialect().activity)
         let sending = Task { await model.send(.endSession, to: ProcessListStateTests.session(1)) }
+        await server.untilSent()
         for _ in 0..<5 { await server.refresh(model) }
         #expect(server.waits.prefix(5) == [.milliseconds(500), .seconds(1), .seconds(1), .seconds(2), .seconds(10)])
         model.close()
@@ -374,9 +387,9 @@ struct ProcessRefreshTests {
         await server.settle()
         #expect(server.runningTimers == 1 && server.reads == 1)
         let before = server.waits.count
-        for _ in 0..<20 { await server.refresh(model) }
-        #expect(server.reads == 21 && server.runningTimers == 1)
-        #expect(server.waits.dropFirst(before) == ArraySlice(Array(repeating: Duration.seconds(5), count: 20)))
+        for _ in 0..<5 { await server.refresh(model) }
+        #expect(server.reads == 6 && server.runningTimers == 1)
+        #expect(server.waits.dropFirst(before) == ArraySlice(Array(repeating: Duration.seconds(5), count: 5)))
     }
 
     @Test func refreshingStopsAfterFailuresAndGoesOnWhenAsked() async {

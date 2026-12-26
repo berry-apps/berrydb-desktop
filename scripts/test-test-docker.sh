@@ -171,10 +171,14 @@ chmod +x "$BIN"/*
 gated_tests() {
     find "$REAL_ROOT/Packages" "$REAL_ROOT/App" -name '*.swift' -print0 |
         xargs -0 perl -0777 -ne '
-            while (/\@Test\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)\s*(?:\@\w+\s*)*func\s+(\w+)\(/g) {
-                my ($traits, $name) = ($1, $2);
+            while (/\@Test\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)\s*(?:\@\w+\s*)*func\s+(\w+)\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g) {
+                my ($traits, $name, $parameters) = ($1, $2, $3);
                 next unless $traits =~ /\.enabled\(if:[^)]*(?:TestServer|tlsTunnel)/;
-                if ($traits =~ /^\s*("[^"]+")/) { print "$1\n" } else { print "$name()\n" }
+                if ($traits =~ /^\s*("[^"]+")/) { print "$1\n"; next }
+                # A label is the first word of a parameter; the types and
+                # default values hold no colon.
+                my $labels = join "", map { "$_:" } $parameters =~ /(?:^|,)\s*(\w+)(?:\s+\w+)?\s*:/g;
+                print "$name($labels)\n"
             }' | sort -u
 }
 
@@ -207,7 +211,7 @@ setup() {
     SANDBOX="$TMP/case"
     rm -rf "$SANDBOX"
     mkdir -p "$SANDBOX/scripts" "$SANDBOX/Tests/docker/tls-tunnel" "$SANDBOX/state"
-    cp "$REAL_ROOT/scripts/test-docker.sh" "$SANDBOX/scripts/"
+    cp "$REAL_ROOT/scripts/test-docker.sh" "$REAL_ROOT/scripts/ui-test-parts.sh" "$SANDBOX/scripts/"
     cp "$REAL_ROOT/Tests/docker/compose.yml" "$SANDBOX/Tests/docker/"
     cp "$REAL_ROOT/Tests/docker/tls-tunnel/compose.yml" "$REAL_ROOT/Tests/docker/tls-tunnel/make-certs.sh" \
         "$SANDBOX/Tests/docker/tls-tunnel/"
@@ -318,13 +322,24 @@ check "a full run starts the slow servers before the others" \
 check "exactly one final down after up" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
 check "the SQL Server step runs without parallelism" \
     "$(grep -qx 'ARGS=test --skip-build --ignore-lock --filter SQLServer --no-parallel' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
-check "the main step skips SQL Server and the stdio suite" \
-    "$(grep -qx 'ARGS=test --skip-build --ignore-lock --skip BerryMCPStdioTests --skip SQLServer' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+check "the main step skips SQL Server, the stdio suite and BerryUI" \
+    "$(grep -qxF 'ARGS=test --skip-build --ignore-lock --skip BerryMCPStdioTests --skip SQLServer --skip BerryUITests\.' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
 check "the stdio suite runs on its own" \
     "$(grep -qx 'ARGS=test --skip-build --ignore-lock --filter BerryMCPStdioTests' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+sed -n 's/^ARGS=//p' "$STATE/swift.calls" > "$TMP/swift.args"
+division="$(python3 -I "$REAL_ROOT/scripts/check-test-division.py" "$TMP/swift.args" 2>&1)"
+check "each test runs in one of the steps" "$?" "$(echo "$division" | tail -n 20)"
+# The calls for BerryUI of the script that CI runs, without what only one of
+# the two scripts adds.
+ui_filters() { grep -F -e '--filter BerryUITests' "$1" | sed 's/^.*--skip-build //; s/--ignore-lock //; s/ --skip SQLServer$//'; }
+(cd "$TMP" && SWIFT="$BIN/swift" FAKE_STATE="$TMP" "$REAL_ROOT/scripts/run-test-suite.sh" "$TMP/suite.log") > /dev/null 2>&1
+check "BerryUI is divided as in CI" \
+    "$([ "$(ui_filters "$TMP/swift.args" | wc -l)" -gt 1 ] && [ "$(ui_filters "$TMP/swift.args")" = "$(ui_filters "$TMP/swift.calls")" ]; echo $?)" \
+    "here: $(ui_filters "$TMP/swift.args" | tr '\n' ';') in CI: $(ui_filters "$TMP/swift.calls" | tr '\n' ';')"
 check "everything is built once, before the first tests" \
     "$([ "$(grep '^ARGS=' "$STATE/swift.calls" | head -1)" = 'ARGS=build --build-tests' ] &&
         [ "$(grep -c '^ARGS=build' "$STATE/swift.calls")" -eq 1 ]; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+steps="$(grep -c '^ARGS=test' "$STATE/swift.calls")"
 check "the output of the SQL Server tests is in the log" \
     "$(grep -qx 'from the SQL Server tests' "$SANDBOX/test-docker.log" && [ ! -e "$SANDBOX/test-docker.log.sqlserver" ]; echo $?)" \
     "$(tail -5 "$SANDBOX/test-docker.log")"
@@ -332,7 +347,7 @@ check "a full run never sets the SQL Server hang switch" \
     "$(grep -q 'BERRYDB_TEST_SQLSERVER_HANG_PROBE' "$STATE/swift.calls"; [ $? -ne 0 ]; echo $?)" "$(grep HANG "$STATE/swift.calls")"
 expected="$(printf '%s\n' BERRYDB_TEST_DYNAMODB BERRYDB_TEST_ELASTICSEARCH BERRYDB_TEST_LIBSQL BERRYDB_TEST_MARIADB \
     BERRYDB_TEST_MONGO BERRYDB_TEST_MONGO_RS BERRYDB_TEST_MYSQL BERRYDB_TEST_POSTGRES BERRYDB_TEST_QDRANT \
-    BERRYDB_TEST_REDIS BERRYDB_TEST_SQLSERVER BERRYDB_TEST_SSH BERRYDB_TEST_TLS_CA BERRYDB_TEST_TLS_SSH \
+    BERRYDB_TEST_REDIS BERRYDB_TEST_REDIS_BUSY BERRYDB_TEST_SQLSERVER BERRYDB_TEST_SSH BERRYDB_TEST_TLS_CA BERRYDB_TEST_TLS_SSH \
     BERRYDB_TEST_POSTGRES19 BERRYDB_TEST_MYSQL97 BERRYDB_TEST_MYSQL2610 BERRYDB_TEST_MARIADB131 \
     BERRYDB_TEST_MSSQL2025 BERRYDB_TEST_MONGO9 BERRYDB_TEST_QDRANT120 BERRYDB_TEST_ELASTICSEARCH96 \
     BERRYDB_TEST_SSH_KEYS BERRYDB_TEST_SSH_ECDSA_HOST BERRYDB_TEST_SSH_RSA_HOST BERRYDB_TEST_SSH_JUMP \
@@ -353,7 +368,7 @@ setup
 FAKE_SWIFT_LOG="$GOOD_LOG" FAKE_SWIFT_STATUS=1 run
 check "a failing swift test fails the run" "$([ "$STATUS" -eq 1 ]; echo $?)" "exit $STATUS"
 check "a failing swift test still stops the project" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
-check "a failing first step does not stop the other two" "$([ "$(grep -c '^ARGS=test' "$STATE/swift.calls")" -eq 3 ]; echo $?)" \
+check "a failing first step does not stop the others" "$([ "$(grep -c '^ARGS=test' "$STATE/swift.calls")" -eq "$steps" ]; echo $?)" \
     "$(grep ARGS "$STATE/swift.calls")"
 
 setup

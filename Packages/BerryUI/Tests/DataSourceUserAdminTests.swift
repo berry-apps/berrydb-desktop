@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
 import Foundation
 import Testing
 
@@ -70,5 +71,49 @@ struct DataSourceUserAdminTests {
         let approved = GateTestPrompter(.approve)
         #expect(await DataSourceWriteGate.applyDropUser(username: "ann", on: session, presenter: approved) == nil)
         #expect(await connection.droppedUsers == ["ann"])
+    }
+
+    @Test func passwordChangeIsConfirmedWithoutThePassword() async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        let declining = GateTestPrompter(.decline)
+        #expect(await DataSourceWriteGate.applyPasswordChange(of: "ann", to: password, on: session, presenter: declining) == .declined)
+        #expect(await connection.newPasswords.isEmpty)
+
+        let prompter = GateTestPrompter(.approve)
+        #expect(await DataSourceWriteGate.applyPasswordChange(of: "ann", to: password, on: session, presenter: prompter) == .changed)
+        #expect(prompter.levels == [.confirm(.writeOnProduction)])
+        #expect(prompter.prompts.flatMap(\.operations).map(\.display) == [#"db.updateUser("ann", {pwd: "********"})"#])
+        #expect(await connection.newPasswords == ["ann": password])
+    }
+
+    @Test func aReadOnlyConnectionChangesNoPassword() async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, protection: ConnectionProtection(isReadOnly: true))
+        let prompter = GateTestPrompter(.approve)
+        #expect(await DataSourceWriteGate.applyPasswordChange(of: "ann", to: password, on: session, presenter: prompter) == .declined)
+        #expect(prompter.prompts.isEmpty)
+        #expect(await connection.newPasswords.isEmpty)
+    }
+
+    /// The server's words are shown without the password they may quote, and
+    /// a command that got no answer is not called refused.
+    @Test func aFailedPasswordChangeSaysWhetherItMayHaveHappened() async {
+        func outcome(_ error: any Error) async -> PasswordChangeOutcome {
+            let session = GateTestSessions.dataSource(GateTestDataSourceConnection(passwordFailure: error))
+            return await DataSourceWriteGate.applyPasswordChange(of: "ann", to: password, on: session, presenter: nil)
+        }
+        guard case .refused(let reason) = await outcome(DataSourceError.queryFailed("not authorized: \(password)")) else {
+            Issue.record("A refusal was not reported as one")
+            return
+        }
+        #expect(reason.contains("not authorized"))
+        #expect(!reason.contains(password))
+        for error in [DataSourceError.connectionLost("reset"), .connectionFailed("timed out"), .cancelled] {
+            guard case .unknown = await outcome(error) else {
+                Issue.record("\(error) was not reported as unknown")
+                continue
+            }
+        }
     }
 }
