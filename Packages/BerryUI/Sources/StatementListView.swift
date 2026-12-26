@@ -43,6 +43,15 @@ struct StatementListView: View {
             }
         }
         .onAppear { model.loadIfNeeded() }
+        .alert(
+            StatementListText.question().title, isPresented: Binding { model.unanswered != nil } set: { if !$0 { model.unanswered = nil } },
+            presenting: model.unanswered
+        ) { statement in
+            Button(L("Show Estimated Plan")) { model.showPlan(of: statement, isConfirmed: true) }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: { _ in
+            Text(StatementListText.question().detail)
+        }
     }
 
     // MARK: Around the list

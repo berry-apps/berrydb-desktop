@@ -36,6 +36,8 @@ final class StatementListModel {
     private(set) var hiddenCount = 0
     var selection: CostlyStatement.ID?
     private(set) var plan: Plan?
+    /// A statement whose plan is made only after an answer to `showPlan`.
+    var unanswered: CostlyStatement?
     let statistics: StatementStatisticsSQL?
 
     /// The plan of a statement, in place of the list.
@@ -139,14 +141,28 @@ final class StatementListModel {
     func close() {
         loading?.cancel()
         loading = nil
+        unanswered = nil
         closePlan()
     }
 
     // MARK: Plan
 
-    /// Shows the plan of `statement`, which does not run for it.
-    func showPlan(of statement: CostlyStatement) {
+    /// Shows the plan of `statement`, which does not run for it. On PostgreSQL
+    /// functions that it calls can: the planner evaluates the immutable ones
+    /// for the plan and the stable ones for its estimates (`evaluate_function` in
+    /// https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/optimizer/util/clauses.c),
+    /// with GENERIC_PLAN too, and no setting keeps it from that. A role that is
+    /// set for the plan does not help either, since the function can reset it
+    /// (https://www.postgresql.org/docs/current/sql-set-role.html). Operators
+    /// and casts call functions as well, so the text does not tell. Therefore a
+    /// statement of another login waits in `unanswered` until `isConfirmed`.
+    func showPlan(of statement: CostlyStatement, isConfirmed: Bool = false) {
         guard let listing else { return }
+        guard isConfirmed || !canRunFunctionsOfOthers(statement, in: listing) else {
+            unanswered = statement
+            return
+        }
+        unanswered = nil
         closePlan()
         let plan = Plan(statement: statement, result: planned(statement.text))
         self.plan = plan
@@ -170,6 +186,11 @@ final class StatementListModel {
                 plan.buffer.consume(AsyncThrowingStream { $0.finish(throwing: reason ?? error) })
             }
         }
+    }
+
+    private func canRunFunctionsOfOthers(_ statement: CostlyStatement, in listing: StatementListing) -> Bool {
+        guard case .ofText? = statistics?.plan else { return false }
+        return statement.login == nil || statement.login != listing.login
     }
 
     private struct Refusal: LocalizedError {

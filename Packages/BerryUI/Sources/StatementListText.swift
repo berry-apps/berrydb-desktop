@@ -89,6 +89,14 @@ enum StatementListText {
         }
     }
 
+    /// What is asked before the plan of a statement that another login sent.
+    static func question(_ text: Lookup = { L($0) }) -> (title: String, detail: String) {
+        (
+            text("Show the plan of a statement from another login?"),
+            text("While PostgreSQL plans a statement, it can run functions that the statement uses, here with the rights of your login. BerryDB plans in a read-only transaction, but a function can get around that, for example through a connection of its own. Go on only if you trust them.")
+        )
+    }
+
     private static func code(_ number: Int32?, _ fields: ServerErrorFields?) -> String {
         if let number { return "\(number)" }
         return fields?.code ?? "?"

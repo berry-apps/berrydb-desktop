@@ -18,6 +18,7 @@ private final class Record {
     var failure: (any Error)?
     var reading: StatementReading?
     var plan: Result<RawPlan, any Error> = .failure(StatementPlanRefused.lacksValues)
+    var plansMade = 0
     /// Called when a read begins.
     var onLoad: () -> Void = {}
 
@@ -38,6 +39,7 @@ private final class Record {
             },
             planned: { PlanResult(statement: $0, session: session) },
             makePlan: { statement, _ in
+                self.plansMade += 1
                 let raw = try self.plan.get()
                 return (raw, await PlanResult.read(raw, statement: statement.text, objects: [], driver: driver))
             }
@@ -228,6 +230,27 @@ struct StatementListTests {
         #expect(model.plan == nil && model.shown.count == 4)
     }
 
+    /// PostgreSQL can run a function of whoever wrote the statement for it.
+    @Test(arguments: ["batch", nil] as [String?])
+    func thePlanOfAStatementOfAnotherLoginIsAskedAbout(login: String?) async {
+        let record = Record()
+        record.plan = .success(Self.rawPlan)
+        record.reading = .listing(Self.listing(of: [
+            CostlyStatement(
+                id: 0, key: "0", text: "SELECT f()", source: "SELECT f()", isSourceCut: false, database: "shop", login: login,
+                runs: 1, total: 1, average: 1, rows: 1, isSystem: false
+            ),
+        ]))
+        let model = await loaded(record)
+        model.showPlan(of: model.shown[0])
+        await model.waitForPlan()
+        #expect(record.plansMade == 0 && model.plan == nil && model.unanswered == model.shown[0])
+
+        model.showPlan(of: model.shown[0], isConfirmed: true)
+        await model.waitForPlan()
+        #expect(record.plansMade == 1 && model.plan != nil && model.unanswered == nil)
+    }
+
     @Test func aStatementWithoutAPlanSaysWhy() async throws {
         let record = Record()
         let model = await loaded(record)
@@ -313,12 +336,13 @@ struct StatementListTests {
             ]
             let nameless = StatementSourceMissing(state: .needsPrivilege, database: "shop", privilege: "P", login: nil, version: nil)
             words.append(StatementListText.missing(nameless, source: "SOURCE", engine: .mysql, text).detail)
+            words += [StatementListText.question(text).title, StatementListText.question(text).detail]
             words.append(StatementListText.paused("SOURCE", isFull: false, text))
             words.append(StatementListText.paused("SOURCE", isFull: true, text))
             return words + refusals.compactMap { StatementListText.refusal($0, text) }
         }
         let first = words(english), second = words(vietnamese)
-        #expect(first.count == second.count && first.count == 65)
+        #expect(first.count == second.count && first.count == 67)
         for (first, second) in zip(first, second) { #expect(first != second, "\(first)") }
         #expect(first.contains("It lacks P. An administrator can grant it."))
     }
