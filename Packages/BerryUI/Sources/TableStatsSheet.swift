@@ -17,7 +17,7 @@ struct TableStatsSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "info.circle")
+                Image(systemName: "info.circle").accessibilityHidden(true)
                     .foregroundStyle(.secondary)
                 Text(object.name).font(.headline)
                 Spacer()

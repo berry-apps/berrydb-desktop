@@ -148,9 +148,12 @@ fi
 # out, or run them twice.
 patterns() { grep -oE -- "--$1 [^ ]+" | cut -d' ' -f2 | sort; }
 skipped=$(head -1 "$TMP/swift.calls" | patterns skip)
-chosen=$(tail -n +2 "$TMP/swift.calls" | patterns filter)
+# WindowFitTests is a suite of BerryUITests that has a call to itself.
+chosen=$(tail -n +2 "$TMP/swift.calls" | patterns filter | grep -v WindowFitTests)
 if [ -n "$chosen" ] && [ "$skipped" = "$chosen" ] \
-    && [ "$(tail -n +2 "$TMP/swift.calls" | grep MCP | grep -vc -- "--skip BerryMCPStdioTests")" -eq 1 ]; then
+    && [ "$(tail -n +2 "$TMP/swift.calls" | grep MCP | grep -vc -- "--skip BerryMCPStdioTests")" -eq 1 ] \
+    && [ "$(grep -c -- '--filter BerryUITests\\. --skip BerryUITests\\.WindowFitTests' "$TMP/swift.calls")" -eq 1 ] \
+    && [ "$(grep -c -- '--filter BerryUITests\\.WindowFitTests' "$TMP/swift.calls")" -eq 1 ]; then
     pass "each test runs in one of the calls"
 else
     fail "each test runs in one of the calls" "calls: $(cat "$TMP/swift.calls")"

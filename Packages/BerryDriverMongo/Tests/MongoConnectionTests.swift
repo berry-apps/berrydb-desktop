@@ -7,13 +7,18 @@ import Testing
 
 @Suite("MongoConnection — query/write routing")
 struct MongoConnectionTests {
-    private func makeConfig(database: String = "berrydb") -> ConnectionConfig {
-        ConnectionConfig(driver: .mongodb, name: "test", host: "stub-host", port: 27017, database: database)
+    private func makeConfig(database: String = "berrydb", authDatabase: String? = nil) -> ConnectionConfig {
+        ConnectionConfig(
+            driver: .mongodb, name: "test", host: "stub-host", port: 27017, database: database,
+            mongoAuthDatabase: authDatabase
+        )
     }
 
-    private func makeConnection(handlers: [MongoStubTransport.Handler]) async throws -> MongoConnection {
+    private func makeConnection(
+        authDatabase: String? = nil, handlers: [MongoStubTransport.Handler]
+    ) async throws -> MongoConnection {
         let transport = MongoStubTransport(handlers: [helloHandler] + handlers)
-        let connection = try MongoConnection(config: makeConfig(), transport: transport)
+        let connection = try MongoConnection(config: makeConfig(authDatabase: authDatabase), transport: transport)
         try await connection.open()
         return connection
     }
@@ -120,6 +125,54 @@ struct MongoConnectionTests {
             },
         ])
         try await connection.createCollection(CollectionRef(database: "ignored", name: "docs"), options: .object([]))
+    }
+
+    // MARK: users
+
+    @Test(arguments: [nil, "", "berrydb"] as [String?])
+    func usersStayInTheWorkingDatabaseWithoutAnotherOne(authDatabase: String?) async throws {
+        let connection = try await makeConnection(authDatabase: authDatabase, handlers: [
+            { request in
+                #expect(request["$db"] == .string("berrydb"))
+                #expect(request["roles"] == .array([.string("read")]))
+                return okReply()
+            },
+            { request in
+                #expect(request["$db"] == .string("berrydb"))
+                let role = BerryDocument.object([("role", .string("read")), ("db", .string("other"))])
+                return okReply([("users", .array([.object([("user", .string("ann")), ("roles", .array([role]))])]))])
+            },
+        ])
+        #expect(connection.accountScope == nil)
+        try await connection.createUser(username: "ann", password: "p", roles: ["read"])
+        #expect(try await connection.listUsers() == [DataSourceUserInfo(username: "ann", roles: ["read"])])
+    }
+
+    /// The account goes to the authentication database, its roles to the
+    /// working one, and a role of any other database is listed with it.
+    @Test func usersAreKeptInTheAuthenticationDatabase() async throws {
+        let connection = try await makeConnection(authDatabase: "admin", handlers: [
+            { request in
+                #expect(request["$db"] == .string("admin"))
+                let role = BerryDocument.object([("role", .string("read")), ("db", .string("berrydb"))])
+                #expect(request["roles"] == .array([role]))
+                return okReply()
+            },
+            { request in
+                #expect(request["$db"] == .string("admin"))
+                let own = BerryDocument.object([("role", .string("read")), ("db", .string("berrydb"))])
+                let root = BerryDocument.object([("role", .string("root")), ("db", .string("admin"))])
+                return okReply([("users", .array([.object([("user", .string("ann")), ("roles", .array([own, root]))])]))])
+            },
+            { request in
+                #expect(request["dropUser"] == .string("ann"))
+                #expect(request["$db"] == .string("admin"))
+                return okReply()
+            },
+        ])
+        try await connection.createUser(username: "ann", password: "p", roles: ["read"])
+        #expect(try await connection.listUsers() == [DataSourceUserInfo(username: "ann", roles: ["read", "root@admin"])])
+        try await connection.dropUser(username: "ann")
     }
 
     // MARK: write — insert

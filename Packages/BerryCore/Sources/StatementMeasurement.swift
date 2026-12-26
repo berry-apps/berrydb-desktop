@@ -435,7 +435,7 @@ extension StatementMeasurement {
             let result = await capture(on: session, connection, authorization: authorization, stop: stop)
             stop.result.withLock { $0 = result }
             if stop.wasSent { undoing() }
-            let unconfirmed = Self.isLost(result) ? nil : await undo(on: session, connection)
+            let unconfirmed = Self.isLost(result) ? nil : await undo(result, on: session, connection)
             first.give(Result { try conclude(result, unconfirmed, stop: stop, limit: limit) })
             await connection.close()
         }
@@ -504,9 +504,18 @@ extension StatementMeasurement {
     }
 
     /// Rolls the transaction back. Nil once its changes are known to be gone.
-    private func undo(on session: Session, _ connection: any DriverConnection) async -> Unconfirmed? {
+    private func undo(
+        _ result: Result<RawPlan, any Error>, on session: Session, _ connection: any DriverConnection
+    ) async -> Unconfirmed? {
         let transactions = session.dialect.transactions, isMarked = marksTransaction(of: session)
-        var isWhole = false
+        let mayWarn = isWrite && session.config.driver == .mysql
+        var isWhole = false, isKnown = true
+        // A deadlock rolls back within the statement, and MariaDB warns there
+        // and not again after our ROLLBACK.
+        var kept: String?
+        if mayWarn, case .failure = result {
+            do { kept = try await Self.keptChanges(on: connection) } catch { isKnown = false }
+        }
         do {
             if await !transactions.hasEnded(asking: { connection.execute($0) }) {
                 // Fails in a transaction that a trigger began after it had
@@ -518,8 +527,8 @@ extension StatementMeasurement {
                 try await Self.send(transactions.rollback ?? "ROLLBACK", on: connection)
             }
             if isMarked { return await outcome(isWhole: isWhole, on: connection) }
-            guard isWrite, session.config.driver == .mysql else { return nil }
-            return try await Self.keptChanges(on: connection).map(Unconfirmed.partly)
+            if mayWarn, kept == nil { kept = try await Self.keptChanges(on: connection) }
+            return kept.map(Unconfirmed.partly) ?? (isKnown ? nil : .refused(""))
         } catch {
             return error.isLostConnection ? .connectionLost : .refused(QueryFailure(error).message)
         }

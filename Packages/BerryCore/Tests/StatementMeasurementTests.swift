@@ -284,6 +284,33 @@ struct StatementMeasurementTests {
 
     // MARK: The run
 
+    /// A rollback leaves things behind, such as the numbers a sequence gave,
+    /// and the server need not be in the mode itself.
+    @Test func aWriteIsNotMeasuredInReadOnlyMode() async throws {
+        let session = session()
+        session.tightenProtection(by: ConnectionProtection(isReadOnly: true))
+        let write = try await StatementMeasurement.prepare(Self.write, on: session)
+        #expect(await write.authorize(on: session, presenter: Answers(isApproved: true)) == nil)
+        let read = try await StatementMeasurement.prepare("SELECT 1", on: session)
+        let approval = await read.authorize(on: session, presenter: nil)
+        #expect(approval != nil)
+        approval?.finish()
+    }
+
+    /// The mode, or a stricter level, that comes after the approval.
+    @Test(arguments: [ConnectionProtection(isReadOnly: true), ConnectionProtection(confirmation: .everyWrite)])
+    func aStricterSettingStopsAnApprovedMeasurement(protection: ConnectionProtection) async throws {
+        let own = RecordedConnection(matching: .contains, replies: [Self.plan])
+        let session = session(own: own)
+        let measurement = try await StatementMeasurement.prepare(Self.write, on: session)
+        let approval = try #require(await measurement.authorize(on: session, presenter: Answers(isApproved: true)))
+        session.tightenProtection(by: protection)
+        await #expect(throws: DriverError.self) {
+            _ = try await measurement.run(on: session, authorization: approval, driverType: { _ in Driver.self })
+        }
+        #expect(!own.statements.contains { $0.contains(Self.write) })
+    }
+
     @Test func aWriteIsRolledBackOnItsOwnConnection() async throws {
         let own = RecordedConnection(matching: .contains, replies: [Self.plan])
         let main = RecordedConnection(matching: .contains)
@@ -505,6 +532,32 @@ struct StatementMeasurementTests {
         #expect(try await unconfirmed([]) == nil)
         #expect(try await unconfirmed([[.text("Note"), .int(1051), .text("Unknown table")]]) == nil)
         #expect(try await unconfirmed([[.text("Warning"), .int(1196), .text("Some")]]) == .partly("Some"))
+    }
+
+    /// A deadlock rolls back within the statement. MariaDB warns there of what
+    /// stays, and has nothing left to warn of after the ROLLBACK.
+    @Test func whatADeadlockKeepsIsSaid() async throws {
+        func ending(_ warnings: RecordedConnection.Reply) async throws -> (any Error)? {
+            let main = RecordedConnection(matching: .contains, replies: [
+                .rows("VERSION()", columns: ["v"], rows: [[.text("11.8.10-MariaDB")]])
+            ])
+            let own = RecordedConnection(matching: .contains, replies: [
+                .fails("ANALYZE", with: DriverError.queryFailed(message: "Deadlock found", code: 1213)), warnings,
+            ])
+            let error = await #expect(throws: (any Error).self) { try await measure(Self.write, on: session(.mysql, own: own, main: main)) }
+            let last = own.statements.drop { !$0.contains("ANALYZE") }.dropFirst()
+            #expect(last.starts(with: ["SHOW WARNINGS", "ROLLBACK"]), "\(last)")
+            return error
+        }
+        let columns = ["Level", "Code", "Message"]
+        let kept = try await ending(.rows("SHOW WARNINGS", columns: columns, rows: [[.text("Warning"), .int(1196), .text("Some")]]))
+        #expect(kept as? MeasurementEnded == .notUndone(.partly("Some"), cause: "Deadlock found"))
+        let unread = try await ending(.fails("SHOW WARNINGS", with: DriverError.queryFailed(message: "no", code: nil)))
+        guard case .notUndone(.refused, _)? = unread as? MeasurementEnded else {
+            Issue.record("\(String(describing: unread))")
+            return
+        }
+        #expect(try await ending(.rows("SHOW WARNINGS", columns: columns, rows: [])) is DriverError)
     }
 
     @Test func theErrorOfTheServerIsPassedOn() async throws {

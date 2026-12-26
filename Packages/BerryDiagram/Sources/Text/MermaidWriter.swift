@@ -57,6 +57,13 @@ public enum MermaidWriter {
             addLosses(of: key, to: &losses)
             if parent == key.child, selfReferences[parent, default: []].count > 1 { losses.add(.severalSelfReferences, key.name) }
         }
+        // A dotted line can also be that of a key in other diagrams, so the
+        // label says what it is.
+        for guess in content.guesses {
+            guard let parent = guess.parent else { continue }
+            let label = MermaidText.quoted(TextContent.list(guess.constraint.pairs.map(\.column)) + " (likely, no foreign key)")
+            lines.append("    \(names[parent]) |o..o{ \(names[guess.child]) : \(label)")
+        }
 
         let text = lines.joined(separator: "\n") + "\n"
         if text.utf16.count > drawnLength { losses.add(.tooLongToDraw) }

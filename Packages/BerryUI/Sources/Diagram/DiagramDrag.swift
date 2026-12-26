@@ -71,6 +71,18 @@ struct DiagramExportButton: View {
     }
 }
 
+struct DiagramPrintButton: View {
+    let showsLabel: Bool
+    let onPrint: () -> Void
+
+    var body: some View {
+        Button(action: onPrint) { Label(L("Print…"), systemImage: "printer") }
+            .buttonStyle(IconButtonStyle(showsLabel: showsLabel))
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabel))
+            .help(L("Print the whole diagram on one page"))
+    }
+}
+
 extension View {
     /// Says why a diagram was not saved, or what the file lacks.
     func exportNotice(of exporter: DiagramExporter) -> some View {

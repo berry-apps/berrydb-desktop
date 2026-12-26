@@ -788,9 +788,13 @@ struct WorkspaceGraphTests {
             """, on: session)
     }
 
+    /// Connecting asks for a pass that nobody waits for. It reads the objects
+    /// and then the foreign keys, and tables made in between would be recorded
+    /// in two changes, so this returns once that pass is over.
     private func connectedWorkspace(_ profile: ConnectionProfile) async throws -> (WorkspaceViewModel, Session) {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
         await vm.connect(profile: profile)
+        try await until { await vm.schemaCheck != nil }
         return (vm, try #require(vm.session))
     }
 

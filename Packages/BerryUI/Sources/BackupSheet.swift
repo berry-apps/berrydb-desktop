@@ -110,7 +110,7 @@ struct BackupSheet: View {
                 ForEach(objects) { object in
                     Toggle(isOn: binding(for: object.id)) {
                         HStack(spacing: 6) {
-                            Image(systemName: icon(object.kind)).foregroundStyle(.secondary).frame(width: 16)
+                            Image(systemName: icon(object.kind)).accessibilityHidden(true).foregroundStyle(.secondary).frame(width: 16)
                             Text(object.name)
                             Text(object.kind.rawValue).font(.caption2).foregroundStyle(.secondary)
                         }

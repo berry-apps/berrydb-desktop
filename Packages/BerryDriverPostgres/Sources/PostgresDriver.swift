@@ -109,8 +109,9 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
     /// and `double precision`, whose "comparing two floating-point values for
     /// equality might not always work as expected"
     /// (https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-FLOAT),
-    /// `bytea`, and every type the driver hands on undecoded, such as arrays,
-    /// enums and domains. `text` follows the column's collation, which
+    /// `bytea`, enumerated types, whose names are not known here, and every
+    /// type the driver hands on undecoded, such as arrays. `text` follows the
+    /// column's collation, which
     /// compares by byte unless it was created nondeterministic
     /// (https://www.postgresql.org/docs/current/collation.html#COLLATION-NONDETERMINISTIC).
     public func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
@@ -118,7 +119,8 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
         if value.isNull { return "\(name) IS NULL" }
         let isComparable = switch (value, catalogType.map(ReadValueExactness.typeName)) {
         case (.int, "smallint"), (.int, "integer"), (.int, "bigint"), (.decimal, "numeric"), (.bool, "boolean"),
-             (.uuid, "uuid"), (.date, "date"), (.text, "date"):
+             (.uuid, "uuid"), (.date, "date"), (.text, "date"), (.text, "timestamp without time zone"),
+             (.text, "timestamp with time zone"), (.text, "time without time zone"):
             true
         case (.text(let text), "text"), (.text(let text), "character varying"), (.text(let text), "character"),
              (.json(let text), "jsonb"):

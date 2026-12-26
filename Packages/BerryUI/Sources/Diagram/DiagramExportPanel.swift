@@ -70,6 +70,9 @@ struct DiagramExportChoices: View {
                 LabeledContent("") { Text(verbatim: options.format.purpose).font(.callout).foregroundStyle(.secondary) }
                     .frame(minHeight: 22)
             }
+            if options.contents.contains(where: { !$0.declared.isEmpty }) {
+                Toggle(L("Include likely relationships"), isOn: $options.includesLikely).disabled(!options.canIncludeLikely)
+            }
         }
         // At the edge, or the rows move sideways with each choice.
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -54,23 +54,7 @@ struct SchemaChangeRow: Identifiable, Equatable, Sendable {
 
 /// Everything one recorded change did to one table or view.
 struct SchemaChangeGroup: Identifiable, Equatable, Sendable {
-    /// Schema, name and kind together: two tables of one name in different
-    /// schemas, or a table and a view of one name, are different objects.
-    struct ID: Hashable, Sendable {
-        let database: String?
-        let name: String
-        /// `"table"` or `"view"`, as the history records it.
-        let kind: String
-
-        var qualifiedName: String { database.map { "\($0).\(name)" } ?? name }
-
-        /// Whether `object` is the one this change is about.
-        func names(_ object: SchemaObject) -> Bool {
-            object.database == database && object.name == name && object.kind.rawValue == kind
-        }
-    }
-
-    let id: ID
+    let id: SchemaObjectKey
     /// What happened to the object itself, or nil when only its foreign keys
     /// changed.
     var change: SchemaChangeKind?
@@ -83,13 +67,13 @@ struct SchemaChangeGroup: Identifiable, Equatable, Sendable {
 /// add rows to a group an earlier one made.
 struct SchemaChangeGroups: Equatable, Sendable {
     private(set) var groups: [SchemaChangeGroup] = []
-    private var positions: [SchemaChangeGroup.ID: Int] = [:]
+    private var positions: [SchemaObjectKey: Int] = [:]
 
     var isEmpty: Bool { groups.isEmpty }
 
     mutating func append(_ entries: [GraphReader.ChangeEntry]) {
         for entry in entries {
-            let id = SchemaChangeGroup.ID(database: entry.database, name: entry.name, kind: entry.objectKind)
+            let id = SchemaObjectKey(database: entry.database, name: entry.name, kind: entry.objectKind)
             let position: Int
             if let known = positions[id] {
                 position = known
@@ -117,7 +101,7 @@ struct SchemaChangeGroups: Equatable, Sendable {
     /// The history writes a key as `source.column -> target.column` with the
     /// source qualified. Under the source's own heading the qualifier only
     /// repeats the heading, so it is dropped; the target stays as recorded.
-    private static func foreignKey(of entry: GraphReader.ChangeEntry, in group: SchemaChangeGroup.ID) -> SchemaChangeRow.Subject {
+    private static func foreignKey(of entry: GraphReader.ChangeEntry, in group: SchemaObjectKey) -> SchemaChangeRow.Subject {
         var text = entry.relation ?? ""
         let source = group.qualifiedName + "."
         if text.hasPrefix(source) { text.removeFirst(source.count) }
@@ -174,6 +158,12 @@ struct SchemaChangeGroups: Equatable, Sendable {
         }
         return attributes
     }
+}
+
+extension SchemaObjectKey {
+    var qualifiedName: String { database.map { "\($0).\(name)" } ?? name }
+
+    init(_ object: SchemaObject) { self.init(database: object.database, name: object.name, kind: object.kind.rawValue) }
 }
 
 extension SchemaChangeRecord {
@@ -276,7 +266,18 @@ enum SchemaChangeText {
     /// connection counts what was there, since nothing of it was added then.
     static func summary(of mark: SchemaChangeRecord, isFirstRecord: Bool = false) -> String {
         if isFirstRecord { return L("First recorded check: \(mark.added) objects") }
-        var parts = [L("\(mark.added) added · \(mark.changed) changed · \(mark.removed) removed")]
+        return joined([L("\(mark.added) added · \(mark.changed) changed · \(mark.removed) removed")], keysOf: mark)
+    }
+
+    /// What a recorded change did to one table or view: `mark` counts it alone.
+    static func summary(of mark: SchemaChangeRecord, only object: SchemaObjectKey) -> String {
+        let kinds: [(Int, SchemaChangeKind)] = [(mark.added, .added), (mark.changed, .changed), (mark.removed, .removed)]
+        let changes = kinds.filter { $0.0 > 0 }.map { caption(of: SchemaChangeGroup(id: object, change: $0.1)) }
+        return joined(changes, keysOf: mark)
+    }
+
+    private static func joined(_ changes: [String], keysOf mark: SchemaChangeRecord) -> String {
+        var parts = changes
         if mark.relationsAdded > 0 { parts.append(L("Foreign keys added: \(mark.relationsAdded)")) }
         if mark.relationsRemoved > 0 { parts.append(L("Foreign keys removed: \(mark.relationsRemoved)")) }
         return parts.joined(separator: " · ")

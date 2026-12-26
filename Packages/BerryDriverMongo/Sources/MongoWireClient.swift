@@ -56,6 +56,8 @@ actor MongoWireClient {
     private var roundTripInFlight = false
     private var roundTripWaiters: [CheckedContinuation<Void, Never>] = []
     private var isConnected = false
+    /// What the server said of itself when the connection was made.
+    private(set) var server: MongoHelloResponse?
 
     init(
         config: ConnectionConfig, transport: MongoTransport? = nil,
@@ -82,7 +84,8 @@ actor MongoWireClient {
         self.throughSSHTunnel = config.throughSSHTunnel
         self.tlsConfig = config
         self.transportFactory = transportFactory
-        let authDatabase = (config.database?.isEmpty == false) ? config.database! : "admin"
+        let named: [String?] = [config.mongoAuthDatabase, config.database]
+        let authDatabase = named.compactMap { $0 }.first { !$0.isEmpty } ?? "admin"
         self.authDatabase = authDatabase
         self.credentials = try Self.credentials(config: config, authDatabase: authDatabase)
         self.password = config.password ?? ""
@@ -120,9 +123,14 @@ actor MongoWireClient {
                 try await authenticate(credentials, mechanism: MongoHandshake.mechanism(for: credentials, reply: reply))
             } catch {
                 await transport.close()
-                throw error
+                guard case DataSourceError.queryFailed(let reason) = error else { throw error }
+                throw DataSourceError.connectionFailed(
+                    "The server refused the sign-in with the authentication database “\(authDatabase)”, "
+                        + "which has to be the one that holds the user. \(reason)"
+                )
             }
         }
+        server = reply
         isConnected = true
     }
 
@@ -475,6 +483,13 @@ actor MongoWireClient {
     }
 
     func runCommand(_ body: BerryDocument, database: String) async throws -> BerryDocument {
+        let answer = try await reply(to: body, database: database)
+        if let reason = Self.refusal(in: answer) { throw DataSourceError.queryFailed(reason) }
+        return answer
+    }
+
+    /// What the server answered, be it a refusal.
+    func reply(to body: BerryDocument, database: String) async throws -> BerryDocument {
         guard case .object(let fields) = body else {
             throw DataSourceError.queryFailed("Command body must be a document")
         }
@@ -492,9 +507,7 @@ actor MongoWireClient {
                 throw DataSourceError.connectionLost("Malformed message length")
             }
             let rest = try await transport.receive(exactly: Int(header.messageLength) - 16)
-            let reply = try MongoOpMsg.decodeReply(headerBytes + [UInt8](rest))
-            try Self.checkOK(reply)
-            return reply
+            return try MongoOpMsg.decodeReply(headerBytes + [UInt8](rest))
         } catch let error as DataSourceError {
             throw error
         } catch is CancellationError {
@@ -504,18 +517,17 @@ actor MongoWireClient {
         }
     }
 
-    private static func checkOK(_ reply: BerryDocument) throws {
+    /// Why the server refused the command. Nil when it did not.
+    static func refusal(in reply: BerryDocument) -> String? {
         let ok: Double?
         if case .double(let value)? = reply["ok"] {
             ok = value
         } else {
             ok = reply["ok"]?.integer.map(Double.init)
         }
-        guard ok == 1.0 else {
-            var message = "Command failed"
-            if case .string(let s)? = reply["errmsg"] { message = s }
-            throw DataSourceError.queryFailed(message)
-        }
+        guard ok != 1.0 else { return nil }
+        if case .string(let message)? = reply["errmsg"] { return message }
+        return "Command failed"
     }
 
     // MARK: - Collections
@@ -722,7 +734,9 @@ actor MongoWireClient {
     /// admin command, roles come back as `{role, db}` pairs; role names only
     /// are kept (v1: every role is scoped to the connection's own working
  /// database).
-    func usersInfo(database: String) async throws -> [DataSourceUserInfo] {
+    /// With `roleDatabase`, a role of any other database is listed as
+    /// `role@database`.
+    func usersInfo(database: String, roleDatabase: String? = nil) async throws -> [DataSourceUserInfo] {
         let reply = try await runCommand(.object([("usersInfo", .int(1))]), database: database)
         guard case .array(let users)? = reply["users"] else { return [] }
         return users.compactMap { doc -> DataSourceUserInfo? in
@@ -731,22 +745,28 @@ actor MongoWireClient {
             if case .array(let roleDocs)? = doc["roles"] {
                 roles = roleDocs.compactMap { roleDoc -> String? in
                     guard case .string(let role)? = roleDoc["role"] else { return nil }
-                    return role
+                    guard let roleDatabase, case .string(let owner)? = roleDoc["db"], owner != roleDatabase else { return role }
+                    return "\(role)@\(owner)"
                 }
             }
             return DataSourceUserInfo(username: username, roles: roles)
         }
     }
 
-    /// `roles` are plain role-name strings — MongoDB defaults each role's
-    /// `db` to the command's own database when given this shape, so no
-    /// `{role, db}` document wrapping is needed for the v1 single-database
-    /// scope.
-    func createUser(database: String, username: String, password: String, roles: [String]) async throws {
+    /// A role given as a plain name belongs to the database the command runs
+    /// in (https://www.mongodb.com/docs/manual/reference/command/createUser/#roles),
+    /// so an account kept elsewhere than its roles names `roleDatabase`.
+    func createUser(
+        database: String, username: String, password: String, roles: [String], roleDatabase: String? = nil
+    ) async throws {
+        let roleDocuments = roles.map { role -> BerryDocument in
+            guard let roleDatabase else { return .string(role) }
+            return .object([("role", .string(role)), ("db", .string(roleDatabase))])
+        }
         _ = try await runCommand(.object([
             ("createUser", .string(username)),
             ("pwd", .string(password)),
-            ("roles", .array(roles.map { .string($0) })),
+            ("roles", .array(roleDocuments)),
         ]), database: database)
     }
 

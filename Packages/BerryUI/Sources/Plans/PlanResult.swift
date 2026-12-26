@@ -23,6 +23,8 @@ struct PlanResult {
     let canHavePlan: Bool
     /// What is being waited for.
     var work = Work.planning
+    /// How the plan came about, where `PlanOutline.kind` does not say it.
+    var kind: String?
     /// Nil until the plan has arrived and was read.
     var reading: Reading?
     /// The plan to save and to compare, once it was read.

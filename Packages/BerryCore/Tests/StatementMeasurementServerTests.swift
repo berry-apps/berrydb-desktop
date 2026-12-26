@@ -191,17 +191,27 @@ struct StatementMeasurementServerTests {
                 "CREATE TRIGGER \(place.table)_tr AFTER UPDATE ON \(place.table) FOR EACH ROW INSERT INTO \(audit) VALUES (1)",
                 on: place.session
             )
-            let unconfirmed = try await unconfirmed(after: place.write, on: place.session)
+            let verdict: Unconfirmed?
+            do {
+                verdict = try await unconfirmed(after: place.write, on: place.session)
+            } catch DriverError.queryFailed(_, 1785, _) {
+                // A server that enforces GTID consistency refuses the
+                // statement when it is measured, so nothing can stay.
+                #expect(try await sum(place) == "50")
+                #expect(try await run("SELECT COUNT(*) FROM \(audit)", on: place.session) == [["0"]])
+                try await run("DROP TABLE \(audit)", on: place.session)
+                return
+            }
             let isMariaDB = try await run("SELECT VERSION()", on: place.session).first?.first?.contains("MariaDB") == true
             if isMariaDB {
-                guard case .partly(let message)? = unconfirmed, !message.isEmpty else {
-                    Issue.record("\(String(describing: unconfirmed))")
+                guard case .partly(let message)? = verdict, !message.isEmpty else {
+                    Issue.record("\(String(describing: verdict))")
                     return
                 }
             } else {
                 // The trigger is not fired. A change that is carried out shows
                 // that the server warns all the same.
-                #expect(unconfirmed == nil)
+                #expect(verdict == nil)
                 try await run("BEGIN", on: place.session)
                 try await run(place.write, on: place.session)
                 try await run("ROLLBACK", on: place.session)

@@ -10,7 +10,7 @@ extension DiagramScene {
         labels: DiagramLabels = .english, measuring: some DiagramTextMeasuring
     ) {
         let tables = Dictionary(model.tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let relationships = Dictionary(model.relationships.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let relationships = Dictionary(model.lines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let schemas = Set(model.tables.map { ($0.ref.database ?? "").spelledOut }).sorted()
 
         let names = Dictionary(grouping: tables.values, by: \.ref.name.spelledOut)

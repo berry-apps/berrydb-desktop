@@ -4,13 +4,12 @@ import Foundation
 
 /// One logical connection — decoupled from the physical connection so it can
 /// later reconnect without losing tab state.
-public struct Session: Sendable, Identifiable {
+public struct Session: ProtectedSession, Sendable, Identifiable {
     public let id: UUID
     /// Saved profile this session was opened from (nil for quick-open) —
  /// used by history and snapshots.
     public let profileID: UUID?
- /// Production label — tightens DangerGuard.
-    public let isProduction: Bool
+    package let liveProtection: LiveProtection
     public let config: ConnectionConfig
     public let connection: any DriverConnection
     public let capabilities: Capabilities
@@ -32,6 +31,25 @@ public struct Session: Sendable, Identifiable {
     public let gate = SessionGate()
     /// One for the connection, like `gate`.
     public let serverVersion = ServerVersion()
+
+    /// `isProduction` stands for a `protection` with that label and nothing
+    /// else.
+    init(
+        id: UUID, profileID: UUID?, isProduction: Bool = false, protection: ConnectionProtection? = nil,
+        config: ConnectionConfig, connection: any DriverConnection, capabilities: Capabilities,
+        dialect: any SQLDialect, driverDisplayName: String, tunnel: SSHTunnel?, recordHistory: Bool
+    ) {
+        self.id = id
+        self.profileID = profileID
+        liveProtection = LiveProtection(protection ?? ConnectionProtection(isProduction: isProduction))
+        self.config = config
+        self.connection = connection
+        self.capabilities = capabilities
+        self.dialect = dialect
+        self.driverDisplayName = driverDisplayName
+        self.tunnel = tunnel
+        self.recordHistory = recordHistory
+    }
 
     /// This session bound to `database`, or as it is when nil.
     public func requiring(database: String?) -> Session {
@@ -282,6 +300,7 @@ public actor ConnectionManager {
         _ config: ConnectionConfig,
         profileID: UUID? = nil,
         isProduction: Bool = false,
+        protection: ConnectionProtection? = nil,
         recordHistory: Bool = true,
         role: OwnSessionRole = .main,
         progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
@@ -289,6 +308,12 @@ public actor ConnectionManager {
         guard let driverType = driverType(config.driver) else {
             throw DriverError.unsupported("Driver \(config.driver.rawValue) is not registered")
         }
+        // The check before a statement is sent and the server's own mode are
+        // both on or both off, whichever of the two the caller asked for.
+        var protection = protection ?? ConnectionProtection(isProduction: isProduction)
+        var config = config
+        protection.isReadOnly = protection.isReadOnly || config.isReadOnly
+        config.isReadOnly = protection.isReadOnly
         let (effectiveConfig, tunnel) = try await prepareEndpoint(config, progress: progress)
 
         let sessionID = UUID()
@@ -306,7 +331,7 @@ public actor ConnectionManager {
         let session = Session(
             id: sessionID,
             profileID: profileID,
-            isProduction: isProduction,
+            protection: protection,
             config: config,
             connection: connection,
             capabilities: driverType.capabilities,

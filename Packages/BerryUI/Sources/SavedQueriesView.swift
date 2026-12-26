@@ -80,7 +80,7 @@ struct SavedQueriesView: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: "bookmark")
+            Image(systemName: "bookmark").accessibilityHidden(true)
             Text(L("Saved Queries")).font(.headline)
             Spacer()
             TextField(L("Search saved queries"), text: $search)
@@ -118,6 +118,7 @@ struct SavedQueriesView: View {
             Image(systemName: query.profileID == nil ? "globe" : "cylinder.split.1x2")
                 .foregroundStyle(.secondary)
                 .padding(.top, 3)
+                .accessibilityLabel(query.profileID == nil ? L("Every connection") : L("This connection"))
             VStack(alignment: .leading, spacing: 3) {
                 if renamingID == query.id {
                     TextField(L("Name"), text: $renameDraft)
@@ -146,7 +147,7 @@ struct SavedQueriesView: View {
                 Image(systemName: "arrow.up.right.square")
             }
             .buttonStyle(.borderless)
-            .help(L("Open in Editor"))
+            .iconName(L("Open in Editor"), spoken: L("Open saved query \(query.name)"))
             Button {
                 renamingID = query.id
                 renameDraft = query.name
@@ -154,7 +155,7 @@ struct SavedQueriesView: View {
                 Image(systemName: "pencil")
             }
             .buttonStyle(.borderless)
-            .help(L("Rename"))
+            .iconName(L("Rename"), spoken: L("Rename saved query \(query.name)"))
             Button(role: .destructive) {
                 onDelete(query.id)
                 queries = reload()
@@ -162,7 +163,7 @@ struct SavedQueriesView: View {
                 Image(systemName: "trash")
             }
             .buttonStyle(.borderless)
-            .help(L("Delete"))
+            .iconName(L("Delete"), spoken: L("Delete saved query \(query.name)"))
         }
         .padding(.vertical, 2)
     }

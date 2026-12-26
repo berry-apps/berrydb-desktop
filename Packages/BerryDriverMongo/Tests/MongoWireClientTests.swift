@@ -10,8 +10,13 @@ import Testing
 
 @Suite("MongoWireClient — handshake, auth, command envelope")
 struct MongoWireClientTests {
-    private func makeConfig(username: String? = nil, password: String? = nil, database: String? = nil) -> ConnectionConfig {
-        ConnectionConfig(driver: .mongodb, name: "test", host: "stub-host", port: 27017, username: username, password: password, database: database)
+    private func makeConfig(
+        username: String? = nil, password: String? = nil, database: String? = nil, authDatabase: String? = nil
+    ) -> ConnectionConfig {
+        ConnectionConfig(
+            driver: .mongodb, name: "test", host: "stub-host", port: 27017, username: username, password: password,
+            database: database, mongoAuthDatabase: authDatabase
+        )
     }
 
     // MARK: - Handshake without auth
@@ -111,6 +116,29 @@ struct MongoWireClientTests {
         try await client.connect() // must not throw — full handshake succeeds
         #expect(transport.sentCommands.count == 3) // hello, saslStart, saslContinue
         #expect(transport.sentCommands[1]["$db"] == .string("berrydb")) // authSource defaults to config.database
+    }
+
+    /// A stored connection has no authentication database and signs in as it
+    /// did before there was one. The refusal names the database, without the
+    /// password.
+    @Test(arguments: [
+        ("shop", nil, "shop"), ("shop", "", "shop"), (nil, nil, "admin"), ("shop", "admin", "admin"), (nil, "people", "people"),
+    ] as [(String?, String?, String)])
+    func signsInThroughTheAuthenticationDatabase(database: String?, authDatabase: String?, expected: String) async throws {
+        let transport = MongoStubTransport(handlers: [
+            scramSHA256HelloHandler,
+            { _ in .object([("ok", .double(0)), ("errmsg", .string("Authentication failed."))]) },
+        ])
+        let client = try MongoWireClient(
+            config: makeConfig(username: "berry", password: "s3cret", database: database, authDatabase: authDatabase),
+            transport: transport
+        )
+        let error = await #expect(throws: DataSourceError.self) { try await client.connect() }
+        #expect(transport.sentCommands[0]["saslSupportedMechs"] == .string("\(expected).berry"))
+        #expect(transport.sentCommands[1]["$db"] == .string(expected))
+        let message = try #require(error?.localizedDescription)
+        #expect(message.contains("“\(expected)”") && message.contains("Authentication failed."))
+        #expect(!message.contains("s3cret"))
     }
 
     @Test func connectThrowsWhenServerSignatureIsWrong() async throws {

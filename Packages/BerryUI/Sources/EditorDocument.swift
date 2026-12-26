@@ -31,6 +31,8 @@ public struct EditorResult: Identifiable {
     let sessionID: UUID?
     /// The automatic row limit the statement was sent with, nil when it had none.
     let rowLimit: Int?
+    /// Nothing was sent: the text could not be read as statements.
+    var isRefused = false
     /// The plan this result is, on an engine whose plans BerryDB reads. Nil
     /// for rows, and for the plan of any other engine, which is shown as the
     /// rows it came in.
@@ -174,6 +176,8 @@ public final class EditorDocument: Identifiable {
     /// this range instead of just placing the caret — used to pre-select a
     /// saved-query snippet's placeholder so typing replaces it immediately.
     public var pendingSelection: NSRange?
+    /// One-shot, as `pendingFocus`.
+    var pendingEdit: PendingEdit?
  /// The saved query this editor is a view of: opening a saved
     /// query links the tab, ⌘S then updates that same record, and re-opening
     /// focuses this tab instead of spawning a copy.
@@ -188,7 +192,7 @@ public final class EditorDocument: Identifiable {
     public var isDetached: Bool = false
  /// Automatic row cap for SELECTs. `nil` = no cap; the user can
     /// change or disable it per editor from the run bar.
-    public var autoLimit: Int? = QueryService.defaultAutoLimit
+    public var autoLimit: Int? = DefaultRowLimit.current()
  /// Column cache for completion, warmed from SchemaCatalog for the
     /// tables referenced in the document.
     public var columnsByTable: [String: [String]] = [:]
@@ -547,7 +551,7 @@ public final class EditorDocument: Identifiable {
         startRun()
         let buffer = ResultBuffer()
         let result = EditorResult(
-            sql: refusedLine(of: refusal), buffer: buffer, origin: origin, sessionID: session.id, rowLimit: nil
+            sql: refusedLine(of: refusal), buffer: buffer, origin: origin, sessionID: session.id, rowLimit: nil, isRefused: true
         )
         results.append(result)
         buffer.consume(AsyncThrowingStream { $0.finish(throwing: refusal) })
@@ -781,6 +785,11 @@ public final class EditorDocument: Identifiable {
         func surroundings(_ driver: DriverID?) -> [StatementSplitter.Statement] {
             isWhole ? statements : (try? StatementSplitter.split(text, driver: driver)) ?? []
         }
+    }
+
+    /// The selected text, or the statement at the caret.
+    func currentStatement(driver: DriverID?) throws -> String {
+        try script(for: .current(selection: selectedRange), driver: driver).sql.joined(separator: ";\n")
     }
 
     private func script(for mode: RunMode, driver: DriverID?) throws -> Script {

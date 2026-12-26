@@ -1,0 +1,181 @@
+import AppKit
+import BerryDriverKit
+import BerryDriverTestKit
+import BerryLicense
+import BerryStore
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// A card that waits in the panel answers Return only while it has the
+/// keyboard, and one of its buttons does what it says.
+@MainActor
+@Suite("Return key and the approval card", .serialized)
+struct ApprovalCardKeyTests {
+    @MainActor private struct Panel {
+        let controller: AIPanelController
+        let window: NSWindow
+
+        func settle(turns: Int = 10) async throws {
+            for _ in 0..<turns {
+                window.contentView?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
+        /// Gives the keyboard to what Tab reaches after the editor.
+        func focus(stepsAfterEditor steps: Int) async throws {
+            var current: NSView = try ApprovalCardKeyTests.editor(in: self)
+            window.makeFirstResponder(current)
+            for _ in 0..<steps {
+                window.selectKeyView(following: current)
+                try await settle(turns: 2)
+                // A text field works through the editor of its window.
+                let responder = window.firstResponder
+                let field = (responder as? NSTextView)?.delegate as? NSView
+                guard let next = field ?? responder as? NSView else { return }
+                current = next
+            }
+        }
+    }
+
+    /// Lets Tab reach the buttons, as "Keyboard navigation" in System
+    /// Settings does, which a test cannot turn on for itself alone.
+    private struct ReachableButtonStyle: PrimitiveButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            Button(configuration).buttonStyle(.bordered).focusable(interactions: .edit)
+        }
+    }
+
+    private func open() throws -> Panel {
+        let url = try #require(URL(string: "https://example.invalid"))
+        let controller = AIPanelController(
+            license: LicenseManager(client: LicenseClient(baseURL: url)), backendURL: url, store: try BerryStore(path: ":memory:")
+        )
+        controller.useOfflineAccount()
+        controller.licenseStatus = { .active(plan: "pro", daysLeft: 30) }
+        controller.loadSettings = { _ in nil }
+        controller.saveSettings = { _, _ in }
+        let connection = PagedConnection(columns: ["a"], rows: [], hold: { _ in })
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "keys"),
+            connection: connection, capabilities: Capabilities(), dialect: SQLiteDialect(),
+            driverDisplayName: "Keys", tunnel: nil, recordHistory: false
+        )
+        controller.bind(session: session, catalog: nil, objects: [], profileID: nil)
+        controller.giveConsentAndEnable()
+        try #require(controller.availability == .ready)
+        let content = HStack(spacing: 0) {
+            SQLEditorTextView(text: .constant("SELECT 1"), onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {})
+            AIPanelView(controller: controller, onUpgrade: {}).frame(width: 340)
+        }
+        .buttonStyle(ReachableButtonStyle())
+        return Panel(controller: controller, window: WorkspacePanes.openWindow(content, size: CGSize(width: 900, height: 560)))
+    }
+
+    enum Card: CaseIterable {
+        case write, read, tool
+
+        /// Shows the card and waits for the answer.
+        @MainActor func ask(_ controller: AIPanelController) async -> Bool {
+            switch self {
+            case .write: await controller.requestApproval(sql: "DELETE FROM orders", danger: .confirm(.deleteWithoutWhere))
+            case .read: await controller.requestApproval(sql: "SELECT 1", danger: .safe, readOnly: true)
+            case .tool:
+                await controller.requestMCPApproval(serverID: "files", toolName: "write", argumentsJSON: "{}", forcePrompt: true)
+            }
+        }
+    }
+
+    /// Shows a card, gives the keyboard away and presses Return. Nil when the
+    /// card still asks after that.
+    private func answer(of card: Card, in panel: Panel, focus: () async throws -> Void) async throws -> Bool? {
+        let controller = panel.controller
+        @MainActor func isAsking() -> Bool {
+            if controller.pendingApproval != nil { return true }
+            return controller.pendingMCPApproval != nil
+        }
+        let asking = Task { await card.ask(controller) }
+        for _ in 0..<2_000 where !isAsking() { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(isAsking())
+        try await panel.settle()
+        try await focus()
+        try await panel.settle()
+        try WorkspacePanes.press("\r", code: 36, in: panel.window)
+        try await panel.settle()
+        guard isAsking() else { return await asking.value }
+        controller.resolveApproval(false)
+        controller.resolveMCPApproval(false)
+        _ = await asking.value
+        return nil
+    }
+
+    @Test(arguments: Card.allCases)
+    func returnElsewhereInTheWindowApprovesNothing(card: Card) async throws {
+        let panel = try open()
+        defer { panel.window.close() }
+        let window = panel.window
+        let inEditor = try await answer(of: card, in: panel) { window.makeFirstResponder(try Self.editor(in: panel)) }
+        #expect(inEditor == nil)
+        let nowhere = try await answer(of: card, in: panel) { window.makeFirstResponder(nil) }
+        #expect(nowhere == nil)
+        let inChat = try await answer(of: card, in: panel) {
+            panel.controller.draft = ""
+            _ = try ViewSnapshot.editor(in: try #require(window.contentView))
+        }
+        #expect(inChat == nil)
+    }
+
+    /// Tab reaches the card first, then Deny, and then Run All Safe or Trust
+    /// server. Run has a style of its own and stays out of reach here.
+    @Test(arguments: Card.allCases)
+    func returnDoesWhatTheCardOrItsButtonSays(card: Card) async throws {
+        let panel = try open()
+        defer { panel.window.close() }
+        let expected = card == .write ? [true, false] : [true, false, true]
+        var answers: [Bool] = [], trace: [String] = []
+        for steps in 1...16 where answers.count < expected.count {
+            let given = try await answer(of: card, in: panel) { try await panel.focus(stepsAfterEditor: steps) }
+            if let given { answers.append(given) }
+            trace.append("\(steps): \(panel.window.firstResponder.map { "\(type(of: $0))" } ?? "nil") \(given.map(String.init) ?? "-")")
+        }
+        #expect(answers == expected, "\(trace)")
+    }
+
+    /// The first report card would send its text to the AI service.
+    @Test func returnElsewhereInTheWindowSendsNoReport() async throws {
+        let panel = try open()
+        defer { panel.window.close() }
+        panel.controller.draft = "/report The grid is empty"
+        await panel.controller.send(try #require(panel.controller.prepareSend()))
+        try #require(panel.controller.pendingReportDraft != nil)
+        try await panel.settle()
+        for responder in [try Self.editor(in: panel), nil] {
+            panel.window.makeFirstResponder(responder)
+            try await panel.settle()
+            try WorkspacePanes.press("\r", code: 36, in: panel.window)
+            try await panel.settle()
+            #expect(panel.controller.pendingReportDraft != nil)
+        }
+    }
+
+    private static func editor(in panel: Panel) throws -> NSTextView {
+        try #require(PaneKeyboard.editor(in: panel.window)).textView
+    }
+
+    @Test(.enabled(if: ViewSnapshot.folder != nil)) func pictures() async throws {
+        let panel = try open()
+        defer { panel.window.close() }
+        let asking = Task { await Card.write.ask(panel.controller) }
+        for _ in 0..<2_000 where panel.controller.pendingApproval == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try await ViewSnapshot.write(
+            "approval-card", size: CGSize(width: 340, height: 420), prepare: { root in
+                root.window?.selectNextKeyView(nil)
+            }, AIPanelView(controller: panel.controller, onUpgrade: {})
+        )
+        panel.controller.resolveApproval(false)
+        _ = await asking.value
+    }
+}

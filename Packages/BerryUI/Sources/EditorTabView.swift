@@ -9,7 +9,6 @@ import SwiftUI
 struct EditorTabView: View {
     @Bindable var document: EditorDocument
     let session: Session?
-    let isProduction: Bool
     var objects: [SchemaObject] = []
     var catalog: SchemaCatalog?
  /// Manual transaction control — shared across the session's tabs.
@@ -22,6 +21,8 @@ struct EditorTabView: View {
  /// Debounced session persistence — wired to the view model.
     var onPersist: (() -> Void)?
     var onRefreshSchema: (() -> Void)?
+    /// Opens a diagram of the tables in the statement at the caret.
+    var onShowTables: (() -> Void)?
     /// The database `objects` was listed in, on a connection that can change
     /// its current one.
     var listedDatabase: String?
@@ -36,7 +37,7 @@ struct EditorTabView: View {
     var planLibrary: PlanLibrary?
 
  /// Label mode for the exec cluster — shared app-wide setting.
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
 
     @State private var warmTask: Task<Void, Never>?
     @State private var persistTask: Task<Void, Never>?
@@ -62,9 +63,9 @@ struct EditorTabView: View {
     var body: some View {
         VSplitView {
             editorPane
-                .frame(minHeight: 140, maxHeight: .infinity)
+                .frame(minHeight: 80, maxHeight: .infinity)
             resultsPane
-                .frame(minHeight: document.pane.isCollapsed ? 28 : 100, maxHeight: document.pane.isCollapsed ? 28 : .infinity)
+                .frame(minHeight: document.pane.isCollapsed ? 28 : 80, maxHeight: document.pane.isCollapsed ? 28 : .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: document.text) {
@@ -72,6 +73,7 @@ struct EditorTabView: View {
             warmReferencedColumns()
             schedulePersist()
         }
+        .onChange(of: document.autoLimit) { schedulePersist() }
         .onChange(of: session?.config.driver) { document.formatRefusal = nil }
         .onDisappear {
             warmTask?.cancel()
@@ -103,26 +105,7 @@ struct EditorTabView: View {
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard !Task.isCancelled else { return }
             let tableRefs = CompletionProvider.referencedTableRefs(statement: text, objects: snapshotObjects)
-            for ref in tableRefs where document.tableDetails[ref] == nil {
-                guard !Task.isCancelled else { return }
-                let resolvedRef: TableRef? = {
-                    if ref.database != nil {
-                        return ref
-                    }
-                    let matchingObjects = snapshotObjects.filter {
-                        $0.kind.isRelational && $0.name.caseInsensitiveCompare(ref.name) == .orderedSame
-                    }
-                    if matchingObjects.count == 1 {
-                        return TableRef(database: matchingObjects[0].database, name: matchingObjects[0].name)
-                    }
-                    return nil
-                }()
-                guard let targetRef = resolvedRef else { continue }
-                if let detail = try? await catalog.tableDetail(targetRef, quietly: true) {
-                    document.tableDetails[targetRef] = detail
-                    document.columnsByTable[targetRef.name] = detail.columns.map(\.name)
-                }
-            }
+            await document.loadDetails(of: tableRefs, objects: snapshotObjects, catalog: catalog)
         }
     }
 
@@ -134,7 +117,6 @@ struct EditorTabView: View {
             QueryTabToolbar(
                 canRun: session != nil && !document.isRunning && !isBeginningTransaction,
                 isRunning: document.isRunning || isBeginningTransaction,
-                isProduction: isProduction,
                 onRun: { runSmart() },
                 onStop: {
                     beginning?.cancel()
@@ -207,6 +189,7 @@ struct EditorTabView: View {
                 // The editor formats while SwiftUI updates it, when state
                 // must not change.
                 onFormat: { refusal in DispatchQueue.main.async { document.formatRefusal = refusal } },
+                onShowTables: onShowTables,
                 commentToggleRequestID: document.commentToggleRequestID,
                 goToLineRequestID: document.goToLineRequestID,
                 errorMark: document.errorMark,
@@ -236,7 +219,8 @@ struct EditorTabView: View {
                 },
                 pendingFocus: document.pendingFocus,
                 pendingSelection: document.pendingSelection,
-                onDidFocus: { document.pendingFocus = false }
+                onDidFocus: { document.pendingFocus = false },
+                pendingEdit: $document.pendingEdit
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -268,7 +252,7 @@ struct EditorTabView: View {
         Menu {
             Button(L("No limit")) { document.autoLimit = nil }
             Divider()
-            ForEach([100, 500, 1000, 5000], id: \.self) { n in
+            ForEach(DefaultRowLimit.choices, id: \.self) { n in
                 Button { document.autoLimit = n } label: { Text(verbatim: "\(n)") }
             }
         } label: {
@@ -290,18 +274,22 @@ struct EditorTabView: View {
         if let transaction, session?.supportsTransactions == true {
             HStack(spacing: 6) {
                 if transaction.isActive {
-                    Label(L("In transaction"), systemImage: "circle.fill")
-                        .labelStyle(.titleAndIcon)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                    ViewThatFits(in: .horizontal) {
+                        Label(L("In transaction"), systemImage: "circle.fill").labelStyle(.titleAndIcon).lineLimit(1)
+                        Label(L("In transaction"), systemImage: "circle.fill").labelStyle(.iconOnly).help(L("In transaction"))
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.orange)
                     Button(L("Commit")) {
                         if let session { Task { await transaction.commit(session: session) } }
                     }
                     .help(Text(verbatim: transactionControlHelp(session?.dialect.transactions.commit, for: transaction)))
+                    .fixedSize()
                     Button(L("Rollback")) {
                         if let session { Task { await transaction.rollback(session: session) } }
                     }
                     .help(Text(verbatim: transactionControlHelp(session?.dialect.transactions.rollback, for: transaction)))
+                    .fixedSize()
                 }
                 if let failure = transaction.lastError {
                     // A refused COMMIT can find the transaction already
@@ -333,6 +321,7 @@ struct EditorTabView: View {
                 ))
                 .toggleStyle(.checkbox)
                 .font(.caption)
+                .fixedSize()
             }
             .disabled(document.isRunning || transaction.isInUse)
         }
@@ -346,6 +335,7 @@ struct EditorTabView: View {
         QueryResultContainerView(
             isEmpty: document.results.isEmpty,
             isCollapsed: $document.pane.isCollapsed,
+            shownTab: document.shownTab,
             tabs: {
                 AnyView(
                     HStack(spacing: 2) {
@@ -360,7 +350,7 @@ struct EditorTabView: View {
                         if let failed = document.failedResult {
                             resultTab(
                                 .error(failed.id), shown: shown, label: failed.failure?.name ?? L("Error"),
-                                icon: "xmark.octagon.fill", tint: .red
+                                icon: StatusMark.failed.symbolName, tint: StatusMark.failed.color
                             )
                         }
                         ForEach(document.resultSets, id: \.result.id) { entry in
@@ -408,9 +398,9 @@ struct EditorTabView: View {
         } label: {
             HStack(spacing: 4) {
                 if let buffer {
-                    statusDot(buffer)
+                    StatusSymbol(mark: StatusMark(buffer))
                 } else if let icon {
-                    Image(systemName: icon).font(.caption2).foregroundStyle(tint)
+                    Image(systemName: icon).font(.caption2).accessibilityHidden(true).foregroundStyle(tint)
                 }
                 Text(label).font(.caption).lineLimit(1)
             }
@@ -423,6 +413,7 @@ struct EditorTabView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .id(key)
     }
 
     /// A Data / Info sub-tab chip — same look as the Result N tabs so the
@@ -433,7 +424,7 @@ struct EditorTabView: View {
             document.pane.subTab = tab
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: icon).font(.caption2)
+                Image(systemName: icon).font(.caption2).accessibilityHidden(true)
                     .foregroundStyle(selected ? Color.accentColor : .secondary)
                 Text(label).font(.caption).lineLimit(1)
             }
@@ -445,6 +436,7 @@ struct EditorTabView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// Data | Info toggle plus the grid actions, contextual to a result tab.
@@ -459,7 +451,7 @@ struct EditorTabView: View {
                     Button { result.editing.addInsertRow() } label: {
                         Image(systemName: "plus.rectangle.on.rectangle")
                     }
-                    .buttonStyle(.iconAction).help(L("Add Row"))
+                    .buttonStyle(.iconAction).iconName(L("Add Row"))
                     .disabled(result.buffer.isAppending)
                 }
                 if planTree(for: result) != nil {
@@ -467,12 +459,12 @@ struct EditorTabView: View {
                         Image(systemName: document.pane.showsPlanGrid ? "arrow.triangle.branch" : "tablecells")
                     }
                     .buttonStyle(.iconAction)
-                    .help(document.pane.showsPlanGrid ? L("Show Plan Tree") : L("Show Grid"))
+                    .iconName(document.pane.showsPlanGrid ? L("Show Plan Tree") : L("Show Grid"))
                 }
                 Button { showExport = true } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
-                .buttonStyle(.iconAction).help(L("Export…"))
+                .buttonStyle(.iconAction).iconName(L("Export…"))
                 .disabled(result.buffer.rowCount == 0)
                 .sheet(isPresented: $showExport) {
                     ExportSheet(source: result.exportSource(session: session, sheetName: document.title))
@@ -480,7 +472,7 @@ struct EditorTabView: View {
                 Button { showVisualize = true } label: {
                     Image(systemName: "chart.bar")
                 }
-                .buttonStyle(.iconAction).help(L("Visualize Result"))
+                .buttonStyle(.iconAction).iconName(L("Visualize Result"))
                 .disabled(result.buffer.rowCount == 0)
                 .sheet(isPresented: $showVisualize) {
                     VisualizeResultView(
@@ -500,6 +492,8 @@ struct EditorTabView: View {
             }
         }
     }
+
+    private var failedQuery: FailedQuery? { document.failedQuery(on: session, objects: objects, catalog: catalog) }
 
     private var goToError: (() -> Void)? {
         document.errorMark == nil ? nil : { goToErrorRequestID += 1 }
@@ -523,7 +517,7 @@ struct EditorTabView: View {
                         QueryErrorView(
                             failure: failure, place: document.failurePlace, goToPlace: goToError,
                             notes: document.failureNotes(driver: session?.config.driver),
-                            statement: (failed.sql, session?.config.driver, session?.driverDisplayName)
+                            statement: (failed.sql, session?.config.driver, session?.driverDisplayName), query: failedQuery
                         )
                     }
                 }
@@ -544,7 +538,8 @@ struct EditorTabView: View {
         if let plan = result.plan {
             PlanResultView(
                 plan: plan, buffer: result.buffer, failurePlace: document.failurePlace, goToFailure: goToError,
-                failureNotes: document.failureNotes(driver: session?.config.driver), showsOriginal: document.pane.showsPlanGrid,
+                failureNotes: document.failureNotes(driver: session?.config.driver), failedQuery: failedQuery,
+                showsOriginal: document.pane.showsPlanGrid,
                 onStop: { document.stop() }, onChangeLimit: { document.reviewMeasurementAgain() }
             )
         } else if document.pane.subTab == .info {
@@ -556,6 +551,7 @@ struct EditorTabView: View {
                 DataGridView(
                     buffer: result.buffer,
                     isEditable: result.editing.canInsert,
+                    staging: result.editing.staging,
                     overlay: { row, column in result.editing.displayValue(row: row, column: column) },
                     isRowDeleted: { row in result.editing.isRowDeleted(row) },
                     onEdit: { row, column, text in
@@ -577,29 +573,23 @@ struct EditorTabView: View {
                     onCopy: { rows, format in
                         GridCopy.copy(
                             format: format, buffer: result.buffer,
-                            rowIndexes: rows, tableRef: nil, dialect: nil
+                            rowIndexes: rows, tableRef: nil, dialect: nil, in: result.editing.staging
                         )
                     },
-                    appendedRowCount: result.editing.insertedRows.count,
+                    appendedRowCount: result.editing.staging.newRows.count,
                     onViewCell: { viewerTarget = $0 }
                 )
                 .inspectingRows(isOpen: $isRowInspectorOpen)
                 .id(result.id)
-                .sheet(item: $viewerTarget) { target in
-                    CellViewerSheet(
-                        value: target.value, columnName: target.columnName,
-                        editable: false, onSave: nil
-                    )
-                }
+                .sheet(item: $viewerTarget) { result.editing.viewer(of: $0) }
                 BufferStatusBar(
                     buffer: result.buffer,
-                    showsProductionBadge: isProduction,
                     pendingCount: result.editing.pendingCount,
                     isApplying: result.editing.isApplying,
                     applyError: result.editing.editError ?? result.editing.applyError,
                     readOnlyReason: result.editing.readOnlyReason,
                     canEdit: result.editing.canEdit,
-                    onDiscard: { result.editing.discard() },
+                    onDiscard: { GridEditStaging.endAnyCellEditing(in: NSApp.keyWindow) { result.editing.discard() } },
                     onReview: {
                         guard let session else { return }
                         result.editing.staging.endCellEditing(in: NSApp.keyWindow) {
@@ -624,7 +614,7 @@ struct EditorTabView: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(document.results.enumerated()), id: \.element.id) { index, result in
                     HStack(alignment: .top, spacing: 8) {
-                        statusDot(result.buffer)
+                        StatusSymbol(mark: StatusMark(result.buffer))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: "[\(index + 1)] \(result.label(driver: session?.config.driver))")
                                 .font(.system(.caption, design: .monospaced))
@@ -634,7 +624,7 @@ struct EditorTabView: View {
                             Text(Self.messageLine(result))
                                 .font(.caption)
                                 .textSelection(.enabled)
-                                .foregroundStyle(isFailure ? .red : .primary)
+                                .foregroundStyle(isFailure ? StatusMark.failed.color : .primary)
                                 .lineLimit(isFailure ? 3 : nil)
                             if isFailure {
                                 Button(L("Show the error")) { document.pane.selected = .error(result.id) }
@@ -744,16 +734,6 @@ struct EditorTabView: View {
                   .lowercased().hasPrefix("explain")
         else { return nil }
         return ExplainTreeParser.parse(columns: result.buffer.columns, rows: result.buffer.rows)
-    }
-
-    private func statusDot(_ buffer: ResultBuffer) -> some View {
-        let color: Color = switch buffer.state {
-        case .running: .blue
-        case .complete: .green
-        case .cancelled: .orange
-        case .failed: .red
-        }
-        return Circle().fill(color).frame(width: 6, height: 6)
     }
 
     /// Query execution rule: a non-empty selection runs only the

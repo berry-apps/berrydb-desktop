@@ -194,6 +194,28 @@ struct AppleIntelligenceAccessTests {
         }
     }
 
+    /// Nothing is sent, so the message does not say that the values were.
+    @Test func aQuestionAboutAnErrorGoesNowhereWithoutCloudAccess() async throws {
+        try await withCleanGrant {
+            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            try await withOnDeviceToggle(false) {
+                let controller = try await makeBoundController()
+                #expect(controller.sendRoute == .noCloudAccess)
+                let failure = QueryFailure(message: "no such column: nmae")
+                let query = FailedQuery(
+                    id: 1, tab: EditorDocument(title: "One"), statement: "SELECT nmae, 'Ann'", language: .sql(.sqlite), engine: "SQLite",
+                    failure: failure, names: { ([], []) }
+                )
+                let place = try #require(controller.destination()), question = await query.question()
+                await controller.ask(.explain, about: query, question: question, includingValues: true, to: place)
+
+                let text = try #require(await question.content(.explain)?.text)
+                #expect(controller.transcript.map(\.text) == [text, LicenseWording.noCloudAccessInPanel()])
+                #expect(controller.fix == nil)
+            }
+        }
+    }
+
     @Test func reenablingTheToggleRestoresSending() async throws {
         try await withCleanGrant {
             AppleIntelligenceAccess.grant(email: "dev@example.com")

@@ -18,6 +18,8 @@ public actor SchemaCatalog {
     /// `listedDatabase` of the first list, before the user ran anything: the
     /// profile's own database.
     private var profileDatabase: String??
+    /// Whether the last list was of the profile's own database.
+    public var listsProfileDatabase: Bool { listedDatabase == (profileDatabase ?? listedDatabase) }
     /// Digital Twin seed: every refresh feeds the snapshot sink.
     private let snapshotSink: (any SchemaSnapshotSink)?
 
@@ -28,6 +30,7 @@ public actor SchemaCatalog {
 
     /// The engine the metadata is read from.
     public nonisolated var driver: DriverID? { session.config.driver }
+    package nonisolated var isReadOnly: Bool { session.protection.isReadOnly }
 
     public func objects(forceRefresh: Bool = false) async throws -> [SchemaObject] {
         if !forceRefresh, let cachedObjects {
@@ -36,11 +39,10 @@ public actor SchemaCatalog {
         let (objects, database) = try await list()
         cachedObjects = objects
         listedDatabase = database
-        let profileDatabase = profileDatabase ?? database
-        self.profileDatabase = .some(profileDatabase)
+        profileDatabase = .some(profileDatabase ?? database)
         // A profile's snapshots are compared with each other, so another
         // database's objects would read as a change of the whole schema.
-        if database == profileDatabase {
+        if listsProfileDatabase {
             snapshotSink?.recordSnapshot(profileID: session.profileID, objects: objects)
         }
         return objects
@@ -135,6 +137,38 @@ public actor SchemaCatalog {
         try await read(table.catalog) {
             try await ($0 as? any SchemaDumping)?.insertRules(for: table) ?? TableInsertRules()
         }
+    }
+
+    /// How the values of each column are entered, by the column's name in
+    /// lower case. Where the types behind the names cannot be read, a column
+    /// follows the name of its type, and `isComplete` is false.
+    public func columnInputs(of detail: TableDetail) async throws -> (byName: [String: ColumnInput], isComplete: Bool) {
+        let driver = driver
+        var types: [String: ColumnValueType] = [:]
+        var isComplete = true
+        // SQL Server's catalog names no type with its precision.
+        if driver == .sqlserver || (driver == .postgres && detail.columns.contains { CellInput.needsValueType($0.declaredType) }) {
+            do {
+                types = try await read(detail.ref.catalog) {
+                    try await ($0 as? any ValueTypeReading)?.valueTypes(in: detail.ref) ?? [:]
+                }
+            } catch {
+                // These two say nothing about the types: the caller reads
+                // the table again.
+                switch error as? DriverError {
+                case .databaseChanged, .cancelled: throw error
+                default: isComplete = false
+                }
+            }
+        }
+        let inputs = detail.columns.map { column in
+            let type = types[column.name]
+            let input = ColumnInput(
+                catalogType: type?.name ?? column.declaredType, driver: driver, values: type?.labels, isNullable: column.isNullable
+            )
+            return (column.name.lowercased(), input)
+        }
+        return (Dictionary(inputs) { first, _ in first }, isComplete)
     }
 
     private func read<Value: Sendable>(

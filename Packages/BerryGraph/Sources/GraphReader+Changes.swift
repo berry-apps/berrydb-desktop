@@ -111,8 +111,11 @@ extension GraphReader {
     /// nil once this change has no further entry, whatever later changes
     /// hold, so a reader that shows one change never reads into the next. A
     /// change the gate of `changes` hides, or one that does not exist, has no
-    /// entries.
-    public func changes(profileID: UUID, of changeID: Int64, from cursor: String?, limit: Int) throws -> ChangePage {
+    /// entries. With `object`, only the entries of that table or view are
+    /// read; a cursor goes on for the same object it came from.
+    public func changes(
+        profileID: UUID, of changeID: Int64, only object: SchemaObjectKey? = nil, from cursor: String?, limit: Int
+    ) throws -> ChangePage {
         var place: ChangeCursor.Place?
         if let cursor {
             guard case let .position(position) = try ChangeCursor(parsing: cursor), position.changeID == changeID else {
@@ -128,17 +131,30 @@ extension GraphReader {
             profileID: profileID, afterID: changeID - 1, since: nil, through: checkedAt, limit: 1
         ).first
         guard let change, change.id == changeID else { return ChangePage(entries: [], nextSince: nil, checkedAt: checkedAt) }
-        let found = try slots(of: change, id: changeID, profileID: profileID, from: place, limit: pageSize + 1)
+        let found = try slots(of: change, id: changeID, profileID: profileID, only: object, from: place, limit: pageSize + 1)
         let nextSince = found.count > pageSize ? ChangeCursor.text(of: found[pageSize].position) : nil
         return ChangePage(entries: try entries(for: found.prefix(pageSize)), nextSince: nextSince, checkedAt: checkedAt)
     }
 
     /// The change rows of the profile, newest first, under the same gate as
     /// `changes`: only those written at or before the last check, so a pass
-    /// still running, whose change can still grow, is not listed yet.
-    public func changeMarks(profileID: UUID) throws -> [SchemaChangeRecord] {
+    /// still running, whose change can still grow, is not listed yet. With
+    /// `object`, only those that touched that table or view, each with the
+    /// counts of what it did to it.
+    public func changeMarks(profileID: UUID, of object: SchemaObjectKey? = nil) throws -> [SchemaChangeRecord] {
         guard let checkedAt = try state(profileID: profileID).checkedAt else { return [] }
-        return try store.schemaChangeMarks(profileID: profileID).filter { $0.at <= checkedAt }
+        let marks: [SchemaChangeRecord]
+        if let object {
+            marks = try store.schemaChangeMarks(profileID: profileID, of: object)
+        } else {
+            marks = try store.schemaChangeMarks(profileID: profileID)
+        }
+        return marks.filter { $0.at <= checkedAt }
+    }
+
+    /// Every table and view that the kept history names, by name.
+    public func recordedObjects(profileID: UUID) throws -> [SchemaObjectKey] {
+        try store.recordedSchemaObjects(profileID: profileID)
     }
 
     /// What was recorded about `tables` after `from` and up to `through`, in
@@ -187,7 +203,8 @@ extension GraphReader {
     /// entries. A place whose entry no longer exists is found again by the
     /// number of entries of its side before it.
     private func slots(
-        of change: SchemaChangeRecord, id: Int64, profileID: UUID, from place: ChangeCursor.Place?, limit: Int
+        of change: SchemaChangeRecord, id: Int64, profileID: UUID, only object: SchemaObjectKey? = nil, from place: ChangeCursor.Place?,
+        limit: Int
     ) throws -> [Slot] {
         var slots: [Slot] = []
         var relationsFrom: (SchemaRelationChangePosition?, offset: Int) = (nil, 0)
@@ -198,14 +215,15 @@ extension GraphReader {
             )
         case let .object(row, introduced, offset)?:
             let from = try store.schemaObjectChangePosition(profileID: profileID, changeID: id, id: row, introduced: introduced)
-            slots = try objectSlots(of: change, id: id, profileID: profileID, from: from, offset: offset, limit: limit)
+            slots = try objectSlots(of: change, id: id, profileID: profileID, only: object, from: from, offset: offset, limit: limit)
         case nil:
-            slots = try objectSlots(of: change, id: id, profileID: profileID, from: nil, offset: 0, limit: limit)
+            slots = try objectSlots(of: change, id: id, profileID: profileID, only: object, from: nil, offset: 0, limit: limit)
         }
-        guard slots.count < limit else { return slots }
+        // A view has no foreign keys, whatever a table of its name has.
+        guard slots.count < limit, object == nil || object?.kind == "table" else { return slots }
         let (from, offset) = relationsFrom
         let relations = try store.schemaRelationChangeEntries(
-            profileID: profileID, changeID: id, from: from, skipping: from == nil ? offset : 0, limit: limit - slots.count
+            profileID: profileID, changeID: id, of: object, from: from, skipping: from == nil ? offset : 0, limit: limit - slots.count
         )
         return slots + relations.enumerated().map { index, relation in
             Slot(
@@ -224,10 +242,11 @@ extension GraphReader {
     /// entries in, or from the start skipping `offset` entries when `from`
     /// is nil.
     private func objectSlots(
-        of change: SchemaChangeRecord, id: Int64, profileID: UUID, from: SchemaObjectChangePosition?, offset: Int, limit: Int
+        of change: SchemaChangeRecord, id: Int64, profileID: UUID, only object: SchemaObjectKey?, from: SchemaObjectChangePosition?, offset: Int,
+        limit: Int
     ) throws -> [Slot] {
         let objects = try store.schemaObjectChangeEntries(
-            profileID: profileID, changeID: id, from: from, skipping: from == nil ? offset : 0, limit: limit
+            profileID: profileID, changeID: id, of: object, from: from, skipping: from == nil ? offset : 0, limit: limit
         )
         return objects.enumerated().map { index, object in
             let position = object.position

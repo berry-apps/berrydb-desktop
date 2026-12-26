@@ -97,14 +97,37 @@ struct TimeMachineTests {
         #expect(first.entries.map(\.name) == ["customer", "import_run"])
         #expect(first.entries.allSatisfy { $0.kind == .added })
 
+        // From the table in the object list, its own changes only.
+        let table = try #require(vm.objects.first { $0.name == "import_run" })
+        vm.openSchemaHistory(of: table)
+        let object = try #require(vm.timelineObject)
+        #expect(vm.activeTab?.id == "tool:timeline")
+        #expect(object == groups[2].id)
+        #expect(try await vm.timelineSnapshots(of: object).map(\.id) == marks.map(\.id))
+        #expect(try await vm.timelineEntries(of: try #require(marks[0].id), only: object, from: nil).entries.map(\.kind) == [.relationAdded])
+        #expect(try await vm.recordedObjects().map(\.name) == ["customer", "customer_names", "import_run"])
+        // The line above the object list counted the changes of all tables.
+        vm.openSchemaHistory(at: try #require(marks[1].id))
+        #expect(vm.timelineObject == nil)
+        // The button goes back to the tab as it was; a new tab starts whole.
+        vm.openSchemaHistory(of: table)
+        vm.openTool(.timeline)
+        #expect(vm.timelineObject == object)
+        vm.closeTab(id: "tool:timeline")
+        vm.openTool(.timeline)
+        #expect(vm.timelineObject == nil)
+        vm.openSchemaHistory(of: table)
+
         #expect(vm.listedObject(groups[0].id)?.name == "customer")
         #expect(vm.listedObject(groups[1].id)?.kind == .view)
         vm.disconnect()
+        #expect(vm.timelineObject == nil)
     }
 
     @Test func noSnapshotsWithoutHarvest() async throws {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
         #expect(try await vm.timelineSnapshots().isEmpty)
         #expect(try await vm.timelineEntries(of: 1, from: nil).entries.isEmpty)
+        #expect(try await vm.recordedObjects().isEmpty)
     }
 }

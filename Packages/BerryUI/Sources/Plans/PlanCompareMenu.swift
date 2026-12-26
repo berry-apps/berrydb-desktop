@@ -21,6 +21,20 @@ struct PlanCompareMenu: View {
             if case .saved(let record) = shown.place { record.id != save.id } else { true }
         }
         let open = library.openPlans().filter { $0.id != shownID && $0.plan.engine.driver == shown.plan.engine.driver }
+        // With no room for the words the menu shows its symbol.
+        ViewThatFits(in: .horizontal) {
+            menu(others, open).labelStyle(.titleAndIcon)
+            menu(others, open).labelStyle(.iconOnly)
+        }
+        .controlSize(.small)
+        .help(L("Compare this plan with another one, step by step"))
+        .onAppear(perform: look)
+        .onHover { if $0 { look() } }
+        .onChange(of: shown.plan.statement) { look() }
+        .sheet(item: $request) { PlanComparisonView(request: $0, library: library) }
+    }
+
+    private func menu(_ others: [SavedPlanRecord], _ open: [(id: EditorResult.ID, title: String, plan: KeptPlan)]) -> some View {
         Menu {
             Section(L("Saved Plans of This Query")) {
                 if others.isEmpty { Text(L("None saved yet")) }
@@ -45,12 +59,6 @@ struct PlanCompareMenu: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .controlSize(.small)
-        .help(L("Compare this plan with another one, step by step"))
-        .onAppear(perform: look)
-        .onHover { if $0 { look() } }
-        .onChange(of: shown.plan.statement) { look() }
-        .sheet(item: $request) { PlanComparisonView(request: $0, library: library) }
     }
 
     private func look() { saves = library.saves(of: shown.plan) }

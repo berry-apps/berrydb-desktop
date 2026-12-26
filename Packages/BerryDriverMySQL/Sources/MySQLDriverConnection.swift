@@ -232,9 +232,14 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// The current database, so that a result can say where it was read
     /// without a round trip for each statement.
     private var current: CurrentDatabase { didSet { announce() } }
+    /// The user has a transaction open. Kept only for read-only mode.
+    private var holdsTransaction = false
     private nonisolated let announced = OSAllocatedUnfairLock<String?>(initialState: nil)
     /// Whether names that differ in case are one database, once read.
     private var ignoresDatabaseCase: Bool?
+
+    /// What this connection puts in front of each statement (`comment(for:)`).
+    private nonisolated let comment: String
 
     static let batchSize = 500
     /// A batch ends early once its cells hold this many bytes, so that a few
@@ -257,6 +262,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         config: ConnectionConfig, connectTimeout: Duration = connectTimeout, on loop: (any EventLoop)? = nil
     ) async throws {
         self.config = config
+        self.comment = Self.comment(for: config)
         self.current = .known(config.database.flatMap { $0.isEmpty ? nil : $0 })
         self.cancelBox = MySQLCancelBox(config: config)
         let connection = try await Self.makeRawConnection(config, within: connectTimeout, on: loop)
@@ -265,6 +271,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         await Self.shareLoop(connection, gate: readGate)
         await refreshConnectionID()
         announce()
+        guard config.isReadOnly else { return }
+        do {
+            try await requireReadOnlyMode()
+        } catch {
+            await close()
+            throw error
+        }
     }
 
     /// Connections, and the SSH tunnel, share the event loops of one group,
@@ -718,6 +731,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         // The check of the database is part of the statement for a cancel:
         // Stop pressed during it must keep the statement from being sent.
         cancelBox.started(by: statementTurn)
+        var isAlone = false
         do {
             let lead = Self.leadingWord(of: statement)
             if let database {
@@ -731,11 +745,14 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                 }
             }
             if Self.mayChangeDatabase(statement) { current = .unknown }
+            isAlone = try await enterReadOnlyMode(for: statement)
             var stats = try await stream(
                 bounded(statement), owner: statementTurn, clock: clock, started: started, into: writer
             )
             if lead == "EXPLAIN", statement.uppercased().contains("ANALYZE") { try await requireWholeRun(of: statementTurn) }
             await cancelBox.ended(by: statementTurn)
+            holdsTransaction = TransactionDialect.mysql.boundary(statement).map { $0 == .opens } ?? holdsTransaction
+            if isAlone { _ = try? await connection.simpleQuery("COMMIT").get() }
             let database = Self.reads.contains(lead) || lead == "USE" ? await databaseOfLastStatement() : nil
             if lead != "USE" { stats.database = database }
             writer.yield(.complete(stats))
@@ -743,7 +760,50 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         } catch {
             let isOwnStop = isLimitedByApp || isCancelled(statementTurn)
             await cancelBox.ended(by: statementTurn)
+            if isAlone { _ = try? await connection.simpleQuery("ROLLBACK").get() }
             writer.finish(throwing: Self.mapError(error, isOwnStop: isOwnStop))
+        }
+    }
+
+    /// In read-only mode, makes the session read-only again and opens a
+    /// read-only transaction for `statement` alone, unless the user has one
+    /// open or `statement` is about transactions. True when it opened one.
+    ///
+    /// The session's mode decides about a transaction the user starts and is
+    /// set each time, since a stored function can change it. The transaction
+    /// is for that function itself: what it changes of the session counts
+    /// only for later transactions
+    /// (https://dev.mysql.com/doc/refman/8.4/en/set-transaction.html). SET
+    /// gets none, because SET TRANSACTION fails inside one.
+    private func enterReadOnlyMode(for statement: String) async throws -> Bool {
+        guard config.isReadOnly else { return false }
+        let isAlone = !holdsTransaction && !TransactionDialect.mysql.isTransactionControl(statement)
+            && Self.leadingWord(of: statement) != "SET"
+        do {
+            for control in isAlone ? Self.readOnlyPreamble : Array(Self.readOnlyPreamble.prefix(1)) {
+                _ = try await connection.simpleQuery(control).get()
+            }
+        } catch {
+            throw DriverError.readOnlySetupFailure(Self.mapError(error))
+        }
+        return isAlone
+    }
+
+    /// Sets the read-only mode of the session and reads it back. Servers
+    /// before MySQL 5.7.20 and MariaDB 11.1.1 know the variable only as
+    /// `tx_read_only`, and MySQL 8.0.3 removed that name
+    /// (https://dev.mysql.com/doc/refman/5.7/en/server-system-variables.html#sysvar_transaction_read_only,
+    /// https://mariadb.com/kb/en/server-system-variables/#transaction_read_only).
+    private func requireReadOnlyMode() async throws {
+        do {
+            _ = try await textQuery(Self.readOnlyPreamble[0])
+            var mode = try? await textQuery("SELECT @@SESSION.transaction_read_only")
+            if mode == nil { mode = try await textQuery("SELECT @@SESSION.tx_read_only") }
+            guard mode?.first?.first?.displayString == "1" else {
+                throw DriverError.readOnlyUnavailable("transaction_read_only did not read back as on")
+            }
+        } catch {
+            throw DriverError.readOnlySetupFailure(Self.mapError(error))
         }
     }
 
@@ -784,13 +844,14 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// The caller records the statement of `owner` as running before, so a
     /// cancel for it is sent, and as ended after.
     private func stream(
-        _ sql: String,
+        _ statement: String,
         binds: [MySQLData] = [],
         owner: StatementTurn,
         clock: ContinuousClock,
         started: ContinuousClock.Instant,
         into writer: PacedWriter<Written>
     ) async throws -> QueryStats {
+        let sql = comment + statement
         try await MySQLLongPackets.requireAccepted(sql, binds: binds, on: connection)
         await beforeStatement?(sql)
         let (loop, readGate) = (loop, readGate)
@@ -917,7 +978,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                let value = buffer.readString(length: buffer.readableBytes) {
                 return .decimal(value)
             }
+        case .time:
+            if let text = timeText(from: data) { return .text(text) }
         case .date:
+            if let text = plainText(from: data) { return .text(text) }
             if let time = data.time {
                 var components = DateComponents()
                 components.year = time.year.map(Int.init)
@@ -926,6 +990,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                 return .date(components)
             }
         case .datetime, .timestamp, .timestamp2, .datetime2:
+            if let text = textWithZeroDate(from: data) { return .text(text) }
             if let date = data.date {
                 return .timestamp(date, hasTimezone: data.type == .timestamp || data.type == .timestamp2)
             }
@@ -956,6 +1021,44 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             return .unknown(raw: Data(bytes), typeName: String(describing: data.type))
         }
         return .null
+    }
+
+    /// The text of a value that came in the text protocol.
+    private static func plainText(from data: MySQLData) -> String? {
+        guard data.format == .text, let buffer = data.buffer else { return nil }
+        return buffer.getString(at: buffer.readerIndex, length: buffer.readableBytes)
+    }
+
+    /// A `TIME` runs from -838:59:59 to 838:59:59 and is no time of day
+    /// (https://dev.mysql.com/doc/refman/8.4/en/time.html). The binary protocol
+    /// sends the sign, the days, the hours, minutes and seconds, and the
+    /// microseconds when there are any
+    /// (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_binary_resultset.html).
+    private static func timeText(from data: MySQLData) -> String? {
+        if let text = plainText(from: data) { return text }
+        guard var bytes = data.buffer else { return nil }
+        if bytes.readableBytes == 0 { return "00:00:00" }
+        guard let sign = bytes.readInteger(as: UInt8.self), let days = bytes.readInteger(endianness: .little, as: UInt32.self),
+              let hours = bytes.readInteger(as: UInt8.self), let minutes = bytes.readInteger(as: UInt8.self),
+              let seconds = bytes.readInteger(as: UInt8.self)
+        else { return nil }
+        let text = String(format: "%@%02d:%02d:%02d", sign == 1 ? "-" : "", Int(days) * 24 + Int(hours), Int(minutes), Int(seconds))
+        guard let fraction = bytes.readInteger(endianness: .little, as: UInt32.self), fraction > 0 else { return text }
+        return text + (fraction % 1000 == 0 ? String(format: ".%03d", fraction / 1000) : String(format: ".%06d", fraction))
+    }
+
+    /// The text of a `DATETIME` or `TIMESTAMP` whose year, month or day is 0,
+    /// which is no day of a calendar. A `Date` made of it would be another day.
+    private static func textWithZeroDate(from data: MySQLData) -> String? {
+        if let text = plainText(from: data) {
+            return text.hasPrefix("0000") || text.contains("-00") ? text : nil
+        }
+        guard let time = data.time else { return nil }
+        let (year, month, day) = (time.year ?? 0, time.month ?? 0, time.day ?? 0)
+        guard year == 0 || month == 0 || day == 0 else { return nil }
+        let clock = String(format: "%02d:%02d:%02d", time.hour ?? 0, time.minute ?? 0, time.second ?? 0)
+        let fraction = time.microsecond.map { $0 > 0 ? String(format: ".%06d", $0) : "" } ?? ""
+        return String(format: "%04d-%02d-%02d ", year, month, day) + clock + fraction
     }
 
     /// Server errors that end a statement because it was stopped: 1317 ER_QUERY_INTERRUPTED, raised by KILL QUERY on
@@ -1401,8 +1504,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         )
     }
 
-    private func textQuery(_ sql: String) async throws -> [[BerryValue]] {
+    private func textQuery(_ statement: String) async throws -> [[BerryValue]] {
         guard !isClosed else { throw DriverError.notConnected }
+        let sql = comment + statement
         do {
             try await MySQLLongPackets.requireAccepted(sql, on: connection)
             let rows = try await connection.simpleQuery(sql).get()
@@ -1447,6 +1551,19 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     }
 
     // MARK: - Settings for one statement
+
+    /// The process list has no column for a client's name, so the statements
+    /// of a side connection carry it in a comment. It is added to the text as
+    /// it is sent, behind every look at how a statement starts, and holds no
+    /// line break, so the line an error names stays the same. The connection
+    /// the user's statements run on adds nothing. Only plain characters of
+    /// the name are kept: `*/` would end the comment, and one that begins
+    /// with `!` is run (https://dev.mysql.com/doc/refman/8.4/en/comments.html).
+    static func comment(for config: ConnectionConfig) -> String {
+        guard let name = config.applicationName, name != ConnectionConfig.mainApplicationName else { return "" }
+        let plain = name.filter { $0.isASCII && ($0.isLetter || $0.isNumber || " ()-".contains($0)) }
+        return "/* \(plain) */ "
+    }
 
     /// How a server sets a variable for one statement.
     enum PerStatementForm: Equatable {

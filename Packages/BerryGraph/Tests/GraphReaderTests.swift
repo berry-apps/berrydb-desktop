@@ -437,6 +437,95 @@ struct GraphReaderTests {
         #expect(try reader.changes(profileID: profile, of: 9_999, from: nil, limit: 3).entries.isEmpty)
     }
 
+    /// One table's or view's part of the history: the changes that touched
+    /// it, counted for it alone, and its entries in each.
+    @Test func theHistoryOfOneObjectLeavesTheOthersOut() throws {
+        let reader = GraphReader(store: try storeWithHistory())
+        let ids = try reader.changeMarks(profileID: profile).compactMap(\.id)
+        try #require(ids.count == 3)
+        func marks(_ name: String, _ kind: String = "table", in database: String? = "shop") throws -> [SchemaChangeRecord] {
+            try reader.changeMarks(profileID: profile, of: SchemaObjectKey(database: database, name: name, kind: kind))
+        }
+        func counts(_ marks: [SchemaChangeRecord]) -> [[Int]] {
+            marks.map { [$0.added, $0.changed, $0.removed, $0.relationsAdded, $0.relationsRemoved] }
+        }
+
+        #expect(try marks("orders").map(\.id) == ids)
+        #expect(try counts(marks("orders")) == [[0, 0, 0, 0, 1], [0, 1, 0, 0, 0], [1, 0, 0, 1, 0]])
+        // A key belongs to the table that holds it, not to the one it leads to.
+        #expect(try counts(marks("customers")) == [[1, 0, 0, 0, 0]])
+        #expect(try counts(marks("recent_orders", "view")) == [[0, 0, 1, 0, 0], [1, 0, 0, 0, 0]])
+        #expect(try marks("recent_orders").isEmpty && marks("orders", in: nil).isEmpty && marks("orders", in: "archive").isEmpty)
+
+        let orders = SchemaObjectKey(database: "shop", name: "orders", kind: "table")
+        let first = try reader.changes(profileID: profile, of: ids[2], only: orders, from: nil, limit: 1)
+        #expect(first.entries.map(\.kind) == [.added])
+        let second = try reader.changes(profileID: profile, of: ids[2], only: orders, from: first.nextSince, limit: 1)
+        #expect(second.entries.map(\.kind) == [.relationAdded])
+        #expect(second.nextSince == nil)
+        let changed = try reader.changes(profileID: profile, of: ids[1], only: orders, from: nil, limit: 50)
+        #expect(changed.entries.first?.diff?.columnsAdded == ["note"])
+        // The last change removed the view, and the key that `orders` holds.
+        let removed = try reader.changes(profileID: profile, of: ids[0], only: orders, from: nil, limit: 50)
+        #expect(removed.entries.map(\.kind) == [.relationRemoved])
+        let customers = SchemaObjectKey(database: "shop", name: "customers", kind: "table")
+        #expect(try reader.changes(profileID: profile, of: ids[0], only: customers, from: nil, limit: 50).entries.isEmpty)
+        let view = SchemaObjectKey(database: "shop", name: "recent_orders", kind: "view")
+        #expect(try reader.changes(profileID: profile, of: ids[0], only: view, from: nil, limit: 50).entries.map(\.kind) == [.removed])
+        #expect(try reader.changes(profileID: profile, of: ids[1], only: view, from: nil, limit: 50).entries.isEmpty)
+    }
+
+    /// Also when a page starts between two of its keys, and when the entry
+    /// the page starts at is no longer kept.
+    @Test func tablesOfOneNameInTwoSchemasHaveAHistoryEach() throws {
+        let store = try BerryStore(path: ":memory:")
+        let schemas = ["archive", "shop"]
+        let relations = schemas.flatMap { schema in
+            ["a_id", "b_id", "c_id"].map {
+                SchemaListedRelation(srcDatabase: schema, srcName: "orders", srcColumn: $0,
+                                     dstDatabase: schema, dstName: "customers", dstColumn: "id", constraintName: nil)
+            }
+        }
+        _ = try store.applySchemaListing(profileID: profile, objects: schemas.flatMap { schema in
+            ["customers", "orders"].map { SchemaListedObject(database: schema, name: $0, kind: "table", fingerprint: nil) }
+        }, relations: relations, now: t1)
+        try store.updateSchemaGraphState(profileID: profile) { $0.lastCheckedAt = t1 }
+        let reader = GraphReader(store: store)
+        let change = try #require(try reader.changeMarks(profileID: profile).first?.id)
+
+        for schema in schemas {
+            let orders = SchemaObjectKey(database: schema, name: "orders", kind: "table")
+            var (entries, cursor): ([GraphReader.ChangeEntry], String?) = ([], nil)
+            repeat {
+                let page = try reader.changes(profileID: profile, of: change, only: orders, from: cursor, limit: 1)
+                #expect(page.entries.count == 1)
+                entries += page.entries
+                cursor = page.nextSince
+            } while cursor != nil
+            #expect(entries.map(\.kind) == [.added, .relationAdded, .relationAdded, .relationAdded])
+            #expect(entries.allSatisfy { $0.database == schema && $0.name == "orders" })
+        }
+
+        let shop = SchemaObjectKey(database: "shop", name: "orders", kind: "table")
+        let page = try reader.changes(profileID: profile, of: change, only: shop, from: nil, limit: 2)
+        let next = try #require(page.nextSince)
+        try store.write { try $0.execute(sql: "DELETE FROM schema_relation WHERE srcDatabase = 'shop' AND srcColumn = 'b_id'") }
+        let rest = try reader.changes(profileID: profile, of: change, only: shop, from: next, limit: 2)
+        #expect(rest.entries.map(\.relation) == ["shop.orders.c_id -> shop.customers.id"])
+    }
+
+    /// The names to choose from are those of the history, so a table that was
+    /// removed is among them.
+    @Test func removedObjectsAreAmongTheRecordedOnes() throws {
+        let reader = GraphReader(store: try storeWithHistory())
+        #expect(try reader.recordedObjects(profileID: profile) == [
+            SchemaObjectKey(database: "shop", name: "customers", kind: "table"),
+            SchemaObjectKey(database: "shop", name: "orders", kind: "table"),
+            SchemaObjectKey(database: "shop", name: "recent_orders", kind: "view"),
+        ])
+        #expect(try reader.recordedObjects(profileID: UUID()).isEmpty)
+    }
+
     /// A first pass records every object under one change; its entries come
     /// back a page at a time instead of in one response.
     @Test func aFirstHarvestIsPagedByEntries() throws {

@@ -683,7 +683,7 @@ public actor LibSQLConnection: TransactionStateReporting {
             case .unsupported(let detail):
                 return .unsupported("\(detail) \(notice)")
             case .notConnected, .passwordMasked, .sshHostKeyChanged, .sshLegacyAlgorithmsRequired, .readOnlyUnavailable,
-                 .databaseChanged, .commitRolledBack, .changeRunning, .transactionUndone:
+                 .databaseChanged, .commitRolledBack, .changeRunning, .transactionUndone, .refusedReadOnly:
                 return .queryFailed(message: "\(driverError.detail) \(notice)", code: nil)
             }
         }

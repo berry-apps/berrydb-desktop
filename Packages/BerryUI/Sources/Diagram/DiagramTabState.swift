@@ -6,20 +6,25 @@ import Observation
 /// Tables that a person asks for, and the one on the diagram they are next to.
 /// Or all that were taken off.
 enum DiagramAddition: Equatable {
-    case tables([TableRef], nextTo: DiagramNodeID)
+    case tables([TableRef], nextTo: DiagramNodeID?)
     case children(of: DiagramNodeID)
     case takenOff
+    /// The tables of a path that are not on the diagram, which had `choice`
+    /// before a path was shown.
+    case path([TableRef], keys: [String], choice: DiagramChoice)
 
     var table: DiagramNodeID? {
         switch self {
-        case .tables(_, let table), .children(let table): table
-        case .takenOff: nil
+        case .tables(_, let table): table
+        case .children(let table): table
+        case .takenOff, .path: nil
         }
     }
 }
 
 /// The tab of a diagram of a table or a schema. It holds what was
-/// read for as long as the tab is open and writes nothing to disk.
+/// read for as long as the tab is open. Only what a person arranged on a kept
+/// diagram is written to disk.
 @MainActor
 @Observable
 public final class DiagramTabState {
@@ -33,7 +38,7 @@ public final class DiagramTabState {
     let exporter: DiagramExporter
     /// The database that was read. The connection can move to another one
     /// while the tab is open.
-    let database: String
+    var database: String
     let driver: DriverID
 
     /// What the canvas shows: the finished diagram, or after a moment the one
@@ -48,11 +53,41 @@ public final class DiagramTabState {
     /// The outcome of the last copy or reload, for a moment.
     private(set) var message: String?
 
-    /// What a person scrolled or zoomed to. Nil before that.
+    /// What a person scrolled or zoomed to. Nil before that. Of a kept
+    /// diagram it is written with the next change, or when the tab is closed.
     @ObservationIgnored var viewport: DiagramViewport?
-    @ObservationIgnored var selection: DiagramTarget?
+    var selection: DiagramTarget? {
+        didSet { if selection != oldValue { finder.follow(selection) } }
+    }
+    let finder = DiagramFinder()
+    /// The chain of keys that is shown between two tables.
+    var path: DiagramShownPath?
+    /// Names in the statement that the diagram was opened from that are none
+    /// of the listed tables.
+    private(set) var unknownNames: [String] = []
+    /// Set to select it on a canvas that is on the screen already.
+    var wanted: DiagramTarget?
     /// The tables whose cards a person opened to all of their columns.
-    @ObservationIgnored private var expanded: Set<DiagramNodeID> = []
+    @ObservationIgnored var expanded: Set<DiagramNodeID> = []
+    /// Set for a diagram that is kept under a name.
+    var keeper: DiagramKeeper?
+    /// Where its tables are, with the last change of a person.
+    @ObservationIgnored var board: DiagramBoard?
+    @ObservationIgnored var known: [String: Set<String>] = [:]
+    @ObservationIgnored var written: KeptDiagram?
+    @ObservationIgnored var writing: Task<Void, Never>?
+    /// All that are open, in every window.
+    static let openTabs = NSHashTable<DiagramTabState>.weakObjects()
+    /// What another window changed while this one was still reading.
+    @ObservationIgnored var missed: DiagramShared?
+    /// Whether what is being laid out was written by another window.
+    @ObservationIgnored var isAdopting = false
+    /// Whether to say that only a kept diagram can be changed. Nil until a
+    /// person has tried, and said once.
+    var keepingHint: Bool?
+    /// The steps to undo, and those that were undone.
+    var done: [DiagramStepBack] = []
+    var undone: [DiagramStepBack] = []
     /// Set to give the keyboard to a canvas that is on the screen already.
     var wantsFocus = false
 
@@ -60,21 +95,27 @@ public final class DiagramTabState {
     /// being read. Most diagrams are there sooner, and a card that comes and
     /// goes before them would only flicker.
     private let patience: Duration
-    private let pasteboard: NSPasteboard
+    let pasteboard: NSPasteboard
+    /// Nil where no queries are logged.
+    let joinReader: @MainActor () -> DiagramJoinReader?
+    /// What it read, for as long as the diagram is not read again.
+    @ObservationIgnored var joins: Task<[DiagramJoin: Int], Never>?
     private let picture: @Sendable (DiagramDrawing) -> Picture
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var arranging: Task<Void, Never>?
     /// What is not on the screen yet, and what to do once it is.
-    @ObservationIgnored private var unshown: (reading: DiagramReading, finish: (DiagramDrawing) -> Void)?
+    @ObservationIgnored private(set) var unshown: (reading: DiagramReading, arrangement: DiagramArrangement?, finish: (DiagramDrawing) -> Void)?
     /// What the last reading was for. Nil when it was for all of the diagram.
     @ObservationIgnored private var addition: DiagramAddition?
     @ObservationIgnored private var copying: Task<Void, Never>?
+    @ObservationIgnored var searching: Task<Void, Never>?
     private var saving: Task<Void, Never>?
     @ObservationIgnored private var announcing: Task<Void, Never>?
 
     init(
         loader: DiagramLoader, database: String, driver: DriverID, patience: Duration = .milliseconds(300),
         pasteboard: NSPasteboard = .general, exporter: DiagramExporter = DiagramExporter(),
+        joinReader: @escaping @MainActor () -> DiagramJoinReader? = { nil },
         picture: @escaping @Sendable (DiagramDrawing) -> Picture = { DiagramTabState.picture(of: $0) }
     ) {
         self.loader = loader
@@ -83,13 +124,14 @@ public final class DiagramTabState {
         self.patience = patience
         self.pasteboard = pasteboard
         self.exporter = exporter
+        self.joinReader = joinReader
         self.picture = picture
         loader.onEnd = { [weak self] in self?.arrange($0) }
     }
 
     var subject: DiagramSubject { loader.subject }
     var isReading: Bool { loader.progress != nil }
-    private var isComplete: Bool { reading != nil && reading?.interruption == nil }
+    var isComplete: Bool { reading != nil && reading?.interruption == nil && keeper?.otherDatabase == nil }
     /// Whether tables can be added and taken off. Not before the last change
     /// is on the screen, or one of the two would be lost.
     var canChange: Bool { isComplete && !isReading && unshown == nil && !hasGroups }
@@ -123,6 +165,14 @@ public final class DiagramTabState {
         load()
     }
 
+    /// Reads the tables of a statement in place of those of another one.
+    func load(_ subject: DiagramSubject, without names: [String]) {
+        unknownNames = names
+        path = nil
+        reading?.choice = DiagramChoice()
+        load(subject)
+    }
+
     /// Reads the diagram with more tables. What a person added is read again
     /// with the rest from then on.
     func add(_ addition: DiagramAddition) {
@@ -134,12 +184,26 @@ public final class DiagramTabState {
 
     private func read(_ addition: DiagramAddition?) {
         guard !isReading else { return }
+        if let other = keeper?.otherDatabase, case .saved(_, let tables, _, _) = subject {
+            var reading = DiagramReading(root: nil, model: DiagramModelBuilder.model(
+                of: tables, details: [], keys: [], unread: .failed(DiagramText.columnsNotRead())
+            ))
+            reading.interruption = .failed(DiagramText.otherDatabase(database, now: other))
+            return arrange(reading)
+        }
         self.addition = addition
+        if addition == nil { joins = nil }
         message = nil
         // With a change that is still being laid out.
-        var choice = (unshown?.reading ?? reading)?.choice ?? DiagramChoice()
+        var choice = choiceLeft ?? (unshown?.reading ?? reading)?.choice ?? DiagramChoice()
         if case .tables(let tables, _)? = addition { choice.add(tables) }
         if addition == .takenOff { choice.putBack() }
+        if case .path(let tables, _, let earlier)? = addition {
+            let likely = choice.likely
+            choice = earlier
+            choice.likely = likely
+            choice.add(tables)
+        }
         let parent: DiagramNodeID? = if case .children(let id)? = addition { id } else { nil }
         let isOpen = isComplete && reading?.tablesToChoose.isEmpty == true
         loader.start(
@@ -179,6 +243,7 @@ public final class DiagramTabState {
             if case .failed(let reason) = interruption {
                 reloadFailure = addition == nil ? DiagramText.notReloaded(reason) : DiagramText.notAdded(reason)
             }
+            adoptMissed()
             return
         }
         // Nothing is on both of a diagram of tables and one of groups.
@@ -191,11 +256,19 @@ public final class DiagramTabState {
             let new = reading.model.tables.map(\.id).filter { !known.contains($0) }
             focus = (new.count == 1 ? new[0] : addition.table).map { .table($0) }
             text = addition.table.flatMap(ref).map { DiagramText.added(new.count, further: reading.furtherChildCount, to: $0.name, on: driver) }
-                ?? DiagramText.putBack(new.count)
+                ?? (addition == .takenOff ? DiagramText.putBack(new.count) : DiagramText.added(new.count, further: 0, to: "", on: driver))
+            if case .path = addition, let path { text = DiagramText.shown(path) }
         }
+        if addition != nil { remember() }
         show(reading, after: earlier, anchor: addition?.table, focus: focus) { [self] drawing in
             endProgress()
             reloadFailure = nil
+            if earlier == nil, let kept = written?.viewport {
+                viewport = kept.moved(by: drawing.offset)
+                return
+            }
+            // Unlike a focus, this waits for a tab that is not in front.
+            if case .path(_, let keys, _)? = addition, drawing.contains(.keys(keys)) { wanted = .keys(keys) }
             // The cards stand elsewhere than on one that was not complete.
             viewport = earlier.flatMap { earlier in viewport.map { drawing.viewport($0, after: earlier) } }
             if earlier != nil, !drawing.cards.isEmpty { announce(text, for: addition == nil ? Self.messageDuration : Self.errorDuration) }
@@ -209,6 +282,8 @@ public final class DiagramTabState {
         // Whoever goes through the tables by keyboard goes on from the next.
         let order = earlier.tablesInOrder
         guard order.count > 1 else { return }
+        remember()
+        board?.remove(table)
         reading.remove(table)
         let index = order.firstIndex(of: table) ?? 0
         let next = index + 1 < order.count ? order[index + 1] : order[max(index - 1, 0)]
@@ -219,28 +294,43 @@ public final class DiagramTabState {
     }
 
     /// Opens the card of a table to all of its columns, or folds it.
-    func toggleColumns(of table: DiagramNodeID) {
+    /// - Parameter column: one to go to on the open card.
+    func toggleColumns(of table: DiagramNodeID, showing column: String? = nil) {
+        remember()
         expanded.formSymmetricDifference([table])
+        let focus = column.map { _ in DiagramTarget.table(table) }
         if let unshown {
-            show(unshown.reading, after: isComplete ? drawing : nil, anchor: table, finish: unshown.finish)
+            show(
+                unshown.reading, after: isComplete ? drawing : nil, anchor: table, focus: focus, column: column,
+                arranging: unshown.arrangement, finish: unshown.finish
+            )
         } else if let reading {
-            show(reading, after: drawing, anchor: table)
+            show(reading, after: drawing, anchor: table, focus: focus, column: column)
         }
     }
 
-    private func show(
+    func show(
         _ reading: DiagramReading, after earlier: DiagramDrawing?, anchor: DiagramNodeID? = nil, focus: DiagramTarget? = nil,
-        finish: @escaping (DiagramDrawing) -> Void = { _ in }
+        column: String? = nil, arranging arrangement: DiagramArrangement? = nil, finish: @escaping (DiagramDrawing) -> Void = { _ in }
     ) {
         arranging?.cancel()
-        unshown = (reading, finish)
+        unshown = (reading, arrangement, finish)
         arranging = Task {
-            guard let drawing = await Self.drawing(of: reading, expanded: expanded, after: earlier, anchor: anchor, focus: focus),
+            guard let reading = await checked(reading),
+                  var drawing = await Self.drawing(
+                      of: reading, expanded: expanded, on: board, arranging: arrangement, after: earlier, anchor: anchor, focus: focus
+                  ),
                   !Task.isCancelled else { return }
+            drawing.focusedColumn = column
             unshown = nil
             finish(drawing)
             self.reading = reading
             self.drawing = drawing
+            // Without its tables it has no lines to be kept.
+            guard isComplete, let board = drawing.board else { return }
+            self.board = board
+            if isAdopting, written?.database == database { adopted() } else { writeSoon() }
+            adoptMissed()
         }
     }
 
@@ -251,18 +341,23 @@ public final class DiagramTabState {
 
     /// Off the main actor. Nil when the task is cancelled.
     private nonisolated static func drawing(
-        of reading: DiagramReading, expanded: Set<DiagramNodeID>, after earlier: DiagramDrawing? = nil, anchor: DiagramNodeID? = nil,
-        focus: DiagramTarget? = nil
+        of reading: DiagramReading, expanded: Set<DiagramNodeID>, on board: DiagramBoard? = nil, arranging arrangement: DiagramArrangement? = nil,
+        after earlier: DiagramDrawing? = nil, anchor: DiagramNodeID? = nil, focus: DiagramTarget? = nil
     ) async -> DiagramDrawing? {
-        try? DiagramDrawing(reading, expanded: expanded, after: earlier, anchor: anchor, focus: focus)
+        try? DiagramDrawing(reading, expanded: expanded, on: board, arranging: arrangement, after: earlier, anchor: anchor, focus: focus)
     }
 
     /// Stops all work of a tab that is closed.
     func cancel() {
+        write()
+        Self.openTabs.remove(self)
+        joins?.cancel()
         loader.cancel()
         waiting?.cancel()
         arranging?.cancel()
         copying?.cancel()
+        searching?.cancel()
+        finder.cancel()
         saving?.cancel()
         announcing?.cancel()
         unshown = nil
@@ -271,7 +366,7 @@ public final class DiagramTabState {
 
     // MARK: Messages
 
-    private func announce(_ text: String, for duration: Duration) {
+    func announce(_ text: String, for duration: Duration) {
         message = text
         NSAccessibility.announce(text)
         announcing?.cancel()
@@ -346,7 +441,7 @@ public final class DiagramTabState {
         }
     }
 
-    // MARK: Saving
+    // MARK: Saving and printing
 
     /// One at a time.
     var canExport: Bool { canCopy && saving == nil }
@@ -359,15 +454,25 @@ public final class DiagramTabState {
         saving = Task {
             defer { saving = nil }
             let contents = await Self.contents(of: drawing, reading, expanded: expanded, selection: selection, from: loader)
-            guard !Task.isCancelled, let file = await exporter.save(contents, named: subject.name) else { return }
+            guard !Task.isCancelled, let file = await exporter.save(contents, named: name) else { return }
             announce(DiagramText.saved(file), for: Self.messageDuration)
+        }
+    }
+
+    /// Prints all of the diagram.
+    func print() {
+        guard canExport, let drawing else { return }
+        let window = DiagramPrint.window
+        saving = Task {
+            defer { saving = nil }
+            await exporter.print(drawing.picture, named: name, on: window)
         }
     }
 
     /// All of the diagram as a picture to be dragged to another app.
     func promise() -> DiagramFilePromise? {
         guard canCopy, let drawing else { return nil }
-        return exporter.promise(of: DiagramFileContent(picture: drawing.picture), named: subject.name)
+        return exporter.promise(of: DiagramFileContent(picture: drawing.picture), named: name)
     }
 
     /// Off the main actor: the tables that are selected are laid out again,
@@ -377,6 +482,16 @@ public final class DiagramTabState {
         from loader: DiagramLoader
     ) async -> [DiagramFileContent] {
         func content(_ reading: DiagramReading, _ drawing: DiagramDrawing, title: String) async -> DiagramFileContent {
+            var content = await file(reading, drawing, title: title)
+            guard !reading.model.guesses.isEmpty else { return content }
+            var declared = reading
+            declared.model.guesses = []
+            if let drawing = await Self.drawing(of: declared, expanded: expanded, on: drawing.board, after: drawing) {
+                content.declared = [await file(declared, drawing, title: title)]
+            }
+            return content
+        }
+        func file(_ reading: DiagramReading, _ drawing: DiagramDrawing, title: String) async -> DiagramFileContent {
             var content = DiagramFileContent(title: title, picture: drawing.picture)
             guard reading.groups.isEmpty else { return content }
             let expanded = expanded.union([reading.root].compactMap { $0 })
@@ -393,7 +508,8 @@ public final class DiagramTabState {
         let tables = part.model.tables
         let first: DiagramNodeID? = switch selection {
         case .table(let id): id
-        case .keys(let ids): part.model.relationships.first { ids.contains($0.id) }?.child
+        case .keys(let ids): part.model.lines.first { ids.contains($0.id) }?.child
+        case .note, .area: nil
         }
         guard tables.count < count, let name = tables.first(where: { $0.id == first })?.ref.name,
               let picture = await Self.drawing(of: part, expanded: expanded) else { return [all] }
@@ -404,7 +520,7 @@ public final class DiagramTabState {
     var summary: String {
         let count = reading?.model.tables.count
         if let count, hasGroups { return DiagramText.summary(ofSchema: subject.name, groupCount: count) }
-        guard case .table(let table) = subject else { return DiagramText.summary(ofSchema: subject.name, tableCount: count) }
+        guard case .table(let table) = subject else { return DiagramText.summary(ofSchema: name, tableCount: count) }
         return DiagramText.summary(of: table.name, neighbourCount: count.map { $0 - 1 + (reading?.omittedTableCount ?? 0) })
     }
 }

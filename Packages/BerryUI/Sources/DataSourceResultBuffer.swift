@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDataSourceKit
 import Foundation
 import Observation
@@ -23,6 +24,11 @@ public final class DataSourceResultBuffer {
     public private(set) var items: [BerryDocument] = []
     public private(set) var stats: DataSourceStats?
     public private(set) var state: State = .running
+    private var isConnectionLost = false
+    var failure: QueryFailure? {
+        guard case .failed(let message) = state else { return nil }
+        return QueryFailure(message: message, isConnectionLost: isConnectionLost)
+    }
 
     /// How many reads were started. Within one read `items` only grows at its
     /// end.
@@ -64,6 +70,7 @@ public final class DataSourceResultBuffer {
                 self?.state = .cancelled
             } catch {
                 guard !Task.isCancelled else { return }
+                self?.isConnectionLost = DataSourceError.isConnectionLost(error)
                 self?.state = .failed(error.localizedDescription)
             }
         }
@@ -75,7 +82,7 @@ public final class DataSourceResultBuffer {
     func show(_ batch: DataSourceBatchOutcome, of total: Int) {
         var fields: [(String, BerryDocument)] = [("count", .int(Int64(batch.succeeded)))]
         switch batch.outcome {
-        case .failed(let message): return fail(message)
+        case .failed(let message): return fail(message, isConnectionLost: batch.isConnectionLost)
         case .succeeded: fields.insert(("acknowledged", .bool(true)), at: 0)
         case .cancelled:
             fields.insert(contentsOf: [("acknowledged", .bool(false)), ("cancelled", .bool(true))], at: 0)
@@ -87,7 +94,8 @@ public final class DataSourceResultBuffer {
         state = .complete
     }
 
-    func fail(_ message: String) {
+    func fail(_ message: String, isConnectionLost: Bool = false) {
+        self.isConnectionLost = isConnectionLost
         columns = []
         items = []
         stats = nil
@@ -120,6 +128,15 @@ public final class DataSourceResultBuffer {
             }
         }
         return ordered
+    }
+}
+
+extension DataSourceError {
+    static func isConnectionLost(_ error: any Error) -> Bool {
+        switch error as? DataSourceError {
+        case .connectionLost, .connectionFailed, .notConnected: true
+        default: false
+        }
     }
 }
 

@@ -180,9 +180,9 @@ entitlements_json() {
 #   Sandbox and the inherit entitlement;
 # - the app carries exactly the set in app_entitlements' file, with the
 #   group under <team id>: the application and team identifiers, the
-#   sandbox, client and server networking, user-selected files, app-scoped
-#   bookmarks, the group, the Keychain access group, and, outside the Mac
-#   App Store, the two Sparkle installer services.
+#   sandbox, client and server networking, printing, user-selected files,
+#   app-scoped bookmarks, the group, the Keychain access group, and, outside
+#   the Mac App Store, the two Sparkle installer services.
 # An exact match, not a search for the expected keys, so an entitlement
 # added to any file by mistake, such as a broader sandbox exception or a
 # debugging entitlement, fails the release too.
@@ -199,6 +199,7 @@ verify_entitlements() {
   app_expected+=", \"com.apple.security.files.user-selected.read-write\": true"
   app_expected+=", \"com.apple.security.network.client\": true"
   app_expected+=", \"com.apple.security.network.server\": true"
+  app_expected+=", \"com.apple.security.print\": true"
   if [ "$(app_entitlements)" = deploy/BerryDB.entitlements ]; then
     app_expected+=", \"com.apple.security.temporary-exception.mach-lookup.global-name\""
     app_expected+=": [\"dev.berrydb.app-spks\", \"dev.berrydb.app-spki\"]"

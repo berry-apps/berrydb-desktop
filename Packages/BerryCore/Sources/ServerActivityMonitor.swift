@@ -8,6 +8,9 @@ public struct ServerActivityListing: Sendable, Equatable {
     public let access: ActivityAccess
     /// Who waits for whom. Nil when no listed session waits for a lock.
     public let lockWaits: LockWaits?
+    /// When the server was asked who waits for whom: before `readAt` when
+    /// the answer was taken over from an earlier list.
+    let waitsReadAt: Date
     /// When it was read, by this machine's clock.
     public let readAt: Date
     /// A session is ended only through the connection that listed it. A
@@ -18,8 +21,9 @@ public struct ServerActivityListing: Sendable, Equatable {
 
     init(
         sessions: [SessionSnapshot], access: ActivityAccess = ActivityAccess(), lockWaits: LockWaits? = nil, readAt: Date = Date(),
-        connectionID: UUID
+        waitsReadAt: Date? = nil, connectionID: UUID
     ) {
+        self.waitsReadAt = waitsReadAt ?? readAt
         self.sessions = sessions
         self.access = access
         self.lockWaits = lockWaits
@@ -28,11 +32,26 @@ public struct ServerActivityListing: Sendable, Equatable {
     }
 }
 
+extension ServerActivityListing {
+    /// Who waits for whom, when `sessions`, read at `time`, has the same
+    /// ones waiting and the answer is recent enough.
+    fileprivate func waits(stillOf sessions: [SessionSnapshot], at time: Date) -> LockWaits? {
+        let age = time.timeIntervalSince(waitsReadAt)
+        guard let lockWaits, lockWaits.isRead, age >= 0, age < ServerActivityMonitor.lockWaitLife else { return nil }
+        func waiting(_ sessions: [SessionSnapshot]) -> Set<ServerSessionKey> { Set(sessions.filter(\.waitsForLock).map(\.key)) }
+        guard waiting(sessions) == waiting(self.sessions) else { return nil }
+        return lockWaits.aged(by: .seconds(time.timeIntervalSince(readAt)))
+    }
+}
+
 public enum SessionActionError: Error, Equatable, Sendable {
     /// A connection of this process holds the session.
     case ownSession
     /// The session is a process of the server's own.
     case serverProcess
+    /// An index build, which is ended by dropping the index
+    /// (https://www.mongodb.com/docs/manual/core/index-creation/).
+    case indexBuild
     /// The engine has no statement for the action.
     case unsupported
     /// The session ended, runs another statement, or was listed through a
@@ -54,7 +73,7 @@ public enum SessionActionOutcome: Equatable, Sendable {
 /// one. Every statement goes through `QueryService` for the write gate,
 /// and none is written to the query history: they are the app's own.
 public struct ServerActivityMonitor: Sendable {
-    private let connections: MetadataConnections
+    let connections: MetadataConnections
     private let ownSessions: OwnServerSessions
 
     /// `connections` is a pool opened for `SideConnectionPurpose.monitor`.
@@ -67,33 +86,78 @@ public struct ServerActivityMonitor: Sendable {
     /// shown without it after that.
     var lockWaitBound: Duration = .seconds(5)
 
-    public func listing(for session: Session) async throws -> ServerActivityListing {
-        try await listing(for: session, withLockWaits: true)
+    /// How long the server may take for the list in all. A connection that
+    /// broke without a word, as one does while the Mac sleeps, would keep a
+    /// read waiting for good. Longer than any limit the server is given.
+    /// Opening the connection may take as long again.
+    static let listBound: Duration = .seconds(30)
+    var listBound = Self.listBound
+
+    static func noAnswer(within bound: Duration) -> DriverError {
+        .connectionLost("no answer within \(Int(bound.seconds)) seconds")
     }
 
-    private func listing(for session: Session, withLockWaits: Bool) async throws -> ServerActivityListing {
-        let connection = try await connections.connection(for: session)
+    /// How long the plan of a running statement may take in all.
+    var planBound: Duration = .seconds(15)
+
+    /// How long an answer about who waits for whom is good for, while the
+    /// same sessions wait. The servers gather it from their lock tables,
+    /// which is the costly part of a list that is read every few seconds.
+    static let lockWaitLife: TimeInterval = 10
+
+    /// Reads the sessions. `earlier` is the list a refresh follows: what it
+    /// found out about the login is not asked for again, nor who waits for
+    /// whom within `lockWaitLife`.
+    public func listing(for session: Session, following earlier: ServerActivityListing? = nil) async throws -> ServerActivityListing {
+        try await listing(for: session, following: earlier, withLockWaits: true)
+    }
+
+    func listing(
+        for session: Session, following earlier: ServerActivityListing? = nil, withLockWaits: Bool
+    ) async throws -> ServerActivityListing {
+        let connection = try await connections.connection(for: session, within: listBound)
+        guard let listing = try await boundedResult(within: listBound, of: {
+            try await read(on: connection, for: session, following: earlier, withLockWaits: withLockWaits)
+        }) else {
+            await connections.abandon(connection, sessionID: session.id)
+            throw Self.noAnswer(within: listBound)
+        }
+        return listing
+    }
+
+    private func read(
+        on connection: any DriverConnection, for session: Session, following earlier: ServerActivityListing?, withLockWaits: Bool
+    ) async throws -> ServerActivityListing {
+        let earlier = earlier?.connectionID == connection.id ? earlier : nil
         do {
             let querying = MonitorQuerying(session: session, connection: connection)
             let context = ActivityContext(
                 querying: querying,
                 ownSessions: await ownSessions.roles(sessionID: session.id, profileID: session.profileID),
-                ownApplications: OwnServerSessions.helperApplications
+                ownApplications: OwnServerSessions.helperApplications, knownAccess: earlier?.access
             )
             let provider = DialectActivityProvider(dialect: session.dialect)
             let snapshot = try await provider.snapshot(context)
+            let readAt = Date()
             var lockWaits: LockWaits?
+            var waitsReadAt = readAt
             if withLockWaits, snapshot.sessions.contains(where: \.waitsForLock) {
-                lockWaits = await boundedAnswer(within: lockWaitBound) { await provider.lockWaits(querying) }
-                    ?? LockWaits(isRead: false)
+                if let earlier, let known = earlier.waits(stillOf: snapshot.sessions, at: readAt) {
+                    lockWaits = known
+                    waitsReadAt = earlier.waitsReadAt
+                } else {
+                    lockWaits = await boundedAnswer(within: lockWaitBound) { await provider.lockWaits(querying) }
+                        ?? LockWaits(isRead: false)
+                }
             }
             return ServerActivityListing(
-                sessions: snapshot.sessions, access: snapshot.access, lockWaits: lockWaits, connectionID: connection.id
+                sessions: snapshot.sessions, access: snapshot.access, lockWaits: lockWaits, readAt: readAt,
+                waitsReadAt: waitsReadAt, connectionID: connection.id
             )
         } catch {
             // A connection the server dropped would fail every later read;
             // the next one connects again.
-            if await !connection.ping() { await connections.discard(sessionID: session.id) }
+            if await !connection.ping() { await connections.discard(connection, sessionID: session.id) }
             throw error
         }
     }
@@ -113,22 +177,16 @@ public struct ServerActivityMonitor: Sendable {
         guard let sql = DialectActivityProvider(dialect: session.dialect).statement(for: action, on: target) else {
             throw SessionActionError.unsupported
         }
-        guard try await connections.connection(for: session).id == listing.connectionID,
-              action == .endSession || target.runsStatement else { throw SessionActionError.sessionChanged }
-        guard let authorization = await ProtectionGate.authorize(
-            action, on: target, sql: sql, policy: QueryService.policy(for: session),
-            target: WriteTarget(session: session), presenter: presenter
+        guard let authorization = try await Self.approval(
+            for: action, on: target, by: sql, listedIn: listing, policy: QueryService.policy(for: session),
+            at: WriteTarget(session: session), presenter: presenter,
+            connectionID: { try await connections.connection(for: session, within: listBound).id },
+            relist: { try await self.listing(for: session, withLockWaits: false) }
         ) else { return .declined }
         defer { authorization.finish() }
 
-        let current = try await self.listing(for: session, withLockWaits: false)
-        guard current.connectionID == listing.connectionID,
-              let now = current.sessions.first(where: { $0.key.id == target.key.id }),
-              target.describesSameActivity(as: now), action == .endSession || now.runsStatement
-        else { throw SessionActionError.sessionChanged }
-        try Self.check(now)
-        let connection = try await connections.connection(for: session)
-        guard connection.id == current.connectionID else { throw SessionActionError.sessionChanged }
+        let connection = try await connections.connection(for: session, within: listBound)
+        guard connection.id == listing.connectionID else { throw SessionActionError.sessionChanged }
         var answer: BerryValue?
         do {
             let statements = QueryService.execute(
@@ -155,14 +213,43 @@ public struct ServerActivityMonitor: Sendable {
         return .sent
     }
 
+    /// Asks for approval to carry out `action` on `target` with `statement`,
+    /// then reads the list again and makes sure that the server still shows
+    /// what was asked about, through the same connection. Nil when declined.
+    static func approval(
+        for action: SessionAction, on target: SessionSnapshot, by statement: String, listedIn listing: ServerActivityListing,
+        policy: ProtectionPolicy, at place: WriteTarget, presenter: (any WritePrompter)?,
+        connectionID: @Sendable () async throws -> UUID, relist: @Sendable () async throws -> ServerActivityListing
+    ) async throws -> WriteAuthorization? {
+        guard try await connectionID() == listing.connectionID, action == .endSession || target.runsStatement else {
+            throw SessionActionError.sessionChanged
+        }
+        guard let authorization = await ProtectionGate.authorize(
+            action, on: target, sql: statement, policy: policy, target: place, presenter: presenter
+        ) else { return nil }
+        do {
+            let current = try await relist()
+            guard current.connectionID == listing.connectionID,
+                  let now = current.sessions.first(where: { $0.key.id == target.key.id }),
+                  target.describesSameActivity(as: now), action == .endSession || now.runsStatement
+            else { throw SessionActionError.sessionChanged }
+            try check(now)
+            return authorization
+        } catch {
+            authorization.finish()
+            throw error
+        }
+    }
+
     /// MySQL's "Unknown thread id"
     /// (https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html#error_er_no_such_thread)
     /// and SQL Server's "not an active process ID".
     private static let noSuchSession: Set<Int32> = [1094, 6106]
 
-    private static func check(_ session: SessionSnapshot) throws {
+    static func check(_ session: SessionSnapshot) throws {
         if session.ownRole?.isHeldByThisProcess == true { throw SessionActionError.ownSession }
         if session.state == .background { throw SessionActionError.serverProcess }
+        if session.operation?.isIndexBuild == true { throw SessionActionError.indexBuild }
     }
 }
 

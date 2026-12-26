@@ -7,8 +7,10 @@ import SwiftUI
 /// read identically instead of duplicating the logic.
 struct DataSourceStatusBar: View {
     let buffer: DataSourceResultBuffer
-    var showsProductionBadge = false
     var writeError: String? = nil
+    /// False in a query tab that has not run anything: its buffer still waits
+    /// for the first result.
+    var isRunning = true
     /// The tab shows a collection and has no field for a query.
     var isBrowsing = false
 
@@ -26,8 +28,10 @@ struct DataSourceStatusBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if showsProductionBadge { ProductionBadge() }
+            WindowEnvironmentBadge()
             switch buffer.state {
+            case .running where !isRunning:
+                Text(L("Not run yet")).foregroundStyle(.secondary)
             case .running:
                 ProgressView().controlSize(.small)
                 Text(L("Running…"))
@@ -42,17 +46,17 @@ struct DataSourceStatusBar: View {
                     Text(BufferStatusBar.format(stats.duration)).foregroundStyle(.secondary)
                 }
                 if let missing = buffer.stats?.missing?.localizedDescription {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true).foregroundStyle(.orange)
                     Text(missing).lineLimit(1).textSelection(.enabled).help(missing)
                 }
             case .cancelled:
                 Text(L("Stopped — kept \(buffer.itemCount) received items"))
             case .failed(let message):
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true).foregroundStyle(.red)
                 Text(message).lineLimit(1).textSelection(.enabled).help(message)
             }
             if let writeError {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true).foregroundStyle(.red)
                 Text(writeError).lineLimit(1).textSelection(.enabled).help(writeError)
             }
             Spacer()

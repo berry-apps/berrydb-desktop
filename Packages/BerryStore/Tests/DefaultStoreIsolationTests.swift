@@ -68,7 +68,11 @@ struct DefaultStoreIsolationTests {
             pattern: construction(of: "SavedPlansModel") + #"\s*\)"#,
             reason: "opens the default store when it loads; use init(openStore:)"
         ),
-        Ban(pattern: construction(of: "ShortcutSettingsView"), reason: "its reset action deletes the default store"),
+        Ban(pattern: construction(of: "SettingsWindowView"), reason: "its reset action deletes the default store"),
+        Ban(
+            pattern: construction(of: "GeneralSettingsView"), reason: "its reset action deletes the default store",
+            allowedWithLabel: "storeURL:"
+        ),
         Ban(pattern: #"MCPRelayLaunch\s*\.\s*start\s*\("#, reason: "serves agent sessions on the default store"),
     ] + defaultStoreBuilders
 
@@ -80,7 +84,7 @@ struct DefaultStoreIsolationTests {
         "Packages/BerryUI/Sources/AIPanelController.swift",
         "Packages/BerryUI/Sources/MCPProjectsSettingsView.swift",
         "Packages/BerryUI/Sources/Plans/SavedPlansView.swift",
-        "Packages/BerryUI/Sources/ShortcutSettings.swift",
+        "Packages/BerryUI/Sources/SettingsWindowView.swift",
         // The app's MCP relay opens the default store for agent sessions;
         // its tests start MCPRelayServer on a store they create.
         "App/Sources/MCPRelayLaunch.swift",

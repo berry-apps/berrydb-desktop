@@ -105,7 +105,7 @@ extension DiagramDrawing {
             card.setAccessibilityChildren(columns + openEnds + [footnote].compactMap { $0 })
             return card
         }
-        let keys = model.relationships.compactMap { key -> DiagramElement? in
+        let keys = model.lines.compactMap { key -> DiagramElement? in
             guard let place = scene.place(ofKey: key.id) else { return nil }
             let target = DiagramTarget.keys([key.id])
             return DiagramElement(
@@ -114,7 +114,20 @@ extension DiagramDrawing {
                 target: target, area: place.area.insetBy(dx: -3, dy: -3), in: canvas, parent: canvas
             ) { [weak canvas] in canvas?.focus(on: target) }
         }
-        return cards + keys
+        var marks: [(target: DiagramTarget, text: String, frame: CGRect?)] = []
+        for area in board?.areas ?? [] {
+            marks.append((target: .area(area.id), text: DiagramText.description(of: area, in: model), frame: scene.frame(ofArea: area.id)))
+        }
+        for note in board?.notes ?? [] {
+            marks.append((target: .note(note.id), text: DiagramText.description(of: note, in: model), frame: scene.frame(ofNote: note.id)))
+        }
+        return cards + keys + marks.compactMap { mark in
+            mark.frame.map { frame in
+                DiagramElement(.staticText, mark.text, target: mark.target, area: frame, in: canvas, parent: canvas) { [weak canvas] in
+                    canvas?.focus(on: mark.target)
+                }
+            }
+        }
     }
 }
 
@@ -122,12 +135,24 @@ extension DiagramText {
     static func description(of table: DiagramTable, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
         if table.state == .group { return table.ref.name + ", " + localized("group", bundle) }
         let (columns, keys) = (table.columns.count, model.relationships.count { $0.child == table.id || $0.parent == table.id })
+        let likely = model.guesses.count { $0.child == table.id || $0.parent == table.id }
         return [
             table.ref.name,
             table.ref.database.map { localized("table in schema \($0)", bundle) } ?? localized("table", bundle),
             table.state != .loaded ? nil : columns == 1 ? localized("1 column", bundle) : localized("\(columns) columns", bundle),
             keys == 1 ? localized("1 relationship", bundle) : localized("\(keys) relationships", bundle),
+            likely == 0 ? nil : likelyRelationships(likely, bundle),
         ].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    static func description(of area: DiagramBoard.Area, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
+        let names = model.tables.filter { area.tables.contains($0.id) }.map(\.ref.name)
+        return localized("group \(area.title)", bundle) + ", " + names.joined(separator: ", ")
+    }
+
+    static func description(of note: DiagramBoard.Note, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
+        let table = note.table.flatMap { id in model.tables.first { $0.id == id }?.ref.name }
+        return (table.map { localized("note on \($0)", bundle) } ?? localized("note", bundle)) + ", " + note.text
     }
 
     /// Says what the key and the question mark beside a column show.
@@ -142,6 +167,10 @@ extension DiagramText {
 
     static func description(of key: DiagramRelationship, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
         let (child, parent) = ends(of: key, in: model, bundle: bundle)
+        if let evidence = key.evidence {
+            return ([localized("likely relationship", bundle), localized("\(child) may refer to \(parent)", bundle)]
+                + reasons(evidence, for: key, in: model, bundle)).joined(separator: ", ")
+        }
         let isKnown = knownEnds(of: key, in: model)
         return [
             localized("\(child) references \(parent)", bundle), key.keyCount.map { foreignKeys($0.there, bundle) },

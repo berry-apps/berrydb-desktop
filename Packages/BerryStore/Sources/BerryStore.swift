@@ -1175,6 +1175,44 @@ public final class BerryStore: Sendable {
                 t.add(column: "planKind", .text)
             }
         }
+        migrator.registerMigration("v43-environment-name") { db in
+            // The name of a custom environment label. Existing rows keep
+            // `envColor`, so a production connection stays one.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "environmentName", .text)
+            }
+        }
+        migrator.registerMigration("v44-write-confirmation") { db in
+            // Nil is the default of the label, so no connection asks more or
+            // less than before.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "writeConfirmation", .text)
+            }
+        }
+        migrator.registerMigration("v45-read-only-connection") { db in
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "isReadOnly", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v46-mongo-auth-database") { db in
+            // NULL signs in as before, through the connection's database,
+            // else "admin". The seal of a profile leaves it out while it is
+            // NULL, so rows sealed before this migration still verify.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "mongoAuthDatabase", .text)
+            }
+        }
+        migrator.registerMigration("v47-saved-diagrams") { db in
+            try db.create(table: "saved_diagram") { t in
+                t.primaryKey("id", .blob)
+                t.column("profileID", .blob).notNull().indexed()
+                    .references("connection_profile", onDelete: .cascade)
+                t.column("name", .text).notNull()
+                t.column("database", .text).notNull()
+                t.column("content", .blob).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+        }
         migrator.registerMigration("v53-query-replay-kept-plan") { db in
             // The plan as the server sent it, which `planJSON` is not, so
             // that it can be read again and compared. Older saves have none.
@@ -1182,6 +1220,13 @@ public final class BerryStore: Sendable {
                 t.add(column: "keptPlan", .text)
                 t.add(column: "note", .text)
                 t.add(column: "isPlanOnly", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v70-editor-session-row-limit") { db in
+            // A restored tab keeps the row limit it had. Without it, a tab
+            // with a limit of its own would take the default of new tabs.
+            try db.alter(table: "editor_session") { t in
+                t.add(column: "rowLimit", .integer)
             }
         }
         return migrator
@@ -1558,7 +1603,7 @@ public final class BerryStore: Sendable {
                     MCPAccessIntegrity.tag(
                         try MCPAccessIntegrity.profilePayload(
                             projectID: project.id, access: normalizedAccess, profile: profile,
-                            production: Self.isProductionLabeled(profile)
+                            production: profile.isProduction
                         ),
                         key: sealingKey
                     )
@@ -1891,12 +1936,6 @@ public final class BerryStore: Sendable {
             tag: row.integrityTag, projectID: projectID, access: access, profile: profile, key: key
         ) else { return nil }
         return (verified.payload, verified.production, access.liveReadUntil)
-    }
-
-    /// The label the connection editor writes for a production connection;
-    /// any other value, or none, is not production.
-    private static func isProductionLabeled(_ profile: ConnectionProfile) -> Bool {
-        profile.envColor == "production"
     }
 
     private static func makeMCPProject(record: MCPProjectRecord, db: Database) throws -> MCPProject {

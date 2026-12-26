@@ -19,12 +19,14 @@ struct MongoShellTextView: View {
     /// See `SQLEditorTextView.pendingFocus`.
     var pendingFocus = false
     var onDidFocus: (() -> Void)?
+    /// See `SQLEditorTextView.pendingEdit`.
+    var pendingEdit: Binding<PendingEdit?>?
 
     var body: some View {
         SQLEditorTextView(
             text: $text, documentID: documentID, onCursorMove: onCursorMove,
             onRunCurrent: { _ in onRun() }, onRunAll: onRun, completionItems: completionItems,
-            pendingFocus: pendingFocus, onDidFocus: onDidFocus,
+            pendingFocus: pendingFocus, onDidFocus: onDidFocus, pendingEdit: pendingEdit,
             highlight: Self.highlight, showsLineNumbers: false
         )
     }
@@ -45,7 +47,7 @@ struct MongoShellTextView: View {
     /// Colouring runs on the main thread over the whole text: 8.4 s for
     /// a document of 4.5 million characters in a debug build. Past this
     /// length, about 0.4 s of that, the text stays plain.
-    private static let highlightLimit = 200_000
+    nonisolated static let highlightLimit = 200_000
 
     private static func highlight(_ storage: NSTextStorage) {
         guard storage.length <= highlightLimit else { return }

@@ -73,7 +73,7 @@ struct AIHistorySidebarView: View {
                                 .font(.callout)
                                 .lineLimit(1)
                             if isActive {
-                                Image(systemName: "checkmark")
+                                Image(systemName: "checkmark").accessibilityHidden(true)
                                     .font(.system(size: 9, weight: .bold))
                                     .foregroundStyle(.tint)
                             }
@@ -91,6 +91,7 @@ struct AIHistorySidebarView: View {
             }
             .buttonStyle(.borderless)
             .focusEffectDisabled()
+            .accessibilityAddTraits(isActive ? .isSelected : [])
             .disabled(openingThreadID != nil)
 
             Button {

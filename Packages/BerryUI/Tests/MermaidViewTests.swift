@@ -270,6 +270,16 @@ struct MermaidViewTests {
         #expect(page.annotations.isEmpty)
         for name in ["Kho hàng", "订单 & more"] { #expect(!document.findString(name, withOptions: []).isEmpty, "\(name)") }
 
+        try await ViewSnapshot.write("mermaid-tab", size: CGSize(width: 500, height: 300), MermaidTabView(source: source, title: "Diagram"))
+        var printed: [NSPrintOperation] = []
+        let printer = DiagramExporter(runPrint: { operation, _ in
+            printed.append(operation)
+            return true
+        })
+        await printer.print(rendering.picture, named: "Diagram 1", on: nil)
+        #expect(printed.map(\.jobTitle) == ["Diagram 1"])
+        #expect(printed.first?.printInfo.orientation == .landscape)
+
         let pasteboard = NSPasteboard.withUniqueName()
         DiagramExporter.put(rendering.picture.copy(), on: pasteboard)
         #expect(pasteboard.types?.contains(.png) == true && pasteboard.types?.contains(.pdf) == true)
