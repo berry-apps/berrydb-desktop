@@ -255,6 +255,10 @@ enum ListedStatementText {
     private static func endOfValue(at index: Int, in tokens: [SQLToken], of text: String, hasNumbers: Bool) -> Int? {
         switch tokens[index].kind {
         case .string, .dollarBody: return index
+        case .word:
+            // The letter of `N'…'`, `B'…'` and `X'…'` is a token of its own.
+            guard isJoined(index + 1, in: tokens), tokens[index + 1].kind == .string else { return nil }
+            return ["N", "B", "X"].contains(tokens[index].text(in: text).uppercased()) ? index + 1 : nil
         case .number where hasNumbers: return endOfNumber(at: index, in: tokens, of: text)
         case .punctuation(".") where hasNumbers:
             // `.5`

@@ -189,6 +189,7 @@ struct CostlyStatementsTests {
         (DriverID.sqlserver, "SELECT * FROM o WHERE mail = N'ann@example.com' AND n > 42", "SELECT * FROM o WHERE mail = ? AND n > ?"),
         (.sqlserver, "(@1 int,@2 varchar(8000))SELECT a FROM o WHERE b=@1 AND c=@2", "SELECT a FROM o WHERE b=@1 AND c=@2"),
         // PostgreSQL takes the values only out of statements it plans.
+        (.postgres, "COMMENT ON TABLE n IS N'the orders'", "COMMENT ON TABLE n IS ?"),
         (.postgres, "ALTER ROLE app PASSWORD 'opensesame'", "ALTER ROLE app PASSWORD ?"),
         (.postgres, "SELECT a FROM o WHERE b = $1 LIMIT $2", "SELECT a FROM o WHERE b = $1 LIMIT $2"),
         // MySQL puts a space on both sides of every token.
@@ -199,14 +200,14 @@ struct CostlyStatementsTests {
         #expect(ListedStatementText.withoutValues(sent, driver: driver) == listed)
     }
 
-    /// The lexer reads each of these numbers as several tokens.
+    /// The lexer reads most of these values as several tokens.
     @Test(arguments: [
         ("token = 0x0200A1B2C3", "token = ?"), ("a > 1.5", "a > ?"), ("a > 1.5e-3 AND b = 2E10", "a > ? AND b = ?"),
         ("a = .5 OR a = 1.", "a = ? OR a = ?"), ("c = $12.50", "c = $?"),
-        // What is no number stays.
-        ("t1.a = 5", "t1.a = ?"), ("t1.a=1AND t1.b2 = 7-3", "t1.a=?AND t1.b2 = ?-?"), ("a = CASE b WHEN 1THEN 0ELSE 2END", "a = CASE b WHEN ?THEN ?ELSE ?END"),
+        // What is no value stays.
+        ("t1.a = 5", "t1.a = ?"), ("n = n'x' AND n LIKE'a%'", "n = ? AND n LIKE?"), ("t1.a=1AND t1.b2 = 7-3", "t1.a=?AND t1.b2 = ?-?"), ("a = CASE b WHEN 1THEN 0ELSE 2END", "a = CASE b WHEN ?THEN ?ELSE ?END"),
     ])
-    func aNumberOfSQLServerIsOneValue(sent: String, listed: String) {
+    func aValueOfSQLServerIsLeftOutWhole(sent: String, listed: String) {
         let text = ListedStatementText.withoutValues("SELECT a FROM t1 WHERE " + sent, driver: .sqlserver)
         #expect(text == "SELECT a FROM t1 WHERE " + listed)
     }
