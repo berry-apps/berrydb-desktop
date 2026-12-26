@@ -73,9 +73,12 @@ struct RulesHistoryViewTests {
             }
         }
         let other = entry("line", .relationAdded, relation: "shop.line.order_id -> shop.note.id")
-        let found = rows(pairs(.relationRemoved, "orders") + pairs(.relationAdded, "bills") + [other] + [
-            entry("line", from: TableRules(foreignKeys: [key(.noAction)]), to: TableRules(foreignKeys: [key(.noAction, to: "bills")])),
-        ])
+        let before = TableRules(foreignKeys: [key(.noAction)])
+        let after = TableRules(foreignKeys: [key(.noAction, to: "bills")])
+        var entries = pairs(.relationRemoved, "orders")
+        entries += pairs(.relationAdded, "bills")
+        entries += [other, entry("line", from: before, to: after)]
+        let found = rows(entries)
         #expect(found.map(\.kind) == [.added, .changed])
         #expect(found.map(\.subject) == [
             .foreignKey("order_id → shop.note.id"), .foreignKey("(shop_id, order_id) → shop.bills (shop_id, id)"),
