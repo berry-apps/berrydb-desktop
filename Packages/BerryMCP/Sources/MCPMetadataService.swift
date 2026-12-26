@@ -512,7 +512,7 @@ public struct MCPMetadataService: Sendable {
             throw MCPMetadataError.invalidArgument("Invalid since cursor")
         }
         return MCPSchemaChanges(
-            changes: page.entries, nextSince: page.nextSince, checkedAt: page.checkedAt,
+            changes: page.entries.map { $0.withoutPasswords() }, nextSince: page.nextSince, checkedAt: page.checkedAt,
             stale: GraphReader.isStale(checkedAt: page.checkedAt, now: Date())
         )
     }
