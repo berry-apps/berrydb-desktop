@@ -93,16 +93,17 @@ final class SVGSurface: DrawingSurface {
     }
 
     private static func family(of role: DiagramTextRole) -> String {
-        role == .columnType
+        role == .columnType || role == .noteCode
             ? "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
             : "-apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
     }
 
     private static func weight(of role: DiagramTextRole) -> String {
         switch role {
-        case .tableName: #" font-weight="600""#
+        case .tableName, .noteStrong: #" font-weight="600""#
+        case .noteEmphasis: #" font-style="italic""#
         case .primaryKeyName: #" font-weight="500""#
-        case .schemaName, .columnName, .columnType, .footnote: ""
+        case .schemaName, .columnName, .columnType, .footnote, .note, .noteCode: ""
         }
     }
 

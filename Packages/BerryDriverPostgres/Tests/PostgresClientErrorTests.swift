@@ -83,7 +83,7 @@ struct PostgresServerErrorTests {
     }
 
     /// The code is also that of a function that does not exist.
-    @Test(arguments: [("getTypeBinaryOutputInfo", true), ("array_send", true), ("ParseFuncOrColumn", false)])
+    @Test(arguments: [("getTypeBinaryOutputInfo", true), ("array_send", true), ("get_range_io_data", true), ("ParseFuncOrColumn", false)])
     func aTypeWithoutABinaryFormIsToldFromAMissingFunction(routine: String, needsTextCast: Bool) {
         guard case .queryFailed(_, nil, let fields?) = error([.sqlState: "42883", .routine: routine, .message: "m"]) else {
             Issue.record("mapped otherwise")

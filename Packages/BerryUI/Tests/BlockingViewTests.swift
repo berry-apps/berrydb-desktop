@@ -83,7 +83,8 @@ struct BlockingViewTests {
 
     @Test func whatIsNoSessionIsNamedAndExplained() {
         let subjects: [BlockingTree.Subject] = [
-            .session(Self.id(1)), .prepared("nightly"), .prepared(nil), .other("latch"), .deadlock(0), .hidden, .unreported,
+            .session(Self.id(1)), .concealed(Self.id(1)), .prepared("nightly"), .prepared(nil), .other("latch"), .deadlock(0),
+            .hidden, .unreported,
         ]
         for subject in subjects {
             #expect(!ProcessListText.name(of: subject).isEmpty, "\(subject)")
@@ -114,6 +115,19 @@ struct BlockingViewTests {
         let hidden = BlockingTree(sessions: [sessions[1]], waits: LockWaits(missingPrivilege: "PROCESS", isRead: false))
         let top = try #require(hidden.rows.first)
         #expect(ProcessListText.spoken(top, nil, level: 1).hasSuffix(L("Your login may not see who blocks these sessions.")))
+    }
+
+    /// The number of a session the login may not see is all there is to
+    /// find it by, so its row has it, on screen and for VoiceOver.
+    @Test func aConcealedBlockerKeepsItsNumber() throws {
+        let access = ActivityAccess(missingViewPrivilege: "PROCESS", leavesOutSessions: true)
+        let jam = BlockingTree(sessions: [Self.waiting(2)], waits: LockWaits([Self.wait(2, for: 4711)]), access: access)
+        let row = try #require(jam.rows.first)
+        let item = SessionOutlineItem(.blocking(row, nil))
+        #expect(SessionOutlineView.Coordinator.text(of: item, .state) == L("Hidden by your privileges"))
+        #expect(SessionOutlineView.Coordinator.text(of: item, .session) == "4711")
+        #expect(ProcessListText.spoken(row, nil, level: 1).contains(L("Session \("4711")")))
+        #expect(ProcessListText.notes(on: jam, waits: LockWaits()) { $0 == Self.id(2) }.isEmpty)
     }
 
     /// The tree names each row's parent; the outline wants each row's

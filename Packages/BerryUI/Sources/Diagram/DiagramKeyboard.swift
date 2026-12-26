@@ -28,6 +28,21 @@ struct DiagramTrail: Equatable {
     let isToParents: Bool
 }
 
+extension CGVector {
+    /// An arrow with Shift moves what is selected by this much.
+    init?(moving event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        guard modifiers == .shift else { return nil }
+        switch event.specialKey {
+        case .upArrow?: self.init(dx: 0, dy: -16)
+        case .downArrow?: self.init(dx: 0, dy: 16)
+        case .leftArrow?: self.init(dx: -16, dy: 0)
+        case .rightArrow?: self.init(dx: 16, dy: 0)
+        default: return nil
+        }
+    }
+}
+
 extension DiagramDrawing {
     /// The tables as up and down pass them: each layer from top to bottom,
     /// then the next one, so that every table can be reached.
@@ -35,6 +50,9 @@ extension DiagramDrawing {
         cards.filter { $0.id != Self.omittedCard }
             .sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }.map(\.id)
     }
+
+    /// The tables, and after them the areas and notes.
+    private var stops: [DiagramTarget] { tablesInOrder.map { .table($0) } + scene.marks }
 
     /// What is selected after an arrow key. Nil where there is nothing in
     /// that direction.
@@ -46,14 +64,14 @@ extension DiagramDrawing {
             return (rootFrame == nil ? tablesInOrder.first : root).map { (target: .table($0), trail: nil) }
         case .table(let table):
             switch step {
-            case .up, .down: return next(to: table, in: tablesInOrder, isBack: step == .up).map { (target: .table($0), trail: nil) }
+            case .up, .down: return next(to: .table(table), in: stops, isBack: step == .up).map { (target: $0, trail: nil) }
             case .left, .right: return nearest(to: table, isLeft: step == .left).map { (target: .table($0), trail: nil) }
             case .toParent, .toChild:
                 let trail = DiagramTrail(table: table, isToParents: step == .toParent)
                 return keys(on: trail).first.map { (target: .keys([$0]), trail: trail) }
             }
         case .keys(let ids):
-            guard let key = model.relationships.first(where: { ids.contains($0.id) }) else { return nil }
+            guard let key = model.lines.first(where: { ids.contains($0.id) }) else { return nil }
             switch step {
             case .up, .down:
                 let trail = trail ?? DiagramTrail(table: key.child, isToParents: true)
@@ -62,6 +80,9 @@ extension DiagramDrawing {
             case .left, .toParent: return frame(of: key.parent).map { _ in (target: .table(key.parent), trail: nil) }
             case .right, .toChild: return (target: .table(key.child), trail: nil)
             }
+        case .note?, .area?:
+            guard step == .up || step == .down, let selected else { return nil }
+            return next(to: selected, in: stops, isBack: step == .up).map { (target: $0, trail: nil) }
         }
     }
 
@@ -87,7 +108,7 @@ extension DiagramDrawing {
 
     /// From top to bottom.
     private func keys(on trail: DiagramTrail) -> [String] {
-        let keys = model.relationships.filter { (trail.isToParents ? $0.child : $0.parent) == trail.table }.map(\.id)
+        let keys = model.lines.filter { (trail.isToParents ? $0.child : $0.parent) == trail.table }.map(\.id)
         let places = Dictionary(uniqueKeysWithValues: keys.map { ($0, scene.place(ofKey: $0)?.start ?? .zero) })
         return keys.sorted { (places[$0]!.y, places[$0]!.x, $0) < (places[$1]!.y, places[$1]!.x, $1) }
     }

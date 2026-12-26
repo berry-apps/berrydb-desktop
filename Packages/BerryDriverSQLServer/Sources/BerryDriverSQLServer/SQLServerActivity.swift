@@ -84,6 +84,20 @@ extension SQLServerDialect {
                 privilege: "VIEW SERVER STATE", refusals: [297, 300]
             ),
             lockWaits: [.init([Self.lockWaits], privilege: "VIEW SERVER STATE", refusals: [297, 300])],
+            // The list joins several management views and reads the text of
+            // each session's statement, which costs more than on the others.
+            refreshFloor: .seconds(10),
+            // The offsets pick the statement that runs out of its batch
+            // (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-text-query-plan-transact-sql).
+            plan: .inUse(.init(format: .sqlServerShowplanXML, privilege: "VIEW SERVER STATE", refusals: [297, 300]) {
+                Self.isValidSessionID($0) ? """
+                    SELECT TOP 1 p.query_plan
+                    FROM sys.dm_exec_requests r
+                    CROSS APPLY sys.dm_exec_text_query_plan(r.plan_handle, r.statement_start_offset, r.statement_end_offset) p
+                    WHERE r.session_id = \($0) AND p.query_plan IS NOT NULL
+                    ORDER BY r.blocking_session_id DESC, r.start_time
+                    """ : nil
+            }),
             grant: { "GRANT \($0) TO \(SQLServerDialect().quoteIdentifier($1));" }
         )
     }

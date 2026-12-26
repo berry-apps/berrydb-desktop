@@ -8,13 +8,12 @@ import SwiftUI
 struct QdrantQueryTabView: View {
     @Bindable var state: QdrantQueryTabState
     let session: DataSourceSession?
-    let isProduction: Bool
     let collections: [String]
     let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
     var onSave: (() -> Void)? = nil
 
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,7 +34,6 @@ struct QdrantQueryTabView: View {
         QueryTabToolbar(
             canRun: session != nil && !state.isRunning,
             isRunning: state.isRunning,
-            isProduction: isProduction,
             onRun: run,
             onStop: { state.cancel() },
             leading: {
@@ -45,7 +43,7 @@ struct QdrantQueryTabView: View {
                     }
                     .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
                     .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-                    .help(L("Save query"))
+                    .iconName(L("Save query"))
                 }
             },
             trailing: {
@@ -131,7 +129,8 @@ struct QdrantQueryTabView: View {
                 QdrantCompletionProvider.suggestions(text: text, utf16Cursor: cursor, collections: collections)
             },
             pendingFocus: state.pendingFocus,
-            onDidFocus: { state.pendingFocus = false }
+            onDidFocus: { state.pendingFocus = false },
+            pendingEdit: $state.pendingEdit
         )
     }
 
@@ -146,15 +145,16 @@ struct QdrantQueryTabView: View {
 
     @ViewBuilder
     private var resultsPane: some View {
-        if let error = state.lastError {
-            QueryErrorView(message: error)
-        } else if case .failed(let message) = state.buffer.state {
-            QueryErrorView(message: message)
+        if let failure = state.failure {
+            QueryErrorView(failure: failure, query: session?.failedQuery(
+                id: state.runID, in: state, statement: state.ranText, failure: failure,
+                collections: collections
+            ))
         } else {
             VStack(spacing: 0) {
                 DocumentGridView(buffer: state.buffer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                DataSourceStatusBar(buffer: state.buffer, showsProductionBadge: isProduction)
+                DataSourceStatusBar(buffer: state.buffer, isRunning: state.isRunning)
             }
         }
     }

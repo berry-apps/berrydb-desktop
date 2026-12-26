@@ -7,7 +7,6 @@ import SwiftUI
 struct MongoShellTabView: View {
     @Bindable var state: MongoShellTabState
     let session: DataSourceSession?
-    let isProduction: Bool
     let collections: [String]
     let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
@@ -29,7 +28,8 @@ struct MongoShellTabView: View {
                         MongoShellCompletionProvider.suggestions(script: script, utf16Cursor: cursor, collections: collections)
                     },
                     pendingFocus: state.pendingFocus,
-                    onDidFocus: { state.pendingFocus = false }
+                    onDidFocus: { state.pendingFocus = false },
+                    pendingEdit: $state.pendingEdit
                 )
                 .frame(minHeight: 80, maxHeight: .infinity)
                 resultsPane
@@ -42,7 +42,6 @@ struct MongoShellTabView: View {
         QueryTabToolbar(
             canRun: session != nil && !state.isRunning,
             isRunning: state.isRunning,
-            isProduction: isProduction,
             onRun: run,
             onStop: { state.cancel() }
         )
@@ -94,13 +93,15 @@ struct MongoShellTabView: View {
     @ViewBuilder
     private var resultContent: some View {
         if let result = effectiveResult {
-            if case .failed(let message) = result.buffer.state {
-                QueryErrorView(message: message)
+            if let failure = result.buffer.failure {
+                QueryErrorView(failure: failure, query: session?.failedQuery(
+                    id: result.id, in: state, statement: result.script, failure: failure, collections: collections
+                ))
             } else {
                 VStack(spacing: 0) {
                     DocumentGridView(buffer: result.buffer)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    DataSourceStatusBar(buffer: result.buffer, showsProductionBadge: isProduction)
+                    DataSourceStatusBar(buffer: result.buffer)
                 }
             }
         }

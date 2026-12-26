@@ -112,6 +112,44 @@ struct DiagramCanvasTests {
         #expect(canvas.scroll.canvas.frame.minX * zoom <= -47)
     }
 
+    /// A tab goes to what a search found before its canvas has a size.
+    @Test func aCanvasWithoutASizeGoesToATableLater() throws {
+        let drawing = try Self.star(of: 40)
+        let canvas = Canvas(size: .zero)
+        canvas.scroll.show(drawing, restoring: nil)
+        let last = try #require(drawing.cards.last)
+        canvas.scroll.go(to: .table(last.id))
+        canvas.scroll.setFrameSize(CGSize(width: 700, height: 460))
+        #expect(canvas.visible.contains(last.frame))
+        #expect(canvas.scroll.canvas.aids.selected == .table(last.id))
+    }
+
+    /// A path of several keys is shown at the size of the window it gets, not
+    /// from so far away as for one without a size.
+    @Test func aCanvasWithoutASizeGoesToAPathLater() throws {
+        let drawing = try Self.shop()
+        let path = DiagramTarget.keys(drawing.model.lines.prefix(2).map(\.id)), size = CGSize(width: 700, height: 460)
+        let sized = Canvas(size: size), later = Canvas(size: .zero)
+        for canvas in [sized, later] {
+            canvas.scroll.show(drawing, restoring: DiagramViewport(zoom: 1, center: .zero))
+            canvas.scroll.go(to: path)
+        }
+        later.scroll.setFrameSize(size)
+        #expect(later.scroll.canvas.aids.selected == path)
+        #expect(sized.scroll.magnification > DiagramScene.namesOnlyZoom)
+        #expect(abs(later.scroll.magnification - sized.scroll.magnification) < 0.01)
+    }
+
+    @Test func aNarrowCanvasHasNoRoomForAMap() throws {
+        let canvas = Canvas(size: CGSize(width: 480, height: 400)), controls = DiagramCanvasControls()
+        controls.view = canvas.scroll
+        controls.updateVisible()
+        #expect(controls.isNarrow)
+        canvas.scroll.setFrameSize(CGSize(width: 900, height: 400))
+        controls.updateVisible()
+        #expect(!controls.isNarrow)
+    }
+
     // MARK: Moving
 
     @Test func theDiagramFollowsTheWindowUntilAPersonZooms() throws {
@@ -408,10 +446,12 @@ struct DiagramCanvasTests {
         let view = canvas.scroll.canvas
         func titles(_ target: DiagramTarget?) -> [String] { view.menu(for: target).items.filter { !$0.isSeparatorItem }.map(\.title) }
         // The diagram of the root is this one.
-        #expect(titles(.table(Self.orders)) == ["Open Data", "Add Tables It Refers To", "Add Tables That Refer to It", "Copy Name", "Show DDL"])
+        #expect(titles(.table(Self.orders)) == [
+            "Open Data", "Add Tables It Refers To", "Add Tables That Refer to It", "Show Path To…", "Copy Name", "Show DDL",
+        ])
         #expect(titles(.table(Self.id("addresses"))) == [
             "Open Data", "Open Diagram", "Show All Columns", "Add Tables It Refers To", "Add Tables That Refer to It",
-            "Remove from Diagram", "Copy Name", "Show DDL",
+            "Remove from Diagram", "Show Path To…", "Copy Name", "Show DDL",
         ])
         #expect(titles(.keys([Self.ordersKey])) == ["Go to orders", "Go to customers"])
 
@@ -423,7 +463,7 @@ struct DiagramCanvasTests {
         var toggled = 0
         view.onToggleColumns = { _ in toggled += 1 }
         let menu = view.menu(for: .table(Self.id("addresses")))
-        for index in [0, 1, 2, 9] { menu.performActionForItem(at: index) }
+        for index in [0, 1, 2, 10] { menu.performActionForItem(at: index) }
         #expect(actions == [.openData, .openDiagram, .showDDL] && toggled == 1)
 
         view.menu(for: .keys([Self.ordersKey])).performActionForItem(at: 1)
@@ -556,7 +596,7 @@ struct DiagramCanvasTests {
             clickCount: 1, pressure: 1
         ))
         var menu = try #require(canvas.menu(for: click))
-        #expect(menu.items.map(\.title) == ["Copy as Picture", "Copy as Mermaid", "Copy as DBML", "Export…", "Print…", "", "Zoom to Fit", "Reload"])
+        #expect(menu.items.map(\.title) == ["Copy as Picture", "Copy as Mermaid", "Copy as DBML", "Export…", "Print…", "", "Zoom to Fit", "Show Likely Relationships", "Reload"])
         #expect(menu.items.allSatisfy { !$0.isEnabled || $0.isSeparatorItem })
         #expect(!canvas.validateUserInterfaceItem(keys))
 

@@ -810,6 +810,7 @@ public final class AIPanelController {
     private var mcpApprovalContinuation: CheckedContinuation<Bool, Never>?
     private var mcpExecutor: MCPToolExecutor?
     private var capabilityHost: LocalCapabilityHost?
+    @ObservationIgnored private(set) var toolRouter: ToolRouter?
  /// The curated MCP allowlist, for the settings UI.
     public let mcpAllowlist: [MCPServerManifest] = MCPAllowlist.bundled()
 
@@ -1106,7 +1107,7 @@ public final class AIPanelController {
     public func allowsSchemaEmbedding(profileID: UUID) -> Bool {
         Self.allowsSchemaEmbedding(
             profileID: profileID, currentProfileID: currentProfileID, availability: availability,
-            license: licenseStatus(), onDevice: UserDefaults.standard.bool(forKey: "berry.ai.onDevice")
+            license: licenseStatus(), onDevice: UserDefaults.standard.bool(forKey: AppPreference.usesOnDeviceModel)
         )
     }
 
@@ -1128,8 +1129,8 @@ public final class AIPanelController {
     /// may now be embedded.
     public var onSchemaEmbeddingConsentChange: ((UUID) -> Void)?
 
-    /// The on-device toggle is stored by the panel view, which reports a
-    /// change here.
+    /// The on-device toggle is stored in the panel or in Settings, and the
+    /// workspace reports a change here.
     public func onDeviceModelChanged() {
         schemaEmbeddingConsentChanged()
     }
@@ -1235,6 +1236,7 @@ public final class AIPanelController {
         paletteSession?.stopTurn()
         // Abandon any approval left pending on the previous connection.
         abandonApprovals()
+        askedNames = []
 
         self.session = session
         self.dataSourceSession = dataSourceSession
@@ -1280,6 +1282,7 @@ public final class AIPanelController {
             return
         }
         let collectionNames = collections.map(\.name)
+        let schemaNames = isNoSQL ? collectionNames : objects.flatMap { [$0.name, $0.database, $0.catalog].compactMap(\.self) }
 
         let skillExecutor = SkillToolExecutor(directory: Self.skillsDirectory)
         let uiGraphExecutor = UIGraphToolExecutor(
@@ -1307,24 +1310,56 @@ public final class AIPanelController {
                 catalog: isNoSQL ? nil : catalog,
                 gate: gate,
                 options: .init(allowSampleRows: allowSampleRows, autoApproveSelects: autoApproveSelects),
-                onPropose: { [weak self] sql, title in self?.onPropose?(sql, title) },
-                readActiveTab: { [weak self] in
-                    guard let closure = self?.readActiveTab else { return nil }
-                    return closure()
+                onPropose: { [weak self] sql, title in
+                    guard let self else { return }
+                    // It was made without the comments and values of the tab,
+                    // so it does not take the place of them.
+                    if holdsErrorQuestion { createDebugTab?(sql, title) } else { onPropose?(sql, title) }
                 },
-                readOpenTabs: { [weak self] in self?.readOpenTabs?() },
-                activeTabStatements: { [weak self] which in try self?.activeTabStatements?(which) ?? [] },
+                readActiveTab: { [weak self] in
+                    guard let self, let tab = readActiveTab?() else { return nil }
+                    guard holdsErrorQuestion else { return tab }
+                    // The places are those of the text in the editor.
+                    return ActiveTabSnapshot(
+                        tabID: tab.tabID, tabTitle: tab.tabTitle, text: masked(tab.text, schemaNames), cursorLocation: 0,
+                        selectedRange: NSRange(), pane: tab.pane
+                    )
+                },
+                readOpenTabs: { [weak self] in
+                    guard let self, let tabs = readOpenTabs?() else { return nil }
+                    guard holdsErrorQuestion else { return tabs }
+                    return OpenTabsSnapshot(panes: tabs.panes.map { pane in
+                        OpenTabsSnapshot.Pane(
+                            id: pane.id, number: pane.number, focused: pane.focused, kind: pane.kind, title: pane.title,
+                            sql: pane.sql.map { self.masked($0, schemaNames) }
+                        )
+                    })
+                },
+                activeTabStatements: { [weak self] which in
+                    guard let self else { return [] }
+                    if holdsErrorQuestion { throw TabIsNotRead() }
+                    return try activeTabStatements?(which) ?? []
+                },
                 createDebugTab: { [weak self] sql, title in self?.createDebugTab?(sql, title) },
                 openMermaidTab: { [weak self] diagram, title in self?.openMermaidTab?(diagram, title) },
                 executeStatement: { [weak self] sql, lease, autoRun, card in
                     await self?.runDirectStatement(sql, lease: lease, autoRun: autoRun, card: card) ?? .denied
                 },
                 directStatementDanger: { [weak self] sql in self?.directStatementDanger(sql) ?? .safe },
+                isReadOnlyStore: dataSourceSession?.protection.isReadOnly ?? false,
+                directStatementIsRefused: { [weak self] sql in
+                    guard let store = self?.dataSourceSession else { return false }
+                    return AIDataSourceStatement.isRefused(sql, on: store)
+                },
                 listCollections: { collectionNames },
                 store: store,
                 profileID: currentProfileID,
                 resolveArtifactID: { [weak self] tabID in self?.resolveArtifactID?(tabID) },
                 linkArtifact: { [weak self] tabID, artifactID in self?.linkArtifact?(tabID, artifactID) },
+                withoutValues: { [weak self] text in
+                    guard let self, holdsErrorQuestion else { return nil }
+                    return masked(text, schemaNames)
+                },
                 readOnlyRoute: routeAutomaticRuns,
                 planRouter: { [weak self] in self?.planRouter }
             )
@@ -1371,8 +1406,8 @@ public final class AIPanelController {
  // AI Database Coach — a global preference,
             // not per-connection (how the user likes things explained
             // doesn't change with which database they're looking at), same
-            // @AppStorage key AIPanelView's picker writes.
-            detailLevel: { UserDefaults.standard.string(forKey: "berry.ai.detailLevel") },
+            // key `ExplanationLevelPicker` writes.
+            detailLevel: { UserDefaults.standard.string(forKey: AppPreference.explanationLevel) },
  // the user's chosen AI model, same @AppStorage key
             // AIPanelView's model picker writes. Empty string (the default)
             // is read back here too, so guard against sending a blank field.
@@ -1408,11 +1443,13 @@ public final class AIPanelController {
         if let old = mcpExecutor { Task { await old.disconnectAll() } }
         let mcpExecutor = MCPToolExecutor(gate: MCPApprovalAdapter(controller: self))
         self.mcpExecutor = mcpExecutor
-        let toolRouter: any AIToolExecutor = ToolRouter(
+        let toolRouter = ToolRouter(
             routes: routes,
             prefixRoutes: [("skill:", skillExecutor), ("mcp:", mcpExecutor)],
-            fallback: executor
+            fallback: executor,
+            refusal: { [weak self] call in self?.refusal(of: call, schemaNames) }
         )
+        self.toolRouter = toolRouter
         let capabilityHost = LocalCapabilityHost(executor: toolRouter)
         self.capabilityHost = capabilityHost
         let toolExecutor: any AIToolExecutor = capabilityHost
@@ -1644,7 +1681,7 @@ public final class AIPanelController {
     var sendRoute: SendRoute {
         Self.sendRoute(
             availability: availability, license: licenseStatus(),
-            onDevicePreferred: UserDefaults.standard.bool(forKey: "berry.ai.onDevice") && onDeviceModelAvailable()
+            onDevicePreferred: UserDefaults.standard.bool(forKey: AppPreference.usesOnDeviceModel) && onDeviceModelAvailable()
         )
     }
 
@@ -1732,6 +1769,115 @@ public final class AIPanelController {
         }
     }
 
+    // MARK: - Failed statements
+
+    /// A corrected statement the assistant gave, until the conversation goes
+    /// on or the user is done with it.
+    struct Fix {
+        let query: FailedQuery
+        let statement: String
+        let droppedComments: Bool
+        fileprivate let answerID: UUID
+    }
+
+    /// The conversation got a failed statement without its values, which the
+    /// tools that read a tab would give it at the next message.
+    private var holdsErrorQuestion: Bool { transcript.contains { $0.role == .user && ErrorQuestion.Kind(asking: $0.text) != nil } }
+    /// The columns of the last question, which `bind` is not told.
+    @ObservationIgnored private var askedNames: [String] = []
+
+    private struct TabIsNotRead: LocalizedError {
+        let errorDescription: String? = "The statements of a tab are not read in a conversation about an error. The user can run them."
+    }
+
+    private var maskLanguage: ValueMask.Language { dataSourceSession == nil ? .sql(session?.config.driver) : .script }
+
+    /// A tool that is given `VALUE_1` would write it into a tab, a file or the
+    /// database in the place of the user's value.
+    private func refusal(of call: AIToolCall, _ names: [String]) -> String? {
+        guard holdsErrorQuestion,
+              call.args.values.contains(where: { ValueMask.hasPlaceholder($0, names: names + askedNames, in: maskLanguage) })
+        else { return nil }
+        return "Not done: the text has words such as VALUE_1 or NAME_1, which stand for what was left out of this conversation. "
+            + "Write the statement in your answer instead. Suggest a Fix, below the error, puts back what was left out."
+    }
+
+    private func masked(_ text: String, _ names: [String]) -> String {
+        let language = maskLanguage
+        var mask = ValueMask(names: names + askedNames, language: language)
+        guard text.utf8.count <= FailedQuery.statementLimit, !ValueMask.isAboutSecrets(text), let masked = mask.mask(statement: text) else {
+            return "The text is not given in a conversation about an error."
+        }
+        let note = "Values and unknown words are left out here too. The numbers of VALUE_1 and NAME_1 are for this text alone."
+        return ([note, masked] + mask.resemblances).joined(separator: "\n\n")
+    }
+
+    private var offeredFix: Fix?
+    var fix: Fix? { offeredFix.flatMap { $0.answerID == transcript.last?.id ? $0 : nil } }
+    /// Puts a fix into its tab. It never runs one.
+    @ObservationIgnored var useFix: ((Fix) -> Void)?
+
+    func finishFix(using fix: Fix? = nil) {
+        offeredFix = nil
+        if let fix { useFix?(fix) }
+    }
+
+    /// Whether a question about an error can be asked now.
+    var canAskAboutError: Bool { !isTurnInProgress && !isInteractionPending }
+
+    /// Where a question goes and with whose consent. Taken at the click: the
+    /// tables it names are read afterwards, and by then the panel can belong
+    /// to another connection.
+    struct Destination {
+        fileprivate let session: AISession
+        fileprivate let conversation: UUID
+        fileprivate let route: SendRoute
+    }
+
+    /// Nil while the gate is closed: the panel shows why.
+    func destination() -> Destination? {
+        let route = sendRoute
+        guard let aiSession, canAskAboutError else { return nil }
+        if case .closed = route { return nil }
+        return Destination(session: aiSession, conversation: aiSession.threadSwitchID, route: route)
+    }
+
+    /// Asks as a message of its own and offers what comes back, if the whole
+    /// answer arrives. Sends nothing once `destination` is another one.
+    func ask(
+        _ kind: ErrorQuestion.Kind, about query: FailedQuery, question: ErrorQuestion, includingValues: Bool, to destination: Destination
+    ) async {
+        // The values are for this question: what the conversation keeps, and
+        // sends along with the next message, has none.
+        guard let masked = await question.content(kind),
+              let content = includingValues ? await question.content(kind, includingValues: true) : masked,
+              let now = self.destination(), now.session === destination.session, now.conversation == destination.conversation,
+              now.route == destination.route
+        else { return }
+        let aiSession = destination.session
+        let kept = includingValues ? masked.text + "\n\n" + ErrorQuestion.valuesNote : masked.text
+        let line = masked.statement.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        let provider: (any LocalCompletionProvider)?
+        switch destination.route {
+        case .closed: return
+        case .noCloudAccess: return aiSession.admitBlocked(masked.text, reason: LicenseWording.noCloudAccessInPanel())
+        case .onDevice: provider = makeOnDeviceProvider()
+        case .backend: provider = nil
+        }
+        autoApproveSafeThisTurn = false
+        guard let admission = aiSession.admitAlone(
+            content.text, keptAs: kept, title: line.isEmpty ? kind.title : "\(kind.title): \(line)", provider: provider
+        ) else { return }
+        offeredFix = nil
+        askedNames = question.knownNames
+        func run() async {
+            let answer = await aiSession.run(admission)
+            guard kind == .fix, let answer, let statement = content.correction(in: answer.text) else { return }
+            offeredFix = Fix(query: query, statement: statement, droppedComments: content.droppedComments(in: statement), answerID: answer.id)
+        }
+        if provider == nil { await refreshingBalance(of: aiSession, after: run) } else { await run() }
+    }
+
     public func send(_ prepared: PreparedSend) async {
         guard let aiSession else { return }
         switch prepared {
@@ -1746,8 +1892,12 @@ public final class AIPanelController {
 
     private func runOnBackendAndRefresh(_ admission: AISession.SendAdmission) async {
         guard let aiSession else { return }
+        await refreshingBalance(of: aiSession) { await aiSession.run(admission) }
+    }
+
+    private func refreshingBalance(of aiSession: AISession, after turn: () async -> Void) async {
         let completedBefore = completedTurns
-        await aiSession.run(admission)
+        await turn()
         // Reported: an admin's mid-session budget top-up left the quota-
         // exhausted banner (AIPanelView's `balance?.isExhausted` fallback)
         // stuck showing even after a retry succeeded — the 30s throttle

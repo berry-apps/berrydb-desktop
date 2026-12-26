@@ -4,6 +4,8 @@ import BerryDriverTestKit
 import Testing
 
 @testable import BerryCore
+@testable import BerryDiagram
+@testable import BerryUI
 
 /// A server in memory for tests of diagrams. It holds tables with their keys
 /// in one or more databases, records every call on every connection, and can
@@ -356,6 +358,12 @@ extension DiagramServer {
             keys += zip(parents, columns).map { key(name(index), $1, to: name($0)) }
         }
         return DiagramServer(tables: tables, keys: keys)
+    }
+
+    /// The history of a connection, for a tab. Nil for one without a log.
+    static func joinReader(_ joins: [DiagramJoin: Int]?) -> DiagramJoinReader? {
+        guard let joins else { return nil }
+        return { joins }
     }
 
     static func object(_ name: String, schema: String? = "public", catalog: String? = nil) -> SchemaObject {

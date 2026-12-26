@@ -30,6 +30,7 @@ enum DiagramMetrics {
     static let leastMarkReach: CGFloat = 1.5
 
     static let strikeLength: CGFloat = 11
+    static let dashLength: CGFloat = 6
 
     /// The size of the names on the screen where they are all that is left,
     /// and how much smaller one may be to stay on its card.
@@ -41,6 +42,8 @@ extension DiagramScene {
     /// Below this zoom only the names of the tables are drawn, and not those
     /// that would run into another one.
     public static let namesOnlyZoom: CGFloat = 0.35
+    /// From this zoom on every column has its name.
+    public static let everythingZoom: CGFloat = 0.6
 }
 
 /// How much a diagram shows at a zoom. No card changes its size with it, so
@@ -53,6 +56,6 @@ enum DiagramCloseness: CaseIterable {
     case everything
 
     init(zoom: CGFloat) {
-        self = zoom < DiagramScene.namesOnlyZoom ? .names : zoom < 0.6 ? .keys : .everything
+        self = zoom < DiagramScene.namesOnlyZoom ? .names : zoom < DiagramScene.everythingZoom ? .keys : .everything
     }
 }

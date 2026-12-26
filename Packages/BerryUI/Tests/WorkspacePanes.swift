@@ -59,6 +59,18 @@ enum WorkspacePanes {
         return window
     }
 
+    /// Types a key as a person does: the app gives it to the view with the
+    /// keyboard, and to a default button only when that one leaves it. Keys
+    /// for a window that was never made key get lost without a word.
+    static func press(_ characters: String, code: UInt16, in window: NSWindow) throws {
+        window.makeKey()
+        NSApplication.shared.sendEvent(try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: code
+        )))
+    }
+
     /// Leaves `size` below the toolbar of `window`.
     static func resize(_ window: NSWindow, to size: CGSize) {
         let bar = window.frame.height - window.contentLayoutRect.height

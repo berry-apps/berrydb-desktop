@@ -30,6 +30,11 @@ struct MongoHelloResponse: Sendable, Equatable {
     let saslSupportedMechs: [String]?
     /// The newest wire protocol the server speaks.
     let maxWireVersion: Int?
+    /// Whether the server is the router of a sharded cluster, and the number
+    /// it gave this connection
+    /// (https://www.mongodb.com/docs/manual/reference/command/hello/).
+    let isRouter: Bool
+    let connectionID: Int64?
 
     init(_ reply: BerryDocument) {
         if case .bool(let v)? = reply["isWritablePrimary"] {
@@ -50,6 +55,8 @@ struct MongoHelloResponse: Sendable, Equatable {
             setName = nil
         }
         helloOk = reply["helloOk"] == .bool(true)
+        isRouter = reply["msg"] == .string("isdbgrid")
+        connectionID = reply["connectionId"]?.integer
         if case .array(let names)? = reply["saslSupportedMechs"] {
             saslSupportedMechs = names.compactMap { name -> String? in
                 guard case .string(let name) = name else { return nil }

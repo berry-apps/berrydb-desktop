@@ -9,6 +9,8 @@ struct PlanStepNumbers: Equatable {
     var isApproximate = false
     /// Whether to point at the step as the one that takes most.
     var isHeaviest = false
+    /// Whether the server expected far more rows, or far fewer.
+    var isFarOff = false
     /// The share with the steps below it.
     var shareWithStepsBelow = 0.0
     var rows = Self.unknown

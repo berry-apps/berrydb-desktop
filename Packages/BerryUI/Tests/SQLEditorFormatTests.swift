@@ -85,7 +85,7 @@ struct SQLEditorFormatTests {
     @Test func aTabShownAgainDoesNotToggleCommentsAgain() async throws {
         let document = EditorDocument(title: "Script", text: "select 1;")
         document.commentToggleRequestID = 1
-        let root = NSHostingView(rootView: EditorTabView(document: document, session: nil, isProduction: false, confirmReread: { $0() }))
+        let root = NSHostingView(rootView: EditorTabView(document: document, session: nil, confirmReread: { $0() }))
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
             styleMask: [.borderless], backing: .buffered, defer: false
@@ -96,6 +96,58 @@ struct SQLEditorFormatTests {
         try await Task.sleep(nanoseconds: 200_000_000)
         #expect(document.text == "select 1;")
         window.contentView = nil
+    }
+
+    /// AppKit selects the word under a right click, which is no statement.
+    @Test func aRightClickShowsTheTablesOfItsStatementOrOfTheSelection() throws {
+        let text = "SELECT 1;\nSELECT * FROM orders o JOIN customers c ON c.id = o.id"
+        let view = RunnableTextView(usingTextLayoutManager: true)
+        view.isRichText = false
+        view.string = text
+        var shown = 0
+        var editor = SQLEditorTextView(text: .constant(text), onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {})
+        editor.onShowTables = { shown += 1 }
+        let coordinator = editor.makeCoordinator()
+        coordinator.textView = view
+        view.delegate = coordinator
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        view.frame = NSRect(x: 0, y: 0, width: 600, height: 100)
+        window.contentView = view
+        defer { window.contentView = nil }
+        // Before that, a click hits the end of the text.
+        view.layoutSubtreeIfNeeded()
+
+        func range(_ part: String) -> NSRange { (text as NSString).range(of: part) }
+        func choose(at part: String, selecting selection: NSRange?) throws {
+            if let selection { view.setSelectedRange(selection) }
+            let place = view.firstRect(forCharacterRange: NSRange(location: range(part).location + 2, length: 1), actualRange: nil)
+            let event = try #require(NSEvent.mouseEvent(
+                with: .rightMouseDown, location: window.convertPoint(fromScreen: NSPoint(x: place.midX, y: place.midY)), modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            let menu = try #require(view.menu(for: event))
+            let index = try #require(menu.items.firstIndex { $0.title == L("Show Tables as Diagram") })
+            let paste = try #require(menu.items.firstIndex { $0.action == #selector(NSText.paste(_:)) })
+            #expect(index > paste)
+            let item = menu.items[index]
+            _ = item.target?.perform(item.action)
+        }
+
+        try choose(at: "orders", selecting: NSRange(location: 0, length: 0))
+        #expect(shown == 1 && view.selectedRange().length == 0)
+        #expect(NSLocationInRange(view.selectedRange().location, range("orders")))
+        // The menu was closed the last time, and the word is still selected.
+        view.setSelectedRange(range("orders"))
+        try choose(at: "orders", selecting: nil)
+        #expect(shown == 2 && view.selectedRange().length == 0)
+
+        let chosen = range("FROM orders o")
+        try choose(at: "orders", selecting: chosen)
+        #expect(shown == 3 && view.selectedRange() == chosen)
+        // Beside it, the click counts again.
+        try choose(at: "customers", selecting: chosen)
+        #expect(shown == 4 && view.selectedRange().length == 0)
     }
 
     @Test func everyReasonIsTranslated() throws {

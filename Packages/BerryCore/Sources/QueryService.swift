@@ -92,7 +92,7 @@ public enum QueryService {
 
     /// The policy the session's statements are confirmed under.
     public static func policy(for session: Session) -> ProtectionPolicy {
-        ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: confirmsDataDeletion)
+        ProtectionPolicy(session.protection, softDeletionConfirms: confirmsDataDeletion)
     }
 
     /// What `authorize` asks for these statements, so that a screen showing
@@ -148,7 +148,7 @@ public enum QueryService {
     ) async -> WriteAuthorization? {
         let policy = policy(for: session)
         var estimate: WriteEstimate?
-        if let file, policy.isProduction {
+        if let file, policy.asksBeforeScripts {
             estimate = .script(await SQLScriptPrescan.estimate(of: file, driver: session.config.driver))
         }
         return await ProtectionGate.authorize(
@@ -170,7 +170,7 @@ public enum QueryService {
         let policy = policy(for: session)
         let tableName = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
         var estimate: WriteEstimate?
-        if policy.isProduction {
+        if policy.asksBeforeScripts {
             estimate = .rowImport(RowImportEstimate(
                 table: tableName, rowCount: rowCount, tableContents: try await contents(of: table, on: session)
             ))
@@ -366,8 +366,14 @@ public enum QueryService {
                     return
                 }
 
+                if let refusal = readOnlyRefusal(of: sql, on: session) {
+                    continuation.finish(throwing: DriverError.refusedReadOnly(refusal))
+                    return
+                }
+
                 // The run can be stopped before this task starts, or while
                 // the question is open.
+                var asked = policy(for: session)
                 guard await isApproved(approvalSQL, on: session, authorization: authorization), !Task.isCancelled else {
                     report(run.cancellation())
                     continuation.finish(throwing: DriverError.cancelled)
@@ -395,6 +401,16 @@ public enum QueryService {
                 }
                 do {
                     try await check?()
+                    // The mode may have been turned on while this waited.
+                    if let refusal = readOnlyRefusal(of: sql, on: session) { throw DriverError.refusedReadOnly(refusal) }
+                    // And so may a stricter level, for which it was not asked.
+                    while case let now = policy(for: session), !now.isMet(by: asked) {
+                        asked = now
+                        guard await isApproved(approvalSQL, on: session, authorization: authorization), !Task.isCancelled else {
+                            report(run.cancellation())
+                            throw DriverError.cancelled
+                        }
+                    }
                     // Sent for a reader that is gone, the statement would be
                     // cancelled on the server, which on PostgreSQL aborts
                     // the user's transaction.
@@ -480,6 +496,10 @@ public enum QueryService {
         }
     }
 
+    private static func readOnlyRefusal(of sql: String, on session: Session) -> ReadOnlyRefusal? {
+        session.protection.isReadOnly ? ReadOnlyMode.refusal(of: sql, driver: session.config.driver) : nil
+    }
+
     /// True when `sql` needs no prompt, is covered by `authorization`, or
     /// is approved now on its own.
     private static func isApproved(_ sql: String, on session: Session, authorization: WriteAuthorization?) async -> Bool {
@@ -488,12 +508,12 @@ public enum QueryService {
         let operations = DangerGuard.classify(sql, driver: target.driver)
         let level = ProtectionGate.level(for: [operations], policy: policy, target: target)
         if level == .safe { return true }
-        if let authorization, authorization.covers(sql, sessionID: session.id, policy: policy, level: level) {
+        if let authorization, authorization.covers(sql, operations: operations, sessionID: session.id, policy: policy) {
             return true
         }
         let prompt = WritePrompt(
             level: level, operations: operations, scriptName: nil, byteCount: nil,
-            target: target, isProduction: policy.isProduction
+            target: target, protection: policy.protection
         )
         return await ProtectionGate.approves(prompt, policy: policy, presenter: writePrompter)
     }

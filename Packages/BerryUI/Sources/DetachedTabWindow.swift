@@ -30,8 +30,14 @@ public struct DetachedTabWindow: View {
         if let viewModel = DetachedWorkspace.shared.viewModel,
            let tab = viewModel.tab(for: tabID) {
             content(tab, viewModel: viewModel)
+                .environment(viewModel)
                 .connectionWaitBanner(viewModel.session)
+                .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }
+                .safeAreaInset(edge: .top, spacing: 0) { ConnectionStrip(name: viewModel.connectionTitle) }
+                .environment(\.connectionEnvironment, viewModel.openProtection?.label)
+                .environment(\.isReadOnlyConnection, viewModel.isReadOnlySession)
                 .navigationTitle(tab.title)
+                .navigationSubtitle(viewModel.protectionSubtitle)
                 .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
                 .background(WindowCloseObserver(mayClose: { window, close in
                     viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs, window: window, then: close)
@@ -55,7 +61,6 @@ public struct DetachedTabWindow: View {
             EditorTabView(
                 document: document,
                 session: viewModel.session,
-                isProduction: viewModel.isProductionSession,
                 objects: viewModel.objects,
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
@@ -68,17 +73,17 @@ public struct DetachedTabWindow: View {
                 onAttachProfile: { profile in
                     viewModel.confirmingConnect { await viewModel.connect(profile: profile, alreadyBegun: true) }
                 },
-                onSaveQueryReplay: { sql, durationMS, origin, rowLimit in
+                onSaveQueryReplay: { sql, durationMS, origin, rowLimit, note in
                     await viewModel.saveQueryReplay(
-                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit
+                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, note: note
                     )
-                }
+                },
+                planLibrary: viewModel.planLibrary
             )
         case .table(let state):
             TableTabView(
                 state: state,
                 session: viewModel.session,
-                isProduction: viewModel.isProductionSession,
                 onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
                 confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
                 onOpenDiagram: { viewModel.openDiagram(of: state.object) },
@@ -97,14 +102,12 @@ public struct DetachedTabWindow: View {
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
             )
         case .mongoShell(let state):
             MongoShellTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
@@ -112,7 +115,6 @@ public struct DetachedTabWindow: View {
             QdrantQueryTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
@@ -120,7 +122,6 @@ public struct DetachedTabWindow: View {
             ElasticsearchQueryTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
@@ -128,6 +129,27 @@ public struct DetachedTabWindow: View {
             WorkspaceDiagramTab(viewModel: viewModel, state: state)
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source, title: state.title)
+        }
+    }
+}
+
+/// Names the connection of a window that has no sidebar, once the connection
+/// has a label or is read-only.
+struct ConnectionStrip: View {
+    let name: String
+    @Environment(\.connectionEnvironment) private var label
+    @Environment(\.isReadOnlyConnection) private var isReadOnly
+
+    var body: some View {
+        if label != nil || isReadOnly {
+            HStack(spacing: 6) {
+                Text(verbatim: name).font(.caption).lineLimit(1).truncationMode(.middle).help(name)
+                WindowEnvironmentBadge()
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(.bar)
         }
     }
 }

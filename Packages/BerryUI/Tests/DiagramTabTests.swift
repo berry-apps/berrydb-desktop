@@ -1001,7 +1001,7 @@ private struct PaneView: View {
     let pane: Pane
 
     var body: some View {
-        DiagramTabView(state: pane.front, isProduction: false, isConnectionLost: false, onTable: { _, _ in })
+        DiagramTabView(state: pane.front, isConnectionLost: false, onTable: { _, _ in })
     }
 }
 

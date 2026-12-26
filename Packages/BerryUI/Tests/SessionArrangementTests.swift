@@ -112,6 +112,28 @@ struct SessionArrangementTests {
         #expect(ended.total == 1 && ended.shownCount == 1)
     }
 
+    /// A refresh brings sessions that sort before the selected one. It
+    /// stays where it is, and so do the groups; a new group comes last.
+    @Test func aRefreshHoldsTheSelectedSessionAndTheGroups() {
+        let options = SessionArrangement.Options(grouping: .user)
+        let first = SessionArrangement(
+            [session(1, running: 9), session(2, running: 8), session(3, user: "bob", running: 7), session(4, running: 6)],
+            keeping: session(2).session.key, options: options
+        )
+        let entries = [
+            session(9, user: "carol", running: 90), session(8, running: 80), session(3, user: "bob", running: 70), session(1, running: 9),
+            session(2, running: 8), session(4, running: 6),
+        ]
+        let refreshed = SessionArrangement(entries, keeping: session(2).session.key, options: options, after: first)
+        #expect(refreshed.groups.map(\.title) == ["alice", "bob", "carol"])
+        #expect(refreshed.groups.map { $0.entries.map(\.session.id.text) } == [["8", "2", "1", "4"], ["3"], ["9"]])
+        // The others make room when there are fewer of them.
+        let fewer = SessionArrangement([session(4, running: 6), session(2, running: 1)], keeping: session(4).session.key, options: options, after: refreshed)
+        #expect(pids(fewer) == ["2", "4"])
+        // Asked for anew, the order is the one that was chosen.
+        #expect(SessionArrangement(entries, keeping: session(2).session.key, options: options).groups.first?.title == "carol")
+    }
+
     @Test func longOnesAreMarked() {
         #expect(session(1, running: 61).isRunningLong && !session(1, running: 60).isRunningLong)
         #expect(!session(1, .idle, running: 600).isRunningLong)

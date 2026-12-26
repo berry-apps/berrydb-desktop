@@ -14,60 +14,6 @@ public struct PlanNode: Identifiable, Equatable, Sendable {
     }
 }
 
-extension PlanNode {
-    /// Hand-rolled JSON since `PlanNode` deliberately isn't `Codable` (it's a
-    /// display type, not a wire contract) — same shape the AI's
-    /// `explain_query` tool already builds (BerryAI/QueryToolExecutor.swift),
- /// reused here for Query Replay's stored plan snapshots.
-    public static func jsonObject(of nodes: [PlanNode]) -> [[String: Any]] {
-        nodes.map { ["id": $0.id, "text": $0.text, "children": jsonObject(of: $0.children)] }
-    }
-
-    /// `jsonObject(of:)` serialized to a string for storage (e.g.
-    /// `QueryReplaySnapshotRecord.planJSON`). Nil only on a genuine
-    /// serialization failure — never a placeholder like "[]", so callers
-    /// don't mistake a failed capture for a real empty plan.
-    public static func jsonString(of nodes: [PlanNode]) -> String? {
-        guard let data = try? JSONSerialization.data(withJSONObject: jsonObject(of: nodes)) else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-}
-
-extension PlanNode {
-    /// The nodes that a plan is stored as, for `jsonString(of:)`. Every
-    /// answer that holds text gives some, so a stored plan is not always a
-    /// tree:
-    /// - the tree, where `ExplainTreeParser` reads one;
-    /// - one node with the whole document for SQL Server;
-    /// - one node per line for an answer of one column, such as a PostgreSQL
-    ///   plan of a single operator, with the line's indentation;
-    /// - one node per row for an answer of several, such as MySQL's `EXPLAIN`,
-    ///   written `column: value, …` without the columns that are NULL.
-    ///
-    /// Nil when the server sent no text.
-    package static func kept(from plan: RawPlan) -> [PlanNode]? {
-        let texts: [String]
-        if plan.format == .sqlServerShowplanXML {
-            texts = plan.rows.first?.first?.displayString.map { [$0] } ?? []
-        } else if let tree = ExplainTreeParser.parse(columns: plan.columns, rows: plan.rows) {
-            return tree
-        } else if plan.columns.count == 1 {
-            texts = plan.rows
-                .compactMap { $0.first?.displayString }
-                .flatMap { $0.split(whereSeparator: \.isNewline).map(String.init) }
-                .filter { !$0.allSatisfy(\.isWhitespace) }
-        } else {
-            texts = plan.rows.map { row in
-                zip(plan.columns, row)
-                    .compactMap { column, value in value.displayString.map { "\(column.name): \($0)" } }
-                    .joined(separator: ", ")
-            }
-        }
-        guard !texts.isEmpty else { return nil }
-        return texts.enumerated().map { PlanNode(id: $0.offset + 1, text: $0.element) }
-    }
-}
-
 /// Turns EXPLAIN output rows into a plan tree. Two shapes are
 /// recognized; anything else falls back to the flat grid:
 /// - SQLite `EXPLAIN QUERY PLAN`: id/parent/…/detail columns.

@@ -8,8 +8,8 @@ import Testing
 
 /// The statements of `PostgresPlanWorkload` on real servers.
 ///
-/// With `BERRYDB_RECORD_PLAN_FIXTURES=1` the answers are written to
-/// `Fixtures`, which the tests without a server read:
+/// With `BERRYDB_RECORD_PLAN_FIXTURES=1` the answers that are missing in
+/// `Fixtures` are written there, which the tests without a server read:
 ///
 ///     BERRYDB_RECORD_PLAN_FIXTURES=1 scripts/test-docker.sh --service postgres16 --service postgres19 \
 ///         --expect-label -- swift test --filter PostgresPlanServerTests
@@ -66,7 +66,11 @@ struct PostgresPlanServerTests {
                     estimated: try await document(.estimated, of: statement, on: connection),
                     measured: try await document(.actual, of: statement, on: connection)
                 )
-                if Self.records { try fixture.write(statement.name, folder, statement: statement.sql) }
+                // The times differ from run to run, so only a new statement
+                // makes a file.
+                if Self.records, (try? PostgresPlanFixture(statement.name, folder)) == nil {
+                    try fixture.write(statement.name, folder, statement: statement.sql)
+                }
                 // The recorded documents are of two versions; this holds for
                 // the one that answers here.
                 let graph = try PostgresPlanReader.graph(of: PostgresPlanFixture.raw(fixture.estimated))

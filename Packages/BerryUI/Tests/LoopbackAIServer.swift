@@ -2,7 +2,8 @@ import Foundation
 import Network
 
 /// An AI gateway on 127.0.0.1 whose answers never finish: each message gets a
-/// few words and an open stream. It records, in order, the messages, the
+/// few words and an open stream, or the whole `answer` it was started with.
+/// It records, in order, the messages, the
 /// cancel requests and the moment the client closes a message's connection.
 /// Every other endpoint answers 404, which the client treats as an empty
 /// result. Declared `@unchecked Sendable` because whether `NWListener` is
@@ -20,6 +21,11 @@ final class LoopbackAIServer: @unchecked Sendable {
     private final class Log: @unchecked Sendable {
         private let lock = NSLock()
         private var stored: [Entry] = []
+        private var texts: [Data] = []
+        let answer: String?
+        init(answer: String?) { self.answer = answer }
+        var bodies: [Data] { lock.withLock { texts } }
+        func append(body: Data) { lock.withLock { texts.append(body) } }
         var entries: [Entry] { lock.withLock { stored } }
         func append(_ entry: Entry) { lock.withLock { stored.append(entry) } }
     }
@@ -29,6 +35,8 @@ final class LoopbackAIServer: @unchecked Sendable {
     let baseURL: URL
 
     var entries: [Entry] { log.entries }
+    /// The JSON of every message.
+    var bodies: [Data] { log.bodies }
 
     private init(listener: NWListener, log: Log, port: UInt16) {
         self.listener = listener
@@ -36,7 +44,7 @@ final class LoopbackAIServer: @unchecked Sendable {
         baseURL = URL(string: "http://127.0.0.1:\(port)/")!
     }
 
-    static func start() async throws -> LoopbackAIServer {
+    static func start(answer: String? = nil) async throws -> LoopbackAIServer {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: parameters)
@@ -48,7 +56,7 @@ final class LoopbackAIServer: @unchecked Sendable {
             default: break
             }
         }
-        let log = Log()
+        let log = Log(answer: answer)
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
             receive(on: connection, buffer: Data(), log: log)
@@ -85,6 +93,7 @@ final class LoopbackAIServer: @unchecked Sendable {
         }
         guard request.path.hasSuffix("/messages") else { return reply(404, on: connection) }
         let thread = request.path.split(separator: "/").dropLast().last.map(String.init) ?? ""
+        log.append(body: request.body)
         log.append(.message(thread: thread))
         let response = """
         HTTP/1.1 200 OK\r
@@ -98,6 +107,12 @@ final class LoopbackAIServer: @unchecked Sendable {
 
 
         """
+        if let answer = log.answer, let text = try? JSONEncoder().encode(answer) {
+            let whole = response.replacingOccurrences(of: "\"Two tab\"", with: String(decoding: text, as: UTF8.self))
+                + "event: message.complete\ndata: {\"thread_id\":\"\(thread)\",\"usage\":{\"total_tokens\":1}}\n\n"
+            connection.send(content: Data(whole.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            return
+        }
         connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in })
         waitForClose(of: connection, thread: thread, log: log)
     }
@@ -120,6 +135,7 @@ final class LoopbackAIServer: @unchecked Sendable {
     private struct Request {
         let path: String
         let authorization: String?
+        let body: Data
 
         init?(_ data: Data) {
             guard let end = data.range(of: Data("\r\n\r\n".utf8)),
@@ -136,6 +152,7 @@ final class LoopbackAIServer: @unchecked Sendable {
             guard data.distance(from: end.upperBound, to: data.endIndex) >= length else { return nil }
             path = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
             authorization = headers["authorization"]
+            body = Data(data[end.upperBound...])
         }
     }
 }

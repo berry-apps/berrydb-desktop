@@ -11,6 +11,10 @@ extension DiagramFonts {
         case .primaryKeyName: NSFont.systemFont(ofSize: 12, weight: .medium)
         case .columnType: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         case .footnote: NSFont.systemFont(ofSize: 11)
+        case .note: NSFont.systemFont(ofSize: 12)
+        case .noteStrong: NSFont.systemFont(ofSize: 12, weight: .semibold)
+        case .noteEmphasis: NSFont(descriptor: NSFont.systemFont(ofSize: 12).fontDescriptor.withSymbolicTraits(.italic), size: 12) ?? .systemFont(ofSize: 12)
+        case .noteCode: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         }
         return font as CTFont
     }
@@ -39,8 +43,15 @@ struct DiagramDrawing: Sendable, Identifiable {
     let anchor: DiagramNodeID?
     /// What is selected and shown when it appears.
     let focus: DiagramTarget?
+    /// A column of the table in `focus` to scroll to.
+    var focusedColumn: String?
     let omittedTables: [TableRef]
-    private let order: DiagramOrder
+    let likely: DiagramLikelyCheck?
+    let layout: DiagramLayoutResult
+    /// Of a kept diagram, with a place for every table and line. Its corner
+    /// is `offset` away from that of the scene.
+    let board: DiagramBoard?
+    let offset: CGVector
 
     /// Lays out what was read. Not for the main thread. Throws only when the
     /// task is cancelled.
@@ -48,21 +59,34 @@ struct DiagramDrawing: Sendable, Identifiable {
     ///   - expanded: the tables whose cards list every column.
     ///   - earlier: the diagram that this one takes the place of. The tables
     ///     that are on both stay about where they are.
+    ///   - board: where the tables of a kept diagram are.
+    ///   - arrangement: tables on the board that are laid out again first.
     init(
-        _ reading: DiagramReading, expanded: Set<DiagramNodeID> = [], after earlier: DiagramDrawing? = nil,
-        anchor: DiagramNodeID? = nil, focus: DiagramTarget? = nil, bundle: Bundle = berryModuleBundle
+        _ reading: DiagramReading, expanded: Set<DiagramNodeID> = [], on board: DiagramBoard? = nil, arranging arrangement: DiagramArrangement? = nil,
+        after earlier: DiagramDrawing? = nil, anchor: DiagramNodeID? = nil, focus: DiagramTarget? = nil, bundle: Bundle = berryModuleBundle
     ) throws {
         var model = reading.model
         if let more = Self.cardForOmittedTables(of: reading, bundle: bundle) { model.tables.append(more) }
-        let layout = try DiagramLayout.arrange(
-            model, options: .init(
-                content: CardContent(root: reading.root, expanded: expanded), timeLimit: Self.timeLimit, order: earlier?.order
-            ),
-            measuring: DiagramFonts.app
-        )
-        scene = DiagramScene(
-            layout, of: model, root: reading.root, labels: DiagramText.labels(for: reading, bundle: bundle), measuring: DiagramFonts.app
-        )
+        let content = CardContent(root: reading.root, expanded: expanded, columns: board?.columns ?? [:])
+        let labels = DiagramText.labels(for: reading, bundle: bundle)
+        if var board {
+            if let arrangement {
+                let some: Set<DiagramNodeID>? = if case .some(let tables) = arrangement { tables } else { nil }
+                try board.arrange(
+                    some, of: model, content: content, among: earlier?.frames ?? [:], timeLimit: Self.timeLimit, measuring: DiagramFonts.app
+                )
+            }
+            let placed = try board.placed(model, content: content, beside: anchor, measuring: DiagramFonts.app)
+            layout = placed.layout
+            scene = DiagramScene(placed, of: model, labels: labels, measuring: DiagramFonts.app)
+            (self.board, offset) = (placed.board, placed.offset)
+        } else {
+            layout = try DiagramLayout.arrange(
+                model, options: .init(content: content, timeLimit: Self.timeLimit, order: earlier?.layout.order), measuring: DiagramFonts.app
+            )
+            scene = DiagramScene(layout, of: model, root: reading.root, labels: labels, measuring: DiagramFonts.app)
+            (self.board, offset) = (nil, .zero)
+        }
         self.model = model
         cards = layout.cards
         root = reading.root
@@ -72,7 +96,7 @@ struct DiagramDrawing: Sendable, Identifiable {
         self.anchor = anchor
         self.focus = focus
         omittedTables = reading.omittedTables
-        order = layout.order
+        likely = reading.likely
     }
 
     static let omittedCard = DiagramNodeID(rawValue: "\u{1F}omitted tables")
@@ -90,7 +114,10 @@ struct DiagramDrawing: Sendable, Identifiable {
     }
 
     /// All of it, on white.
-    var picture: DiagramPicture { DiagramPicture(scene, painter: Self.painter) }
+    var picture: DiagramPicture {
+        let scene = model.guesses.isEmpty ? scene : scene.captioned(L("Dashed lines: likely relationships that no foreign key declares"), measuring: DiagramFonts.app)
+        return DiagramPicture(scene, painter: Self.painter)
+    }
 
     func frame(of table: DiagramNodeID) -> CGRect? { cards.first { $0.id == table }?.frame }
     var rootFrame: CGRect? { root.flatMap { frame(of: $0) } }
@@ -98,7 +125,7 @@ struct DiagramDrawing: Sendable, Identifiable {
     /// Where a person starts: the table the diagram was opened from. Of a
     /// schema, the one that most keys refer to.
     var start: DiagramNodeID? {
-        let counts = model.relationships.reduce(into: [DiagramNodeID: Int]()) { $0[$1.parent, default: 0] += 1 }
+        let counts = model.lines.reduce(into: [DiagramNodeID: Int]()) { $0[$1.parent, default: 0] += 1 }
         return root ?? tablesInOrder.max { counts[$0, default: 0] < counts[$1, default: 0] }
     }
 
@@ -111,13 +138,19 @@ struct DiagramDrawing: Sendable, Identifiable {
     func contains(_ target: DiagramTarget) -> Bool {
         switch target {
         case .table(let id): frame(of: id) != nil
-        case .keys(let ids): Set(ids).isSubset(of: model.relationships.map(\.id))
+        case .keys(let ids): Set(ids).isSubset(of: model.lines.map(\.id))
+        case .note(let id): scene.frame(ofNote: id) != nil
+        case .area(let id): scene.frame(ofArea: id) != nil
         }
     }
 
     /// What to show of this diagram in place of `viewport` on `earlier`: the
-    /// table nearest the middle of the window stays where it is.
+    /// table nearest the middle of the window stays where it is. All tables
+    /// of a kept diagram stay.
     func viewport(_ viewport: DiagramViewport, after earlier: DiagramDrawing) -> DiagramViewport {
+        if board != nil, earlier.board != nil {
+            return viewport.moved(by: CGVector(dx: offset.dx - earlier.offset.dx, dy: offset.dy - earlier.offset.dy))
+        }
         func distance(_ frame: CGRect) -> CGFloat {
             let (x, y) = (viewport.center.x, viewport.center.y)
             return hypot(max(frame.minX - x, 0, x - frame.maxX), max(frame.minY - y, 0, y - frame.maxY))
@@ -135,7 +168,7 @@ struct DiagramDrawing: Sendable, Identifiable {
 }
 
 /// Which part of a diagram a window shows.
-struct DiagramViewport: Equatable {
+struct DiagramViewport: Equatable, Codable {
     static let zooms: ClosedRange<CGFloat> = 0.1...3
     /// Below this zoom, the diagram of a table opens larger than it fits.
     private static let leastFit: CGFloat = 0.65

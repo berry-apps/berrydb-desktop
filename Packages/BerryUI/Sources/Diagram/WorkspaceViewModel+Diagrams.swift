@@ -72,12 +72,18 @@ extension WorkspaceViewModel {
     func openDiagram(of table: SchemaObject) { openDiagram(.table(table)) }
 
     /// Opens a diagram, or shows the one that is open.
-    func openDiagram(_ subject: DiagramSubject) {
+    /// - Parameter names: what a statement names besides its tables. Nil for
+    ///   a diagram that is not of a statement.
+    func openDiagram(_ subject: DiagramSubject, withoutNames names: [String]? = nil) {
         guard let session else { return }
         let id = WorkspaceTab.diagramID(of: subject)
         if case .diagram(let state)? = tab(for: id) {
             // The overview was read again, and the group has other tables.
-            if subject.isGroup, state.subject != subject { state.load(subject) }
+            if let names {
+                state.load(subject, without: names)
+            } else if subject.isGroup, state.subject != subject {
+                state.load(subject)
+            }
             state.wantsFocus = true
             activeTabID = id
             return
@@ -88,10 +94,69 @@ extension WorkspaceViewModel {
         case .schema(let schema, let name, let catalog), .group(_, let name, let schema, let catalog):
             // The name of a group is not that of a database.
             session.config.driver == .mysql ? schema ?? name : catalog ?? session.config.database ?? schema ?? session.displayName
+        case .saved: ""
         }
-        let state = DiagramTabState(loader: loader, database: database, driver: session.config.driver)
+        let state = DiagramTabState(loader: loader, database: database, driver: session.config.driver) { [weak self] in
+            self?.joinReader(for: session)
+        }
         openTab(.diagram(state))
-        state.load()
+        state.load(subject, without: names ?? [])
+    }
+
+    // MARK: Of a statement
+
+    var canShowTables: Bool { session.map { Self.hasDiagrams($0.config.driver) } ?? false }
+
+    var showTablesAsDiagram: (() -> Void)? {
+        guard case .editor(let document) = activeTab, canShowTables else { return nil }
+        return { self.showTables(of: document) }
+    }
+
+    /// Opens a diagram of the tables that the statement at the caret reads or
+    /// writes. The next statement of the same tab takes its place.
+    func showTables(of document: EditorDocument) {
+        guard let session, canShowTables else { return }
+        let driver = session.config.driver
+        let read: StatementTables
+        do {
+            read = StatementTables(
+                in: try document.currentStatement(driver: driver), among: tableNames(of: session), driver: driver
+            )
+        } catch {
+            quickActionError = error.localizedDescription
+            return
+        }
+        guard let first = read.tables.first else {
+            quickActionError = DiagramText.unknownNames(read.unknown, isOnly: true)
+            return
+        }
+        let subject = DiagramSubject.group(
+            read.tables.map { TableRef(database: $0.database, name: $0.name) }, name: document.title,
+            schema: driver == .mysql ? first.database : nil, catalog: first.catalog
+        )
+        openDiagram(subject, withoutNames: read.unknown)
+    }
+
+    /// Reads the joins of the statements that were run on the connection
+    /// before. Nil for one that logs none, also when older ones are there:
+    /// who turned the log off does not expect it to be used.
+    func joinReader(for session: Session) -> DiagramJoinReader? {
+        guard let store, let profile = profiles.first(where: { $0.id == session.profileID }), profile.historyEnabled else { return nil }
+        let (names, driver) = (tableNames(of: session), session.config.driver)
+        return { [id = profile.id] in
+            let entries = (try? store.history(for: .profile(id), limit: DiagramText.checkedQueries)) ?? []
+            return DiagramJoin.counts(in: entries.filter { $0.status == "success" }.map(\.sql), among: names, driver: driver)
+        }
+    }
+
+    private func tableNames(of session: Session) -> TableNames {
+        let defaultSchema: String? = switch session.config.driver {
+        case .postgres: "public"
+        case .sqlserver: "dbo"
+        case .mysql: listedDatabase ?? session.config.database
+        default: nil
+        }
+        return TableNames(objects, defaultSchema: defaultSchema)
     }
 
     /// The database that holds a table. On MySQL and MariaDB it is what the

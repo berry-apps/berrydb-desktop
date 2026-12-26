@@ -88,16 +88,23 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
     /// Registered before the database opens, removed once it is closed.
     private nonisolated let relatedItems: SQLiteRelatedItems?
     private var isClosed = false
+    private let isReadOnly: Bool
 
     /// Batch size pushed to the stream, so a large result is never buffered whole.
     static let batchSize = 500
 
-    public init(path: String) throws {
-        try self.init(path: path, registrar: .sandboxed)
+    /// With `isReadOnly` every statement of `execute(_:)` runs while
+    /// `PRAGMA query_only` is on. The file is still opened for writing: a
+    /// connection opened read-only cannot bring a database in WAL mode, or
+    /// one left by a crash, into a state it can read
+    /// (https://www.sqlite.org/wal.html#read_only_databases).
+    public init(path: String, isReadOnly: Bool = false) throws {
+        try self.init(path: path, registrar: .sandboxed, isReadOnly: isReadOnly)
     }
 
     /// `registrar` nil skips the related-item presenters entirely.
-    init(path: String, registrar: SQLiteRelatedItems.Registrar?) throws {
+    init(path: String, registrar: SQLiteRelatedItems.Registrar?, isReadOnly: Bool = false) throws {
+        self.isReadOnly = isReadOnly
         let relatedItems = registrar.flatMap { SQLiteRelatedItems(databasePath: path, registrar: $0) }
         var db: OpaquePointer?
         // Open read-write (no CREATE — open an existing file); fall back to read-only.
@@ -145,6 +152,10 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
         let clock = ContinuousClock()
         let started = clock.now
         let db = handle.db
+        if isReadOnly, let failure = turnOnQueryOnly() {
+            continuation.finish(throwing: failure)
+            return
+        }
 
         let text = (sql as NSString).utf8String
         var remaining = text
@@ -369,6 +380,11 @@ extension SQLiteConnection: ReadOnlyExecuting {
         }
     }
 
+    private func turnOnQueryOnly() -> DriverError? {
+        sqlite3_exec(handle.db, "PRAGMA query_only = ON", nil, nil, nil) == SQLITE_OK
+            ? nil : .readOnlyUnavailable(String(cString: sqlite3_errmsg(handle.db)))
+    }
+
     /// SQLite has no per-statement time limit; `timeout` is left to the
     /// caller, who cancels.
     public nonisolated func executeReadOnly(_ sql: String, timeout: Duration) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -407,8 +423,8 @@ extension SQLiteConnection: ReadOnlyExecuting {
         // OFF` turns the mode off without running it, and the check for a
         // second statement in the previous text compiles that text (see
         // `hasStatement(after:in:)`).
-        guard sqlite3_exec(db, "PRAGMA query_only = ON", nil, nil, nil) == SQLITE_OK else {
-            continuation.finish(throwing: DriverError.readOnlyUnavailable(String(cString: sqlite3_errmsg(db))))
+        if let failure = turnOnQueryOnly() {
+            continuation.finish(throwing: failure)
             return
         }
         let clock = ContinuousClock()

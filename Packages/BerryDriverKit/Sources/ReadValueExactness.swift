@@ -35,4 +35,10 @@ public enum ReadValueExactness {
         guard let open = name.firstIndex(of: "("), let close = name[open...].firstIndex(of: ")") else { return name }
         return String(name[..<open]).trimmingCharacters(in: .whitespaces) + name[name.index(after: close)...]
     }
+
+    /// The numbers that `typeName` leaves out: `numeric(5,2)` gives 5 and 2.
+    public static func typeNumbers(_ catalogType: String) -> [Int] {
+        let inside = catalogType.split(separator: "(").dropFirst().first?.split(separator: ")").first ?? ""
+        return inside.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+    }
 }

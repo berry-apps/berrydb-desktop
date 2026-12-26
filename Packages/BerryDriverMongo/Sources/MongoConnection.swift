@@ -8,6 +8,13 @@ import Foundation
 private final class MongoCancelBox: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<Void, Never>?
+    private var connectionID: ServerSessionID?
+
+    /// The number the server gave the connection.
+    var serverID: ServerSessionID? {
+        get { lock.withLock { connectionID } }
+        set { lock.withLock { connectionID = newValue } }
+    }
 
     var current: Task<Void, Never>? {
         get { lock.lock(); defer { lock.unlock() }; return task }
@@ -18,14 +25,16 @@ private final class MongoCancelBox: @unchecked Sendable {
 public actor MongoConnection: DataSourceConnection {
     public nonisolated let id = UUID()
 
-    private nonisolated let client: MongoWireClient
+    nonisolated let client: MongoWireClient
     private nonisolated let cancelBox = MongoCancelBox()
+    public nonisolated var serverSessionID: ServerSessionID? { cancelBox.serverID }
     /// Working database for find/collections — Mongo convention: defaults to
     /// `"test"` when the connection profile doesn't specify one (deliberately
     /// different from `MongoWireClient.authDatabase`'s `"admin"` default —
     /// same distinction the mongo shell/drivers make).
     private nonisolated let database: String
-    private var isClosed = false
+    public nonisolated let accountScope: DataSourceAccountScope?
+    private(set) var isClosed = false
 
     /// Documents per batch (results stream in batches of 500-1000) — used both
     /// as the `batchSize` sent to `find`/`aggregate`/`getMore` (so mongod
@@ -35,7 +44,13 @@ public actor MongoConnection: DataSourceConnection {
 
     init(config: ConnectionConfig, transport: MongoTransport? = nil) throws {
         self.client = try MongoWireClient(config: config, transport: transport)
-        self.database = (config.database?.isEmpty == false) ? config.database! : "test"
+        let database = (config.database?.isEmpty == false) ? config.database! : "test"
+        self.database = database
+        if let accounts = config.mongoAuthDatabase, !accounts.isEmpty, accounts != database {
+            self.accountScope = DataSourceAccountScope(accounts: accounts, roles: database)
+        } else {
+            self.accountScope = nil
+        }
     }
 
     /// Performs the TCP connect + handshake + SCRAM auth — the
@@ -43,6 +58,7 @@ public actor MongoConnection: DataSourceConnection {
     /// before returning.
     func open() async throws {
         try await client.connect()
+        cancelBox.serverID = await client.server?.connectionID.map { ServerSessionID($0) }
     }
 
     public func listCollections() async throws -> [CollectionRef] {
@@ -256,17 +272,20 @@ public actor MongoConnection: DataSourceConnection {
 
     public func listUsers() async throws -> [DataSourceUserInfo] {
         guard !isClosed else { throw DataSourceError.notConnected }
-        return try await client.usersInfo(database: database)
+        return try await client.usersInfo(database: accountScope?.accounts ?? database, roleDatabase: accountScope?.roles)
     }
 
     public func createUser(username: String, password: String, roles: [String]) async throws {
         guard !isClosed else { throw DataSourceError.notConnected }
-        try await client.createUser(database: database, username: username, password: password, roles: roles)
+        try await client.createUser(
+            database: accountScope?.accounts ?? database, username: username, password: password, roles: roles,
+            roleDatabase: accountScope?.roles
+        )
     }
 
     public func dropUser(username: String) async throws {
         guard !isClosed else { throw DataSourceError.notConnected }
-        try await client.dropUser(database: database, username: username)
+        try await client.dropUser(database: accountScope?.accounts ?? database, username: username)
     }
 
     // MARK: - Control
@@ -286,6 +305,7 @@ public actor MongoConnection: DataSourceConnection {
 
     public func close() async {
         isClosed = true
+        cancelBox.serverID = nil
         await client.close()
     }
 }

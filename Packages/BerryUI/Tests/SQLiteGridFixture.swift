@@ -13,7 +13,7 @@ struct SQLiteGridFixture {
     let observer: SQLiteConnection
 
     static func with(
-        _ setup: [String], isProduction: Bool = false, recordHistory: Bool = false,
+        _ setup: [String], isProduction: Bool = false, protection: ConnectionProtection? = nil, recordHistory: Bool = false,
         _ body: @MainActor (SQLiteGridFixture) async throws -> Void
     ) async throws {
         let path = NSTemporaryDirectory() + "berrydb-grid-\(UUID().uuidString).sqlite"
@@ -22,7 +22,7 @@ struct SQLiteGridFixture {
         let connection = try SQLiteConnection(path: path)
         let observer = try SQLiteConnection(path: path)
         let session = Session(
-            id: UUID(), profileID: UUID(), isProduction: isProduction,
+            id: UUID(), profileID: UUID(), isProduction: isProduction, protection: protection,
             config: ConnectionConfig(driver: .sqlite, name: "grid", database: "shop"), connection: connection,
             capabilities: SQLiteDriver.capabilities, dialect: SQLiteDriver.dialect,
             driverDisplayName: SQLiteDriver.displayName, tunnel: nil, recordHistory: recordHistory

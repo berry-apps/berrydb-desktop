@@ -18,7 +18,7 @@ struct SessionEntry: Sendable, Equatable {
         statement = ProcessListText.statement(of: session)
         isConcealed = access.missingViewPrivilege != nil && session.state == .unknown && session.rawState.isEmpty
         searchText = [
-            session.id.text, session.user, session.database, session.application ?? "", session.clientAddress ?? "",
+            session.id.text, session.user, ProcessListText.collection(of: session), session.application ?? "", session.clientAddress ?? "",
             session.rawState, ProcessListText.name(of: session.state), session.wait ?? "", statement,
         ].joined(separator: "\n").lowercased()
     }
@@ -137,7 +137,14 @@ struct SessionArrangement: Equatable, Sendable {
     /// The session `selected` is shown whatever it does, or it would vanish
     /// under the person's eyes when it goes idle. `ended` is that session when
     /// the server lists it no more; it does not count.
-    init(_ entries: [SessionEntry], keeping selected: ServerSessionKey? = nil, ended: SessionEntry? = nil, options: Options) {
+    ///
+    /// `earlier` is the arrangement a refresh replaces. The selected session
+    /// then stays at its place in its group, so that it does not move from
+    /// under the pointer, and the groups keep their order.
+    init(
+        _ entries: [SessionEntry], keeping selected: ServerSessionKey? = nil, ended: SessionEntry? = nil, options: Options,
+        after earlier: SessionArrangement? = nil
+    ) {
         total = entries.count
         let search = options.search.trimmingCharacters(in: .whitespaces).lowercased()
         var shown: [SessionEntry] = []
@@ -163,7 +170,7 @@ struct SessionArrangement: Equatable, Sendable {
         if let ended { shown.append(ended) }
         shown = Self.sorted(shown, by: options.order)
         guard let grouping = options.grouping else {
-            groups = shown.isEmpty ? [] : [Group(title: nil, entries: shown)]
+            groups = shown.isEmpty ? [] : [Group(title: nil, entries: Self.held(shown, selected, in: earlier?.groups.first))]
             return
         }
         // In the order of their first sessions, so the group with the one
@@ -176,6 +183,24 @@ struct SessionArrangement: Equatable, Sendable {
             members[value, default: []].append(entry)
         }
         groups = order.map { Group(title: $0.isEmpty ? L("Not reported") : $0, entries: members[$0] ?? []) }
+        guard let earlier else { return }
+        let before = Dictionary(earlier.groups.enumerated().map { ($1.title, $0) }) { first, _ in first }
+        let places = groups.map { before[$0.title] ?? .max }
+        groups = groups.indices.sorted { (places[$0], $0) < (places[$1], $1) }.map { index in
+            let group = groups[index]
+            let old = before[group.title].map { earlier.groups[$0] }
+            return Group(title: group.title, entries: Self.held(group.entries, selected, in: old))
+        }
+    }
+
+    /// `entries` with the selected one where it was in the group `earlier`.
+    private static func held(_ entries: [SessionEntry], _ selected: ServerSessionKey?, in earlier: Group?) -> [SessionEntry] {
+        guard let selected, let place = earlier?.entries.firstIndex(where: { $0.session.key == selected }),
+              let now = entries.firstIndex(where: { $0.session.key == selected }), now != place else { return entries }
+        var held = entries
+        let entry = held.remove(at: now)
+        held.insert(entry, at: min(place, held.count))
+        return held
     }
 
     private static func sorted(_ entries: [SessionEntry], by order: SessionOrder?) -> [SessionEntry] {
@@ -203,7 +228,7 @@ struct SessionArrangement: Equatable, Sendable {
             return arranged(by: { $0.runningFor }) { compare($0, $1) }
         case .transaction:
             return arranged(by: { $0.session.transactionAge }) { compare($0, $1) }
-        case .state, .user, .application, .database, .behind, .wait, .statement:
+        case .state, .user, .application, .database, .collection, .reads, .behind, .wait, .statement:
             return arranged(by: { order.column.text(of: $0) }) { first, second in
                 switch first.localizedStandardCompare(second) {
                 case .orderedSame: nil

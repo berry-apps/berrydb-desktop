@@ -49,13 +49,15 @@ struct TrunkBuilder {
     private func trunk(cutAt gaps: [Gap], strikes: [String: CGPoint]) -> DiagramScene.Trunk {
         DiagramScene.Trunk(
             bounds: bounds, strokes: strokes(cutAt: gaps), junctions: junctions, marks: marks,
-            strikes: strikes.values.sorted(by: Piece.isBefore)
+            strikes: strikes.values.sorted(by: Piece.isBefore), isDashed: isLikely
         )
     }
 
     private var strokes: [DiagramScene.Stroke] = []
     private var junctions: [CGPoint] = []
     private var marks: [DiagramScene.Mark] = []
+    /// It has no marks either: nothing is known of the numbers of rows.
+    private let isLikely: Bool
     /// By relationship.
     private var strikes: [String: CGPoint] = [:]
     /// Where the lines of the trunk end, turn or fork.
@@ -68,8 +70,9 @@ struct TrunkBuilder {
     }
 
     private init(_ routes: [DiagramRoute], _ relationships: [String: DiagramRelationship], _ reaches: Reaches) {
+        isLikely = routes.contains { relationships[$0.id]?.isLikely == true }
         for route in routes {
-            guard let key = relationships[route.id], key.keyCount == nil else { continue }
+            guard let key = relationships[route.id], key.keyCount == nil, !key.isLikely else { continue }
             let cardinality = key.cardinality
             add(.parent(cardinality.parent), at: route.points, branches: route.parentBranches, reaches)
             add(.child(cardinality.child), at: route.points.reversed(), branches: route.childBranches, reaches)

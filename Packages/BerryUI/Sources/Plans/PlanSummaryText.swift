@@ -97,10 +97,6 @@ struct PlanSummaryText: Equatable {
             }
             notes.append(note)
         }
-        if let index = summary.suggestedIndex {
-            let columns = index.columns.joined(separator: ", ")
-            advice = text("\(engine) suggests an index on \(index.table) (\(columns)). Each index makes writing a little slower.")
-        }
         if let column = summary.advice?.column {
             advice = text("Fine for a small table. For a large one, an index on \(column) can avoid it.")
         }

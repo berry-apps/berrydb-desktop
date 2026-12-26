@@ -66,6 +66,7 @@ public struct RestoreDumpSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Label(L("Restore Database from Dump"), systemImage: "arrow.counterclockwise.circle").font(.headline)
+                if let label = (session?.protection ?? dataSourceSession?.protection)?.label { EnvironmentBadge(label: label) }
                 Spacer()
             }
             .padding(12)
@@ -158,6 +159,7 @@ public struct RestoreDumpSheet: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
                     .disabled(!isFinished && (fileURL == nil || !confirmDanger || isRestoring))
+                    .startsWrite()
             }
             .padding(12)
         }

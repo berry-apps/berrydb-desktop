@@ -50,6 +50,12 @@ struct WindowFitTests {
                 if !free.contains(frame) { found.append("a pane at \(text(frame)) in \(text(free))") }
                 panes.append(frame)
             }
+            if let list = view as? NSOutlineView, list.outlineTableColumn?.identifier == SessionColumn.state.identifier,
+               let clip = list.enclosingScrollView?.contentView {
+                let room = clip.bounds.height - clip.contentInsets.top
+                let rows = 2 * (list.rowHeight + list.intercellSpacing.height)
+                if room < rows { found.append("a list with room for \(room) of \(rows)") }
+            }
             for child in view.subviews { check(child, isInsideSplit: isInsideSplit || isSplit) }
         }
         check(root, isInsideSplit: false)
@@ -128,7 +134,7 @@ struct WindowFitTests {
     /// Two lines instead of a letter in each: the width of a pane beside the
     /// assistant, with what an open transaction adds.
     @Test func aToolbarWrapsBetweenItsButtons() {
-        let bar = QueryTabToolbar(canRun: true, isRunning: false, isProduction: false, onRun: {}, onStop: {}, trailing: {
+        let bar = QueryTabToolbar(canRun: true, isRunning: false, onRun: {}, onStop: {}, trailing: {
             ForEach(["LIMIT 1000", "Commit", "Rollback", "Auto-commit"], id: \.self) { Button($0) {}.frame(minHeight: 24) }
         })
         let host = NSHostingController(rootView: bar)
@@ -274,8 +280,8 @@ struct WindowFitTests {
     }
 
     /// PostgreSQL has what SQLite does not: sessions and users.
-    @Test(arguments: Layout.allCases)
-    func theServerTabsFit(layout: Layout) async throws {
+    @Test(arguments: Layout.allCases, [false, true])
+    func theServerTabsFit(layout: Layout, showsPlan: Bool) async throws {
         let held = HeldStatement("INSERT import")
         let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold)
         let session = Session(
@@ -288,19 +294,31 @@ struct WindowFitTests {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         vm.session = session
         vm.schemaCheck = .notChecked(.production)
-        for kind in [WorkspaceToolKind.processes, .users, .newTable] { vm.openTool(kind) }
+        for kind in showsPlan ? [WorkspaceToolKind.processes] : [.processes, .users, .newTable] { vm.openTool(kind) }
         let listed = ProcessListStateTests.session(4242, query: Array(repeating: "SELECT pg_sleep(600)", count: 30).joined(separator: "\n"), progress: 40)
         let model = ProcessListModel(
-            activity: PostgresDialect().activity,
-            load: { ServerActivityListing(sessions: [listed], access: ActivityAccess(login: "alice"), lockWaits: nil, connectionID: UUID()) },
-            send: { _, _, _ in .sent }, pause: { _ in try await Task.sleep(for: .seconds(3_600)) }
+            activity: PostgresDialect().activity, driver: .postgres,
+            load: { _ in ServerActivityListing(sessions: [listed], access: ActivityAccess(login: "alice"), lockWaits: nil, connectionID: UUID()) },
+            send: { _, _, _ in .sent }, openPlan: { target, _ in SessionPlanTests.plan(of: target, .success(.estimate(withoutValues: true))) },
+            pause: { _ in try await Task.sleep(for: .seconds(3_600)) }
         )
         // The widest title of that menu.
         model.options.grouping = .application
         model.appear()
         await model.waitForLoad()
         model.selection = listed.key
-        #expect(model.selected != nil)
+        if showsPlan {
+            model.showPlan(of: listed)
+            await model.plan?.waitUntilShown()
+            #expect(model.plan?.result.reading != nil)
+        } else {
+            // An earlier moment has a notice above the list as well.
+            model.reload()
+            await model.waitForLoad()
+            model.show(try #require(model.history.moments.first))
+            await model.waitForPast()
+            #expect(model.selected != nil && model.past != nil)
+        }
         vm.processes = model
 
         // Something waits for the connection, which a banner says.
@@ -319,7 +337,8 @@ struct WindowFitTests {
             held.release()
         }
         try await until { session.gate.queuedCount == 1 }
-        try await expectEachTabFits(vm, layout, ["tool:processes": "processes", "tool:users": "users", "tool:newTable": "newTable"])
+        let names = ["tool:processes": showsPlan ? "plan" : "processes", "tool:users": "users", "tool:newTable": "newTable"]
+        try await expectEachTabFits(vm, layout, names)
     }
 
     // MARK: Other databases
@@ -362,6 +381,13 @@ struct WindowFitTests {
         vm.openTool(.users)
         vm.openTool(.backup)
         vm.openTool(.history)
+        if kind == .document {
+            vm.openTool(.processes)
+            let model = try #require(vm.processes)
+            model.appear()
+            await model.waitForLoad()
+            model.selection = try #require(model.sessions.first).key
+        }
         vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
         var names: [String: String] = [:]
         for (index, tab) in vm.tabs.enumerated() { names[tab.id] = "\(kind)-\(index)-\(tab.systemImage)" }
@@ -429,6 +455,15 @@ private actor StubConnection: DataSourceConnection {
     nonisolated var introspector: any DataSourceIntrospector { Introspector() }
     func ping() async -> Bool { true }
     func close() async {}
+}
+
+extension StubConnection: OperationMonitoring {
+    nonisolated var serverSessionID: ServerSessionID? { ServerSessionID(1) }
+    nonisolated func stopCommand(for id: ServerSessionID) -> String { "stop \(id.text)" }
+    func stopOperation(_ id: ServerSessionID) async throws {}
+    func operations(ownConnections: [ServerSessionID: OwnSessionRole], knownAccess: ActivityAccess?) async throws -> ActivitySnapshot {
+        ActivitySnapshot(sessions: [OperationListTests.operation(4242)], access: ActivityAccess(missingViewPrivilege: "inprog"))
+    }
 }
 
 private struct StubDocuments: DataSourceDriver {

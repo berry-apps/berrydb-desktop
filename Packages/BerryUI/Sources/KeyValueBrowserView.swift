@@ -123,12 +123,12 @@ struct KeyValueBrowserView: View {
 
     private var databasePicker: some View {
         HStack {
-            Image(systemName: "memorychip")
+            Image(systemName: "memorychip").accessibilityHidden(true)
             Text(L("Keys")).font(.headline)
             if capabilities.numberedDatabases {
                 Picker(L("Database"), selection: $currentDatabase) {
                     ForEach(0..<16) { index in
-                        Text("DB \(index)").tag(index)
+                        Text(verbatim: "DB \(index)").tag(index)
                     }
                 }
                 .labelsHidden()
@@ -163,6 +163,7 @@ struct KeyValueBrowserView: View {
                 Label(L("New Key…"), systemImage: "plus")
             }
             .fixedSize()
+            .startsWrite()
         }
     }
 
@@ -208,7 +209,9 @@ struct KeyValueBrowserView: View {
                                 Image(systemName: "trash")
                             }
                             .buttonStyle(.borderless)
+                            .iconName(L("Delete"), spoken: L("Delete \(entry.key)"))
                             .disabled(deletingKey != nil)
+                            .startsWrite()
                         }
                     }
                     .tag(entry.key)
@@ -402,6 +405,7 @@ private struct AddRow: View {
                 }
                 Button(replaces ? L("Replace") : L("Add")) { Task { await onAdd() } }
                     .disabled(!isAddable)
+                    .startsWrite()
             }
             if let previewText {
                 Text(previewText).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
@@ -432,6 +436,8 @@ private struct HashEditor: View {
                                 Task { await apply(.hashFieldDelete(key: key, field: field.name)) }
                             } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless)
+                            .iconName(L("Delete"), spoken: L("Delete \(field.name)"))
+                            .startsWrite()
                         }
                     }
                 }
@@ -478,6 +484,8 @@ private struct ListEditor: View {
                                 Task { await apply(.listRemove(key: key, index: index, value: item)) }
                             } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless)
+                            .iconName(L("Delete"), spoken: L("Delete \(item)"))
+                            .startsWrite()
                         }
                     }
                 }
@@ -501,6 +509,7 @@ private struct ListEditor: View {
                             }
                         }
                         .disabled(newValue.isEmpty)
+                        .startsWrite()
                     }
                     if !newValue.isEmpty {
                         Text(preview(.listPush(key: key, value: newValue, end: end)))
@@ -563,6 +572,8 @@ private struct SortedSetEditor: View {
                                 Task { await apply(.sortedSetRemove(key: key, member: member.member)) }
                             } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless)
+                            .iconName(L("Delete"), spoken: L("Delete \(member.member)"))
+                            .startsWrite()
                         }
                     }
                 }
@@ -652,7 +663,7 @@ private struct FlowChips: View {
                     .background(Capsule().fill(Color.secondary.opacity(0.15)))
                     .contextMenu {
                         if let onRemove {
-                            Button(L("Remove"), role: .destructive) { onRemove(item) }
+                            Button(L("Remove"), role: .destructive) { onRemove(item) }.startsWrite()
                         }
                     }
             }

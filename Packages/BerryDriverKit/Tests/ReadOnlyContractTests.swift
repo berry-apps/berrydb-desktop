@@ -125,7 +125,7 @@ struct ReadOnlyContractTests {
         let config = ConnectionConfig(
             driver: .mongodb, name: "rs", host: "mongo.internal", port: 27017,
             ssh: SSHConfig(host: "bastion", username: "ops"),
-            mongoAuthMechanism: "SCRAM-SHA-256", mongoAppName: "shop"
+            mongoAuthMechanism: "SCRAM-SHA-256", mongoAppName: "shop", mongoAuthDatabase: "admin"
         )
         for copy in [
             config.replacingEndpoint(host: "127.0.0.1", port: 61_003), config.withDatabase("other"),
@@ -133,6 +133,7 @@ struct ReadOnlyContractTests {
         ] {
             #expect(copy.mongoAuthMechanism == "SCRAM-SHA-256")
             #expect(copy.mongoAppName == "shop")
+            #expect(copy.mongoAuthDatabase == "admin")
         }
     }
 

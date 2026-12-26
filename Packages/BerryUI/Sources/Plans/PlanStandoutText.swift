@@ -42,7 +42,8 @@ struct PlanStandoutText: Equatable {
         case .severalStatements:
             headline = text("This statement runs others. The plan does not tell which of them run, or how often.")
         case .noNumbers:
-            headline = text("The server gave no cost for this plan.")
+            headline = isMeasured ? took : text("The server gave no cost for this plan.")
+            if isMeasured { notes = [text("How much of it each step took by itself is not known.")] }
         }
         if standout.usesStepTurnedOff {
             notes.append(text("The plan uses a kind of step that is turned off in the settings of the server."))

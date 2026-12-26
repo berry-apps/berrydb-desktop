@@ -21,11 +21,13 @@ enum PostgresPlanReader {
         try PlanReadFailure.checkCancellation()
         let weights = tree.weigh()
         if case .weighed(let weights) = weights { tree.markRepeatedReads(weights) }
-        return PlanGraph(
+        var graph = PlanGraph(
             kind: tree.steps.contains { $0.measured != nil } ? .actual : .estimated, steps: tree.steps,
             weights: weights, attributes: tree.attributes, executionTime: tree.executionTime,
             triggers: tree.triggers, compileTime: tree.compileTime
         )
+        graph.planningTime = tree.planningTime
+        return graph
     }
 }
 
@@ -43,6 +45,7 @@ struct PostgresPlanTree {
     private(set) var nodes: [Node] = []
     private(set) var attributes: [PlanAttribute] = []
     private(set) var executionTime: Double?
+    private(set) var planningTime: Double?
     private(set) var triggers: [PlanTrigger] = []
     private(set) var compileTime: Double?
     /// By step.
@@ -67,6 +70,9 @@ struct PostgresPlanTree {
                 if name == "JIT", let timing = json.member("Timing", of: member),
                    let time = json.member("Total", of: timing).flatMap({ Double(json.text(of: $0)) }) {
                     compileTime = (compileTime ?? 0) + time
+                }
+                if name == "Planning Time", let time = Double(json.text(of: member)) {
+                    planningTime = (planningTime ?? 0) + time
                 }
                 if name == "Execution Time", let time = Double(json.text(of: member)) {
                     executionTime = (executionTime ?? 0) + time

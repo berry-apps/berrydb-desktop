@@ -1,0 +1,336 @@
+# MySQL 26.10.0
+== scan-filter: SELECT * FROM orders WHERE product_id = 7
+{
+  "query": "/* select#1 */ select `berry_plans`.`orders`.`id` AS `id`,`berry_plans`.`orders`.`customer_id` AS `customer_id`,`berry_plans`.`orders`.`product_id` AS `product_id`,`berry_plans`.`orders`.`status` AS `status`,`berry_plans`.`orders`.`total` AS `total`,`berry_plans`.`orders`.`note` AS `note` from `berry_plans`.`orders` where (`berry_plans`.`orders`.`product_id` = 7)",
+  "query_plan": {
+    "inputs": [
+      {
+        "operation": "Table scan on orders",
+        "table_name": "orders",
+        "access_type": "table",
+        "actual_rows": 100000.0,
+        "schema_name": "berry_plans",
+        "actual_loops": 1,
+        "used_columns": [
+          "id",
+          "customer_id",
+          "product_id",
+          "status",
+          "total",
+          "note"
+        ],
+        "estimated_rows": 99426.0,
+        "actual_last_row_ms": 15.424133,
+        "actual_first_row_ms": 0.07070900000000001,
+        "estimated_total_cost": 10094.85
+      }
+    ],
+    "condition": "(orders.product_id = 7)",
+    "operation": "Filter: (orders.product_id = 7)",
+    "access_type": "filter",
+    "actual_rows": 200.0,
+    "actual_loops": 1,
+    "estimated_rows": 9942.600148156285,
+    "filter_columns": [
+      "berry_plans.orders.product_id"
+    ],
+    "actual_last_row_ms": 19.198335,
+    "actual_first_row_ms": 0.15296,
+    "estimated_total_cost": 10094.85
+  },
+  "query_type": "select",
+  "json_schema_version": "2.1"
+}
+== subquery-in-output: SELECT p.id, (SELECT count(*) FROM orders o WHERE o.product_id = p.id) FROM products p WHERE p.id <= 20
+{
+  "query": "/* select#1 */ select `p`.`id` AS `id`,(/* select#2 */ select count(0) from `berry_plans`.`orders` `o` where (`o`.`product_id` = `p`.`id`)) AS `(SELECT count(*) FROM orders o WHERE o.product_id = p.id)` from `berry_plans`.`products` `p` where (`p`.`id` <= 20)",
+  "query_plan": {
+    "inputs": [
+      {
+        "alias": "p",
+        "ranges": [
+          "(id <= 20)"
+        ],
+        "covering": true,
+        "operation": "Covering index range scan on p using PRIMARY over (id <= 20)",
+        "index_name": "PRIMARY",
+        "table_name": "products",
+        "access_type": "index",
+        "actual_rows": 20.0,
+        "key_columns": [
+          "id"
+        ],
+        "schema_name": "berry_plans",
+        "actual_loops": 1,
+        "used_columns": [
+          "id"
+        ],
+        "estimated_rows": 20.0,
+        "index_access_type": "index_range_scan",
+        "actual_last_row_ms": 0.060209,
+        "actual_first_row_ms": 0.015792,
+        "estimated_total_cost": 4.2666401062417
+      }
+    ],
+    "condition": "(p.id <= 20)",
+    "operation": "Filter: (p.id <= 20)",
+    "access_type": "filter",
+    "actual_rows": 20.0,
+    "actual_loops": 1,
+    "estimated_rows": 20.0,
+    "filter_columns": [
+      "p.id"
+    ],
+    "actual_last_row_ms": 0.095208,
+    "actual_first_row_ms": 0.017583,
+    "estimated_total_cost": 4.2666401062417,
+    "inputs_from_select_list": [
+      {
+        "inputs": [
+          {
+            "inputs": [
+              {
+                "alias": "o",
+                "operation": "Table scan on o",
+                "table_name": "orders",
+                "access_type": "table",
+                "actual_rows": 100000.0,
+                "schema_name": "berry_plans",
+                "actual_loops": 20,
+                "used_columns": [
+                  "product_id"
+                ],
+                "estimated_rows": 99426.0,
+                "actual_last_row_ms": 9.62446785,
+                "actual_first_row_ms": 0.45794570000000007,
+                "estimated_total_cost": 1146.5100888937714
+              }
+            ],
+            "condition": "(o.product_id = p.id)",
+            "operation": "Filter: (o.product_id = p.id)",
+            "access_type": "filter",
+            "actual_rows": 200.0,
+            "actual_loops": 20,
+            "estimated_rows": 9942.600888937712,
+            "filter_columns": [
+              "o.product_id",
+              "p.id"
+            ],
+            "actual_last_row_ms": 13.2924206,
+            "actual_first_row_ms": 0.4805332,
+            "estimated_total_cost": 1146.5100888937714
+          }
+        ],
+        "heading": "Select #2 (subquery in projection; dependent)",
+        "subquery": true,
+        "dependent": true,
+        "functions": [
+          "count(0)"
+        ],
+        "operation": "Aggregate: count(0)",
+        "access_type": "aggregate",
+        "actual_rows": 1.0,
+        "actual_loops": 20,
+        "estimated_rows": 1.0,
+        "subquery_location": "projection",
+        "actual_last_row_ms": 13.306906700000003,
+        "actual_first_row_ms": 13.3066317,
+        "estimated_total_cost": 3437.431952704304
+      }
+    ]
+  },
+  "query_type": "select",
+  "json_schema_version": "2.1"
+}
+== join-lookups: SELECT c.name, o.total FROM customers c JOIN orders o ON o.customer_id = c.id
+{
+  "query": "/* select#1 */ select `c`.`name` AS `name`,`o`.`total` AS `total` from `berry_plans`.`customers` `c` join `berry_plans`.`orders` `o` where (`o`.`customer_id` = `c`.`id`)",
+  "query_plan": {
+    "inputs": [
+      {
+        "alias": "c",
+        "operation": "Table scan on c",
+        "table_name": "customers",
+        "access_type": "table",
+        "actual_rows": 2000.0,
+        "schema_name": "berry_plans",
+        "actual_loops": 1,
+        "used_columns": [
+          "id",
+          "name"
+        ],
+        "estimated_rows": 2000.0,
+        "actual_last_row_ms": 0.400341,
+        "actual_first_row_ms": 0.025582999999999998,
+        "estimated_total_cost": 202.25
+      },
+      {
+        "alias": "o",
+        "covering": false,
+        "operation": "Index lookup on o using orders_customer_id (customer_id = c.id)",
+        "index_name": "orders_customer_id",
+        "table_name": "orders",
+        "access_type": "index",
+        "actual_rows": 50.0,
+        "key_columns": [
+          "customer_id"
+        ],
+        "schema_name": "berry_plans",
+        "actual_loops": 2000,
+        "used_columns": [
+          "customer_id",
+          "total"
+        ],
+        "estimated_rows": 49.002464294433594,
+        "lookup_condition": "customer_id = c.id",
+        "index_access_type": "index_lookup",
+        "lookup_references": [
+          "berry_plans.c.id"
+        ],
+        "actual_last_row_ms": 0.0305540035,
+        "actual_first_row_ms": 0.027879567,
+        "estimated_total_cost": 12.25306619682312
+      }
+    ],
+    "join_type": "inner join",
+    "operation": "Nested loop inner join",
+    "access_type": "join",
+    "actual_rows": 100000.0,
+    "actual_loops": 1,
+    "estimated_rows": 98004.92858886719,
+    "join_algorithm": "nested_loop",
+    "actual_last_row_ms": 66.372616,
+    "actual_first_row_ms": 0.12304300000000001,
+    "estimated_total_cost": 34503.975006103516
+  },
+  "query_type": "select",
+  "json_schema_version": "2.1"
+}
+== update-join: UPDATE orders o JOIN customers c ON c.id = o.customer_id SET o.total = 0 WHERE c.id < 100
+{
+  "query": "update `berry_plans`.`orders` `o` join `berry_plans`.`customers` `c` set `o`.`total` = 0 where ((`o`.`customer_id` = `c`.`id`) and (`c`.`id` < 100))",
+  "query_plan": {
+    "inputs": [
+      {
+        "inputs": [
+          {
+            "inputs": [
+              {
+                "alias": "c",
+                "ranges": [
+                  "(id < 100)"
+                ],
+                "covering": true,
+                "operation": "Covering index range scan on c using PRIMARY over (id < 100)",
+                "index_name": "PRIMARY",
+                "table_name": "customers",
+                "access_type": "index",
+                "actual_rows": 99.0,
+                "key_columns": [
+                  "id"
+                ],
+                "schema_name": "berry_plans",
+                "actual_loops": 1,
+                "used_columns": [
+                  "id"
+                ],
+                "estimated_rows": 99.0,
+                "index_access_type": "index_range_scan",
+                "actual_last_row_ms": 0.065288,
+                "actual_first_row_ms": 0.033874999999999995,
+                "estimated_total_cost": 20.086342242194892
+              }
+            ],
+            "condition": "(c.id < 100)",
+            "operation": "Filter: (c.id < 100)",
+            "access_type": "filter",
+            "actual_rows": 99.0,
+            "actual_loops": 1,
+            "estimated_rows": 99.0,
+            "filter_columns": [
+              "c.id"
+            ],
+            "actual_last_row_ms": 0.075669,
+            "actual_first_row_ms": 0.035916,
+            "estimated_total_cost": 20.086342242194892
+          },
+          {
+            "alias": "o",
+            "covering": false,
+            "operation": "Index lookup on o using orders_customer_id (customer_id = c.id)",
+            "index_name": "orders_customer_id",
+            "table_name": "orders",
+            "access_type": "index",
+            "actual_rows": 50.0,
+            "key_columns": [
+              "customer_id"
+            ],
+            "schema_name": "berry_plans",
+            "actual_loops": 99,
+            "used_columns": [
+              "id",
+              "customer_id",
+              "product_id",
+              "status",
+              "total",
+              "note"
+            ],
+            "estimated_rows": 49.002464294433594,
+            "lookup_condition": "customer_id = c.id",
+            "index_access_type": "index_lookup",
+            "lookup_references": [
+              "berry_plans.c.id"
+            ],
+            "actual_last_row_ms": 0.037712353535353536,
+            "actual_first_row_ms": 0.0015202121212121212,
+            "estimated_total_cost": 12.300113512289643
+          }
+        ],
+        "join_type": "inner join",
+        "operation": "Nested loop inner join",
+        "access_type": "join",
+        "actual_rows": 4950.0,
+        "actual_loops": 1,
+        "estimated_rows": 4851.243965148926,
+        "join_algorithm": "nested_loop",
+        "actual_last_row_ms": 4.057369,
+        "actual_first_row_ms": 0.065709,
+        "estimated_total_cost": 1718.021730044319
+      }
+    ],
+    "operation": "Update o (buffered)",
+    "actual_rows": 0.0,
+    "actual_loops": 1,
+    "actual_last_row_ms": 4.211142000000001,
+    "actual_first_row_ms": 4.211142000000001
+  },
+  "query_type": "update",
+  "json_schema_version": "2.1"
+}
+== never: SELECT * FROM orders WHERE 1 = 0
+{
+  "query": "/* select#1 */ select `berry_plans`.`orders`.`id` AS `id`,`berry_plans`.`orders`.`customer_id` AS `customer_id`,`berry_plans`.`orders`.`product_id` AS `product_id`,`berry_plans`.`orders`.`status` AS `status`,`berry_plans`.`orders`.`total` AS `total`,`berry_plans`.`orders`.`note` AS `note` from `berry_plans`.`orders` where false",
+  "query_plan": {
+    "operation": "Zero rows (Impossible WHERE)",
+    "access_type": "zero_rows",
+    "actual_rows": 0.0,
+    "actual_loops": 1,
+    "estimated_rows": 0.0,
+    "zero_rows_cause": "Impossible WHERE",
+    "actual_last_row_ms": 0.00175,
+    "actual_first_row_ms": 0.00175,
+    "estimated_total_cost": 0.0,
+    "estimated_first_row_cost": 0.0
+  },
+  "query_type": "select",
+  "json_schema_version": "2.1"
+}
+== update: UPDATE orders SET status = 'done' WHERE product_id = 7
+{
+  "query": "update `berry_plans`.`orders` set `berry_plans`.`orders`.`status` = 'done' where (`berry_plans`.`orders`.`product_id` = 7)",
+  "query_plan": {
+    "operation": "<not executable by iterator executor>"
+  },
+  "query_type": "update",
+  "json_schema_version": "2.1"
+}
