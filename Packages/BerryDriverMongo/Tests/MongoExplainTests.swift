@@ -13,7 +13,8 @@ struct MongoExplainTests {
 
     private func explain(_ transport: MongoStubTransport) -> MongoExplain {
         MongoExplain(database: "shop") {
-            let client = try MongoWireClient(config: ConnectionConfig(driver: .mongodb, name: "test"), transport: transport)
+            let config = ConnectionConfig(driver: .mongodb, name: "test", host: "stub-host", port: 27017)
+            let client = try MongoWireClient(config: config, transport: transport)
             try await client.connect()
             return client
         }
