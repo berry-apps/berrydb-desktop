@@ -40,7 +40,11 @@ public enum StatementParameters {
     /// MySQL and SQL Server `@name` is a variable. Literals, comments and the
     /// definition of a routine have none, and the `$1` of a PostgreSQL
     /// `PREPARE` gets its value from each `EXECUTE`
-    /// (https://www.postgresql.org/docs/current/sql-prepare.html).
+    /// (https://www.postgresql.org/docs/current/sql-prepare.html). That of an
+    /// `EXPLAIN (GENERIC_PLAN)` does need one: the server takes it without a
+    /// value only in the simple query protocol (`transformExplainStmt` in
+    /// https://github.com/postgres/postgres/blob/REL_16_STABLE/src/backend/parser/analyze.c),
+    /// and the driver sends every statement in the extended one.
     public static func uses(in statement: String, driver: DriverID?) -> [Use] {
         guard let driver, isSQL(driver), statement.utf8.contains(where: { ":?$@".utf8.contains($0) }) else { return [] }
         let pieces = SQLLexer.lex(statement, driver: driver).statements
@@ -285,7 +289,10 @@ public enum StatementParameters {
         var edits: [(written: Range<Int>, sent: Range<Int>)] = []
         var end = statement.startIndex
         let taken = driver == .sqlserver ? variables(in: statement) : []
+        let tokens = driver == .postgres ? SQLLexer.lex(statement, driver: driver).statements.flatMap(\.tokens) : []
+        var next = 0
         for use in uses(in: statement, driver: driver) {
+            while next < tokens.count, tokens[next].range.lowerBound < use.range.upperBound { next += 1 }
             guard let value = values[use.name] else { throw ParameterMissing(name: use.name) }
             var key = use.name
             // PostgreSQL gives a parameter the type of the first place that
@@ -294,7 +301,7 @@ public enum StatementParameters {
             // https://github.com/postgres/postgres/blob/master/src/backend/parser/parse_param.c).
             // `$1 IS NULL OR city = $1` is such a case, so the question for
             // NULL is a parameter of its own there.
-            let hasNoType = driver == .postgres && value.type == .text && isAskedForNull(after: use, in: statement)
+            let hasNoType = value.type == .text && isAskedForNull(before: next, among: tokens, in: statement)
             if hasNoType { key += " IS NULL" }
             // MySQL counts its placeholders, so there each place is one.
             let number = driver == .mysql ? sent.count + 1 : numbers[key] ?? sent.count + 1
@@ -321,9 +328,30 @@ public enum StatementParameters {
         return Bound(sql: sql, values: sent, edits: edits, source: statement)
     }
 
-    private static func isAskedForNull(after use: Use, in statement: String) -> Bool {
-        statement[use.range.upperBound...].prefixMatch(of: /\s+is\s+(not\s+)?null\b/.ignoresCase()) != nil
+    /// Whether the parameter of PostgreSQL that ends before the token `next`
+    /// is asked for NULL: `:x IS NULL`, `(:x) IS NOT NULL` or `:x ISNULL`.
+    private static func isAskedForNull(before next: Int, among tokens: [SQLToken], in statement: String) -> Bool {
+        // The parameter has two tokens, the `:` or `$` and what follows it.
+        var opening = next - 3
+        var last = next
+        while opening >= 0, last < tokens.count,
+              tokens[opening].kind == .punctuation("("), tokens[last].kind == .punctuation(")") {
+            opening -= 1
+            last += 1
+        }
+        let words = tokens.dropFirst(last).prefix(3).map { $0.text(in: statement).uppercased() }
+        let isOneWord = words.first == "ISNULL" || words.first == "NOTNULL"
+        guard isOneWord || words.starts(with: ["IS", "NULL"]) || words == ["IS", "NOT", "NULL"] else { return false }
+        guard last > next, opening >= 0 else { return true }
+        // In `f(:x) IS NULL` the function has a type for it.
+        switch tokens[opening].kind {
+        case .word: return beforeCondition.contains(tokens[opening].text(in: statement).uppercased())
+        case .quotedIdentifier: return false
+        default: return true
+        }
     }
+
+    private static let beforeCondition: Set<String> = ["WHERE", "AND", "OR", "NOT", "ON", "WHEN", "HAVING", "SELECT"]
 
     /// A type is written only where the value alone would be read as another
     /// one: `$1 + interval '1 day'` takes an untyped value for an interval,

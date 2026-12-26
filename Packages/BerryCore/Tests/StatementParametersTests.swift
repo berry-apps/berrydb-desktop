@@ -157,6 +157,23 @@ struct StatementParametersTests {
         #expect(try StatementParameters.bind("SELECT :id IS NULL, :id", to: given, driver: .sqlite).sql == "SELECT ?1 IS NULL, ?1")
     }
 
+    @Test(arguments: [
+        ("SELECT 1 WHERE (:id) IS NULL OR a = :id", "SELECT 1 WHERE ($1::text) IS NULL OR a = $2"),
+        ("SELECT 1 WHERE ((:id)) is not null AND a = :id", "SELECT 1 WHERE (($1::text)) is not null AND a = $2"),
+        ("SELECT 1 WHERE :id ISNULL OR a = :id", "SELECT 1 WHERE $1::text ISNULL OR a = $2"),
+        ("SELECT 1 WHERE $1 notnull", "SELECT 1 WHERE $1::text notnull"),
+        ("SELECT 1 WHERE :id /* none */ IS -- at all\n NULL", "SELECT 1 WHERE $1::text /* none */ IS -- at all\n NULL"),
+        ("SELECT (:id) IS NULL", "SELECT ($1::text) IS NULL"),
+        // The function, the list or the comparison has a type for it.
+        ("SELECT f(:id) IS NULL, \"f\"((:id)) IS NULL, a IN (:id) IS NULL", "SELECT f($1) IS NULL, \"f\"(($1)) IS NULL, a IN ($1) IS NULL"),
+        ("SELECT (a = :id) IS NULL, (a, :id) IS NULL", "SELECT (a = $1) IS NULL, (a, $1) IS NULL"),
+        ("SELECT :id IS NOT DISTINCT FROM NULL, :id IS", "SELECT $1 IS NOT DISTINCT FROM NULL, $1 IS"),
+    ])
+    func everyFormOfTheQuestionForNullHasAType(sql: String, sent: String) throws {
+        let given = [text(":id", "x"), text("$1", "x")]
+        #expect(try StatementParameters.bind(sql, to: given, driver: .postgres).sql == sent)
+    }
+
     @Test func nothingIsSentWithoutAValueOrForAStatementThatTakesNone() {
         #expect(throws: ParameterMissing(name: ":b")) {
             try StatementParameters.bind("SELECT :a, :b", to: [text(":a", "x")], driver: .postgres)

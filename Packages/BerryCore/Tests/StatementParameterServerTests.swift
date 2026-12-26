@@ -184,6 +184,21 @@ struct StatementParameterServerTests {
         }
     }
 
+    /// The question for NULL can be written in several ways, and PostgreSQL
+    /// finds no type for the parameter in any of them.
+    @Test(.enabled(if: TestServer.postgres != nil), arguments: [
+        "(:city) IS NULL", ":city ISNULL", ":city /* none */ IS -- at all\n NULL", "NOT (:city) IS NOT NULL",
+    ])
+    func postgresTakesEveryFormOfAFilterLeftOut(question: String) async throws {
+        try await withSession(.postgres) { session async throws in
+            let sql = "SELECT count(*) FROM (SELECT 'a' AS city UNION ALL SELECT 'b') v WHERE \(question) OR city = :city"
+            for (city, count) in [("a", "1"), (nil, "2")] as [(String?, String)] {
+                let values = try [value(":city", .text, city)]
+                #expect(try await answer(sql, values, on: session) == count, "\(city ?? "NULL")")
+            }
+        }
+    }
+
     /// The type of the field counts, not the one the server would guess.
     @Test(.enabled(if: TestServer.postgres != nil))
     func postgresTakesTheTypeOfTheField() async throws {
