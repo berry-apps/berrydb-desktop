@@ -597,8 +597,13 @@ public enum QueryService {
                     if case .cancelled = error {
                         report(run.cancellation())
                     } else {
+                        let status = ExecutedStatement.Status(endedBy: error)
                         let isLost = if case .connectionLost = error { true } else { false }
-                        report(.init(endedBy: error), error: error.localizedDescription, transaction: isLost ? .open : nil)
+                        // One that is unconfirmed says by itself that its end
+                        // is not known. Marked as open, it would be settled
+                        // with the next transaction of the session.
+                        let transaction: ExecutedStatement.Transaction? = isLost && status == .failed ? .open : nil
+                        report(status, error: error.localizedDescription, transaction: transaction)
                     }
                     if tracksSessionState, case .commitRolledBack = error {
                         // The answer itself says what became of the

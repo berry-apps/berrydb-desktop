@@ -333,6 +333,7 @@ struct QueryServicePasswordTests {
             }
         }
         #expect(recorded.map(\.status) == [.unconfirmed, .failed])
+        #expect(recorded.allSatisfy { $0.transaction == nil }, "the end of a later transaction must not settle it")
         #expect(recorded.first?.errorMessage == DriverError.writeOutcomeUnknown.localizedDescription)
     }
 
