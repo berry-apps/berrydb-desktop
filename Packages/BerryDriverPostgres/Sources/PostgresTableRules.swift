@@ -77,9 +77,10 @@ extension PostgresIntrospector: TableRulesReading {
     /// here alone, with what they have of their own
     /// (https://www.postgresql.org/docs/current/sql-altertable.html, and
     /// `ATExecDropColumn` in `tablecmds.c`): one with several parents loses it
-    /// when all of them do. What a partition has only because its parent has
-    /// it is named at the parent: a trigger there depends on that of the
-    /// parent. A function that depends on another one is not such a copy.
+    /// when all of them do, and one that keeps it keeps it for those below.
+    /// What a partition has only because its parent has it is named at the
+    /// parent: a trigger there depends on that of the parent. A function that
+    /// depends on another one is not such a copy.
     public func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
         guard let oid = try await PostgresCatalogReader.oid(of: table, on: connection) else { return [] }
         let rows = try await connection.queryAll(
@@ -93,12 +94,20 @@ extension PostgresIntrospector: TableRulesReading {
                 JOIN pg_attribute p ON p.attrelid = t.oid AND p.attnum = t.attnum
                 JOIN pg_inherits h ON h.inhparent = t.oid
                 JOIN pg_attribute c ON c.attrelid = h.inhrelid AND c.attname = p.attname AND NOT c.attisdropped AND NOT c.attislocal
-            ), lost AS (
-                SELECT t.oid, t.attnum, t.root FROM tree t
+            ), kept(oid, root) AS (
+                SELECT t.oid, t.root FROM tree t
                 JOIN pg_attribute c ON c.attrelid = t.oid AND c.attnum = t.attnum
-                WHERE t.oid = \(oid) OR c.attinhcount = 1 OR c.attinhcount <= (
+                WHERE t.oid <> \(oid) AND c.attinhcount > 1 AND c.attinhcount > (
                     SELECT count(*) FROM pg_inherits h
                     WHERE h.inhrelid = t.oid AND h.inhparent IN (SELECT o.oid FROM tree o WHERE o.root = t.root))
+                UNION
+                SELECT t.oid, t.root
+                FROM kept k
+                JOIN pg_inherits h ON h.inhparent = k.oid
+                JOIN tree t ON t.oid = h.inhrelid AND t.root = k.root
+            ), lost AS (
+                SELECT t.oid, t.attnum, t.root FROM tree t
+                WHERE NOT EXISTS (SELECT 1 FROM kept k WHERE k.oid = t.oid AND k.root = t.root)
             )
             SELECT a.attname, o.kind, o.name, bool_or(d.deptype <> 'n'), bool_and(o.is_alone),
                    CASE WHEN l.oid <> \(oid) THEN l.oid::regclass::text END

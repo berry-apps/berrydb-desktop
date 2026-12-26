@@ -975,8 +975,9 @@ extension PostgresColumnChangeTests {
             "CREATE TABLE \(schema).two () INHERITS (\(schema).p, \(schema).q)",
             "CREATE TABLE \(schema).left_side () INHERITS (\(schema).p)", "CREATE TABLE \(schema).right_side () INHERITS (\(schema).p)",
             "CREATE TABLE \(schema).joined () INHERITS (\(schema).left_side, \(schema).right_side)",
+            "CREATE TABLE \(schema).below () INHERITS (\(schema).two)",
         ]
-        let indexes: [String] = ["c", "own", "two", "joined"].map { "CREATE INDEX i_\($0) ON \(schema).\($0) (a)" }
+        let indexes: [String] = ["c", "own", "two", "joined", "below"].map { "CREATE INDEX i_\($0) ON \(schema).\($0) (a)" }
         let cleanup = ["DROP SCHEMA \(schema) CASCADE"]
         try await AlterationFixture.run(config(.postgres, server), setup: setup + indexes, cleanup: cleanup) { fixture in
             func found(_ column: String, in name: String) async throws -> Set<String> {
@@ -987,7 +988,8 @@ extension PostgresColumnChangeTests {
             }
             #expect(try await found("gone", in: "e") == ["shared -", "one_active e_1", "pair e_2", "halves e_2"])
             #expect(try await found("code", in: "e") == ["shared -", "late -"])
-            // `own` declares the column itself and `two` has it from `q` too.
+            // `own` declares the column itself, and `two` has it from `q` too
+            // and keeps it for `below`.
             #expect(try await found("a", in: "p") == ["i_c c", "i_joined joined"])
 
             try await fixture.alter(TableRef(database: schema, name: "e")) { $0.removeColumn("gone") }
@@ -996,7 +998,7 @@ extension PostgresColumnChangeTests {
                 SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
                 WHERE c.relnamespace = '\(schema)'::regnamespace ORDER BY 1
                 """)
-            #expect(left == [[.text("i_own")], [.text("i_two")]])
+            #expect(left == [[.text("i_below")], [.text("i_own")], [.text("i_two")]])
             #expect(try await found("day", in: "e").isEmpty)
         }
     }
