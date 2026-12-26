@@ -9,19 +9,24 @@ import MachO
 /// after a termination code and the description of the memory region can quote
 /// a statement, a value, a host or a path in the home folder, and are left
 /// out. A field that is used has to have its known shape.
-struct CrashDetails: Equatable, Sendable {
+struct CrashDetails: Codable, Equatable, Sendable {
     /// Tells this crash from every other one, also from the same fault in
     /// another run, whose process and addresses differ.
     let id: String
     let text: String
+    /// The time in which the crash lies. MetricKit gives the time that a
+    /// payload covers, of a crash in it none (MXDiagnosticPayload.h). The two
+    /// ends can be the same moment.
+    let recorded: Range<Date>
 
     /// - Parameters:
     ///   - diagnostic: `MXCrashDiagnostic.dictionaryRepresentation()`. Its JSON
     ///     form is no use here: it is nil from about 255 frames on, as after a
     ///     function that calls itself without end (observed on macOS 27.3).
+    ///   - recorded: the time that the payload of the diagnostic covers.
     ///   - binaries: the names that may appear, `knownBinaries()`.
     /// - Returns: nil when the app was ended from outside and did not crash.
-    init?(_ diagnostic: [AnyHashable: Any], binaries: Set<String>) {
+    init?(_ diagnostic: [AnyHashable: Any], recorded: Range<Date>, binaries: Set<String>) {
         let facts = diagnostic["diagnosticMetaData"] as? [AnyHashable: Any] ?? [:]
         let signal = Self.number(facts["signal"])
         let exceptionType = Self.number(facts["exceptionType"])
@@ -33,6 +38,10 @@ struct CrashDetails: Equatable, Sendable {
         let model = Self.word(facts["deviceType"], #/[A-Za-z]+[0-9]+,[0-9]+/#)
         let processor = Self.word(facts["platformArchitecture"], #/arm64e?|x86_64h?/#)
         var lines = ["BerryDB \(version) (\(build))", "\(system), \(model), \(processor)"]
+        // In UTC, so that it can be compared with any log.
+        let start = recorded.lowerBound.formatted(.iso8601)
+        let end = recorded.upperBound.formatted(.iso8601)
+        lines.append(start == end ? "Recorded \(end)" : "Recorded between \(start) and \(end)")
         if let exceptionType {
             let code = Self.number(facts["exceptionCode"]) ?? 0
             lines.append("Exception type \(exceptionType), code \(code)")
@@ -45,8 +54,11 @@ struct CrashDetails: Equatable, Sendable {
         }
 
         let threads = Self.stacks(in: diagnostic["callStackTree"], binaries: binaries)
+        self.recorded = recorded
         text = (lines + Self.trace(threads)).joined(separator: "\n") + "\n"
 
+        // Without the time: whether it is the same when macOS hands a crash
+        // over again is not documented.
         var identity: [Int64] = [Self.number(facts["pid"]) ?? -1, signal ?? -1, exceptionType ?? -1]
         for thread in threads { identity += thread.frames.map(\.address) }
         let numbers: [String] = identity.map { String($0) }

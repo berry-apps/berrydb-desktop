@@ -10,6 +10,8 @@ struct CrashDetailsTests {
     private let domain = "CrashDetailsTests-\(UUID().uuidString)"
     private let defaults: UserDefaults
     private static let binaries: Set<String> = ["BerryDB", "libswiftCore.dylib"]
+    private static let moment = Date(timeIntervalSince1970: 1_797_000_000)
+    private static let time = moment..<moment
     private static let build = "0BA28CE2-8718-3CB3-BEF4-6DD44464EBE2"
 
     init() throws {
@@ -49,9 +51,9 @@ struct CrashDetailsTests {
     }
 
     private static func details(
-        _ changes: [String: Any] = [:], stacks: [[String: Any]]? = nil
+        _ changes: [String: Any] = [:], stacks: [[String: Any]]? = nil, recorded: Range<Date> = CrashDetailsTests.time
     ) throws -> CrashDetails {
-        try #require(CrashDetails(diagnostic(changes, stacks: stacks), binaries: binaries))
+        try #require(CrashDetails(diagnostic(changes, stacks: stacks), recorded: recorded, binaries: binaries))
     }
 
     // MARK: The text
@@ -61,6 +63,7 @@ struct CrashDetailsTests {
         #expect(try Self.details(["objectiveCexceptionReason": raised]).text == """
         BerryDB 1.3.0 (42)
         macOS 15.3 (24D60), Mac15,3, arm64e
+        Recorded 2026-12-11T14:40:00Z
         Exception type 6, code 1
         Signal 5, SIGTRAP
         Termination SIGNAL, code 5
@@ -96,6 +99,7 @@ struct CrashDetailsTests {
         #expect(try Self.details(changes, stacks: [crashed]).text == """
         BerryDB ? (?)
         ?, ?, ?
+        Recorded 2026-12-11T14:40:00Z
         Exception type 6, code 1
         Signal 5, SIGTRAP
         Termination DYLD, code 1
@@ -119,7 +123,7 @@ struct CrashDetailsTests {
         #expect(text.contains("BerryDB ? (42)\n?, Mac15,3"))
         #expect(text.contains("\n0  other-1 + 0x0\n") && text.hasSuffix("\nother-1  ?\n"))
         #expect(!text.contains("minh"))
-        #expect(CrashDetails([:], binaries: []) != nil)
+        #expect(CrashDetails([:], recorded: Self.time, binaries: []) != nil)
     }
 
     @Test func onlyLibrariesOfMacOSAndOfTheAppAreNamed() {
@@ -151,6 +155,22 @@ struct CrashDetailsTests {
         #expect(!text.contains("Crashed thread"))
     }
 
+    /// The details can come long after the crash, over an app that runs.
+    @Test func theTextAndTheNoticeSayWhenItWas() throws {
+        let day = Self.moment..<Self.moment.addingTimeInterval(86_400)
+        let crash = try Self.details(recorded: day)
+        #expect(crash.text.contains("\nRecorded between 2026-12-11T14:40:00Z and 2026-12-12T14:40:00Z\n"))
+        // The time does not make it another crash.
+        #expect(try crash.id == Self.details().id)
+        let style = Date.IntervalFormatStyle(
+            date: .abbreviated, time: .shortened, locale: Locale(identifier: "de_DE"),
+            calendar: Calendar(identifier: .gregorian), timeZone: .gmt
+        )
+        #expect(CrashNotice.sentence(Self.time, style: style).contains("11.12.2026, 14:40)"))
+        let span = CrashNotice.sentence(day, style: style)
+        #expect(span.contains("11.12.2026, 14:40") && span.contains("12.12.2026, 14:40"))
+    }
+
     /// macOS can mark a thread as the one that crashed and leave it empty.
     @Test func aMarkedThreadWithoutCallsDoesNotHideTheOthers() throws {
         let empty: [String: Any] = ["threadAttributed": true, "callStackRootFrames": [[String: Any]]()]
@@ -165,7 +185,7 @@ struct CrashDetailsTests {
 
     @Test func anAppThatWasEndedDidNotCrash() {
         @MainActor func isCrash(_ changes: [String: Any]) -> Bool {
-            CrashDetails(Self.diagnostic(changes), binaries: []) != nil
+            CrashDetails(Self.diagnostic(changes), recorded: Self.time, binaries: []) != nil
         }
         // A restart of the Mac, Force Quit, and an update of the running app.
         #expect(!isCrash(["signal": 15, "exceptionType": 10]))
@@ -191,12 +211,12 @@ struct CrashDetailsTests {
         let first = CrashReports(defaults: defaults)
         #expect(first.details == nil)
         first.receive([crash])
-        #expect(first.details == crash.text)
+        #expect(first.details == crash)
 
         let second = CrashReports(defaults: defaults)
-        #expect(second.details == crash.text)
-        second.dismiss(crash.text)
-        #expect(second.details == nil && defaults.string(forKey: AppPreference.crashDetails) == nil)
+        #expect(second.details == crash)
+        second.dismiss(crash)
+        #expect(second.details == nil && defaults.object(forKey: AppPreference.crashDetails) == nil)
         second.receive([crash])
         #expect(second.details == nil)
 
@@ -205,7 +225,7 @@ struct CrashDetailsTests {
         #expect(third.details == nil)
         // The same fault once more, in a later run.
         try third.receive([Self.details(["pid": 78])])
-        #expect(third.details == crash.text)
+        #expect(third.details?.text == crash.text)
     }
 
     @Test func dismissingLeavesACrashThatWasNotShown() throws {
@@ -214,8 +234,8 @@ struct CrashDetailsTests {
         let new = try Self.details(["pid": 78, "signal": 11])
         reports.receive([old])
         reports.receive([new])
-        reports.dismiss(old.text)
-        #expect(reports.details == new.text)
+        reports.dismiss(old)
+        #expect(reports.details == new)
     }
 
     @Test func offKeepsNothing() throws {
@@ -224,10 +244,10 @@ struct CrashDetailsTests {
         let crash = try Self.details()
         reports.receive([crash])
         reports.isOn = false
-        #expect(reports.details == nil && defaults.string(forKey: AppPreference.crashDetails) == nil)
+        #expect(reports.details == nil && defaults.object(forKey: AppPreference.crashDetails) == nil)
         let later = try Self.details(["pid": 78])
         reports.receive([later])
-        #expect(reports.details == nil && defaults.string(forKey: AppPreference.crashDetails) == nil)
+        #expect(reports.details == nil && defaults.object(forKey: AppPreference.crashDetails) == nil)
         reports.isOn = true
         reports.receive([crash, later])
         #expect(reports.details == nil)

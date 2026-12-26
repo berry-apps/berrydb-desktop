@@ -14,7 +14,7 @@ enum AppPreference {
     static let explanationLevel = "berry.ai.detailLevel"
     static let usesOnDeviceModel = "berry.ai.onDevice"
     static let showsCrashDetails = "berry.crash.shows"
-    /// The text of the last crash, until it is dismissed.
+    /// The last crash as JSON, until it is dismissed.
     static let crashDetails = "berry.crash.details"
     /// The crashes that macOS has handed over already.
     static let receivedCrashes = "berry.crash.received"

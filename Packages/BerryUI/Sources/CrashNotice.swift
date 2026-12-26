@@ -12,7 +12,7 @@ import SwiftUI
 public final class CrashReports {
     public static let shared = CrashReports()
 
-    private(set) var details: String?
+    private(set) var details: CrashDetails?
     /// The workspace windows in the order they opened. The first one shows
     /// the notice, so that two windows do not both ask for an answer.
     private(set) var windows: [UUID] = []
@@ -22,7 +22,8 @@ public final class CrashReports {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        details = defaults.string(forKey: AppPreference.crashDetails)
+        let kept = defaults.data(forKey: AppPreference.crashDetails)
+        details = kept.flatMap { try? JSONDecoder().decode(CrashDetails.self, from: $0) }
         if !isOn { delete() }
     }
 
@@ -51,8 +52,9 @@ public final class CrashReports {
         let new = crashes.filter { !received.contains($0.id) }
         guard let newest = new.last else { return }
         if isOn {
-            details = newest.text
-            defaults.set(newest.text, forKey: AppPreference.crashDetails)
+            details = newest
+            let kept = try? JSONEncoder().encode(newest)
+            defaults.set(kept, forKey: AppPreference.crashDetails)
         }
         // Remembered on arrival, so that a crash handed over again does not
         // return, whatever became of its notice.
@@ -60,9 +62,9 @@ public final class CrashReports {
         defaults.set(Array(received.suffix(20)), forKey: AppPreference.receivedCrashes)
     }
 
-    /// Deletes `text`, unless another crash took its place since it was shown.
-    func dismiss(_ text: String) {
-        if details == text { delete() }
+    /// Deletes `crash`, unless another one took its place since it was shown.
+    func dismiss(_ crash: CrashDetails) {
+        if details == crash { delete() }
     }
 
     private func delete() {
@@ -81,23 +83,28 @@ public final class CrashReports {
 
 private final class CrashSubscriber: NSObject, MXMetricManagerSubscriber {
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
-        let diagnostics = payloads
-            .sorted { $0.timeStampEnd < $1.timeStampEnd }
-            .flatMap { $0.crashDiagnostics ?? [] }
-        guard !diagnostics.isEmpty else { return }
         let binaries = CrashDetails.knownBinaries()
-        let crashes = diagnostics.compactMap { CrashDetails($0.dictionaryRepresentation(), binaries: binaries) }
+        let inOrder = payloads.sorted { $0.timeStampEnd < $1.timeStampEnd }
+        let crashes = inOrder.flatMap { payload -> [CrashDetails] in
+            let end = payload.timeStampEnd
+            let recorded = min(payload.timeStampBegin, end)..<end
+            let diagnostics = payload.crashDiagnostics ?? []
+            return diagnostics.compactMap {
+                CrashDetails($0.dictionaryRepresentation(), recorded: recorded, binaries: binaries)
+            }
+        }
+        guard !crashes.isEmpty else { return }
         Task { @MainActor in CrashReports.shared.receive(crashes) }
     }
 }
 
 /// Says above the content of one window that the app crashed.
-private struct CrashNotice: ViewModifier {
+struct CrashNotice: ViewModifier {
     /// What the sheet shows. It stays as it was opened when another crash
     /// arrives, so that what is copied or saved is what was read.
     private struct Opened: Identifiable {
         let id = UUID()
-        let details: String
+        let details: CrashDetails
     }
 
     let reports: CrashReports
@@ -111,7 +118,7 @@ private struct CrashNotice: ViewModifier {
                 if reports.windows.first == id, let details = reports.details { notice(details) }
             }
             .sheet(item: $opened) { shown in
-                CrashDetailsSheet(details: shown.details) { reports.dismiss(shown.details) }
+                CrashDetailsSheet(details: shown.details.text) { reports.dismiss(shown.details) }
             }
             .onAppear { reports.enter(id) }
             .onDisappear { reports.leave(id) }
@@ -121,8 +128,17 @@ private struct CrashNotice: ViewModifier {
             }
     }
 
-    private func notice(_ details: String) -> some View {
-        let text = L("BerryDB closed unexpectedly. The technical details can help in a bug report.")
+    /// It has to say when: the details can arrive long after the app was
+    /// opened again.
+    static func sentence(
+        _ recorded: Range<Date>, style: Date.IntervalFormatStyle = .init(date: .abbreviated, time: .shortened)
+    ) -> String {
+        let time = style.format(recorded)
+        return L("BerryDB closed unexpectedly (\(time)). The technical details can help in a bug report.")
+    }
+
+    private func notice(_ details: CrashDetails) -> some View {
+        let text = Self.sentence(details.recorded)
         return WindowNotice(text: text) {
             Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
         } action: {
@@ -153,7 +169,7 @@ struct CrashDetailsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L("Crash Details")).font(.headline).accessibilityAddTraits(.isHeader)
-            Text(L("This is everything BerryDB kept about the crash: versions, the model of the Mac and the place in the code. It holds no SQL, results, connection details, user names or passwords. Nothing is sent. To report the crash, add this text to an issue on GitHub."))
+            Text(L("This is everything BerryDB kept about the crash: the time, versions, the model of the Mac and the place in the code. It holds no SQL, results, connection details, user names or passwords. Nothing is sent. To report the crash, add this text to an issue on GitHub."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

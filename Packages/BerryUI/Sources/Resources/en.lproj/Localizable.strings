@@ -2960,11 +2960,11 @@
 "%@, current value" = "%@, current value";
 "The calendar cannot show this value. It can be edited as text." = "The calendar cannot show this value. It can be edited as text.";
 "Press Return to choose a value" = "Press Return to choose a value";
-"BerryDB closed unexpectedly. The technical details can help in a bug report." = "BerryDB closed unexpectedly. The technical details can help in a bug report.";
+"BerryDB closed unexpectedly (%@). The technical details can help in a bug report." = "BerryDB closed unexpectedly (%@). The technical details can help in a bug report.";
 "Shows the details, to read, copy or save them. Nothing is sent." = "Shows the details, to read, copy or save them. Nothing is sent.";
 "Deletes the details of this crash." = "Deletes the details of this crash.";
 "Crash Details" = "Crash Details";
-"This is everything BerryDB kept about the crash: versions, the model of the Mac and the place in the code. It holds no SQL, results, connection details, user names or passwords. Nothing is sent. To report the crash, add this text to an issue on GitHub." = "This is everything BerryDB kept about the crash: versions, the model of the Mac and the place in the code. It holds no SQL, results, connection details, user names or passwords. Nothing is sent. To report the crash, add this text to an issue on GitHub.";
+"This is everything BerryDB kept about the crash: the time, versions, the model of the Mac and the place in the code. It holds no SQL, results, connection details, user names or passwords. Nothing is sent. To report the crash, add this text to an issue on GitHub." = "This is everything BerryDB kept about the crash: the time, versions, the model of the Mac and the place in the code. It holds no SQL, results, connection details, user names or passwords. Nothing is sent. To report the crash, add this text to an issue on GitHub.";
 "Save…" = "Save…";
 "Details copied." = "Details copied.";
 "Details saved." = "Details saved.";
