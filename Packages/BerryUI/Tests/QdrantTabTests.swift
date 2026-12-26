@@ -257,6 +257,8 @@ struct QdrantPointTests {
     }
 
     @Test func theMenuOffersEachVectorOrTheClickedOne() async throws {
+        // A menu sends its action through the application.
+        _ = NSApplication.shared
         let documents = await buffer([Self.whole])
         let coordinator = DocumentGridView.Coordinator(), table = ClickedTable(), menu = NSMenu()
         var similar: [(PointID, VectorField)] = [], copied: [VectorField] = []

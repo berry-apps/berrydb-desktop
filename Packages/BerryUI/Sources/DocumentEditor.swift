@@ -885,7 +885,7 @@ final class DocumentEditor: Identifiable {
     }
 
     var canSave: Bool {
-        guard canWrite, !isSaving, let review else { return false }
+        guard canWrite, !isSaving, !isDeleted, let review else { return false }
         return review.level.expectedName.map { $0 == typedName } ?? true
     }
 

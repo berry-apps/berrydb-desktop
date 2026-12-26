@@ -60,7 +60,7 @@ struct DocumentEditTests {
         #expect(try patch(opened, opened.replacingOccurrences(of: #""b":1"#, with: #""b":7"#), .search) == #"{"a":{"b":7}}"#)
         #expect(try patch(opened, opened.replacingOccurrences(of: "[1,2]", with: "[1,3]"), .search) == #"{"list":[1,3]}"#)
         // JSON has one kind of numbers, and no order of the fields.
-        #expect(try edit(opened, #"{"_id":"1","_source":{"n":5.0,"list":[1,2],"a":{"c":2,"b":1}}}"#, .search) == nil)
+        #expect(try edit(opened, #"{"_id":"1","_score":1.5,"_source":{"n":5.0,"list":[1,2],"a":{"c":2,"b":1}}}"#, .search) == nil)
     }
 
     @Test func aFieldElasticsearchKeepsIsSentAsAPartOfTheDocument() throws {

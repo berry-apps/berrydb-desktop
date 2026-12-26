@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
 import Foundation
 import Testing
 

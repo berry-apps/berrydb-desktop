@@ -165,12 +165,14 @@ struct MongoDocumentEditTests {
     /// server stores the difference. Taking these for no change would close
     /// the sheet as if the document had been saved.
     @Test(arguments: [
-        ("\"e\u{301}\"", "\"\u{E9}\""), ("0.0", "-0.0"), ("[\"e\u{301}\"]", "[\"\u{E9}\"]"),
-        (#"{"$symbol":"e\u0301"}"#, #"{"$symbol":"\u00e9"}"#),
+        ("\"e\u{301}\"", "\"\u{E9}\""), ("0.0", "-0.0"), (#"{"$symbol":"e\u0301"}"#, #"{"$symbol":"\u00e9"}"#),
     ]) func aChangeOnlyTheStoredBytesShowIsSet(old: String, new: String) throws {
         let change = try #require(try edit(#"{"_id":1,"v":\#(old)}"#, #"{"_id":1,"v":\#(new)}"#))
         let value = try ExtendedJSON.text(ExtendedJSON.parse(new))
         #expect(Array(change.update.utf8) == Array(#"{"$set":{"v":\#(value)}}"#.utf8))
+        // In a list the changed item is set and the others stay.
+        let item = try #require(try edit(#"{"_id":1,"v":[1,\#(old)]}"#, #"{"_id":1,"v":[1,\#(new)]}"#))
+        #expect(Array(item.update.utf8) == Array(#"{"$set":{"v.1":\#(value)}}"#.utf8))
     }
 
     @Test func aNameInAnotherUnicodeFormIsAnotherField() throws {
