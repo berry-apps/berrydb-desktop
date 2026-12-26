@@ -265,7 +265,7 @@ struct ChangeSetTests {
     /// DynamoDB says the same of a write it answers with HTTP 500.
     @Test(arguments: [
         (DriverError.connectionFailed("timed out"), true), (.connectionLost("reset"), true), (.cancelled, true),
-        (.queryFailed(message: "InternalServerError: ", code: 500), true),
+        (.writeOutcomeUnknownAfterServerError, true),
         (.notConnected, false), (.queryFailed(message: "refused", code: 400), false),
     ])
     func aLostAnswerLeavesTheFailedEditOpen(failure: DriverError, mayBeApplied: Bool) async throws {
