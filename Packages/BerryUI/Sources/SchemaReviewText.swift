@@ -9,13 +9,18 @@ enum SchemaReviewText {
 
     /// Filled for what the manual of the engine says, hollow when the server
     /// is newer than that manual, and dashed where a part of it is not known.
-    /// - Parameter others: the tables that wait like `table`.
+    /// - Parameter others: the tables that others wait for besides `table`.
     static func note(
-        of cost: StatementCost, on table: String, and others: [String] = [], isOlderRule: Bool = false, bundle: Bundle = berryModuleBundle
+        of cost: StatementCost, on table: String, and others: [WaitingTable] = [], isOlderRule: Bool = false, bundle: Bundle = berryModuleBundle
     ) -> SchemaNote {
         var sentences = [blocked(cost.blocked, on: table, bundle)]
         if cost.blocked != nil {
-            sentences += others.map { String(localized: "The same goes for \"\($0)\", which the key refers to.", bundle: bundle) }
+            sentences += others.map { other -> String in
+                let name = other.table.name
+                // An earlier statement can hold `table` with a stricter lock.
+                guard other.blocked == cost.blocked else { return blocked(other.blocked, on: name, bundle) }
+                return String(localized: "The same goes for \"\(name)\", which the key refers to.", bundle: bundle)
+            }
         }
         sentences.append(work(cost.work, bundle))
         var mark = EvidenceMark.measured

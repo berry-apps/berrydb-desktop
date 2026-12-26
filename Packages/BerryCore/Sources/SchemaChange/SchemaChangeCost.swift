@@ -1,5 +1,17 @@
 import BerryDriverKit
 
+/// A table that a statement does not change and that others wait for all the
+/// same.
+public struct WaitingTable: Sendable, Equatable {
+    public let table: TableRef
+    public let blocked: StatementCost.Blocked
+
+    public init(table: TableRef, blocked: StatementCost.Blocked) {
+        self.table = table
+        self.blocked = blocked
+    }
+}
+
 /// The server a schema change runs on, as far as its engine and version
 /// decide what a statement does there.
 public struct SchemaServer: Sendable, Equatable {
@@ -116,6 +128,14 @@ extension SchemaServer {
             let before = kept[table]
             let lock = StatementCost(blocked: Self.lockKept(by: statement, blocking: own.blocked), work: own.work)
             kept[table] = before?.joined(with: lock) ?? lock
+            for other in otherTablesWaiting(for: statement) {
+                // Keys are dropped before the tables are renamed and added
+                // after it.
+                var ref = other.table
+                if case .addForeignKey = change { ref = names.table(ref) ?? ref }
+                let lock = StatementCost(blocked: other.blocked, work: .definition)
+                kept[ref] = kept[ref]?.joined(with: lock) ?? lock
+            }
             guard let before else { return own }
             return StatementCost(blocked: before.joined(with: own).blocked, work: own.work)
         }
@@ -177,15 +197,28 @@ extension SchemaServer {
         }
     }
 
-    /// The tables that a new key of the statement refers to and that wait like
-    /// its own one, which only PostgreSQL's manual says: it takes the same
-    /// lock on both (https://www.postgresql.org/docs/current/sql-altertable.html).
-    public func otherTablesWaiting(for statement: PlannedStatement) -> [String] {
+    /// The tables that a key of the statement refers to and that others wait
+    /// for too. PostgreSQL takes the lock of a new key on both tables
+    /// (https://www.postgresql.org/docs/current/sql-altertable.html). For one
+    /// that is dropped only the source says so, in versions 12 and 18: the
+    /// triggers of the key go from the other table as well
+    /// (`ATExecDropConstraint` in 12, `dropconstraint_internal` in 18,
+    /// https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/commands/tablecmds.c).
+    /// Empty for the other engines, whose pages on ALTER TABLE do not say what
+    /// a key does to the table it refers to.
+    public func otherTablesWaiting(for statement: PlannedStatement) -> [WaitingTable] {
         guard engine == .postgres else { return [] }
         if case .validation? = statement.online { return [] }
-        return statement.changes.compactMap { change in
-            guard case .addForeignKey(let table, let key) = change, key.referencedTable != table.name else { return nil }
-            return key.referencedTable
+        return statement.changes.compactMap { change -> WaitingTable? in
+            let key: ForeignKeySpec
+            let blocked: StatementCost.Blocked
+            switch change {
+            case .addForeignKey(_, let added): (key, blocked) = (added, .writes)
+            case .dropForeignKey(_, let dropped): (key, blocked) = (dropped, .everything)
+            default: return nil
+            }
+            let other = TableRef(database: key.referencedSchema ?? change.table.database, name: key.referencedTable)
+            return other == change.table ? nil : WaitingTable(table: other, blocked: blocked)
         }
     }
 
