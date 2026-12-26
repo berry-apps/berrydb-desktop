@@ -150,14 +150,16 @@ struct BackupConnection: Sendable {
             // The lock lets others read and write.
             reading.holdsTables = true
             let locked = lockWait == nil ? [] : try await readableTables(on: connection, among: tables)
-            begin = ["BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY"]
-                + (locked.isEmpty ? [] : [
-                    "SET LOCAL lock_timeout = '\(lockWait ?? "0")'", "LOCK TABLE \(locked.joined(separator: ", ")) IN ACCESS SHARE MODE",
-                ])
-                + ["""
-                    SELECT pg_catalog.set_config(name, '0', true) FROM pg_catalog.pg_settings
-                    WHERE name IN ('statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout', 'transaction_timeout')
-                    """]
+            var statements = ["BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY"]
+            if let lockWait, !locked.isEmpty {
+                statements.append("SET LOCAL lock_timeout = '\(lockWait)'")
+                statements.append("LOCK TABLE \(locked.joined(separator: ", ")) IN ACCESS SHARE MODE")
+            }
+            statements.append("""
+                SELECT pg_catalog.set_config(name, '0', true) FROM pg_catalog.pg_settings
+                WHERE name IN ('statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout', 'transaction_timeout')
+                """)
+            begin = statements
         case .mysql:
             // The snapshot needs this isolation level, or the server passes
             // over it with a warning

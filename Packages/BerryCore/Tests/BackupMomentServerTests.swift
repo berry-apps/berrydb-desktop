@@ -27,9 +27,14 @@ struct BackupMomentServerTests {
         try await BackupMoment.emptyATable(.postgres, server, patience: "SET lock_timeout = '500ms'", change: change)
     }
 
-    @Test(arguments: TestServer.mysqlFamily, ["TRUNCATE TABLE a_lines", "ALTER TABLE a_lines FORCE"])
+    @Test(arguments: TestServer.mysqlFamily, [
+        "TRUNCATE TABLE a_lines", "ALTER TABLE a_lines FORCE", "ALTER TABLE a_parts TRUNCATE PARTITION ALL",
+    ])
     func aTableEmptiedMeanwhileInMySQL(server: TestServer, change: String) async throws {
-        try await BackupMoment.emptyATable(.mysql, server, patience: "SET SESSION lock_wait_timeout = 1", change: change)
+        try await BackupMoment.emptyATable(
+            .mysql, server, patience: "SET SESSION lock_wait_timeout = 1", change: change,
+            extra: ["CREATE TABLE a_parts (id int NOT NULL PRIMARY KEY) PARTITION BY HASH (id) PARTITIONS 2", "INSERT INTO a_parts VALUES (1)"]
+        )
     }
 
     /// Another session changes a table. The backup says so and does not wait
@@ -124,10 +129,13 @@ private enum BackupMoment {
     ]
 
     /// Another client empties or rewrites a table once the backup has
-    /// started, which is not undone for an older snapshot. PostgreSQL would read an empty
-    /// table, so there the backup keeps the other client waiting. MySQL,
-    /// MariaDB and SQL Server refuse the read, and the backup fails.
-    static func emptyATable(_ driver: DriverID, _ server: TestServer, patience: String, change: String, extra: [String] = []) async throws {
+    /// started, which is not undone for an older snapshot. PostgreSQL would
+    /// read an empty table, so there the backup keeps the other client
+    /// waiting. MySQL, MariaDB and SQL Server refuse the read, and the backup
+    /// fails.
+    static func emptyATable(
+        _ driver: DriverID, _ server: TestServer, patience: String, change: String, extra: [String] = []
+    ) async throws {
         try await BackupRoundTrip.run(driver, server, setup: extra + shop, copy: { source, empty in
             let own = try await BackupConnection.open(for: source)
             let manager = ConnectionManager()

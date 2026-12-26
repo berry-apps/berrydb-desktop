@@ -21,7 +21,7 @@ public enum PartialFile {
     /// `makingRoom` gets what is at `url` in the end, to move it away or to
     /// throw when it may not go. What it leaves there is replaced.
     public static func write<Output: Sendable>(
-        to url: URL, makingRoom: ((URL) throws -> Void)? = nil, _ body: (URL) async throws -> Output
+        to url: URL, makingRoom: (@Sendable (URL) throws -> Void)? = nil, _ body: (URL) async throws -> Output
     ) async throws -> Output {
         let place = url.path.lowercased()
         guard places.withLock({ $0.insert(place).inserted }) else { throw AlreadyBeingWritten() }
