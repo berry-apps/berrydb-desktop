@@ -1,4 +1,4 @@
-import BerryCore
+@testable import BerryCore
 import BerryDriverKit
 import BerryDriverMySQL
 import Foundation
@@ -126,6 +126,41 @@ struct TableDesignerPictures {
                 statements: statements, notes: notes, changesSchema: true, session: fixture.session
             ) { _ in nil }
             try await ViewSnapshot.write("designer-review", size: CGSize(width: 820, height: 600), ReviewChangesSheet(model: model))
+        }
+    }
+
+    /// The review of a key that the server refuses after the old one is gone,
+    /// and of a type that has the table written again.
+    @Test func picturesOfWhatAReviewWarnsAbout() async throws {
+        let table = "ALTER TABLE `shop`.`orders` "
+        let drop = table + "DROP FOREIGN KEY `orders_customer_of_the_same_shop_fkey`"
+        let add = table + "ADD CONSTRAINT `orders_customer_of_the_same_shop_fkey` FOREIGN KEY (`shop_id`, `customer_id`) "
+            + "REFERENCES `customers` (`shop_id`, `id`) ON DELETE CASCADE"
+        let refused = DriverError.queryFailed(
+            message: "Cannot add or update a child row: a foreign key constraint fails (`shop`.`#sql-1_2a`, CONSTRAINT "
+                + "`orders_customer_of_the_same_shop_fkey` FOREIGN KEY (`shop_id`, `customer_id`) REFERENCES `customers` (`shop_id`, `id`))",
+            code: 1452
+        )
+        var failure = PartialApplyError(
+            applied: [drop], failedStatement: add, notRun: [], total: 2,
+            failedAt: StatementFailure(index: 1, line: nil, error: refused), failedMayBeApplied: false
+        )
+        failure.restoring = [add]
+        let message = writeFailureMessage(failure)
+        let widened = #"ALTER TABLE "shop"."orders" ALTER COLUMN "total" TYPE bigint"#
+        try await SQLiteGridFixture.with(["CREATE TABLE t (id INTEGER PRIMARY KEY)"]) { fixture in
+            let size = CGSize(width: 820, height: 600)
+            let key = ReviewChangesSheetModel(
+                statements: [PlannedStatement(sql: drop, risks: [.foreignKeyGap]), PlannedStatement(sql: add)],
+                changesSchema: true, session: fixture.session
+            ) { _ in message }
+            await key.commit()?.value
+            #expect(key.error == message)
+            try await ViewSnapshot.write("designer-review-refused", size: size, ReviewChangesSheet(model: key))
+            let type = ReviewChangesSheetModel(
+                statements: [PlannedStatement(sql: widened, risks: [.tableRewritten])], changesSchema: true, session: fixture.session
+            ) { _ in nil }
+            try await ViewSnapshot.write("designer-review-rewritten", size: size, ReviewChangesSheet(model: type))
         }
     }
 }

@@ -44,10 +44,13 @@ public struct TableAlteration: Sendable {
         }
         let done = planned.prefix(applied).map(\.changes)
         let missing = Set(planned.dropFirst(applied).flatMap(\.changes).compactMap(name))
-        let lost = done.enumerated().flatMap { place, changes in
-            changes.compactMap { change -> SchemaChange? in
-                guard case .dropForeignKey(_, let key) = change, let name = key.constraintName, missing.contains(name) else { return nil }
-                return done.dropFirst(place + 1).reduce(change.inverse) { $0.renamed(by: $1) }
+        var lost: [SchemaChange] = []
+        for (place, changes) in done.enumerated() {
+            for change in changes {
+                guard case .dropForeignKey(_, let key) = change, let name = key.constraintName, missing.contains(name) else { continue }
+                var added = change.inverse
+                for later in done.dropFirst(place + 1) { added = added.renamed(by: later) }
+                lost.append(added)
             }
         }
         return try driver.schemaChangeEmitter?.statements(for: SchemaChangePlan(changes: lost), dialect: dialect).map(\.sql) ?? []

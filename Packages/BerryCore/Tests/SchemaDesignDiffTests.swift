@@ -162,7 +162,7 @@ struct SchemaDesignDiffTests {
         let key = SchemaChange.addForeignKey(table, ForeignKeySpec(
             constraintName: "k", column: "a", referencedTable: "p", referencedColumn: "id"
         ))
-        let after = key.renamed(by: .renameTable(TableRef(name: "p"), to: "q")).renamed(by: .renameTable(table, to: "d"))
+        let after = key.renamed(by: [.renameTable(TableRef(name: "p"), to: "q")]).renamed(by: [.renameTable(table, to: "d")])
         #expect(after == .addForeignKey(TableRef(name: "d"), ForeignKeySpec(
             constraintName: "k", column: "a", referencedTable: "q", referencedColumn: "id"
         )))

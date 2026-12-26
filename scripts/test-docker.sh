@@ -115,6 +115,7 @@ CSV file into MySQL and MariaDB
 Change of a column on MySQL
 Change of a column on Postgres
 Change of a column on SQL Server
+Designer review on MySQL
 Diagram loading on libSQL
 Diagram loading on MySQL and MariaDB
 Diagram loading on Postgres

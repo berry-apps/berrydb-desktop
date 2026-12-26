@@ -136,10 +136,13 @@ struct ForeignKeyChangeTests {
     /// that were applied before the failure.
     @Test func aDroppedKeyFollowsRenames() {
         let key = ForeignKeySpec(constraintName: "k", column: "a", referencedTable: "orders", referencedColumn: "b")
-        let add = SchemaChange.addForeignKey(Self.table, key)
-        let renamed = add.renamed(by: .renameColumn(Self.table, from: "a", to: "c"))
-            .renamed(by: .alterColumn(Self.table, from: ColumnSpec(name: "b", type: "int"), to: ColumnSpec(name: "d", type: "int")))
-            .renamed(by: .renameColumn(TableRef(database: "s", name: "other"), from: "c", to: "x"))
+        var renamed = SchemaChange.addForeignKey(Self.table, key)
+        let statements: [SchemaChange] = [
+            .renameColumn(Self.table, from: "a", to: "c"),
+            .alterColumn(Self.table, from: ColumnSpec(name: "b", type: "int"), to: ColumnSpec(name: "d", type: "int")),
+            .renameColumn(TableRef(database: "s", name: "other"), from: "c", to: "x"),
+        ]
+        for change in statements { renamed = renamed.renamed(by: [change]) }
         #expect(renamed == .addForeignKey(Self.table, ForeignKeySpec(
             constraintName: "k", column: "c", referencedTable: "orders", referencedColumn: "d"
         )))
