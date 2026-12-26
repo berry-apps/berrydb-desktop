@@ -339,7 +339,11 @@ package struct ValueMask: Sendable {
             if balance < 0 { rows.isBalanced = false }
             if index > first, tokens.isMark(";", index) { isMixed = true }
             if index > first, word == "insert", tokens.word(index + 1) == "into" { hasNext = true }
-            if word == "stdin", tokens.word(index - 1) == "from" { rows.isBeforeData = true }
+            if rows.isBeforeData {
+                if !Self.copyOptions.contains(word) { rows.found.insert(index) }
+            } else if word == "stdin", lead == "copy" || tokens.word(index - 1) == "from" {
+                rows.isBeforeData = true
+            }
             if word == "values", !isColumn(index), !isFunction(index) { rows.start = rows.start ?? index }
             if isInRows {
                 depth = max(0, depth + step)
@@ -438,6 +442,12 @@ package struct ValueMask: Sendable {
     /// What ends the name of its table.
     private static let nameEnds: Set<String> = others.union(["from", "on", "top", "using", "with"])
     private static let insertOptions: Set<String> = ["into", "on", "or", "top", "with"]
+    /// What can stand between `COPY … FROM stdin` and its data, which the
+    /// missing `;` would tell apart.
+    private static let copyOptions: Set<String> = [
+        "as", "binary", "csv", "delimiter", "encoding", "escape", "false", "force", "format", "freeze", "header", "null", "off", "quote", "text",
+        "true", "with",
+    ]
     private static let queries: Set<String> = ["select", "table", "values", "with"]
     private static let operators: Set<String> = ["and", "case", "else", "not", "or", "then", "when"]
     private static let columnLeads: Set<String> = ["and", "by", "distinct", "or", "select", "where"]
