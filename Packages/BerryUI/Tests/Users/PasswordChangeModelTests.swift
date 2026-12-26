@@ -329,6 +329,22 @@ struct PasswordChangeModelTests {
         #expect(sameSession.config.password == "hunter2")
         #expect(adminSession.config.password == "old" && elsewhereSession.config.password == "old")
 
+        // A user kept in a database can have the name of the login, and the
+        // window may be signed in as that one.
+        let contained = AccountInfo(AccountName("app", database: "shop"))
+        let shared = AccountListing(scope: scope, accounts: [app, contained])
+        let login = try #require(admin.passwordChange(of: app, in: shared, presenter: nil))
+        #expect(login.leavesOpenWindows)
+        await login.prepare()
+        enter("hunter3", into: login)
+        await login.apply()
+        #expect(login.isFinished)
+        #expect(sameSession.config.password == "hunter2")
+        // A user without a password signs in nowhere.
+        let orphan = AccountInfo(contained.name, kind: .databaseUser(orphaned: true), canSignIn: false)
+        let beside = AccountListing(scope: scope, accounts: [app, orphan])
+        #expect(try #require(admin.passwordChange(of: app, in: beside, presenter: nil)).leavesOpenWindows == false)
+
         // On MySQL the name does not tell which account it is.
         let (root, _) = try window(.mysql, "root", host: host)
         let (named, _) = try window(.mysql, "app", host: host)

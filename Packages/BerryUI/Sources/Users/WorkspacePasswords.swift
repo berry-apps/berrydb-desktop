@@ -45,8 +45,13 @@ extension WorkspaceViewModel {
         wanted.username = account.name.name
         let exposure = PasswordText.exposure(session.config)
         // Which account MySQL takes for a user name depends on the address,
-        // so another window with the name may use another account.
-        let isCertain = isOwn || session.config.driver != .mysql
+        // so another window with the name may use another account. On SQL
+        // Server a user with a password in a database can have the name of a
+        // login (https://learn.microsoft.com/en-us/sql/relational-databases/security/contained-database-users-making-your-database-portable).
+        let isNameShared = account.name.database == nil && listing.accounts.contains { other in
+            other.kind == .password && other.name.database != nil && other.name.name == account.name.name
+        }
+        let isCertain = !isNameShared && (isOwn || session.config.driver != .mysql)
         let signedIn = isOwn ? own : wanted
         let others = Self.windows(signedInAs: signedIn, in: account.name.database).filter { $0 !== self }
         return PasswordChangeModel(
