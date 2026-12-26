@@ -173,6 +173,14 @@ struct ExportDestination {
     let format: ExportFormat
 }
 
+/// Some rows were loaded or saved after `SET time_zone`. An SQL file names one
+/// time zone for all of its times.
+struct MixedTimeZonesError: LocalizedError {
+    var errorDescription: String? {
+        L("Nothing was exported: the rows shown may come from more than one time zone, and an SQL file can name only one. Reload the rows and export them again.")
+    }
+}
+
 /// One export at a time, with its progress and a way to stop it.
 @MainActor
 @Observable
@@ -237,6 +245,10 @@ final class ExportRun {
     private func write(_ rows: ExportRows, to destination: ExportDestination) async throws -> ExportOutcome {
         switch rows {
         case .loaded(let buffer):
+            // Only a table with a TIMESTAMP has an opening that names its zone.
+            if case .sqlInsert(_, _, _, _, let rules) = destination.format, !rules.opening.isEmpty, buffer.timestampZones.count > 1 {
+                throw MixedTimeZonesError()
+            }
             return try await ExportEngine.outcome(
                 ofExporting: buffer.columns, rows: buffer.rows, to: destination.url, format: destination.format
             )

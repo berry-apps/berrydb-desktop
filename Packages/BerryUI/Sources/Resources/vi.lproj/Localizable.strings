@@ -541,6 +541,7 @@
 "%lld loaded rows" = "%lld dòng đã tải";
 "%lld rows written" = "Đã ghi %lld dòng";
 "Export cancelled. No unfinished file was kept." = "Đã huỷ xuất. Không giữ lại tệp dở dang.";
+"Nothing was exported: the rows shown may come from more than one time zone, and an SQL file can name only one. Reload the rows and export them again." = "Chưa xuất gì: các dòng đang hiển thị có thể thuộc nhiều múi giờ, mà tệp SQL chỉ ghi được một múi giờ. Hãy tải lại các dòng rồi xuất lại.";
 "This tab has no open connection, so only the rows shown can be exported." = "Tab này không có kết nối đang mở nên chỉ xuất được các dòng đang hiển thị.";
 "The filter may do more than read, so it is not run again. Only the rows shown can be exported." = "Bộ lọc có thể làm nhiều hơn việc đọc nên không được chạy lại. Chỉ xuất được các dòng đang hiển thị.";
 "This statement is not proven to only read, so it is not run again. Only the loaded rows can be exported." = "Không chứng minh được câu lệnh này chỉ đọc nên nó không được chạy lại. Chỉ xuất được các dòng đã tải.";

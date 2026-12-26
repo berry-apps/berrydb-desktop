@@ -273,6 +273,33 @@ struct ResultBufferTests {
         #expect(buffer.columns == Self.columns)
     }
 
+    /// A save reads its rows again, which can be in another time zone than
+    /// the others were read in.
+    @Test func theTimeZoneOfASavedRowIsKnown() async {
+        func read(in zones: Set<String>) -> AsyncThrowingStream<ResultEvent, Error> {
+            var stats = QueryStats(rowsAffected: nil, duration: .zero)
+            stats.timestampZones = zones
+            let end = stats
+            return AsyncThrowingStream { continuation in
+                continuation.yield(.columns(Self.columns))
+                continuation.yield(.rows([[.int(1)]]))
+                continuation.yield(.complete(end))
+                continuation.finish()
+            }
+        }
+        let buffer = ResultBuffer()
+        buffer.consume(read(in: ["Europe/Berlin"]))
+        await buffer.waitUntilFinished()
+        buffer.merge(changed: [0: [.int(2)]], removed: [], added: [], readIn: ["Europe/Berlin"])
+        #expect(buffer.timestampZones == ["Europe/Berlin"])
+        buffer.merge(changed: [0: [.int(3)]], removed: [], added: [], readIn: ["Asia/Tokyo"])
+        #expect(buffer.timestampZones == ["Europe/Berlin", "Asia/Tokyo"])
+
+        buffer.refresh(read(in: ["Asia/Tokyo"])) {}
+        await buffer.waitUntilFinished()
+        #expect(buffer.timestampZones == ["Asia/Tokyo"])
+    }
+
     /// A new row was added below the loaded ones. The rest of the table holds
     /// it too, so loading more would show it twice.
     @Test func loadMoreShowsASavedRowOnce() async {

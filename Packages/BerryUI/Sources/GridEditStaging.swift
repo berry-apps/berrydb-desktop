@@ -890,7 +890,8 @@ final class GridEditStaging {
             if let value = current.value(of: column.name) { values[index] = value }
         }
         buffer.merge(
-            changed: [row: values], removed: [], added: [], keyedBy: StagedEdits.keyPositions(pkColumns, in: buffer)
+            changed: [row: values], removed: [], added: [], keyedBy: StagedEdits.keyPositions(pkColumns, in: buffer),
+            readIn: current.timestampZones
         )
         var uncompared: [String] = []
         if case .indistinguishable(let columns) = conflict.reason { uncompared = columns }
@@ -925,7 +926,8 @@ final class GridEditStaging {
         if everyRow != nil { read = nil } else if read == nil { read = await saved.readBack(on: session) }
         let rows = saved.rows(with: read)
         buffer.merge(
-            changed: rows.changed, removed: rows.removed, added: rows.added, keyedBy: StagedEdits.keyPositions(pkColumns, in: buffer)
+            changed: rows.changed, removed: rows.removed, added: rows.added, keyedBy: StagedEdits.keyPositions(pkColumns, in: buffer),
+            readIn: rows.timestampZones
         )
         if count == edits.count { reset() } else { settle(savedFirst: count, of: edits) }
         savedRowsNote = StagedEdits.note(

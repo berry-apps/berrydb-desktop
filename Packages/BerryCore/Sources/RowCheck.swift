@@ -106,6 +106,7 @@ struct RowCheck: Sendable {
         let approval = authorization.covering(rowCheck: sql, driver: session.config.driver)
         var columns: [String] = []
         var rows: [[BerryValue]] = []
+        var zones: Set<String> = []
         let events = QueryService.execute(
             sql, on: session, autoLimit: nil, recordHistory: false, authorization: approval
         )
@@ -113,17 +114,16 @@ struct RowCheck: Sendable {
             switch event {
             case .columns(let metas): columns = metas.map(\.name)
             case .rows(let batch): rows += batch
-            case .complete: break
+            case .complete(let stats): zones = stats.timestampZones
             }
         }
         // A stream that is cancelled ends without an error.
         try Task.checkCancellation()
         guard rows.count <= 1 else { throw conflict(key, .keyNotUnique(rows: rows.count)) }
         guard let values = rows.first else { return nil }
-        return Found(
-            row: SavedRowReader.Row(columns: Array(columns.dropFirst()), values: Array(values.dropFirst())),
-            isUnchanged: values.first == .int(1)
-        )
+        var row = SavedRowReader.Row(columns: Array(columns.dropFirst()), values: Array(values.dropFirst()))
+        row.timestampZones = zones
+        return Found(row: row, isUnchanged: values.first == .int(1))
     }
 
     /// Whether `row` has every value that was sent. A value the server

@@ -298,9 +298,13 @@ public final class ResultBuffer {
     /// more leaves out a row whose key was added here: its other values can
     /// come back in another form than they were sent in, or have changed
     /// since. Without a key nothing is left out.
+    ///
+    /// `zones` are the `QueryStats.timestampZones` that `changed` and `added`
+    /// were read in.
     @discardableResult
     public func merge(
-        changed: [Int: [BerryValue]], removed: Set<Int>, added: [[BerryValue]], keyedBy key: [Int] = []
+        changed: [Int: [BerryValue]], removed: Set<Int>, added: [[BerryValue]], keyedBy key: [Int] = [],
+        readIn zones: Set<String> = []
     ) -> Bool {
         guard state != .running else { return false }
         var merged: [[BerryValue]] = []
@@ -310,6 +314,7 @@ public final class ResultBuffer {
         }
         rows = merged + added
         version += 1
+        if !zones.isEmpty { stats?.timestampZones.formUnion(zones) }
         if !removed.isEmpty { arrangement += 1 }
         if canLoadMore, !key.isEmpty {
             keyPositions = key

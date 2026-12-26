@@ -258,11 +258,14 @@ struct SavedEdits {
         var notRead = 0
         /// Changed rows the table no longer has under their key.
         var notFound = 0
+        /// Those that the rows of the server were read in.
+        var timestampZones: Set<String> = []
     }
 
     /// `found` are the rows the server has, nil when they were not read.
     func rows(with found: [Int: SavedRowReader.Row]?) -> Rows {
         var rows = Rows(removed: removed)
+        for row in (found ?? [:]).values { rows.timestampZones.formUnion(row.timestampZones) }
         for row in changed where !removed.contains(row.row) {
             let read = found?[row.change]
             var values = read.map(self.values(of:)) ?? shownRows[row.row]

@@ -9,6 +9,8 @@ public enum SavedRowReader {
     public struct Row: Equatable, Sendable {
         public let columns: [String]
         public let values: [BerryValue]
+        /// As `QueryStats.timestampZones`, of the read this row comes from.
+        public internal(set) var timestampZones: Set<String> = []
 
         public init(columns: [String], values: [BerryValue]) {
             self.columns = columns
@@ -212,7 +214,8 @@ public enum SavedRowReader {
             switch event {
             case .columns(let metas): columns = metas.map(\.name)
             case .rows(let batch): rows += batch.map { Row(columns: columns, values: $0) }
-            case .complete: break
+            case .complete(let stats):
+                for index in rows.indices { rows[index].timestampZones = stats.timestampZones }
             }
         }
         // A stream that is cancelled ends without an error.

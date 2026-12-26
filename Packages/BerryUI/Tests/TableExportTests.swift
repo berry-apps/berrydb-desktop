@@ -171,6 +171,36 @@ struct TableExportTests {
         #expect(fixture.connection.statements.count == 1)
     }
 
+    /// A row that was saved after `SET time_zone` is in another zone than the
+    /// others, and the file would name one for all.
+    @Test func rowsOfTwoTimeZonesAreNotExportedAsSQL() async throws {
+        let fixture = RowExportFixture()
+        defer { fixture.removeFile() }
+        var stats = QueryStats(rowsAffected: nil, duration: .zero)
+        stats.timestampZones = ["Europe/Berlin"]
+        let end = stats, columns = [ColumnMeta(name: "id", declaredType: "")]
+        let state = tab()
+        state.buffer.consume(AsyncThrowingStream { continuation in
+            continuation.yield(.columns(columns))
+            continuation.yield(.rows([[.int(1)]]))
+            continuation.yield(.complete(end))
+            continuation.finish()
+        })
+        await state.buffer.waitUntilFinished()
+        var rules = TableInsertRules()
+        rules.opening = ["SET SESSION time_zone = 'Europe/Berlin';"]
+        let table = TableRef(name: "visits"), source = state.exportSource(session: nil)
+        let format = ExportFormat.sqlInsert(table: table, dialect: TestSQLDialect(), rules: rules)
+
+        #expect(await fixture.export(source, format: format) == .finished(rowCount: 1))
+        fixture.removeFile()
+        state.buffer.merge(changed: [0: [.int(2)]], removed: [], added: [], readIn: ["Asia/Tokyo"])
+        #expect(await fixture.export(source, format: format) == .failed(MixedTimeZonesError().localizedDescription))
+        #expect(!fixture.fileExists)
+        let withoutTimes = ExportFormat.sqlInsert(table: table, dialect: TestSQLDialect())
+        #expect(await fixture.export(source, format: withoutTimes) == .finished(rowCount: 1))
+    }
+
     /// The filter is text the user wrote, and it can carry a second
     /// statement or a call that changes something. An export must not run
     /// that once more. Whether MySQL ends the string at `\'` depends on the

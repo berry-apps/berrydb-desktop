@@ -649,6 +649,27 @@ private struct GridOnServer {
         }
     }
 
+    /// The row comes back from the save as the new clock shows it, and from
+    /// the undo as well.
+    func aSavedRowBringsItsTimeZone() async throws {
+        try await withTable("_z", "seen_at TIMESTAMP NULL, name VARCHAR(20) NULL") { table in
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, '2024-03-10 12:00:00', 'one'), (2, '2024-03-10 12:00:00', 'two')")
+            func setZone(_ zone: String) async throws {
+                _ = try await Self.rows(session.connection.execute("SET time_zone = '\(zone)'"))
+            }
+            try await setZone("Europe/Berlin")
+            let grid = try await open(table)
+            #expect(grid.buffer.timestampZones == ["Europe/Berlin"])
+            grid.stageEdit(row: try row(.int(1), in: grid), column: 2, text: "new")
+            await grid.save(on: session)
+            #expect(grid.buffer.timestampZones == ["Europe/Berlin"])
+
+            try await setZone("Asia/Tokyo")
+            try await undo(grid)
+            #expect(grid.buffer.timestampZones == ["Europe/Berlin", "Asia/Tokyo"])
+        }
+    }
+
     /// The catalog hides triggers and foreign keys from such a login without
     /// saying so. Its own save is not offered for an undo.
     func whoMayNotSeeTheWholeCatalogUndoesNothing() async throws {
@@ -1591,6 +1612,11 @@ struct GridSaveMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func aTimeIsPutBackOnlyInItsTimeZone(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aTimeIsPutBackOnlyInItsTimeZone() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aSavedRowBringsItsTimeZone(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aSavedRowBringsItsTimeZone() }
     }
 
     @Test(arguments: TestServer.mysqlFamily)
