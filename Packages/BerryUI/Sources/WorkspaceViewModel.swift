@@ -3321,7 +3321,9 @@ public final class WorkspaceViewModel {
             }
             tellClosedGrids(closed, in: isPlanned ? edits : nil)
             if alteration.original.tables.isEmpty {
-                try await refreshObjects(harvestReason: .ownDDL)
+                // Everything ran. An error of the list must not be taken for
+                // one of the run, or Commit would offer to send it again.
+                try? await refreshObjects(harvestReason: .ownDDL)
             } else {
                 refreshSchema(harvestReason: .ownDDL)
             }

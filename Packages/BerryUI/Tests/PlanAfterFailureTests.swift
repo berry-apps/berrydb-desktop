@@ -799,6 +799,24 @@ struct PlanAfterFailureTests {
 
     // MARK: Without a reading
 
+    /// The table is there, whatever becomes of the list, and is not made
+    /// twice.
+    @Test func aRunThatIsDoneIsNoFailureWithoutTheList() async throws {
+        let server = Server([[Server.table("t")], [Server.table("t"), Server.table("n")]])
+        await server.endReadings(at: 1)
+        let vm = try await server.workspace()
+        let edits = vm.plannedSchema(in: nil)
+        var new = TableDesign(name: "n", database: "shop")
+        new.columns = [ColumnDesign(name: "id", type: "integer", isNullable: false, isPrimaryKey: true)]
+        edits.change { edited, _ in edited.tables.append(new) }
+        var isApplied = false
+        let review = try #require(vm.review(edits.alteration, isPlanned: true) { isApplied = true })
+        await review.commit()?.value
+        #expect(review.error == nil && isApplied && !edits.hasEdits)
+        #expect(await server.sent.count == 1)
+        vm.disconnect()
+    }
+
     /// The next review reads first, and what goes is confirmed after that.
     @Test func thePlanIsReadBeforeTheNextReview() async throws {
         let (first, second) = (Server.table("t", ["a"]), Server.table("u", ["b"]))
