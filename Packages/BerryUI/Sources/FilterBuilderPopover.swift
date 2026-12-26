@@ -13,6 +13,8 @@ struct FilterBuilderPopover: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var conditions: [FilterBuilder.Condition]
+    /// The condition whose value is being typed.
+    @FocusState private var typing: FilterBuilder.Condition.ID?
 
     init(
         columns: [String], inputs: [String: ColumnInput], dialect: any SQLDialect, onApply: @escaping (String) -> Void
@@ -66,17 +68,24 @@ struct FilterBuilderPopover: View {
         FilterBuilder.refusal(of: condition, input: inputs[condition.column])
     }
 
-    /// The zone a time is read in, and why the typed one cannot be used.
+    /// The zone a time is read in, and why the typed one cannot be used. Each
+    /// time starts as a text that cannot, so that waits for the end of it.
     @ViewBuilder
     private func remarks(on condition: FilterBuilder.Condition) -> some View {
         if condition.op.needsValue, case .temporal(let column)? = inputs[condition.column]?.input {
             Text(verbatim: column.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        if let problem = refusal(of: condition) {
-            Label { Text(verbatim: problem.message(for: condition.value)) } icon: { StatusSymbol(mark: .failed) }
+        if typing != condition.id, let problem = refusal(of: condition) {
+            Label { Text(verbatim: message(for: problem, of: condition)) } icon: { StatusSymbol(mark: .failed) }
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private func message(for problem: CellInput.Refusal, of condition: FilterBuilder.Condition) -> String {
+        let message = problem.message(for: condition.value)
+        guard FilterBuilder.isWordForDay(condition, input: inputs[condition.column]) else { return message }
+        return message + " " + L("The WHERE field takes this word, which the server reads in the time zone of the connection.")
     }
 
     @ViewBuilder
@@ -103,6 +112,8 @@ struct FilterBuilderPopover: View {
             if condition.wrappedValue.op.needsValue {
                 TextField(L("value"), text: condition.value)
                     .textFieldStyle(.roundedBorder)
+                    .focused($typing, equals: condition.wrappedValue.id)
+                    .onSubmit { typing = nil }
             } else {
                 Spacer(minLength: 0)
             }

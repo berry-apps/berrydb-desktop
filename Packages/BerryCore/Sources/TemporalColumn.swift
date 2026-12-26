@@ -77,6 +77,8 @@ public struct TemporalColumn: Equatable, Sendable {
         return (hasDay ? "2025-01-31 " : "") + time + zone
     }
 
+    var takesWordsForDays: Bool { driver == .postgres && hasDay }
+
     /// The same column where the values that are shown are moments in UTC.
     var shownInUTC: TemporalColumn {
         var column = self

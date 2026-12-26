@@ -99,6 +99,17 @@ struct FilterBuilderTests {
         #expect(FilterBuilder.refusal(of: condition("n", .equals, "x"), input: number) == nil)
     }
 
+    @Test func aWordForADayIsLeftToTheWhereField() {
+        func isWord(_ value: String, _ type: String, _ driver: DriverID) -> Bool {
+            let input = ColumnInput(catalogType: type, driver: driver, isNullable: true)
+            let typed = condition("at", .greaterOrEqual, value)
+            return FilterBuilder.isWordForDay(typed, input: input) && FilterBuilder.refusal(of: typed, input: input) != nil
+        }
+        #expect(isWord("yesterday", "timestamp with time zone", .postgres) && isWord(" Today ", "date", .postgres))
+        #expect(!isWord("tuesday", "date", .postgres) && !isWord("today", "time without time zone", .postgres))
+        #expect(!isWord("today", "datetime", .mysql) && !isWord("today", "text", .postgres))
+    }
+
     @Test func theTextOfAMomentIsNotMatched() {
         func offers(_ type: String, _ driver: DriverID, inUTC: Bool = false) -> Bool {
             let input = ColumnInput(catalogType: type, driver: driver, isNullable: true)

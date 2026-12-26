@@ -75,6 +75,15 @@ public enum FilterBuilder {
         }
     }
 
+    /// Whether PostgreSQL reads the refused value of `condition` as a day by
+    /// the clock of its session. In the grid a time without a zone can be one
+    /// in UTC, so such a word is left to the raw WHERE field
+    /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-DATETIME-SPECIAL-VALUES).
+    public static func isWordForDay(_ condition: Condition, input: ColumnInput?) -> Bool {
+        guard case .temporal(let column)? = input?.input, column.takesWordsForDays else { return false }
+        return ["yesterday", "today", "tomorrow"].contains(condition.value.trimmingCharacters(in: .whitespaces).lowercased())
+    }
+
     /// Render one condition, or nil when it can't form a valid predicate
     /// (no column, a value operator with an empty value, or a value that is
     /// refused). `input` is how the column is entered, nil when its type is
