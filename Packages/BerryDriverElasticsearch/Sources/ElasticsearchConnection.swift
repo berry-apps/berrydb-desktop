@@ -87,7 +87,7 @@ public actor ElasticsearchConnection: DataSourceConnection {
         let started = clock.now
         do {
             let hits = try await client.search(index: index, query: query, from: from, size: size ?? Self.searchSize)
-            let docs = hits.map(ElasticsearchWire.document(fromHitJSON:))
+            let docs = hits.map { ElasticsearchWire.document(fromHitJSON: $0) }
             for chunk in docs.chunked(into: Self.batchSize) {
                 continuation.yield(.items(chunk))
             }
@@ -111,7 +111,7 @@ public actor ElasticsearchConnection: DataSourceConnection {
         let started = clock.now
         do {
             let page = try await client.scroll(index: index, query: query, pageToken: pageToken, size: Self.batchSize)
-            let docs = page.hits.map(ElasticsearchWire.document(fromHitJSON:))
+            let docs = page.hits.map { ElasticsearchWire.document(fromHitJSON: $0, of: index) }
             if !docs.isEmpty { continuation.yield(.items(docs)) }
             continuation.yield(.complete(
                 DataSourceStats(
@@ -184,21 +184,25 @@ public actor ElasticsearchConnection: DataSourceConnection {
     }
 
     private func update(index: String, id: BerryDocument, patch: BerryDocument) async throws -> DataSourceWriteResult {
-        guard case .string(let docID) = id, !docID.isEmpty else {
+        guard let target = ElasticsearchDocumentID(id) else {
             throw DataSourceError.queryFailed("Update requires a document _id")
+        }
+        // Sent without the numbers, it would overwrite any version.
+        guard target.condition != .version(nil) else {
+            throw DataSourceError.queryFailed("Update requires the version of the document that was read")
         }
         guard case .object = patch, let body = DocumentEdit.elasticsearchBody(patch).jsonObject as? [String: Any] else {
             throw DataSourceError.queryFailed("Update patch must be an object")
         }
-        try await client.updateDocument(index: index, id: docID, body: body)
-        return DataSourceWriteResult(affectedCount: 1)
+        let isUpdated = try await client.updateDocument(index: index, id: target, body: body)
+        return DataSourceWriteResult(affectedCount: isUpdated ? 1 : 0)
     }
 
     private func delete(index: String, id: BerryDocument) async throws -> DataSourceWriteResult {
-        guard case .string(let docID) = id else {
+        guard let target = ElasticsearchDocumentID(id) else {
             throw DataSourceError.queryFailed("Delete requires a document _id")
         }
-        try await client.deleteDocument(index: index, id: docID)
+        try await client.deleteDocument(index: index, id: target)
         return DataSourceWriteResult(affectedCount: 1)
     }
 
@@ -234,7 +238,7 @@ extension Array {
 extension ElasticsearchConnection: DocumentLookup {
     public func document(_ id: BerryDocument, in collection: String) async throws -> BerryDocument? {
         guard !isClosed else { throw DataSourceError.notConnected }
-        guard case .string(let docID) = id else { return nil }
-        return try await client.document(index: collection, id: docID)
+        guard let target = ElasticsearchDocumentID(id) else { return nil }
+        return try await client.document(index: collection, id: target)
     }
 }

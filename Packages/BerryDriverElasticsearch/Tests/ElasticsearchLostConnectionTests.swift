@@ -75,6 +75,68 @@ struct ElasticsearchLostConnectionTests {
         }
     }
 
+    private static let version = ElasticsearchDocumentID.Version(sequenceNumber: 7, primaryTerm: 2)
+
+    /// The connection is lost after the first update was carried out. The one
+    /// that is sent once more finds another version and overwrites nothing.
+    @Test func anUpdateSentOnceMoreAsksForTheSameVersion() async throws {
+        let server = try LoopbackHTTPStub { request in
+            guard request.line.contains("/_update/") else { return .answer(Self.answer) }
+            return request.earlier == 0 ? .close : .answer(#"{"error":{"reason":"version conflict"}}"#, status: 409)
+        }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        let id = ElasticsearchDocumentID(id: "1", condition: .version(Self.version)).document
+        let result = try await within {
+            try await connection.write(.update(collection: "i", id: id, patch: .object([("a", .int(1))])))
+        }
+        #expect(result.affectedCount == 0)
+        let requests = server.requests(to: "/i/_update/1?")
+        #expect(requests.count >= 2)
+        #expect(requests.allSatisfy { $0.line.contains("if_seq_no=7&if_primary_term=2") })
+    }
+
+    /// Only a write that asks for a version can find another one.
+    @Test func anUpdateThatIsRefusedIsAnErrorWithoutACondition() async throws {
+        let server = try LoopbackHTTPStub { request in
+            request.line.contains("/_update/") ? .answer(#"{"error":{"reason":"no"}}"#, status: 409) : .answer(Self.answer)
+        }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        let patch = BerryDocument.object([("a", .int(1))])
+        await #expect(throws: DataSourceError.self) {
+            _ = try await within { try await connection.write(.update(collection: "i", id: .string("1"), patch: patch)) }
+        }
+        let sent = server.requests.count
+        let unknown = ElasticsearchDocumentID(id: "1", condition: .version(nil)).document
+        await #expect(throws: DataSourceError.self) {
+            _ = try await within { try await connection.write(.update(collection: "i", id: unknown, patch: patch)) }
+        }
+        #expect(server.requests.count == sent)
+    }
+
+    @Test func theRoutingAndTheIndexGoWithEachRequest() async throws {
+        let read = """
+            {"docs":[{"_index":"logs-1","_id":"1","_routing":"a+b","_seq_no":7,"_primary_term":2,"found":true,"_source":{}}]}
+            """
+        let server = try LoopbackHTTPStub { .answer($0.line.contains("_mget") ? read : Self.answer) }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        let id = ElasticsearchDocumentID(id: "1", index: "logs-1", routing: "a+b")
+        let stored = try #require(try await within { try await connection.document(id.document, in: "logs") })
+        var versioned = id
+        versioned.condition = .version(Self.version)
+        #expect(ElasticsearchDocumentID(stored) == versioned)
+        _ = try await within {
+            try await connection.write(.update(collection: "logs", id: versioned.document, patch: .object([("a", .int(1))])))
+        }
+        _ = try await within { try await connection.write(.delete(collection: "logs", id: id.document)) }
+        for path in ["POST /logs-1/_mget?", "POST /logs-1/_update/1?", "DELETE /logs-1/_doc/1?"] {
+            let request = try #require(server.requests(to: path).first, "\(path)")
+            #expect(request.line.contains("routing=a%2Bb"))
+        }
+    }
+
     /// Sent again, the insert would add a second document under another id,
     /// and the deletes would take what was written in between.
     @Test("Other writes are sent once and say that their outcome is unknown", arguments: [

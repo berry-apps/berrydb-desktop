@@ -74,7 +74,7 @@ struct DocumentEditTests {
             #"{"_id":"1","_source":{"a":{"b":1,"c.d":2},"n":5}}"#, #"{"_id":"1","_source":{"a":{"b":1},"n":{"x":[1]}}}"#,
             .search
         ))
-        guard case .update(_, .string("1"), let patch) = made.command else {
+        guard case .update(_, let id, let patch) = made.command, ElasticsearchDocumentID(id)?.id == "1" else {
             Issue.record("expected an update by id")
             return
         }
@@ -88,6 +88,42 @@ struct DocumentEditTests {
             return
         }
         #expect(!source.contains("c.d"))
+    }
+
+    /// The version is read right before the write, and until then the command
+    /// says that it has to be there.
+    @Test func elasticsearchIsAskedForTheVersionThatWasRead() throws {
+        let opened = #"{"_id":"1","_routing":"x","_index":"logs-1","_source":{"n":5}}"#
+        let made = try #require(try edit(opened, opened.replacingOccurrences(of: "5", with: "6"), .search))
+        func target(_ change: DataSourceChangeSet) -> ElasticsearchDocumentID? {
+            if case .update(_, let id, _) = change { ElasticsearchDocumentID(id) } else { nil }
+        }
+        let unknown = ElasticsearchDocumentID(id: "1", index: "logs-1", routing: "x", condition: .version(nil))
+        #expect(target(made.command) == unknown)
+        #expect(unknown.parameters.map { $0.name + "=" + $0.value } == ["routing=x", "if_seq_no=…", "if_primary_term=…"])
+
+        let stored = try read(#"{"_id":"1","_routing":"x","_source":{"n":5},"_seq_no":7,"_primary_term":2}"#, .search)
+        let version = ElasticsearchDocumentID.Version(sequenceNumber: 7, primaryTerm: 2)
+        var known = unknown
+        known.condition = .version(version)
+        #expect(target(made.command(on: stored)) == known)
+        // Without a version it does not turn into a write without a condition.
+        let unversioned = try read(opened, .search)
+        #expect(target(made.command(on: unversioned)) == unknown)
+        let plain = try read(#"{"_id":"1","_routing":"x","_source":{"n":5}}"#, .search)
+        #expect(ElasticsearchDocumentID.withoutVersion(stored) == plain)
+    }
+
+    @Test func anIDOfElasticsearchComesBackFromAChangeSet() {
+        let ids = [
+            ElasticsearchDocumentID(id: "1"), ElasticsearchDocumentID(id: "1", routing: "a+b"),
+            ElasticsearchDocumentID(id: "1", index: "i", condition: .isNew),
+            ElasticsearchDocumentID(id: "1", condition: .version(nil)),
+        ]
+        for id in ids { #expect(ElasticsearchDocumentID(id.document) == id) }
+        #expect(ids[0].document == .string("1"))
+        #expect(ElasticsearchDocumentID(.string("")) == nil && ElasticsearchDocumentID(.object([])) == nil)
+        #expect(ElasticsearchDocumentID(.null) == nil && ElasticsearchDocumentID(.int(1)) == nil)
     }
 
     // MARK: Qdrant

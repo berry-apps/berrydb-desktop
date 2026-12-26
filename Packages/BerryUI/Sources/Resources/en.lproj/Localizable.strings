@@ -2990,6 +2990,7 @@
 
 /* Editing a document */
 "The server did not find the document as it was opened, so nothing was saved. Close this window, reload the collection and open the document again." = "The server did not find the document as it was opened, so nothing was saved. Close this window, reload the collection and open the document again.";
+"This document was saved with a routing value that was not read with it, so the server did not find it by its _id. Nothing was saved. Close this window, reload the collection and open the document again." = "This document was saved with a routing value that was not read with it, so the server did not find it by its _id. Nothing was saved. Close this window, reload the collection and open the document again.";
 "Show as" = "Show as";
 "Fields" = "Fields";
 "Fields: %lld" = "Fields: %lld";

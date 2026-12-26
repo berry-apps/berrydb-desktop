@@ -57,7 +57,9 @@ public struct DocumentEdit: Sendable {
         case .document:
             command = MongoDocumentEdit.command(for: difference, from: opened, to: edited, in: collection)
         case .search:
-            command = .update(collection: collection, id: id, patch: Self.partial(difference.changes[...], in: after))
+            var target = ElasticsearchDocumentID(opened)
+            target?.condition = .version(nil)
+            command = .update(collection: collection, id: target?.document ?? id, patch: Self.partial(difference.changes[...], in: after))
         case .vector:
             // A vector that changed is written with the whole point. Without
             // one only the payload is written, field by field.
@@ -69,6 +71,18 @@ public struct DocumentEdit: Sendable {
             }
             command = .update(collection: collection, id: id, patch: .object(patch))
         }
+    }
+
+    /// The command for the version of the document that was read right before
+    /// the write. Elasticsearch then checks as part of the write that it is
+    /// still that one; the commands for the other stores are the same for
+    /// every version.
+    public func command(on stored: BerryDocument) -> DataSourceChangeSet {
+        guard case .update(let collection, let id, let patch) = command, var target = ElasticsearchDocumentID(id),
+              target.condition == .version(nil), case .version(let version)? = ElasticsearchDocumentID(stored)?.condition
+        else { return command }
+        target.condition = .version(version)
+        return .update(collection: collection, id: target.document, patch: patch)
     }
 
     // MARK: Fields

@@ -2990,6 +2990,7 @@
 
 /* Editing a document */
 "The server did not find the document as it was opened, so nothing was saved. Close this window, reload the collection and open the document again." = "Máy chủ không tìm thấy document như lúc được mở, nên chưa có gì được lưu. Hãy đóng cửa sổ này, tải lại collection rồi mở lại document.";
+"This document was saved with a routing value that was not read with it, so the server did not find it by its _id. Nothing was saved. Close this window, reload the collection and open the document again." = "Document này được lưu kèm một giá trị routing chưa được đọc cùng, nên máy chủ không tìm thấy nó theo _id. Chưa có gì được lưu. Hãy đóng cửa sổ này, tải lại collection rồi mở lại document.";
 "Show as" = "Hiển thị dạng";
 "Fields" = "Trường";
 "Fields: %lld" = "Trường: %lld";

@@ -77,6 +77,12 @@ struct DataSourceCommandPreviewTests {
         let patch = BerryDocument.object([("a", .int(1))])
         let update = DataSourceChangeSet.update(collection: "logs", id: .string("7"), patch: patch)
         #expect(DataSourceCommandPreview.render(update, kind: .search) == "POST /logs/_update/7\n" + #"{"doc":{"a":1}}"#)
+        // The version is read when it is saved, after this was shown.
+        let id = ElasticsearchDocumentID(id: "7", index: "logs-1", routing: "x", condition: .version(nil)).document
+        let known = DataSourceCommandPreview.render(.update(collection: "logs", id: id, patch: .object([("a", .int(1))])), kind: .search)
+        #expect(known.hasPrefix("POST /logs-1/_update/7?routing=x&if_seq_no=…&if_primary_term=…\n"))
+        let routed = ElasticsearchDocumentID(id: "7", routing: "x").document
+        #expect(DataSourceCommandPreview.render(.delete(collection: "logs", id: routed), kind: .search) == "DELETE /logs/_doc/7?routing=x")
     }
 
     @Test func qdrantDeleteByIDRendersPointsDeleteWithIDList() {

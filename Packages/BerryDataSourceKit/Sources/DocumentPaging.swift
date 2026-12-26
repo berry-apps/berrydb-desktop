@@ -53,6 +53,8 @@ public protocol DocumentPaging: Actor {
 /// A store whose searches do not see the latest writes, and which reads one
 /// document by its id as it is now.
 public protocol DocumentLookup: Actor {
-    /// Nil when there is no document with this id.
+    /// Nil when there is no document with this id. `id` is the one of a change
+    /// set. What is returned also has the version that
+    /// `DocumentEdit.command(on:)` asks for.
     func document(_ id: BerryDocument, in collection: String) async throws -> BerryDocument?
 }

@@ -152,15 +152,55 @@ struct ElasticsearchConformanceTests {
             #"{"keep":{"b":1},"a":{"b":7,"c":"x"},"list":[1,{"y":3}],"n":5,"old":"gone","new":{"in":{"deep":2}}}"#,
             #"{"keep":{"b":1},"a":{"b":8},"list":[],"n":6,"new":{"in":{}}}"#,
         ] {
-            let opened = try #require(try await connection.document(id, in: name))
+            let read = try #require(try await connection.document(id, in: name))
+            let opened = ElasticsearchDocumentID.withoutVersion(read)
             let source = try ExtendedJSON.read(text, as: .plainJSON)
             let edited = BerryDocument.object([("_id", id), ("_source", source)])
             let edit = try #require(try DocumentEdit(of: opened, to: edited, in: name, kind: .search))
-            _ = try await connection.write(edit.command)
+            #expect(try await connection.write(edit.command(on: read)).affectedCount == 1)
+            // The version is another one now, so nothing is written again.
+            #expect(try await connection.write(edit.command(on: read)).affectedCount == 0)
             let stored = try #require(try await connection.document(id, in: name))
             #expect(stored["_source"]?.sortedByName == source.sortedByName)
             #expect(edit.isApplied(to: stored, kind: .search))
         }
+    }
+
+    /// Without its routing the server looks for the document on another shard.
+    /// With eight shards some of the ten ids are on another one than their
+    /// routing says.
+    @Test func aDocumentWithARoutingIsFoundEditedAndDeleted() async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8).lowercased())"
+        let connection = try makeConnection()
+        defer { Task { await connection.close(); await deleteIndex(name) } }
+        func send(_ method: String, _ path: String, _ body: String) async throws {
+            var request = URLRequest(url: try #require(URL(string: "http://\(server.host):\(server.port)/\(name)\(path)")))
+            request.httpMethod = method
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = Data(body.utf8)
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            #expect((200..<300).contains(status))
+        }
+        try await send("PUT", "", #"{"settings":{"number_of_shards":8,"number_of_replicas":0}}"#)
+        for number in 0..<10 { try await send("PUT", "/_doc/\(number)?routing=a%2Bb&refresh=true", #"{"n":1}"#) }
+
+        let documents = try await scrollAll(connection, index: name)
+        #expect(documents.count == 10)
+        for opened in documents {
+            let id = try #require(ElasticsearchDocumentID(opened))
+            #expect(id.routing == "a+b")
+            let read = try #require(try await connection.document(id.document, in: name))
+            let edited = BerryDocument.object([
+                ("_id", .string(id.id)), ("_routing", .string("a+b")), ("_source", .object([("n", .int(2))])),
+            ])
+            let edit = try #require(try DocumentEdit(
+                of: ElasticsearchDocumentID.withoutVersion(read), to: edited, in: name, kind: .search
+            ))
+            #expect(try await connection.write(edit.command(on: read)).affectedCount == 1)
+            _ = try await connection.write(.delete(collection: name, id: id.document))
+        }
+        #expect(try await scrollAll(connection, index: name).isEmpty)
     }
 
     @Test func deleteWithoutIDDeletesWholeIndex() async throws {

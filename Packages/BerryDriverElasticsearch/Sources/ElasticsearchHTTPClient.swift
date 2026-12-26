@@ -67,7 +67,12 @@ struct ElasticsearchHTTPClient: Sendable {
         ) else {
             throw DataSourceError.connectionFailed("Invalid request URL")
         }
-        if !query.isEmpty { components.queryItems = query }
+        if !query.isEmpty {
+            components.queryItems = query
+            // `URLComponents` leaves a plus as it is, and a server reads it as
+            // a space.
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
         guard let url = components.url else {
             throw DataSourceError.connectionFailed("Invalid request URL")
         }
@@ -277,14 +282,20 @@ struct ElasticsearchHTTPClient: Sendable {
     /// with the next refresh. The id is in the body, so that one with a slash
     /// is no other path
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-mget).
-    func document(index: String, id: String) async throws -> BerryDocument? {
-        let req = try request(method: "POST", path: "\(index)/_mget", jsonBody: ["ids": [id]])
+    func document(index: String, id: ElasticsearchDocumentID) async throws -> BerryDocument? {
+        let req = try request(
+            method: "POST", path: "\(id.index ?? index)/_mget", query: Self.parameters(id.routing), jsonBody: ["ids": [id.id]]
+        )
         let json = try await send(req, .reads)
         guard let answer = (json["docs"] as? [[String: Any]])?.first else { return nil }
         if let error = answer["error"] as? [String: Any] {
             throw DataSourceError.queryFailed(error["reason"] as? String ?? "Elasticsearch could not read the document")
         }
-        return answer["found"] as? Bool == true ? ElasticsearchWire.document(fromHitJSON: answer) : nil
+        return answer["found"] as? Bool == true ? ElasticsearchWire.document(fromGetJSON: answer, of: index) : nil
+    }
+
+    private static func parameters(_ routing: String?) -> [URLQueryItem] {
+        routing.map { [URLQueryItem(name: "routing", value: $0)] } ?? []
     }
 
  // MARK: Write
@@ -307,15 +318,33 @@ struct ElasticsearchHTTPClient: Sendable {
     /// `DocumentEdit.elasticsearchBody`, which leaves every field that is not
     /// in the patch as it is. The same patch a second time changes nothing
     /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-update).
-    func updateDocument(index: String, id: String, body: [String: Any]) async throws {
+    ///
+    /// False when `id` asks for a version that the document no longer has, or
+    /// the document is gone. That is also the answer to a request that was
+    /// sent once more after the first one was carried out.
+    func updateDocument(index: String, id: ElasticsearchDocumentID, body: [String: Any]) async throws -> Bool {
+        let parameters = id.parameters.map { URLQueryItem(name: $0.name, value: $0.value) }
         let req = try request(
-            method: "POST", path: "\(index)/_update/\(id)", query: Self.refreshTrue, jsonBody: body
+            method: "POST", path: "\(id.index ?? index)/_update/\(id.id)", query: Self.refreshTrue + parameters, jsonBody: body
         )
-        _ = try await send(req, .writesTheSame)
+        do {
+            _ = try await send(req, .writesTheSame)
+            return true
+        } catch DataSourceError.queryFailed(let message) where id.condition != .none && Self.isUnmet(message) {
+            return false
+        }
     }
 
-    func deleteDocument(index: String, id: String) async throws {
-        let req = try request(method: "DELETE", path: "\(index)/_doc/\(id)", query: Self.refreshTrue)
+    /// Whether the server refused a write since the document is not in the
+    /// state that the write asked for: 409 for another version, 404 for none.
+    private static func isUnmet(_ message: String) -> Bool {
+        message.hasPrefix("HTTP 409") || message.hasPrefix("HTTP 404")
+    }
+
+    func deleteDocument(index: String, id: ElasticsearchDocumentID) async throws {
+        let req = try request(
+            method: "DELETE", path: "\(id.index ?? index)/_doc/\(id.id)", query: Self.refreshTrue + Self.parameters(id.routing)
+        )
         _ = try await send(req, .writesOnce)
     }
 

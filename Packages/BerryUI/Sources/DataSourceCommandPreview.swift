@@ -109,9 +109,9 @@ public enum DataSourceCommandPreview {
         case .insert(let index, let document):
             return "POST /\(index)/_doc\n\(json(document))"
         case .update(let index, let id, let patch):
-            return "POST /\(index)/_update/\(idString(id))\n\(json(DocumentEdit.elasticsearchBody(patch)))"
+            return "POST \(path(to: id, in: index, "_update"))\n\(json(DocumentEdit.elasticsearchBody(patch)))"
         case .delete(let index, let id):
-            return "DELETE /\(index)/_doc/\(idString(id))"
+            return "DELETE \(path(to: id, in: index, "_doc"))"
         case .updateByFilter:
             return "(filter-based bulk update is not supported for Elasticsearch — no Painless script support in v1)"
         case .deleteByFilter(let index, let filter, _):
@@ -125,9 +125,13 @@ public enum DataSourceCommandPreview {
         }
     }
 
-    private static func idString(_ id: BerryDocument) -> String {
-        if case .string(let s) = id { return s }
-        return json(id)
+    /// The path of a request for one document, with the parameters that name
+    /// it and the state it has to be in.
+    private static func path(to id: BerryDocument, in index: String, _ endpoint: String) -> String {
+        guard let target = ElasticsearchDocumentID(id) else { return "/\(index)/\(endpoint)/\(json(id))" }
+        let parameters = target.parameters.map { "\($0.name)=\($0.value)" }
+        let query = parameters.isEmpty ? "" : "?" + parameters.joined(separator: "&")
+        return "/\(target.index ?? index)/\(endpoint)/\(target.id)\(query)"
     }
 
     private static func json(_ document: BerryDocument) -> String {

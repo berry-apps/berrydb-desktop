@@ -11,16 +11,36 @@ enum ElasticsearchWire {
     /// level, same reasoning as Qdrant's payload nesting under `"payload"`
     /// (avoids a silent field-name collision between `_id`/`_score` and a
     /// document field that happens to be named the same).
-    static func document(fromHitJSON json: [String: Any]) -> BerryDocument {
+    ///
+    /// `name` is what the documents were asked for by. The `_index` is told
+    /// where it is another one, as behind an alias.
+    static func document(fromHitJSON json: [String: Any], of name: String? = nil) -> BerryDocument {
         var fields: [(String, BerryDocument)] = []
         if let id = json["_id"] as? String {
             fields.append(("_id", .string(id)))
+        }
+        // Which shard holds the document, where it was not chosen by the id.
+        if let routing = json["_routing"] as? String {
+            fields.append(("_routing", .string(routing)))
+        }
+        if let name, let index = json["_index"] as? String, index != name {
+            fields.append(("_index", .string(index)))
         }
         if let score = json["_score"] as? NSNumber {
             fields.append(("_score", .double(score.doubleValue)))
         }
         if let source = json["_source"] as? [String: Any] {
             fields.append(("_source", BerryDocument(jsonObject: source)))
+        }
+        return .object(fields)
+    }
+
+    /// A document that was read by its id, with the version that a write can
+    /// ask for.
+    static func document(fromGetJSON json: [String: Any], of name: String) -> BerryDocument {
+        guard case .object(var fields) = document(fromHitJSON: json, of: name) else { return .null }
+        for part in ["_seq_no", "_primary_term"] {
+            if let number = json[part] as? NSNumber { fields.append((part, .int(number.int64Value))) }
         }
         return .object(fields)
     }

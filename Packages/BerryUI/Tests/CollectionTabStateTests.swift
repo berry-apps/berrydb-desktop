@@ -54,6 +54,42 @@ private actor RecordingConnection: DataSourceConnection {
     func close() async {}
 }
 
+/// A search store that hands out the versions of one document in turn, as
+/// reads by its id find them.
+private actor VersionsConnection: DataSourceConnection, DocumentLookup {
+    nonisolated let id = UUID()
+    private var versions: [BerryDocument?]
+    /// What a search finds.
+    private nonisolated let found: [BerryDocument]
+    private(set) var lookups: [BerryDocument] = []
+
+    init(_ versions: [BerryDocument?], found: [BerryDocument] = []) {
+        self.versions = versions
+        self.found = found
+    }
+
+    func document(_ id: BerryDocument, in collection: String) async throws -> BerryDocument? {
+        lookups.append(id)
+        return versions.count > 1 ? versions.removeFirst() : versions[0]
+    }
+
+    func listCollections() async throws -> [CollectionRef] { [] }
+    func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws {}
+    nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
+        let found = self.found
+        return AsyncThrowingStream { continuation in
+            if !found.isEmpty { continuation.yield(.items(found)) }
+            continuation.yield(.complete(DataSourceStats(itemsReturned: found.count, duration: .zero)))
+            continuation.finish()
+        }
+    }
+    func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult { DataSourceWriteResult(affectedCount: 0) }
+    nonisolated func cancelCurrentQuery() {}
+    nonisolated var introspector: any DataSourceIntrospector { StubIntrospector() }
+    func ping() async -> Bool { true }
+    func close() async {}
+}
+
 extension CollectionTabState {
     /// What the document sheet does once the edit was reviewed. Nil when
     /// nothing changed.
@@ -202,6 +238,76 @@ struct CollectionTabStateTests {
         }
         let name = BerryDocument.object([("name", .string("bob"))])
         #expect(patch == (kind == .search ? name : .object([("payload", name)])))
+    }
+
+    /// A document of Elasticsearch as it is opened, or as it is read by its
+    /// id.
+    private static func hit(_ name: String, version: Int64? = nil, routing: String? = "x") -> BerryDocument {
+        var parts: [(String, BerryDocument)] = [("_id", .string("1"))]
+        if let routing { parts.append(("_routing", .string(routing))) }
+        parts.append(("_source", .object([("name", .string(name))])))
+        if let version { parts += [("_seq_no", .int(version)), ("_primary_term", .int(1))] }
+        return .object(parts)
+    }
+
+    /// Saves `bob` in place of `ann` in a store that has `versions`.
+    private func saveInSearch(
+        _ connection: VersionsConnection, opened: BerryDocument = Self.hit("ann"), edited: BerryDocument = Self.hit("bob"), affected: Int = 1
+    ) async throws -> (result: CollectionTabState.SaveResult?, changes: [DataSourceChangeSet]) {
+        let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .search, connection: connection)
+        var sent: [DataSourceChangeSet] = []
+        let result = try await state.save(edited, opened: opened) { changes in
+            sent += changes
+            return DataSourceBatchOutcome(succeeded: 1, affected: affected, outcome: .succeeded)
+        }
+        return (result, sent)
+    }
+
+    /// The write asks for the version that was compared with the opened one.
+    @Test func anElasticsearchUpdateIsForTheVersionThatWasRead() async throws {
+        let connection = VersionsConnection([Self.hit("ann", version: 7)])
+        let saved = try await saveInSearch(connection)
+        #expect(saved.result == .saved)
+        guard case .update(_, let id, _)? = saved.changes.first else {
+            Issue.record("expected an update by id")
+            return
+        }
+        let version = ElasticsearchDocumentID.Version(sequenceNumber: 7, primaryTerm: 1)
+        #expect(ElasticsearchDocumentID(id) == ElasticsearchDocumentID(id: "1", routing: "x", condition: .version(version)))
+        #expect(await connection.lookups == [ElasticsearchDocumentID(id: "1", routing: "x").document])
+    }
+
+    /// The document got another version between the read and the write.
+    @Test func anElasticsearchUpdateThatFoundAnotherVersionIsLookedAtAgain() async throws {
+        let ann = Self.hit("ann", version: 7)
+        let changed = try await saveInSearch(VersionsConnection([ann, Self.hit("eve", version: 8)]), affected: 0)
+        // The version is nothing that a person edits.
+        #expect(changed.result == .changedMeanwhile(Self.hit("eve")))
+        let own = try await saveInSearch(VersionsConnection([ann, Self.hit("bob", version: 8)]), affected: 0)
+        #expect(own.result == .saved)
+        let gone = try await saveInSearch(VersionsConnection([ann, nil]), affected: 0)
+        #expect(gone.result == .deletedMeanwhile)
+        guard case .refused? = try await saveInSearch(VersionsConnection([ann, ann]), affected: 0).result else {
+            Issue.record("a write that found another version was taken for saved")
+            return
+        }
+    }
+
+    /// Not found by its id is not deleted while a search still finds it on
+    /// another shard.
+    @Test func aRoutingThatIsNotKnownIsSaid() async throws {
+        let opened = Self.hit("ann", routing: nil), edited = Self.hit("bob", routing: nil)
+        let hidden = VersionsConnection([nil], found: [Self.hit("ann")])
+        let result = try await saveInSearch(hidden, opened: opened, edited: edited)
+        guard case .refused(let reason)? = result.result else {
+            Issue.record("expected the reason")
+            return
+        }
+        #expect(reason.contains("routing") && result.changes.isEmpty)
+        // A search can still find what was deleted a moment ago.
+        let deleted = VersionsConnection([nil], found: [opened])
+        #expect(try await saveInSearch(deleted, opened: opened, edited: edited).result == .deletedMeanwhile)
+        #expect(try await saveInSearch(VersionsConnection([nil], found: [Self.hit("ann")])).result == .deletedMeanwhile)
     }
 
     @Test func aNewDocumentIsInsertedWithItsTypes() async throws {

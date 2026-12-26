@@ -288,11 +288,15 @@ public final class CollectionTabState: @preconcurrency Identifiable {
 
     /// The write-model id for a returned document — Mongo carries it in
     /// `_id`; Qdrant's driver folds it into a top-level `id` field
-    /// (`QdrantWire.document(fromPointJSON:)`); Elasticsearch's also nests
-    /// under `_id`, same as Mongo (`ElasticsearchWire.document(fromHitJSON:)`).
+    /// (`QdrantWire.document(fromPointJSON:)`). A document of Elasticsearch
+    /// can need its routing and its index as well.
     static func id(of document: BerryDocument, kind: DataSourceKind) -> BerryDocument {
         switch kind {
-        case .document, .search: return document["_id"] ?? .null
+        case .document: return document["_id"] ?? .null
+        case .search:
+            guard var target = ElasticsearchDocumentID(document) else { return .null }
+            target.condition = .none
+            return target.document
         case .vector: return document["id"] ?? .null
         }
     }
@@ -338,11 +342,16 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         _ edit: DocumentEdit, of opened: BerryDocument?,
         write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     ) async -> SaveResult {
-        if kind != .document, let opened, let meanwhile = await changedMeanwhile(opened, edit) {
-            readAgain()
-            return meanwhile
+        var command = edit.command
+        if kind != .document, let opened {
+            switch await find(opened, edit) {
+            case .asOpened(let stored): command = edit.command(on: stored)
+            case .ended(let meanwhile):
+                readAgain()
+                return meanwhile
+            }
         }
-        let batch = await write([edit.command])
+        let batch = await write([command])
         switch batch.outcome {
         case .cancelled:
             return .refused(WriteNotApprovedError().localizedDescription)
@@ -351,35 +360,68 @@ public final class CollectionTabState: @preconcurrency Identifiable {
             return .refused(L("An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it."))
         case .succeeded:
             var result = SaveResult.saved
-            if kind == .document, let opened, batch.affected == 0 {
-                result = await changedMeanwhile(opened, edit)
-                    ?? .refused(L("The server did not find the document as it was opened, so nothing was saved. Close this window, reload the collection and open the document again."))
+            if kind != .vector, let opened, batch.affected == 0 {
+                switch await find(opened, edit) {
+                case .asOpened:
+                    result = .refused(L("The server did not find the document as it was opened, so nothing was saved. Close this window, reload the collection and open the document again."))
+                case .ended(let meanwhile): result = meanwhile
+                }
             }
             readAgain()
             return result
         }
     }
 
-    /// What became of `opened` on the server; nil when it is as it was
-    /// opened. MongoDB is only asked once its update found no document with
-    /// the values that were opened. The other stores have no such update here,
-    /// so they are asked before each write, and a change in the moment
-    /// between the two goes unseen.
-    private func changedMeanwhile(_ opened: BerryDocument, _ edit: DocumentEdit) async -> SaveResult? {
+    /// What became of an opened document on the server.
+    private enum Found {
+        /// Nobody changed it. This is how it was read now.
+        case asOpened(BerryDocument)
+        case ended(SaveResult)
+    }
+
+    /// MongoDB and Elasticsearch check as part of the update that the document
+    /// is as it was opened, and it is read again when it was not. The update of
+    /// MongoDB asks for the old values, that of Elasticsearch for the version
+    /// that was read right before it. Qdrant is only read before the write, so
+    /// a change in the moment between the two goes unseen: its writes do not
+    /// tell whether a condition was met.
+    private func find(_ opened: BerryDocument, _ edit: DocumentEdit) async -> Found {
         let current: BerryDocument?
         do {
             current = try await readStored(opened)
         } catch {
-            return .refused(error.localizedDescription)
+            return .ended(.refused(error.localizedDescription))
         }
-        guard let stored = current else { return .deletedMeanwhile }
+        guard let stored = current else {
+            guard await hasUnknownRouting(opened) else { return .ended(.deletedMeanwhile) }
+            return .ended(.refused(L("This document was saved with a routing value that was not read with it, so the server did not find it by its _id. Nothing was saved. Close this window, reload the collection and open the document again.")))
+        }
         // An earlier attempt whose answer was lost.
-        if edit.isApplied(to: stored, kind: kind) { return .saved }
+        if edit.isApplied(to: stored, kind: kind) { return .ended(.saved) }
         let before = DocumentEdit.fields(of: opened, kind: kind), now = DocumentEdit.fields(of: stored, kind: kind)
         let isSame = DocumentDifference(from: before, to: now, kind: kind).isEmpty
         // The vector counts only for an edit that would replace it.
         let isSameVector = edit.vector == nil || stored["vector"] == opened["vector"]
-        return isSame && isSameVector ? nil : .changedMeanwhile(stored)
+        if isSame && isSameVector { return .asOpened(stored) }
+        return .ended(.changedMeanwhile(kind == .search ? ElasticsearchDocumentID.withoutVersion(stored) : stored))
+    }
+
+    /// Whether a document that was not found by its id is still there under a
+    /// routing that `opened` does not tell. A search asks every shard.
+    private func hasUnknownRouting(_ opened: BerryDocument) async -> Bool {
+        guard kind == .search, opened["_routing"] == nil, let id = opened["_id"],
+              let filter = DocumentFilter.matching(["_id"], id, kind: kind)
+        else { return false }
+        let found = try? await documents(.esScroll(index: ref.name, query: filter, pageToken: nil))
+        return found?.contains { $0["_routing"] != nil } ?? false
+    }
+
+    private func documents(_ query: DataSourceQuery) async throws -> [BerryDocument] {
+        var found: [BerryDocument] = []
+        for try await event in connection.query(query) {
+            if case .items(let documents) = event { found += documents }
+        }
+        return found
     }
 
     /// The document with the id of `opened` as the server has it now.
@@ -390,16 +432,13 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         if kind == .document {
             query = .mongoFind(collection: ref.name, filter: .object([("_id", id)]), projection: nil, limit: 1)
         } else {
-            guard let filter = DocumentFilter.matching([kind == .vector ? "id" : "_id"], id, kind: kind) else { return nil }
+            let name = kind == .vector ? "id" : "_id"
+            guard let filter = DocumentFilter.matching([name], opened[name], kind: kind) else { return nil }
             query = kind == .vector
                 ? .qdrantScroll(collection: ref.name, filter: filter, pageToken: nil)
                 : .esScroll(index: ref.name, query: filter, pageToken: nil)
         }
-        var found: [BerryDocument] = []
-        for try await event in connection.query(query) {
-            if case .items(let documents) = event { found += documents }
-        }
-        return found.first
+        return try await documents(query).first
     }
 
     /// Whether the server refused an insert because it holds a document with
