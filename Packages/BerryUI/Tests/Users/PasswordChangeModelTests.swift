@@ -1,6 +1,7 @@
 import AppKit
 import BerryCredentials
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverTestKit
 import BerryStore
@@ -289,6 +290,53 @@ struct PasswordChangeModelTests {
         #expect(connection.statements.contains { $0.contains("SCRAM-SHA-256$2:") })
         #expect(!connection.statements.contains { $0.contains("hunter2") })
         #expect(!side.statements.contains { $0.hasPrefix("ALTER") })
+    }
+
+    /// A window that is signed in with the account signs in with the new
+    /// password from then on, also when an administrator changed it.
+    @Test func otherWindowsOfTheAccountGetThePassword() async throws {
+        func window(_ driver: DriverID, _ username: String, host: String = "db.example") throws -> (WorkspaceViewModel, Session) {
+            let vm = try WorkspaceViewModel(storePath: NSTemporaryDirectory() + "berry-password-\(UUID().uuidString).sqlite")
+            let dialect: any SQLDialect = driver == .mysql ? MySQLDialect() : PostgresDialect()
+            let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(driver == .mysql ? .mysql : .postgres)])
+            let session = Session(
+                id: UUID(), profileID: nil, isProduction: false,
+                config: ConnectionConfig(
+                    driver: driver, name: "Users \(UUID().uuidString)", host: host, username: username, password: "old", database: "shop"
+                ),
+                connection: connection, capabilities: Capabilities(transactions: true, userManagement: true), dialect: dialect,
+                driverDisplayName: "Shop", tunnel: nil, recordHistory: false
+            )
+            vm.session = session
+            return (vm, session)
+        }
+        let host = "db-\(UUID().uuidString.lowercased()).example"
+        let (admin, adminSession) = try window(.postgres, "admin", host: host)
+        let (same, sameSession) = try window(.postgres, "app", host: host)
+        let (elsewhere, elsewhereSession) = try window(.postgres, "app")
+        let side = RecordedConnection(matching: .contains, replies: UserAccessCatalog.postgres + [
+            .rows("password_encryption", columns: ["encryption", "iterations"], rows: [[.text("scram-sha-256"), .text("2")]]),
+        ])
+        admin.accountConnections = UserAccessCatalog.connections(to: side, named: adminSession.config.name)
+        let app = AccountInfo(AccountName("app"))
+        let scope = AccessScope(reader: AccountName("admin"), database: "shop", product: .postgres(version: 170_000))
+        let model = try #require(admin.passwordChange(of: app, in: AccountListing(scope: scope, accounts: [app]), presenter: nil))
+        #expect(!model.leavesOpenWindows)
+        await model.prepare()
+        enter("hunter2", into: model)
+        await model.apply()
+        #expect(model.isFinished)
+        #expect(sameSession.config.password == "hunter2")
+        #expect(adminSession.config.password == "old" && elsewhereSession.config.password == "old")
+
+        // On MySQL the name does not tell which account it is.
+        let (root, _) = try window(.mysql, "root", host: host)
+        let (named, _) = try window(.mysql, "app", host: host)
+        let account = AccountInfo(AccountName("app", host: "10.%"))
+        let onMySQL = AccessScope(reader: AccountName("root", host: "%"), product: .mysql(matchesWildcards: true))
+        let unsure = try #require(root.passwordChange(of: account, in: AccountListing(scope: onMySQL, accounts: [account]), presenter: nil))
+        #expect(unsure.leavesOpenWindows)
+        withExtendedLifetime([same, elsewhere, named]) {}
     }
 
     /// The network is named where the password itself goes over it.

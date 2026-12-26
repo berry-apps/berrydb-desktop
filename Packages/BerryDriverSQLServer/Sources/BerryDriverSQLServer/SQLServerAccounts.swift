@@ -26,6 +26,7 @@ extension SQLServerDialect: AccountReading {
         let sql = """
             SELECT SUSER_SNAME() AS reader, CAST(SERVERPROPERTY('EngineEdition') AS int) AS edition, \(name) AS db, DB_NAME() AS own_db,
                    USER_NAME() AS db_user,
+                   (SELECT u.authentication_type FROM sys.database_principals u WHERE u.principal_id = DATABASE_PRINCIPAL_ID()) AS authentication,
                    CASE WHEN 1 IN (HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION'),
                                    HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY SECURITY DEFINITION')) THEN 1 ELSE 0 END AS sees_server,
                    CASE WHEN 1 IN (HAS_PERMS_BY_NAME(QUOTENAME(\(name)), 'DATABASE', 'VIEW DEFINITION'),
@@ -44,9 +45,15 @@ extension SQLServerDialect: AccountReading {
         }
         let reader = isAzure
             ? AccountName(row?.text("db_user") ?? "", database: covered) : AccountName(row?.text("reader") ?? "")
+        // Authentication type 2 is a password kept in the connection's own
+        // database, also on a server with logins.
+        var signIn: AccountName?
+        if row?.text("authentication") == "2", let user = row?.text("db_user") {
+            signIn = AccountName(user, database: row?.text("own_db"))
+        }
         return AccessScope(
             reader: reader, database: covered, missingPrivilege: missing,
-            everyone: isAzure ? [] : [Self.everyone()], product: isAzure ? .azureSQLDatabase : .sqlServer
+            everyone: isAzure ? [] : [Self.everyone()], product: isAzure ? .azureSQLDatabase : .sqlServer, signIn: signIn
         )
     }
 

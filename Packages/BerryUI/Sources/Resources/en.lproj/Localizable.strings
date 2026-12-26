@@ -1544,6 +1544,7 @@
 "Save the new password for “%@”" = "Save the new password for “%@”";
 "The others keep the old password and cannot sign in with it." = "The others keep the old password and cannot sign in with it.";
 "They have the same user name. Which account the server takes for them depends on the address they come from." = "They have the same user name. Which account the server takes for them depends on the address they come from.";
+"Another window is open with this user name. It keeps the old password, because the server may take another account for it. If it is this one, connect there again." = "Another window is open with this user name. It keeps the old password, because the server may take another account for it. If it is this one, connect there again.";
 "Statement (the password is left out)" = "Statement (the password is left out)";
 "The password of this account cannot be changed here." = "The password of this account cannot be changed here.";
 "The connection failed before the server answered, so the password may or may not have been changed. To find out, sign in with the new password. Nothing was saved, and nothing is sent again by itself." = "The connection failed before the server answered, so the password may or may not have been changed. To find out, sign in with the new password. Nothing was saved, and nothing is sent again by itself.";

@@ -229,8 +229,12 @@ extension AccessGrant {
 
 /// What a reading covers and what it leaves out.
 public struct AccessScope: Sendable, Equatable {
-    /// The account the connection signed in with, as the server names it.
+    /// The account whose rights the connection has, as the server names it.
     public var reader: AccountName
+    /// The account whose password the connection signed in with. Another than
+    /// `reader` where PostgreSQL gives the session a role of its own, and for
+    /// a user that SQL Server keeps in its database.
+    public var signIn: AccountName
     /// The one database whose objects are read. Nil when the whole server is.
     public var database: String?
     /// The privilege without which the server hides accounts or grants from
@@ -254,15 +258,19 @@ public struct AccessScope: Sendable, Equatable {
 
     public init(
         reader: AccountName, database: String? = nil, missingPrivilege: String? = nil, everyone: [AccountName] = [],
-        everyoneIsActive: Bool = true, product: Product
+        everyoneIsActive: Bool = true, product: Product, signIn: AccountName? = nil
     ) {
         self.reader = reader
+        self.signIn = signIn ?? reader
         self.database = database
         self.missingPrivilege = missingPrivilege
         self.everyone = everyone
         self.everyoneIsActive = everyoneIsActive
         self.product = product
     }
+
+    /// The connection signed in with `account`, or acts as it.
+    public func isReader(_ account: AccountName) -> Bool { account == reader || account == signIn }
 
     /// Whether a grant on the database `pattern` holds in `database`. On
     /// MySQL and MariaDB `%` and `_` are wildcards there, and `\` makes one

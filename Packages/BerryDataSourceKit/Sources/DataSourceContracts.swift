@@ -90,6 +90,9 @@ public protocol DataSourceConnection: Actor {
     func changePassword(of username: String, to password: String) async throws
     /// Whether the connection signs in as this one of the listed users.
     nonisolated func signsIn(as username: String) -> Bool
+    /// The password of its user was changed on another connection: what this
+    /// one opens from then on uses `password`.
+    nonisolated func useFromNowOn(password: String)
 }
 
 extension DataSourceConnection {
@@ -112,6 +115,8 @@ extension DataSourceConnection {
     }
 
     public nonisolated func signsIn(as username: String) -> Bool { false }
+
+    public nonisolated func useFromNowOn(password: String) {}
 }
 
 /// Introspection for schema-less stores — deliberately narrower than

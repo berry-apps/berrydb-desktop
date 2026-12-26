@@ -248,6 +248,40 @@ struct PasswordChangeTests {
         return try #require(PasswordChange(account: AccountInfo(AccountName(name)), scope: scope, method: method, dialect: PostgresDialect()))
     }
 
+    /// The password is that of the account that signed in, whichever role
+    /// its sessions act as.
+    @Test func theAccountThatSignedInIsOnesOwn() async throws {
+        let row = ActivityRows(
+            columns: ["reader", "sign_in", "database", "version"], rows: [[.text("owner"), .text("app"), .text("shop"), .text("170000")]]
+        )
+        let scope = try await PostgresDialect().accessScope(Catalog([("AS reader", row)]), database: nil)
+        #expect(scope.reader == AccountName("owner") && scope.signIn == AccountName("app"))
+        let method = PasswordMethod(.scramSHA256(iterations: 2))
+        func change(_ name: String) throws -> PasswordChange {
+            let account = AccountInfo(AccountName(name))
+            return try #require(PasswordChange(account: account, scope: scope, method: method, dialect: PostgresDialect()))
+        }
+        #expect(try change("app").isOwn)
+        let (session, _) = Self.session([])
+        #expect(try await change("owner").apply(Self.new, on: session, presenter: nil))
+        #expect(session.config.password == Self.current)
+        #expect(try await change("app").apply(Self.new, on: session, presenter: nil))
+        #expect(session.config.password == Self.new)
+    }
+
+    /// A user that SQL Server keeps in its database has no login.
+    @Test func aUserOfTheDatabaseIsOnesOwn() async throws {
+        func scope(authentication: Int64) async throws -> AccessScope {
+            let row = ActivityRows(
+                columns: ["reader", "edition", "db", "own_db", "db_user", "authentication", "sees_server", "sees_db"],
+                rows: [[.text("app"), .int(3), .text("shop"), .text("shop"), .text("app"), .int(authentication), .int(1), .int(1)]]
+            )
+            return try await SQLServerDialect().accessScope(Catalog([("AS reader", row)]), database: "shop")
+        }
+        #expect(try await scope(authentication: 2).signIn == AccountName("app", database: "shop"))
+        #expect(try await scope(authentication: 1).signIn == AccountName("app"))
+    }
+
     @Test func productionIsAskedAboutTheNamedAccount() async throws {
         let (session, connection) = Self.session([], protection: ConnectionProtection(label: .production))
         let declining = RecordingPrompter(.decline)

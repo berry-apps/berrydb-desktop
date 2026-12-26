@@ -1544,6 +1544,7 @@
 "Save the new password for “%@”" = "Lưu mật khẩu mới cho “%@”";
 "The others keep the old password and cannot sign in with it." = "Những kết nối không chọn giữ mật khẩu cũ và không đăng nhập được bằng mật khẩu đó.";
 "They have the same user name. Which account the server takes for them depends on the address they come from." = "Các kết nối này có cùng tên người dùng. Server chọn tài khoản nào còn tuỳ địa chỉ máy kết nối tới.";
+"Another window is open with this user name. It keeps the old password, because the server may take another account for it. If it is this one, connect there again." = "Một cửa sổ khác đang mở với tên người dùng này. Cửa sổ đó giữ mật khẩu cũ, vì server có thể dùng tài khoản khác cho nó. Nếu là cùng tài khoản, hãy kết nối lại ở cửa sổ đó.";
 "Statement (the password is left out)" = "Câu lệnh (không hiện mật khẩu)";
 "The password of this account cannot be changed here." = "Không thể đổi mật khẩu của tài khoản này ở đây.";
 "The connection failed before the server answered, so the password may or may not have been changed. To find out, sign in with the new password. Nothing was saved, and nothing is sent again by itself." = "Kết nối bị lỗi trước khi server trả lời, nên mật khẩu có thể đã đổi hoặc chưa. Để kiểm tra, hãy đăng nhập bằng mật khẩu mới. Chưa lưu gì, và không có gì được tự động gửi lại.";

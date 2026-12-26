@@ -11,7 +11,7 @@ public struct PasswordChange: Sendable {
     public let preview: String
 
     /// The connection signed in with this account.
-    public var isOwn: Bool { scope.reader == account.name }
+    public var isOwn: Bool { scope.signIn == account.name }
 
     public init?(account: AccountInfo, scope: AccessScope, method: PasswordMethod, dialect: any PasswordChanging) {
         let sql = dialect.passwordStatement(for: account, password: "x", current: "x", method: method, scope: scope)
@@ -73,7 +73,7 @@ extension AccountDirectory {
         return try await reading(session) { dialect, server in
             guard let changing = dialect as? any PasswordChanging else { return nil }
             let method = try await changing.passwordMethod(
-                for: account, isOwn: scope.reader == account.name, server, scope: scope
+                for: account, isOwn: scope.signIn == account.name, server, scope: scope
             )
             return PasswordChange(account: account, scope: scope, method: method, dialect: changing)
         }

@@ -11,14 +11,19 @@ extension PostgresDialect: AccountReading {
         AccessRules(owningCovers: [.table], gates: [.schema: "USAGE", .database: "CONNECT"], administratorIsInherited: false)
     }
 
+    /// A role can have another one set for its sessions (`ALTER ROLE … SET
+    /// role`), which is then the `current_user`. The password is that of the
+    /// `session_user`
+    /// (https://www.postgresql.org/docs/current/functions-info.html).
     public func accessScope(_ server: any ActivityQuerying, database: String?) async throws -> AccessScope {
         let row = try await rows(
-            "SELECT current_user AS reader, current_database() AS database, current_setting('server_version_num') AS version",
+            "SELECT current_user AS reader, session_user AS sign_in, current_database() AS database, current_setting('server_version_num') AS version",
             server
         ).first
         return AccessScope(
             reader: AccountName(row?.text("reader") ?? ""), database: row?.text("database"),
-            everyone: [Self.everyone], product: .postgres(version: row?.text("version").flatMap { Int($0) } ?? 0)
+            everyone: [Self.everyone], product: .postgres(version: row?.text("version").flatMap { Int($0) } ?? 0),
+            signIn: row?.text("sign_in").map { AccountName($0) }
         )
     }
 

@@ -20,7 +20,7 @@ public struct AccessChangePlanner: Sendable {
 
     /// The reader signed in with the account, or has rights through it.
     public var concernsReader: Bool {
-        if account.name == scope.reader { return true }
+        if scope.isReader(account.name) { return true }
         return resolver(basis).members(of: account.name).contains { $0.name == scope.reader }
     }
 

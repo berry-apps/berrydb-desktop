@@ -116,6 +116,12 @@ struct PasswordChangeSheet: View {
                     symbol: "exclamationmark.triangle.fill", color: .orange
                 )
             }
+            if model.leavesOpenWindows {
+                AccessNote(
+                    text: L("Another window is open with this user name. It keeps the old password, because the server may take another account for it. If it is this one, connect there again."),
+                    symbol: "exclamationmark.triangle.fill", color: .orange
+                )
+            }
             if let exposure = plan.exposure {
                 AccessNote(text: exposure, symbol: "exclamationmark.triangle.fill", color: .orange)
             }

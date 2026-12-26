@@ -1,11 +1,12 @@
 import BerryCore
 import BerryCredentials
+import BerryDataSourceKit
 import BerryDriverKit
 import BerryStore
 import Foundation
 
 /// The account a connection signs in with, as far as its settings say.
-struct SignInAccount: Equatable {
+struct SignInAccount: Equatable, Sendable {
     private var driver: DriverID
     private var host: String
     private var port: Int?
@@ -38,15 +39,21 @@ extension WorkspaceViewModel {
     ) -> PasswordChangeModel? {
         guard let session, session.dialect is any PasswordChanging else { return nil }
         let directory = AccountDirectory(connections: accountConnections)
-        let isOwn = listing.scope.reader == account.name
+        let isOwn = listing.scope.signIn == account.name
         var wanted = SignInAccount(session.config)
         let own = wanted
         wanted.username = account.name.name
         let exposure = PasswordText.exposure(session.config)
+        // Which account MySQL takes for a user name depends on the address,
+        // so another window with the name may use another account.
+        let isCertain = isOwn || session.config.driver != .mysql
+        let signedIn = isOwn ? own : wanted
+        let others = Self.windows(signedInAs: signedIn, in: account.name.database).filter { $0 !== self }
         return PasswordChangeModel(
             accountText: account.name.text, isOwn: isOwn,
             savedConnections: savedConnections(of: wanted, includingOpen: isOwn),
-            isMatchedByNameOnly: session.config.driver == .mysql, savePassword: savedPasswordWriter
+            isMatchedByNameOnly: session.config.driver == .mysql, leavesOpenWindows: !isCertain && !others.isEmpty,
+            savePassword: savedPasswordWriter
         ) {
             guard let change = try await directory.passwordChange(of: account, in: listing, on: session) else {
                 throw DriverError.unsupported(UserAccessText.passwordRefusal(account) ?? L("The password of this account cannot be changed here."))
@@ -56,18 +63,38 @@ extension WorkspaceViewModel {
                 exposure: change.method.value == .plain ? exposure : nil
             ) { password in
                 let outcome = await PasswordText.outcome { try await change.apply(password, on: session, presenter: presenter) }
-                if outcome == .changed, isOwn { await WorkspaceViewModel.useInOpenWindows(password, for: own) }
+                if outcome == .changed, isCertain {
+                    await WorkspaceViewModel.useInOpenWindows(password, for: signedIn, in: account.name.database)
+                }
                 return outcome
             }
         }
     }
 
-    /// Other windows of the app that are signed in with the same account open
-    /// side connections of their own.
-    private static func useInOpenWindows(_ password: String, for account: SignInAccount) {
+    /// The windows of the app that are signed in with an account. `database`
+    /// is where SQL Server keeps one without a login.
+    private static func windows(signedInAs account: SignInAccount, in database: String?) -> [WorkspaceViewModel] {
+        openWorkspaces.allObjects.filter { workspace in
+            guard let config = workspace.session?.config, SignInAccount(config) == account else { return false }
+            return database == nil || config.database == database
+        }
+    }
+
+    /// They open side connections of their own, and the server can lock an
+    /// account after some sign-ins with an old password.
+    private static func useInOpenWindows(_ password: String, for account: SignInAccount, in database: String?) {
+        for workspace in windows(signedInAs: account, in: database) { workspace.session?.config.changePassword(to: password) }
+    }
+
+    /// The same for the windows of MongoDB, whose settings are those of the
+    /// saved connection.
+    private static func useInOpenWindows(_ password: String, for account: SignInAccount, keptIn scope: DataSourceAccountScope?) {
         for workspace in openWorkspaces.allObjects {
-            guard let config = workspace.session?.config, SignInAccount(config) == account else { continue }
-            config.changePassword(to: password)
+            guard let connection = workspace.dataSourceSession?.connection, connection.accountScope == scope,
+                  connection.signsIn(as: account.username), let config = workspace.openProfile?.makeConfig(password: nil),
+                  SignInAccount(config) == account
+            else { continue }
+            connection.useFromNowOn(password: password)
         }
     }
 
@@ -80,6 +107,7 @@ extension WorkspaceViewModel {
         let config = openProfile?.makeConfig(password: nil)
         var wanted = config.map(SignInAccount.init)
         wanted?.username = username
+        let account = wanted, scope = session.connection.accountScope
         let exposure = config.flatMap(PasswordText.exposure)
         return PasswordChangeModel(
             accountText: username, isOwn: isOwn,
@@ -92,7 +120,13 @@ extension WorkspaceViewModel {
                 ),
                 delivery: L("MongoDB receives the password itself and calculates what it stores."), exposure: exposure
             ) { password in
-                await DataSourceWriteGate.applyPasswordChange(of: username, to: password, on: session, presenter: presenter)
+                let outcome = await DataSourceWriteGate.applyPasswordChange(
+                    of: username, to: password, on: session, presenter: presenter
+                )
+                if outcome == .changed, let account {
+                    await WorkspaceViewModel.useInOpenWindows(password, for: account, keptIn: scope)
+                }
+                return outcome
             }
         }
     }

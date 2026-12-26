@@ -52,6 +52,9 @@ final class PasswordChangeModel: Identifiable {
     /// The server picks the account by the address a client comes from, so a
     /// saved connection with its user name may use another one.
     let isMatchedByNameOnly: Bool
+    /// Another window has this user name and keeps the old password, for the
+    /// same reason.
+    let leavesOpenWindows: Bool
 
     private(set) var phase = Phase.reading
     var password = ""
@@ -75,13 +78,14 @@ final class PasswordChangeModel: Identifiable {
     @ObservationIgnored private let savePassword: SavePassword
 
     init(
-        accountText: String, isOwn: Bool, savedConnections: [SavedConnection], isMatchedByNameOnly: Bool = false,
+        accountText: String, isOwn: Bool, savedConnections: [SavedConnection], isMatchedByNameOnly: Bool = false, leavesOpenWindows: Bool = false,
         savePassword: @escaping SavePassword, read: @escaping @Sendable () async throws -> Plan
     ) {
         self.accountText = accountText
         self.isOwn = isOwn
         self.savedConnections = savedConnections
         self.isMatchedByNameOnly = isMatchedByNameOnly
+        self.leavesOpenWindows = leavesOpenWindows
         self.savePassword = savePassword
         self.read = read
     }

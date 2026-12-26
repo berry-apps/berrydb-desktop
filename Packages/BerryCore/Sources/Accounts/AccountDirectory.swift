@@ -14,8 +14,8 @@ public struct AccountListing: Sendable {
     /// name for the reader is none of the list, every account of the same
     /// user name may be the one.
     public func isOwn(_ account: AccountInfo) -> Bool {
-        if account.name == scope.reader { return true }
-        guard !accounts.contains(where: { $0.name == scope.reader }) else { return false }
+        if scope.isReader(account.name) { return true }
+        guard !accounts.contains(where: { scope.isReader($0.name) }) else { return false }
         return account.name.name.lowercased() == scope.reader.name.lowercased()
     }
 }
