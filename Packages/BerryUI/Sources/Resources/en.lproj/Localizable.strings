@@ -3624,6 +3624,8 @@
 "The tables could not be read again, so there is no review yet: %@" = "The tables could not be read again, so there is no review yet: %@";
 "Tables of the plan were changed in the database meanwhile." = "Tables of the plan were changed in the database meanwhile.";
 "The open tab of table \"%@\" has unsaved changes. Save or discard them before the table is removed." = "The open tab of table \"%@\" has unsaved changes. Save or discard them before the table is removed.";
+"The open tab of table \"%@\" has unsaved changes for a table that had this name before. Discard them before another table gets the name." = "The open tab of table \"%@\" has unsaved changes for a table that had this name before. Discard them before another table gets the name.";
+"Another table has this name now, so the open tab with its unsaved changes was closed: %@." = "Another table has this name now, so the open tab with its unsaved changes was closed: %@.";
 "Hide Changes" = "Hide Changes";
 "Show Changes" = "Show Changes";
 "Reading the tables again" = "Reading the tables again";

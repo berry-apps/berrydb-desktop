@@ -3624,6 +3624,8 @@
 "The tables could not be read again, so there is no review yet: %@" = "Không đọc lại được các bảng, nên chưa thể xem lại thay đổi: %@";
 "Tables of the plan were changed in the database meanwhile." = "Trong lúc đó, có bảng trong kế hoạch đã bị thay đổi trong cơ sở dữ liệu.";
 "The open tab of table \"%@\" has unsaved changes. Save or discard them before the table is removed." = "Tab đang mở của bảng \"%@\" có thay đổi chưa lưu. Lưu hoặc bỏ các thay đổi đó trước khi xóa bảng.";
+"The open tab of table \"%@\" has unsaved changes for a table that had this name before. Discard them before another table gets the name." = "Tab đang mở của bảng \"%@\" có thay đổi chưa lưu cho một bảng từng mang tên này. Hãy bỏ các thay đổi đó trước khi bảng khác nhận tên này.";
+"Another table has this name now, so the open tab with its unsaved changes was closed: %@." = "Tên này nay thuộc về bảng khác, nên tab đang mở cùng các thay đổi chưa lưu đã bị đóng: %@.";
 "Hide Changes" = "Ẩn thay đổi";
 "Show Changes" = "Hiện thay đổi";
 "Reading the tables again" = "Đang đọc lại các bảng";

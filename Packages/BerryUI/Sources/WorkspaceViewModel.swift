@@ -3303,18 +3303,23 @@ public final class WorkspaceViewModel {
         // ends, and nothing would lead to the plan then.
         let edits = plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: catalog)]
         let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
+        // Edits can have been staged since the review was opened, in a window
+        // of their own.
+        if let message = unsavedGridReason(in: alteration, isPlanned: isPlanned) { return message }
+        var closed: [String] = []
         do {
             try await alteration.apply(on: session, authorization: authorization, namesFailure: true)
             let changes = alteration.plan.changes
             let isOpen = self.session?.id == session.id
             if isOpen {
                 followOnDiagrams(changes, of: alteration)
-                followRenames(among: changes, in: catalog)
+                closed = followRenames(among: changes, in: catalog)
             }
             let run = alteration.run(of: planned, endedBy: nil)
             if let edits {
                 await followInPlans(edits, run, changes, of: alteration, isOpen: isOpen, isComplete: true, isPlanned: isPlanned)
             }
+            tellClosedGrids(closed, in: isPlanned ? edits : nil)
             if alteration.original.tables.isEmpty {
                 try await refreshObjects(harvestReason: .ownDDL)
             } else {
@@ -3331,7 +3336,7 @@ public final class WorkspaceViewModel {
                 let isOpen = self.session?.id == session.id
                 if isOpen {
                     followOnDiagrams(changes, of: alteration)
-                    followRenames(among: changes, in: catalog)
+                    closed = followRenames(among: changes, in: catalog)
                 }
                 var after: PlanAfterRun?
                 if let edits {
@@ -3339,6 +3344,7 @@ public final class WorkspaceViewModel {
                         edits, run, changes, of: alteration, isOpen: isOpen, isComplete: false, isPlanned: isPlanned
                     )
                 }
+                tellClosedGrids(closed, in: isPlanned ? edits : nil)
                 outcome?.isPartial = true
                 if let after, isPlanned || after.isInDesigner { outcome?.note = after.note(isPartial: partial != nil) }
                 refreshSchema(harvestReason: .ownDDL)
@@ -3377,11 +3383,13 @@ public final class WorkspaceViewModel {
     /// The changes are followed in their order, in which each new name was
     /// free on the server. A tab that still has such a name shows a table
     /// that is gone, and closes first: two tabs with one id would stand for
-    /// each other.
-    private func followRenames(among changes: [SchemaChange], in database: String?) {
-        guard let session else { return }
+    /// each other. Returns the names of the tables whose staged edits went
+    /// with such a grid.
+    private func followRenames(among changes: [SchemaChange], in database: String?) -> [String] {
+        guard let session else { return [] }
+        var closed: [String] = []
         for (step, change) in changes.enumerated() {
-            closeTabs(endedBy: change, in: database)
+            if let name = closeTabs(endedBy: change, in: database) { closed.append(name) }
             guard case .renameTable(let table, let name) = change else { continue }
             let old = TableRef(database: table.database, name: table.name, catalog: database)
             let object = SchemaObject(kind: .table, name: name, database: table.database, catalog: database)
@@ -3431,6 +3439,7 @@ public final class WorkspaceViewModel {
                 renameTab(oldID, to: renamed.id)
             }
         }
+        return closed
     }
 
     /// The designer of a new table goes on with the table that is there now.

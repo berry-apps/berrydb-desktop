@@ -448,7 +448,7 @@ extension WorkspaceViewModel {
             edits.failure = message
             return
         }
-        if let message = unsavedGridReason(in: edits) {
+        if let message = unsavedGridReason(in: edits.alteration, isPlanned: true) {
             edits.failure = message
             return
         }
@@ -473,15 +473,27 @@ extension WorkspaceViewModel {
         return nil
     }
 
-    /// Edits of rows are written for the name and the columns of before.
-    private func unsavedGridReason(in edits: SchemaEdits) -> String? {
-        for draft in edits.drafts where !draft.createsTable {
-            guard let grid = openGrid(of: draft.original), grid.pendingCount > 0 else { continue }
-            if edits.dropped.contains(draft.id) {
-                let name = draft.original.name
-                return L("The open tab of table \"\(name)\" has unsaved changes. Save or discard them before the table is removed.")
+    /// Edits of rows are written for the name and the columns of before. The
+    /// run would close a grid with some when another table takes its name,
+    /// whoever starts it. A plan also waits for those of the tables it removes
+    /// or renames, which would stay in a grid of a table that is gone.
+    func unsavedGridReason(in alteration: TableAlteration, isPlanned: Bool) -> String? {
+        let database = databaseKey(alteration.database)
+        let (before, after) = (alteration.original.tables, alteration.edited.tables)
+        if isPlanned {
+            for table in before where stagedGrid(of: table.plainRef, in: database) != nil {
+                let name = table.name
+                if alteration.edited.dropped.contains(table.id) {
+                    return L("The open tab of table \"\(name)\" has unsaved changes. Save or discard them before the table is removed.")
+                }
+                if let next = after.first(where: { $0.id == table.id }), next.name != name { return unsavedGridMessage(name) }
             }
-            if draft.design.name != draft.original.name { return unsavedGridMessage(draft.original.name) }
+        }
+        for table in after where !before.contains(where: { $0.id == table.id && $0.name == table.name }) {
+            guard stagedGrid(of: table.plainRef, in: database) != nil else { continue }
+            let name = table.name
+            if before.contains(where: { $0.plainRef == table.plainRef }) { return unsavedGridMessage(name) }
+            return L("The open tab of table \"\(name)\" has unsaved changes for a table that had this name before. Discard them before another table gets the name.")
         }
         return nil
     }

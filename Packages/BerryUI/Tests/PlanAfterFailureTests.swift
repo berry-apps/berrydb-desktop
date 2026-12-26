@@ -260,18 +260,40 @@ struct PlanAfterFailureTests {
 
     private func object(_ name: String) -> SchemaObject { SchemaObject(kind: .table, name: name, database: "shop") }
 
-    /// The grid of a table, with the deletion of one row staged where asked.
-    private func openGrid(_ name: String, isStaged: Bool = false, in vm: WorkspaceViewModel) async throws -> TableTabState {
+    /// The grid of a table, once its columns are read.
+    private func openGrid(_ name: String, in vm: WorkspaceViewModel) async throws -> TableTabState {
         vm.select(try #require(vm.objects.first { $0.name == name }))
         guard case .table(let grid)? = vm.activeTab else { throw DriverError.notConnected }
         try await DiagramServer.wait { grid.detailLoaded }
-        if isStaged {
-            var changes = ChangeSet(table: grid.object.ref, pkColumns: ["id"])
-            changes.stageDelete(pk: ["id": .int(1)])
-            grid.staging.open(changes, pkColumns: ["id"], buffer: grid.buffer)
-            #expect(grid.pendingCount == 1)
-        }
         return grid
+    }
+
+    /// Stages the deletion of one row.
+    private func stage(_ grid: TableTabState) {
+        var changes = ChangeSet(table: grid.object.ref, pkColumns: ["id"])
+        changes.stageDelete(pk: ["id": .int(1)])
+        grid.staging.open(changes, pkColumns: ["id"], buffer: grid.buffer)
+        #expect(grid.pendingCount == 1)
+    }
+
+    /// Runs the plan, and stages an edit in `grid` while the first statement
+    /// has no answer. Staged before the run, it would hold the run back.
+    private func run(
+        _ edits: SchemaEdits, on server: Server, in vm: WorkspaceViewModel, staging grid: TableTabState?
+    ) async throws -> ReviewChangesSheetModel {
+        guard let grid else { return try await run(edits, in: vm) }
+        confirm(edits)
+        let review = try #require(vm.review(edits.alteration, isPlanned: true) {})
+        let earlier = await server.sent.count
+        await server.holdStatements()
+        let commit = review.commit()
+        let deadline = ContinuousClock.now + hangLimit
+        while await server.sent.count == earlier, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(await server.sent.count == earlier + 1)
+        stage(grid)
+        await server.release()
+        await commit?.value
+        return review
     }
 
     /// Every tab once, and the same in the panes.
@@ -285,16 +307,18 @@ struct PlanAfterFailureTests {
     @Test(arguments: [false, true])
     func theGridOfARemovedTableDoesNotStandForAnother(isStaged: Bool) async throws {
         let (gone, other) = (Server.table("a", ["x"]), Server.table("b", ["y"]))
-        let vm = try await Server([[gone, other], [other], [Server.table("a", ["y"])]]).workspace()
-        let stale = try await openGrid("a", isStaged: isStaged, in: vm)
+        let server = Server([[gone, other], [other], [Server.table("a", ["y"])]])
+        let vm = try await server.workspace()
+        let stale = try await openGrid("a", in: vm)
         _ = try await openGrid("b", in: vm)
         let edits = try await plan(for: ["a", "b"], in: vm)
         edits.change { edited, original in
             edited = edited.removing(table: edited.tables[0].id, of: original)
             edited.tables[1].name = "a"
         }
-        let review = try await run(edits, in: vm)
+        let review = try await run(edits, on: server, in: vm, staging: isStaged ? stale : nil)
         #expect(review.error == nil)
+        #expect((edits.failure?.contains("unsaved changes was closed: a.") == true) == isStaged)
         expectTabs([WorkspaceTab.tableID(of: object("a"))], in: vm)
         guard case .table(let left)? = vm.tabs.first else { Issue.record("no grid"); return }
         #expect(left !== stale && left.pendingCount == 0)
@@ -310,15 +334,16 @@ struct PlanAfterFailureTests {
             [Server.table("a", ["y"]), Server.table("c", ["x"])],
         ])
         let vm = try await server.workspace()
-        let first = try await openGrid("a", isStaged: isStaged, in: vm)
+        let first = try await openGrid("a", in: vm)
         _ = try await openGrid("b", in: vm)
         let edits = try await plan(for: ["a", "b"], in: vm)
         edits.change { edited, _ in
             edited.tables[0].name = "c"
             edited.tables[1].name = "a"
         }
-        let review = try await run(edits, in: vm)
+        let review = try await run(edits, on: server, in: vm, staging: isStaged ? first : nil)
         #expect(review.error == nil)
+        #expect((edits.failure?.contains("unsaved changes was closed: a.") == true) == isStaged)
         let left = (isStaged ? ["a"] : ["c", "a"]).map { WorkspaceTab.tableID(of: object($0)) }
         expectTabs(left, in: vm)
         for case .table(let grid) in vm.tabs { #expect(grid !== first && grid.pendingCount == 0) }
@@ -353,14 +378,72 @@ struct PlanAfterFailureTests {
 
     /// Nobody else has the name, so the edits stay to be read.
     @Test func theGridOfARemovedTableKeepsItsEdits() async throws {
-        let vm = try await Server([[Server.table("a", ["x"]), Server.table("b")], [Server.table("b")]]).workspace()
-        let grid = try await openGrid("a", isStaged: true, in: vm)
+        let server = Server([[Server.table("a", ["x"]), Server.table("b")], [Server.table("b")]])
+        let vm = try await server.workspace()
+        let grid = try await openGrid("a", in: vm)
         let edits = try await plan(for: ["a"], in: vm)
         edits.change { $0 = $0.removing(table: $0.tables[0].id, of: $1) }
-        let review = try await run(edits, in: vm)
-        #expect(review.error == nil)
+        let review = try await run(edits, on: server, in: vm, staging: grid)
+        #expect(review.error == nil && edits.failure == nil)
         expectTabs([WorkspaceTab.tableID(of: object("a"))], in: vm)
         #expect(grid.pendingCount == 1)
+        vm.disconnect()
+    }
+
+    enum Taking: CaseIterable, CustomTestStringConvertible {
+        case planned, plannedNew, byADesigner
+
+        var testDescription: String { "\(self)" }
+    }
+
+    /// The grid of a table that an earlier run removed still has edits. No
+    /// statement is sent that would close it, whoever plans that, until they
+    /// are discarded.
+    @Test(arguments: Taking.allCases)
+    func stagedEditsHoldBackWhoTakesTheName(taking: Taking) async throws {
+        let (gone, other, new) = (Server.table("a", ["x"]), Server.table("b", ["y"]), Server.table("a", ["y"]))
+        let server = Server([[gone, other], [other], taking == .plannedNew ? [other, new] : [new]])
+        let vm = try await server.workspace()
+        let grid = try await openGrid("a", in: vm)
+        let edits = try await plan(for: ["a"], in: vm)
+        edits.change { $0 = $0.removing(table: $0.tables[0].id, of: $1) }
+        _ = try await run(edits, on: server, in: vm, staging: grid)
+        #expect(grid.pendingCount == 1)
+
+        var alteration: TableAlteration
+        if taking == .plannedNew {
+            var table = TableDesign(name: "a", database: "shop")
+            table.columns = [ColumnDesign(name: "id", type: "integer", isNullable: false, isPrimaryKey: true)]
+            edits.change { edited, _ in edited.tables.append(table) }
+            alteration = edits.alteration
+        } else {
+            let original = try #require(await vm.tableDesign(of: object("b")))
+            var renamed = original
+            renamed.name = "a"
+            alteration = TableAlteration(original: original, edited: renamed, driver: .mysql)
+            if taking == .planned {
+                let draft = edits.take(original)
+                edits.change { edited, _ in
+                    guard let place = edited.tables.firstIndex(where: { $0.id == draft.id }) else { return }
+                    edited.tables[place].name = "a"
+                }
+                alteration = edits.alteration
+            }
+        }
+        let isPlanned = taking != .byADesigner
+        #expect(vm.unsavedGridReason(in: alteration, isPlanned: isPlanned)?.contains("had this name before") == true)
+        let review = try #require(vm.review(alteration, isPlanned: isPlanned) {})
+        await review.commit()?.value
+        #expect(review.error?.contains("had this name before") == true)
+        #expect(!review.isPartlyApplied && review.canCommit)
+        #expect(await server.sent.count == 1)
+        #expect(grid.pendingCount == 1 && vm.tabs.count == 1)
+
+        grid.staging.discard()
+        await review.commit()?.value
+        #expect(review.error == nil)
+        #expect(await server.sent.count == 2)
+        #expect(vm.tabs.isEmpty)
         vm.disconnect()
     }
 
