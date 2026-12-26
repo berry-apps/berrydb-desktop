@@ -74,6 +74,11 @@ public final class ChartTabState: Identifiable {
         return repeated ?? drawable.first { document.name(of: $0) == source.name }
     }
 
+    /// Draws what `newerResult` is by now.
+    func takeNewerResult() {
+        if let newer = newerResult { take(newer) }
+    }
+
     /// Draws `result` from now on. The choices stay where the result has the
     /// same columns.
     func take(_ result: EditorResult) {

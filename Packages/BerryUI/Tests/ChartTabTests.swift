@@ -116,10 +116,27 @@ struct ChartTabTests {
         let document = EditorDocument(title: "Sales")
         let state = try await Self.chart(in: document, ["1", "2"])
         let older = state.model
+        state.takeNewerResult()
+        #expect(state.model === older)
         try await Self.load(["3"], in: document)
-        state.take(try #require(state.newerResult))
+        state.takeNewerResult()
         #expect(!older.hasRows)
         #expect(state.model.hasRows)
+        #expect(state.source.rowCount == 1)
+    }
+
+    /// Every tab ends with the connection.
+    @Test func theRowsGoWithTheConnection() async throws {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        vm.newEditorTab(text: Self.sql, title: "Sales")
+        guard case .editor(let document)? = vm.activeTab else { throw DriverError.notConnected }
+        try await Self.load(["1", "2"], in: document)
+        vm.openChart(of: try #require(document.results.first), in: document)
+        guard case .chart(let state)? = vm.activeTab else { throw DriverError.notConnected }
+        #expect(state.model.hasRows)
+        vm.disconnect()
+        #expect(vm.tabs.isEmpty)
+        #expect(!state.model.hasRows)
     }
 
     @Test func aChartWithoutItsQueryTabStays() async throws {

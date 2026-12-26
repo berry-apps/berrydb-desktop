@@ -3912,6 +3912,8 @@ public final class WorkspaceViewModel {
     /// connection they belong to.
     private func dropTabs() {
         saveEditorTexts()
+        // Not left to the last reference: a view can hold one for a while.
+        for case .chart(let state) in tabs { state.close() }
         tabs = []
         savedDiagrams = []
         groups = []

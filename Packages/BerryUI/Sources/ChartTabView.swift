@@ -151,6 +151,8 @@ final class ResultChartModel {
 struct ChartTabView: View {
     let state: ChartTabState
 
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = true
+
     private var model: ResultChartModel { state.model }
 
     var body: some View {
@@ -252,15 +254,17 @@ struct ChartTabView: View {
 
     private var actions: some View {
         HStack(spacing: BerryTheme.Space.xs) { pictureButtons }
-            .buttonStyle(IconButtonStyle(showsLabel: true))
-            .labelStyle(IconOrTitledLabelStyle(showsTitle: true))
+            .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
     }
 
     @ViewBuilder
     private var pictureButtons: some View {
         Button(L("Copy as Picture"), systemImage: "doc.on.doc") { model.copyPicture() }
+            .help(L("Copy as Picture"))
             .disabled(!model.canCopy)
         Button(L("Save as PNG…"), systemImage: "square.and.arrow.down") { model.savePicture() }
+            .help(L("Save as PNG…"))
             .disabled(!model.canCopy)
     }
 
@@ -268,7 +272,9 @@ struct ChartTabView: View {
 
     private func newerNotice(_ newer: EditorResult) -> some View {
         TabNotice(ChartText.newer(newer, than: state.source)) {
-            Button(L("Show Newer Rows")) { state.take(newer) }
+            // Without `newer`, whose rows the button would keep alive after
+            // the query tab is closed.
+            Button(L("Show Newer Rows")) { state.takeNewerResult() }
         }
     }
 
