@@ -99,6 +99,12 @@ struct TableRuleChangeTests {
         #expect(names(index { _ in }, index { $0.parts = [.init("lower(email)", isExpression: true)] }) == ["columns"])
         // An index that is being built, or a comment.
         #expect(names(index { _ in }, index { $0.isValid = false }).isEmpty)
+        // Two databases are asked for it.
+        let unused = TableRuleChange.all(from: index { _ in }, to: index { $0.isValid = false }, validity: true)
+        #expect(unused.flatMap(\.facts) == [.init(name: "valid", before: "true", after: "false", isUnreadable: nil)])
+        #expect(TableRuleChange.all(from: index { _ in }, to: index { $0.isValid = true }, validity: true).isEmpty)
+        let added = TableRuleChange.all(from: TableRules(), to: index { _ in }, validity: true)
+        #expect(added.first?.facts.contains { $0.name == "valid" } == false)
         #expect(names(column { _ in }, column { $0.comment = "gross" }).isEmpty)
         #expect(names(column { _ in }, column { $0.collation = "nocase" }) == ["collation"])
         #expect(names(column { $0.identity = "IDENTITY(1,1)" }, column { _ in }) == ["identity"])

@@ -2386,3 +2386,4 @@
 "BerryDB could not open its own database, so nothing was saved." = "BerryDB could not open its own database, so nothing was saved.";
 "Ignored: %@" = "Ignored: %@";
 "Used by both sides, but in the schema of one: %@. Check that the other side is meant to use it." = "Used by both sides, but in the schema of one: %@. Check that the other side is meant to use it.";
+"Used by the server" = "Used by the server";

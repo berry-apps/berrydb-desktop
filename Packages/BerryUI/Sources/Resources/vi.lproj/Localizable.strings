@@ -2386,3 +2386,4 @@
 "BerryDB could not open its own database, so nothing was saved." = "BerryDB không mở được database của ứng dụng nên chưa lưu được gì.";
 "Ignored: %@" = "Bỏ qua: %@";
 "Used by both sides, but in the schema of one: %@. Check that the other side is meant to use it." = "Cả hai bên đều dùng, nhưng chỉ nằm trong schema của một bên: %@. Kiểm tra xem bên kia có chủ ý dùng nó không.";
+"Used by the server" = "Được máy chủ sử dụng";

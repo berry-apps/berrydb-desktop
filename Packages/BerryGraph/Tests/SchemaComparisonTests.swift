@@ -398,6 +398,23 @@ struct SchemaComparisonTests {
         #expect(facts(try difference(TableRules(), TableRules(columns: [comment])).rules.first) == ["collation"])
     }
 
+    /// Disabled on SQL Server, never finished on PostgreSQL, invisible or
+    /// ignored on MySQL and MariaDB. The index of a constraint too, which
+    /// then no longer has to be unique.
+    @Test func anIndexTheServerDoesNotUseIsDifferent() throws {
+        func table(isUsed: Bool) -> [SchemaSnapshot.Object] {
+            var index = TableRules.Index(name: "k", method: "btree", isUnique: true, parts: [.init("a")])
+            index.isValid = isUsed ? nil : false
+            let key = TableRules.Constraint(name: "k", kind: .unique, columns: ["a"])
+            return [Compared.table("t", [Compared.column("a")], rules: TableRules(constraints: [key], indexes: [index]))]
+        }
+        for isUsed in [true, false] {
+            let result = try compare(table(isUsed: isUsed), table(isUsed: !isUsed))
+            #expect(facts(result.entries.first?.rules.first) == ["valid"] && !result.isClean)
+            #expect(try compare(table(isUsed: isUsed), table(isUsed: isUsed)).isClean)
+        }
+    }
+
     @Test func aDifferentQueryOfAViewIsReported() throws {
         let result = try compare([Compared.view("v", "SELECT 1")], [Compared.view("v", "SELECT 2")])
         #expect(result.entries.first?.rules.first?.part == .viewQuery && result.differences == 1)

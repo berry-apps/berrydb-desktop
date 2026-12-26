@@ -232,6 +232,8 @@ enum SchemaCompareText {
             if let method = index.method { text += " USING \(method)" }
             if let included = index.included, !included.isEmpty { text += " INCLUDE (\(included.joined(separator: ", ")))" }
             if let filter = index.filter { text += " WHERE \(filter)" }
+            // Disabled, invisible, ignored or never finished.
+            if index.isValid == false { text += " NOT USED" }
             return text
         }
         // The servers list them in the order they were made.

@@ -363,6 +363,9 @@ struct SchemaCompareModelTests {
             INDEX orders_total (total DESC) USING btree WHERE (total > 0)
             """)
         #expect(!SchemaCompareText.definition(of: orders, showsNames: false).contains("orders_"))
+        index.isValid = false
+        let unused = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(indexes: [index]))
+        #expect(SchemaCompareText.definition(of: unused, showsNames: true).hasSuffix("WHERE (total > 0) NOT USED"))
     }
 
     @Test func theToolOpensOnceAndStopsWithItsTab() throws {

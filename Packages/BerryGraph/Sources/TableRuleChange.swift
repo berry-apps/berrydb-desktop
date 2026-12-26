@@ -47,15 +47,19 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     ///
     /// Two databases can differ in what one database does not count as a
     /// change: with `names`, that a constraint or an index of the same shape
-    /// has another name, and with `comments`, the comment of a column.
-    static func all(from old: TableRules, to new: TableRules, names: Bool = false, comments: Bool = false) -> [TableRuleChange] {
+    /// has another name, with `comments`, the comment of a column, and with
+    /// `validity`, that the server does not use an index. In one database that
+    /// is mostly an index that is being built.
+    static func all(
+        from old: TableRules, to new: TableRules, names: Bool = false, comments: Bool = false, validity: Bool = false
+    ) -> [TableRuleChange] {
         let hidden = Set((old.unknown ?? []) + (new.unknown ?? []))
         var changes: [TableRuleChange] = []
         if !hidden.contains("constraints") {
             changes += compare(old.constraints.map(Item.init), new.constraints.map(Item.init), names: names)
         }
         changes += compare(old.foreignKeys.map(Item.init), new.foreignKeys.map(Item.init), names: names)
-        changes += compare(old.indexes.map(Item.init), new.indexes.map(Item.init), names: names)
+        changes += compare(old.indexes.map { Item($0, validity: validity) }, new.indexes.map { Item($0, validity: validity) }, names: names)
         if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments) }
         changes += compareQueries(old, new)
         return changes.contains(where: \.isChange) ? changes : []
@@ -152,7 +156,7 @@ private struct Item {
 
     /// Nil in these also means that the engine has nothing of the kind, which
     /// is not worth a word.
-    private static let quiet: Set<String> = ["enforced", "validated", "method"]
+    private static let quiet: Set<String> = ["enforced", "validated", "method", "valid"]
 
     init(_ constraint: TableRules.Constraint) {
         part = switch constraint.kind {
@@ -181,7 +185,7 @@ private struct Item {
         unknown = Self.unknown(["references", "on_delete", "on_update"], in: facts)
     }
 
-    init(_ index: TableRules.Index) {
+    init(_ index: TableRules.Index, validity: Bool) {
         part = .index
         name = index.name
         shape = Self.list(index.parts.map { [$0.text, $0.options].compactMap { $0 }.joined(separator: " ") })
@@ -191,6 +195,7 @@ private struct Item {
             ("included", index.included.map(Self.list)), ("filter", index.filter),
         ]
         unknown = Self.unknown(index.unknown, in: facts)
+        if validity { facts.append(("valid", String(index.isValid != false))) }
     }
 
     /// Without the comment, which does not change what the column means.
@@ -228,7 +233,7 @@ private struct Item {
 
     func whole(_ kind: TableRuleChange.Kind) -> TableRuleChange {
         make(kind, facts.compactMap { fact in
-            // Enforced and validated is what everybody expects.
+            // Enforced, validated and used is what everybody expects.
             if Self.quiet.contains(fact.name), fact.value == nil || fact.value == "true" { return nil }
             let isUnreadable = unknown.contains(fact.name)
             guard fact.value != nil || isUnreadable && kind == .added else { return nil }

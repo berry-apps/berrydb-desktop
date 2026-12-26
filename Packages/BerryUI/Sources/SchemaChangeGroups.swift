@@ -141,7 +141,7 @@ struct SchemaChangeGroups: Equatable, Sendable {
         // What the row of a foreign key is called by.
         let named: Set<String> = change.part == .foreignKey && kind != .changed ? ["columns", "references"] : []
         var attributes = change.facts.filter { !named.contains($0.name) }.map { fact in
-            let isFlag = ["unique", "enforced", "validated", "invisible"].contains(fact.name)
+            let isFlag = ["unique", "enforced", "validated", "invisible", "valid"].contains(fact.name)
             func value(_ text: String?) -> SchemaChangeRow.Attribute.Value {
                 text.map { isFlag ? .flag($0 == "true") : .text($0) } ?? .none
             }
@@ -378,6 +378,7 @@ enum SchemaChangeText {
         case "on_update": "ON UPDATE"
         case "enforced": L("Enforced")
         case "validated": L("Existing rows checked")
+        case "valid": L("Used by the server")
         case "method": L("Index type")
         case "included": L("Included columns")
         case "filter": L("Condition")

@@ -58,6 +58,23 @@ struct SchemaComparisonServerTests {
         "CREATE VIEW \(schema).big AS SELECT o.id, b.code FROM \(other).orders o JOIN \(other).buyer b ON b.id = o.buyer WHERE o.total > 10"
     }
 
+    /// Makes the server stop using the index `orders_total`. Nil where that
+    /// takes a build that fails, or a newer server.
+    private func disablingIndex(of schema: String, _ driver: DriverID, on session: Session) async throws -> String? {
+        guard driver != .postgres else { return nil }
+        if driver == .sqlserver { return "ALTER INDEX orders_total ON \(schema).orders DISABLE" }
+        var words: [String] = []
+        let query = """
+            SELECT CAST(COLUMN_NAME AS CHAR) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = 'information_schema' AND TABLE_NAME = 'STATISTICS' AND COLUMN_NAME IN ('IS_VISIBLE', 'IGNORED')
+            """
+        for try await event in session.connection.execute(query) {
+            if case .rows(let rows) = event, case .text(let text)? = rows.first?.first { words.append(text.uppercased()) }
+        }
+        guard let word = words.first else { return nil }
+        return "ALTER TABLE \(schema).orders ALTER INDEX orders_total \(word == "IGNORED" ? "IGNORED" : "INVISIBLE")"
+    }
+
     @Test(arguments: comparisonServers)
     func twoSchemasFromOneScriptAreEqualUntilOneChanges(server: TestServer) async throws {
         DriverRegistry.register(PostgresDriver.self)
@@ -99,6 +116,11 @@ struct SchemaComparisonServerTests {
             #expect(found.isEmpty, "\(found.map { "\($0.id.name): \(String(describing: $0.definition)) \($0.rules)" })")
 
             let other = Self.schemas[1]
+            if let disable = try await disablingIndex(of: other, driver, on: session) {
+                try await exec([disable])
+                let unused = try await compare()
+                #expect(unused.entries.filter { $0.outcome == .different }.flatMap(\.rules).flatMap(\.facts).map(\.name) == ["valid"])
+            }
             let index = isPostgres ? "DROP INDEX \(other).orders_total" : "DROP INDEX orders_total ON \(other).orders"
             try await exec([
                 index, "CREATE UNIQUE INDEX orders_total ON \(other).orders (total)",
