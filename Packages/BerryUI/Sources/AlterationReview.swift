@@ -128,7 +128,7 @@ func removedColumnNotes(_ uses: RemovedColumnUses, column: String, bundle: Bundl
     }
     func titles(_ outcome: ColumnDependent.Outcome, isCertain: Bool) -> String? {
         let some = dependents.filter { $0.outcome == outcome && $0.isCertain == isCertain }
-        return some.isEmpty ? nil : some.map { dependentTitle($0, bundle: bundle) }.joined(separator: ", ")
+        return some.isEmpty ? nil : dependentTitles(some, bundle: bundle)
     }
     var notes: [String] = []
     if let names = titles(.removed, isCertain: true) {
@@ -160,8 +160,30 @@ func removedColumnNotes(_ uses: RemovedColumnUses, column: String, bundle: Bundl
     return notes
 }
 
+/// The titles in one line. A table can have hundreds of partitions with an
+/// index each, so of those only the first are named, the ones that keep rows
+/// out before the others.
+private func dependentTitles(_ dependents: [ColumnDependent], bundle: Bundle) -> String {
+    let own = dependents.filter { $0.table == nil }
+    let others = dependents.filter { $0.table != nil }
+    func isRule(_ dependent: ColumnDependent) -> Bool { dependent.kind == .uniqueIndex || dependent.kind == .constraint }
+    let named = (others.filter(isRule) + others.filter { !isRule($0) }).prefix(5)
+    var titles = (own + named).map { dependentTitle($0, bundle: bundle) }
+    let rest = others.count - named.count
+    if rest > 0 {
+        titles.append(String(localized: "\(rest) more in partitions and child tables", bundle: bundle))
+    }
+    return titles.joined(separator: ", ")
+}
+
 private func dependentTitle(_ dependent: ColumnDependent, bundle: Bundle) -> String {
     let name = dependent.name
+    // The server's own words for another object name its table.
+    if let table = dependent.table, dependent.kind != .other {
+        var alone = dependent
+        alone.table = nil
+        return "\(dependentTitle(alone, bundle: bundle)) (\(table))"
+    }
     return switch dependent.kind {
     case .index: String(localized: "index \"\(name)\"", bundle: bundle)
     case .uniqueIndex: String(localized: "unique index \"\(name)\"", bundle: bundle)

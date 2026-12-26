@@ -2242,6 +2242,7 @@
 "unique index \"%@\"" = "index UNIQUE \"%@\"";
 "constraint \"%@\"" = "ràng buộc \"%@\"";
 "statistics \"%@\"" = "thống kê \"%@\"";
+"%lld more in partitions and child tables" = "%lld đối tượng khác trong các phân vùng và bảng con";
 "generated column \"%@\"" = "cột tự tính \"%@\"";
 "The foreign key on \"%@\" uses column \"%@\", which is being removed. Remove the whole key too, or change its columns." = "Khóa ngoại trên \"%1$@\" dùng cột \"%2$@\", là cột đang bị xoá. Hãy xoá cả khóa, hoặc đổi các cột của khóa.";
 "This database can't change the foreign key on \"%@\" of an existing table." = "Database này không sửa được khóa ngoại trên \"%@\" của bảng đã có.";

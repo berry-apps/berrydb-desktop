@@ -437,6 +437,17 @@ struct DesignEditDiffTests {
         #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .sqlserver).columnUses.isEmpty)
     }
 
+    /// Its index has the name of the one that the edit removes.
+    @Test func theIndexOfAPartitionIsNamedBesideThatOfTheTable() {
+        var table = original
+        var local = ColumnDependent(column: "code", kind: .index, name: "idx_a", outcome: .removed)
+        local.table = "sales.orders_2026"
+        table.dependents = [ColumnDependent(column: "code", kind: .index, name: "idx_a", outcome: .removed), local]
+        var edited = table
+        edited.columns.remove(at: 2)
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .postgres).columnUses.first?.dependents == [local])
+    }
+
     @Test func dependentsThatWereNotReadAreSaidToBeUnknown() {
         var table = original
         table.dependents = nil

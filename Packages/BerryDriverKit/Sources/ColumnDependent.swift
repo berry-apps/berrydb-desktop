@@ -36,6 +36,9 @@ public struct ColumnDependent: Sendable, Hashable {
     /// For a constraint that is written at a column, that column. It belongs
     /// to it, whatever else it uses.
     public var owners: [String]?
+    /// The table it belongs to when that is another one, which loses the
+    /// column too: a partition or a child. In the words of the server.
+    public var table: String?
     /// False for a constraint that goes together with all its columns: no
     /// value is left that it could refuse.
     public var losesRule = true

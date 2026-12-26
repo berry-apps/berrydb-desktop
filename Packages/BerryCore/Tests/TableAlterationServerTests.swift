@@ -889,6 +889,58 @@ extension PostgresColumnChangeTests {
     }
 }
 
+extension PostgresColumnChangeTests {
+    /// Partitions and children lose the column too, with what they have of
+    /// their own.
+    @Test(arguments: TestServer.postgresFamily)
+    func whatGoesInPartitionsAndChildrenIsNamedFirst(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_parts")
+        let setup: [String] = [
+            "CREATE SCHEMA \(schema)",
+            """
+            CREATE TABLE \(schema).e (day date, email text, gone date, code int, CONSTRAINT late CHECK (code > 0)) PARTITION BY RANGE (day)
+            """,
+            "CREATE INDEX shared ON \(schema).e (code) WHERE gone IS NULL",
+            "CREATE TABLE \(schema).e_1 PARTITION OF \(schema).e FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')",
+            // Attached with columns of its own, which become those of the parent.
+            "CREATE TABLE \(schema).e_2 (code int, gone date, email text, day date, CONSTRAINT late CHECK (code > 0))",
+            "ALTER TABLE \(schema).e ATTACH PARTITION \(schema).e_2 FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
+            "CREATE UNIQUE INDEX one_active ON \(schema).e_1 (day, email) WHERE gone IS NULL",
+            "ALTER TABLE \(schema).e_2 ADD CONSTRAINT pair CHECK (gone > day)",
+            "CREATE STATISTICS \(schema).halves ON gone, email FROM \(schema).e_2",
+            "CREATE TABLE \(schema).p (a int, b int)", "CREATE TABLE \(schema).q (a int)",
+            "CREATE TABLE \(schema).c () INHERITS (\(schema).p)", "CREATE TABLE \(schema).own (a int) INHERITS (\(schema).p)",
+            "CREATE TABLE \(schema).two () INHERITS (\(schema).p, \(schema).q)",
+            "CREATE TABLE \(schema).left_side () INHERITS (\(schema).p)", "CREATE TABLE \(schema).right_side () INHERITS (\(schema).p)",
+            "CREATE TABLE \(schema).joined () INHERITS (\(schema).left_side, \(schema).right_side)",
+        ]
+        let indexes: [String] = ["c", "own", "two", "joined"].map { "CREATE INDEX i_\($0) ON \(schema).\($0) (a)" }
+        let cleanup = ["DROP SCHEMA \(schema) CASCADE"]
+        try await AlterationFixture.run(config(.postgres, server), setup: setup + indexes, cleanup: cleanup) { fixture in
+            func found(_ column: String, in name: String) async throws -> Set<String> {
+                let table = try await fixture.design(TableRef(database: schema, name: name))
+                let some = (table.dependents ?? []).filter { $0.column == column }
+                #expect(some.allSatisfy { $0.outcome == .removed })
+                return Set(some.map { "\($0.name) \($0.table?.split(separator: ".").last ?? "-")" })
+            }
+            #expect(try await found("gone", in: "e") == ["shared -", "one_active e_1", "pair e_2", "halves e_2"])
+            #expect(try await found("code", in: "e") == ["shared -", "late -"])
+            // `own` declares the column itself and `two` has it from `q` too.
+            #expect(try await found("a", in: "p") == ["i_c c", "i_joined joined"])
+
+            try await fixture.alter(TableRef(database: schema, name: "e")) { $0.removeColumn("gone") }
+            try await fixture.alter(TableRef(database: schema, name: "p")) { $0.removeColumn("a") }
+            let left = try await fixture.rows("""
+                SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE c.relnamespace = '\(schema)'::regnamespace ORDER BY 1
+                """)
+            #expect(left == [[.text("i_own")], [.text("i_two")]])
+            #expect(try await found("day", in: "e").isEmpty)
+        }
+    }
+}
+
 extension MySQLColumnChangeTests {
     /// A check of one column goes with it. One of two columns keeps both on
     /// MySQL, and on MariaDB until both go or when it is written at the column.

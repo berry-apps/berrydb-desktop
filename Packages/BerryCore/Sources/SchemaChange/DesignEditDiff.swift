@@ -336,6 +336,7 @@ private struct Comparison {
             var uses: [ColumnDependent] = []
             for var use in dependents where use.column == column {
                 let isSettled = switch use.kind {
+                case _ where use.table != nil: false
                 case .index, .uniqueIndex: settled.contains(use.name)
                 case .generatedColumn: removed.contains(use.name)
                 case .constraint, .statistics, .other: false

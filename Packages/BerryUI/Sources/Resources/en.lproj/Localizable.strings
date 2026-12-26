@@ -2242,6 +2242,7 @@
 "unique index \"%@\"" = "unique index \"%@\"";
 "constraint \"%@\"" = "constraint \"%@\"";
 "statistics \"%@\"" = "statistics \"%@\"";
+"%lld more in partitions and child tables" = "%lld more in partitions and child tables";
 "generated column \"%@\"" = "generated column \"%@\"";
 "The foreign key on \"%@\" uses column \"%@\", which is being removed. Remove the whole key too, or change its columns." = "The foreign key on \"%@\" uses column \"%@\", which is being removed. Remove the whole key too, or change its columns.";
 "This database can't change the foreign key on \"%@\" of an existing table." = "This database can't change the foreign key on \"%@\" of an existing table.";

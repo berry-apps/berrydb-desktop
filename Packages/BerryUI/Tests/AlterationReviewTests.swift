@@ -135,6 +135,19 @@ struct AlterationReviewTests {
             "Without its unique index the table accepts duplicate values that it refuses now.",
         ])
 
+        // Hundreds of partitions are summed up, and those that keep rows out
+        // are named first.
+        let partitions = (1...300).map { number -> ColumnDependent in
+            var local = ColumnDependent(column: "gone", kind: number == 300 ? .uniqueIndex : .index, name: "i\(number)", outcome: .removed)
+            local.table = "orders_\(number)"
+            return local
+        }
+        let summed = try #require(notes([index] + partitions, english).first)
+        #expect(summed == #"Removed together with column "gone": unique index "one_active", unique index "i300" (orders_300), "#
+            + #"index "i1" (orders_1), index "i2" (orders_2), index "i3" (orders_3), index "i4" (orders_4), "#
+            + "295 more in partitions and child tables.")
+        #expect(notes(partitions, vietnamese).first?.contains("295 đối tượng khác") == true)
+
         let uses = RemovedColumnUses(table: table, column: "gone", dependents: [index])
         let warnings = alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.dataLoss(column: "gone"), .columnUsed(uses)])], bundle: english)
         #expect(warnings.first == #"Removed together with column "orders.gone": unique index "one_active"."#)

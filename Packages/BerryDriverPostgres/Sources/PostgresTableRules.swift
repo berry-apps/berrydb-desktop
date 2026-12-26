@@ -72,52 +72,83 @@ extension PostgresIntrospector: TableRulesReading {
     /// A generated column is such a one before PostgreSQL 15 and a normal one
     /// since. The keys of the table itself are left out, since the designer
     /// shows them, and so is a sequence, which is a part of its column.
+    ///
+    /// The column also goes from every partition and child that has it from
+    /// here alone, with what they have of their own
+    /// (https://www.postgresql.org/docs/current/sql-altertable.html, and
+    /// `ATExecDropColumn` in `tablecmds.c`): one with several parents loses it
+    /// when all of them do. What a partition has only because its parent has
+    /// it is named at the parent.
     public func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
         guard let oid = try await PostgresCatalogReader.oid(of: table, on: connection) else { return [] }
         let rows = try await connection.queryAll(
             """
-            SELECT a.attname, o.kind, o.name, bool_or(d.deptype <> 'n')
-            FROM pg_depend d
-            JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+            WITH RECURSIVE tree(oid, attnum, root) AS (
+                SELECT a.attrelid, a.attnum, a.attnum FROM pg_attribute a
+                WHERE a.attrelid = \(oid) AND a.attnum > 0 AND NOT a.attisdropped
+                UNION
+                SELECT c.attrelid, c.attnum, t.root
+                FROM tree t
+                JOIN pg_attribute p ON p.attrelid = t.oid AND p.attnum = t.attnum
+                JOIN pg_inherits h ON h.inhparent = t.oid
+                JOIN pg_attribute c ON c.attrelid = h.inhrelid AND c.attname = p.attname AND NOT c.attisdropped AND NOT c.attislocal
+            ), lost AS (
+                SELECT t.oid, t.attnum, t.root FROM tree t
+                JOIN pg_attribute c ON c.attrelid = t.oid AND c.attnum = t.attnum
+                WHERE t.oid = \(oid) OR c.attinhcount = 1 OR c.attinhcount <= (
+                    SELECT count(*) FROM pg_inherits h
+                    WHERE h.inhrelid = t.oid AND h.inhparent IN (SELECT o.oid FROM tree o WHERE o.root = t.root))
+            )
+            SELECT a.attname, o.kind, o.name, bool_or(d.deptype <> 'n'), bool_and(o.is_alone),
+                   CASE WHEN l.oid <> \(oid) THEN l.oid::regclass::text END
+            FROM lost l
+            JOIN pg_attribute a ON a.attrelid = \(oid) AND a.attnum = l.root
+            JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = l.oid AND d.refobjsubid = l.attnum
             CROSS JOIN LATERAL (
                 SELECT CASE WHEN i.indisexclusion THEN 'constraint' WHEN i.indisunique THEN 'uniqueIndex' ELSE 'index' END,
-                       c.relname::text
+                       c.relname::text, false, EXISTS (SELECT 1 FROM pg_inherits h WHERE h.inhrelid = i.indexrelid)
                 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
                 WHERE d.classid = 'pg_class'::regclass AND i.indexrelid = d.objid
                 UNION ALL
-                SELECT CASE WHEN k.contype IN ('p', 'u') THEN 'uniqueIndex' ELSE 'constraint' END, k.conname::text
+                SELECT CASE WHEN k.contype IN ('p', 'u') THEN 'uniqueIndex' ELSE 'constraint' END, k.conname::text,
+                       k.contype = 'c' AND cardinality(k.conkey) = 1, k.coninhcount > 0
                 FROM pg_constraint k
-                WHERE d.classid = 'pg_constraint'::regclass AND k.oid = d.objid AND k.contype IN ('p', 'u', 'x', 'c')
+                WHERE d.classid = 'pg_constraint'::regclass AND k.oid = d.objid
+                  AND (k.contype IN ('p', 'u', 'x', 'c') OR k.contype = 'f' AND k.conrelid = d.refobjid AND k.conrelid <> \(oid))
                 UNION ALL
-                SELECT 'other', pg_describe_object(d.classid, d.objid, 0)
+                SELECT 'other', pg_describe_object(d.classid, d.objid, 0), false, k.coninhcount > 0
                 FROM pg_constraint k
                 WHERE d.classid = 'pg_constraint'::regclass AND k.oid = d.objid AND k.contype = 'f' AND k.conrelid <> d.refobjid
                 UNION ALL
-                SELECT 'statistics', s.stxname::text FROM pg_statistic_ext s
+                SELECT 'statistics', s.stxname::text, false, false FROM pg_statistic_ext s
                 WHERE d.classid = 'pg_statistic_ext'::regclass AND s.oid = d.objid
                 UNION ALL
-                SELECT 'generatedColumn', g.attname::text
+                SELECT 'generatedColumn', g.attname::text, false, g.attinhcount > 0
                 FROM pg_attribute g LEFT JOIN pg_attrdef e ON e.adrelid = g.attrelid AND e.adnum = g.attnum
                 WHERE g.attrelid = d.refobjid AND g.attnum > 0 AND g.attnum <> d.refobjsubid
                   AND (d.classid = 'pg_class'::regclass AND d.objid = g.attrelid AND d.objsubid = g.attnum
                        OR d.classid = 'pg_attrdef'::regclass AND d.objid = e.oid)
                 UNION ALL
                 SELECT 'other', CASE WHEN r.rulename = '_RETURN' THEN pg_describe_object('pg_class'::regclass, r.ev_class, 0)
-                                     ELSE pg_describe_object(d.classid, d.objid, 0) END
+                                     ELSE pg_describe_object(d.classid, d.objid, 0) END, false, false
                 FROM pg_rewrite r WHERE d.classid = 'pg_rewrite'::regclass AND r.oid = d.objid
                 UNION ALL
-                SELECT 'other', pg_describe_object(d.classid, d.objid, 0)
+                SELECT 'other', pg_describe_object(d.classid, d.objid, 0), false, EXISTS (
+                    SELECT 1 FROM pg_depend u WHERE u.classid = d.classid AND u.objid = d.objid AND u.refclassid = d.classid)
                 WHERE d.classid IN ('pg_policy'::regclass, 'pg_trigger'::regclass, 'pg_proc'::regclass)
-            ) o(kind, name)
-            WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = \(oid) AND d.refobjsubid > 0 AND d.deptype IN ('n', 'a', 'i')
-            GROUP BY a.attnum, a.attname, o.kind, o.name
-            ORDER BY a.attnum, o.kind, o.name
+            ) o(kind, name, is_alone, is_inherited)
+            WHERE d.deptype IN ('n', 'a', 'i') AND NOT o.is_inherited
+            GROUP BY l.oid, a.attnum, a.attname, o.kind, o.name
+            ORDER BY a.attnum, l.oid <> \(oid), l.oid::regclass::text, o.kind, o.name
             """
         )
         return rows.compactMap { row -> ColumnDependent? in
             guard let column = row.text(0), let kind = row.text(1).flatMap({ ColumnDependent.Kind(rawValue: $0) }),
                   let name = row.text(2) else { return nil }
-            return ColumnDependent(column: column, kind: kind, name: name, outcome: row.flag(3) ? .removed : .refused)
+            var found = ColumnDependent(column: column, kind: kind, name: name, outcome: row.flag(3) ? .removed : .refused)
+            if row.flag(4) { found.columns = [column] }
+            found.table = row.text(5)
+            return found
         }
     }
 
