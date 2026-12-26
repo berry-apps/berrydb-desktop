@@ -144,6 +144,24 @@ struct DocumentEditTests {
         }
     }
 
+    /// Null and a missing part stand for no fields, and nothing else than an
+    /// object can hold them.
+    @Test(arguments: [DataSourceKind.search, .vector])
+    func thePartWithTheFieldsIsAnObject(kind: DataSourceKind) throws {
+        let id = kind == .search ? "_id" : "id", part = kind == .search ? "_source" : "payload"
+        let opened = #"{"\#(id)":"1","\#(part)":{"a":1}}"#
+        for empty in [#"{"\#(id)":"1","\#(part)":null}"#, #"{"\#(id)":"1","\#(part)":{}}"#, #"{"\#(id)":"1"}"#] {
+            let made = try #require(try edit(opened, empty, kind))
+            #expect(made.changes == [DocumentChange(path: ["a"], old: .int(1), new: nil)])
+            #expect(try edit(empty, empty, kind) == nil)
+        }
+        for wrong in ["[]", #""x""#, "1", "[{}]"] {
+            #expect(throws: DocumentEdit.Problem.fieldsNotAnObject(part)) {
+                try self.edit(opened, #"{"\#(id)":"1","\#(part)":\#(wrong)}"#, kind)
+            }
+        }
+    }
+
     // MARK: Another version on the server
 
     @Test func theSameEditIsMadeToAnotherVersion() throws {
@@ -176,7 +194,10 @@ struct DocumentEditTests {
     @Test func eachReasonIsTranslated() throws {
         let path = try #require(dataSourceKitModuleBundle.path(forResource: "vi", ofType: "lproj"))
         let vietnamese = try #require(Bundle(path: path))
-        for problem in [DocumentEdit.Problem.changedID, .cannotRemove("a"), .repeatedName, .noVector] {
+        let problems: [DocumentEdit.Problem] = [
+            .changedID, .cannotRemove("a"), .fieldsNotAnObject("payload"), .repeatedName, .noVector,
+        ]
+        for problem in problems {
             #expect(problem.message(in: vietnamese) != problem.localizedDescription)
         }
     }

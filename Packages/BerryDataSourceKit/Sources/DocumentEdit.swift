@@ -7,6 +7,8 @@ public struct DocumentEdit: Sendable {
         case changedID
         /// Qdrant has no way to write the name in a request that removes it.
         case cannotRemove(String)
+        /// The part of a hit or a point with this name is no object.
+        case fieldsNotAnObject(String)
         case repeatedName
         case noVector
     }
@@ -36,6 +38,7 @@ public struct DocumentEdit: Sendable {
         let id = opened[idName] ?? .null
         guard id.isStored(like: edited[idName] ?? .null) else { throw Problem.changedID }
         let after = Self.fields(of: edited, kind: kind)
+        try Self.requireFields(after, kind: kind)
         let difference = DocumentDifference(from: Self.fields(of: opened, kind: kind), to: after, kind: kind)
         vector = kind == .vector ? try Self.vectorChange(from: opened, to: edited) : nil
         guard !difference.isEmpty || vector != nil else { return nil }
@@ -64,13 +67,27 @@ public struct DocumentEdit: Sendable {
     // MARK: Fields
 
     /// The part of a document that holds the fields a person edits. The rest
-    /// is what the store adds, such as the score of a search.
+    /// is what the store adds, such as the score of a search. A part that is
+    /// missing or null holds no fields.
     public static func fields(of document: BerryDocument, kind: DataSourceKind) -> BerryDocument {
+        guard let part = fieldsPart(of: kind) else { return document }
+        let fields = document[part] ?? .null
+        return fields == .null ? .object([]) : fields
+    }
+
+    /// The name of the part that holds the fields; nil where the document
+    /// itself does.
+    public static func fieldsPart(of kind: DataSourceKind) -> String? {
         switch kind {
-        case .document: document
-        case .search: document["_source"] ?? .object([])
-        case .vector: document["payload"] ?? .object([])
+        case .document: nil
+        case .search: "_source"
+        case .vector: "payload"
         }
+    }
+
+    private static func requireFields(_ fields: BerryDocument, kind: DataSourceKind) throws {
+        guard let part = fieldsPart(of: kind) else { return }
+        guard case .object = fields else { throw Problem.fieldsNotAnObject(part) }
     }
 
     private static func vectorChange(from opened: BerryDocument, to edited: BerryDocument) throws -> DocumentChange? {
@@ -283,6 +300,10 @@ extension DocumentEdit.Problem: LocalizedError {
             String(
                 localized: "Qdrant cannot remove “\(name)”, because its name holds a quote or a backslash. Keep the field, or give it an empty value.",
                 bundle: bundle
+            )
+        case .fieldsNotAnObject(let part):
+            String(
+                localized: "“\(part)” holds the fields, so it is an object. Write it like {\"name\": \"value\"}.", bundle: bundle
             )
         case .repeatedName:
             String(localized: "Two fields have the same name. Rename or remove one of them.", bundle: bundle)

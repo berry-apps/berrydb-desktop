@@ -30,3 +30,4 @@
 "Qdrant cannot remove “%@”, because its name holds a quote or a backslash. Keep the field, or give it an empty value." = "Qdrant không xoá được “%@” vì tên có dấu ngoặc kép hoặc dấu gạch chéo ngược. Hãy giữ trường này hoặc đặt giá trị rỗng.";
 "Two fields have the same name. Rename or remove one of them." = "Hai trường trùng tên. Hãy đổi tên hoặc xoá một trường.";
 "The vector of a point is a list of numbers. Put it back, or write another one." = "Vector của một điểm là danh sách số. Hãy trả lại vector cũ hoặc viết vector khác.";
+"“%@” holds the fields, so it is an object. Write it like {\"name\": \"value\"}." = "“%@” chứa các trường nên phải là một object. Hãy viết như {\"tên\": \"giá trị\"}.";

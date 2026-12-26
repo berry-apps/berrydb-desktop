@@ -30,3 +30,4 @@
 "Qdrant cannot remove “%@”, because its name holds a quote or a backslash. Keep the field, or give it an empty value." = "Qdrant cannot remove “%@”, because its name holds a quote or a backslash. Keep the field, or give it an empty value.";
 "Two fields have the same name. Rename or remove one of them." = "Two fields have the same name. Rename or remove one of them.";
 "The vector of a point is a list of numbers. Put it back, or write another one." = "The vector of a point is a list of numbers. Put it back, or write another one.";
+"“%@” holds the fields, so it is an object. Write it like {\"name\": \"value\"}." = "“%@” holds the fields, so it is an object. Write it like {\"name\": \"value\"}.";

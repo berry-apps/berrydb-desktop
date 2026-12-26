@@ -328,6 +328,34 @@ struct DocumentEditorTests {
         #expect(editor.review != nil)
     }
 
+    /// Text that is right JSON and no document of the store: nothing is sent,
+    /// and what was typed stays.
+    @Test(arguments: [DataSourceKind.search, .vector])
+    func aTextOfTheWrongShapeStaysWithTheReason(kind: DataSourceKind) throws {
+        let id = kind == .search ? "_id" : "id", part = kind == .search ? "_source" : "payload"
+        let document = BerryDocument.object([(id, .string("1")), (part, .object([("a", .int(1))]))])
+        let session = GateTestSessions.dataSource(OneDocumentConnection(stored: document), kind: kind)
+        for wrong in ["[]", "\"x\""] {
+            let editor = makeEditor(document, kind: kind)
+            editor.show(.text)
+            let typed = "{\"\(id)\": \"1\", \"\(part)\": \(wrong)}"
+            editor.text = typed
+            editor.startReview(on: session)
+            #expect(editor.message == DocumentEdit.Problem.fieldsNotAnObject(part).localizedDescription)
+            #expect(editor.review == nil && !editor.isFinished && editor.text == typed && editor.hasChanges)
+        }
+        let emptied = makeEditor(document, kind: kind)
+        emptied.show(.text)
+        emptied.text = "{\"\(id)\": \"1\", \"\(part)\": null}"
+        emptied.startReview(on: session)
+        #expect(emptied.review?.lines.map(\.name) == ["a"])
+        // The empty part has a place for new fields.
+        emptied.endReview()
+        emptied.show(.fields)
+        emptied.add(.boolean)
+        #expect(DocumentEdit.fields(of: emptied.document, kind: kind)["field"] == .bool(false))
+    }
+
     @Test func aMarkIsNeverOutsideTheText() {
         #expect(ErrorMark(at: 0, in: "", message: "") == nil)
         for offset in [-1, 0, 2, 3, 99] {

@@ -73,12 +73,16 @@ final class DocumentEditor: Identifiable {
     private static func version(of document: BerryDocument, isNew: Bool, kind: DataSourceKind, revision: Int) -> Version {
         var document = kind == .document ? document : sortedByName(document)
         var open: [[Int]: Int] = [[]: childrenShown]
-        if !isNew, kind != .document, case .object(var parts) = document {
+        if !isNew, let name = DocumentEdit.fieldsPart(of: kind), case .object(var parts) = document {
             // A point without a payload has a place for one.
-            let name = kind == .search ? "_source" : "payload"
-            if !parts.contains(where: { $0.0 == name }) { parts.append((name, .object([]))) }
+            let index = parts.firstIndex { $0.0 == name } ?? parts.count
+            if index == parts.count {
+                parts.append((name, .object([])))
+            } else if parts[index].1 == .null {
+                parts[index].1 = .object([])
+            }
             document = .object(parts)
-            if let index = parts.firstIndex(where: { $0.0 == name }) { open[[index]] = childrenShown }
+            open[[index]] = childrenShown
         }
         return Version(revision: revision, document: document, size: 1, open: open, selection: nil)
     }
