@@ -539,6 +539,9 @@ struct DocumentEditorTests {
         #expect(lines(.int(5), .int(6)) == ["5", "6", nil])
         #expect(lines(.int(5), .string("6")) == ["5", "6", nil])
         #expect(lines(.int(5), .string("5"))[0]?.hasPrefix("5 (") == true)
+        // One read from the server and one from a text.
+        let vectors = lines(.vector([1, 2]), .array([.int(1), .int(2)]))
+        #expect(vectors[0] == vectors[1] && vectors[0]?.contains("(") == false)
     }
 
     /// Plain JSON has no order of its fields to tell apart.

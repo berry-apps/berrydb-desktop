@@ -897,7 +897,12 @@ final class DocumentEditor: Identifiable {
                 self.mine = mine
                 let values = [opened, theirs, mine]
                 let texts = DocumentEditor.compared(values, kind: kind, room: 40, lead: 15)
-                let types: [String?] = values.map { value in value.map { DocumentValueType.title(of: $0, kind: kind) } }
+                let types = values.map { value -> String? in
+                    guard let value else { return nil }
+                    // The same vector comes out of a text as a list.
+                    if case .vector = value { return DocumentValueType.array.title(for: kind) }
+                    return DocumentValueType.title(of: value, kind: kind)
+                }
                 // The number 5 and the text "5" are written alike.
                 let isAlike = texts.indices.contains { one in
                     texts.indices.contains { texts[$0] == texts[one] && types[$0] != types[one] }
