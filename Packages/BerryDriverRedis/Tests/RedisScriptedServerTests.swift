@@ -196,4 +196,18 @@ struct RedisScriptedServerTests {
             await connection.close()
         }
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aReplicaLeadsToItsPrimary() async throws {
+        guard #available(macOS 15, *) else { return }
+        try await withServers(2) { servers, ports in
+            servers[0].state.withLock { $0.primary = ports[1] }
+            let connection = try await connect(to: ports[0])
+            #expect(try await connection.get("k") == .string("db3"))
+            try await connection.write(.delete(key: "k"))
+            #expect(servers[0].state.withLock { $0.deletions } == [])
+            #expect(servers[1].state.withLock { $0.deletions } == [3])
+            await connection.close()
+        }
+    }
 }

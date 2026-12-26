@@ -68,7 +68,24 @@ final class RedisPool: Sendable {
     /// Database 0 is where the server puts every new connection, and the
     /// client sends no SELECT for it, so there is nothing to ask. A login
     /// without the right to SELECT can use it.
+    ///
+    /// A replica refuses the first read or write of an action with REDIRECT
+    /// and the address of its primary (`processCommand` in `server.c` of Valkey
+    /// 9.0.0, read and not tried). The client moves to the primary only from
+    /// its own `execute`, not from `withConnection` (valkey-swift 1.4.0 and
+    /// 1.7.0, ValkeyClient.swift). So DBSIZE, which reads no key and whose
+    /// answer is dropped, is sent through that, and the action runs again.
+    /// Remove this once a release moves for `withConnection` too.
     func run<Value: Sendable>(_ action: @Sendable (Lease) async throws -> Value) async throws -> Value {
+        do {
+            return try await lend(action)
+        } catch let refusal as KeyValueServerError where refusal.message.hasPrefix("REDIRECT ") {
+            _ = try? await client.execute(RedisCommand(["DBSIZE"]))
+            return try await lend(action)
+        }
+    }
+
+    private func lend<Value: Sendable>(_ action: @Sendable (Lease) async throws -> Value) async throws -> Value {
         do {
             return try await client.withConnection { connection -> Value in
                 let lease = Lease(connection: connection)
