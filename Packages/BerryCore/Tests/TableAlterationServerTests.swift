@@ -1004,10 +1004,15 @@ extension MySQLColumnChangeTests {
         let table = TableRef(database: server.database, name: name)
         try await AlterationFixture.run(config(.mysql, server), setup: [
             """
-            CREATE TABLE \(name) (id int PRIMARY KEY, a int, b int, c int, d int CHECK (id < d), CONSTRAINT \(name)_one CHECK (a > 0),
+            CREATE TABLE \(name) (id int PRIMARY KEY, a int, b int, c int, CONSTRAINT \(name)_one CHECK (a > 0),
                 CONSTRAINT \(name)_two CHECK (b < c)) ENGINE = InnoDB
             """,
         ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
+            let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.first?.displayString?.contains("MariaDB") == true
+            // MySQL refuses a check at a column that uses another one.
+            try await fixture.rows(isMariaDB
+                ? "ALTER TABLE \(name) ADD COLUMN d int CHECK (id < d)"
+                : "ALTER TABLE \(name) ADD COLUMN d int, ADD CONSTRAINT \(name)_three CHECK (id < d)")
             #expect(try await fixture.uses(of: "a", in: table) == (["\(name)_one"], []))
             #expect(try await fixture.uses(of: "b", in: table) == ([], ["\(name)_two"]))
             await #expect(throws: DriverError.self) { try await fixture.alter(table) { $0.removeColumn("b") } }
@@ -1015,7 +1020,6 @@ extension MySQLColumnChangeTests {
             func checks() async throws -> Set<String> {
                 Set(try await fixture.design(table).dependents?.filter { $0.kind == .constraint }.map(\.name) ?? [])
             }
-            let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.first?.displayString?.contains("MariaDB") == true
             let ofD = try await fixture.uses(of: "d", in: table)
             guard isMariaDB else {
                 #expect(try await checks().count == 2 && ofD.removed.isEmpty && ofD.refused.count == 1)
