@@ -650,21 +650,27 @@ private struct GridOnServer {
     }
 
     /// The catalog hides triggers and foreign keys from such a login without
-    /// saying so.
+    /// saying so. Its own save is not offered for an undo.
     func whoMayNotSeeTheWholeCatalogUndoesNothing() async throws {
         let user = texts + "_user"
         try await behindTheGrid("CREATE USER \(user) WITHOUT LOGIN")
         do {
             try await behindTheGrid("GRANT SELECT, INSERT, UPDATE, DELETE ON \(texts) TO \(user)")
             let grid = try await open(texts)
-            _ = try await Self.rows(session.connection.execute("EXECUTE AS USER = '\(user)'"))
             grid.stageEdit(row: try row(.text("a"), in: grid), column: 1, text: "first")
             await grid.save(on: session)
-            #expect(grid.applyError == nil)
+            _ = try await Self.rows(session.connection.execute("EXECUTE AS USER = '\(user)'"))
             await grid.openUndo(session: session)?.value
             let review = try #require(grid.staging.review)
             #expect(review.statements.isEmpty)
-            #expect(review.leftOut.count == 1)
+            #expect(review.leftOut.map { $0.reason.contains("VIEW DEFINITION") } == [true])
+            grid.staging.review = nil
+
+            grid.stageEdit(row: try row(.text("b"), in: grid), column: 1, text: "second")
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            #expect(try await behindTheGrid("SELECT name FROM \(texts) WHERE code = 'b'") == [[.text("second")]])
+            #expect(grid.staging.lastSave == nil)
             _ = try await Self.rows(session.connection.execute("REVERT"))
         } catch {
             _ = try? await behindTheGrid("DROP USER \(user)")

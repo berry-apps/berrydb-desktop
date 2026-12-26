@@ -228,6 +228,30 @@ struct GridUndoSaveTests {
         }
     }
 
+    /// The save of an account that can undo none is not offered. One that lost
+    /// the permission since is told which.
+    @Test func whoMayNotSeeTheCatalogGetsNoOffer() async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            var limits = RowLimits()
+            limits.missingPermission = "VIEW DEFINITION"
+            let hidden: UndoFacts? = UndoFacts(table: TableRef(name: "t"), limits: limits)
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            grid.staging.openReview(on: fixture.session, facts: Task { hidden }, readAgain: { _ in nil })
+            await grid.staging.commitReview()
+            #expect(try await fixture.behindTheGrid("SELECT name FROM t WHERE id = 1") == [[.text("new")]])
+            #expect(grid.staging.lastSave == nil)
+
+            grid.stageEdit(row: 1, column: 1, text: "new")
+            await grid.save(on: fixture.session)
+            #expect(grid.staging.lastSave != nil)
+            await grid.staging.openUndo(on: fixture.session, facts: { Task { hidden } }, readAgain: { _ in nil })?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(review.leftOut.map { $0.reason.contains("VIEW DEFINITION") } == [true])
+        }
+    }
+
     /// A table of MyISAM keeps the statements before a failure.
     @Test func aTableThatIgnoresRollbackIsNotUndone() async throws {
         try await SQLiteGridFixture.with(Self.setup) { fixture in

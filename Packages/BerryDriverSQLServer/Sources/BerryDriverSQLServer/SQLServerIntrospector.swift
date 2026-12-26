@@ -89,14 +89,8 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         dialect.stringLiteral("\(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(name))")
     }
 
-    /// The catalog leaves out what a login has no permission on
-    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration).
     public func triggers(of table: TableRef) async throws -> [TableTrigger] {
-        let sight = try await queryAll("SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION')")
-        guard sight.first?.integer(0) == 1 else {
-            throw DriverError.unsupported("The login may not see every trigger and foreign key of the database.")
-        }
-        return TableTrigger.reading(try await queryAll(
+        TableTrigger.reading(try await queryAll(
             """
             SELECT t.name, e.type_desc
             FROM sys.triggers t
@@ -106,7 +100,10 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         ))
     }
 
-    /// All of it came with SQL Server 2016. A period column takes no value
+    /// The catalog leaves out what a login has no permission on
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration).
+    ///
+    /// The rest came with SQL Server 2016. A period column takes no value
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/tables/temporal-tables),
     /// and an account without UNMASK reads a masked one in another form
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/dynamic-data-masking).
@@ -114,6 +111,11 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/row-level-security).
     public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
         var limits = RowLimits()
+        let sight = try await queryAll("SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION')")
+        guard sight.first?.integer(0) == 1 else {
+            limits.missingPermission = "VIEW DEFINITION"
+            return limits
+        }
         guard try await queryAll("SELECT OBJECT_ID('sys.masked_columns')").first?.first?.isNull == false else { return limits }
         let id = "OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))"
         let rows = try await queryAll(

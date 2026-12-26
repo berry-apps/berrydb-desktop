@@ -27,8 +27,7 @@ public struct TableTrigger: Sendable, Hashable {
 public protocol TableTriggerReading: Introspector {
     /// The triggers that run when a row of `table` is written, without those
     /// that are turned off and those that the server checks its constraints
-    /// with. Throws where the server says that it can hide some from the
-    /// account.
+    /// with. `RowLimits` says whether some can be missing.
     func triggers(of table: TableRef) async throws -> [TableTrigger]
 
     /// `others` are the tables whose rows a deleted one of `table` can take
@@ -55,6 +54,9 @@ public struct RowLimits: Sendable, Equatable {
     /// Whether the catalog can leave out triggers and foreign keys that the
     /// account has no right on, and does not say so.
     public var mayOmitEffects = false
+    /// The permission that the account needs to see all of them, where the
+    /// server says that it has not got it. Nothing else is read then.
+    public var missingPermission: String?
     /// Columns the server sets anew when an UPDATE changes others of the row.
     public var columnsSetOnUpdate: [String] = []
     public var tablesBelow = TablesBelow.none

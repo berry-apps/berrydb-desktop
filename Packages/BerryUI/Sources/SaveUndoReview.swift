@@ -78,6 +78,8 @@ extension LastSave.Row {
             String(localized: "Its new key can have moved it to another partition. The server then deletes and adds it, and what that did in other tables could not be undone.", bundle: bundle)
         case .effectsUnknown:
             String(localized: "It could not be found out whether rows of other tables change with it.", bundle: bundle)
+        case .permissionMissing(let permission):
+            String(localized: "The account needs the permission \(permission) on the database. Without it, nobody can tell which foreign keys and triggers act on the row.", bundle: bundle)
         case .notRead, nil:
             String(localized: "Its values could not be read when it was saved.", bundle: bundle)
         }

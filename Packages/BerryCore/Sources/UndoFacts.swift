@@ -27,6 +27,9 @@ public struct UndoFacts: Sendable {
         self.limits = limits
     }
 
+    /// The permission without which the account can undo no save of the table.
+    public var missingPermission: String? { limits.missingPermission }
+
     /// Whether an undo made from `other` does what it was reviewed for.
     func isSame(as other: UndoFacts) -> Bool {
         Set(keys) == Set(other.keys) && triggers == other.triggers && rules == other.rules
@@ -237,7 +240,7 @@ extension [String] {
 
 extension SchemaCatalog {
     /// Nil when the catalog does not say all of it within `bound`: a save
-    /// waits for the answer.
+    /// waits for the answer. With `missingPermission` the rest is not read.
     public func undoFacts(of table: TableRef, within bound: Duration = .seconds(10)) async -> UndoFacts? {
         // It has neither triggers nor foreign keys.
         if driver == .dynamodb { return UndoFacts(table: table) }
@@ -256,6 +259,7 @@ extension SchemaCatalog {
             guard !named.isEmpty else { return nil }
             let followers = keys.filter(\.changesRowsOnDelete).map(\.source)
             let limits = try await triggers.rowLimits(of: table, followedBy: followers)
+            if limits.missingPermission != nil { return UndoFacts(table: table, limits: limits) }
             var rules = try await dump.insertRules(for: table)
             rules.generatedColumns.formUnion(limits.refusedColumns)
             return UndoFacts(

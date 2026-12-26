@@ -820,7 +820,12 @@ final class GridEditStaging {
         startApplying(edits, on: session)
         defer { endApplying() }
         var recorder: SaveRecorder?
-        if let facts { recorder = SaveRecorder(facts: await facts.value) }
+        if let facts {
+            let known = await facts.value
+            // An offer to undo the save would only list all its rows with the
+            // permission that is missing.
+            if known?.missingPermission == nil { recorder = SaveRecorder(facts: known) }
+        }
         let applied: ChangeSet.Applied
         do {
             applied = try await edits.apply(on: session, authorization: authorization, onSaved: { [weak self] count in

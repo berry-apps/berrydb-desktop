@@ -2989,6 +2989,7 @@
 "Its new key can have moved it to another partition. The server then deletes and adds it, and what that did in other tables could not be undone." = "Khoá mới có thể đã chuyển hàng sang phân vùng khác. Khi đó máy chủ xoá rồi thêm lại hàng, và những gì việc này làm ở các bảng khác không thể hoàn tác.";
 "The server sets these columns with every edit, so they do not get their earlier values back: %@." = "Máy chủ tự đặt các cột này mỗi khi hàng được sửa, nên chúng không trở về giá trị trước đó: %@.";
 "These tables could not be read, so its foreign keys could not be checked: %@." = "Không đọc được các bảng này nên không kiểm tra được khoá ngoại của hàng: %@.";
+"The account needs the permission %@ on the database. Without it, nobody can tell which foreign keys and triggers act on the row." = "Tài khoản cần có quyền %@ trên cơ sở dữ liệu. Thiếu quyền này thì không xác định được khoá ngoại và trigger nào tác động đến hàng.";
 "It could not be found out whether rows of other tables change with it." = "Không xác định được các hàng của bảng khác có thay đổi theo hay không.";
 "Its values could not be read when it was saved." = "Không đọc được các giá trị của hàng khi lưu.";
 "Nothing was undone: the server did not store the earlier values of the row “%@” (%@). A trigger or a setting of the session may set others." = "Chưa hoàn tác gì: máy chủ không lưu các giá trị trước đó của hàng “%1$@” (%2$@). Có thể một trigger hoặc một thiết lập của phiên đặt giá trị khác.";

@@ -55,6 +55,8 @@ public struct LastSave: Sendable {
         case changesPartition
         /// What the save did in other tables could not be found out.
         case effectsUnknown
+        /// As `effectsUnknown`, for want of this permission.
+        case permissionMissing(String)
         /// No statement can write the earlier values of these columns.
         case unwritable([String])
         /// The saved values of these columns can read the same as others.

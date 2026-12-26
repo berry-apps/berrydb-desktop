@@ -38,8 +38,9 @@ extension LastSave {
     public func undo(on session: Session, facts now: UndoFacts?) async throws -> SaveUndo {
         let session = session.requiring(database: table.table.catalog)
         var rows = rows
-        guard let now else {
-            for index in rows.indices where rows[index].obstacle == nil { rows[index].obstacle = .effectsUnknown }
+        guard let now, now.missingPermission == nil else {
+            let obstacle: Obstacle = now?.missingPermission.map(Obstacle.permissionMissing) ?? .effectsUnknown
+            for index in rows.indices where rows[index].obstacle == nil { rows[index].obstacle = obstacle }
             return SaveUndo(
                 changes: table, leftOut: rows, ranTriggers: [], runsTriggers: [], rows: [], facts: UndoFacts(table: table.table)
             )
