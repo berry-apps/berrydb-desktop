@@ -136,7 +136,7 @@ public enum SQLFormatter {
             left.append(Left(tokens: areWhole ? tokens : tokens.lowerBound...(source.pieces.count - 1), reason: .routine))
             if !areWhole { break }
         }
-        if source.refusal == .unterminated, let last = ranges.last {
+        if source.refusal == .unterminated || source.hasStringInsideAWord, let last = ranges.last {
             // Any quote can be the one without a partner, and then what
             // follows it is read inside out: strings as code, code as strings.
             let quote = source.pieces.firstIndex(where: \.isQuoted) ?? last.lowerBound
@@ -369,6 +369,30 @@ struct SQLFormatterText {
         }
         return true
     }
+
+    /// Whether a string touches a word, as in `'It's here'`. Two quotes that
+    /// are missing make the number of quotes even again, so nothing is left
+    /// open, and what is a string and what is code have changed places. A
+    /// prefix such as `N'…'`, the type in `date'…'` and a keyword can touch a
+    /// string that is whole.
+    var hasStringInsideAWord: Bool {
+        for index in pieces.indices.dropFirst() where gaps[index].isEmpty {
+            let left = pieces[index - 1], right = pieces[index]
+            if left.kind == .string {
+                if right.kind == .number { return true }
+                if let word = right.word, !SQLFormatterWords.keywords.contains(word) { return true }
+            } else if right.kind == .string, let word = left.word {
+                // `_utf8mb4'…'` names a character set of MySQL.
+                let opensString = Self.beforeStrings.contains(word) || word.hasPrefix("_")
+                if !opensString, !SQLFormatterWords.keywords.contains(word) { return true }
+            }
+        }
+        return false
+    }
+
+    private static let beforeStrings: Set<String> = [
+        "N", "E", "U", "X", "B", "DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ", "INTERVAL",
+    ]
 
     /// PostgreSQL joins two strings only over a line break
     /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS),

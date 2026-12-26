@@ -269,6 +269,21 @@ struct SQLFormatterStructureTests {
         #expect(asked < 5)
     }
 
+    /// With two quotes missing none is open, and `not in` reads as code.
+    @Test func whatFollowsAQuoteInsideAWordIsKept() {
+        let twice = "update t set a = 'It's  not in', b = 'It's  not in' where id = 1;\nselect  1"
+        let before = "update t set a = 'the dogs'  tails', b = 'x  y' where c = 'cats'  tails'"
+        for driver in [DriverID.postgres, .mysql, .sqlserver, .sqlite, .dynamodb] {
+            for sql in [twice, before] {
+                #expect(SQLFormatter.format(sql, driver: driver) == .unchanged(.unterminated), "\(driver)")
+                #expect(SQLFormatter.format("select  0;\n" + sql, driver: driver)
+                    == .formatted("SELECT 0;\n" + sql, leaving: .unterminated), "\(driver)")
+            }
+        }
+        #expect(formatted("select  date'2026-12-31', 'a'from t where b like'c'", driver: .postgres)
+            == "SELECT date'2026-12-31',\n    'a'from t\nWHERE b like'c'")
+    }
+
     // MARK: - Every statement in every layout
 
     /// Cuts a text without the lexer of the app: literals, quoted names and
