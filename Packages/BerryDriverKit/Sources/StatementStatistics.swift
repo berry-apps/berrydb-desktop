@@ -82,8 +82,8 @@ public struct StatementStatisticsSQL: Sendable {
     public let checks: @Sendable (_ database: String) -> [String]
     /// Statements with the columns `id`, `statement`, `db`, `login`, `runs`,
     /// `seconds`, `average`, `row_total`, `entries`, which is how many there
-    /// are in all, `since` in seconds since 1970, `sample` and
-    /// `is_sample_cut`. They are tried in order until the server knows one.
+    /// are in all, `since` in seconds since 1970, `sample`, `is_sample_cut`
+    /// and `quotes_are_names`, 0 where `"a"` is a text. They are tried in order until the server knows one.
     public let lists: @Sendable (StatementRequest) -> [String]
     /// The errors that say that the server does not know a list or a check,
     /// and that the login may not read it.

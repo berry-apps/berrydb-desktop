@@ -212,6 +212,21 @@ struct CostlyStatementsTests {
         #expect(text == "SELECT a FROM t1 WHERE " + listed)
     }
 
+    /// SQL Server reads `"a"` as text in a session with QUOTED_IDENTIFIER off.
+    @Test(arguments: [(1, "\"mail\" = \"ann@example.com\" AND [a b] = ?"), (0, "? = ? AND [a b] = ?")])
+    func whatQuotesMeanIsUpToTheSession(quotesAreNames: Int64, listed: String) async throws {
+        let sent = "SELECT a FROM o WHERE \"mail\" = \"ann@example.com\" AND [a b] = 1"
+        let script = ScriptedRecord(
+            .success([["state": .text("recording")]]),
+            .success([["id": .text("0x0A"), "statement": .text(sent), "quotes_are_names": .int(quotesAreNames)]])
+        )
+        guard case .listing(let listing) = try await Self.read(.sqlserver, script) else {
+            Issue.record("no list")
+            return
+        }
+        #expect(listing.statements.map(\.text) == ["SELECT a FROM o WHERE " + listed])
+    }
+
     @Test func aCommentThatMayHoldAValueIsLeftOut() {
         let text = ListedStatementText.withoutValues("SELECT a /* id = 42 */ FROM o -- of the shop", driver: .sqlserver)
         #expect(text == "SELECT a FROM o -- of the shop")

@@ -168,7 +168,7 @@ public struct CostlyStatementReader: Sendable {
     private static func statement(_ row: ActivityRecord, at place: Int, driver: DriverID) -> CostlyStatement? {
         guard let key = row.text("id"), let listed = row.text("statement") else { return nil }
         let sample = row.text("sample")
-        let text = ListedStatementText.withoutValues(listed, driver: driver)
+        let text = ListedStatementText.withoutValues(listed, driver: driver, quotesAreNames: row.number("quotes_are_names") != 0)
         return CostlyStatement(
             id: place, key: key, text: text, source: sample ?? (driver == .postgres ? listed : text),
             isSourceCut: row.number("is_sample_cut") == 1, database: row.text("db"), login: row.text("login"),
@@ -217,8 +217,9 @@ enum ListedStatementText {
     /// `text` with a `?` for each value that is still in it. PostgreSQL and
     /// MySQL put placeholders in themselves, except that PostgreSQL keeps
     /// statements such as CREATE ROLE as they were sent. SQL Server keeps each
-    /// text as it was sent.
-    static func withoutValues(_ text: String, driver: DriverID) -> String {
+    /// text as it was sent. `quotesAreNames` says what `"a"` is, where the
+    /// lexer takes it for a name.
+    static func withoutValues(_ text: String, driver: DriverID, quotesAreNames: Bool = true) -> String {
         let read = SQLLexer.lex(text, driver: driver)
         let tokens = read.statements.flatMap(\.tokens)
         var index = 0, start = text.startIndex
@@ -230,7 +231,8 @@ enum ListedStatementText {
         var clean = ""
         while index < tokens.count {
             let token = tokens[index]
-            let end = endOfValue(at: index, in: tokens, of: text, hasNumbers: hasNumbers)
+            let isText = !quotesAreNames && token.kind == .quotedIdentifier && text.unicodeScalars[token.range.lowerBound] == "\""
+            let end = isText ? index : endOfValue(at: index, in: tokens, of: text, hasNumbers: hasNumbers)
             // MySQL puts a space on both sides of every token.
             if driver != .mysql || !isTight(token, after: clean, in: text) { clean += gap(start..<token.range.lowerBound, in: text) }
             clean += end == nil ? token.text(in: text) : "?"

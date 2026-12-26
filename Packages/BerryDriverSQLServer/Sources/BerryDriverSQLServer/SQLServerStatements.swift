@@ -50,13 +50,16 @@ extension SQLServerDialect {
     }
 
     /// Texts that differ only in their values are apart in the store and
-    /// alike in `query_hash`. Times are in microseconds.
+    /// alike in `query_hash`. Times are in microseconds. Whether `"a"` is a
+    /// name depends on the session that sent the text: 64 is QUOTED_IDENTIFIER
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-objects/sys-dm-exec-plan-attributes-transact-sql#evaluating-set-options).
     private static func statementList(_ request: StatementRequest) -> String {
         let dialect = SQLServerDialect()
         let views = dialect.quoteIdentifier(request.database) + ".sys"
         return """
             SELECT TOP (\(request.limit)) x.id, t.query_sql_text AS statement, \(dialect.stringLiteral(request.database)) AS db,
                    x.runs, x.seconds, x.average, x.row_total, x.entries,
+                   CASE WHEN CONVERT(bigint, c.set_options) & 64 = 64 THEN 1 ELSE 0 END AS quotes_are_names,
                    (SELECT DATEDIFF_BIG(SECOND, '19700101', MIN(start_time)) FROM \(views).query_store_runtime_stats_interval) AS since
             FROM (SELECT CONVERT(varchar(20), q.query_hash, 1) AS id, SUM(r.count_executions) AS runs,
                          SUM(r.avg_duration * r.count_executions) / 1e6 AS seconds,
@@ -69,6 +72,7 @@ extension SQLServerDialect {
                   GROUP BY q.query_hash) x
             JOIN \(views).query_store_query q ON q.query_id = x.query_id
             JOIN \(views).query_store_query_text t ON t.query_text_id = q.query_text_id
+            LEFT JOIN \(views).query_context_settings c ON c.context_settings_id = q.context_settings_id
             ORDER BY \(request.ordering)
             """
     }
