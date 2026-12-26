@@ -21,6 +21,9 @@ public struct RowConflictError: LocalizedError, Sendable {
         case notDeleted
         /// The server did not add the new row.
         case notInserted
+        /// The undo of a save did not give these columns their earlier values,
+        /// as when a trigger stores others.
+        case notRestored(columns: [String])
     }
 
     public struct ChangedCell: Equatable, Sendable {
@@ -46,9 +49,11 @@ public struct RowConflictError: LocalizedError, Sendable {
     }
 
     /// `id = 5, region = eu`; nil without a key.
-    public var rowName: String? {
+    public var rowName: String? { Self.name(of: key) }
+
+    public static func name(of key: ChangeSet.RowKey?) -> String? {
         guard let key, !key.isEmpty else { return nil }
-        return key.keys.sorted().map { "\($0) = \(Self.shown(key[$0] ?? .null))" }.joined(separator: ", ")
+        return key.keys.sorted().map { "\($0) = \(shown(key[$0] ?? .null))" }.joined(separator: ", ")
     }
 
     /// Characters of a value shown in a message.
@@ -69,6 +74,7 @@ public struct RowConflictError: LocalizedError, Sendable {
         case .notUpdated: "was not changed by the server"
         case .notDeleted: "was not deleted by the server"
         case .notInserted: "was not added by the server"
+        case .notRestored(let columns): "did not get its earlier values back (\(columns.joined(separator: ", ")))"
         }
         return "\(row) \(what). Nothing was saved."
     }

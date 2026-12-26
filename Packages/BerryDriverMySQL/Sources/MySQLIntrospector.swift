@@ -3,7 +3,7 @@ import Foundation
 
 /// Introspection via information_schema + SHOW CREATE TABLE
 /// In MySQL, database and schema are the same thing.
-public struct MySQLIntrospector: Introspector {
+public struct MySQLIntrospector: TableTriggerReading {
     let connection: MySQLDriverConnection
     /// Read when a call names none; nil reads the current database.
     var defaultDatabase: String?
@@ -70,6 +70,19 @@ public struct MySQLIntrospector: Introspector {
         }
 
         return result
+    }
+
+    /// The server lists a trigger only to an account that may create one
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-triggers-table.html).
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] {
+        let schema = (table.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
+        return TableTrigger.reading(try await connection.queryAll(
+            """
+            SELECT TRIGGER_NAME, CAST(EVENT_MANIPULATION AS CHAR)
+            FROM information_schema.TRIGGERS
+            WHERE EVENT_OBJECT_SCHEMA = \(schema) AND EVENT_OBJECT_TABLE = \(MySQLStringLiteral.render(table.name))
+            """
+        ))
     }
 
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {

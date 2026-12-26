@@ -89,6 +89,17 @@ public struct PartiQLDialect: SQLDialect {
     /// The grid filter calls `contains` and `begins_with` instead.
     public func likePattern(_ value: String, match: LikeMatch) -> String? { nil }
 
+    /// Nil for a list, a map and a binary value, which no literal here stores
+    /// as they were read.
+    public func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
+        let name = quoteIdentifier(column)
+        return switch value {
+        case .null: "\(name) IS NULL"
+        case .int, .decimal, .text, .bool: "\(name) = \(literal(value))"
+        default: nil
+        }
+    }
+
     /// PartiQL for DynamoDB has NO literal syntax for Binary — AWS's own data
     /// types reference lists it as "N/A — only supported via code" (i.e. the
     /// parameterized `?` + `Parameters` channel). `SQLDialect.literal(_:)` is

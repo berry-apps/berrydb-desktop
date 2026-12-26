@@ -313,3 +313,10 @@ public struct MySQLDialect: SQLDialect, BitLiteralWriting {
         "\(quoteIdentifier(username))@\(quoteIdentifier(host?.isEmpty == false ? host! : "%"))"
     }
 }
+
+extension MySQLDialect: GeneratedKeyReading {
+    /// A trigger's own inserts do not count, and an insert that made no number
+    /// leaves the one before
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-functions.html#function_last-insert-id).
+    public func generatedKeySQL(of column: String, in table: TableRef) -> String { "SELECT LAST_INSERT_ID()" }
+}

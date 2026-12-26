@@ -5,7 +5,7 @@ import Foundation
 /// For SQL Server, `SchemaObject`'s `database`
 /// field means SCHEMA (namespace, e.g. `dbo`) — same convention
 /// `PostgresIntrospector` uses for Postgres schemas.
-public struct SQLServerIntrospector: ValueTypeReading {
+public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
     let connection: SQLServerConnection
     /// The database to read; nil reads the current one, whichever it is.
     var database: String?
@@ -87,6 +87,17 @@ public struct SQLServerIntrospector: ValueTypeReading {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/object-id-transact-sql).
     func objectName(schema: String, name: String) -> String {
         dialect.stringLiteral("\(dialect.quoteIdentifier(schema)).\(dialect.quoteIdentifier(name))")
+    }
+
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] {
+        TableTrigger.reading(try await queryAll(
+            """
+            SELECT t.name, e.type_desc
+            FROM sys.triggers t
+            JOIN sys.trigger_events e ON e.object_id = t.object_id
+            WHERE t.parent_id = OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name))) AND t.is_disabled = 0
+            """
+        ))
     }
 
     /// The base type of an alias type, and the digits a type keeps, which

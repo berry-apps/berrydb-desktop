@@ -4,7 +4,7 @@ import Foundation
 /// Introspection via pg_catalog — faster and more accurate than
 /// information_schema. For Postgres, SchemaObject's
 /// `database` field means SCHEMA (namespace).
-public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
+public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, CatalogReadScoping {
     let connection: PostgresDriverConnection
     private let dialect = PostgresDialect()
 
@@ -91,6 +91,21 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
         }
 
         return result
+    }
+
+    /// The events are bits of `tgtype`
+    /// (https://github.com/postgres/postgres/blob/REL_18_STABLE/src/include/catalog/pg_trigger.h).
+    /// A trigger that is enabled for replicas alone does not run here.
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] {
+        let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
+        return TableTrigger.reading(try await connection.queryAll(
+            """
+            SELECT t.tgname::text, e.name
+            FROM pg_trigger t
+            JOIN (VALUES (4, 'INSERT'), (8, 'DELETE'), (16, 'UPDATE')) AS e(bit, name) ON t.tgtype::int & e.bit <> 0
+            WHERE t.tgrelid = \(name)::regclass AND NOT t.tgisinternal AND t.tgenabled NOT IN ('D', 'R')
+            """
+        ))
     }
 
     /// A domain can be one over another domain, and only the innermost has the

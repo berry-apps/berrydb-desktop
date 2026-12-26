@@ -151,6 +151,9 @@ private func message(for conflict: RowConflictError, bundle: Bundle) -> String {
             localized: "Not saved: the server did not delete the row \"\(row)\" in \"\(table)\". A trigger or rule may prevent it.",
             bundle: bundle
         )
+    // Only an undo compares these, with a message of its own.
+    case .notRestored(let columns):
+        columns.joined(separator: ", ")
     case .notInserted:
         String(
             localized: "Not saved: the server did not add the row \"\(row)\" to \"\(table)\". A trigger or rule may prevent it.",

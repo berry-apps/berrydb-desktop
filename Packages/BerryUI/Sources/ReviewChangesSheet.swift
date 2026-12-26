@@ -24,7 +24,7 @@ struct ReviewChangesSheet: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(L("Review Changes")).font(.headline)
+                Text(verbatim: model.title).font(.headline)
                 if let label = model.session.protection.label { EnvironmentBadge(label: label) }
                 Spacer()
                 if let summary = model.summary {
@@ -54,6 +54,10 @@ struct ReviewChangesSheet: View {
     private var statementList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                if !model.leftOut.isEmpty {
+                    RowsLeftOutList(rows: model.leftOut)
+                    Divider()
+                }
                 ForEach(model.statements.indices, id: \.self) { index in
                     ReviewedStatementRow(
                         number: index + 1, total: model.statements.count, sql: model.statements[index].sql,

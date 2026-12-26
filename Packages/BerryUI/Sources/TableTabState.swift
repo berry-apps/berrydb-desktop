@@ -201,6 +201,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     /// and an extra read does no harm.
     func transactionRolledBack(session: Session) {
         guard awaitsCommit || isApplying else { return }
+        staging.forgetLastSave()
         awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
         readOnceNothingIsStaged(session: session)
     }
@@ -274,9 +275,26 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     /// Opens the SQL of the staged edits for review. Nothing runs before the
     /// sheet's Commit.
     func openReview(session: Session) {
-        staging.openReview(on: session, readAgain: { [weak self] in self?.everyRow(session: session, run: $0) }, onSaved: { [weak self] in
-            self?.awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
-        }, onEnded: { [weak self] in self?.payOwedRead() })
+        let table = object.ref
+        let facts = catalog.map { catalog in Task { await catalog.undoFacts(of: table) } }
+        staging.openReview(
+            on: session, facts: facts ?? Task { nil },
+            readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
+            onSaved: { [weak self] in self?.noteOpenTransaction(session) }, onEnded: { [weak self] in self?.payOwedRead() }
+        )
+    }
+
+    /// Opens the statements that take the last save back.
+    @discardableResult
+    func openUndo(session: Session) -> Task<Void, Never>? {
+        staging.openUndo(
+            on: session, readAgain: { [weak self] in self?.everyRow(session: session, run: $0) },
+            onSaved: { [weak self] in self?.noteOpenTransaction(session) }, onEnded: { [weak self] in self?.payOwedRead() }
+        )
+    }
+
+    private func noteOpenTransaction(_ session: Session) {
+        awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
     }
 
     /// The table read again as it was loaded, at least as many rows as are
