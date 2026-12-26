@@ -26,9 +26,9 @@ public enum MigrationPreviewAnalyzer {
     public static func preview(
         current: SchemaGraph, editing design: TableDesign, renamedFrom oldName: String? = nil, dialect: DriverID
     ) -> [Insight] {
-        let current = oldName.map { renaming($0, to: design.name, in: design.database, of: current) } ?? current
-        let baseline = Set(InsightEngine.analyze(current, dialect: dialect).map(\.id))
-        let hypothetical = applying(design, to: current)
+        let before = oldName.map { renaming($0, to: design.name, in: design.database, of: current) } ?? current
+        let baseline = Set(InsightEngine.analyze(before, dialect: dialect).map(\.id))
+        let hypothetical = applying(design, to: before)
         return InsightEngine.analyze(hypothetical, dialect: dialect)
             .filter { !baseline.contains($0.id) }
     }
