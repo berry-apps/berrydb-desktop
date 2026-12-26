@@ -252,6 +252,24 @@ struct CostlyStatementsTests {
         #expect(ListedStatementText.isSystem(text, driver: driver), "\(text)")
     }
 
+    /// What the list itself sends, and how other reads of BerryDB are built.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver])
+    func theReadsOfTheListAreItsOwn(driver: DriverID) throws {
+        let statistics = try #require(Self.dialect(driver).statementStatistics)
+        for statement in statistics.checks("shop") + statistics.lists(StatementRequest(database: "shop")) {
+            #expect(ListedStatementText.isSystem(ListedStatementText.withoutValues(statement, driver: driver), driver: driver), "\(statement)")
+        }
+    }
+
+    @Test(arguments: [
+        "SELECT format_type(a.atttypid, a.atttypmod), pg_catalog.pg_get_expr(d.adbin, d.adrelid) FROM pg_attribute a LEFT JOIN pg_attrdef d ON true",
+        "SELECT a.attname FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) JOIN pg_attribute a ON a.attnum = k.attnum",
+        "WITH t (oid) AS (SELECT oid FROM pg_class WHERE relkind IN ($1, $2)) SELECT count(*) FILTER (WHERE oid > $3) FROM t",
+    ])
+    func aReadOfTheCatalogMayCallFunctionsOfTheServer(text: String) {
+        #expect(ListedStatementText.isSystem(text, driver: .postgres), "\(text)")
+    }
+
     @Test(arguments: [
         (DriverID.postgres, "BEGIN READ ONLY"), (.postgres, "SAVEPOINT berrydb_state"), (.postgres, "RELEASE SAVEPOINT berrydb_columns"),
         (.postgres, "ROLLBACK TO SAVEPOINT berrydb_plan_0a1b2c3d"), (.postgres, "DEALLOCATE berrydb_plan_0a1b2c3d"),
@@ -294,6 +312,11 @@ struct CostlyStatementsTests {
         (.postgres, "SELECT a FROM pg_class WHERE EXISTS (SELECT 1 FROM orders)"), (.postgres, "EXPLAIN ANALYZE SELECT * FROM orders"),
         (.postgres, "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d"), (.mysql, "UPDATE `mysql`.`user` SET `a` = ?"),
         (.mysql, "SELECT ?, `a` FROM `sys_log`"), (.sqlserver, "SELECT * FROM dbo.sys_orders"),
+        (.postgres, "SELECT pg_advisory_lock($1)"), (.postgres, "SELECT pg_sleep($1)"), (.postgres, "SELECT build_report() FROM pg_class"),
+        (.postgres, "SELECT pg_advisory_lock(oid::bigint) FROM pg_class"), (.postgres, "SELECT shop.length(relname) FROM pg_class"),
+        (.postgres, "WITH a AS (SELECT oid FROM pg_class) SELECT oid, build_report() FROM a"), (.postgres, "SELECT * FROM build_rows($1), pg_class"), (.mysql, "SELECT `build_report` ( )"), (.mysql, "SELECT `GET_LOCK` (...)"),
+        (.mysql, "SELECT `build_report` ( ) FROM `information_schema` . `TABLES`"), (.sqlserver, "SELECT dbo.build_report(name) FROM sys.objects"),
+        (.sqlserver, "SELECT name FROM sys.objects o JOIN orders (NOLOCK) ON 1 = 1"),
         (.mysql, "SET @a = (SELECT MAX(`id`) FROM `orders`)"), (.mysql, "SET STATEMENT `max_statement_time` = ? FOR UPDATE `orders` SET `a` = ?"),
     ])
     func aStatementThatReadsTheUsersTablesIsShown(driver: DriverID, text: String) {

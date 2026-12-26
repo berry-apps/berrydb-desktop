@@ -70,6 +70,7 @@ private struct SystemTables {
                 lists[depth] = false
                 continue
             default:
+                if tokens[index].kind == .punctuation(")") { lists[depth + 1] = false }
                 guard tokens[index].kind == .punctuation(","), lists[depth] == true else { continue }
             }
             var name = index + 1
@@ -77,11 +78,19 @@ private struct SystemTables {
             guard name < tokens.count else { return false }
             // The tables of a subquery are met on the way.
             if tokens[name].kind == .punctuation("(") { continue }
-            let parts = parts(at: name)
-            guard isSystem(parts) || parts.count == 1 && own.contains(parts[0]) else { return false }
+            let path = parts(at: name)
+            let end = name + path.count * 2 - 1
+            // `unnest(…)`, which is looked at as a call. On SQL Server
+            // `orders (NOLOCK)` is a table.
+            if driver != .sqlserver, !path.isEmpty, end < tokens.count, tokens[end].kind == .punctuation("(") { continue }
+            guard isSystem(path) || path.count == 1 && own.contains(path[0]) else { return false }
             tables += 1
         }
-        return tables > 0 || callsServerOnly
+        guard tables > 0 else {
+            // Such as `SELECT version()`.
+            return allCalls { Self.sessionFunctions.contains(name(at: $0) ?? "") }
+        }
+        return allCalls { isServers($0, namesOfWith: own) }
     }
 
     /// The upper-case parts of `a.b.c`.
@@ -116,27 +125,76 @@ private struct SystemTables {
         return Self.calls.contains(words[open - 1])
     }
 
-    /// `WITH a AS (`, `, b AS (`.
+    /// `WITH a AS (`, `, b (c, d) AS (`.
     private var namesOfWith: Set<String> {
         guard words.first == "WITH" else { return [] }
         return Set(tokens.indices.dropFirst().compactMap { index in
-            guard index + 1 < tokens.count, words[index + 1] == "AS" || tokens[index + 1].kind == .punctuation("("),
-                  words[index - 1] == "WITH" || words[index - 1] == "RECURSIVE" || tokens[index - 1].kind == .punctuation(",")
+            guard words[index - 1] == "WITH" || words[index - 1] == "RECURSIVE" || tokens[index - 1].kind == .punctuation(",")
             else { return nil }
-            return name(at: index)
+            var next = index + 1
+            if next < tokens.count, tokens[next].kind == .punctuation("(") {
+                let depth = tokens[next].depth
+                guard let close = tokens[next...].firstIndex(where: { $0.kind == .punctuation(")") && $0.depth == depth }) else { return nil }
+                next = close + 1
+            }
+            guard next + 1 < tokens.count, words[next] == "AS" else { return nil }
+            let isQuery = tokens[next + 1].kind == .punctuation("(") || ["NOT", "MATERIALIZED"].contains(words[next + 1])
+            return isQuery ? name(at: index) : nil
         })
     }
 
-    /// A query without a table, such as `SELECT version()`. One that calls a
-    /// function of the user is not one of these.
-    private var callsServerOnly: Bool {
-        let functions: Set = [
-            "VERSION", "CURRENT_SETTING", "SET_CONFIG", "CURRENT_DATABASE", "CURRENT_SCHEMA", "CURRENT_SCHEMAS", "DATABASE", "USER",
-            "CURRENT_USER", "CONNECTION_ID", "XACT_STATE", "DB_NAME", "DB_ID", "SUSER_SNAME", "SERVERPROPERTY", "CONVERT", "CAST", "COALESCE",
-        ]
-        return tokens.indices.allSatisfy { index in
-            guard tokens[index].kind == .punctuation("("), index > 0, tokens[index - 1].kind == .word else { return true }
-            return functions.contains(words[index - 1]) || words[index - 1].hasPrefix("PG_") || words[index - 1] == "SELECT"
+    // MARK: Calls
+
+    /// The words BerryDB puts before a parenthesis where it reads no table.
+    private static let sessionFunctions: Set<String> = [
+        "VERSION", "CURRENT_SETTING", "SET_CONFIG", "CURRENT_DATABASE", "CURRENT_SCHEMA", "CURRENT_SCHEMAS", "DATABASE", "USER",
+        "CURRENT_USER", "CURRENT_ROLE", "CONNECTION_ID", "PG_BACKEND_PID", "PG_HAS_ROLE", "ARRAY_TO_STRING", "XACT_STATE", "DB_NAME",
+        "DB_ID", "SUSER_SNAME", "SERVERPROPERTY", "HAS_PERMS_BY_NAME", "ROWCOUNT_BIG", "COL_LENGTH", "OBJECT_ID", "PARSENAME", "CONVERT",
+        "CAST", "COALESCE", "VARCHAR", "SELECT", "IN",
+    ]
+    /// Functions of PostgreSQL that it calls beside the system tables and that
+    /// `ValueMaskWords` does not have.
+    private static let catalogFunctions: Set<String> = [
+        "ACLDEFAULT", "ACLEXPLODE", "CARDINALITY", "CHR", "CLOCK_TIMESTAMP", "FORMAT_TYPE", "HAS_ANY_COLUMN_PRIVILEGE",
+        "HAS_COLUMN_PRIVILEGE", "HAS_DATABASE_PRIVILEGE", "HAS_FUNCTION_PRIVILEGE", "HAS_SCHEMA_PRIVILEGE", "HAS_SEQUENCE_PRIVILEGE",
+        "HAS_TABLE_PRIVILEGE", "HOST", "JSONB_ARRAY_ELEMENTS_TEXT", "JSONB_TYPEOF", "OBJ_DESCRIPTION", "QUOTE_IDENT", "QUOTE_LITERAL",
+        "ROW_SECURITY_ACTIVE",
+    ]
+    /// Keywords, types and built-in functions, by engine.
+    private static let knownWords: [DriverID: Set<String>] = {
+        var known: [DriverID: Set<String>] = [:]
+        for driver in [DriverID.postgres, .mysql] {
+            let words = ValueMaskWords.words(of: .sql(driver)).map { $0.uppercased() }
+            known[driver] = sessionFunctions.union(catalogFunctions).union(words)
         }
+        return known
+    }()
+
+    /// Whether `isAllowed` holds for each name with a parenthesis behind it.
+    private func allCalls(are isAllowed: (_ name: Int) -> Bool) -> Bool {
+        tokens.indices.dropFirst().allSatisfy { index in
+            guard tokens[index].kind == .punctuation("("), name(at: index - 1) != nil else { return true }
+            return isAllowed(index - 1)
+        }
+    }
+
+    /// Whether the name at `index` is no function of the user, whose time is
+    /// not the server's, and none that waits or changes something, such as
+    /// `pg_advisory_lock`, for which an application can wait long.
+    private func isServers(_ index: Int, namesOfWith own: Set<String>) -> Bool {
+        guard let called = name(at: index) else { return true }
+        if SQLReadProof.isSideEffectFunction(called), called != "SET_CONFIG" { return false }
+        guard index > 0 else { return true }
+        if index > 1, tokens[index - 1].kind == .punctuation("."), let schema = name(at: index - 2) {
+            return Self.schemas.contains(schema)
+        }
+        // The columns of an alias.
+        if ["AS", "ORDINALITY"].contains(words[index - 1]) || tokens[index - 1].kind == .punctuation(")") || own.contains(called) {
+            return true
+        }
+        // A function of the user has its schema in front on SQL Server
+        // (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-function-transact-sql).
+        guard driver != .sqlserver, !called.hasPrefix("PG_") else { return true }
+        return Self.knownWords[driver]?.contains(called) == true
     }
 }
