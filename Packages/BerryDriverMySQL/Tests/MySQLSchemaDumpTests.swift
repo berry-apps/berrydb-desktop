@@ -60,6 +60,13 @@ struct MySQLSchemaDumpTests {
         #expect(MySQLIntrospector.selected("`n`", type: "int") == "`n`")
     }
 
+    @Test func aTableIsExportedInUTC() {
+        let whole = MySQLIntrospector.wholeTable(["`id`", MySQLIntrospector.selected("`at`", type: "timestamp")])
+        #expect(whole.columns.hasPrefix("`id`, IF(@@SESSION.time_zone"))
+        #expect(whole.opening.last == "SET SESSION time_zone = '+00:00';")
+        #expect(whole.closing.first == "SET SESSION time_zone = @berry_time_zone;")
+    }
+
     /// A zero date is no time, and what is in a comment is no default.
     @Test(arguments: [
         ("`at` timestamp NOT NULL DEFAULT '2020-01-01 10:00:00'", "2020-01-01 10:00:00"),

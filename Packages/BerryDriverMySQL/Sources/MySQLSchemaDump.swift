@@ -93,11 +93,24 @@ extension MySQLIntrospector: SchemaDumping {
         guard let timestamps, timestamps > 0 else { return rules }
         let zones = try await connection.queryAll("SELECT @@SESSION.time_zone, @@system_time_zone").first
         (rules.opening, rules.closing) = Self.zoneLines(session: zones?.text(0) ?? "", system: zones?.text(1) ?? "")
+        rules.wholeTable = Self.wholeTable(found.selected)
+        let object = SchemaObject(kind: .table, name: table.name, database: schema)
+        if let printed = try? await ddl(of: object), !Self.zonedDefaults(in: printed).isEmpty {
+            rules.wholeTable?.createTable = try await withDefaultsInUTC(printed)
+        }
         return rules
     }
 
-    /// An export has the TIMESTAMP values of a table as the session that
-    /// reads them gets them, so it names the time zone of that session.
+    /// The table read again for an export, in UTC as in a backup: an hour
+    /// that comes twice stays two, and a server without tables of time zones
+    /// takes an offset.
+    static func wholeTable(_ columns: [String]) -> TableInsertRules.WholeTable {
+        let lines = zoneLines(session: utc, system: "")
+        return .init(columns: columns.joined(separator: ", "), opening: lines.opening, closing: lines.closing)
+    }
+
+    /// Rows that are in a grid have their TIMESTAMP values as the session that
+    /// read them got them, so an export of these names its time zone.
     /// `system` is only an abbreviation such as `CST`, which no server takes
     /// and which stands for several time zones, so there a comment has to do.
     static func zoneLines(session: String, system: String) -> (opening: [String], closing: [String]) {

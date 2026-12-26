@@ -473,6 +473,42 @@ struct BackupRoundTripServerTests {
         }
     }
 
+    /// The rows of a table tab that are read again for an SQL file, with the
+    /// definition of the table.
+    @Test(arguments: TestServer.mysqlFamily)
+    func anSQLExportKeepsTheMoments(server: TestServer) async throws {
+        try await BackupRoundTrip.run(.mysql, server, setup: Self.moments, copy: { source, target in
+            try await Self.useOtherZones(source, target)
+            let table = TableRef(name: "moments")
+            let rules = try await SchemaCatalog(session: source).insertRules(for: table)
+            let whole = try #require(rules.wholeTable)
+            let createTable = try #require(whole.createTable)
+            let format = ExportFormat.sqlInsert(
+                table: table, dialect: source.dialect, ddlHeader: createTable + ";",
+                rules: TableInsertRules(opening: whole.opening, closing: whole.closing)
+            )
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-export-\(UUID().uuidString).sql")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try Data().write(to: file)
+            let handle = try FileHandle(forWritingTo: file)
+            let rows = QueryService.execute("SELECT \(whole.columns) FROM moments", on: source, autoLimit: nil, recordHistory: false)
+            _ = try await ExportEngine.export(stream: rows, to: handle, format: format)
+            try handle.close()
+            // An export sets no mode, and the default one refuses a zero date.
+            _ = try await BackupRoundTrip.rows("SET SESSION sql_mode = ''", on: target)
+            let report = try await SQLScriptRunner.run(file, on: target, options: .restore(on: target))
+            #expect(report.isComplete, "\(report)")
+            return try String(contentsOf: file, encoding: .utf8)
+        }) { trip in
+            try await trip.source("INSERT INTO moments (id) VALUES (5)")
+            try await trip.target("INSERT INTO moments (id) VALUES (5)")
+            try await trip.expectSameRows([
+                "SELECT id, UNIX_TIMESTAMP(at), UNIX_TIMESTAMP(since), CAST(wall AS CHAR) FROM moments ORDER BY id",
+            ])
+            #expect(try await trip.target("SELECT @@SESSION.time_zone") == [[.text("-05:00")]])
+        }
+    }
+
     /// Read as version 1.2.2 wrote it, which marks no end of a body.
     @Test(arguments: TestServer.mysqlFamily)
     func aMySQLBackupOfAnEarlierVersionComesBack(server: TestServer) async throws {
