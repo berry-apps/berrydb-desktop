@@ -483,7 +483,7 @@ struct ValueMaskTests {
             "INSERT INTO people (id, name) VALUES (5, ?)", "INSERT INTO people VALEUS (?, 5)", "SELCT id FORM people WEHRE name = ? LIMIT 5",
             "UPDATE people SET name = ? WHERE id IN (?, ?)", "INSERT INTO people VALUES (§, 5)", "SELECT 'a' ? FROM people",
         ]
-        checkWords(statements, ["'§'", "'x § y'", "'§''s'", "N'§'"] + (driver == .mysql ? ["\"§\""] : []), .sql(driver))
+        checkWords(statements, ["'§'", "'x § y'", "'§''s'", "N'§'", "‘§’", "“§”"] + (driver == .mysql ? ["\"§\""] : []), .sql(driver))
     }
 
     @Test func aValueThatIsAWordIsMaskedInAScriptToo() {
@@ -491,7 +491,7 @@ struct ValueMaskTests {
             "db.people.insertOne({ id: 5, name: ? })", "db.people.fnd({ name: ? }, 5", "{\"index\": \"people\", \"query\": {\"term\": {\"name\": ?}}}",
             "{\"filter\": [{\"name\": [?, ?, {\"id\": ?}]}]}",
         ]
-        checkWords(statements, ["\"§\"", "\"$§\"", "'§'", "`§ x`", "/§/i"], .script)
+        checkWords(statements, ["\"§\"", "\"$§\"", "'§'", "`§ x`", "/§/i", "‘§’", "“§”"], .script)
     }
 
     // MARK: Any value
