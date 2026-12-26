@@ -174,6 +174,11 @@ struct PostgresConformanceTests {
         try await harness.exec(conn, ["DROP TABLE \(name)"])
     }
 
+    /// A session reports the rows it inserted at most once a second
+    /// (https://www.postgresql.org/docs/current/monitoring-stats.html). A
+    /// report after the ANALYZE would be added to what that has counted.
+    private static let flushCounters = "SELECT pg_stat_force_next_flush()"
+
     /// The parent holds no rows. Its numbers are those of the partitions, and
     /// of the partitions of these.
     @Test func thePartitionsOfATableAreCountedTogether() async throws {
@@ -191,6 +196,7 @@ struct PostgresConformanceTests {
                 "CREATE TABLE \(name)_b PARTITION OF \(name) FOR VALUES FROM (100) TO (200) PARTITION BY RANGE (id)",
                 "CREATE TABLE \(name)_b1 PARTITION OF \(name)_b FOR VALUES FROM (100) TO (150)",
                 "INSERT INTO \(name) SELECT i, 'row ' || i FROM generate_series(1, 120) i",
+                Self.flushCounters,
                 "ANALYZE \(name)_a",
                 "ANALYZE \(name)_b1",
             ])
@@ -225,6 +231,7 @@ struct PostgresConformanceTests {
                 "CREATE TABLE \(name)_child () INHERITS (\(name))",
                 "INSERT INTO \(name) VALUES (1)",
                 "INSERT INTO \(name)_child VALUES (2), (3)",
+                Self.flushCounters,
                 "ANALYZE \(name)",
                 "ANALYZE \(name)_child",
             ])
