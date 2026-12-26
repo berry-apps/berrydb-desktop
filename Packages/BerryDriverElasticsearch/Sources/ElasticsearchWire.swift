@@ -88,8 +88,10 @@ enum ElasticsearchWire {
             }
         }
         let kept = names("includes"), leftOut = names("excludes")
-        return (kept.isEmpty ? [] : [.fieldsNotKept(kept, areTheOnlyOnesKept: true)])
-            + (leftOut.isEmpty ? [] : [.fieldsNotKept(leftOut, areTheOnlyOnesKept: false)])
+        var gaps: [RefusedSetting] = []
+        if !kept.isEmpty { gaps.append(.fieldsNotKept(kept, areTheOnlyOnesKept: true)) }
+        if !leftOut.isEmpty { gaps.append(.fieldsNotKept(leftOut, areTheOnlyOnesKept: false)) }
+        return gaps
     }
 
     static func lateSettings(of definition: BerryDocument) -> RefusedSetting.Settings {

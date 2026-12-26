@@ -242,8 +242,9 @@ struct ElasticsearchHTTPClient: Sendable {
     /// From 9.2 on a search leaves vectors out of `_source` unless it is told
     /// not to
     /// (https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/dense-vector).
-    /// An earlier server refuses to be told, so the first page is then asked
-    /// for again without that.
+    /// An earlier server refuses to be told with a 400, and the first page is
+    /// then asked for again without that. After any other failure that would
+    /// give documents that lack their vectors without a word.
     func scroll(
         index: String, query: BerryDocument, pageToken: String?, size: Int, withVectors: Bool = false
     ) async throws -> ElasticsearchScrollPage {
@@ -269,7 +270,7 @@ struct ElasticsearchHTTPClient: Sendable {
         let json: [String: Any]
         do {
             json = try await send(request(method: "POST", path: "_search", jsonBody: body), .reads)
-        } catch DataSourceError.queryFailed(_) where asksForVectors && pageToken == nil {
+        } catch DataSourceError.queryFailed(let message) where asksForVectors && pageToken == nil && message.hasPrefix("HTTP 400") {
             asksForVectors = false
             body["_source"] = nil
             json = try await send(request(method: "POST", path: "_search", jsonBody: body), .reads)

@@ -1,4 +1,6 @@
 import BerryDataSourceKit
+import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -57,6 +59,29 @@ struct QdrantWireTests {
         func definition(_ params: [String: Any]) -> BerryDocument { QdrantWire.definition(fromInfoJSON: ["config": ["params": params]]) }
         #expect(QdrantWire.hasShardKeys(definition(["sharding_method": "custom", "shard_number": 1])))
         #expect(!QdrantWire.hasShardKeys(definition(["sharding_method": "auto"])) && !QdrantWire.hasShardKeys(definition([:])))
+    }
+
+    /// An alias that another collection has by now stays there. Points do not
+    /// say to which shard they belong, so the copy has no shard keys.
+    @Test func aCollectionIsMadeWithItsFreeAliases() async throws {
+        let server = try LoopbackHTTPStub { request in
+            guard request.line.hasPrefix("GET /aliases") else { return .answer(#"{"result":true}"#) }
+            return .answer(#"{"result":{"aliases":[{"alias_name":"live","collection_name":"newer"}]}}"#)
+        }
+        defer { server.stop() }
+        let connection = try QdrantConnection(config: ConnectionConfig(
+            driver: .qdrant, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable
+        ))
+        let definition = BerryDocument(jsonObject: [
+            "vectors": ["size": 2, "distance": "Dot"], "sharding_method": "custom", "aliases": ["live", "old"],
+        ])
+        let refused = try await within { try await connection.create("docs", from: definition) }
+        #expect(refused == [.shardKeysOfPoints, .aliasInUse("live", by: "newer")])
+        #expect(try await within { try await connection.gaps(of: "docs", definition: definition) } == [.shardKeysOfPoints])
+        let creation = try #require(server.requests.first { $0.line.hasPrefix("PUT /collections/docs") })
+        #expect(!String(decoding: creation.body, as: UTF8.self).contains("sharding_method"))
+        let aliases = server.requests.filter { $0.line.hasPrefix("POST /collections/aliases") }
+        #expect(aliases.count == 1 && String(decoding: aliases[0].body, as: UTF8.self).contains(#""alias_name":"old""#))
     }
 
     @Test func berryDocumentFromPointIDRoundTrips() {
