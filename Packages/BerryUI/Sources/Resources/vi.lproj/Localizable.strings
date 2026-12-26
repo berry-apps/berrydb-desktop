@@ -2998,7 +2998,7 @@
 "Statements that only read the server's own tables, change a setting or ask for a plan. BerryDB sends such statements in the background, and so do other tools." = "Các câu lệnh chỉ đọc bảng của chính máy chủ, đổi một thiết lập hoặc hỏi kế hoạch. BerryDB gửi những câu lệnh như vậy ở chế độ nền, các công cụ khác cũng vậy.";
 "This list is from %@. It could not be read again: %@" = "Danh sách này đọc lúc %@. Không đọc lại được: %@";
 "This list is not complete: your login lacks %@, so the server leaves out the statements of others." = "Danh sách này không đầy đủ: tài khoản thiếu quyền %@ nên máy chủ bỏ qua câu lệnh của người khác.";
-"The %@ is read-only now, so the latest runs are not in this list." = "%@ hiện chỉ cho đọc, nên những lần chạy gần nhất không có trong danh sách này.";
+"The %@ is read-only now, so the latest runs are not in this list. It may be full. An administrator can give it more space." = "%@ hiện chỉ cho đọc, nên những lần chạy gần nhất không có trong danh sách này. Có thể nó đã đầy. Quản trị viên có thể tăng dung lượng cho nó.";
 "Read More" = "Đọc thêm";
 "No statement matches" = "Không có câu lệnh nào khớp";
 "Only the %lld statements read so far are searched." = "Chỉ tìm trong %lld câu lệnh đã đọc.";

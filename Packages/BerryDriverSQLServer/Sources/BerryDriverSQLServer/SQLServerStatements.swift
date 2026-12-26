@@ -33,13 +33,15 @@ extension SQLServerDialect {
     /// SQL Server 2022 split the permission
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-query-store-query-transact-sql#permissions);
     /// an earlier one answers NULL for the name it does not know. The options
-    /// can be read without it.
+    /// can be read without it. State 4 records the runs of secondary replicas
+    /// too
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-database-query-store-options-transact-sql).
     private static func statementCheck(in database: String) -> String {
         let dialect = SQLServerDialect()
         let name = dialect.stringLiteral(database), views = dialect.quoteIdentifier(database) + ".sys"
         return """
             SELECT CASE WHEN \(name) IN ('master', 'tempdb') THEN 'system_database' WHEN p.view_needs IS NOT NULL THEN 'needs_privilege'
-                        WHEN o.actual_state = 2 THEN 'recording' WHEN o.actual_state = 1 THEN 'paused' ELSE 'off' END AS state,
+                        WHEN o.actual_state IN (2, 4) THEN 'recording' WHEN o.actual_state = 1 THEN 'paused' ELSE 'off' END AS state,
                    COALESCE((SELECT name FROM \(views).database_principals WHERE sid = SUSER_SID()), SUSER_SNAME()) AS login, p.view_needs
             FROM (SELECT CASE WHEN 1 IN (n.new, n.old) THEN NULL WHEN n.new IS NULL THEN 'VIEW DATABASE STATE'
                               ELSE 'VIEW DATABASE PERFORMANCE STATE' END AS view_needs

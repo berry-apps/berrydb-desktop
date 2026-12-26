@@ -2998,7 +2998,7 @@
 "Statements that only read the server's own tables, change a setting or ask for a plan. BerryDB sends such statements in the background, and so do other tools." = "Statements that only read the server's own tables, change a setting or ask for a plan. BerryDB sends such statements in the background, and so do other tools.";
 "This list is from %@. It could not be read again: %@" = "This list is from %@. It could not be read again: %@";
 "This list is not complete: your login lacks %@, so the server leaves out the statements of others." = "This list is not complete: your login lacks %@, so the server leaves out the statements of others.";
-"The %@ is read-only now, so the latest runs are not in this list." = "The %@ is read-only now, so the latest runs are not in this list.";
+"The %@ is read-only now, so the latest runs are not in this list. It may be full. An administrator can give it more space." = "The %@ is read-only now, so the latest runs are not in this list. It may be full. An administrator can give it more space.";
 "Read More" = "Read More";
 "No statement matches" = "No statement matches";
 "Only the %lld statements read so far are searched." = "Only the %lld statements read so far are searched.";
