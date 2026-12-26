@@ -242,12 +242,10 @@ struct CellInputTests {
     @Test func aTimestampOfMySQLIsEnteredAsItIsShown() throws {
         let shown = "2024-01-02T03:04:05.123Z"
         let bySession = ColumnInput(catalogType: "timestamp(3)", driver: .mysql, isNullable: true)
-        #expect(bySession.isShownByTheSession)
         #expect(bySession.input.edited(shown) == shown)
         #expect(try bySession.entered("2024-01-02 03:04") == "2024-01-02T03:04:00")
 
         let inUTC = bySession.shownInUTC
-        #expect(!inUTC.isShownByTheSession)
         #expect(inUTC.input.edited(shown) == "2024-01-02T03:04:05.123")
         #expect(try inUTC.entered("2024-01-02 03:04") == "2024-01-02T03:04:00+00:00")
         #expect(try inUTC.entered("0000-00-00 00:00:00") == "0000-00-00T00:00:00")
@@ -256,7 +254,7 @@ struct CellInputTests {
         }
 
         let other = ColumnInput(catalogType: "datetime", driver: .mysql, isNullable: true)
-        #expect(!other.isShownByTheSession && other.shownInUTC == other)
+        #expect(other.shownInUTC == other)
     }
 }
 

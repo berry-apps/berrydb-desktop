@@ -25,6 +25,10 @@ public struct QueryStats: Sendable {
     /// can change it (`DatabaseSwitching`). Nil when it has none, when it is
     /// not known, and when the statement itself changed it.
     public var database: String?
+    /// Whether the values of a MySQL `TIMESTAMP` are moments, shown in UTC,
+    /// and not times as the server sent them. With the statistics and not
+    /// with the columns, since an empty result has none of these.
+    public var showsTimestampsInUTC = false
 
     public init(
         rowsAffected: Int64?, duration: Duration, resume: PageCursor? = nil, consumedCapacity: Double? = nil,

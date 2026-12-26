@@ -348,14 +348,10 @@ public struct ColumnInput: Equatable, Sendable {
         isJSONStoredAnew = isChecked && (name == "jsonb" || (name == "json" && driver != .postgres))
     }
 
-    /// Whether the values say if they are shown in UTC: those of MySQL's
-    /// `TIMESTAMP` are when the driver knows the time zone of the session.
-    public var isShownByTheSession: Bool {
-        if case .temporal(let column) = input { column.clock == .connection } else { false }
-    }
-
-    /// The same column where its values are shown in UTC. A time that is
-    /// entered without a zone is one in UTC as well then.
+    /// The same column where MySQL's `TIMESTAMP` is shown in UTC, which it is
+    /// when the driver knows the time zone of the session
+    /// (`QueryStats.showsTimestampsInUTC`). A time that is entered without a
+    /// zone is one in UTC as well then.
     public var shownInUTC: ColumnInput {
         var shown = self
         shown.input = input.shownInUTC

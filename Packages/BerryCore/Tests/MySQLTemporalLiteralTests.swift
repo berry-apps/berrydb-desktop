@@ -26,6 +26,15 @@ struct MySQLTemporalLiteralTests {
         _ = try await MySQLBackslash.rows("SELECT 1", on: session)
     }
 
+    /// What an empty result says of the times it would have.
+    private static func tellsMoments(_ sql: String, on session: Session) async throws -> Bool {
+        var tells = false
+        for try await event in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {
+            if case .complete(let stats) = event { tells = stats.showsTimestampsInUTC }
+        }
+        return tells
+    }
+
     /// The question for the zone does not run between two statements of the
     /// user, and the session of a region has none.
     @Test(arguments: TestServer.mysqlFamily)
@@ -47,10 +56,12 @@ struct MySQLTemporalLiteralTests {
             let select = "SELECT at FROM `\(name)` LIMIT 1"
             let known = try await MySQLBackslash.rows(select, on: session)
             #expect(known.first?.first?.displayString == "2024-03-04T03:00:00.000Z", "\(server.label)")
+            #expect(try await Self.tellsMoments("\(select) OFFSET 9", on: session), "\(server.label)")
             _ = try await MySQLBackslash.rows("SET time_zone = 'Asia/Ho_Chi_Minh'", on: session)
             for _ in 1...2 {
                 let sent = try await MySQLBackslash.rows(select, on: session)
                 #expect(sent.first?.first?.displayString == "2024-03-04T10:00:00.000", "\(server.label)")
+                #expect(try await !Self.tellsMoments("\(select) OFFSET 9", on: session), "\(server.label)")
             }
         } catch {
             failure = error

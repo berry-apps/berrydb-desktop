@@ -843,6 +843,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                 bounded(statement), binds: Self.binds(for: parameters), zone: zone, owner: statementTurn, clock: clock,
                 started: started, into: writer
             )
+            stats.showsTimestampsInUTC = zone != nil
             if lead == "EXPLAIN", statement.uppercased().contains("ANALYZE") { try await requireWholeRun(of: statementTurn) }
             await cancelBox.ended(by: statementTurn)
             holdsTransaction = TransactionDialect.mysql.boundary(statement).map { $0 == .opens } ?? holdsTransaction
@@ -2073,10 +2074,11 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
             let sql = Self.statement(statement, form: form, timeout: timeout, groupConcatMaxLength: nil)
             let zone = zoneOfRows(in: statement)
             forgetZone(before: statement)
-            let stats = try await stream(
+            var stats = try await stream(
                 sql, binds: Self.binds(for: parameters), zone: zone, owner: statementTurn, clock: clock, started: started,
                 into: writer
             )
+            stats.showsTimestampsInUTC = zone != nil
             // Before COMMIT, which a KILL on its way could end.
             await cancelBox.ended(by: statementTurn)
             _ = try? await connection.simpleQuery("COMMIT").get()

@@ -131,7 +131,7 @@ struct CellTarget: Identifiable {
             value = .null
         }
         let meta = buffer.columns[column]
-        if case .timestamp = value, let text = value.displayString, let input = staging?.input(of: meta, row: row)?.input {
+        if case .timestamp = value, let text = value.displayString, let input = staging?.input(of: meta)?.input {
             value = .text(input.edited(text))
         }
         return CellTarget(

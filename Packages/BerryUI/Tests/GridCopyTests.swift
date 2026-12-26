@@ -1,6 +1,7 @@
 import AppKit
 import BerryCore
 import BerryDriverKit
+import BerryDriverMySQL
 import Testing
 
 @testable import BerryUI
@@ -56,11 +57,15 @@ struct GridCopyTests {
         let types = [("id", "integer"), ("at", "timestamp(3)"), ("day", "datetime(3)"), ("mood", "enum('sad','ok')"), ("note", "text")]
         let source = ResultBuffer()
         let time = Date(timeIntervalSince1970: 1_704_164_645.125)
+        var stats = QueryStats(rowsAffected: nil, duration: .zero)
+        stats.showsTimestampsInUTC = true
+        let inUTC = stats
         source.consume(AsyncThrowingStream { continuation in
             continuation.yield(.columns(types.map { ColumnMeta(name: $0.0, declaredType: "") }))
             continuation.yield(.rows([[
                 .int(1), .timestamp(time, hasTimezone: true), .timestamp(time, hasTimezone: false), .text("ok"), .text("a\t=b"),
             ]]))
+            continuation.yield(.complete(inUTC))
             continuation.finish()
         })
         await source.waitUntilFinished()
@@ -149,44 +154,49 @@ struct GridCopyTests {
     }
 
     /// A `TIMESTAMP` of MySQL is shown in UTC, or as the server sent it where
-    /// its zone is not known. What is typed, pasted and copied follows the
-    /// cell, or the column for a new row.
+    /// its zone is not known. What is typed and pasted without a zone follows
+    /// that, also where no row has a value.
     @Test func aTimestampIsEnteredInTheZoneItIsShownIn() async throws {
         let time = Date(timeIntervalSince1970: 1_704_164_645)
         let input = ColumnInput(catalogType: "timestamp", driver: .mysql, isNullable: true)
-        func grid(_ values: [BerryValue]) async -> (GridEditStaging, ResultBuffer) {
+        func grid(_ rows: [[BerryValue]], inUTC: Bool) async -> (GridEditStaging, ResultBuffer) {
             let buffer = ResultBuffer(), staging = GridEditStaging()
+            var stats = QueryStats(rowsAffected: nil, duration: .zero)
+            stats.showsTimestampsInUTC = inUTC
+            let end = stats
+            let columns = [ColumnMeta(name: "id", declaredType: ""), ColumnMeta(name: "at", declaredType: "")]
             buffer.consume(AsyncThrowingStream { continuation in
-                continuation.yield(.columns([ColumnMeta(name: "id", declaredType: ""), ColumnMeta(name: "at", declaredType: "")]))
-                continuation.yield(.rows(values.enumerated().map { [.int(Int64($0.offset)), $0.element] }))
+                if !rows.isEmpty {
+                    continuation.yield(.columns(columns))
+                    continuation.yield(.rows(rows))
+                }
+                continuation.yield(.complete(end))
                 continuation.finish()
             })
             await buffer.waitUntilFinished()
+            buffer.seedColumnsIfEmpty(columns)
             staging.open(ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"]), pkColumns: ["id"], inputs: ["at": input], buffer: buffer)
             return (staging, buffer)
         }
 
-        let (mixed, rows) = await grid([.timestamp(time, hasTimezone: false), .timestamp(time, hasTimezone: true), .null])
-        for (row, sent) in ["2024-05-06T07:08:00", "2024-05-06T07:08:00+00:00", "2024-05-06T07:08:00+00:00"].enumerated() {
-            mixed.stageEdit(row: row, column: 1, text: "2024-05-06 07:08")
-            #expect(mixed.editError == nil)
-            #expect(mixed.displayValue(row: row, column: 1) == .text(sent), "\(row)")
-        }
-        // The text that is opened for editing is no edit.
-        let opened = try #require(CellTarget.from(buffer: rows, row: 1, column: 1, in: mixed))
-        #expect(opened.value == .text("2024-01-02T03:04:05.000"))
-        mixed.pasteRows("9\t2024-05-06 07:08")
-        #expect(mixed.newRows.last?.cells.last == .value(.text("2024-05-06T07:08:00+00:00")))
-        // In a copy each row says which one it is.
-        let text = try #require(GridCopy.text(format: .csv, buffer: rows, rowIndexes: [0, 1], tableRef: nil, dialect: nil))
-        mixed.pasteRows(text, removingFormulaProtection: true)
-        #expect(mixed.newRows.suffix(2).map { $0.cells[1] } == [
-            .value(.text("2024-01-02T03:04:05")), .value(.text("2024-01-02T03:04:05+00:00")),
-        ])
+        for (inUTC, sent) in [(true, "2024-05-06T07:08:00+00:00"), (false, "2024-05-06T07:08:00")] {
+            let (staging, buffer) = await grid([[.int(1), .timestamp(time, hasTimezone: inUTC)], [.int(2), .null]], inUTC: inUTC)
+            for row in 0...1 {
+                staging.stageEdit(row: row, column: 1, text: "2024-05-06 07:08")
+                #expect(staging.editError == nil)
+                #expect(staging.displayValue(row: row, column: 1) == .text(sent), "\(inUTC) \(row)")
+            }
+            // The text that is opened for editing is no edit.
+            let opened = try #require(CellTarget.from(buffer: buffer, row: 0, column: 1, in: staging))
+            #expect(opened.value == .text("2024-01-02T03:04:05.000"))
 
-        let (unknown, sent) = await grid([.timestamp(time, hasTimezone: false), .null])
-        withExtendedLifetime(sent) { unknown.stageEdit(row: 1, column: 1, text: "2024-05-06 07:08") }
-        #expect(unknown.displayValue(row: 1, column: 1) == .text("2024-05-06T07:08:00"))
+            let (empty, none) = await grid([], inUTC: inUTC)
+            empty.pasteRows("9\t2024-05-06 07:08")
+            #expect(empty.newRows.last?.cells.last == .value(.text(sent)), "\(inUTC)")
+            let typed = FilterBuilder.Condition(column: "at", op: .greater, value: "2024-05-06 07:08")
+            let filter = FilterBuilder.whereClause([typed], dialect: MySQLDialect(), inputs: empty.inputs(of: none.columns))
+            #expect(filter.contains("CONVERT_TZ") == inUTC, "\(filter)")
+        }
     }
 
     /// Rows with a binary value longer than the grid shows are staged with

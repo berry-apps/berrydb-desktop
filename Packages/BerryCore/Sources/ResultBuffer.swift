@@ -312,13 +312,15 @@ public final class ResultBuffer {
         rows.append(contentsOf: withoutSavedRows(newRows))
         // Totals of every row shown, since the status line describes those.
         let capacities = [stats?.consumedCapacity, newStats?.consumedCapacity].compactMap { $0 }
-        stats = QueryStats(
+        var total = QueryStats(
             rowsAffected: stats?.rowsAffected,
             duration: (stats?.duration ?? .zero) + (newStats?.duration ?? .zero),
             resume: newStats?.resume,
             consumedCapacity: capacities.isEmpty ? nil : capacities.reduce(0, +),
             database: newStats?.database
         )
+        total.showsTimestampsInUTC = stats?.showsTimestampsInUTC == true && newStats?.showsTimestampsInUTC == true
+        stats = total
     }
 
     /// Stops the statement and waits for the server to say how it ended, at
@@ -414,9 +416,11 @@ extension QueryStats {
     /// A cursor stands after every row that was sent, so loading more from it
     /// would skip the rows that were left out.
     fileprivate func withoutResume() -> QueryStats {
-        QueryStats(
+        var stats = QueryStats(
             rowsAffected: rowsAffected, duration: duration, consumedCapacity: consumedCapacity, database: database
         )
+        stats.showsTimestampsInUTC = showsTimestampsInUTC
+        return stats
     }
 }
 
