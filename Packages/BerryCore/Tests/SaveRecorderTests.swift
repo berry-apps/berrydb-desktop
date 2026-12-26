@@ -130,6 +130,19 @@ struct SaveRecorderTests {
         #expect(undo.changes.count == (expected == nil ? 1 : 0))
     }
 
+    @Test func anUnknownActionCountsAsOneThatChangesRows() {
+        func facts(_ action: ForeignKeyAction?) -> UndoFacts {
+            UndoFacts(table: Self.table, keys: [ForeignKeyConstraint(
+                source: TableRef(name: "child"), target: Self.table, ordinal: 0, pairs: [.init(column: "t_id", referencedColumn: "id")],
+                onDelete: .noAction, onUpdate: action, isEnforced: true, isValidated: true
+            )])
+        }
+        #expect(facts(nil).obstacle(toChanging: ["ID"]) == .effectsUnknown)
+        #expect(facts(nil).obstacle(toChanging: ["name"]) == nil)
+        #expect(facts(.setNull).obstacle(toChanging: ["id"]) == .changedOtherTables(["child"]))
+        #expect(facts(.cascade).obstacle(toChanging: ["id"]) == nil)
+    }
+
     /// A session of MySQL whose time zone is `zone`, over a table with the
     /// edited row 2 and without the deleted row 1.
     private static func mysql(in zone: String) -> Session {

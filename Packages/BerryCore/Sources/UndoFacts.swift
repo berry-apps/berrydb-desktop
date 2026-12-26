@@ -55,15 +55,18 @@ public struct UndoFacts: Sendable {
         return schema == other
     }
 
-    /// The tables whose references a change of `columns` sets to NULL or a
-    /// default. One that follows the change follows it back too.
-    func keysChanged(by columns: [String]) -> [String] {
+    /// What a change of `columns` does to the rows that refer to them. Set to
+    /// NULL or a default, they are not found again; one that follows the
+    /// change follows it back too. MariaDB does not say the action to an
+    /// account that may only read the other table.
+    func obstacle(toChanging columns: [String]) -> LastSave.Obstacle? {
         let changed = Set(columns.map { $0.lowercased() })
         let hit = incoming.filter { key in
-            guard key.onUpdate == .setNull || key.onUpdate == .setDefault else { return false }
-            return key.pairs.contains { pair in pair.referencedColumn.map { changed.contains($0.lowercased()) } ?? true }
+            key.pairs.contains { pair in pair.referencedColumn.map { changed.contains($0.lowercased()) } ?? true }
         }
-        return hit.map(\.source.name).withoutRepeats
+        let names = hit.filter { $0.onUpdate == .setNull || $0.onUpdate == .setDefault }.map(\.source.name).withoutRepeats
+        if !names.isEmpty { return .changedOtherTables(names) }
+        return hit.contains { $0.onUpdate == nil } ? .effectsUnknown : nil
     }
 
     /// The tables with rows that refer to each of `rows`, for those that have

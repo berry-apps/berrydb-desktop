@@ -93,8 +93,10 @@ extension LastSave {
             case .changed:
                 returning[index] = earlier
                 // Of a foreign key that is newer than the save.
-                let names = facts.keysChanged(by: earlier.columns)
-                if !names.isEmpty { rows[index].obstacle = .isReferenced(names) }
+                switch facts.obstacle(toChanging: earlier.columns) {
+                case .changedOtherTables(let names): rows[index].obstacle = .isReferenced(names)
+                case let other: rows[index].obstacle = other
+                }
             }
         }
         for (index, names) in try await facts.referring(to: added, thatFollow: false, on: session) {

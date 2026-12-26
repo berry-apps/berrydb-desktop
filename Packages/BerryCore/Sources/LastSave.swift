@@ -288,9 +288,8 @@ public actor SaveRecorder: SaveObserver {
             row.obstacle = .effectsUnknown
             return row
         }
-        let names = facts.keysChanged(by: cells.map(\.column))
-        let inexact = unwritable(row.cells, in: changes, on: session) ?? indistinct(row.cells, in: changes, on: session)
-        row.obstacle = names.isEmpty ? inexact : .changedOtherTables(names)
+        row.obstacle = facts.obstacle(toChanging: cells.map(\.column))
+            ?? unwritable(row.cells, in: changes, on: session) ?? indistinct(row.cells, in: changes, on: session)
         return row
     }
 
