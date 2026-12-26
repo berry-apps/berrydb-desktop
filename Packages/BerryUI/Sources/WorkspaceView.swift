@@ -2536,7 +2536,7 @@ public struct WorkspaceView: View {
             if case .tool = tab {} else {
                 Button(L("Move to New Window")) {
                     viewModel.detachTab(tab.id)
-                    openWindow(id: "detached-tab", value: tab.id)
+                    openWindow(id: "detached-tab", value: viewModel.windowID(of: tab.id))
                 }
                 Divider()
             }

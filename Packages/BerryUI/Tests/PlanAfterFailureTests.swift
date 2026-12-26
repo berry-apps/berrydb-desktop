@@ -382,6 +382,57 @@ struct PlanAfterFailureTests {
         vm.disconnect()
     }
 
+    /// The last diagram lists what is still planned, so it keeps its window
+    /// under the new name of its table, also beside a table that takes the
+    /// old one.
+    @Test(arguments: [false, true])
+    func theWindowOfADiagramKeepsTheRestOfThePlan(takesName: Bool) async throws {
+        let (first, second, third) = (Server.table("a", ["x"]), Server.table("b", ["y"]), Server.table("d"))
+        let (moved, taken) = (Server.table("c", ["x"]), Server.table("a", ["y"]))
+        let steps = takesName ? [[first, second, third], [moved, second, third], [moved, taken, third]] : [[first, third], [moved, third]]
+        let vm = try await Server(steps, failure: .init(statement: steps.count)).workspace()
+        var windows: [String] = []
+        for name in takesName ? ["a", "b"] : ["a"] {
+            vm.openDiagram(.table(object(name)))
+            windows.append(try #require(vm.activeTabID))
+        }
+        let shown = vm.tabs
+        for window in windows { vm.detachTab(window) }
+        let edits = try await plan(for: takesName ? ["a", "b", "d"] : ["a", "d"], in: vm)
+        edits.change { edited, _ in
+            edited.tables[0].name = "c"
+            if takesName { edited.tables[1].name = "a" }
+            edited.tables[edited.tables.count - 1].columns.append(ColumnDesign(name: "z", type: "integer"))
+        }
+        let review = try await run(edits, in: vm)
+
+        #expect(review.isPartlyApplied)
+        #expect(edits.tables.map(\.name) == ["d"])
+        #expect(vm.plannedSchema(in: nil) === edits)
+        let now = (takesName ? ["c", "a"] : ["c"]).map { WorkspaceTab.diagramID(of: .table(object($0))) }
+        #expect(vm.tabs.map(\.id) == now)
+        #expect(vm.detachedTabIDs == Set(now) && vm.groups.isEmpty)
+        #expect(windows.map { vm.tabID(ofWindow: $0) } == now)
+        #expect(now.map { vm.windowID(of: $0) } == windows)
+        for (tab, earlier) in zip(vm.tabs, shown) {
+            guard case .diagram(let state) = tab, case .diagram(let known) = earlier else { Issue.record("no diagram"); return }
+            #expect(state === known)
+        }
+
+        // The window of the first diagram has the ID that a new one of `a`
+        // would get.
+        if !takesName {
+            vm.openDiagram(.table(object("a")))
+            let window = vm.windowID(of: windows[0])
+            #expect(window != windows[0] && vm.tabID(ofWindow: window) == windows[0])
+        }
+        for tab in now { vm.closeDetachedTab(tab) }
+        // The plan goes with the last diagram, and not before.
+        #expect(edits.hasEdits == !takesName)
+        #expect(windows.map { vm.tabID(ofWindow: $0) } == windows)
+        vm.disconnect()
+    }
+
     /// And for the designers, where a part of the plan is left.
     @Test func theDesignerOfARemovedTableDoesNotStandForAnother() async throws {
         let (gone, other, third) = (Server.table("a", ["x"]), Server.table("b", ["y"]), Server.table("c", ["a_id"]))

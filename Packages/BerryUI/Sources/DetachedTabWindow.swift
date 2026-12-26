@@ -21,6 +21,8 @@ public struct DetachedTabWindow: View {
     /// The smallest content of the window. Every tab has to fit it.
     static let minimumSize = CGSize(width: 640, height: 420)
 
+    /// That of the tab the window was opened for. The tab can have another
+    /// one later, see `WorkspaceViewModel.tabID(ofWindow:)`.
     public let tabID: String
     @Environment(\.openWindow) private var openWindow
 
@@ -30,7 +32,7 @@ public struct DetachedTabWindow: View {
 
     public var body: some View {
         if let viewModel = DetachedWorkspace.shared.viewModel,
-           let tab = viewModel.tab(for: tabID) {
+           let tab = viewModel.tab(for: viewModel.tabID(ofWindow: tabID)) {
             content(tab, viewModel: viewModel)
                 .environment(viewModel)
                 .connectionWaitBanner(viewModel.session)
@@ -52,7 +54,7 @@ public struct DetachedTabWindow: View {
                     if viewModel.isClosed { viewModel.showDetachedTab = { openWindow(id: "detached-tab", value: $0) } }
                 }
                 .onDisappear {
-                    viewModel.closeDetachedTab(tabID)
+                    viewModel.closeDetachedTab(tab.id)
                 }
         } else {
             ContentUnavailableView(
@@ -87,7 +89,7 @@ public struct DetachedTabWindow: View {
                         sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database, note: note
                     )
                 },
-                onVisualize: { result in viewModel.open(from: tabID) { viewModel.openChart(of: result, in: document) } },
+                onVisualize: { result in viewModel.open(from: tab.id) { viewModel.openChart(of: result, in: document) } },
                 planLibrary: viewModel.planLibrary
             )
         case .table(let state):
@@ -95,11 +97,11 @@ public struct DetachedTabWindow: View {
                 state: state,
                 session: viewModel.session,
                 onOpenReference: { fk, value in
-                    viewModel.open(from: tabID) { viewModel.jumpToReference(fk, value: value, from: state.object) }
+                    viewModel.open(from: tab.id) { viewModel.jumpToReference(fk, value: value, from: state.object) }
                 },
                 references: { viewModel.referenceSource(of: $0, in: state.object) },
                 confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
-                onOpenDiagram: { viewModel.open(from: tabID) { viewModel.openDiagram(of: state.object) } },
+                onOpenDiagram: { viewModel.open(from: tab.id) { viewModel.openDiagram(of: state.object) } },
                 reviewsWithShortcut: true
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
@@ -117,7 +119,7 @@ public struct DetachedTabWindow: View {
                 session: viewModel.dataSourceSession,
                 onWrite: { changes in await viewModel.applyCollectionWrites(changes) },
                 onFindSimilar: { point, vector, name in
-                    viewModel.open(from: tabID) { viewModel.findSimilar(to: point, by: vector, in: name) }
+                    viewModel.open(from: tab.id) { viewModel.findSimilar(to: point, by: vector, in: name) }
                 }
             )
         case .mongoShell(let state):
@@ -134,7 +136,7 @@ public struct DetachedTabWindow: View {
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onFindSimilar: { point, vector, name in
-                    viewModel.open(from: tabID) { viewModel.findSimilar(to: point, by: vector, in: name) }
+                    viewModel.open(from: tab.id) { viewModel.findSimilar(to: point, by: vector, in: name) }
                 }
             )
         case .elasticsearchQuery(let state):
