@@ -313,16 +313,43 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     }
 
     private static func makeRawConnection(_ config: ConnectionConfig) async throws -> PostgresConnection {
-        let pgConfig = try connectionConfiguration(for: config)
-        do {
-            return try await PostgresConnection.connect(
-                configuration: pgConfig,
-                id: 1,
-                logger: logger
-            )
-        } catch {
-            throw DriverError.connectionFailed(Self.describe(error))
+        var pgConfig = try connectionConfiguration(for: config)
+        let forms = passwordForms(config.password)
+        for (index, password) in forms.enumerated() {
+            pgConfig.password = password
+            do {
+                return try await PostgresConnection.connect(configuration: pgConfig, id: 1, logger: logger)
+            } catch {
+                guard index < forms.count - 1, isRefusedSignIn(error) else {
+                    throw DriverError.connectionFailed(Self.describe(error))
+                }
+            }
         }
+        throw DriverError.connectionFailed("Missing password")
+    }
+
+    /// The password in the forms to try, in order. SCRAM-SHA-256 takes it
+    /// after SASLprep, which libpq applies and PostgresNIO 1.33.0 leaves out
+    /// (a TODO in
+    /// https://github.com/vapor/postgres-nio/blob/main/Sources/PostgresNIO/Utilities/SASLAuthentication%2BSCRAM-SHA256.swift).
+    /// Every other method takes it as it was typed, and the method is not
+    /// known before. Nearly every password has one form. Goes once PostgresNIO
+    /// prepares it.
+    static func passwordForms(_ password: String?) -> [String?] {
+        // Compared as bytes: `==` takes a letter and its decomposed form for
+        // the same text.
+        guard let password, let prepared = try? SASLprep.prepare(password), !prepared.isEmpty,
+              !prepared.utf8.elementsEqual(password.utf8)
+        else { return [password] }
+        return [prepared, password]
+    }
+
+    /// `invalid_password` or `invalid_authorization_specification`, which
+    /// methods such as LDAP answer with (`auth_failed` in PostgreSQL's
+    /// `src/backend/libpq/auth.c`).
+    private static func isRefusedSignIn(_ error: any Error) -> Bool {
+        guard let state = (error as? PSQLError)?.serverInfo?[.sqlState] else { return false }
+        return state == "28P01" || state == "28000"
     }
 
     /// Reads the types of the database along with the backend, which saves the

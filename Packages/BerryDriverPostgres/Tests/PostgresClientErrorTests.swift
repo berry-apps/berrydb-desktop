@@ -385,3 +385,22 @@ struct PostgresClientErrorLiveTests {
         #expect(try await drain(readOnly.executeReadOnly("SELECT 1", timeout: .seconds(30))) == [[.int(1)]])
     }
 }
+
+@Suite("Postgres password forms")
+struct PostgresPasswordFormsTests {
+    /// `==` would take the two spellings of a letter for one.
+    private func bytes(_ password: String?) -> [[UInt8]?] {
+        PostgresDriverConnection.passwordForms(password).map { form in form.map { Array($0.utf8) } }
+    }
+
+    @Test(arguments: ["", "secret", "m\u{1EAD}t kh\u{1EA9}u", "bell\u{7}"])
+    func aPasswordIsSentOnceWhenItHasOneForm(password: String) {
+        #expect(bytes(password) == [Array(password.utf8)])
+        #expect(bytes(nil) == [nil])
+    }
+
+    @Test(arguments: [("a\u{2163}", "aIV"), ("no\u{A0}break", "no break"), ("ma\u{302}\u{323}t", "m\u{1EAD}t")])
+    func theFormThatSCRAMTakesComesFirst(typed: String, prepared: String) {
+        #expect(bytes(typed) == [Array(prepared.utf8), Array(typed.utf8)])
+    }
+}
