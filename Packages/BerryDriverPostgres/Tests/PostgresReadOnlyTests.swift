@@ -338,6 +338,27 @@ struct PostgresReadOnlyLiveTests {
         #expect(try await rowCount(opened) == [[.int(0)]])
     }
 
+    /// The placeholders stay in the plan, where a value would take their
+    /// place, and what is planned does not run.
+    @Test func aStatementIsPlannedWithoutTheValuesOfItsPlaceholders() async throws {
+        let opened = try await open()
+        defer { Task { await close(opened) } }
+
+        let read = try await readOnly(
+            "\(PostgresDialect.genericPlan) SELECT id FROM \(opened.table) WHERE id = $1 AND id < $2", on: opened
+        )
+        let write = try await readOnly("\(PostgresDialect.genericPlan) INSERT INTO \(opened.table) VALUES ($1)", on: opened)
+        await #expect(throws: DriverError.self) {
+            try await readOnly("\(PostgresDialect.genericPlan) SELECT $1; DROP TABLE \(opened.table)", on: opened)
+        }
+
+        let plan = try #require(read.first?.first?.displayString)
+        #expect(plan.contains(".id = $1)") && plan.contains(".id < $2)"), "\(plan)")
+        #expect(write.first?.first?.displayString?.contains("\"Insert\"") == true, "\(write)")
+        #expect(try await rowCount(opened) == [[.int(0)]])
+        #expect(try await readOnly("SELECT count(*) FROM pg_prepared_statements WHERE name LIKE 'berrydb%'", on: opened) == [[.int(0)]])
+    }
+
     /// `DO` and `CALL` run procedural code, which can try to change the
     /// access mode or end the transaction before it writes. PostgreSQL
     /// 16.15 refuses both from inside BEGIN READ ONLY (a snapshot is

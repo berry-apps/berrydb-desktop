@@ -1,0 +1,286 @@
+import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
+import BerryDriverSQLServer
+import BerryDriverTestKit
+import BerryStore
+import Foundation
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// What the model asked for, and what it is answered.
+@MainActor
+private final class Record {
+    var asked: [String] = []
+    var failure: (any Error)?
+    var reading: StatementReading?
+    var plan: Result<RawPlan, any Error> = .failure(StatementPlanRefused.lacksValues)
+    /// Called when a read begins.
+    var onLoad: () -> Void = {}
+
+    func model(_ dialect: any SQLDialect = PostgresDialect(), driver: DriverID = .postgres) -> StatementListModel {
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "Shop"),
+            connection: RecordedConnection(matching: .contains), capabilities: Capabilities(explain: true), dialect: dialect,
+            driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: false
+        )
+        return StatementListModel(
+            statistics: dialect.statementStatistics,
+            load: { order, isAscending, limit in
+                self.asked.append("\(order) \(isAscending ? "up" : "down") \(limit)")
+                self.onLoad()
+                if let failure = self.failure { throw failure }
+                if let reading = self.reading { return reading }
+                return .listing(StatementListTests.listing(order: order, limit: limit))
+            },
+            planned: { PlanResult(statement: $0, session: session) },
+            makePlan: { statement, _ in
+                let raw = try self.plan.get()
+                return (raw, await PlanResult.read(raw, statement: statement.text, objects: [], driver: driver))
+            }
+        )
+    }
+}
+
+@MainActor
+@Suite("Costly statements tab")
+struct StatementListTests {
+    nonisolated private static let texts: [(String, Double, Double, Double, Bool)] = [
+        ("SELECT o.*, c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = $1 ORDER BY o.created_at DESC LIMIT $2", 48_210, 1_932.4, 482_100, false),
+        ("SELECT date_trunc($1, created_at) AS month, sum(total) FROM orders GROUP BY 1 ORDER BY 1", 12, 604.8, 288, false),
+        ("SELECT * FROM products WHERE sku = $1", 2_904_113, 311.2, 2_904_002, false),
+        ("SELECT c.relname FROM pg_catalog.pg_class c WHERE c.relkind = $1", 940, 42.6, 71_440, true),
+        ("UPDATE stock SET quantity = quantity - $1 WHERE product_id = $2", 48_002, 38.9, 48_002, false),
+    ]
+
+    nonisolated static func listing(
+        order: StatementOrder = .total, limit: Int = 100, privilege: String? = nil, isPaused: Bool = false
+    ) -> StatementListing {
+        var request = StatementRequest(database: "shop")
+        (request.order, request.limit) = (order, limit)
+        let statements = texts.enumerated().map { place, text in
+            CostlyStatement(
+                id: place, key: "\(place)", text: text.0, source: text.0, isSourceCut: false, database: "shop", login: "web",
+                runs: text.1, total: text.2, average: text.2 / text.1, rows: text.3, isSystem: text.4
+            )
+        }
+        return StatementListing(
+            statements: statements, available: 312, since: Date(timeIntervalSince1970: 1_750_000_000), isPaused: isPaused,
+            missingPrivilege: privilege, login: "web", request: request, readAt: Date(timeIntervalSince1970: 1_750_400_000)
+        )
+    }
+
+    private func loaded(_ record: Record) async -> StatementListModel {
+        let model = record.model()
+        model.reload()
+        await model.waitForLoad()
+        return model
+    }
+
+    // MARK: The list
+
+    @Test func theFirstReadTakesTheMostCostlyOnesAndHidesTheServersOwn() async {
+        let record = Record()
+        let model = await loaded(record)
+        #expect(record.asked == ["total down 100"])
+        #expect(model.shown.count == 4 && model.hiddenCount == 1)
+        #expect(model.hasMore)
+
+        model.hidesSystem = false
+        #expect(model.shown.count == 5 && model.hiddenCount == 0)
+        model.search = " ORDERS "
+        #expect(model.shown.map(\.id) == [0, 1])
+        #expect(record.asked.count == 1)
+    }
+
+    /// The first ones by another column can be ones that were not read.
+    @Test func anotherOrderAndMoreStatementsComeFromTheServer() async {
+        let record = Record()
+        let model = await loaded(record)
+        model.sort(by: .runs, isAscending: false)
+        await model.waitForLoad()
+        model.sort(by: .runs, isAscending: false)
+        model.readMore()
+        await model.waitForLoad()
+        #expect(record.asked == ["total down 100", "runs down 100", "runs down 500"])
+        #expect(!model.hasMore)
+    }
+
+    /// The wish of a click during a read is read after it, and once.
+    @Test func aClickDuringAReadIsNotLost() async {
+        let record = Record()
+        let model = record.model()
+        record.onLoad = {
+            guard record.asked.count == 1 else { return }
+            model.sort(by: .rows, isAscending: true)
+            model.sort(by: .average, isAscending: true)
+        }
+        model.reload()
+        await model.waitForLoad()
+        #expect(record.asked == ["total down 100", "average up 100"])
+        #expect(model.listing?.request.order == .average)
+    }
+
+    @Test func aFailedReadKeepsTheListAndSaysWhy() async {
+        let record = Record()
+        let model = await loaded(record)
+        model.selection = 2
+        record.failure = DriverError.connectionLost("reset")
+        model.reload()
+        await model.waitForLoad()
+        #expect(model.state == .failed(DriverError.connectionLost("reset").localizedDescription))
+        #expect(model.shown.count == 4 && model.selected?.id == 2)
+    }
+
+    // MARK: The plan
+
+    private static let rawPlan = RawPlan(
+        format: .postgresJSON, columns: [ColumnMeta(name: "QUERY PLAN", declaredType: "JSON")],
+        rows: [[.json("""
+            [{"Plan": {"Node Type": "Index Scan", "Relation Name": "products", "Schema": "public", "Alias": "products",
+              "Index Name": "products_sku_key", "Scan Direction": "Forward", "Startup Cost": 0.29, "Total Cost": 8.3,
+              "Plan Rows": 1, "Plan Width": 64, "Index Cond": "(products.sku = $1)"}}]
+            """)]]
+    )
+
+    @Test func aPlanTakesThePlaceOfTheListUntilItIsClosed() async throws {
+        let record = Record()
+        record.plan = .success(Self.rawPlan)
+        let model = await loaded(record)
+        model.showPlan(of: model.shown[2])
+        await model.waitForPlan()
+        guard case .plan? = model.plan?.result.reading else {
+            Issue.record("no plan: \(String(describing: model.plan?.result.reading))")
+            return
+        }
+        #expect(model.plan?.buffer.state == .complete)
+        model.closePlan()
+        #expect(model.plan == nil && model.shown.count == 4)
+    }
+
+    @Test func aStatementWithoutAPlanSaysWhy() async throws {
+        let model = await loaded(Record())
+        model.showPlan(of: model.shown[0])
+        await model.waitForPlan()
+        guard case .failed(let message)? = model.plan?.buffer.state else {
+            Issue.record("the plan did not fail")
+            return
+        }
+        #expect(message == StatementListText.refusal(StatementPlanRefused.lacksValues))
+    }
+
+    // MARK: The texts of the server
+
+    /// They can hold data values.
+    @Test func aStatementOpenedFromTheListIsNotStoredBeforeItIsChanged() throws {
+        let store = TemporaryStoreFile()
+        defer { store.remove() }
+        let viewModel = try WorkspaceViewModel(storePath: store.path)
+        #expect(!viewModel.statementListSupported)
+        viewModel.openServerStatement("SELECT ${1:a} FROM orders")
+        guard case .editor(let document)? = viewModel.activeTab else {
+            Issue.record("no editor")
+            return
+        }
+        #expect(document.text == "SELECT ${1:a} FROM orders")
+        let stored = { try BerryStore(path: store.path).editorSessions(profileID: nil).map(\.text) }
+        #expect(!viewModel.persistEditor(document))
+        #expect(try stored().isEmpty)
+        #expect(try BerryStore(path: store.path).recentWorkspaceActions(profileID: nil).allSatisfy { !$0.description.contains("orders") })
+        document.text = "SELECT 1"
+        #expect(viewModel.persistEditor(document))
+        #expect(try stored() == ["SELECT 1"])
+    }
+
+    // MARK: Words
+
+    @Test func everyMissingSourceAndRefusalIsExplainedInBothLanguages() throws {
+        let english = try PlanPicture.bundle("en"), vietnamese = try PlanPicture.bundle("vi")
+        func words(_ bundle: Bundle) -> [String] {
+            func text(_ key: String.LocalizationValue) -> String { String(localized: key, bundle: bundle) }
+            var words: [String] = []
+            for engine in [DriverID.postgres, .mysql, .sqlserver] {
+                for state in StatementSourceState.allCases {
+                    let missing = StatementSourceMissing(state: state, database: "shop", privilege: "P", login: "web", version: nil)
+                    let texts = StatementListText.missing(missing, source: "SOURCE", engine: engine, text)
+                    words += [texts.title, texts.detail]
+                }
+            }
+            let refusals: [any Error] = [
+                StatementPlanRefused.lacksValues, StatementPlanRefused.cutOff, StatementPlanRefused.noPlan, StatementPlanRefused.notKept,
+                SidePlanRefused.statement, SidePlanRefused.noConnection,
+            ]
+            return words + refusals.compactMap { StatementListText.refusal($0, text) }
+        }
+        let first = words(english), second = words(vietnamese)
+        #expect(first.count == second.count && first.count == 60)
+        for (first, second) in zip(first, second) { #expect(first != second, "\(first)") }
+    }
+
+    // MARK: Pictures
+
+    private func view(_ model: StatementListModel, _ driver: DriverID = .postgres) -> StatementListView {
+        StatementListView(model: model, driver: driver, onOpen: { _ in }, onClose: {})
+    }
+
+    @Test(.enabled(if: ViewSnapshot.folder != nil))
+    func pictures() async throws {
+        let record = Record()
+        let model = await loaded(record)
+        try await ViewSnapshot.write("statements-list", size: CGSize(width: 1_100, height: 420), view(model))
+        model.selection = 0
+        for width in [1_100, 420] {
+            try await ViewSnapshot.write("statements-selected-\(width)", size: CGSize(width: width, height: 460), view(model))
+        }
+        model.search = "nothing like it"
+        try await ViewSnapshot.write("statements-no-match", size: CGSize(width: 700, height: 320), looks: [.light], view(model))
+        model.search = ""
+
+        record.plan = .success(Self.rawPlan)
+        model.showPlan(of: model.shown[2])
+        await model.waitForPlan()
+        for width in [1_100, 420] {
+            try await ViewSnapshot.write("statements-plan-\(width)", size: CGSize(width: width, height: 420), view(model))
+        }
+        record.plan = .failure(StatementPlanRefused.lacksValues)
+        model.showPlan(of: model.shown[0])
+        await model.waitForPlan()
+        try await ViewSnapshot.write("statements-no-plan", size: CGSize(width: 900, height: 360), looks: [.light], view(model))
+        model.closePlan()
+
+        record.reading = .listing(Self.listing(privilege: "pg_read_all_stats", isPaused: true))
+        model.reload()
+        await model.waitForLoad()
+        record.failure = DriverError.connectionLost("The server closed the connection.")
+        model.reload()
+        await model.waitForLoad()
+        for width in [1_100, 420] {
+            try await ViewSnapshot.write("statements-notices-\(width)", size: CGSize(width: width, height: 460), view(model))
+        }
+
+        let cases: [(any SQLDialect, DriverID, [StatementSourceState])] = [
+            (PostgresDialect(), .postgres, [.notLoaded, .notInstalled, .off]),
+            (MySQLDialect(), .mysql, [.off, .notGrouped, .needsPrivilege]),
+            (SQLServerDialect(), .sqlserver, [.off, .systemDatabase, .needsNewerServer, .needsPrivilege]),
+        ]
+        for (dialect, driver, states) in cases {
+            for state in states {
+                let record = Record()
+                let privilege = state == .needsPrivilege ? dialect.statementStatistics?.privilege : nil
+                record.reading = .missing(StatementSourceMissing(
+                    state: state, database: "shop", privilege: privilege, login: "web", version: nil
+                ))
+                let model = record.model(dialect, driver: driver)
+                model.reload()
+                await model.waitForLoad()
+                try await ViewSnapshot.write(
+                    "statements-missing-\(driver.rawValue)-\(state.rawValue)", size: CGSize(width: 620, height: 400), looks: [.light],
+                    view(model, driver)
+                )
+            }
+        }
+    }
+}

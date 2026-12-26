@@ -29,6 +29,10 @@ public struct PostgresDriver: DatabaseDriver {
 }
 
 public struct PostgresDialect: SQLDialect, BitLiteralWriting {
+    /// Asks for the plan of a statement whose placeholders have no values
+    /// (https://www.postgresql.org/docs/16/sql-explain.html).
+    static let genericPlan = "EXPLAIN (GENERIC_PLAN, VERBOSE, FORMAT JSON)"
+
     public init() {}
 
     public var transactions: TransactionDialect { .postgres }
@@ -52,6 +56,8 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
         let (prefix, format): (String, PlanFormat) = switch (request.detail, request.kind) {
         case (.text, .estimated): ("EXPLAIN", .postgresText)
         case (.text, .actual): ("EXPLAIN (ANALYZE, BUFFERS)", .postgresText)
+        // `PostgresDriverConnection.streamGenericPlan` answers it.
+        case (.structured, .estimated) where request.lacksValues: (Self.genericPlan, .postgresJSON)
         case (.structured, .estimated): ("EXPLAIN (VERBOSE, FORMAT JSON)", .postgresJSON)
         case (.structured, .actual): ("EXPLAIN (ANALYZE, VERBOSE, BUFFERS, SETTINGS, FORMAT JSON)", .postgresJSON)
         }

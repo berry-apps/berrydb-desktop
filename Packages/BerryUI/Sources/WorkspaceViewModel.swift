@@ -22,6 +22,7 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
     case newTable
     case importCSV
     case processes
+    case statements
     case backup
  /// Database Insights, Architecture Score,
  /// Database Memory, Daily Review — a tab, not a modal
@@ -45,6 +46,7 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .newTable: "tablecells.badge.ellipsis"
         case .importCSV: "square.and.arrow.down"
         case .processes: "cpu"
+        case .statements: "stopwatch"
         case .backup: "externaldrive"
         case .insights: "lightbulb"
         case .graphExplorer: "point.3.connected.trianglepath.dotted"
@@ -61,6 +63,7 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .newTable: L("New Table")
         case .importCSV: L("Import CSV")
         case .processes: L("Processes")
+        case .statements: L("Costly Statements")
         case .backup: L("Backup")
         case .insights: L("Database Insights")
         case .graphExplorer: L("Graph Explorer")
@@ -3212,6 +3215,38 @@ public final class WorkspaceViewModel {
         return try await ServerActivityMonitor(connections: monitorConnections).listing(for: session)
     }
 
+    // MARK: - Costly statements
+
+    /// What the Costly Statements tab shows, while that tab is open. The
+    /// texts are in no store and in no log.
+    private(set) var statements: StatementListModel?
+
+    public var statementListSupported: Bool { session?.dialect.statementStatistics != nil }
+
+    private func makeStatementList(for session: Session) -> StatementListModel {
+        let reader = CostlyStatementReader(connections: monitorConnections, router: planRouter)
+        return StatementListModel(
+            statistics: session.dialect.statementStatistics,
+            load: { order, isAscending, limit in
+                try await reader.read(order: order, isAscending: isAscending, limit: limit, on: session)
+            },
+            planned: { PlanResult(statement: $0, session: session) },
+            makePlan: { [weak self] statement, listing in
+                let raw = try await reader.plan(of: statement, in: listing, on: session)
+                let isListed = statement.database == self?.listedDatabase ?? session.config.database
+                let reading = await PlanResult.read(
+                    raw, statement: statement.text, objects: isListed ? self?.objects ?? [] : [], driver: session.config.driver
+                )
+                return (raw, reading)
+            }
+        )
+    }
+
+    private func closeStatementList() {
+        statements?.close()
+        statements = nil
+    }
+
     /// Cancels or ends `target`, which `listing` showed, after the
     /// confirmation `presenter` shows. The workspace action log gets the
     /// session's id, user and database; the statement it ran belongs to
@@ -3512,6 +3547,7 @@ public final class WorkspaceViewModel {
             if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
             if kind == .importCSV { csvImport = ImportCSVModel(driver: session?.config.driver) }
             if kind == .processes { processes = makeProcessList() }
+            if kind == .statements { statements = session.map(makeStatementList) }
             tabs.append(.tool(kind))
         }
         activeTabID = tabID
@@ -3545,9 +3581,19 @@ public final class WorkspaceViewModel {
     public func newEditorTab(text: String = "", title: String? = nil) {
         editorCounter += 1
         let resolved = SnippetPlaceholder.resolve(text)
-        let document = EditorDocument(title: title ?? L("Untitled"), text: resolved.text)
+        openEditor(EditorDocument(title: title ?? L("Untitled"), text: resolved.text), selecting: resolved.selection)
+    }
+
+    /// Opens a text that a server gave, as it is.
+    func openServerStatement(_ text: String) {
+        let document = EditorDocument(title: L("Untitled"), text: text)
+        document.holdsServerText = true
+        openEditor(document)
+    }
+
+    private func openEditor(_ document: EditorDocument, selecting selection: NSRange? = nil) {
  document.pendingFocus = true // caret lands in the new editor
- document.pendingSelection = resolved.selection // pre-select the snippet's first placeholder
+ document.pendingSelection = selection // pre-select the snippet's first placeholder
         tabs.append(.editor(document))
         activeTabID = "editor:\(document.id.uuidString)"
         persistEditor(document)
@@ -3670,6 +3716,8 @@ public final class WorkspaceViewModel {
             csvImport = nil
         case .tool(.processes):
             closeProcessList()
+        case .tool(.statements):
+            closeStatementList()
         case .diagram(let state):
             closeDiagram(state)
         case .tool, .alterTable, .mermaidDiagram:
@@ -3701,6 +3749,7 @@ public final class WorkspaceViewModel {
         newTableDraft = nil
         csvImport = nil
         closeProcessList()
+        closeStatementList()
     }
 
     /// An editor saves its text 800 ms after the last change
@@ -3775,9 +3824,11 @@ public final class WorkspaceViewModel {
 
     /// Files on disk (fileURL != nil) stay on disk and must not duplicate
     /// their content in store.sqlite, and a document over 512 KB stays out
-    /// of the store so the app relaunches at once.
+    /// of the store so the app relaunches at once. A text from a server stays
+    /// out until it was changed.
     static func storeKeepsText(of document: EditorDocument) -> Bool {
-        document.fileURL == nil && document.text.utf8.count <= 512 * 1024
+        if document.holdsServerText, document.text == document.initialText { return false }
+        return document.fileURL == nil && document.text.utf8.count <= 512 * 1024
     }
 
     /// Whether the store holds the text now. A document whose tab is gone is

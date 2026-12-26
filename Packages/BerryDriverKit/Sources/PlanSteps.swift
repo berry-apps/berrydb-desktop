@@ -54,11 +54,16 @@ public struct PlanRequest: Sendable, Equatable {
     public var statement: String
     public var kind: PlanKind
     public var detail: PlanDetail
+    /// Whether the statement has placeholders, `$1` or the like, whose
+    /// values are not known. Only PostgreSQL plans such a statement, from
+    /// version 12 on.
+    public var lacksValues: Bool
 
-    public init(statement: String, kind: PlanKind, detail: PlanDetail = .text) {
+    public init(statement: String, kind: PlanKind, detail: PlanDetail = .text, lacksValues: Bool = false) {
         self.statement = statement
         self.kind = kind
         self.detail = detail
+        self.lacksValues = lacksValues
     }
 }
 

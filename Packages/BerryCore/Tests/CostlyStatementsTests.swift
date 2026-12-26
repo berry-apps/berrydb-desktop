@@ -1,0 +1,260 @@
+import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
+import BerryDriverSQLServer
+import BerryDriverSQLite
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+/// Answers the statements of a record in order and keeps what was asked.
+private actor ScriptedRecord: ActivityQuerying {
+    private var answers: [Result<[[String: BerryValue]], DriverError>]
+    private(set) var asked: [String] = []
+
+    init(_ answers: Result<[[String: BerryValue]], DriverError>...) { self.answers = answers }
+
+    func rows(_ statement: String) async throws -> ActivityRows {
+        asked.append(statement)
+        guard !answers.isEmpty else { throw DriverError.unsupported("nothing scripted") }
+        let rows = try answers.removeFirst().get()
+        let columns = Set(rows.flatMap(\.keys)).sorted()
+        return ActivityRows(columns: columns, rows: rows.map { row in columns.map { row[$0] ?? .null } })
+    }
+}
+
+@Suite("Costly statements")
+struct CostlyStatementsTests {
+    private static func dialect(_ driver: DriverID) -> any SQLDialect {
+        switch driver {
+        case .postgres: PostgresDialect()
+        case .mysql: MySQLDialect()
+        default: SQLServerDialect()
+        }
+    }
+
+    private static func read(
+        _ driver: DriverID, _ script: ScriptedRecord, order: StatementOrder = .total, isAscending: Bool = false
+    ) async throws -> StatementReading {
+        var request = StatementRequest(database: "shop")
+        (request.order, request.isAscending) = (order, isAscending)
+        let statistics = try #require(dialect(driver).statementStatistics)
+        return try await CostlyStatementReader.read(statistics, request: request, driver: driver, from: script)
+    }
+
+    private static func refusal(_ code: Int32) -> DriverError { .queryFailed(message: "refused", code: code) }
+
+    @Test func theListHasWhatTheServerCounted() async throws {
+        let script = ScriptedRecord(
+            .success([["state": .text("recording"), "schema_name": .text("tools"), "version": .text("1.10"), "login": .text("app")]]),
+            .success([
+                [
+                    "id": .text("77"), "statement": .text("SELECT * FROM orders WHERE id = $1"), "db": .text("shop"), "login": .text("app"),
+                    "runs": .int(5_000), "seconds": .double(12.5), "average": .double(0.0025), "row_total": .int(4_990),
+                    "entries": .int(312), "since": .double(1_750_000_000),
+                ],
+                ["id": .text("78"), "statement": .text("SHOW TimeZone"), "runs": .int(3), "seconds": .double(0.1), "average": .double(0.03)],
+            ])
+        )
+        guard case .listing(let listing) = try await Self.read(.postgres, script) else {
+            Issue.record("no list")
+            return
+        }
+        let first = try #require(listing.statements.first)
+        #expect(first.runs == 5_000 && first.total == 12.5 && first.average == 0.0025 && first.rows == 4_990)
+        #expect(listing.statements.map(\.isSystem) == [false, true])
+        #expect(listing.statements[1].rows == nil)
+        #expect(listing.available == 312)
+        #expect(listing.since == Date(timeIntervalSince1970: 1_750_000_000))
+        #expect(listing.missingPrivilege == nil && !listing.isPaused)
+        let list = try #require(await script.asked.last)
+        #expect(list.contains("\"tools\".pg_stat_statements_info"))
+        #expect(list.contains("ORDER BY seconds DESC, id") && list.contains("LIMIT 100"))
+    }
+
+    /// The first ones by another column can be ones that were not read.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver])
+    func theServerSorts(driver: DriverID) throws {
+        var request = StatementRequest(database: "shop")
+        (request.order, request.isAscending, request.limit) = (.rows, true, 500)
+        for list in try #require(Self.dialect(driver).statementStatistics).lists(request) {
+            #expect(list.contains("ORDER BY row_total ASC, id"))
+            #expect(list.contains("500"))
+        }
+    }
+
+    @Test(arguments: [("1.7", "total_time", false), ("1.8", "total_exec_time", false), ("1.9", "total_exec_time", true), ("1.12", "total_exec_time", true)])
+    func theColumnsFollowTheVersionOfTheExtension(version: String, column: String, hasPeriod: Bool) throws {
+        var request = StatementRequest(database: "shop")
+        request.version = version
+        let list = try #require(PostgresDialect().statementStatistics?.lists(request).first)
+        #expect(list.contains("s.\(column) "))
+        #expect(list.contains("pg_stat_statements_info") == hasPeriod)
+    }
+
+    // MARK: Nothing to read
+
+    @Test(arguments: [
+        (DriverID.postgres, "not_loaded", StatementSourceState.notLoaded), (.postgres, "not_installed", .notInstalled),
+        (.postgres, "off", .off), (.mysql, "off", .off), (.sqlserver, "off", .off), (.sqlserver, "system_database", .systemDatabase),
+    ])
+    func aMissingRecordIsNamedAndNothingElseIsAsked(driver: DriverID, answer: String, state: StatementSourceState) async throws {
+        let script = ScriptedRecord(.success([["state": .text(answer)]]))
+        guard case .missing(let missing) = try await Self.read(driver, script) else {
+            Issue.record("a list")
+            return
+        }
+        #expect(missing.state == state && missing.database == "shop")
+        #expect(await script.asked.count == 1)
+    }
+
+    /// The statements that turn a record on are for its owner to run.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver])
+    func whatIsAskedOnlyReads(driver: DriverID) throws {
+        let statistics = try #require(Self.dialect(driver).statementStatistics)
+        for statement in statistics.checks("shop") + statistics.lists(StatementRequest(database: "shop")) {
+            #expect(DangerGuard.classify(statement, driver: driver).allSatisfy { $0.effect == .read }, "\(statement)")
+            #expect(SQLReadProof.isPortablyReadOnly(statement, driver: driver) || driver == .sqlserver, "\(statement)")
+        }
+        if case .stored(_, let plan) = statistics.plan {
+            let statement = try #require(plan("0x0A1B", "shop"))
+            #expect(DangerGuard.classify(statement, driver: driver).allSatisfy { $0.effect == .read })
+            #expect(plan("0x0A1B; DROP TABLE t", "shop") == nil)
+        }
+    }
+
+    @Test(arguments: [(DriverID.mysql, Int32(1142), "SELECT ON performance_schema.*"), (.sqlserver, 297, "VIEW DATABASE STATE")])
+    func aRefusedReadNamesThePrivilege(driver: DriverID, code: Int32, privilege: String) async throws {
+        let script = ScriptedRecord(.success([["state": .text("recording"), "login": .text("app")]]), .failure(Self.refusal(code)))
+        guard case .missing(let missing) = try await Self.read(driver, script) else {
+            Issue.record("a list")
+            return
+        }
+        #expect(missing.state == .needsPrivilege && missing.privilege == privilege && missing.login == "app")
+    }
+
+    @Test func aListWithoutTheStatementsOfOthersNamesThePrivilege() async throws {
+        let script = ScriptedRecord(
+            .success([["state": .text("recording"), "login": .text("app"), "view_needs": .text("pg_read_all_stats"), "version": .text("1.10")]]),
+            .success([])
+        )
+        guard case .listing(let listing) = try await Self.read(.postgres, script) else {
+            Issue.record("no list")
+            return
+        }
+        #expect(listing.missingPrivilege == "pg_read_all_stats" && listing.login == "app")
+        #expect(listing.available == 0 && listing.since == nil)
+    }
+
+    /// MariaDB has no column with a sample.
+    @Test func aListTheServerDoesNotKnowIsFollowedByTheNextOne() async throws {
+        let script = ScriptedRecord(
+            .success([["state": .text("recording")]]), .success([["state": .text("recording")]]), .failure(Self.refusal(1054)),
+            .success([["id": .text("a"), "statement": .text("SELECT ?")]])
+        )
+        guard case .listing(let listing) = try await Self.read(.mysql, script) else {
+            Issue.record("no list")
+            return
+        }
+        #expect(listing.statements.map(\.text) == ["SELECT ?"])
+        #expect(await script.asked.count == 4)
+    }
+
+    /// A server before SQL Server 2016 has no such view.
+    @Test func aServerWithoutTheRecordIsTooOld() async throws {
+        guard case .missing(let missing) = try await Self.read(.sqlserver, ScriptedRecord(.failure(Self.refusal(208)))) else {
+            Issue.record("a list")
+            return
+        }
+        #expect(missing.state == .needsNewerServer)
+    }
+
+    @Test func anotherErrorIsTheServers() async {
+        await #expect(throws: DriverError.self) {
+            try await Self.read(.mysql, ScriptedRecord(.failure(Self.refusal(1205))))
+        }
+    }
+
+    @Test func enginesWithoutARecordHaveNone() {
+        #expect(SQLiteDialect().statementStatistics == nil)
+        #expect(TestSQLDialect().statementStatistics == nil)
+    }
+
+    // MARK: Texts
+
+    @Test(arguments: [
+        // SQL Server keeps each text as it was sent.
+        (DriverID.sqlserver, "SELECT * FROM o WHERE mail = N'ann@example.com' AND n > 42", "SELECT * FROM o WHERE mail = ? AND n > ?"),
+        (.sqlserver, "(@1 int,@2 varchar(8000))SELECT a FROM o WHERE b=@1 AND c=@2", "SELECT a FROM o WHERE b=@1 AND c=@2"),
+        // PostgreSQL takes the values only out of statements it plans.
+        (.postgres, "ALTER ROLE app PASSWORD 'opensesame'", "ALTER ROLE app PASSWORD ?"),
+        (.postgres, "SELECT a FROM o WHERE b = $1 LIMIT $2", "SELECT a FROM o WHERE b = $1 LIMIT $2"),
+        // MySQL puts a space on both sides of every token.
+        (.mysql, "SELECT COUNT ( * ) , `a` . `b` FROM `s` . `a` WHERE `b` IN (...)", "SELECT COUNT(*), `a`.`b` FROM `s`.`a` WHERE `b` IN (...)"),
+        (.mysql, "SELECT `a` FROM `t` WHERE `b` = ? ;", "SELECT `a` FROM `t` WHERE `b` = ?;"),
+    ])
+    func aTextIsListedWithoutValues(driver: DriverID, sent: String, listed: String) {
+        #expect(ListedStatementText.withoutValues(sent, driver: driver) == listed)
+    }
+
+    @Test(arguments: [
+        (DriverID.postgres, "SELECT * FROM pg_catalog.pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"),
+        (.postgres, "SELECT version()"), (.postgres, "SET application_name = $1"), (.postgres, "EXPLAIN (FORMAT JSON) SELECT * FROM orders"),
+        (.postgres, "WITH a AS (SELECT oid FROM pg_class) SELECT * FROM a, pg_index i"),
+        (.mysql, "SELECT `TABLE_NAME` FROM `information_schema`.`TABLES`"), (.mysql, "SHOW VARIABLES LIKE ?"),
+        (.sqlserver, "SELECT name FROM [shop].sys.objects WHERE type = ?"),
+    ])
+    func statementsAboutTheServerItselfAreItsOwn(driver: DriverID, text: String) {
+        #expect(ListedStatementText.isSystem(text, driver: driver), "\(text)")
+    }
+
+    @Test(arguments: [
+        (DriverID.postgres, "SELECT * FROM orders"), (.postgres, "SELECT * FROM pg_class c, orders o"),
+        (.postgres, "SELECT EXTRACT(year FROM day) FROM orders"), (.postgres, "SELECT refresh_totals()"),
+        (.postgres, "SELECT a FROM pg_class WHERE EXISTS (SELECT 1 FROM orders)"), (.postgres, "EXPLAIN ANALYZE SELECT * FROM orders"),
+        (.postgres, "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d"), (.mysql, "UPDATE `mysql`.`user` SET `a` = ?"),
+        (.mysql, "SELECT ?, `a` FROM `sys_log`"), (.sqlserver, "SELECT * FROM dbo.sys_orders"),
+    ])
+    func aStatementThatReadsTheUsersTablesIsShown(driver: DriverID, text: String) {
+        #expect(!ListedStatementText.isSystem(text, driver: driver), "\(text)")
+    }
+
+    // MARK: Plans
+
+    private func planned(
+        _ driver: DriverID, _ statement: CostlyStatement, version: String? = nil
+    ) async throws -> (RawPlan, RecordedConnection) {
+        let connection = RecordedConnection()
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(driver: driver, name: "t", host: "h", database: "shop"), connection: connection,
+            capabilities: Capabilities(explain: true), dialect: Self.dialect(driver), driverDisplayName: "Recorded", tunnel: nil,
+            recordHistory: false
+        )
+        let reader = CostlyStatementReader(connections: MetadataConnections(purpose: .monitor), router: PlanRouter())
+        let listing = StatementListing(
+            statements: [statement], available: 1, since: nil, isPaused: false, missingPrivilege: nil, login: nil,
+            request: StatementRequest(database: "shop"), readAt: Date()
+        )
+        return (try await reader.plan(of: statement, in: listing, on: session), connection)
+    }
+
+    private static func statement(_ text: String, source: String? = nil, isCut: Bool = false) -> CostlyStatement {
+        CostlyStatement(
+            id: 0, key: "1", text: text, source: source ?? text, isSourceCut: isCut, database: "shop", login: nil, runs: 1, total: 1,
+            average: 1, rows: nil, isSystem: false
+        )
+    }
+
+    /// Before the server is asked anything.
+    @Test(arguments: [
+        (statement("SELECT * FROM t WHERE a = ?"), StatementPlanRefused.lacksValues),
+        (statement("SELECT * FROM t WHERE a = ?", source: "SELECT * FROM t WHERE a = 'x", isCut: true), .cutOff),
+        (statement("CREATE TABLE t (a int)"), .noPlan),
+    ])
+    func aStatementWithoutAPlanIsNotAskedAbout(statement: CostlyStatement, reason: StatementPlanRefused) async {
+        await #expect(throws: reason) { _ = try await planned(.mysql, statement) }
+    }
+}

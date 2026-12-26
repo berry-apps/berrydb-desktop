@@ -109,6 +109,9 @@ Activity on SQL Server
 Backup from libSQL
 Backup round trip
 Client tools sign in with a password read from a file
+Costly statements on MySQL and MariaDB
+Costly statements on Postgres
+Costly statements on SQL Server
 CSV file into DynamoDB
 CSV file into libSQL
 CSV file into MySQL and MariaDB

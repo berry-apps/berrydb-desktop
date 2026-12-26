@@ -167,7 +167,7 @@ public struct ServerActivityMonitor: Sendable {
 }
 
 /// Runs the monitor's statements on the monitor connection.
-private struct MonitorQuerying: ActivityQuerying {
+struct MonitorQuerying: ActivityQuerying {
     let session: Session
     let connection: any DriverConnection
 

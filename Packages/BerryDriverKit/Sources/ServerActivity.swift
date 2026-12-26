@@ -461,7 +461,7 @@ public struct DialectActivityProvider: ActivityProvider {
 }
 
 /// One row of an activity statement, read by column name.
-struct ActivityRecord {
+package struct ActivityRecord {
     fileprivate let positions: [String: Int]
     fileprivate let values: [BerryValue]
 
@@ -469,9 +469,9 @@ struct ActivityRecord {
         positions[column].flatMap { $0 < values.count ? values[$0] : nil }
     }
 
-    func text(_ column: String) -> String? { value(column)?.displayString }
+    package func text(_ column: String) -> String? { value(column)?.displayString }
 
-    func number(_ column: String) -> Double? {
+    package func number(_ column: String) -> Double? {
         switch value(column) {
         case .bool(let value)?: value ? 1 : 0
         case .int(let value)?: Double(value)
@@ -483,7 +483,7 @@ struct ActivityRecord {
 }
 
 extension ActivityRows {
-    var records: [ActivityRecord] {
+    package var records: [ActivityRecord] {
         let positions = Dictionary(columns.enumerated().map { ($1.lowercased(), $0) }) { first, _ in first }
         return rows.map { ActivityRecord(positions: positions, values: $0) }
     }

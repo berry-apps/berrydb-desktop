@@ -420,7 +420,7 @@ private extension LockWaits {
     }
 }
 
-private extension ConnectionConfig {
+extension ConnectionConfig {
     func withLogin(_ login: String, password: String) -> ConnectionConfig {
         ConnectionConfig(driver: driver, name: name, host: host, port: port, username: login, password: password, database: database)
     }

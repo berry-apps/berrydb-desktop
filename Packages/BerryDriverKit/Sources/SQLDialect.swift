@@ -117,6 +117,9 @@ public protocol SQLDialect: Sendable {
     /// What the sessions view asks and sends beyond that list. The default
     /// is nil: the view then lists sessions and can end them.
     var activity: ActivitySQL? { get }
+    /// Where the server records what its statements cost. The default is nil:
+    /// the engine keeps no such record.
+    var statementStatistics: StatementStatisticsSQL? { get }
  /// Statement that terminates a server session by id — nil when
     /// unsupported. `id` must be a server-provided numeric process id.
     func killSessionSQL(id: String) -> String?
@@ -232,6 +235,8 @@ extension SQLDialect {
     public func processListSQL() -> String? { nil }
 
     public var activity: ActivitySQL? { nil }
+
+    public var statementStatistics: StatementStatisticsSQL? { nil }
 
     public func killSessionSQL(id: String) -> String? { nil }
 
