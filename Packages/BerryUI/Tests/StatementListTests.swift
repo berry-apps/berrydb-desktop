@@ -59,7 +59,8 @@ struct StatementListTests {
     ]
 
     nonisolated static func listing(
-        order: StatementOrder = .total, limit: Int = 100, privilege: String? = nil, isPaused: Bool = false
+        order: StatementOrder = .total, limit: Int = 100, privilege: String? = nil, isPaused: Bool = false,
+        of own: [CostlyStatement]? = nil
     ) -> StatementListing {
         var request = StatementRequest(database: "shop")
         (request.order, request.limit) = (order, limit)
@@ -70,7 +71,7 @@ struct StatementListTests {
             )
         }
         return StatementListing(
-            statements: statements, available: 312, since: Date(timeIntervalSince1970: 1_750_000_000), isPaused: isPaused,
+            statements: own ?? statements, available: 312, since: Date(timeIntervalSince1970: 1_750_000_000), isPaused: isPaused,
             missingPrivilege: privilege, login: "web", request: request, readAt: Date(timeIntervalSince1970: 1_750_400_000)
         )
     }
@@ -135,6 +136,38 @@ struct StatementListTests {
         await model.waitForLoad()
         #expect(model.state == .failed(DriverError.connectionLost("reset").localizedDescription))
         #expect(model.shown.count == 4 && model.selected?.id == 2)
+    }
+
+    /// Also when the server answered none of the wishes since.
+    @Test func aFailedReadMoreCanBeTriedAgain() async {
+        let record = Record()
+        let model = await loaded(record)
+        record.failure = DriverError.connectionLost("reset")
+        model.readMore()
+        await model.waitForLoad()
+        #expect(model.hasMore)
+        record.failure = nil
+        model.readMore()
+        await model.waitForLoad()
+        #expect(record.asked == ["total down 100", "total down 500", "total down 500"])
+        #expect(!model.hasMore)
+    }
+
+    @Test func theSelectionStaysInItsDatabase() async {
+        func statement(_ id: Int, _ database: String) -> CostlyStatement {
+            CostlyStatement(
+                id: id, key: "same", text: "SELECT a FROM t", source: nil, isSourceCut: false, database: database, login: "web",
+                runs: 1, total: 1, average: 1, rows: 1, isSystem: false
+            )
+        }
+        let record = Record()
+        record.reading = .listing(Self.listing(of: [statement(0, "shop"), statement(1, "archive")]))
+        let model = await loaded(record)
+        model.selection = 1
+        record.reading = .listing(Self.listing(of: [statement(0, "archive"), statement(1, "shop")]))
+        model.reload()
+        await model.waitForLoad()
+        #expect(model.selected?.database == "archive")
     }
 
     // MARK: The plan

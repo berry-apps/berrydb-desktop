@@ -70,8 +70,9 @@ final class StatementListModel {
     var missing: StatementSourceMissing? { if case .missing(let missing) = reading { missing } else { nil } }
     var selected: CostlyStatement? { shown.first { $0.id == selection } }
 
-    /// Whether the server has more statements than were read.
-    var hasMore: Bool { listing.map { $0.available > limit } ?? false }
+    /// Whether the server has more statements than were read. A read that
+    /// failed leaves the old list, with its limit.
+    var hasMore: Bool { listing.map { $0.available > $0.request.limit } ?? false }
 
     // MARK: Reading
 
@@ -90,9 +91,9 @@ final class StatementListModel {
                     let reading = try await load(order, isAscending, limit)
                     guard !Task.isCancelled else { return }
                     guard !isOutdated else { continue }
-                    let key = selected?.key
+                    let old = selected
                     self.reading = reading
-                    selection = listing?.statements.first { $0.key == key }?.id
+                    selection = old.flatMap { old in listing?.statements.first { $0.isSame(as: old) }?.id }
                     arrange()
                     state = .loaded
                 } catch {
@@ -115,7 +116,7 @@ final class StatementListModel {
     }
 
     func readMore() {
-        limit *= Self.step
+        limit = (listing?.request.limit ?? Self.firstLimit) * Self.step
         reload()
     }
 
@@ -157,6 +158,8 @@ final class StatementListModel {
                     continuation.finish()
                 })
                 await plan.buffer.waitUntilFinished()
+                // Another plan can have been opened meanwhile.
+                guard !Task.isCancelled else { return }
                 self?.plan?.result.reading = reading
             } catch {
                 guard !Task.isCancelled else { return }
@@ -188,5 +191,13 @@ final class StatementListModel {
     var showsOriginalPlan: Bool {
         get { plan?.showsOriginal ?? false }
         set { plan?.showsOriginal = newValue }
+    }
+}
+
+extension CostlyStatement {
+    /// A server counts the same text apart for each database, and PostgreSQL
+    /// for each login.
+    fileprivate func isSame(as other: CostlyStatement) -> Bool {
+        key == other.key && database == other.database && login == other.login
     }
 }
