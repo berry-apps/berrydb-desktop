@@ -118,6 +118,53 @@ struct SchemaReviewTests {
         #expect(SchemaReviewText.losses(in: PlannedStatement(sql: "x", changes: [.renameTable(Self.orders, to: "o")])).isEmpty)
     }
 
+    /// A type change of a SQLite table says how it is made, can be stopped
+    /// while it runs, and leaves the table alone then.
+    @Test func aCopyOfATableIsExplainedAndCanBeStopped() async throws {
+        try await SQLiteGridFixture.with(["CREATE TABLE orders (code TEXT)", "INSERT INTO orders VALUES ('007')"]) { fixture in
+            let original = try await TableDesign.load(TableRef(name: "orders"), from: fixture.session.introspector)
+            var edited = original
+            edited.columns[0].type = "INTEGER"
+            let alteration = TableAlteration(original: original, edited: edited, driver: .sqlite)
+            let planned = try alteration.plannedStatements(dialect: fixture.session.dialect)
+            let copying = try #require(planned.firstIndex { $0.sql.hasPrefix("INSERT") })
+            #expect(SchemaReviewText.copying(in: planned[0]).first?.text.hasPrefix("Only for this change") == true)
+            #expect(SchemaReviewText.copying(in: planned[copying]).first?.text.contains("same number of rows") == true)
+            #expect(SchemaReviewText.step(copying, of: planned).hasSuffix("Copying the rows…"))
+            let (english, vietnamese) = (try bundle("en"), try bundle("vi"))
+            for statement in planned {
+                let texts = SchemaReviewText.copying(in: statement, bundle: english)
+                #expect(texts.isEmpty || texts != SchemaReviewText.copying(in: statement, bundle: vietnamese))
+            }
+            #expect(SchemaReviewText.step(copying, of: planned, bundle: english) != SchemaReviewText.step(copying, of: planned, bundle: vietnamese))
+
+            let session = fixture.session
+            let gate = AsyncStream<Void>.makeStream()
+            let model = ReviewChangesSheetModel(
+                statements: planned, changesSchema: true, session: session, step: { copying }
+            ) { authorization in
+                for await _ in gate.stream { break }
+                do {
+                    try await alteration.apply(on: session, authorization: authorization)
+                    return nil
+                } catch {
+                    return "stopped"
+                }
+            }
+            #expect(!model.canStop && model.stepText == nil)
+            model.typedName = model.expectedName ?? ""
+            let work = try #require(model.commit())
+            #expect(model.canStop && model.stepText != nil)
+            model.stop()
+            #expect(model.isStopping)
+            gate.continuation.finish()
+            await work.value
+            #expect(model.error != nil && !model.isStopping && !model.canStop)
+            let after = try await TableDesign.load(TableRef(name: "orders"), from: session.introspector)
+            #expect(after.columns.first?.type == "TEXT")
+        }
+    }
+
     /// In English a missing entry reads the same as a present one, so the
     /// texts are compared with the Vietnamese ones.
     @Test func everyTextIsTranslated() throws {

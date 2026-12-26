@@ -149,8 +149,9 @@ struct SQLiteRebuildRun {
 
     /// SQLITE_BUSY (https://www.sqlite.org/rescode.html#busy).
     private static func isBusy(_ error: any Error) -> Bool {
-        guard case DriverError.queryFailed(_, let code, _) = error else { return false }
-        return code == 5
+        guard case DriverError.queryFailed(_, let code?, _) = error else { return false }
+        // The lower byte, in case the driver reports extended codes.
+        return code & 0xFF == 5
     }
 
     // MARK: Checks
