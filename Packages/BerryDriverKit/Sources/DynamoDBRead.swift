@@ -115,8 +115,8 @@ public struct DynamoDBRead: Sendable, Equatable {
         guard let values = try? rawValues.mapValues({ try DynamoDBAttributeValue(json: $0) }) else { return nil }
 
         func conditions(in part: String) -> [Filter]?? {
-            guard let text = body[part] else { return .some(nil) }
-            guard let text = text as? String,
+            guard let raw = body[part] else { return .some(nil) }
+            guard let text = raw as? String,
                   var reader = DynamoDBConditionReader(text, names: names, values: values),
                   let filters = reader.conjunction()
             else { return nil }

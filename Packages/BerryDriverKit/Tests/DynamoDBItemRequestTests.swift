@@ -154,7 +154,7 @@ struct DynamoDBReadTests {
         #""FilterExpression": "a = :a OR b = :a""#, #""FilterExpression": "NOT a = :a""#, #""FilterExpression": "a.b = :a""#,
         #""FilterExpression": "(a = :a)""#, #""FilterExpression": "a = :missing""#, #""FilterExpression": "a = b""#,
         #""FilterExpression": "size(a) > :a""#, #""FilterExpression": "a IN (:a)""#, #""FilterExpression": "a = :a AND""#,
-        #""FilterExpression": """#, #""ProjectionExpression": "a""#, #""Segment": 0"#,
+        #""FilterExpression": """#, #""FilterExpression": 1"#, #""ProjectionExpression": "a""#, #""Segment": 0"#,
     ])
     func whatTheFormCannotShowIsNotRead(part: String) throws {
         let text = #"{"Operation": "Scan", "TableName": "t", "ExpressionAttributeValues": {":a": {"S": "x"}}, \#(part)}"#
