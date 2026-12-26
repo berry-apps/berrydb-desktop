@@ -127,8 +127,15 @@ final class GridEditStaging {
     /// Says which rows show the values that were sent rather than those the
     /// server holds; nil when none do.
     private(set) var savedRowsNote: String?
+    /// What the last save changed, while it can be taken back.
+    private(set) var lastSave: LastSave?
+    private(set) var undoPreparation: Task<Void, Never>?
     /// The staged edits as SQL, while the sheet that shows them is open.
-    var review: ReviewChangesSheetModel?
+    var review: ReviewChangesSheetModel? {
+        didSet { if review == nil { undoFacts?.cancel() } }
+    }
+    /// What the open review reads for a later undo.
+    @ObservationIgnored private var undoFacts: Task<UndoFacts?, Never>?
 
     /// Edits are now those of `changeSet`'s table on the rows of `buffer`.
     func open(_ changeSet: ChangeSet, pkColumns: [String], inputs: [String: ColumnInput] = [:], buffer: ResultBuffer) {
@@ -381,7 +388,7 @@ final class GridEditStaging {
                 return
             }
             editError = nil
-            step(L("Edit Cell")) { newRows[insertIndex].cells[column] = .value(value) }
+            step(L("Edit Cell")) { put(value, row: row, column: column, key: [:]) }
             return
         }
         guard !isRowDeleted(row), let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
@@ -397,23 +404,50 @@ final class GridEditStaging {
             editError = Self.rejectedEditMessage(text, like: like, catalogType: catalogType)
             return
         }
-        guard newValue != original else { return takeBack(row: row, column: column, pk: pk, as: L("Edit Cell")) }
         editError = nil
-        step(L("Edit Cell")) {
-            changeSet?.stageUpdate(pk: pk, column: buffer.columns[column].name, value: newValue, original: original)
-            pendingDisplay[row, default: [:]][column] = newValue
+        step(L("Edit Cell")) { put(newValue, row: row, column: column, key: pk) }
+    }
+
+    /// `key` is that of a stored row, for which the value it has is no change.
+    private func put(_ value: BerryValue, row: Int, column: Int, key: ChangeSet.RowKey) {
+        guard let buffer else { return }
+        if isInsertedRow(row) { return newRows[row - buffer.rowCount].cells[column] = .value(value) }
+        let original = buffer.rows[row][column]
+        guard value != original else { return unstage(row: row, column: column, pk: key) }
+        changeSet?.stageUpdate(pk: key, column: buffer.columns[column].name, value: value, original: original)
+        pendingDisplay[row, default: [:]][column] = value
+    }
+
+    /// Fills the cells of a foreign key, given by the names of their columns,
+    /// in one step.
+    func stageKey(row: Int, _ values: [String: BerryValue]) {
+        guard !isApplying, let buffer else { return }
+        let cells = buffer.columns.indices.compactMap { index in
+            values.first { $0.key.caseInsensitiveCompare(buffer.columns[index].name) == .orderedSame }.map { (column: index, value: $0.value) }
         }
+        guard cells.count == values.count else {
+            editError = L("The grid does not show all columns of this foreign key.")
+            return
+        }
+        let isNew = isInsertedRow(row)
+        guard isNew ? newRows.indices.contains(row - buffer.rowCount) : !isRowDeleted(row),
+              let key = isNew ? [:] : pkValues(forRow: row)
+        else { return }
+        editError = nil
+        step(L("Choose Row")) { for cell in cells { put(cell.value, row: row, column: cell.column, key: key) } }
     }
 
     /// The cell of a stored row shows and keeps its stored value again.
     private func takeBack(row: Int, column: Int, pk: ChangeSet.RowKey, as name: String) {
-        guard let buffer else { return }
         editError = nil
-        step(name) {
-            changeSet?.unstageUpdate(pk: pk, column: buffer.columns[column].name)
-            pendingDisplay[row]?[column] = nil
-            if pendingDisplay[row]?.isEmpty == true { pendingDisplay[row] = nil }
-        }
+        step(name) { unstage(row: row, column: column, pk: pk) }
+    }
+
+    private func unstage(row: Int, column: Int, pk: ChangeSet.RowKey) {
+        guard let buffer else { return }
+        changeSet?.unstageUpdate(pk: pk, column: buffer.columns[column].name)
+        pendingDisplay[row]?[column] = nil
+        if pendingDisplay[row]?.isEmpty == true { pendingDisplay[row] = nil }
     }
 
     /// What a changed cell of a stored row held when it was read; nil for any
@@ -627,13 +661,17 @@ final class GridEditStaging {
     /// not known to do nothing but read. It is asked only when a new row got
     /// its key from the server. `onSaved` runs once the edits are saved, and
     /// `onEnded` after each Commit, once the grid shows what became of it.
+    ///
+    /// `facts` is what taking the save back depends on; without it the save
+    /// is not kept for that.
     func openReview(
-        on session: Session, readAgain: @escaping ReadAgain,
+        on session: Session, facts: Task<UndoFacts?, Never>? = nil, readAgain: @escaping ReadAgain,
         onSaved: @escaping @MainActor () -> Void = {}, onEnded: @escaping @MainActor () -> Void = {}
     ) {
         guard review == nil, !isApplying, let edits = combinedChangeSet(), !edits.isEmpty else { return }
         applyError = nil
         editError = nil
+        undoFacts = facts
         review = ReviewChangesSheetModel(
             statements: edits.statements(dialect: session.dialect).map { PlannedStatement(sql: $0) },
             notes: StagedEdits.notes(
@@ -646,32 +684,153 @@ final class GridEditStaging {
             progress: { [weak self] in self?.applyProgress }
         ) { [weak self] authorization in
             defer { onEnded() }
-            return await self?.save(edits, on: session, authorization: authorization, readAgain: readAgain, onSaved: onSaved)
+            return await self?.save(
+                edits, on: session, facts: facts, authorization: authorization, readAgain: readAgain, onSaved: onSaved
+            )
         }
+    }
+
+    // MARK: - Taking the last save back
+
+    /// After a rollback that undid it.
+    func forgetLastSave() { lastSave = nil }
+
+    /// Whether there is a save to take back and nothing else going on.
+    var canUndoSave: Bool {
+        lastSave != nil && review == nil && !isApplying && pendingCount == 0 && undoPreparation == nil
+    }
+
+    /// Reads the rows of the last save again and opens the statements that
+    /// give them their earlier values, with the rows that keep what they have.
+    /// `facts` reads those of the table as it is now, here and at the Commit.
+    @discardableResult
+    func openUndo(
+        on session: Session, facts: @escaping @MainActor () -> Task<UndoFacts?, Never>, readAgain: @escaping ReadAgain,
+        onSaved: @escaping @MainActor () -> Void = {}, onEnded: @escaping @MainActor () -> Void = {}
+    ) -> Task<Void, Never>? {
+        guard canUndoSave, let lastSave else { return nil }
+        applyError = nil
+        editError = nil
+        let task = Task { [weak self] in
+            let read: Result<SaveUndo, any Error>
+            let now = await facts().value
+            do { read = .success(try await lastSave.undo(on: session, facts: now)) } catch { read = .failure(error) }
+            guard let self else { return }
+            undoPreparation = nil
+            // Edits can have been staged meanwhile.
+            guard review == nil, !isApplying, pendingCount == 0 else { return }
+            switch read {
+            case .success(let undo):
+                review = undoReview(undo, on: session, facts: facts, readAgain: readAgain, onSaved: onSaved, onEnded: onEnded)
+            case .failure(DriverError.cancelled): break
+            case .failure(let error): applyError = writeFailureMessage(error)
+            }
+        }
+        undoPreparation = task
+        return task
+    }
+
+    private func undoReview(
+        _ undo: SaveUndo, on session: Session, facts: @escaping @MainActor () -> Task<UndoFacts?, Never>, readAgain: @escaping ReadAgain,
+        onSaved: @escaping @MainActor () -> Void, onEnded: @escaping @MainActor () -> Void
+    ) -> ReviewChangesSheetModel {
+        let edits = undo.changes
+        var notices: [String] = []
+        if !undo.ranTriggers.isEmpty {
+            notices.append(L("The save ran triggers. What they changed in other rows is not undone: \(undo.ranTriggers.joined(separator: ", "))."))
+        }
+        if !undo.runsTriggers.isEmpty {
+            notices.append(L("Commit runs triggers, which can change other rows: \(undo.runsTriggers.joined(separator: ", "))."))
+        }
+        let notPutBack = undo.columnsNotPutBack
+        if !notPutBack.isEmpty {
+            notices.append(L("The server sets these columns with every edit, so they do not get their earlier values back: \(notPutBack.joined(separator: ", "))."))
+        }
+        if undo.mayMissEffects, !edits.isEmpty {
+            notices.append(L("This account may not see all triggers and foreign keys of the table. If there are others, what they change is not undone."))
+        }
+        return ReviewChangesSheetModel(
+            title: L("Undo Last Save"),
+            statements: edits.statements(dialect: session.dialect).map { PlannedStatement(sql: $0) },
+            notes: StagedEdits.notes(on: edits, columns: buffer?.columns.map(\.name) ?? [], driver: session.config.driver),
+            summary: StagedEdits.summary(of: edits),
+            explanation: edits.isEmpty ? nil : L("Nothing is undone if one of these rows is changed before you commit."),
+            cancelHint: L("Runs nothing."), notices: notices, leftOut: undo.rowsLeftOut(),
+            session: session.requiring(database: edits.table.catalog),
+            progress: { [weak self] in self?.applyProgress }
+        ) { [weak self] authorization in
+            defer { onEnded() }
+            return await self?.save(undo, on: session, facts: facts, authorization: authorization, readAgain: readAgain, onSaved: onSaved)
+        }
+    }
+
+    private func save(
+        _ undo: SaveUndo, on session: Session, facts: @MainActor () -> Task<UndoFacts?, Never>, authorization: WriteAuthorization,
+        readAgain: ReadAgain, onSaved: @MainActor () -> Void
+    ) async -> String? {
+        guard !isApplying else { return nil }
+        let edits = undo.changes
+        startApplying(edits, on: session)
+        defer { endApplying() }
+        do {
+            let now = await facts().value
+            try await undo.apply(on: session, facts: now, authorization: authorization, onSaved: { [weak self] count in
+                await self?.recordSaved(count, of: edits.count)
+            })
+        } catch DriverError.cancelled {
+            return nil
+        } catch let partial as PartialApplyError {
+            // Undone again, the first ones would be reported as changed since.
+            lastSave = lastSave.flatMap { undo.rest(of: $0, after: partial.applied.count) }
+            review = nil
+            applyError = gridWriteFailureMessage(partial, on: session)
+            await show(savedFirst: partial.applied.count, of: edits, on: session, readAgain: { _ in nil })
+            return nil
+        } catch {
+            return undoFailureMessage(error, on: session)
+        }
+        lastSave = nil
+        review = nil
+        onSaved()
+        await show(savedFirst: edits.count, of: edits, on: session, readAgain: readAgain)
+        return nil
+    }
+
+    private func startApplying(_ edits: ChangeSet, on session: Session) {
+        isApplying = true
+        applyError = nil
+        savedRowsNote = nil
+        if !session.supportsTransactions { applyProgress = ApplyProgress(saved: 0, total: edits.count) }
+    }
+
+    private func endApplying() {
+        applyProgress = nil
+        isApplying = false
     }
 
     /// Saves `edits`, in a transaction where the engine has them, and brings
     /// the grid up to date with what was saved. Returns why nothing was
     /// saved, for the sheet, which then stays open.
     private func save(
-        _ edits: ChangeSet, on session: Session, authorization: WriteAuthorization,
+        _ edits: ChangeSet, on session: Session, facts: Task<UndoFacts?, Never>?, authorization: WriteAuthorization,
         readAgain: ReadAgain, onSaved: @MainActor () -> Void
     ) async -> String? {
         guard !isApplying else { return nil }
-        isApplying = true
-        applyError = nil
-        savedRowsNote = nil
         let total = edits.count
-        if !session.supportsTransactions { applyProgress = ApplyProgress(saved: 0, total: total) }
-        defer {
-            applyProgress = nil
-            isApplying = false
+        startApplying(edits, on: session)
+        defer { endApplying() }
+        var recorder: SaveRecorder?
+        if let facts {
+            let known = await facts.value
+            // An offer to undo the save would only list all its rows with the
+            // permission that is missing.
+            if known?.missingPermission == nil { recorder = SaveRecorder(facts: known) }
         }
         let applied: ChangeSet.Applied
         do {
             applied = try await edits.apply(on: session, authorization: authorization, onSaved: { [weak self] count in
                 await self?.recordSaved(count, of: total)
-            })
+            }, recorder: recorder)
         } catch DriverError.cancelled {
             // The wait for the connection was given up: nothing ran, and
             // there is no error to show.
@@ -679,6 +838,7 @@ final class GridEditStaging {
         } catch let partial as PartialApplyError {
             // The statements in the sheet are no longer the ones left to run.
             review = nil
+            lastSave = await recorder?.lastSave(first: partial.applied.count)
             applyError = gridWriteFailureMessage(partial, on: session)
             await show(savedFirst: partial.applied.count, of: edits, on: session, readAgain: { _ in nil })
             return nil
@@ -691,9 +851,11 @@ final class GridEditStaging {
             return nil
         }
         review = nil
+        lastSave = await recorder?.lastSave(first: total)
         onSaved()
         await show(
-            savedFirst: total, of: edits, on: session, alreadyDeleted: applied.alreadyDeleted, readAgain: readAgain
+            savedFirst: total, of: edits, on: session, alreadyDeleted: applied.alreadyDeleted,
+            savedRows: await recorder?.savedRows, readAgain: readAgain
         )
         return nil
     }
@@ -729,11 +891,12 @@ final class GridEditStaging {
 
     /// Shows the first `count` of `edits`, which were saved, as rows of the
     /// buffer and leaves the others staged. Only the rows they touched are
-    /// read. Until then nothing of the grid changes, and whatever could not
+    /// read, unless they are in `savedRows` already, by the position of their
+    /// change. Until then nothing of the grid changes, and whatever could not
     /// be read is shown as it was sent, with a note saying so.
     private func show(
         savedFirst count: Int, of edits: ChangeSet, on session: Session, alreadyDeleted: Int = 0,
-        readAgain: ReadAgain
+        savedRows: [Int: SavedRowReader.Row]? = nil, readAgain: ReadAgain
     ) async {
         guard let buffer else { return }
         let saved = SavedEdits(edits.changes.prefix(count), of: edits, in: buffer, driver: session.config.driver)
@@ -741,7 +904,8 @@ final class GridEditStaging {
         // read again where that is safe.
         let run = StatementRun()
         let everyRow = saved.hasRowWithUnknownKey ? readAgain(run) : nil
-        let read = everyRow == nil ? await saved.readBack(on: session) : .nothing
+        var read = savedRows
+        if everyRow != nil { read = nil } else if read == nil { read = await saved.readBack(on: session) }
         let rows = saved.rows(with: read)
         buffer.merge(
             changed: rows.changed, removed: rows.removed, added: rows.added, keyedBy: StagedEdits.keyPositions(pkColumns, in: buffer)

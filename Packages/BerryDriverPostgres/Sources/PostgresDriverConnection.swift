@@ -739,7 +739,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             case .float8:
                 return .double(try cell.decode(Double.self))
             case .numeric:
-                return try numericValue(from: cell)
+                return numericValue(from: cell)
             case .text, .varchar, .bpchar, .name:
                 return .text(try cell.decode(String.self))
             case .bytea:
@@ -783,28 +783,28 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         return String(digits.prefix(count))
     }
 
-    /// A `numeric`, exact. `Decimal` keeps 38 digits and exponents down to
-    /// -128 (https://developer.apple.com/documentation/foundation/decimal).
-    /// Beyond that PostgresNIO 1.33.0 rounds or, for `1e1000`, ends the
-    /// process (https://github.com/vapor/postgres-nio/pull/729), and it reads
-    /// `NaN` and the infinities as 0. Such a value is written out here. A
-    /// release with that pull request throws for `1e1000`, which cannot show
-    /// the value either, so this stays as long as `Decimal` is what the
-    /// library decodes to.
-    private static func numericValue(from cell: PostgresCell) throws -> BerryValue {
-        if cell.format == .binary, let bytes = cell.bytes, let text = numericBeyondDecimal(bytes) {
-            return .decimal(text)
-        }
-        return .decimal(String(describing: try cell.decode(Decimal.self)))
+    /// A `numeric` as the server prints it, `1.50` with its last zero.
+    /// PostgresNIO decodes one to a `Decimal`, which drops that zero and keeps
+    /// 38 digits and exponents down to -128
+    /// (https://developer.apple.com/documentation/foundation/decimal). Beyond
+    /// that version 1.33.0 rounds or, for `1e1000`, ends the process
+    /// (https://github.com/vapor/postgres-nio/pull/729), and it reads `NaN`
+    /// and the infinities as 0. A release with that pull request throws for
+    /// `1e1000`, which cannot show the value either, so this stays as long as
+    /// `Decimal` is what the library decodes to.
+    private static func numericValue(from cell: PostgresCell) -> BerryValue {
+        guard let bytes = cell.bytes else { return .null }
+        let text = cell.format == .binary
+            ? numericText(bytes) : bytes.getString(at: bytes.readerIndex, length: bytes.readableBytes)
+        return text.map(BerryValue.decimal) ?? unknownValue(from: cell)
     }
 
-    /// The text of a `numeric` as the server prints it, or nil for one that
-    /// `Decimal` holds exactly. The wire has the number of digit groups, the
-    /// position of the first one, the sign and the digits after the point,
-    /// each in 16 bits, then the groups of four decimal digits (`numeric_send`
-    /// and `NUMERIC_NAN`, `NUMERIC_PINF`, `NUMERIC_NINF` in PostgreSQL's
+    /// The wire has the number of digit groups, the position of the first
+    /// one, the sign and the digits after the point, each in 16 bits, then
+    /// the groups of four decimal digits (`numeric_send` and `NUMERIC_NAN`,
+    /// `NUMERIC_PINF`, `NUMERIC_NINF` in PostgreSQL's
     /// `src/backend/utils/adt/numeric.c`).
-    private static func numericBeyondDecimal(_ bytes: ByteBuffer) -> String? {
+    private static func numericText(_ bytes: ByteBuffer) -> String? {
         var bytes = bytes
         guard let count = bytes.readInteger(as: UInt16.self), let first = bytes.readInteger(as: Int16.self),
               let sign = bytes.readInteger(as: UInt16.self), let scale = bytes.readInteger(as: UInt16.self)
@@ -815,9 +815,6 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         case 0xF000: return "-Infinity"
         default: break
         }
-        // Nine groups are at most 36 digits, and 20 groups from the point at
-        // most 116 places, both within `Decimal`.
-        if count <= 9, (-20...20).contains(first) { return nil }
         let groups = (0..<Int(count)).map { _ in bytes.readInteger(as: UInt16.self) ?? 0 }
         func digits(at position: Int) -> String {
             let group = groups.indices.contains(position) ? String(groups[position]) : ""
@@ -837,13 +834,9 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// `src/include/utils/date.h`); those two are kept as the words the
     /// server reads back. The day is computed on the proleptic Gregorian
     /// calendar the server uses for every date
-    /// (https://www.postgresql.org/docs/current/datetime-units-history.html),
-    /// with the days-to-civil algorithm from
-    /// https://howardhinnant.github.io/date_algorithms.html#civil_from_days,
-    /// since Foundation's Gregorian calendar switches to the Julian calendar
-    /// before 1582. The algorithm counts 1 BC as year 0, which PostgreSQL
-    /// does not accept as input, so a date before year 1 is kept as the
-    /// text PostgreSQL writes for it, such as `0044-03-15 BC`
+    /// (https://www.postgresql.org/docs/current/datetime-units-history.html).
+    /// It does not accept the year 0 as input, so a date before year 1 is kept
+    /// as the text PostgreSQL writes for it, such as `0044-03-15 BC`
     /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-DATETIME-OUTPUT).
     static func dateValue(from cell: PostgresCell) -> BerryValue {
         guard cell.format == .binary, var buffer = cell.bytes, buffer.readableBytes == 4,
@@ -852,24 +845,13 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
         if days == .max { return .text("infinity") }
         if days == .min { return .text("-infinity") }
-        let (year, month, day) = civil(days: Int64(days))
-        if year < 1 { return .text(String(format: "%04lld-%02lld-%02lld BC", 1 - year, month, day)) }
-        return .date(DateComponents(year: Int(year), month: Int(month), day: Int(day)))
+        let (year, month, day) = BerryValue.day(since1970: Int(days) + daysTo2000)
+        if year < 1 { return .text(String(format: "%04d-%02d-%02d BC", 1 - year, month, day)) }
+        return .date(DateComponents(year: year, month: month, day: day))
     }
 
-    /// The day of a count of days from 2000-01-01, by the algorithm above.
-    private static func civil(days: Int64) -> (year: Int64, month: Int64, day: Int64) {
-        // Days from 0000-03-01, where the algorithm's 400-year eras start.
-        let z = days + 730_425
-        let era = (z >= 0 ? z : z - 146_096) / 146_097
-        let dayOfEra = z - era * 146_097
-        let yearOfEra = (dayOfEra - dayOfEra / 1_460 + dayOfEra / 36_524 - dayOfEra / 146_096) / 365
-        let dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
-        let shiftedMonth = (5 * dayOfYear + 2) / 153
-        let day = dayOfYear - (153 * shiftedMonth + 2) / 5 + 1
-        let month = shiftedMonth < 10 ? shiftedMonth + 3 : shiftedMonth - 9
-        return (yearOfEra + era * 400 + (month <= 2 ? 1 : 0), month, day)
-    }
+    /// From 1970-01-01 to 2000-01-01, where the server counts from.
+    private static let daysTo2000 = 10_957
 
     /// The text of a timestamp that a `Date` does not hold: the infinities,
     /// which are the largest and the smallest count (`DT_NOEND` and
@@ -888,8 +870,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let distance = abs(count / second + 946_684_800)
         guard distance >= 4_294_967_296 else { return nil }
         let days = count / dayLength - (count % dayLength < 0 ? 1 : 0), rest = count - days * dayLength
-        let (year, month, day) = civil(days: days)
-        let date = String(format: "%04lld-%02lld-%02lld", year < 1 ? 1 - year : year, month, day)
+        let (year, month, day) = BerryValue.day(since1970: Int(days) + daysTo2000)
+        let date = String(format: "%04d-%02d-%02d", year < 1 ? 1 - year : year, month, day)
         let clock = clockText(rest)
         return year < 1 ? "\(date) \(clock)\(cell.dataType == .timestamptz ? "+00" : "") BC" : "\(date)T\(clock)Z"
     }

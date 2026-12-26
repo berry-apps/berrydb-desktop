@@ -1341,6 +1341,7 @@ public final class BerryStore: Sendable {
                 t.add(column: "rowLimit", .integer)
             }
         }
+        migrator.registerMigration("v100-reference-columns", migrate: createReferenceColumns)
         return migrator
     }
 

@@ -473,10 +473,10 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     /// SYBCHAR/VARCHAR/TEXT decode directly (already text bytes); fixed-width
     /// numeric types decode directly from their known TDS wire layout;
-    /// everything else (money, numeric/decimal, datetime, binary,
-    /// uniqueidentifier) goes through `dbconvert()` to SYBCHAR — FreeTDS's
-    /// own, already-correct conversion logic, instead of hand-rolling TDS's
-    /// binary decimal/datetime encodings here.
+    /// everything else (money, numeric/decimal) goes through `dbconvert()`
+    /// to SYBCHAR — FreeTDS's own, already-correct conversion logic, instead
+    /// of hand-rolling TDS's binary decimal encodings here. It writes all four
+    /// decimals of `money` since release 1.1 (`NEWS.md` of FreeTDS 1.6.6).
     static func berryValue(_ dbproc: OpaquePointer, column: Int32) -> BerryValue {
         guard let data = dbdata(dbproc, column) else { return .null }
         let len = dbdatlen(dbproc, column)
@@ -514,11 +514,16 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         case SYBBINARY, SYBVARBINARY, SYBIMAGE:
             return .bytes(Data(bytes: data, count: Int(len)))
         case SYBMONEY, SYBMONEY4, SYBMONEYN, SYBNUMERIC, SYBDECIMAL:
-            return .decimal(convertToString(data, len: len, srcType: type) ?? "")
+            if let text = convertToString(data, len: len, srcType: type) { return .decimal(text) }
+            return .unknown(raw: Data(bytes: data, count: Int(len)), typeName: typeName(type))
         case SYBDATETIME:
             return .timestamp(Self.decodeDateTime(data), hasTimezone: false)
         case SYBDATETIME4:
             return .timestamp(Self.decodeSmallDateTime(data), hasTimezone: false)
+        case SYBMSDATE, SYBMSTIME, SYBMSDATETIME2, SYBMSDATETIMEOFFSET:
+            return decodeDateTimeAll(data, type: Int(type))
+        case Self.uniqueType where len == 16:
+            return .uuid(decodeUnique(data))
         default:
             let bytes = Data(bytes: data, count: Int(len))
             return .unknown(raw: bytes, typeName: typeName(type))
@@ -529,7 +534,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// `dbconvert` — the safe way to render types (money, numeric/decimal,
     /// datetime) whose on-wire binary layout this driver doesn't decode by
     /// hand.
-    private static func convertToString(_ data: UnsafeMutablePointer<UInt8>, len: DBINT, srcType: Int32) -> String? {
+    static func convertToString(_ data: UnsafeMutablePointer<UInt8>, len: DBINT, srcType: Int32) -> String? {
         var buffer = [UInt8](repeating: 0, count: 64)
         let written = buffer.withUnsafeMutableBufferPointer { dest -> DBINT in
             dbconvert(nil, srcType, data, len, Int32(SYBCHAR), dest.baseAddress, DBINT(dest.count))
@@ -579,6 +584,51 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         return tdsEpoch.addingTimeInterval(seconds)
     }
 
+    /// GUIDTYPE of the protocol, which `sybdb.h` has no name for
+    /// (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/859eb3d2-80d3-40f6-a637-414552c9c552).
+    private static let uniqueType = 0x24
+
+    /// The first three groups are numbers with the low byte first
+    /// (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-dtyp/001eec5a-7f8b-4293-9e21-ca349392db40).
+    private static func decodeUnique(_ data: UnsafeMutablePointer<UInt8>) -> UUID {
+        var id = UUID().uuid
+        withUnsafeMutableBytes(of: &id) { bytes in
+            for (index, place) in [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15].enumerated() { bytes[index] = data[place] }
+        }
+        return UUID(uuid: id)
+    }
+
+    /// `date`, `time`, `datetime2` and `datetimeoffset`, which FreeTDS hands
+    /// on as a `DBDATETIMEALL`: the time in units of 100 ns, the days since
+    /// 1900-01-01 and the offset in minutes. Day and time are those of UTC
+    /// where there is an offset.
+    ///
+    /// A `Date` cannot hold 100 ns, so all but a day are texts in ISO 8601,
+    /// which the server reads back whatever its language is. A fraction has
+    /// no zeros at its end, as in a value that was typed.
+    private static func decodeDateTimeAll(_ data: UnsafeMutablePointer<UInt8>, type: Int) -> BerryValue {
+        var value = DBDATETIMEALL()
+        memcpy(&value, data, MemoryLayout<DBDATETIMEALL>.size)
+        let second: Int64 = 10_000_000, dayLength = 86_400 * second
+        let offset = type == SYBMSDATETIMEOFFSET ? Int64(value.offset) : 0
+        // The offset can put the time on the day before or after.
+        let local = Int64(value.date) * dayLength + Int64(value.time) + offset * 60 * second
+        let days = local / dayLength - (local % dayLength < 0 ? 1 : 0), rest = local - days * dayLength
+
+        let (year, month, day) = BerryValue.day(since1970: Int(days) - 25_567)
+        if type == SYBMSDATE { return .date(DateComponents(year: year, month: month, day: day)) }
+        let seconds = rest / second
+        var text = String(format: "%02lld:%02lld:%02lld", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        if rest % second > 0 {
+            text += String(format: ".%07lld", rest % second)
+            while text.hasSuffix("0") { text.removeLast() }
+        }
+        if type == SYBMSTIME { return .text(text) }
+        text = String(format: "%04d-%02d-%02dT", year, month, day) + text
+        guard type == SYBMSDATETIMEOFFSET else { return .text(text) }
+        return .text(text + String(format: "%@%02lld:%02lld", offset < 0 ? "-" : "+", abs(offset) / 60, abs(offset) % 60))
+    }
+
     private static func typeName(_ type: Int32) -> String {
         switch Int(type) {
         case SYBCHAR: "char"
@@ -598,6 +648,11 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         case SYBNUMERIC: "numeric"
         case SYBDECIMAL: "decimal"
         case SYBDATETIME, SYBDATETIME4: "datetime"
+        case SYBMSDATE: "date"
+        case SYBMSTIME: "time"
+        case SYBMSDATETIME2: "datetime2"
+        case SYBMSDATETIMEOFFSET: "datetimeoffset"
+        case uniqueType: "uniqueidentifier"
         default: "unknown(\(type))"
         }
     }

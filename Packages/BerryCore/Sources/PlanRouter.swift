@@ -527,3 +527,83 @@ extension Session {
         config.driver == .sqlite && PlanRouter.isPrivateDatabase(config.filePath)
     }
 }
+
+// MARK: - Reads of the app
+
+extension PlanRouter {
+    /// How long a search that the user waits for may take.
+    public static let searchTimeout: Duration = .seconds(10)
+
+    /// The rows of each of `queries`, which the app wrote itself, read on the
+    /// connections of the plans: they see what is committed, and neither wait
+    /// for the user's statements nor touch the user's transaction.
+    ///
+    /// Throws `SidePlanRefused.noConnection` where no other connection to the
+    /// session's database is to be had, `SideReadTimedOut` after `timeout`,
+    /// and `CancellationError` when the caller was cancelled, which also stops
+    /// the statement on the server.
+    func rows(of queries: [String], on session: Session, timeout: Duration) async throws -> [[[BerryValue]]] {
+        let place = try readPlace(on: session)
+        do {
+            return try await withThrowingTaskGroup(of: [[[BerryValue]]].self) { group in
+                group.addTask { try await self.read(queries, on: session, at: place, timeout: timeout) }
+                group.addTask {
+                    try await Task.sleep(for: timeout)
+                    throw SideReadTimedOut()
+                }
+                defer { group.cancelAll() }
+                return try await group.next() ?? []
+            }
+        } catch {
+            // A statement that was stopped can end with an error of the server.
+            try Task.checkCancellation()
+            throw Self.asRefusal(error)
+        }
+    }
+
+    private func readPlace(on session: Session) throws -> SidePlace {
+        if session.hasPrivateDatabase { throw SidePlanRefused.noConnection }
+        let home = session.requiredDatabase ?? session.config.database
+        if ReadOnlyConnections.supports(session) {
+            guard home == session.config.database else { throw SidePlanRefused.noConnection }
+            return .readOnly
+        }
+        let announced = (session.connection as? any CurrentDatabaseAnnouncing)?.announcedDatabase
+        return .plain(database: session.requiredDatabase ?? announced)
+    }
+
+    private func read(
+        _ queries: [String], on session: Session, at place: SidePlace, timeout: Duration
+    ) async throws -> [[[BerryValue]]] {
+        switch place {
+        case .readOnly:
+            return try await onReadOnlyConnection(of: session, in: Surroundings()) { connection in
+                try await Self.rows(of: queries) { connection.executeReadOnly($0, timeout: timeout) }
+            }
+        case .plain(let database):
+            return try await plain.withLease(for: session) { connection in
+                try await Self.bring(connection, to: Surroundings(database: database))
+                return try await Self.rows(of: queries) { connection.execute($0) }
+            }
+        }
+    }
+
+    private static func rows(
+        of queries: [String], _ run: (String) -> AsyncThrowingStream<ResultEvent, Error>
+    ) async throws -> [[[BerryValue]]] {
+        var results: [[[BerryValue]]] = []
+        for query in queries {
+            var rows: [[BerryValue]] = []
+            for try await event in run(query) {
+                if case .rows(let batch) = event { rows += batch }
+            }
+            // A cancelled consumer ends a stream without an error.
+            try Task.checkCancellation()
+            results.append(rows)
+        }
+        return results
+    }
+}
+
+/// A read of `PlanRouter.rows` took longer than it may.
+public struct SideReadTimedOut: Error, Sendable {}

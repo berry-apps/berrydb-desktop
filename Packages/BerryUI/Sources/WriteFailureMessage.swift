@@ -200,6 +200,11 @@ private func message(for conflict: RowConflictError, bundle: Bundle) -> String {
             localized: "Not saved: the server did not delete the row \"\(row)\" in \"\(table)\". A trigger or rule may prevent it.",
             bundle: bundle
         )
+    // Only an undo looks for these, with messages of its own.
+    case .notRestored(let names), .isReferenced(let names):
+        names.joined(separator: ", ")
+    case .setupChanged:
+        conflict.localizedDescription
     case .notInserted:
         String(
             localized: "Not saved: the server did not add the row \"\(row)\" to \"\(table)\". A trigger or rule may prevent it.",

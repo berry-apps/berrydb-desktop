@@ -460,6 +460,14 @@ public protocol InsertStatementWriting: SQLDialect {
     func insertStatement(into table: TableRef, values: [(column: String, value: BerryValue)]) -> String
 }
 
+/// A dialect whose session knows the key the server made for the row that was
+/// inserted last.
+public protocol GeneratedKeyReading: SQLDialect {
+    /// A query for the value that `column` of `table` got, NULL where the
+    /// server did not count it up.
+    func generatedKeySQL(of column: String, in table: TableRef) -> String
+}
+
 /// A dialect whose UPDATE does not set several columns as `SET a = 1, b = 2`.
 public protocol UpdateStatementWriting: SQLDialect {
     /// The part of an UPDATE between the table and WHERE, for at least one
@@ -582,5 +590,13 @@ public struct SQLiteDialect: SQLDialect {
             dropStatement(kind: kind, ref: TableRef(database: ref.database ?? "main", name: ref.name))
         case .function, .procedure: nil
         }
+    }
+}
+
+extension SQLiteDialect: GeneratedKeyReading {
+    /// A trigger's own inserts do not count
+    /// (https://www.sqlite.org/c3ref/last_insert_rowid.html).
+    public func generatedKeySQL(of column: String, in table: TableRef) -> String {
+        "SELECT \(quoteIdentifier(column)) FROM \(qualifiedName(of: table)) WHERE rowid = last_insert_rowid()"
     }
 }

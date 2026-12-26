@@ -29,6 +29,10 @@ struct BufferStatusBar: View {
     var savesOneByOne: Bool = false
     /// How far such a save got, while it runs.
     var applyProgress: ApplyProgress? = nil
+    /// Opens the statements that take the last save back; nil without one.
+    var onUndoSave: (() -> Void)? = nil
+    /// The rows are being read for that.
+    var isPreparingUndo: Bool = false
     /// Which rows do not show what the server holds after a save.
     var savedRowsNote: String? = nil
 
@@ -131,6 +135,16 @@ struct BufferStatusBar: View {
                 .help(L("Row Details"))
                 .accessibilityLabel(L("Row Details"))
                 .accessibilityValue(rowInspectorOpen.wrappedValue ? L("Shown") : L("Hidden"))
+            }
+
+            if let onUndoSave {
+                Button(isPreparingUndo ? L("Reading the saved rows…") : L("Undo Last Save…"), action: onUndoSave)
+                    .buttonStyle(.link)
+                    .disabled(pendingCount > 0 || isApplying || isPreparingUndo)
+                    .help(pendingCount > 0
+                        ? L("Save or discard the pending changes first")
+                        : L("Shows the SQL that puts the earlier values back. Nothing runs before you commit it."))
+                    .startsWrite()
             }
 
             // 4. Compact Actions for Pending Changes (Discard / Review as icons)

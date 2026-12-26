@@ -10,7 +10,7 @@ import Foundation
 /// It does not depend on the user's transaction, so it also runs when that
 /// was undone during the wait.
 public actor SchemaCatalog {
-    private let session: Session
+    let session: Session
     private var cachedObjects: [SchemaObject]?
     /// The database `cachedObjects` was read from, on a connection that can
     /// change its current one.
@@ -254,7 +254,7 @@ public actor SchemaCatalog {
         return (Dictionary(inputs) { first, _ in first }, isComplete)
     }
 
-    private func read<Value: Sendable>(
+    func read<Value: Sendable>(
         _ database: String?, quietly: Bool = false, _ body: @Sendable (any Introspector) async throws -> Value
     ) async throws -> Value {
         let hold = try await enter(quietly: quietly)

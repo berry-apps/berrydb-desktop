@@ -97,6 +97,7 @@ public struct DetachedTabWindow: View {
                 onOpenReference: { fk, value in
                     viewModel.open(from: tabID) { viewModel.jumpToReference(fk, value: value, from: state.object) }
                 },
+                references: { viewModel.referenceSource(of: $0, in: state.object) },
                 confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
                 onOpenDiagram: { viewModel.open(from: tabID) { viewModel.openDiagram(of: state.object) } },
                 reviewsWithShortcut: true

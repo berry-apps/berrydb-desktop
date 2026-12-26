@@ -328,7 +328,7 @@ public struct SQLiteIntrospector: Introspector {
     }
 }
 
-extension SQLiteIntrospector: SchemaDumping {
+extension SQLiteIntrospector: SchemaDumping, TableTriggerReading {
     private var dump: SQLiteSchemaDump {
         SQLiteSchemaDump(dialect: dialect) { [connection] in try await connection.queryAll($0) }
     }
@@ -338,6 +338,8 @@ extension SQLiteIntrospector: SchemaDumping {
     }
 
     public func insertRules(for table: TableRef) async throws -> TableInsertRules { try await dump.insertRules(for: table) }
+
+    public func triggers(of table: TableRef) async throws -> [TableTrigger] { try await dump.triggers(of: table) }
 
     public func positions(of dump: SchemaDump, emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry] {
         try await self.dump.positions(of: dump)
