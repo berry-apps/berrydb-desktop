@@ -68,7 +68,7 @@ struct BackupDetails: Hashable, Sendable {
         case .incomplete: L("Incomplete")
         case .cutOff: L("Damaged")
         case .notDownloaded: L("Not downloaded")
-        case .unknown: L("unknown")
+        case .unknown: L("Unknown")
         }
     }
 

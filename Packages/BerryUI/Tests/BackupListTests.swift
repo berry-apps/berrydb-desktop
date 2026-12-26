@@ -44,7 +44,7 @@ struct BackupListTests {
             #expect(files["new.sql.gz"]?.size ?? 0 > 0)
             let old = try #require(files["old.sql"]).details
             #expect(old == BackupDetails())
-            #expect(old.stateText == L("unknown") && old.contentsText == nil)
+            #expect(old.stateText == L("Unknown") && old.contentsText == nil)
             // A folder that a person chose can hold any script.
             #expect(Set(BackupsFolder.list(in: folder, onlyRecognized: true).map(\.name)) == ["new.sql.gz", "old.sql"])
         }
