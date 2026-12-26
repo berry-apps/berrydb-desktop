@@ -194,6 +194,9 @@ struct CostlyStatementsTests {
         (.postgres, "ALTER ROLE app PASSWORD 'opensesame'", "ALTER ROLE app PASSWORD ?"),
         (.postgres, "DECLARE c CURSOR FOR SELECT a1 FROM o WHERE card = 4111 AND b > 1_000.5", "DECLARE c CURSOR FOR SELECT a1 FROM o WHERE card = ? AND b > ?"),
         (.postgres, "CALL pay($1, 42)", "CALL pay($1, ?)"),
+        (.postgres, "SET app.token = abcdef", "SET app.token = ?"),
+        (.postgres, "ALTER ROLE app SET search_path TO ann, \"Ann\", 'x'", "ALTER ROLE app SET search_path TO ?, ?, ?"),
+        (.postgres, "UPDATE o SET a = b, c = d WHERE e = 1", "UPDATE o SET a = b, c = d WHERE e = ?"),
         (.postgres, "SELECT a::numeric(10,2) FROM o WHERE b = $1 LIMIT $2", "SELECT a::numeric(?,?) FROM o WHERE b = $1 LIMIT $2"),
         // MySQL puts a space on both sides of every token.
         (.mysql, "SELECT COUNT ( * ) , `a` . `b` FROM `s` . `a` WHERE `b` IN (...)", "SELECT COUNT(*), `a`.`b` FROM `s`.`a` WHERE `b` IN (...)"),

@@ -253,9 +253,32 @@ enum ListedStatementText {
         }
         let clean = masked(
             text, tokens, from: index, after: start, quotesAreNames: quotesAreNames, hasNumbers: driver != .mysql,
-            reference: driver == .postgres ? "$" : nil, isDigest: driver == .mysql
+            reference: driver == .postgres ? "$" : nil, isDigest: driver == .mysql,
+            words: driver == .postgres ? settingWords(tokens, in: text) : []
         )
         return SQLSecretRedactor.redact(clean.trimmingCharacters(in: .whitespacesAndNewlines), driver: driver)
+    }
+
+    /// The words that PostgreSQL takes for texts in `SET name = word, word`,
+    /// also behind ALTER ROLE and the like
+    /// (https://www.postgresql.org/docs/current/sql-set.html).
+    private static func settingWords(_ tokens: [SQLToken], in text: String) -> Set<Int> {
+        func word(_ index: Int) -> String {
+            tokens[index].kind == .word ? tokens[index].text(in: text).uppercased() : ""
+        }
+        func isName(_ index: Int) -> Bool { tokens[index].kind == .word || tokens[index].kind == .quotedIdentifier }
+        guard !tokens.isEmpty, ["SET", "ALTER", "CREATE"].contains(word(0)) else { return [] }
+        var found: Set<Int> = []
+        for start in tokens.indices where word(start) == "SET" {
+            var index = start + 1
+            while index < tokens.count, word(index) != "TO", isName(index) || tokens[index].kind == .punctuation(".") { index += 1 }
+            guard index < tokens.count, word(index) == "TO" || tokens[index].kind == .punctuation("=") else { continue }
+            repeat {
+                if index + 1 < tokens.count, isName(index + 1) { found.insert(index + 1) }
+                index += 2
+            } while index < tokens.count && tokens[index].kind == .punctuation(",")
+        }
+        return found
     }
 
     /// `text`, a condition or a statement in the plan of a server, with a `?`
@@ -293,18 +316,19 @@ enum ListedStatementText {
     }
 
     /// `text` from `start` on, where the token at `first` is the next one. A
-    /// number behind `reference` is no value. `isDigest` is for MySQL, which
-    /// puts a space on both sides of every token.
+    /// number behind `reference` is no value, and the tokens at `words` are
+    /// some. `isDigest` is for MySQL, which puts a space on both sides of every
+    /// token.
     private static func masked(
         _ text: String, _ tokens: [SQLToken], from first: Int, after start: String.Index, quotesAreNames: Bool, hasNumbers: Bool,
-        reference: Unicode.Scalar?, isDigest: Bool
+        reference: Unicode.Scalar?, isDigest: Bool, words: Set<Int> = []
     ) -> String {
         var clean = "", index = first, start = start
         while index < tokens.count {
             let token = tokens[index]
             let isText = !quotesAreNames && token.kind == .quotedIdentifier && text.unicodeScalars[token.range.lowerBound] == "\""
             var end: Int?
-            if isText {
+            if isText || words.contains(index) {
                 end = index
             } else if !isReference(index, in: tokens, of: text, reference) {
                 end = endOfValue(at: index, in: tokens, of: text, hasNumbers: hasNumbers)
