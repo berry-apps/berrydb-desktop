@@ -94,13 +94,13 @@ package struct ValueMask: Sendable {
     package mutating func mask(statement text: String) -> String? {
         guard !keepsValues else { return text }
         guard let pieces = Self.pieces(of: text, in: language) else { return nil }
-        let source = text.unicodeScalars, rowValues = rowValues(in: pieces, of: source)
+        let source = text.unicodeScalars, inRows = rowValues(in: pieces, of: source)
         var sent: [(range: Range<String.Index>, text: String)] = [], index = 0
         while index < pieces.count {
             let piece = pieces[index]
             let last = piece.kind == .number ? Self.lastOfNumbers(at: index, in: pieces, of: source) : index
             let range = piece.range.lowerBound..<pieces[last].range.upperBound
-            let place = rowValues.contains(index) ? .rowValue : language == .script ? Self.placeInScript(index, in: pieces, of: source) : Place.other
+            let place = inRows.contains(index) ? .rowValue : language == .script ? Self.placeInScript(index, in: pieces, of: source) : Place.other
             sent.append((range, self.sent(piece, String(source[range]), inner: String(source[piece.inner]), place)))
             index = last + 1
         }
@@ -179,6 +179,46 @@ package struct ValueMask: Sendable {
         return Spellings.distance(Array(word.unicodeScalars), Array(other.unicodeScalars)) <= 2
     }
 
+    /// The pieces of a text as the rules for rows read them.
+    private struct Tokens {
+        /// In lower case, and empty for any other piece.
+        let words: [String]
+        let marks: [Unicode.Scalar?]
+        let kinds: [Piece.Kind]
+        /// 1 where a bracket opens and -1 where one closes.
+        let steps: [Int]
+        /// The statement that is read. Nothing stands outside of it.
+        var range: Range<Int>
+
+        init(_ pieces: [Piece], of source: String.UnicodeScalarView) {
+            let marks: [Unicode.Scalar?] = pieces.map { $0.kind == .mark ? source[$0.range.lowerBound] : nil }
+            words = pieces.map { $0.kind == .word ? String(source[$0.range]).lowercased() : "" }
+            kinds = pieces.map(\.kind)
+            steps = marks.map { mark in
+                if mark == "(" { return 1 }
+                return mark == ")" ? -1 : 0
+            }
+            self.marks = marks
+            range = 0..<pieces.count
+        }
+
+        func word(_ index: Int) -> String { range.contains(index) ? words[index] : "" }
+        func isMark(_ signs: String, _ index: Int) -> Bool {
+            guard range.contains(index), let mark = marks[index] else { return false }
+            return signs.unicodeScalars.contains(mark)
+        }
+    }
+
+    /// What can be a value in one statement.
+    private struct Rows {
+        var found: Set<Int> = []
+        /// Where the first rows begin.
+        var start: Int?
+        var isBalanced = true
+        /// Data stands behind the statement, as in a dump of PostgreSQL.
+        var isBeforeData = false
+    }
+
     /// All that stands from `VALUES` to the end of its last bracket, in each
     /// statement of a tab. A value that lacks its quotes can be a word of the
     /// language, so only the place counts. When the brackets do not match, the
@@ -186,71 +226,138 @@ package struct ValueMask: Sendable {
     /// where some belong, any word can be a value.
     private func rowValues(in pieces: [Piece], of source: String.UnicodeScalarView) -> Set<Int> {
         guard language != .script else { return [] }
-        let words = pieces.map { $0.kind == .word ? String(source[$0.range]).lowercased() : "" }
-        let steps = pieces.indices.map { Self.isMark("(", at: $0, in: pieces, of: source) ? 1 : Self.isMark(")", at: $0, in: pieces, of: source) ? -1 : 0 }
-        var found: Set<Int> = [], lastRows: Int?, open: Int?, begin = 0, balance = 0
+        var tokens = Tokens(pieces, of: source), found: Set<Int> = []
+        var lastRows: Int?, open: Int?, begin = 0, balance = 0
         for index in 0...pieces.count {
             if index < pieces.count {
-                balance += steps[index]
+                balance += tokens.steps[index]
+                let next = index + 1 < pieces.count ? tokens.words[index + 1] : ""
                 // SQL Server needs no `;` in front of the next statement.
-                let isNext = index > begin && words[index] == "insert" && index + 1 < words.count && words[index + 1] == "into"
-                guard balance <= 0 && Self.isMark(";", at: index, in: pieces, of: source) || balance == 0 && isNext else { continue }
+                let isNext = index > begin && balance == 0 && tokens.words[index] == "insert" && next == "into"
+                let isEnd = balance <= 0 && tokens.marks[index] == ";"
+                guard isEnd || isNext else { continue }
             }
-            let rows = rowValues(of: begin..<index, in: pieces, of: source, words, steps)
+            tokens.range = begin..<index
+            let rows = readRows(of: tokens)
             found.formUnion(rows.found)
             lastRows = rows.start ?? lastRows
             if !rows.isBalanced, let lastRows { open = min(open ?? lastRows, lastRows) }
+            if rows.isBeforeData, index < pieces.count { open = min(open ?? index, index) }
             (begin, balance) = (index, 0)
         }
         if let open { found.formUnion(open + 1..<pieces.count) }
-        return found.filter { !Self.constants.contains(words[$0]) }
+        return found.filter { !Self.constants.contains(tokens.words[$0]) }
     }
 
-    private func rowValues(
-        of statement: Range<Int>, in pieces: [Piece], of source: String.UnicodeScalarView, _ words: [String], _ steps: [Int]
-    ) -> (found: Set<Int>, start: Int?, isBalanced: Bool) {
-        func isMark(_ mark: String, _ index: Int) -> Bool { statement.contains(index) && Self.isMark(mark, at: index, in: pieces, of: source) }
-        func word(_ index: Int) -> String { statement.contains(index) ? words[index] : "" }
-        let first = statement.first { !words[$0].isEmpty } ?? statement.lowerBound
-        let hasInsert = resembles(word(first), "insert") || word(first) == "replace" || words[statement].contains("into")
-        func beginsRows(_ index: Int) -> Bool {
-            let isBeforeRow = isMark("(", index + 1) || word(index + 1) == "row"
-            // A column can have this name.
-            if word(index) == "values" { return word(index - 1) != "default" && (hasInsert || isBeforeRow || index == first) }
-            guard word(index).count > 3, word(index - 1) != "into", isBeforeRow else { return false }
-            return word(index) == "value" ? hasInsert : resembles(word(index), "values")
+    private func readRows(of tokens: Tokens) -> Rows {
+        let statement = tokens.range
+        let first = statement.first { !tokens.words[$0].isEmpty } ?? statement.lowerBound, lead = tokens.word(first)
+        let hasInsert = resembles(lead, "insert") || lead == "replace" || tokens.words[statement].contains("into")
+        var isUpdate = false
+        /// Behind `ON DUPLICATE KEY UPDATE`, where `VALUES(name)` is one.
+        func isFunction(_ index: Int) -> Bool {
+            guard isUpdate, tokens.isMark("(", index + 1) else { return false }
+            return tokens.isMark("=(,+-*/<>", index - 1) || Self.operators.contains(tokens.word(index - 1))
         }
-        var found: Set<Int> = [], start: Int?, begin = -1, isInRows = false, hasRows = false, isUpdate = false, isOther = false
-        var depth = 0, balance = 0, isBalanced = true, hasNext = false, isMixed = false
+        /// A column can have the name `values`.
+        func isColumn(_ index: Int) -> Bool {
+            guard !hasInsert, tokens.isMark(",.", index - 1) || Self.columnLeads.contains(tokens.word(index - 1)) else { return false }
+            return tokens.word(index + 1) == "from" || tokens.isMark(",.=<>)", index + 1)
+        }
+        func isBeforeRow(_ index: Int) -> Bool { tokens.isMark("(", index + 1) || tokens.word(index + 1) == "row" }
+        func beginsRows(_ index: Int) -> Bool {
+            guard !isFunction(index) else { return false }
+            let word = tokens.word(index), last = tokens.word(index - 1)
+            if word == "values" { return !isColumn(index) && (last != "default" || isBeforeRow(index)) }
+            guard word.count > 3, last != "into", isBeforeRow(index) else { return false }
+            return word == "value" ? hasInsert : resembles(word, "values")
+        }
+
+        var rows = Rows(), begin = -1, depth = 0, balance = 0, lacking: Int?
+        var isInRows = false, hasRows = false, isOther = false, isMixed = false, hasNext = false
         for index in statement {
-            balance += steps[index]
-            if balance < 0 { isBalanced = false }
-            if index > first, isMark(";", index) { isMixed = true }
-            if index > first, word(index) == "insert", word(index + 1) == "into" { hasNext = true }
-            if !isUpdate, words[index] == "values" { start = start ?? index }
+            let word = tokens.words[index], step = tokens.steps[index]
+            balance += step
+            if balance < 0 { rows.isBalanced = false }
+            if index > first, tokens.isMark(";", index) { isMixed = true }
+            if index > first, word == "insert", tokens.word(index + 1) == "into" { hasNext = true }
+            if word == "stdin", tokens.word(index - 1) == "from" { rows.isBeforeData = true }
+            if word == "values", !isColumn(index), !isFunction(index) { rows.start = rows.start ?? index }
             if isInRows {
-                depth = max(0, depth + steps[index])
+                depth = max(0, depth + step)
                 // A comma between two rows can be missing, and a word there a value.
-                if steps[index] < 0, depth == 0 {
-                    isInRows = !(index + 1 == statement.upperBound || Self.followers.contains(word(index + 1)) || isMark(")", index + 1))
+                if step < 0, depth == 0 {
+                    let isLast = index + 1 == statement.upperBound || tokens.isMark(")", index + 1)
+                    isInRows = !isLast && !Self.followers.contains(tokens.word(index + 1))
                 }
-                let beginsRow = index - 1 == begin || isMark(",", index - 1) && isMark(")", index - 2)
-                if words[index] != "row" || !beginsRow || !isMark("(", index + 1) { found.insert(index) }
-            } else if !isUpdate, beginsRows(index) {
-                (isInRows, begin, start) = (true, index, start ?? index)
+                let isBehindRow = tokens.isMark(",", index - 1) && tokens.isMark(")", index - 2)
+                let beginsRow = tokens.isMark("(", index + 1) && (isBehindRow || index - 1 == begin)
+                if word != "row" || !beginsRow { rows.found.insert(index) }
+            } else if beginsRows(index) {
+                (isInRows, begin) = (true, index)
+                rows.start = rows.start ?? index
                 // In or behind the brackets of rows nobody knows it can be a value.
-                let isBehindName = isMark(")", index - 1) || !steps[statement.lowerBound..<index].contains(1)
-                if !hasInsert || balance == 0 && (isBehindName || isMark("(", index + 1) || word(index + 1) == "row") { hasRows = true }
-            } else if balance == 0 {
-                // `VALUES(name)` behind it is a function.
-                if words[index] == "duplicate" { isUpdate = true }
-                if Self.others.contains(words[index]) { isOther = true }
+                let isBehindName = tokens.isMark(")", index - 1) || !tokens.steps[statement.lowerBound..<index].contains(1)
+                if !hasInsert || balance == 0 && (isBehindName || isBeforeRow(index)) { hasRows = true }
+            } else {
+                if lacking == nil, lacksRows(index, tokens, beginsRows) { lacking = index }
+                if balance == 0, word == "duplicate" { isUpdate = true }
+                if balance == 0, Self.others.contains(word) { isOther = true }
             }
         }
         // A bracket too many can be one of a value. One that does not close
         // hides where the next statement begins, as a `;` in brackets shows.
-        if hasInsert && !hasRows && !(isOther && isBalanced) || isMixed || hasNext && balance != 0 { found.formUnion(statement) }
-        return (found, start, isBalanced && balance == 0)
+        let isUnknown = hasInsert && !hasRows && !(isOther && rows.isBalanced)
+        let isOpen = isMixed || hasNext && balance != 0
+        if isUnknown || isOpen || isRowAlone(tokens) {
+            rows.found.formUnion(statement)
+        } else if let lacking {
+            rows.found.formUnion(lacking..<statement.upperBound)
+        }
+        rows.isBalanced = rows.isBalanced && balance == 0
+        return rows
+    }
+
+    /// A row behind a `;` that came too early. A query can be in brackets too.
+    private func isRowAlone(_ tokens: Tokens) -> Bool {
+        let statement = tokens.range
+        let head = tokens.isMark(";", statement.lowerBound) ? statement.lowerBound + 1 : statement.lowerBound
+        guard tokens.isMark("(,", head) else { return false }
+        let lead = statement.first { !tokens.isMark(";(", $0) } ?? head
+        return !Self.queries.contains(tokens.word(lead))
+    }
+
+    /// Whether the word at `index` inserts into a table and the list behind
+    /// its name can be the row, as no rows and no query stand behind it.
+    private func lacksRows(_ index: Int, _ tokens: Tokens, _ beginsRows: (Int) -> Bool) -> Bool {
+        let isInsert = tokens.words[index] == "insert", hasName = !tokens.isMark("(", index + 1)
+        guard isInsert || tokens.words[index] == "into" else { return false }
+        if isInsert, Self.insertOptions.contains(tokens.word(index + 1)) { return false }
+        // That of a MERGE has no name. Elsewhere it is a function of MySQL.
+        if isInsert, !hasName, tokens.word(index - 1) != "then" { return false }
+        // The first word is the name, whatever it is.
+        var place = hasName ? index + 2 : index + 1
+        // A name is short, and a text can have thousands of these words.
+        let limit = place + 12
+        while place < limit, !tokens.isMark("(", place) {
+            let isInName = tokens.range.contains(place) && (tokens.marks[place] == nil || tokens.isMark(".", place))
+            guard isInName, !Self.nameEnds.contains(tokens.word(place)), !beginsRows(place) else { return false }
+            place += 1
+        }
+        guard tokens.isMark("(", place) else { return false }
+        var depth = 0, hasText = false
+        repeat {
+            // No column is a number. A name in the wrong quotes is a text.
+            if tokens.kinds[place] == .number { return true }
+            if tokens.kinds[place] == .text { hasText = true }
+            depth += tokens.steps[place]
+            place += 1
+        } while depth > 0 && tokens.range.contains(place)
+        guard depth == 0 else { return true }
+        if beginsRows(place) { return false }
+        guard tokens.isMark("(", place) else { return hasText || !Self.heads.contains(tokens.word(place)) }
+        let isQuery = tokens.isMark("(", place + 1) || Self.queries.contains(tokens.word(place + 1))
+        return hasText || !isQuery
     }
 
     private static let followers: Set<String> = [
@@ -258,6 +365,14 @@ package struct ValueMask: Sendable {
     ]
     /// What a statement that inserts can have instead of rows.
     private static let others: Set<String> = ["copy", "default", "exec", "execute", "fetch", "merge", "select", "set", "table"]
+    /// What can follow the list of its columns.
+    private static let heads: Set<String> = others.union(["output", "overriding", "with"])
+    /// What ends the name of its table.
+    private static let nameEnds: Set<String> = others.union(["from", "on", "top", "using", "with"])
+    private static let insertOptions: Set<String> = ["into", "on", "or", "top", "with"]
+    private static let queries: Set<String> = ["select", "table", "values", "with"]
+    private static let operators: Set<String> = ["and", "case", "else", "not", "or", "then", "when"]
+    private static let columnLeads: Set<String> = ["and", "by", "distinct", "or", "select", "where"]
     private static let constants: Set<String> = [
         "current_date", "current_time", "current_timestamp", "current_user", "default", "false", "localtime", "localtimestamp", "null", "sysdate", "true",
     ]
@@ -367,10 +482,11 @@ package struct ValueMask: Sendable {
 
     /// The servers' own words stay, also when a value has one of them: which
     /// one would be plain to see. `isBetween` two parts nothing else does,
-    /// since both can belong to one value with quotes in it.
+    /// since both can belong to one value with quotes in it. `long` is one of
+    /// them only in "too long", as it is a name of people as well.
     private mutating func maskedWords(_ scalars: ArraySlice<Unicode.Scalar>, isBetween: Bool = false) -> String {
         func isWord(_ index: Int) -> Bool { index < scalars.endIndex && Piece.isWord(scalars[index]) && !Self.isQuoteOrBracket(scalars[index]) }
-        var result = "", index = scalars.startIndex
+        var result = "", last = "", index = scalars.startIndex
         while index < scalars.endIndex {
             guard isWord(index) else {
                 result.unicodeScalars.append(scalars[index])
@@ -380,11 +496,14 @@ package struct ValueMask: Sendable {
             let isNumber = Piece.isDigit(scalars[index]), start = index
             while isWord(index) || isNumber && index < scalars.endIndex && ".,".unicodeScalars.contains(scalars[index]) && isWord(index + 1) { index += 1 }
             let word = Self.string(scalars[start..<index]), key = word.lowercased()
-            if ValueMaskWords.messages.contains(key) || !isNumber && !isBetween && isKnown(word) && !valueWords.contains(key) {
+            let isFixed = ValueMaskWords.messages.contains(key) || last == "too" && key == "long"
+            let canStay = !isNumber && !isBetween && !valueWords.contains(key)
+            if isFixed || canStay && isKnown(word) {
                 result += word
             } else {
                 result += known(word) ?? (isNumber ? placeholder(value: word) : placeholder(name: word))
             }
+            last = key
         }
         return result
     }

@@ -47,6 +47,23 @@ struct ValueMaskTests {
         ("SELECT id FROM people; INSERT INTO people (Max, city); DELETE FROM users", .postgres,
          "SELECT id FROM people; NAME_1 NAME_2 NAME_3 (NAME_4, NAME_5); DELETE FROM users"),
         ("SELECT id FROM people INSERT INTO people (Max)", .sqlserver, "SELECT id FROM people NAME_1 NAME_2 NAME_3 (NAME_4)"),
+        ("SELECT id FROM people INSERT people (Max, city)", .sqlserver, "SELECT id FROM people NAME_1 NAME_2 (NAME_3, NAME_4)"),
+        ("MERGE people USING users ON id = id WHEN NOT MATCHED THEN INSERT (id) (Max)", .sqlserver,
+         "MERGE people USING users ON id = id WHEN NOT MATCHED THEN NAME_1 (NAME_2) (NAME_3)"),
+        ("MERGE INTO people USING users ON (id = id) WHEN NOT MATCHED THEN INSERT (id, name) VALUES (1, Max)", .sqlserver,
+         "MERGE INTO people USING users ON (id = id) WHEN NOT MATCHED THEN INSERT (id, name) VALUES (VALUE_1, NAME_1)"),
+        ("INSERT INTO people (id) VALUES (1) ON DUPLICATE KEY UPDATE id = 2 REPLACE INTO people VALUES (Max)", .mysql,
+         "INSERT INTO people (id) VALUES (VALUE_1) ON DUPLICATE KEY UPDATE id = VALUE_2 REPLACE INTO people VALUES (NAME_1)"),
+        ("INSERT INTO people (id) SELECT id FROM users ON DUPLICATE KEY UPDATE id = VALUES(id), name = CONCAT(VALUES(name), name)", .mysql, nil),
+        ("INSERT INTO people ('id', name) VALUES (1, Max)", .mysql, "INSERT INTO people ('VALUE_1', name) VALUES (VALUE_2, NAME_1)"),
+        ("SELECT INSERT(name, 1, 2, 'x') FROM people", .mysql, "SELECT INSERT(name, VALUE_1, VALUE_2, 'VALUE_3') FROM people"),
+        ("INSERT INTO people DEFAULT VALUES (Max)", .postgres, "INSERT INTO people DEFAULT VALUES (NAME_1)"),
+        ("SELECT * FROM (VALUES Max, Long) x", .postgres, "SELECT * FROM (VALUES NAME_1, NAME_2) NAME_3"),
+        ("CREATE TABLE city PARTITION OF people FOR VALUES IN (Max)", .postgres, "CREATE TABLE city PARTITION OF people FOR VALUES NAME_1 (NAME_2)"),
+        // A `;` that came too early, and the data of a dump.
+        ("INSERT INTO people VALUES (1); (2, Max)", .postgres, "INSERT INTO people VALUES (VALUE_1); (VALUE_2, NAME_1)"),
+        ("(SELECT id FROM people) UNION (SELECT id FROM users)", .postgres, nil), ("COPY people FROM stdin", .postgres, nil),
+        ("COPY people FROM stdin;\n1\tMax", .postgres, "COPY people FROM stdin;\nVALUE_1\tNAME_1"),
         ("SELECT x.id FROM (VALUES (1, Max)) x WHERE id > 1", .postgres, "SELECT NAME_1.id FROM (VALUES (VALUE_1, NAME_2)) NAME_1 WHERE id > VALUE_1"),
         ("SELECT u.id FROM users u ORDER BY Ann", .postgres, "SELECT NAME_1.id FROM users NAME_1 ORDER BY NAME_2"),
         ("SELECT id, ann.lee@corp.net FROM users", .postgres, "SELECT id, NAME_1.NAME_2@NAME_3.NAME_4 FROM users"),
@@ -191,6 +208,9 @@ struct ValueMaskTests {
         ("SELECT id FROM people WHERE id = 'Active order'", .postgres, "Syntax für Typ integer: »Active order«", "Syntax NAME_1 NAME_2 integer: »VALUE_1«"),
         ("SELECT id FROM people WHERE id = 'Active order'", .postgres, "missing ORDER: Active order", "missing NAME_1: NAME_2 NAME_3"),
         ("SELECT \"Max\" FROM people", .sqlite, "no such column: Max", "no such column: NAME_1"),
+        // A name of people, and a word of the servers behind "too".
+        ("INSERT INTO people VALUES (5, 'Long Max')", .mysql, "Data too long for column 'name' at row 1", "Data too long for column 'name' at row VALUE_3"),
+        ("INSERT INTO people VALUES (5, 'Long Max')", .mysql, "Wrong name: Long", "Wrong name: NAME_1"),
         ("db.people.insertOne({ name: \"max\" })", nil, "E11000 dup key: { name: \"max\", id: \"size\" }", "E11000 dup key: NAME_1"),
     ] as [(String, DriverID?, String, String)])
     func aValueOfTheStatementIsOneInTheErrorToo(statement: String, driver: DriverID?, message: String, expected: String) {
@@ -488,27 +508,36 @@ struct ValueMaskTests {
         "INSERT INTO people VALUES ((5, ?))", "INSERT INTO people VALUES 5, ?)", "INSERT INTO people VALUES (5, ?", "INSERT INTO people (id VALUES (5, ?)",
         "INSERT INTO people (id, name) VALUS (5, ?)", "INSERT INTO people VLAUES (?)", "insert into people value (?)", "INSERT INTO people (id) VLS (5, ?)",
         "INSERT INTO people (5, ?)", "INSRT INTO people VALUES (?)", "INSERT people VALUES (?) RETURNING id", "REPLACE INTO people VALUES (5, ?)",
-        "INSERT INTO people VALUES (5; ?)",
+        "INSERT INTO people VALUES (5; ?)", "INSERT INTO people (id) VAL (5, ?) ON CONFLICT (id) DO UPDATE SET id = 5",
+        "WITH x AS (INSERT INTO people (5, ?) RETURNING id) SELECT id FROM x", "INSERT INTO people DEFAULT VALUES (5, ?)", "INSERT people (id) (5, ?)",
+        "MERGE people USING users ON 1 = 1 WHEN NOT MATCHED THEN INSERT (id) (5, ?)", "SELECT * FROM (VALUES 5, ?) x", rowAlone,
     ]
+    private static let rowAlone = "(5, ?)"
+
+    private static func rowItem(_ numbers: inout Numbers) -> String {
+        var words: [String] = []
+        for _ in 0..<Int.random(in: 1...3, using: &numbers) {
+            words.append(rowOthers.randomElement(using: &numbers)! + " " + rowWords.randomElement(using: &numbers)!)
+        }
+        return words.joined(separator: " ")
+    }
 
     private func checkRows(_ frame: String, _ driver: DriverID, _ numbers: inout Numbers) {
-        var statement = "", items: [String] = []
-        for (index, part) in frame.components(separatedBy: "?").enumerated() {
-            let item = (0..<(index == 0 ? 0 : Int.random(in: 1...3, using: &numbers))).map { _ in
-                Self.rowOthers.randomElement(using: &numbers)! + " " + Self.rowWords.randomElement(using: &numbers)!
-            }.joined(separator: " ")
-            items.append(item)
+        let parts = frame.components(separatedBy: "?")
+        var statement = parts[0]
+        for part in parts.dropFirst() {
+            let item = Self.rowItem(&numbers)
+            // Behind a bracket that closes these begin a clause or a statement.
+            if item.range(of: "\\)\\s*(from|SELECT)", options: .regularExpression) != nil { return }
             statement += item + part
         }
         var mask = makeMask(.sql(driver))
-        // Behind a bracket that closes in the item these begin a clause or a
-        // statement: `INSERT INTO people (5, x) SELECT (y)` has no rows.
-        guard !items.contains(where: { $0.range(of: "\\).*(from|SELECT|values)", options: .regularExpression) != nil }) else { return }
         // An open bracket of SQL Server can begin a name that does not end.
         guard let sent = mask.mask(statement: statement) else { return }
-        let masked = Self.count(sent), own = Self.count(frame)
-        for word in Self.rowWords where masked[word.lowercased(), default: 0] > own[word.lowercased(), default: 0] && !(word == "row" && statement.contains("ROW(")) {
-            Issue.record("\(word): \(statement)\n\(sent)")
+        let masked = Self.count(sent), own = Self.count(frame), hasRow = statement.contains("ROW(")
+        for word in Self.rowWords where !(word == "row" && hasRow) {
+            let key = word.lowercased()
+            if masked[key, default: 0] > own[key, default: 0] { Issue.record("\(word): \(statement)\n\(sent)") }
         }
         for line in mask.resemblances { #expect(line.contains("VALUE") || line.contains("INSERT"), "\(statement) \(line)") }
         #expect(mask.restore(sent) == statement)
@@ -524,7 +553,8 @@ struct ValueMaskTests {
         }
     }
 
-    /// The tools of a conversation read a whole tab.
+    /// The tools of a conversation read a whole tab, and one of SQL Server
+    /// needs no `;`.
     @Test(arguments: [DriverID.postgres, .mysql, .sqlserver, .sqlite])
     func noWordOfARowIsLookedUpInAnyStatementOfATab(driver: DriverID) {
         var numbers = Numbers()
@@ -534,9 +564,16 @@ struct ValueMaskTests {
             "INSERT INTO people DEFAULT VALUES", "CREATE TABLE city (id int DEFAULT 5)", "SELECT max(id FROM people", "SELECT id) FROM people",
         ]
         for _ in 0..<1_000 {
-            var tab = (0..<Int.random(in: 1...3, using: &numbers)).map { _ in (Bool.random(using: &numbers) ? plain : Self.rowFrames).randomElement(using: &numbers)! }
-            tab.insert(Self.rowFrames.randomElement(using: &numbers)!, at: Int.random(in: 0...tab.count, using: &numbers))
-            checkRows(tab.joined(separator: ["; ", ";\n", " ;"].randomElement(using: &numbers)!), driver, &numbers)
+            var tab: [String] = []
+            for _ in 0..<Int.random(in: 1...3, using: &numbers) {
+                let isPlain = Bool.random(using: &numbers), texts = isPlain ? plain : Self.rowFrames
+                tab.append(texts.randomElement(using: &numbers)!)
+            }
+            let place = Int.random(in: 0...tab.count, using: &numbers)
+            tab.insert(Self.rowFrames.randomElement(using: &numbers)!, at: place)
+            let needsMark = driver != .sqlserver || tab.contains(Self.rowAlone)
+            let marks = needsMark ? ["; ", ";\n", " ;"] : ["; ", "\n", " "]
+            checkRows(tab.joined(separator: marks.randomElement(using: &numbers)!), driver, &numbers)
         }
     }
 

@@ -74,8 +74,7 @@ enum ValueMaskWords {
     }
 
     /// What servers and drivers write around names and values. Not in here:
-    /// words that are also names of people, such as "will" and "mark", apart
-    /// from the "long" of data that is too long.
+    /// words that are also names of people, such as "will", "mark" and "long".
     static let messages = set("""
         a aborted access add after aggregate aggregates aggregation ago alias aliases allow allowed already ambiguous an another api
         appear are argument arguments array as assign assigned associated at attempt attempted attribute authorized available
@@ -90,7 +89,7 @@ enum ValueMaskWords {
         field fields file filter find finished follow for foreign format found function functionally functions given got grouped has
         have hint http id identifier if illegal immediately implicit implicitly import in incompatible incorrect index
         index_not_found_exception input insert inside instead insufficient integrity interrupted invalid is isn it items its
-        json_parse_exception key kind large latin1 length less like limit line list location lock long longer lossy malformed manual
+        json_parse_exception key kind large latin1 length less like limit line list location lock longer lossy malformed manual
         many map mapper_parsing_exception mapping mariadb match matches matching maximum maybe mean meant method might
         mismatch mismatched missing more most multiple must mysql name named names near need needs neither nested no nonaggregated
         nonexistent nor not null nullable number numbers numeric object occurred of old on once one only operand operands
