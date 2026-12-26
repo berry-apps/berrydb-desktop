@@ -41,9 +41,9 @@ struct SQLStreamReaderSQLServerTests {
         let insert = "INSERT INTO t VALUES (1)", procedure = "CREATE PROC p AS SELECT 1; SELECT 2;"
         #expect(try await read("\(insert)\nGO 3\n\(procedure)\nGO 2") == [insert, insert, insert, procedure, procedure])
         await #expect(throws: SQLStreamError.batchCount("10001", lineNumber: 2)) { try await read("\(insert)\nGO 10001\n") }
-        let batch = String(repeating: "\(insert);\n", count: 101)
+        let script = String(repeating: "\(insert);\n", count: 101)
         await #expect(throws: SQLStreamError.batchCount("10000", lineNumber: 104)) {
-            try await read("SELECT 1\nGO\n\(batch)GO 10000\n")
+            try await read("SELECT 1\nGO\n\(script)GO 10000\n")
         }
     }
 
