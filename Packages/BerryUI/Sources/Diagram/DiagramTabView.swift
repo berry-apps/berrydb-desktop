@@ -12,13 +12,17 @@ struct WorkspaceDiagramTab: View {
             state: state, objects: viewModel.objects, isConnectionLost: viewModel.isConnectionLost,
             onKeep: viewModel.canKeepDiagrams ? { viewModel.keepDiagram(state, named: $0) } : nil
         ) { action, id in
-            if let group = state.group(id) { return viewModel.openDiagram(group) }
-            guard let table = viewModel.table(id, on: state) else { return }
-            switch action {
-            case .openData: viewModel.select(table)
-            case .openDiagram: viewModel.openDiagram(of: table)
-            case .showDDL: viewModel.showObject(table, at: .definition)
-            }
+            viewModel.open(from: WorkspaceTab.diagram(state).id) { perform(action, on: id) }
+        }
+    }
+
+    private func perform(_ action: DiagramTableAction, on id: DiagramNodeID) {
+        if let group = state.group(id) { return viewModel.openDiagram(group) }
+        guard let table = viewModel.table(id, on: state) else { return }
+        switch action {
+        case .openData: viewModel.select(table)
+        case .openDiagram: viewModel.openDiagram(of: table)
+        case .showDDL: viewModel.showObject(table, at: .definition)
         }
     }
 }

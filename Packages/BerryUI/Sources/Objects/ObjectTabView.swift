@@ -8,7 +8,9 @@ struct WorkspaceObjectTab: View {
     let state: ObjectTabState
 
     var body: some View {
-        ObjectTabView(state: state, isConnectionLost: viewModel.isConnectionLost) { viewModel.perform($0, on: state) }
+        ObjectTabView(state: state, isConnectionLost: viewModel.isConnectionLost) { action in
+            viewModel.open(from: WorkspaceTab.object(state).id) { viewModel.perform(action, on: state) }
+        }
             // Also when the schema was listed again, or a transaction ended,
             // while another tab was shown here.
             .task(id: state.readingKey) { state.readIfNeeded() }

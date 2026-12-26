@@ -121,7 +121,8 @@ extension WorkspaceViewModel {
     func openChart(of result: EditorResult, in document: EditorDocument) {
         for case .chart(let state) in tabs where state.shows(result) {
             if state.newerResult?.id == result.id { state.take(result) }
-            return show(tabID: WorkspaceTab.chart(state).id)
+            activeTabID = WorkspaceTab.chart(state).id
+            return
         }
         let state = ChartTabState(result, in: document, driver: session?.config.driver)
         let opened = WorkspaceTab.chart(state)

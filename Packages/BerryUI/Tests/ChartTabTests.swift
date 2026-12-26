@@ -175,6 +175,39 @@ struct ChartTabTests {
         #expect(!state.model.hasRows)
     }
 
+    /// The main window can be behind the one that somebody works in, or
+    /// closed.
+    @Test(arguments: [false, true])
+    func aChartOpensInTheWindowOfItsQueryTab(_ isMainWindowClosed: Bool) async throws {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        vm.newEditorTab(text: "SELECT 1", title: "Other")
+        let other = vm.activeTabID
+        vm.newEditorTab(text: Self.sql, title: "Sales")
+        guard case .editor(let document)? = vm.activeTab else { throw DriverError.notConnected }
+        try await Self.load(["1", "2"], in: document)
+        let query = WorkspaceTab.editor(document).id
+        vm.detachTab(query)
+        var shown: [String] = []
+        vm.showDetachedTab = { shown.append($0) }
+        if isMainWindowClosed { vm.closeWorkspace() }
+
+        let result = try #require(document.results.first)
+        vm.open(from: query) { vm.openChart(of: result, in: document) }
+        let chart = try #require(vm.tabs.last)
+        guard case .chart = chart else { throw DriverError.notConnected }
+        #expect(vm.detachedTabIDs == [query, chart.id])
+        #expect(shown == [chart.id])
+        #expect(vm.activeTabID == other)
+        #expect(!vm.groups.contains { $0.tabIDs.contains(chart.id) })
+
+        // Asked for again, the same tab comes to the front.
+        vm.open(from: query) { vm.openChart(of: result, in: document) }
+        #expect(shown == [chart.id, chart.id])
+        #expect(vm.tabs.count == 3)
+        vm.closeDetachedTab(chart.id)
+        vm.closeDetachedTab(query)
+    }
+
     // MARK: Words and picture
 
     @Test func theLineAtTheBottomSaysWhetherRowsAreMissing() async {

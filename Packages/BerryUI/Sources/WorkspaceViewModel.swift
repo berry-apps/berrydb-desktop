@@ -996,7 +996,7 @@ public final class WorkspaceViewModel {
     }
 
     private func setActiveTab(_ id: String?) {
-        guard let id else { return }
+        guard let id, !showsInWindowOfItsOwn(id) else { return }
         if let gi = groups.firstIndex(where: { $0.tabIDs.contains(id) }) {
             focusedGroupID = groups[gi].id
             groups[gi].activeTabID = id
@@ -3678,6 +3678,60 @@ public final class WorkspaceViewModel {
     /// Tabs currently living in their own window — still in `tabs` (their
     /// documents stay alive) but in no pane.
     public private(set) var detachedTabIDs: Set<String> = []
+
+    /// The tab in a window of its own that something is opened from now.
+    @ObservationIgnored private var openingTabID: String?
+    /// The windows of those tabs.
+    @ObservationIgnored let detachedWindows = DetachedWindows()
+
+    /// Runs `open`, which opens a tab or shows one that is open, because
+    /// somebody asked for it in the tab `tabID`. When that one has a window
+    /// of its own, a new tab comes to the same window: the main one can be
+    /// behind it or closed. For a tab of the main window that one comes to
+    /// the front.
+    func open(from tabID: String, _ open: () -> Void) {
+        guard detachedTabIDs.contains(tabID) else { return open() }
+        if isClosed { dropTabsOfClosedWindow() }
+        let earlier = openingTabID
+        openingTabID = tabID
+        defer { openingTabID = earlier }
+        open()
+    }
+
+    /// Whether the tab that is to be shown is, or now gets, in a window of
+    /// its own.
+    private func showsInWindowOfItsOwn(_ id: String) -> Bool {
+        if detachedTabIDs.contains(id) {
+            showDetachedTab?(id)
+            return true
+        }
+        guard let openingTabID else { return false }
+        let isInMainWindow = groups.contains { $0.tabIDs.contains(id) }
+        // A tool stays with the main window.
+        if case .tool? = tab(for: id) {
+            window?.makeKeyAndOrderFront(nil)
+            return false
+        }
+        guard isClosed || !isInMainWindow else {
+            window?.makeKeyAndOrderFront(nil)
+            return false
+        }
+        detachTab(id)
+        detachedWindows.open(id, beside: openingTabID)
+        showDetachedTab?(id)
+        return true
+    }
+
+    /// What the closed main window showed of the database is not read any
+    /// more, so it is opened anew. The other tabs stay: they can hold work.
+    private func dropTabsOfClosedWindow() {
+        for tab in tabs where !detachedTabIDs.contains(tab.id) {
+            switch tab {
+            case .diagram, .object, .chart: closeTab(id: tab.id)
+            default: break
+            }
+        }
+    }
 
     /// What the New Table tab holds, while it is open.
     private(set) var newTableDraft: TableDesignDraft?

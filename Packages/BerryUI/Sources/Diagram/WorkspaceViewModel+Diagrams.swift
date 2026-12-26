@@ -190,7 +190,11 @@ extension WorkspaceViewModel {
     func closeDiagramLoader(_ loader: DiagramLoader) {
         loader.cancel()
         diagramLoaders.removeAll { $0 === loader }
-        guard diagramLoaders.isEmpty, let session else { return }
+        if diagramLoaders.isEmpty { releaseDiagramConnection() }
+    }
+
+    private func releaseDiagramConnection() {
+        guard let session else { return }
         let connections = diagramConnections
         // Not `close(sessionID:)`, which opens none again for this session.
         diagramRelease = Task { await connections.abandon(sessionID: session.id) }
@@ -199,14 +203,17 @@ extension WorkspaceViewModel {
     /// Ends the diagrams that go with the workspace's window. One in a window
     /// of its own goes on, like the session, and so does the connection that
     /// is closed with the last diagram.
-    /// - Returns: the connections to close, nil while a diagram goes on.
+    /// - Returns: the connections to close. Nil while a tab in a window of its
+    ///   own goes on, since a diagram can be opened from there.
     func closeDiagramsOfWindow() -> MetadataConnections? {
         let detached = tabs.compactMap { tab -> DiagramLoader? in
             if case .diagram(let state) = tab, detachedTabIDs.contains(tab.id) { state.loader } else { nil }
         }
         for loader in diagramLoaders where !detached.contains(where: { $0 === loader }) { loader.cancel() }
         diagramLoaders = detached
-        return detached.isEmpty ? diagramConnections : nil
+        guard !detachedTabIDs.isEmpty else { return diagramConnections }
+        if detached.isEmpty { releaseDiagramConnection() }
+        return nil
     }
 
     /// Ends every reading. The caller closes the connection.

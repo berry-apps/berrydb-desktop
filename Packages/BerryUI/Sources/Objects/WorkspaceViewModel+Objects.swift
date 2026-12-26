@@ -20,7 +20,7 @@ extension WorkspaceViewModel {
         let id = WorkspaceTab.objectID(of: object)
         if case .object(let shown)? = tab(for: id) {
             shown.show(section)
-            show(tabID: id)
+            activeTabID = id
             return
         }
         // The controller is replaced on every connect and disconnect.
@@ -70,11 +70,6 @@ extension WorkspaceViewModel {
         return nil
     }
 
-    /// Brings a tab to the front, also one in a window of its own.
-    func show(tabID: String) {
-        if detachedTabIDs.contains(tabID) { showDetachedTab?(tabID) } else { activeTabID = tabID }
-    }
-
     /// The object whose details the menu shows: that of the active tab, and
     /// without one the single object selected in the sidebar.
     var objectTarget: SchemaObject? {
@@ -109,7 +104,8 @@ extension WorkspaceViewModel {
             showObject(self.object(at: table, beside: object), at: .overview)
         case .editTable:
             Task {
-                if let design = await tableDesign(of: object) { openAlterTable(design) }
+                guard let design = await tableDesign(of: object) else { return }
+                open(from: WorkspaceTab.object(state).id) { openAlterTable(design) }
             }
         case .openDefinitionInQueryTab:
             guard let text = state.definition.value else { return }

@@ -206,6 +206,39 @@ struct WorkspaceObjectTabTests {
         }
     }
 
+    /// What is opened from a window of its own comes to that window, unless
+    /// the main window shows it already.
+    @Test func aWindowOfItsOwnKeepsWhatIsOpenedFromIt() async throws {
+        try await withWorkspace { vm, _ in
+            vm.showObject(try listed("names", in: vm), at: .definition)
+            let names = vm.activeTabID
+            vm.showObject(try listed("orders", in: vm), at: .overview)
+            let orders = try shown(vm), id = WorkspaceTab.object(orders).id
+            vm.detachTab(id)
+            var windows: [String] = []
+            vm.showDetachedTab = { windows.append($0) }
+
+            let customers = try listed("customers", in: vm)
+            vm.open(from: id) { vm.perform(.showDetails(customers.ref), on: orders) }
+            vm.open(from: id) { vm.perform(.openData(customers.ref), on: orders) }
+            let opened = [WorkspaceTab.objectID(of: customers), WorkspaceTab.tableID(of: customers)]
+            #expect(windows == opened)
+            #expect(vm.detachedTabIDs == Set(opened + [id]))
+            #expect(vm.activeTabID == names)
+
+            vm.newEditorTab(text: "SELECT 1")
+            let view = try listed("names", in: vm)
+            vm.open(from: id) { vm.showObject(view, at: .definition) }
+            #expect(vm.activeTabID == names)
+            #expect(windows.count == 2)
+
+            // From the main window, a tab with a window of its own is shown
+            // in that one.
+            vm.open(from: try #require(names)) { vm.select(customers) }
+            #expect(windows == opened + [opened[1]])
+        }
+    }
+
     @Test func theDefinitionOpensInAQueryTab() async throws {
         try await withWorkspace { vm, _ in
             vm.showObject(try listed("names", in: vm), at: .definition)
