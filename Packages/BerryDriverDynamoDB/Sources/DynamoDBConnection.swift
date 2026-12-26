@@ -184,7 +184,7 @@ public actor DynamoDBConnection: DriverConnection {
                 if let resume = bounds.resume {
                     if case .key = resume.next { native = try await nativeRead(select) }
                 } else if deniedPartiQL.contains(DeniedPartiQL(action: .select, table: select.table)) {
-                    native = try? await nativeRead(select)
+                    native = try await nativeReadIfDescribed(select)
                 }
             }
             let end: ReadEnd
@@ -197,7 +197,7 @@ public actor DynamoDBConnection: DriverConnection {
                     )
                 } catch {
                     guard let select, bounds.resume == nil, !yielded, Self.isPartiQLAccessDenied(error),
-                          let native = try? await nativeRead(select)
+                          let native = try await nativeReadIfDescribed(select)
                     else { throw error }
                     end = try await streamNative(native, bounds: bounds, continuation: continuation, yielded: &yielded)
                     deniedPartiQL.insert(DeniedPartiQL(action: .select, table: select.table))
@@ -238,6 +238,17 @@ public actor DynamoDBConnection: DriverConnection {
         // No key makes an order without a filter possible.
         guard !select.filters.isEmpty else { return nil }
         return select.read(keys: try await client.tableDetails(of: select.table).keys)
+    }
+
+    /// Nil also when the keys cannot be read: PartiQL's own error then says
+    /// more. Throws only when the read was stopped meanwhile.
+    private func nativeReadIfDescribed(_ select: NativeSelect) async throws -> DynamoDBRead? {
+        do {
+            return try await nativeRead(select)
+        } catch {
+            if Task.isCancelled { throw DriverError.cancelled }
+            return nil
+        }
     }
 
     private func streamNative(

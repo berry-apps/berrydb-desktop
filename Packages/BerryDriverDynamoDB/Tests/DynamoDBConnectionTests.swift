@@ -393,6 +393,36 @@ extension DynamoDBConnectionTests {
         #expect(query["Limit"] != nil)
     }
 
+    /// The denial came first, but the user ended the read.
+    @Test(.timeLimit(.minutes(1)))
+    func aStopWhileTheKeysAreReadIsNoDenial() async throws {
+        let (started, signalStarted) = AsyncStream.makeStream(of: Void.self)
+        let connection = try await makeConnection(host: Self.newHost()) { request, _ in
+            switch Self.target(request) {
+            case "DynamoDB_20120810.ListTables":
+                return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["TableNames": []]))
+            case "DynamoDB_20120810.DescribeTable":
+                signalStarted.yield()
+                throw DynamoDBStubURLProtocol.Suspend {}
+            default:
+                let (status, json) = Self.accessDenied("PartiQLSelect")
+                return (dynamoStubResponse(request.url!, status: status), dynamoStubJSON(json))
+            }
+        }
+        let stream = connection.execute(Self.filtered)
+        Task {
+            for await _ in started { break }
+            connection.cancelCurrentQuery()
+        }
+        do {
+            for try await _ in stream {}
+            Issue.record("the read finished although the keys never came")
+        } catch DriverError.cancelled {
+        } catch {
+            Issue.record("expected DriverError.cancelled, got \(error)")
+        }
+    }
+
     @Test func aDeniedFilterWithoutTheKeysKeepsThePartiQLError() async throws {
         let (connection, calls) = try await makeRecordingConnection { target, _ in
             Self.accessDenied(target == "DescribeTable" ? "DescribeTable" : "PartiQLSelect")
