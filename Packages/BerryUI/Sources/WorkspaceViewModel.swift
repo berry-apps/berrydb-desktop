@@ -4391,9 +4391,9 @@ public final class WorkspaceViewModel {
             window?.makeKeyAndOrderFront(nil)
             return false
         }
-        let window = detachTab(id)
-        detachedWindows.open(window, beside: openingTabID)
-        showDetachedTab?(window)
+        let detached = detachTab(id)
+        detachedWindows.open(detached, beside: openingTabID)
+        showDetachedTab?(detached)
         return true
     }
 
