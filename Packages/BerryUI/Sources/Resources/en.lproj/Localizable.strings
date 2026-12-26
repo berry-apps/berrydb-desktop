@@ -4232,3 +4232,5 @@
 "Comments" = "Comments";
 "There are no differences to list." = "There are no differences to list.";
 "Too many tables are on one side only to look for renamed ones." = "Too many tables are on one side only to look for renamed ones.";
+"Some %@ servers take Orders and orders for two tables. Here two such tables are compared with each other, and the case is listed unless it is ignored." = "Some %@ servers take Orders and orders for two tables. Here two such tables are compared with each other, and the case is listed unless it is ignored.";
+"A word in double quotes in a view is taken for a name, also where SQLite reads it as a text." = "A word in double quotes in a view is taken for a name, also where SQLite reads it as a text.";

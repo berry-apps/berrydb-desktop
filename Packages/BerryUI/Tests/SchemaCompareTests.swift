@@ -532,7 +532,7 @@ struct SchemaCompareModelTests {
         #expect(text(.postgres).contains("MATCH FULL") && text(.mariadb).contains("system versioning"))
         #expect(text(.sqlserver).contains("NOT FOR REPLICATION"))
         let named: [(SchemaSnapshot.Engine, [String])] = [
-            (.postgres, ["identity", "rule"]), (.mysql, ["SRID", "parser"]), (.mariadb, ["SRID", "collation"]),
+            (.postgres, ["identity", "rule"]), (.mysql, ["SRID", "parser", "Orders"]), (.mariadb, ["SRID", "collation", "Orders"]),
             (.sqlserver, ["XML schema collection", "FILESTREAM", "sp_bindrule", "ledger"]), (.sqlite, ["ON CONFLICT"]),
         ]
         for (engine, words) in named {

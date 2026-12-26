@@ -89,7 +89,10 @@ public struct SchemaSnapshot: Sendable, Equatable {
     public let facts: CatalogFacts?
 
     /// Whether two columns, or two indexes of a table, cannot have names that
-    /// differ in upper and lower case only
+    /// differ in upper and lower case only. The comparison pairs tables by it
+    /// too. MySQL and MariaDB can keep `Orders` and `orders` as two tables,
+    /// and then the pair is one that a person should see: it is listed unless
+    /// the case of names is ignored
     /// (https://dev.mysql.com/doc/refman/8.4/en/identifier-case-sensitivity.html).
     /// On SQL Server the collation of the database decides.
     var takesCasesForOne: Bool {
