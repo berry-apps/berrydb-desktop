@@ -2239,6 +2239,7 @@
 "The server may remove these with column \"%@\", or keep the column because of them: %@." = "The server may remove these with column \"%@\", or keep the column because of them: %@.";
 "These may use column \"%@\", and then stop working or give another result once it is removed: %@." = "These may use column \"%@\", and then stop working or give another result once it is removed: %@.";
 "This server doesn't check whether views and triggers still work after a column is removed or renamed, so nothing was applied. Remove them first and create them again afterwards: %@" = "This server doesn't check whether views and triggers still work after a column is removed or renamed, so nothing was applied. Remove them first and create them again afterwards: %@";
+"This view or trigger was already broken: repair or remove it, then try again." = "This view or trigger was already broken: repair or remove it, then try again.";
 "The values of a removed generated column are deleted too." = "The values of a removed generated column are deleted too.";
 "The server does not remove column \"%@\" as long as these use it: %@." = "The server does not remove column \"%@\" as long as these use it: %@.";
 "These may use column \"%@\", and the server then refuses to remove it: %@." = "These may use column \"%@\", and the server then refuses to remove it: %@.";
