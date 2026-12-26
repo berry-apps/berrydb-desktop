@@ -1,13 +1,13 @@
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryDriverTestKit
-import BerryGraph
 import Foundation
 import GRDB
 import SwiftUI
 import Testing
 
 @testable import BerryCore
+@testable import BerryGraph
 @testable import BerryStore
 @testable import BerryUI
 

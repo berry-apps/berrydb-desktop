@@ -96,7 +96,7 @@ final class SchemaHistoryModel {
     func loadMarks() async {
         let object = self.object
         do {
-            let known = shown.marks.first { $0.id == selectedID }?.rulesChanged
+            let known = self.shown.marks.first { $0.id == selectedID }?.rulesChanged
             let loaded = try await readMarks(nil)
             var shown = loaded
             var isRecorded = true

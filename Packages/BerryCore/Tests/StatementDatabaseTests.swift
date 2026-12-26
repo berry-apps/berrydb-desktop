@@ -49,13 +49,13 @@ struct StatementDatabaseTests {
     }
 }
 
+private let statementDatabaseServers: [TestServer] = TestServer.mysqlFamily + TestServer.sqlServerFamily
+
 /// Every engine on which `USE` moves the connection, and PostgreSQL, which
 /// stays in one database. Serialized: the databases have fixed names, and
 /// FreeTDS DB-Library's message handlers are process-global.
-@Suite("Database of a statement on servers", .serialized, .enabled(if: !StatementDatabaseServerTests.servers.isEmpty))
+@Suite("Database of a statement on servers", .serialized, .enabled(if: !statementDatabaseServers.isEmpty))
 struct StatementDatabaseServerTests {
-    static let servers: [TestServer] = TestServer.mysqlFamily + TestServer.sqlServerFamily
-
     private func open(_ server: TestServer, _ driver: DriverID, database: String?) async throws -> (ConnectionManager, Session) {
         DriverRegistry.register(MySQLDriver.self)
         DriverRegistry.register(SQLServerDriver.self)
@@ -71,7 +71,7 @@ struct StatementDatabaseServerTests {
         for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
     }
 
-    @Test(arguments: servers)
+    @Test(arguments: statementDatabaseServers)
     func aStatementAfterUSECarriesTheOtherDatabase(server: TestServer) async throws {
         let isMySQL = TestServer.mysqlFamily.contains { $0.label == server.label }
         let home = isMySQL ? server.database : "master"

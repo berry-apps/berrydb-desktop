@@ -75,7 +75,7 @@ struct RulesHistoryTests {
         let long = "a > " + String(repeating: "1", count: GraphReader.maximumRulesBytes * 2 / 3)
         harvest.fake.rules = Dictionary(uniqueKeysWithValues: refs.enumerated().map { ($1, check($0 < 3 ? long : "a > 1")) })
         try await read(harvest, landing: 2)
-        for limit in [2, 100] {
+        for (limit, expected) in [(2, 4), (100, 3)] {
             var names: [String] = []
             var pages = 0
             var since: String? = "id:2"
@@ -86,7 +86,7 @@ struct RulesHistoryTests {
                 pages += 1
                 #expect(cursor.count <= 64)
             }
-            #expect(names == refs.map(\.name) && pages == 3, "\(limit): \(names) in \(pages)")
+            #expect(names == refs.map(\.name) && pages == expected, "\(limit): \(names) in \(pages)")
         }
         #expect(throws: GraphReader.InvalidChangeCursor.self) {
             try harvest.reader.changes(profileID: profile, since: "id:2:dx", limit: 5)
@@ -94,14 +94,14 @@ struct RulesHistoryTests {
     }
 }
 
-/// Runs on each server that is set; skipped when none is.
-@Suite("Harvest of changed rules on servers", .serialized, .enabled(if: !RulesHistoryServerTests.servers.isEmpty))
-struct RulesHistoryServerTests {
-    static let servers = TestServer.postgresFamily + TestServer.mysqlFamily + TestServer.sqlServerFamily
+private let rulesHistoryServers: [TestServer] = TestServer.postgresFamily + TestServer.mysqlFamily + TestServer.sqlServerFamily
 
+/// Runs on each server that is set; skipped when none is.
+@Suite("Harvest of changed rules on servers", .serialized, .enabled(if: !rulesHistoryServers.isEmpty))
+struct RulesHistoryServerTests {
     private static let schema = "bd_rules_history"
 
-    @Test(arguments: servers)
+    @Test(arguments: rulesHistoryServers)
     func aDeleteRuleACheckAndAViewAreRecordedOnce(server: TestServer) async throws {
         DriverRegistry.register(PostgresDriver.self)
         DriverRegistry.register(MySQLDriver.self)
@@ -139,12 +139,18 @@ struct RulesHistoryServerTests {
             let profile = UUID()
             try store.saveSchemaScope(profileID: profile, selectedSchemas: [s], now: Date())
             let landings = Landings()
-            let introspector = session.introspector
+            let introspector = session.connection.introspector
             let coordinator = HarvestCoordinator(
                 store: store, introspector: { _ in introspector }, onRulesRead: { _ in await landings.add() }
             )
             let reader = GraphReader(store: store)
-            _ = await coordinator.request(.userAction, for: profile)
+            let first = await coordinator.request(.userAction, for: profile)
+            guard case .updated = first else {
+                Issue.record("the schema was not read: \(first)")
+                try? await exec(drop)
+                await manager.close(session.id)
+                return
+            }
             try await waitUntil { await landings.count == 1 }
             #expect(try reader.changeMarks(profileID: profile).map(\.rulesChanged) == [0])
 

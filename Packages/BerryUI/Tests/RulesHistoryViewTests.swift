@@ -20,11 +20,18 @@ private func entry(
     return entry
 }
 
-private func key(_ onDelete: String) -> TableRules.ForeignKey {
-    TableRules.ForeignKey(
-        name: "line_order", columns: ["shop_id", "order_id"], referencedSchema: "shop", referencedTable: "orders",
-        referencedColumns: ["shop_id", "id"], onDelete: onDelete
-    )
+private func key(_ onDelete: ForeignKeyAction) -> TableRules.ForeignKey {
+    TableRules.ForeignKey(ForeignKeyConstraint(
+        source: TableRef(database: "shop", name: "line"), target: TableRef(database: "shop", name: "orders"), name: "line_order", ordinal: 0,
+        pairs: [.init(column: "shop_id", referencedColumn: "shop_id"), .init(column: "order_id", referencedColumn: "id")],
+        onDelete: onDelete, onUpdate: .noAction, isEnforced: true, isValidated: true
+    ))
+}
+
+private func column(_ name: String, collation: String) -> TableRules.Column {
+    var column = TableRules.Column(name: name)
+    column.collation = collation
+    return column
 }
 
 /// What the schema history says about rules that changed.
@@ -39,7 +46,7 @@ struct RulesHistoryViewTests {
     }
 
     @Test func aDeleteRuleIsOneRowWithBothValues() {
-        let found = rows([entry("line", from: TableRules(foreignKeys: [key("NO ACTION")]), to: TableRules(foreignKeys: [key("CASCADE")]))])
+        let found = rows([entry("line", from: TableRules(foreignKeys: [key(.noAction)]), to: TableRules(foreignKeys: [key(.cascade)]))])
         #expect(found == [Row(
             kind: .changed, subject: .foreignKey("(shop_id, order_id) → shop.orders (shop_id, id)"),
             attributes: [.init(name: .rule("on_delete"), before: .text("NO ACTION"), after: .text("CASCADE"))]
@@ -51,7 +58,7 @@ struct RulesHistoryViewTests {
         let columns = ["shop_id -> shop.orders.shop_id", "order_id -> shop.orders.id", "note_id -> shop.note.id"].map {
             entry("line", .relationAdded, relation: "shop.line." + $0)
         }
-        let found = rows(columns + [entry("line", to: TableRules(foreignKeys: [key("CASCADE")]))])
+        let found = rows(columns + [entry("line", to: TableRules(foreignKeys: [key(.cascade)]))])
         #expect(found.map(\.subject) == [
             .foreignKey("note_id → shop.note.id"), .foreignKey("(shop_id, order_id) → shop.orders (shop_id, id)"),
         ])
@@ -68,8 +75,8 @@ struct RulesHistoryViewTests {
         let found = rows([
             entry("item", .changed, diff: SchemaDefinition.diff(from: old, to: new)),
             entry(
-                "item", from: TableRules(columns: [.init(name: "code", collation: "C"), .init(name: "gone", collation: "C")]),
-                to: TableRules(columns: [.init(name: "code", collation: "nocase")])
+                "item", from: TableRules(columns: [column("code", collation: "C"), column("gone", collation: "C")]),
+                to: TableRules(columns: [column("code", collation: "nocase")])
             ),
         ])
         #expect(found.map(\.subject) == [.column("code"), .column("gone")])
@@ -90,7 +97,7 @@ struct RulesHistoryViewTests {
         let mark = SchemaChangeRecord(
             id: 1, profileID: UUID(), at: day, added: 1, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0, rulesChanged: 2
         )
-        #expect(SchemaChangeText.summary(mark).contains(L("Rules changed: \(2)")))
+        #expect(SchemaChangeText.summary(of: mark).contains(L("Rules changed: \(2)")))
     }
 
     @Test func onlyTheWordsThatDifferAreMarked() {
@@ -117,17 +124,17 @@ struct RulesHistoryPictures {
         )
         let query = "SELECT o.id, o.customer_id, o.total\nFROM shop.orders AS o\nWHERE o.status = 'open'\nORDER BY o.created_at"
         let entries = [
-            entry("line", from: TableRules(foreignKeys: [key("NO ACTION")]), to: TableRules(foreignKeys: [key("CASCADE")])),
+            entry("line", from: TableRules(foreignKeys: [key(.noAction)]), to: TableRules(foreignKeys: [key(.cascade)])),
             entry("orders", from: TableRules(
-                constraints: [
+                columns: [column("number", collation: "C")], constraints: [
                     .init(name: "total_positive", kind: .check, definition: "total > 0"),
                     .init(name: "orders_number", kind: .unique, columns: ["number"]),
-                ], columns: [.init(name: "number", collation: "C")]
+                ]
             ), to: TableRules(
-                constraints: [
+                columns: [column("number", collation: "en_US")], constraints: [
                     .init(name: "total_positive", kind: .check, definition: "total >= 0"),
                     .init(name: "known_status", kind: .check, definition: "status IN ('open', 'paid', 'sent')"),
-                ], columns: [.init(name: "number", collation: "en_US")]
+                ]
             )),
             entry("open_orders", objectKind: "view", from: TableRules(viewText: query), to: TableRules(
                 viewText: query.replacingOccurrences(of: "o.total", with: "o.total, o.currency").replacingOccurrences(of: "'open'", with: "'paid'")

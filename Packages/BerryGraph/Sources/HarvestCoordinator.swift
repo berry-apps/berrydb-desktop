@@ -533,7 +533,7 @@ struct HarvestPass: Sendable {
     /// Rules that changed since the last reading are recorded under the change
     /// of this pass. Not part of its outcome: what could not be read stays as it
     /// was, an object without rules saying so, and the next pass tries again.
-    func readRules(after result: PassResult) async -> Bool {
+    fileprivate func readRules(after result: PassResult) async -> Bool {
         guard let reader = result.introspector as? any TableRulesReading else { return false }
         var isChanged = false
         do {

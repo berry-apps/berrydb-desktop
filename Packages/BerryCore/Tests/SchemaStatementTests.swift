@@ -175,15 +175,15 @@ struct StatementTransactionTests {
     }
 }
 
+private let statementTransactionServers: [TestServer] = TestServer.postgresFamily + TestServer.mysqlFamily + TestServer.sqlServerFamily
+
 /// A schema change in a transaction that is rolled back: PostgreSQL and SQL
 /// Server undo it, and MySQL and MariaDB have saved it by then
 /// (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html).
 /// Serialized: FreeTDS DB-Library's message handlers are process-global.
-@Suite("Transaction of a schema change on servers", .serialized, .enabled(if: !StatementTransactionServerTests.servers.isEmpty))
+@Suite("Transaction of a schema change on servers", .serialized, .enabled(if: !statementTransactionServers.isEmpty))
 struct StatementTransactionServerTests {
-    static let servers: [TestServer] = TestServer.postgresFamily + TestServer.mysqlFamily + TestServer.sqlServerFamily
-
-    @Test(arguments: servers)
+    @Test(arguments: statementTransactionServers)
     func aRolledBackChangeIsNotSaved(server: TestServer) async throws {
         let isMySQL = TestServer.mysqlFamily.contains { $0.label == server.label }
         let isSQLServer = TestServer.sqlServerFamily.contains { $0.label == server.label }

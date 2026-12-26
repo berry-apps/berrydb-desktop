@@ -10,9 +10,9 @@ struct TextComparisonView: View {
     var body: some View {
         let comparison = TextComparison(before, after)
         HStack(alignment: .top, spacing: BerryTheme.Space.md) {
-            side(L("Before"), comparison.before) { $0.strikethroughStyle = .single; $0.backgroundColor = .red.opacity(0.15) }
+            side(L("Before"), comparison.before) { $0.strikethroughStyle = .single; $0.backgroundColor = Color.red.opacity(0.15) }
             Divider()
-            side(L("After"), comparison.after) { $0.underlineStyle = .single; $0.backgroundColor = .green.opacity(0.15) }
+            side(L("After"), comparison.after) { $0.underlineStyle = .single; $0.backgroundColor = Color.green.opacity(0.15) }
         }
     }
 

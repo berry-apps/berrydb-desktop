@@ -188,7 +188,7 @@ private struct Reader {
         return tokens[index...].split { $0.depth == depth && $0.kind == .punctuation(",") }.map(Array.init)
     }
 
-    private func reader(of tokens: [SQLToken]) -> Reader { Reader(tokens: tokens, text: text, driver: driver) }
+    private func subreader(of tokens: [SQLToken]) -> Reader { Reader(tokens: tokens, text: text, driver: driver) }
 
     private mutating func add(_ target: Name, _ action: SchemaStatement.Action, isCertain: Bool = true) {
         changes.append(Change(target: .object(target), action: action, isCertain: isCertain))

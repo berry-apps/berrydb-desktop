@@ -2121,12 +2121,13 @@ public final class BerryStore: Sendable {
                 db, sql: "SELECT COUNT(*) AS count, MIN(startedAt) AS oldest FROM query_history WHERE profileID = ?",
                 arguments: [profileID]
             )
-            let isFull = (kept?["count"] ?? 0) >= Self.historyCapPerProfile
+            let count: Int = kept?["count"] ?? 0
+            let oldest: Date? = count >= Self.historyCapPerProfile ? kept?["oldest"] : nil
             let from = try Date.fetchOne(
                 db, sql: "SELECT historyFrom FROM schema_graph_state WHERE profileID = ?", arguments: [profileID]
             )
             guard let start else { return (entries, false) }
-            let limits = [from, isFull ? kept?["oldest"] : nil].compactMap { $0 }
+            let limits = [from, oldest].compactMap { $0 }
             return (
                 entries.filter { $0.startedAt.addingTimeInterval(Double($0.durationMS) / 1000) >= start },
                 limits.allSatisfy { $0 <= start }

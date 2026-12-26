@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import Testing
 
+@testable import BerryGraph
 @testable import BerryUI
 
 @Suite("Rules of a table in the Graph Explorer")
@@ -83,17 +84,18 @@ struct TableRulesTextTests {
 @MainActor
 @Suite("Pictures of the Graph Explorer", .enabled(if: ViewSnapshot.folder != nil), .serialized)
 struct GraphRulesPictures {
-    private static func object(_ name: String) -> GraphObject {
-        GraphObject(id: name, name: name, database: nil, isView: name == "order_summary", title: name)
-    }
+    private static let graph: SchemaGraph = {
+        var graph = SchemaGraph()
+        for name in ["customers", "orders", "order_summary"] {
+            graph.addNode(GraphNode(id: name, kind: name == "order_summary" ? .view : .table, name: name))
+        }
+        return graph
+    }()
 
     private func explorer(_ rules: TableRules?) -> some View {
         GraphExplorerView(
             schema: .checked, selected: "orders",
-            objects: { ["customers", "orders", "order_summary"].map(Self.object) },
-            overview: {
-                TableGraphOverview(object: Self.object($0), dependsOn: [], sourcesKnown: true, dependents: [], blastRadius: [], viewsNotKnown: 0)
-            },
+            objects: { GraphObject.all(in: Self.graph) }, overview: { TableGraphOverview(of: $0, in: Self.graph) },
             simulateImpact: { _ in nil }, rules: { _ in rules }, onReveal: { _ in }, onClose: {}
         )
     }
