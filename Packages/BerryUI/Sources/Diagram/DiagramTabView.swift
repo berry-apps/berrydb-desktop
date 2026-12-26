@@ -6,23 +6,23 @@ import SwiftUI
 struct WorkspaceDiagramTab: View {
     let viewModel: WorkspaceViewModel
     let state: DiagramTabState
-    @State private var ddlObject: SchemaObject?
 
     var body: some View {
         DiagramTabView(
             state: state, objects: viewModel.objects, isConnectionLost: viewModel.isConnectionLost,
             onKeep: viewModel.canKeepDiagrams ? { viewModel.keepDiagram(state, named: $0) } : nil
         ) { action, id in
-            if let group = state.group(id) { return viewModel.openDiagram(group) }
-            guard let table = viewModel.table(id, on: state) else { return }
-            switch action {
-            case .openData: viewModel.select(table)
-            case .openDiagram: viewModel.openDiagram(of: table)
-            case .showDDL: ddlObject = table
-            }
+            viewModel.open(from: WorkspaceTab.diagram(state).id) { perform(action, on: id) }
         }
-        .sheet(item: $ddlObject) { table in
-            DDLSheet(session: viewModel.session, object: table, load: { await viewModel.ddl(of: table) })
+    }
+
+    private func perform(_ action: DiagramTableAction, on id: DiagramNodeID) {
+        if let group = state.group(id) { return viewModel.openDiagram(group) }
+        guard let table = viewModel.table(id, on: state) else { return }
+        switch action {
+        case .openData: viewModel.select(table)
+        case .openDiagram: viewModel.openDiagram(of: table)
+        case .showDDL: viewModel.showObject(table, at: .definition)
         }
     }
 }

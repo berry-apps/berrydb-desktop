@@ -196,7 +196,8 @@ extension WorkspaceViewModel {
         newQdrantQueryTab(
             rawJSON: QdrantQueryScript.similar(to: id, by: field, in: collection), title: L("Similar to \(id.text)")
         )
-        guard case .qdrantQuery(let state)? = activeTab else { return }
+        // Not `activeTab`: the new one can be in a window of its own.
+        guard case .qdrantQuery(let state)? = tabs.last else { return }
         state.run(session: dataSourceSession, applyWrites: { [weak self] changes in
             guard let self else { return DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled) }
             return await self.applyDataSourceWrites(changes)

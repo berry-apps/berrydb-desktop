@@ -247,6 +247,19 @@ struct DesignerReviewTests {
         }
     }
 
+    @Test func theDetailsFollowARenamedTable() async throws {
+        try await withWorkspace { workspace, _ in
+            let table = try #require(workspace.objects.first { $0.name == "t" })
+            workspace.showObject(table, at: .definition)
+            let original = try #require(await workspace.tableDesign(of: table))
+            var edited = original
+            edited.name = "people"
+            await workspace.reviewAlteration(original: original, edited: edited) {}?.commit()?.value
+            guard case .object(let state)? = workspace.activeTab else { Issue.record("no details"); return }
+            #expect(state.object.name == "people" && state.section == .definition && !state.isGone)
+        }
+    }
+
     /// Each could run by itself.
     @Test func designersThatSwapNamesAreHeldBackTogether() async throws {
         try await withWorkspace { workspace, session in

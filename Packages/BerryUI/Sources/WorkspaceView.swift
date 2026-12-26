@@ -97,10 +97,6 @@ public struct WorkspaceView: View {
  /// Collapsed schema-tree groups — expanded by default.
     @State private var collapsedKinds: Set<SchemaObjectKind> = []
     @State private var collapsedGroupKeys: Set<String> = []
-    /// Object whose DDL is being shown.
-    @State private var ddlObject: SchemaObject?
-    /// Object whose quick-info stats are being shown.
-    @State private var statsObject: SchemaObject?
     /// The pane a tab is currently being dragged over, for its drop highlight.
     @State private var dropTargetGroup: String?
     /// ⌘S save-query prompt.
@@ -264,12 +260,6 @@ public struct WorkspaceView: View {
                 onAskAI: { query in await aiController.routeCommandPaletteQuery(query) },
                 onOpenAIPanel: { showAIPanel = true }
             )
-        }
-        .sheet(item: $ddlObject) { object in
-            DDLSheet(session: viewModel.session, object: object, load: { await viewModel.ddl(of: object) })
-        }
-        .sheet(item: $statsObject) { object in
-            TableStatsSheet(session: viewModel.session, object: object, load: { await viewModel.tableStats(of: object) })
         }
         .sheet(isPresented: $showNewCollectionSheet) {
             NewCollectionSheet(
@@ -915,11 +905,13 @@ public struct WorkspaceView: View {
             toggleComment: { viewModel.toggleCommentFocusedEditor() },
             goToLine: { viewModel.goToLineInFocusedEditor() },
             save: {
-                if case .table(let state) = viewModel.activeTab {
+                switch viewModel.activeTab {
+                case .table(let state):
                     guard let session = viewModel.session else { return }
                     state.staging.endCellEditing(in: NSApp.keyWindow) { state.openReview(session: session) }
-                } else {
-                    beginSaveSQL()
+                case .object(let state): state.saveDefinition()
+                case .chart(let state): state.model.savePicture()
+                default: beginSaveSQL()
                 }
             },
             splitEditor: { viewModel.splitFocusedGroup() },
@@ -945,6 +937,9 @@ public struct WorkspaceView: View {
             openDiagram: (viewModel.diagramTarget.map(DiagramSubject.table) ?? viewModel.diagramSchema).map { subject in
                 { viewModel.openDiagram(subject) }
             },
+            showDDL: viewModel.showDDL,
+            quickInfo: viewModel.quickInfo,
+            visualizeResult: viewModel.visualizeResult,
             showTablesAsDiagram: viewModel.showTablesAsDiagram,
             printDiagram: viewModel.printDiagram,
             commandPalette: { showCommandPalette = true },
@@ -1831,11 +1826,7 @@ public struct WorkspaceView: View {
             }
             if object.kind == .table {
                 Button(L("Edit Table…")) {
-                    Task {
-                        if let design = await viewModel.tableDesign(of: object) {
-                            viewModel.openAlterTable(design)
-                        }
-                    }
+                    Task { await viewModel.editTable(object) }
                 }
                 .startsWrite()
             }
@@ -1864,9 +1855,9 @@ public struct WorkspaceView: View {
                 pasteboard.clearContents()
                 pasteboard.setString(object.qualifiedName, forType: .string)
             }
-            Button(L("Show DDL")) { ddlObject = object }
+            Button(L("Show DDL")) { viewModel.showObject(object, at: .definition) }
             if object.kind.isRelational {
-                Button(L("Quick Info…")) { statsObject = object }
+                Button(L("Quick Info")) { viewModel.showObject(object, at: .overview) }
                 if viewModel.canHaveHistory(object) {
                     Button(L("Show Changes in Time Machine")) { viewModel.openSchemaHistory(of: object) }
                 }
@@ -2599,6 +2590,7 @@ public struct WorkspaceView: View {
                         sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database, note: note
                     )
                 },
+                onVisualize: { viewModel.openChart(of: $0, in: document) },
                 planLibrary: viewModel.planLibrary
             )
         case .tool(let kind):
@@ -2644,6 +2636,10 @@ public struct WorkspaceView: View {
             )
         case .diagram(let state):
             WorkspaceDiagramTab(viewModel: viewModel, state: state)
+        case .object(let state):
+            WorkspaceObjectTab(viewModel: viewModel, state: state).id(ObjectIdentifier(state))
+        case .chart(let state):
+            ChartTabView(state: state).id(ObjectIdentifier(state))
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source, title: state.title)
         case nil:

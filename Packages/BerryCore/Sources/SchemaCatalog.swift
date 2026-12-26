@@ -161,6 +161,44 @@ public actor SchemaCatalog {
         try await read(object.catalog, quietly: quietly) { try await $0.ddl(of: object) }
     }
 
+    /// The foreign keys a table has and those that refer to it. Throws
+    /// `DriverError.unsupported` on an engine without foreign keys.
+    public func foreignKeys(touching table: TableRef) async throws -> [ForeignKeyConstraint] {
+        // Only the read is bound to the catalog; no key names it.
+        let named = TableRef(database: table.database, name: table.name)
+        return try await read(table.catalog) { try await $0.foreignKeyConstraints(.touching([named])) }
+    }
+
+    /// Whether the server lists `object` now. It asks the server and leaves
+    /// the cached list as it is.
+    public func isListed(_ object: SchemaObject) async throws -> Bool {
+        try await read(object.catalog) { try await SchemaCatalog.isListed(object, by: $0) }
+    }
+
+    /// The same on another connection than the session's own.
+    public static func isListed(_ object: SchemaObject, by introspector: any Introspector) async throws -> Bool {
+        try await introspector.objects(in: object.database).contains {
+            $0.kind == object.kind && $0.name == object.name && $0.database == object.database
+        }
+    }
+
+    /// Runs what `read` asks this catalog behind a savepoint while a
+    /// transaction is open on the session's connection. On PostgreSQL an
+    /// error, such as that a table does not exist, would otherwise leave the
+    /// whole transaction only able to roll back
+    /// (https://www.postgresql.org/docs/current/tutorial-transactions.html).
+    /// It has the connection to itself, so no transaction can open between
+    /// the look for one and the read.
+    public nonisolated func keepingTransaction<Value: Sendable>(
+        _ read: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        var options = TransactionScope.Options(recordHistory: false, work: .statement)
+        options.joinsOnly = true
+        return try await TransactionScope.run(on: session, options: options) { _ -> (Value, TransactionScope.End) in
+            (try await read(), .commit)
+        }.value
+    }
+
     /// What a backup of `objects` writes besides their rows, or nil on an
     /// engine whose introspector does not describe it.
     func schemaDump(

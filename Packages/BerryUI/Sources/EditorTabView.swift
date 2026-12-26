@@ -33,6 +33,8 @@ struct EditorTabView: View {
     /// Saves a Query Replay snapshot of a result and reports whether one was
     /// stored.
     var onSaveQueryReplay: EditorDocument.ReplaySave?
+    /// Opens a chart of a result.
+    var onVisualize: ((EditorResult) -> Void)?
     /// The plans that one here can be compared with.
     var planLibrary: PlanLibrary?
 
@@ -43,9 +45,6 @@ struct EditorTabView: View {
     @State private var persistTask: Task<Void, Never>?
     @State private var viewerTarget: CellTarget?
     @State private var isRowInspectorOpen = false
- /// Visualize Result — chart sheet for the currently
-    /// displayed result.
-    @State private var showVisualize = false
     @State private var showExport = false
     /// Not on the document, or every pane that shows it would take the
     /// keyboard.
@@ -471,16 +470,12 @@ struct EditorTabView: View {
                 .sheet(isPresented: $showExport) {
                     ExportSheet(source: result.exportSource(session: session, sheetName: document.title))
                 }
-                Button { showVisualize = true } label: {
-                    Image(systemName: "chart.bar")
-                }
-                .buttonStyle(.iconAction).iconName(L("Visualize Result"))
-                .disabled(result.buffer.rowCount == 0)
-                .sheet(isPresented: $showVisualize) {
-                    VisualizeResultView(
-                        columns: result.buffer.columns, rows: result.buffer.rows, isCutOff: result.mayHaveMoreRows,
-                        onClose: { showVisualize = false }
-                    )
+                if let onVisualize {
+                    Button { onVisualize(result) } label: {
+                        Image(systemName: "chart.bar")
+                    }
+                    .buttonStyle(.iconAction).iconName(L("Visualize Result"))
+                    .disabled(!result.canBeCharted)
                 }
                 if let onSaveQueryReplay, result.offersSaveForReplay {
                     ReplaySaveButton(

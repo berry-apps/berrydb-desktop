@@ -192,8 +192,8 @@ make run
 4. Click **Test Connection** to verify connectivity, then click **Save**. Passwords are encrypted securely in your macOS Keychain.
 
 ### 2. Navigating the Schema
-- Use the sidebar schema tree to browse tables, views, functions, procedures, and triggers; **Edit Table…** and **Show DDL** show columns, keys, and indexes.
-- Right-click a table for **Open Data**, **Edit Table…**, **Show DDL**, or **Quick Info…**.
+- Use the sidebar schema tree to browse tables, views, functions, procedures, and triggers; **Quick Info** shows columns, keys, and indexes.
+- Right-click a table for **Open Data**, **Edit Table…**, **Show DDL**, or **Quick Info**. The last two open one tab with the table's structure, size, and definition; its foreign keys lead to the other tables.
 
 ### 3. Writing Queries & Using the AI Copilot
 - Press **⌘T** to open a new query editor tab.

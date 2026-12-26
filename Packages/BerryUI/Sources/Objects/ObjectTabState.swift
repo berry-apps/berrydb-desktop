@@ -1,0 +1,612 @@
+import AppKit
+import BerryCore
+import BerryDriverKit
+import Foundation
+import Observation
+
+/// One thing read from the server: what the last successful read brought and
+/// when, and why the last one failed.
+struct ObjectReading<Value: Sendable>: Sendable {
+    private(set) var value: Value?
+    private(set) var readAt: Date?
+    private(set) var failure: QueryFailure?
+    private(set) var isReading = false
+
+    mutating func begin() { isReading = true }
+
+    mutating func stop() { isReading = false }
+
+    mutating func finish(_ value: Value, at date: Date) {
+        self.value = value
+        readAt = date
+        failure = nil
+        isReading = false
+    }
+
+    /// What was read before stays.
+    mutating func fail(_ failure: QueryFailure) {
+        self.failure = failure
+        isReading = false
+    }
+}
+
+/// The foreign keys of a table in both directions. A key of a table to itself
+/// is in both.
+struct ObjectKeys: Sendable, Equatable {
+    let outgoing: [ForeignKeyConstraint]
+    let incoming: [ForeignKeyConstraint]
+
+    /// `touching` has only keys that `table` has or that refer to it.
+    init(_ touching: [ForeignKeyConstraint], of table: TableRef) {
+        let own = TableRef(database: table.database, name: table.name)
+        outgoing = touching.filter { $0.source == own }
+        incoming = touching.filter { $0.target == own || $0.source != own }
+    }
+}
+
+/// The tab of one table, view, routine or trigger: what it is and its
+/// definition.
+@MainActor
+@Observable
+public final class ObjectTabState {
+    enum Section: String, CaseIterable, Identifiable {
+        case overview, definition
+
+        var id: Self { self }
+    }
+
+    /// An open transaction of the person, and what it means for the tab. The
+    /// tab reads on another connection, which does not see the changes of the
+    /// transaction. It reads again by itself once the transaction has ended,
+    /// and before that only when somebody asks for it.
+    enum Waiting: Equatable {
+        /// The schema was listed again, so the transaction may have changed
+        /// the object.
+        case changed
+        /// The other connection could not read the object, which the
+        /// transaction may have made, renamed or locked.
+        case unseen
+        /// There is no other connection.
+        case noConnection
+    }
+
+    enum Uncounted: Equatable {
+        /// The count would hold up the person's own statements.
+        case onlyWhenAsked
+        /// The server would read the whole table, which can cost money.
+        case readsWholeTable
+        case tookTooLong
+        case stopped
+    }
+
+    /// Why the shown section is missing or out of date.
+    enum Obstacle {
+        case gone
+        case waiting(Waiting)
+        case failed(QueryFailure)
+    }
+
+    /// What a new list of the schema says about the object.
+    enum Listing {
+        case listed
+        case gone
+        /// The list is of another database, or never had the object.
+        case unknown
+    }
+
+    let object: SchemaObject
+    let driver: DriverID
+    /// The database that holds the object, or the file.
+    let database: String
+
+    /// Reads the section when it is shown for the first time.
+    var section: Section {
+        didSet {
+            guard section != oldValue else { return }
+            said.clear()
+            readIfNeeded()
+        }
+    }
+
+    private(set) var detail = ObjectReading<TableDetail>()
+    private(set) var keys = ObjectReading<ObjectKeys>()
+    private(set) var stats = ObjectReading<TableStats>()
+    private(set) var definition = ObjectReading<String>()
+    /// Lines of `definition`, counted once for a text of any length.
+    private(set) var lineCount = 0
+    /// When the server was found not to list the object any more.
+    private(set) var goneSince: Date?
+    /// Why a section is not read while a transaction is open.
+    private var waits: [Section: Waiting] = [:]
+    /// What was read on the connection of the open transaction.
+    private var includingOpenChanges: Set<Section> = []
+    /// What was asked for on the other connection while a transaction was
+    /// open. It is from before the transaction, and a commit makes it out of
+    /// date without another list of the schema.
+    @ObservationIgnored private var readBesideTransaction: Set<Section> = []
+    /// What failed on that connection the last time.
+    private var failedInTransaction: Set<Section> = []
+    /// Why the rows were not counted the last time.
+    private(set) var uncounted: Uncounted?
+    /// The last count that nobody asked for found only the connection of the
+    /// person's statements.
+    private var hasNoOtherConnection = false
+    /// What was just done, or why it could not be.
+    var message: String? { said.text }
+    private let said = PassingMessage()
+    /// One-shot: the definition takes the keyboard.
+    var wantsFocus = false
+    /// The text that had the keyboard when the definition was asked for.
+    @ObservationIgnored private var textWithKeyboard: ObjectIdentifier?
+    /// Counts up when the schema was listed again and what is shown may be
+    /// out of date. The view that shows the tab then reads it again.
+    private(set) var revision = 0
+
+    /// By which the text view keeps the size of its letters.
+    @ObservationIgnored let documentID = UUID()
+    @ObservationIgnored private let reader: ObjectReader
+    @ObservationIgnored private let pasteboard: NSPasteboard
+    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private let typedIn: @MainActor () -> ObjectIdentifier?
+    private let isTransactionOpen: @MainActor () -> Bool
+    @ObservationIgnored private var readings: [Section: Task<Void, Never>] = [:]
+    /// The size and the number of rows. Apart from the readings, so that a
+    /// long count can be stopped alone, and a change of the structure leaves
+    /// it running.
+    @ObservationIgnored private var numbers: Task<Void, Never>?
+    @ObservationIgnored private var outdated: Set<Section> = []
+
+    init(
+        _ object: SchemaObject, at section: Section, driver: DriverID, database: String, reader: ObjectReader,
+        isTransactionOpen: @escaping @MainActor () -> Bool = { false }, pasteboard: NSPasteboard = .general,
+        now: @escaping @MainActor () -> Date = { Date() },
+        typedIn: @escaping @MainActor () -> ObjectIdentifier? = { ObjectTabState.textWithKeyboardNow() }
+    ) {
+        self.object = object
+        self.driver = driver
+        self.database = database
+        self.reader = reader
+        self.isTransactionOpen = isTransactionOpen
+        self.pasteboard = pasteboard
+        self.now = now
+        self.typedIn = typedIn
+        self.section = object.kind.isRelational ? section : .definition
+        if !ObjectText.countsByItself(driver) { uncounted = .readsWholeTable }
+    }
+
+    /// A routine or a trigger has no columns, keys or rows to show.
+    var hasOverview: Bool { object.kind.isRelational }
+
+    var isGone: Bool { goneSince != nil }
+
+    /// Whether the shown section has something to show.
+    var hasContent: Bool {
+        switch section {
+        case .overview: detail.value != nil
+        case .definition: definition.value != nil
+        }
+    }
+
+    var isReading: Bool {
+        switch section {
+        case .overview: detail.isReading || keys.isReading || stats.isReading
+        case .definition: definition.isReading
+        }
+    }
+
+    /// Without its answer the shown section has nothing to show.
+    var isReadingContent: Bool {
+        switch section {
+        case .overview: detail.isReading
+        case .definition: definition.isReading
+        }
+    }
+
+    /// Why the shown section could not be read the last time.
+    var failure: QueryFailure? {
+        switch section {
+        case .overview: detail.failure
+        case .definition: definition.failure
+        }
+    }
+
+    /// While the tab waits for a transaction, an error of the other connection
+    /// is most often a time limit behind a lock of that transaction, so the
+    /// wait is named and not the error. An error on the connection of the
+    /// transaction answers a click on Read Now and is shown.
+    var obstacle: Obstacle? {
+        if isGone { return .gone }
+        if let waiting, failure == nil || !failedInTransaction.contains(section) { return .waiting(waiting) }
+        return failure.map(Obstacle.failed)
+    }
+
+    /// When the oldest part of the shown section was read. The numbers say
+    /// their own time, since they can be older.
+    var readAt: Date? {
+        switch section {
+        case .overview:
+            let times: [Date?] = [detail.readAt, keys.readAt]
+            return times.compactMap(\.self).min()
+        case .definition:
+            return definition.readAt
+        }
+    }
+
+    /// The engine has foreign keys, and the object can have them.
+    var hasForeignKeys: Bool { object.kind == .table && WorkspaceViewModel.hasDiagrams(driver) }
+
+    /// SQLite and libSQL count the rows, and to count those of a view they
+    /// have to run it.
+    var readsStats: Bool { !(object.kind == .view && ObjectText.countsRows(driver)) }
+
+    /// The rows are being counted, which can be stopped.
+    var isCounting: Bool { stats.isReading && ObjectText.countsRows(driver) }
+
+    /// The rows are counted on the connection of the person's statements,
+    /// which then wait for the count.
+    var countHoldsUpStatements: Bool { hasNoOtherConnection || countsInTransaction }
+
+    /// The count then belongs to what is shown, or is about to be.
+    private var countsInTransaction: Bool {
+        isTransactionOpen() && (waits[.overview] != nil || hasNoOtherConnection || includingOpenChanges.contains(.overview))
+    }
+
+    /// Why the shown section is not read while a transaction is open.
+    var waiting: Waiting? { waits[section] }
+
+    /// How what is shown stands to a transaction that is open now: nil
+    /// without one, and true when it was read with its changes.
+    var includesOpenChanges: Bool? { isTransactionOpen() ? includingOpenChanges.contains(section) : nil }
+
+    /// Changes when the tab may have to be read again.
+    var readingKey: ReadingKey { ReadingKey(revision: revision, isTransactionOpen: isTransactionOpen()) }
+
+    struct ReadingKey: Hashable {
+        let revision: Int
+        let isTransactionOpen: Bool
+    }
+
+    // MARK: Reading
+
+    /// Shows a section with what the server says now.
+    func show(_ section: Section) {
+        let wanted = hasOverview ? section : .definition
+        // Through `section` it would be read twice.
+        let isShown = self.section == wanted
+        if !isShown { self.section = wanted }
+        if wanted == .definition {
+            wantsFocus = true
+            textWithKeyboard = typedIn()
+        }
+        if isShown || !isReading { read() }
+    }
+
+    /// Reads the shown section unless it is there and up to date. Nobody
+    /// asked for it, so nothing is read while the tab waits for the end of a
+    /// transaction.
+    func readIfNeeded() {
+        if !isTransactionOpen() {
+            outdated.formUnion(waits.keys)
+            outdated.formUnion(includingOpenChanges)
+            outdated.formUnion(readBesideTransaction)
+            waits = [:]
+            includingOpenChanges = []
+            readBesideTransaction = []
+        }
+        guard waiting == nil, !isGone else { return }
+        let isOutdated = outdated.remove(section) != nil
+        guard isOutdated || !(hasContent || isReading) else { return }
+        // The rows are not counted again for a change of the structure, nor
+        // is a count begun again that took too long or was stopped.
+        let isCountSettled = stats.value != nil || uncounted == .tookTooLong || uncounted == .stopped
+        start(.apart, withStats: !isOutdated || !isCountSettled || !ObjectText.countsRows(driver))
+    }
+
+    /// Reads the shown section again, because somebody asked for it. What it
+    /// shows stays until then. While the tab waits for a transaction it is
+    /// read on the connection of that one, which sees what it changed.
+    func read() { start(accessWhenAsked, withStats: true) }
+
+    private var accessWhenAsked: ObjectReader.Access {
+        waiting != nil && isTransactionOpen() ? .inTransaction : .apart
+    }
+
+    private func start(_ access: ObjectReader.Access, withStats: Bool) {
+        let section = section, withStats = withStats && readsStats && ObjectText.countsByItself(driver)
+        outdated.remove(section)
+        // Noted before the answer: the transaction can end while the server
+        // still reads what was there before.
+        if access == .apart, isTransactionOpen() {
+            readBesideTransaction.insert(section)
+        } else {
+            readBesideTransaction.remove(section)
+        }
+        stopReading(section, withStats: withStats)
+        said.clear()
+        switch section {
+        case .overview:
+            detail.begin()
+            if hasForeignKeys { keys.begin() }
+            if withStats { stats.begin() }
+        case .definition:
+            definition.begin()
+        }
+        readings[section] = Task { [weak self] in
+            guard let self else { return }
+            switch section {
+            case .overview: await self.readOverview(access, withStats: withStats)
+            case .definition: await self.readDefinition(access)
+            }
+        }
+    }
+
+    /// The schema was listed again, by the user or after a statement that
+    /// changed it.
+    func schemaWasListed(_ listing: Listing = .unknown) {
+        switch listing {
+        case .gone:
+            // Asked for by its name, it would only be an error.
+            close()
+            goneSince = now()
+            waits = [:]
+            outdated = []
+            return
+        case .listed:
+            goneSince = nil
+        case .unknown:
+            break
+        }
+        outdated = Set(Section.allCases)
+        if isTransactionOpen() { waits = [.overview: .changed, .definition: .changed] }
+        revision += 1
+    }
+
+    /// Counts the rows, for as long as it takes.
+    func countRows() {
+        readNumbers(countsInTransaction ? .inTransaction : .apart, isAsked: true)
+    }
+
+    func stopCounting() {
+        guard isCounting else { return }
+        numbers?.cancel()
+        stats.stop()
+        uncounted = .stopped
+    }
+
+    /// Ends the reading of a tab that is closed.
+    func close() {
+        for section in Section.allCases { stopReading(section, withStats: true) }
+    }
+
+    func waitUntilRead() async {
+        await readings[section]?.value
+        if section == .overview { await numbers?.value }
+    }
+
+    private func stopReading(_ section: Section, withStats: Bool) {
+        readings.removeValue(forKey: section)?.cancel()
+        markStopped(section, withStats: withStats)
+    }
+
+    private func markStopped(_ section: Section, withStats: Bool) {
+        switch section {
+        case .overview:
+            detail.stop()
+            keys.stop()
+            guard withStats else { return }
+            numbers?.cancel()
+            stats.stop()
+        case .definition:
+            definition.stop()
+        }
+    }
+
+    /// One after another, since they share a connection, and with the
+    /// numbers last, which can take long.
+    private func readOverview(_ access: ObjectReader.Access, withStats: Bool) async {
+        let reader = reader, ref = object.ref
+        let columns = await Self.outcome { try await reader.detail(ref, access) }
+        guard !Task.isCancelled else { return }
+        switch columns {
+        case .success(let found):
+            // SQLite answers for a table that does not exist with no columns.
+            if found.columns.isEmpty, await noteIfGone(.overview, access) { return }
+            guard !Task.isCancelled else { return }
+            noteRead(.overview, access)
+            detail.finish(found, at: now())
+        case .failure(let failure):
+            if await noteIfGone(.overview, access) { return }
+            guard !Task.isCancelled else { return }
+            fail(.overview, failure, access)
+            markStopped(.overview, withStats: withStats)
+            noteUnseen(.overview, access)
+            return
+        case .stopped(let failure):
+            fail(.overview, failure, access)
+            return markStopped(.overview, withStats: withStats)
+        case .refused:
+            return wait(.noConnection, in: .overview)
+        }
+        if hasForeignKeys {
+            let touching = await Self.outcome { try await reader.foreignKeys(ref, access) }
+            guard !Task.isCancelled else { return }
+            switch touching {
+            case .success(let found): keys.finish(ObjectKeys(found, of: ref), at: now())
+            case .failure(let failure):
+                keys.fail(failure)
+                noteUnseen(.overview, access)
+            case .stopped(let failure):
+                keys.fail(failure)
+                return markStopped(.overview, withStats: withStats)
+            case .refused: return wait(.noConnection, in: .overview)
+            }
+        }
+        if withStats { readNumbers(access, isAsked: false) }
+    }
+
+    private func readNumbers(_ access: ObjectReader.Access, isAsked: Bool) {
+        numbers?.cancel()
+        uncounted = nil
+        stats.begin()
+        numbers = Task { [weak self] in
+            guard let self else { return }
+            let reader = self.reader, ref = self.object.ref
+            let found = await Self.outcome { try await reader.stats(ref, access, isAsked) }
+            guard !Task.isCancelled else { return }
+            switch found {
+            case .success(let numbers):
+                self.stats.finish(numbers, at: self.now())
+                if !isAsked { self.hasNoOtherConnection = false }
+            case .failure(let failure):
+                self.stats.fail(failure)
+                self.noteUnseen(.overview, access)
+            case .stopped(let failure):
+                self.stats.fail(failure)
+            case .refused(.transactionIsOpen):
+                self.wait(.noConnection, in: .overview)
+            case .refused(let refusal):
+                self.stats.stop()
+                self.uncounted = refusal == .countTookTooLong ? .tookTooLong : .onlyWhenAsked
+                if access == .apart { self.hasNoOtherConnection = refusal == .countsOnlyWhenAsked }
+            }
+        }
+    }
+
+    private func readDefinition(_ access: ObjectReader.Access) async {
+        let reader = reader, object = object
+        let text = await Self.outcome { try await reader.definition(object, access) }
+        guard !Task.isCancelled else { return }
+        switch text {
+        case .success(let found):
+            // libSQL answers for an object that does not exist with no text.
+            if found.isEmpty, await noteIfGone(.definition, access) { return }
+            guard !Task.isCancelled else { return }
+            noteRead(.definition, access)
+            // Somebody types elsewhere by now: a slow server must not take the
+            // keyboard from there.
+            if let other = typedIn(), other != textWithKeyboard { wantsFocus = false }
+            lineCount = Self.lines(in: found)
+            definition.finish(found, at: now())
+        case .failure(let failure):
+            if await noteIfGone(.definition, access) { return }
+            guard !Task.isCancelled else { return }
+            fail(.definition, failure, access)
+            noteUnseen(.definition, access)
+        case .stopped(let failure):
+            fail(.definition, failure, access)
+        case .refused:
+            wait(.noConnection, in: .definition)
+        }
+    }
+
+    private func noteRead(_ section: Section, _ access: ObjectReader.Access) {
+        goneSince = nil
+        waits[section] = nil
+        if access == .inTransaction {
+            includingOpenChanges.insert(section)
+        } else {
+            includingOpenChanges.remove(section)
+        }
+    }
+
+    private func fail(_ section: Section, _ failure: QueryFailure, _ access: ObjectReader.Access) {
+        if access == .inTransaction { failedInTransaction.insert(section) } else { failedInTransaction.remove(section) }
+        switch section {
+        case .overview: detail.fail(failure)
+        case .definition: definition.fail(failure)
+        }
+    }
+
+    private func wait(_ reason: Waiting, in section: Section) {
+        markStopped(section, withStats: true)
+        waits[section] = reason
+    }
+
+    /// While a transaction is open, a failure on another connection can be
+    /// its doing: it holds a lock on what it changed.
+    private func noteUnseen(_ section: Section, _ access: ObjectReader.Access) {
+        if access == .apart, isTransactionOpen() { waits[section] = .unseen }
+    }
+
+    /// Whether the server says that it does not list the object. When it
+    /// does not answer, that is not known, and the failure before it counts.
+    /// Another connection than that of an open transaction cannot say it
+    /// either: the transaction may have made the object.
+    private func noteIfGone(_ section: Section, _ access: ObjectReader.Access) async -> Bool {
+        let reader = reader, object = object
+        let answer = await Self.outcome { try await reader.isListed(object, access) }
+        guard !Task.isCancelled, case .success(let isListed) = answer, !isListed else { return false }
+        if access == .apart, isTransactionOpen() {
+            wait(.unseen, in: section)
+        } else {
+            markStopped(section, withStats: true)
+            goneSince = now()
+        }
+        return true
+    }
+
+    private enum Outcome<Value: Sendable>: Sendable {
+        case success(Value)
+        case failure(QueryFailure)
+        /// The person ended the wait for the connection. No other question
+        /// follows, since it would wait there as well.
+        case stopped(QueryFailure)
+        /// Nothing was sent.
+        case refused(ObjectReader.Refusal)
+    }
+
+    private static func outcome<Value: Sendable>(
+        of read: @Sendable () async throws -> Value
+    ) async -> Outcome<Value> {
+        do {
+            return .success(try await read())
+        } catch ObjectReader.Refusal.waitWasStopped {
+            return .stopped(QueryFailure(DriverError.cancelled))
+        } catch let refusal as ObjectReader.Refusal {
+            return .refused(refusal)
+        } catch let error as CancellationError {
+            return .failure(QueryFailure(message: DiagramText.reason(for: error)))
+        } catch {
+            return .failure(QueryFailure(error))
+        }
+    }
+
+    /// The text view that has the keyboard, or that of the field that has it.
+    private static func textWithKeyboardNow() -> ObjectIdentifier? {
+        guard let text = NSApp?.keyWindow?.firstResponder as? NSTextView else { return nil }
+        return ObjectIdentifier(text)
+    }
+
+    /// As the editor numbers them.
+    static func lines(in text: String) -> Int { LineStartIndex(text as NSString).lineCount }
+
+    // MARK: The definition as text
+
+    var canCopy: Bool { definition.value?.isEmpty == false }
+
+    func copyDefinition() {
+        guard let text = definition.value else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        say(L("Definition copied."))
+    }
+
+    /// `chooseFile` shows the save panel and returns nil when it is
+    /// cancelled.
+    func saveDefinition(chooseFile: @MainActor (String) -> URL? = { ExportPanel.chooseFile(named: $0, fileExtension: "sql") }) {
+        guard let text = definition.value else { return }
+        guard let url = chooseFile(object.name) else { return }
+        do {
+            // A script ends with a line break, or the next one joined to it
+            // would go on in its last line.
+            let script = text.hasSuffix("\n") ? text : text + "\n"
+            try Data(script.utf8).write(to: url, options: .atomic)
+            say(L("Saved as \(url.lastPathComponent)."))
+        } catch {
+            say(error.localizedDescription, isFailure: true)
+        }
+    }
+
+    /// Says it at the bottom of the tab for a time.
+    func say(_ text: String, isFailure: Bool = false) { said.say(text, isFailure: isFailure) }
+}

@@ -203,6 +203,7 @@ MySQL rows read by position
 MySQL statements bounded one by one
 MySQL timestamps in a non-UTC session
 MySQL transaction scope
+Object tabs on Postgres
 pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
 Plan summary on libSQL
