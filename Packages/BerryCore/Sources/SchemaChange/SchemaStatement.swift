@@ -513,10 +513,7 @@ private struct Reader {
         let called = procedure.name.lowercased()
         if Self.readingProcedures.contains(called) || called.hasPrefix("sp_help") { return }
         let arguments = parts()
-        let values = arguments.compactMap { argument -> String? in
-            guard argument.count == 1, argument[0].kind == .string else { return nil }
-            return SQLStatementClassifier.unquoted(argument[0].text(in: text))
-        }
+        let values = arguments.compactMap { literal($0) }
         guard called == "sp_rename", values.count == arguments.count, values.count == 2 || values.count == 3 else { return addUnread() }
         var path = Reader(tokens: SQLLexer.lex(values[0], driver: driver).statements.first?.tokens ?? [], text: values[0], driver: driver)
         guard let last = path.qualifiedName(), path.index == path.tokens.count else { return addUnread() }
@@ -538,6 +535,16 @@ private struct Reader {
             add(owner, .index(.added, values[1]))
         default: addUnread()
         }
+    }
+
+    /// The value of an argument that is nothing but a string. The N of
+    /// `N'…'` is a token of its own.
+    private func literal(_ argument: [SQLToken]) -> String? {
+        guard let last = argument.last, last.kind == .string else { return nil }
+        if argument.count > 1 {
+            guard argument.count == 2, argument[0].kind == .word, argument[0].text(in: text).uppercased() == "N" else { return nil }
+        }
+        return SQLStatementClassifier.unquoted(last.text(in: text))
     }
 
     /// SELECT INTO creates a table on PostgreSQL and SQL Server only.

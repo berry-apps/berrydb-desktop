@@ -162,11 +162,13 @@ struct SchemaStatementTests {
         ("ALTER TABLE dbo.orders WITH CHECK CHECK CONSTRAINT k", ["dbo.orders: constraint k altered"]),
         ("ALTER TABLE dbo.orders NOCHECK CONSTRAINT ALL", ["dbo.orders: constraint - altered"]),
         ("EXEC sp_rename N'[dbo].[orders].[a]', N'b', N'COLUMN'", ["dbo.orders: column a renamed to b"]),
+        ("EXEC sp_rename N'dbo.orders.i', N'j', N'INDEX'", ["dbo.orders: index i dropped", "dbo.orders: index j added"]),
         ("EXEC sp_rename 'dbo.orders', 'bills'", [
             "dbo.orders: renamed to dbo.bills", "dbo.bills: created", "in dbo: constraint orders dropped?", "in dbo: index orders dropped?",
             "in dbo: constraint bills added?", "in dbo: index bills added?",
         ]),
         ("EXEC tidy_up 'dbo.orders', 'bills'", ["unread"]),
+        ("EXEC sp_rename @path, N'b', N'COLUMN'", ["unread"]),
         ("DECLARE @s nvarchar(99) = N'ALTER TABLE t ADD c int' EXEC (@s)", ["unread"]),
         ("ALTER TABLE dbo.orders ADD CONSTRAINT d DEFAULT ((0)) FOR a", ["dbo.orders: column a default ((0))"]),
         ("ALTER TABLE dbo.orders ALTER COLUMN a ADD PERSISTED", ["dbo.orders: column a (rules)"]),
@@ -188,6 +190,34 @@ struct SchemaStatementTests {
     ])
     func sqlite(sql: String, changes: [String]) {
         #expect(read(sql, .sqlite) == changes)
+    }
+
+    /// A change made in the table designer can only be found again when each
+    /// form its statements take is understood.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver, .sqlite])
+    func theStatementsOfTheTableDesignerAreUnderstood(driver: DriverID) throws {
+        let original = TableDesign(
+            name: "orders",
+            columns: [ColumnDesign(name: "id", type: "int"), ColumnDesign(name: "buyer", type: "int"), ColumnDesign(name: "old", type: "int")],
+            indexes: [IndexDesign(name: "by_id", columns: ["id"])]
+        )
+        var edited = original
+        edited.columns[1].name = "it's"
+        edited.columns[2] = ColumnDesign(name: "note", type: "int")
+        edited.indexes = [IndexDesign(name: "by_note", columns: ["note"])]
+        let dialect: any SQLDialect = switch driver {
+        case .postgres: PostgresDialect()
+        case .mysql: MySQLDialect()
+        case .sqlserver: SQLServerDialect()
+        default: SQLiteDialect()
+        }
+        let statements = try TableAlteration(original: original, edited: edited, driver: driver).statements(dialect: dialect)
+        let changes = statements.flatMap { read($0, driver) }
+        #expect(!changes.contains("unread"), "\(statements)")
+        let renamed = "orders: column buyer renamed to it's"
+        for expected in [renamed, "orders: column old dropped", "orders: column note added", "orders: index by_note added"] {
+            #expect(changes.contains(expected), "\(expected): \(changes)")
+        }
     }
 
     /// Only what cannot change a definition is passed over in silence, since

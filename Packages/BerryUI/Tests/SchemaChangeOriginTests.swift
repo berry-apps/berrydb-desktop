@@ -111,6 +111,15 @@ struct SchemaChangeOriginTests {
         #expect(added(.postgres, "ALTER TABLE \"Orders\" ADD note text", ranIn: "shop", schema: "public") == "not found")
     }
 
+    /// The form in which the table designer renames on SQL Server.
+    @Test func aRenameByAProcedureIsLinked() {
+        let sql = "EXEC sp_rename N'[dbo].[orders].[remark]', N'note', N'COLUMN'"
+        let origins = history(.sqlserver, [(sql, "shop", .saved)])
+        #expect(origin(noteAdded, schema: "dbo", in: origins) == "made 1")
+        #expect(origin(SchemaChangeRow(kind: .removed, subject: .column("remark")), schema: "dbo", in: origins) == "made 1")
+        #expect(origin(SchemaChangeRow(kind: .added, subject: .column("other")), schema: "dbo", in: origins) == "not found")
+    }
+
     @Test func anAlteredColumnIsLinkedByWhatItSets() {
         func changed(_ names: [SchemaChangeRow.Attribute.Name]) -> SchemaChangeRow {
             SchemaChangeRow(kind: .changed, subject: .column("note"), attributes: names.map {
