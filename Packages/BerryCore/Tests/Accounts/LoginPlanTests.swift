@@ -202,6 +202,15 @@ struct LoginPlanTests {
         #expect(Self.changes(connection).count == 1)
     }
 
+    /// The login may be there although the statement failed, which is another
+    /// thing than a refusal.
+    @Test func aLoginWithoutAnAnswerIsNotRefused() async throws {
+        let (session, connection) = self.session([.fails("CREATE LOGIN", with: DriverError.connectionLost("reset by peer"))])
+        let plan = Self.design.loginPlan(opening: Self.twoDatabases, dialect: Self.dialect, scope: Self.onServer)
+        await #expect(throws: LoginPlan.Unanswered.self) { _ = try await plan.apply(on: session, presenter: nil) }
+        #expect(Self.changes(connection).count == 1)
+    }
+
     /// Nothing further would arrive, and what was on its way can have been
     /// done.
     @Test func aLostConnectionEndsTheRun() async throws {

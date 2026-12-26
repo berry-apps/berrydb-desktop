@@ -233,6 +233,10 @@ final class LoginDatabasesModel: Identifiable {
             // Chosen no longer, but there.
             for case .database(let name) in outcome.done { change(name) { $0.choice = nil } }
             return outcome
+        } catch let unanswered as LoginPlan.Unanswered {
+            hasSent = true
+            report = [LoginText.unanswered(plan.masking(writeFailureMessage(unanswered.error)))]
+            return nil
         } catch {
             hasSent = true
             report = [AccessChangeText.Line(plan.masking(writeFailureMessage(error, namingTheRest: true)), .stop)]

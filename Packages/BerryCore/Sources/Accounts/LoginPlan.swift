@@ -108,10 +108,16 @@ public struct LoginPlan: Sendable, Equatable {
         }
     }
 
+    /// No answer came about the account itself, so the server may have made
+    /// or dropped it. The databases were not asked.
+    public struct Unanswered: Error {
+        public let error: any Error
+    }
+
     /// Asks once for everything and runs step after step. Returns nil when
     /// that was declined. Throws when the account itself was refused, which
-    /// is first, so nothing else was sent. What a database refused is in the
-    /// outcome.
+    /// is first, so nothing else was sent, and `Unanswered` when that is not
+    /// known. What a database refused is in the outcome.
     public func apply(
         on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async throws -> Outcome? {
@@ -126,7 +132,11 @@ public struct LoginPlan: Sendable, Equatable {
         var isLost = false
         for step in steps {
             guard case .database(let database) = step.subject else {
-                try await TransactionScope.runAccountChange(step.statements.map(\.sql), on: session, authorization: authorization)
+                do {
+                    try await TransactionScope.runAccountChange(step.statements.map(\.sql), on: session, authorization: authorization)
+                } catch where session.mayHaveApplied(error) {
+                    throw Unanswered(error: error)
+                }
                 outcome.done.append(step.subject)
                 continue
             }

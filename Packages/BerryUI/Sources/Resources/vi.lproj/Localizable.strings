@@ -1453,6 +1453,7 @@
 "Done in: %@" = "Đã xong trong: %@";
 "Nothing was changed in “%@”: %@" = "Không có gì thay đổi trong “%@”: %@";
 "No answer came from “%@”, so it may have been changed: %@" = "Không nhận được trả lời từ “%@”, nên có thể đã thay đổi: %@";
+"No answer came, so the login may have been changed. Read the list of accounts again before you repeat it: %@" = "Không nhận được phản hồi, nên login có thể đã thay đổi. Hãy tải lại danh sách tài khoản trước khi thực hiện lại: %@";
 "Not tried, because the connection was lost: %@" = "Chưa thử vì đã mất kết nối: %@";
 "Drop Login…" = "Xóa login…";
 "Drop Login" = "Xóa login";

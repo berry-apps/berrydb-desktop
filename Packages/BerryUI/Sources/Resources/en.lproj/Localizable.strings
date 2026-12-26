@@ -1453,6 +1453,7 @@
 "Done in: %@" = "Done in: %@";
 "Nothing was changed in “%@”: %@" = "Nothing was changed in “%@”: %@";
 "No answer came from “%@”, so it may have been changed: %@" = "No answer came from “%@”, so it may have been changed: %@";
+"No answer came, so the login may have been changed. Read the list of accounts again before you repeat it: %@" = "No answer came, so the login may have been changed. Read the list of accounts again before you repeat it: %@";
 "Not tried, because the connection was lost: %@" = "Not tried, because the connection was lost: %@";
 "Drop Login…" = "Drop Login…";
 "Drop Login" = "Drop Login";

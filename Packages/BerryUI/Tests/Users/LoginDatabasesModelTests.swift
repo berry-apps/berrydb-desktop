@@ -187,6 +187,14 @@ struct LoginDatabasesModelTests {
         #expect(model.plan(for: Self.design).subjects.count == 3)
     }
 
+    @Test func aLoginWithoutAnAnswerMayBeThere() async {
+        let server = Self.company(), model = await newLogin(server)
+        server.answer.withLock { $0 = { throw LoginPlan.Unanswered(error: DriverError.connectionLost("reset by peer")) } }
+        #expect(await !model.create(Self.design))
+        #expect(model.login == nil && model.hasSent && model.report.map(\.weight) == [.warning])
+        #expect(model.report.first?.text.contains("reset by peer") == true)
+    }
+
     @Test func aDeclinedQuestionLeavesEverythingAsItWas() async {
         let server = Self.company(), model = await newLogin(server)
         server.answer.withLock { $0 = { nil } }

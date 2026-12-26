@@ -63,6 +63,11 @@ enum LoginText {
         return lines + notSent(outcome)
     }
 
+    /// About the login itself, made or dropped.
+    static func unanswered(_ reason: String) -> Line {
+        Line(L("No answer came, so the login may have been changed. Read the list of accounts again before you repeat it: \(reason)"), .warning)
+    }
+
     private static func databases(_ outcome: LoginPlan.Outcome) -> [String] {
         outcome.done.compactMap { subject in
             guard case .database(let name) = subject else { return nil }
