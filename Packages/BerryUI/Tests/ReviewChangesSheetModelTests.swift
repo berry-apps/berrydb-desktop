@@ -67,7 +67,7 @@ struct ReviewChangesSheetModelTests {
             @MainActor func heights() -> (statements: CGFloat, others: [CGFloat]) {
                 host.layoutSubtreeIfNeeded()
                 let byWidth = scrollViews(in: host).sorted { $0.frame.width > $1.frame.width }
-                return (byWidth.first?.frame.height ?? 0, byWidth.dropFirst().map(\.frame.height))
+                return (byWidth.first?.frame.height ?? 0, byWidth.dropFirst().map { $0.frame.height })
             }
             try await waitUntil {
                 let others = heights().others
