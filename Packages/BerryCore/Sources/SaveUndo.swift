@@ -52,7 +52,12 @@ extension LastSave {
                 continue
             }
             if row.kind != .deleted { freed.insert(key) }
-            if stage(row, at: key, in: &changes) { undone.append(row) }
+            if stage(row, at: key, in: &changes) {
+                undone.append(row)
+            } else {
+                row.obstacle = .unchanged
+                leftOut.append(row)
+            }
         }
         let kinds = Set(undone.map(\.kind))
         return SaveUndo(

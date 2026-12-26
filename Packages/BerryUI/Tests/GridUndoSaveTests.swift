@@ -410,6 +410,20 @@ struct GridUndoSaveTests {
         }
     }
 
+    /// There is nothing to do then, which the review says.
+    @Test func aRowThatATriggerPutBackIsNamed() async throws {
+        let trigger = "CREATE TRIGGER kept AFTER UPDATE OF name ON t BEGIN UPDATE t SET name = old.name WHERE id = new.id; END"
+        try await SQLiteGridFixture.with(Self.setup + [trigger]) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: fixture.session)
+            await undo(grid, on: fixture.session)
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.isEmpty)
+            #expect(review.leftOut.map(\.name) == ["id = 1"])
+        }
+    }
+
     @Test func aRollbackEndsTheOffer() async throws {
         try await SQLiteGridFixture.with(Self.setup) { fixture in
             let controller = TransactionController(session: fixture.session)

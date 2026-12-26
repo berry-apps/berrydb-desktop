@@ -2983,6 +2983,7 @@
 "Only edits can be undone in this database, since it cannot check that a whole row is as it was saved." = "Only edits can be undone in this database, since it cannot check that a whole row is as it was saved.";
 "The storage engine of the table has no transactions, so an undo that fails halfway could not be taken back." = "The storage engine of the table has no transactions, so an undo that fails halfway could not be taken back.";
 "This account may not see all triggers and foreign keys of the table. If there are others, what they change is not undone." = "This account may not see all triggers and foreign keys of the table. If there are others, what they change is not undone.";
+"It already holds its earlier values." = "It already holds its earlier values.";
 "It could not be found out whether rows of other tables change with it." = "It could not be found out whether rows of other tables change with it.";
 "Its values could not be read when it was saved." = "Its values could not be read when it was saved.";
 "Nothing was undone: the server did not store the earlier values of the row “%@” (%@). A trigger or a setting of the session may set others." = "Nothing was undone: the server did not store the earlier values of the row “%@” (%@). A trigger or a setting of the session may set others.";

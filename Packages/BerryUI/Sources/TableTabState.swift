@@ -295,7 +295,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
 
     /// Reads them each time it is called.
     private var undoFacts: @MainActor () -> Task<UndoFacts?, Never> {
-        { [catalog, table = object.ref] in Task { await catalog?.undoFacts(of: table) } }
+        return { [catalog, table = object.ref] in Task { await catalog?.undoFacts(of: table) } }
     }
 
     private func noteOpenTransaction(_ session: Session) {

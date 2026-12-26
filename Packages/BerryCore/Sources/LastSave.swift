@@ -64,6 +64,9 @@ public struct LastSave: Sendable {
         /// An undo that fails halfway would leave its first statements in the
         /// table, and a check after it could not take them back.
         case ignoresRollback
+        /// The row holds what it did before the save, as when a trigger put
+        /// that back.
+        case unchanged
     }
 
     public struct CurrentCell: Equatable, Sendable {

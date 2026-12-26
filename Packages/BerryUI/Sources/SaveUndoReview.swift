@@ -66,6 +66,8 @@ extension LastSave.Row {
             String(localized: "Only edits can be undone in this database, since it cannot check that a whole row is as it was saved.", bundle: bundle)
         case .ignoresRollback:
             String(localized: "The storage engine of the table has no transactions, so an undo that fails halfway could not be taken back.", bundle: bundle)
+        case .unchanged:
+            String(localized: "It already holds its earlier values.", bundle: bundle)
         case .effectsUnknown:
             String(localized: "It could not be found out whether rows of other tables change with it.", bundle: bundle)
         case .notRead, nil:
