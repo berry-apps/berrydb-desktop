@@ -116,6 +116,9 @@ Backup round trip
 Client tools sign in with a password read from a file
 Collections of MongoDB copied on servers
 Collections of Qdrant copied on servers
+Costly statements on MySQL and MariaDB
+Costly statements on Postgres
+Costly statements on SQL Server
 CSV file into DynamoDB
 CSV file into libSQL
 CSV file into MySQL and MariaDB
@@ -177,6 +180,7 @@ Mongo family smoke
 Mongo operations on servers
 Mongo replica-set conformance (v1)
 Mongo sign-in mechanisms
+MongoDB explain on servers
 MongoDB value types on servers
 MySQL backslash literal reproduction
 MySQL backslash write paths

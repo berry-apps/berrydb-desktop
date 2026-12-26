@@ -532,21 +532,39 @@ extension StatementMeasurement {
             do { kept = try await Self.keptChanges(on: connection) } catch { isKnown = false }
         }
         do {
-            if await !transactions.hasEnded(asking: { connection.execute($0) }) {
+            if await !Self.hasEnded(transactions, on: connection) {
                 // Fails in a transaction that a trigger began after it had
                 // ended the first one. The server reports no error for such a
                 // trigger (observed on SQL Server 2022).
                 if isMarked, let toSavepoint = transactions.rollbackToSavepoint(Self.savepoint) {
                     isWhole = (try? await Self.send(toSavepoint, on: connection)) != nil
                 }
-                try await Self.send(transactions.rollback ?? "ROLLBACK", on: connection)
+                // With XACT_ABORT on, which a server can set for every
+                // session, that failure ends the transaction, and ROLLBACK
+                // would be refused
+                // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql).
+                var isOver = false
+                if isMarked, !isWhole { isOver = await Self.hasEnded(transactions, on: connection) }
+                if !isOver { try await Self.send(transactions.rollback ?? "ROLLBACK", on: connection) }
             }
             if isMarked { return await outcome(isWhole: isWhole, on: connection) }
             if mayWarn, kept == nil { kept = try await Self.keptChanges(on: connection) }
             return kept.map(Unconfirmed.partly) ?? (isKnown ? nil : .refused(""))
         } catch {
-            return error.isLostConnection ? .connectionLost : .refused(QueryFailure(error).message)
+            // What stays for certain is worth more than how the ROLLBACK ended.
+            if let kept { return .partly(kept) }
+            if error.isLostConnection { return .connectionLost }
+            // Refused because nothing is open any longer. While something is,
+            // the mark is there and says nothing.
+            if isMarked, await Self.hasEnded(transactions, on: connection) {
+                return await outcome(isWhole: isWhole, on: connection)
+            }
+            return .refused(QueryFailure(error).message)
         }
+    }
+
+    private static func hasEnded(_ transactions: TransactionDialect, on connection: any DriverConnection) async -> Bool {
+        await transactions.hasEnded(asking: { connection.execute($0) })
     }
 
     /// Without the savepoint the transaction ended before. After that a

@@ -221,6 +221,10 @@ public final class EditorDocument: Identifiable {
     /// The text as a file, a saved query or an artifact holds it, or as the
     /// tab was opened with.
     public var initialText: String
+    /// Whether the tab was opened with a text the server gave. That can hold
+    /// data values, so it is not stored until the user makes it their own by
+    /// changing it.
+    var holdsServerText = false
     /// Whether closing the tab loses text. An empty text is nothing to lose,
     /// except in place of what a file holds.
     public var isDirty: Bool {

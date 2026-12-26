@@ -91,6 +91,8 @@ public struct WorkspaceMenuActions {
     public var importCSV: () -> Void
     public var importSQL: () -> Void
     public var showProcesses: () -> Void
+    /// Nil for a server that keeps no record of its statements.
+    public var showStatements: (() -> Void)?
     public var showUsers: () -> Void
     public var refreshSchema: () -> Void
     public var showAbout: () -> Void
@@ -152,6 +154,7 @@ public struct WorkspaceMenuActions {
         importCSV: @escaping () -> Void,
         importSQL: @escaping () -> Void = {},
         showProcesses: @escaping () -> Void,
+        showStatements: (() -> Void)? = nil,
         showUsers: @escaping () -> Void,
         refreshSchema: @escaping () -> Void,
         showAbout: @escaping () -> Void,
@@ -198,6 +201,7 @@ public struct WorkspaceMenuActions {
         self.importCSV = importCSV
         self.importSQL = importSQL
         self.showProcesses = showProcesses
+        self.showStatements = showStatements
         self.showUsers = showUsers
         self.refreshSchema = refreshSchema
         self.showAbout = showAbout
@@ -364,6 +368,9 @@ public struct WorkspaceCommands: Commands {
                 .disabled(actions?.hasSession != true || actions?.canWrite != true)
             if actions?.processListSupported == true {
                 Button(L("Processes")) { actions?.showProcesses() }
+            }
+            if let showStatements = actions?.showStatements {
+                Button(L("Costly Statements"), action: showStatements)
             }
             if actions?.userManagementSupported == true {
                 Button(L("Users")) { actions?.showUsers() }

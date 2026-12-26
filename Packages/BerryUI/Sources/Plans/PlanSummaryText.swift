@@ -63,6 +63,9 @@ struct PlanSummaryText: Equatable {
         case .findsRows(let search):
             headline = Self.search(search, text)
             if let range = search.range { notes = [text("Searching by \(range) can still cover many rows.")] }
+        case .readsDocuments(let reads):
+            headline = MongoStageText.headline(reads, text)
+            notes = MongoStageText.notes(reads, text)
         case .standsOut(let standout):
             let words = PlanStandoutText(standout, text)
             headline = words.headline

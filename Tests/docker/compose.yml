@@ -641,7 +641,10 @@ services:
     ports: ["127.0.0.1:54339:5432"]
     # Off by default. PREPARE TRANSACTION is refused without it
     # (https://www.postgresql.org/docs/current/runtime-config-resource.html#GUC-MAX-PREPARED-TRANSACTIONS).
-    command: ["postgres", "-c", "max_prepared_transactions=8"]
+    # pg_stat_statements has to be loaded when the server starts
+    # (https://www.postgresql.org/docs/current/pgstatstatements.html). The
+    # server above goes without.
+    command: ["postgres", "-c", "max_prepared_transactions=8", "-c", "shared_preload_libraries=pg_stat_statements"]
     environment:
       POSTGRES_USER: berry
       POSTGRES_PASSWORD: berrypass
@@ -697,6 +700,10 @@ services:
   mariadb131:
     image: mariadb:13.1.2@sha256:396c449ce655b679f6abca2ecbcf7c2dfe1df233b3f22d83f2db17d5fcd1006c
     profiles: [latest]
+    # Off in MariaDB unless it is asked for
+    # (https://mariadb.com/kb/en/performance-schema-overview/), as on the
+    # server above.
+    command: ["--performance-schema=ON"]
     ports: ["127.0.0.1:33109:3306"]
     environment:
       MARIADB_ROOT_PASSWORD: berrypass

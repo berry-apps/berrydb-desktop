@@ -130,7 +130,7 @@ public enum MongoShellParser {
     /// dropped so a trailing `;` or blank line doesn't produce a phantom
     /// statement.
     public static func parse(_ script: String) throws -> [MongoShellStatement] {
-        let chunks = splitStatements(script)
+        let chunks = splitStatements(script).filter { !$0.allSatisfy(\.isWhitespace) }
         var statements: [MongoShellStatement] = []
         for chunk in chunks {
             var tokens = try MongoShellLexer.tokenize(chunk)
@@ -152,6 +152,26 @@ public enum MongoShellParser {
         return statements
     }
 
+    /// The statement at the position `location`, in UTF-16 units, or else the
+    /// last one before it, or the first one, as the SQL editor chooses it.
+    public static func statement(in script: String, at location: Int) throws -> MongoShellStatement? {
+        var start = 0, found: String?
+        for chunk in splitStatements(script) {
+            // Comments alone are no statement.
+            let isBlank = (try? MongoShellLexer.tokenize(chunk))?.isEmpty == true
+            if !isBlank {
+                let space = chunk.prefix { $0.isWhitespace }.utf16.count
+                if found != nil, start + space > location { break }
+                found = chunk
+            }
+            // With the semicolon behind it.
+            start += chunk.utf16.count + 1
+        }
+        guard let found else { return nil }
+        return try parse(found).first
+    }
+
+    /// The parts between the semicolons, blank ones as well.
     private static func splitStatements(_ script: String) -> [String] {
         var chunks: [String] = []
         var current = ""
@@ -183,15 +203,14 @@ public enum MongoShellParser {
                 depth -= 1
                 current.append(c)
             case ";" where depth == 0:
-                if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { chunks.append(current) }
+                chunks.append(current)
                 current = ""
             default:
                 current.append(c)
             }
             i += 1
         }
-        if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { chunks.append(current) }
-        return chunks
+        return chunks + [current]
     }
 
     private static func parseSingleStatement(

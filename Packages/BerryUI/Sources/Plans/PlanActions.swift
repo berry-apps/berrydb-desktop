@@ -12,6 +12,8 @@ struct PlanActions: View {
     /// Where the plan can be saved and compared; nil for one that was saved.
     var library: PlanLibrary?
     var resultID: EditorResult.ID?
+    /// Whether the plan has a `?` for each value in its conditions.
+    var leavesOutValues = false
 
     var body: some View {
         if case .plan(let summary, let outline) = plan.reading {
@@ -42,7 +44,9 @@ struct PlanActions: View {
         if plan.reading != nil, buffer.rowCount > 0 {
             action(
                 L("Save Original…"), systemImage: "square.and.arrow.down",
-                help: L("Save the plan as the server sent it. It contains the values from the statement's conditions.")
+                help: leavesOutValues
+                    ? L("Save the plan of the server with “?” in place of values.")
+                    : L("Save the plan as the server sent it. It contains the values from the statement's conditions.")
             ) { save() }
             Divider().frame(height: 14)
         }

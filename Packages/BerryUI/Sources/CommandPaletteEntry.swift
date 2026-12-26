@@ -72,6 +72,10 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.hasAnySession, action: "saved_queries", perform: actions.showSavedQueries
             ),
             CommandPaletteEntry(
+                title: L("Costly Statements"), subtitle: L("What the server's statements cost"),
+                isEnabled: actions.showStatements != nil, action: "costly_statements", perform: actions.showStatements ?? {}
+            ),
+            CommandPaletteEntry(
                 title: L("Insights"), subtitle: L("Schema and index findings"),
                 isEnabled: actions.hasIntelligence, action: "insights", perform: actions.showInsights
             ),

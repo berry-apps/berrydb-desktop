@@ -27,6 +27,7 @@ public struct PlanSummary: Sendable, Equatable {
         /// Of a plan with numbers, which tell more than the kinds of its
         /// steps.
         case standsOut(PlanStandout)
+        case readsDocuments(DocumentReads)
     }
 
     /// A whole read that starts over for each row of another one, which costs

@@ -929,6 +929,7 @@ public struct WorkspaceView: View {
             importCSV: { viewModel.openTool(.importCSV) },
             importSQL: { showImportSQLSheet = true },
             showProcesses: { viewModel.openTool(.processes) },
+            showStatements: viewModel.statementListSupported ? { viewModel.openTool(.statements) } : nil,
             showUsers: { viewModel.openTool(.users) },
             refreshSchema: { viewModel.refreshSchema() },
             showAbout: { showAbout = true },
@@ -2250,6 +2251,11 @@ public struct WorkspaceView: View {
                              enabled: true,
                              isActive: isToolActive(.processes)) { viewModel.openTool(.processes) }
             }
+            if viewModel.statementListSupported {
+                headerButton(L("Costly Statements"), "stopwatch",
+                             enabled: viewModel.session != nil,
+                             isActive: isToolActive(.statements)) { viewModel.openTool(.statements) }
+            }
             if viewModel.userManagementSupported || viewModel.userManagementInfoMessage != nil {
                 headerButton(L("Users"), "person.2",
                              enabled: viewModel.session != nil || viewModel.dataSourceSession != nil,
@@ -2702,6 +2708,12 @@ public struct WorkspaceView: View {
         case .processes:
             if let model = viewModel.processes {
                 ProcessListView(model: model, onClose: close)
+            }
+        case .statements:
+            if let model = viewModel.statements, let session = viewModel.session {
+                StatementListView(
+                    model: model, driver: session.config.driver, onOpen: { viewModel.openServerStatement($0) }, onClose: close
+                )
             }
         case .users:
             if viewModel.session != nil, viewModel.userManagementSupported {

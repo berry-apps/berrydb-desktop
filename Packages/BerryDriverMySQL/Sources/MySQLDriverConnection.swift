@@ -890,7 +890,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             return try await streamPlan(sql, binds: binds, owner: owner, state: state, clock: clock, started: started)
         }
         // Prepared, it lists none (see `requireWholeRun`).
-        if Self.listsWarnings(sql) { return try await streamViaTextProtocol(sql, state: state, clock: clock, started: started) }
+        if binds.isEmpty, Self.listsWarnings(sql) { return try await streamViaTextProtocol(sql, state: state, clock: clock, started: started) }
         do {
             try await connection.query(
                 sql,

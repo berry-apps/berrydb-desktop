@@ -247,6 +247,10 @@ public struct PlanRouter: Sendable {
         guard !steps.switchesSession, !Self.mayRunStatement(steps.plan, driver: session.config.driver) else {
             throw SidePlanRefused.statement
         }
+        // As in `sidePlace`: there is no other connection to turn to here.
+        if session.config.driver == .mysql, ExecutableComment.mayOccur(in: steps.plan) || Self.plansWrite(steps.plan) {
+            throw SidePlanRefused.statement
+        }
         do {
             return try await captureReadOnly(
                 steps, on: session, in: Surroundings(database: database), timeout: Self.asideTimeout,
@@ -478,15 +482,19 @@ public struct PlanRouter: Sendable {
     /// refuse in a read-only transaction. MariaDB refuses `SELECT … FOR
     /// UPDATE` there as well (observed on 11.8), also in a subquery. `plan`
     /// runs nothing. Taking a read for a write only sends it to the other
-    /// connection.
+    /// connection, or has a listed statement opened in a tab for its plan.
     static func plansWrite(_ plan: String) -> Bool {
         guard let tokens = SQLLexer.lex(plan, driver: .mysql).statements.first?.tokens else { return false }
-        return tokens.contains { token in
+        return tokens.indices.contains { index in
+            let token = tokens[index]
             guard token.kind == .word else { return false }
             switch token.text(in: plan).uppercased() {
             case "UPDATE": return true
+            case "DELETE": return token.depth == 0
             // INSERT() and REPLACE() are also functions of a read.
-            case "INSERT", "REPLACE", "DELETE": return token.depth == 0
+            case "INSERT", "REPLACE":
+                let isCall = index + 1 < tokens.count && tokens[index + 1].kind == .punctuation("(")
+                return token.depth == 0 && !isCall
             default: return false
             }
         }
