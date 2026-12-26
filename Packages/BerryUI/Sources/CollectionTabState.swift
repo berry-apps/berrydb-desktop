@@ -71,8 +71,9 @@ public final class CollectionTabState: @preconcurrency Identifiable {
 
     private let connection: any DataSourceConnection
     @ObservationIgnored private let stopRead: StopRead?
-    /// What the documents on screen were last asked for with.
+    /// What the documents on screen were last asked for with, and how many.
     @ObservationIgnored private var asked = Criteria()
+    @ObservationIgnored private var askedCount = 0
     /// The tag of the last page that was asked for.
     @ObservationIgnored private var pageTag: String?
 
@@ -124,12 +125,16 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         }
         filterProblem = nil
         writeError = nil
-        read(Criteria(filter: filter, sort: sort), count: Self.pageSize)
+        read(Criteria(filter: filter, sort: sort), count: onePage)
     }
 
-    /// Reads what is on screen again, as much of it as fits in one answer.
+    /// MongoDB is asked for so many documents. The other stores have pages of
+    /// their own, and one of them holds at least a document.
+    private var onePage: Int { kind == .document ? Self.pageSize : 1 }
+
+    /// Reads what is on screen again.
     private func readAgain() {
-        read(shown, count: max(Self.pageSize, buffer.itemCount))
+        read(shown, count: max(onePage, buffer.itemCount))
     }
 
     /// The documents of an earlier read stay until the new ones are there, so
@@ -137,6 +142,7 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     private func read(_ criteria: Criteria, count: Int) {
         stopOnServer()
         asked = criteria
+        askedCount = count
         let events = stream(criteria, after: nil, count: count)
         guard buffer.stats != nil else {
             shown = criteria
@@ -172,7 +178,7 @@ public final class CollectionTabState: @preconcurrency Identifiable {
 
     func loadMore() {
         guard let token = buffer.stats?.nextPageToken, !buffer.isReading else { return }
-        buffer.readPage(stream(shown, after: token, count: Self.pageSize), isNext: true) { [weak self] in
+        buffer.readPage(stream(shown, after: token, count: onePage), isNext: true) { [weak self] in
             guard let self, self.buffer.page == .none else { return }
             self.fieldNames = DocumentFieldNames.names(in: self.buffer.items, kind: self.kind)
         }
@@ -182,7 +188,7 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     func retryPage() {
         switch buffer.page {
         case .failed(_, isNext: true), .stopped(isNext: true): loadMore()
-        case .failed(_, isNext: false), .stopped(isNext: false): read(asked, count: Self.pageSize)
+        case .failed(_, isNext: false), .stopped(isNext: false): read(asked, count: askedCount)
         case .none, .loading: break
         }
     }
@@ -223,9 +229,55 @@ public final class CollectionTabState: @preconcurrency Identifiable {
                     topK: topK, scoreThreshold: Self.parseScoreThreshold(scoreThresholdText)
                 ))
             }
-            return connection.query(.qdrantScroll(collection: ref.name, filter: criteria.filter, pageToken: token))
+            return pages(holding: count, after: token) { [name = ref.name] in
+                .qdrantScroll(collection: name, filter: criteria.filter, pageToken: $0)
+            }
         case .search:
-            return connection.query(.esScroll(index: ref.name, query: criteria.filter ?? .null, pageToken: token))
+            return pages(holding: count, after: token) { [name = ref.name] in
+                .esScroll(index: name, query: criteria.filter ?? .null, pageToken: $0)
+            }
+        }
+    }
+
+    /// Reads one page after the other until they hold `count` documents, as
+    /// one answer. A page only starts where the one before it ended.
+    private func pages(
+        holding count: Int, after first: String?, _ query: @escaping @Sendable (String?) -> DataSourceQuery
+    ) -> AsyncThrowingStream<DataSourceEvent, Error> {
+        let connection = self.connection
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                var token = first, read = 0
+                var missing: MissingResults?
+                do {
+                    while true {
+                        var end: DataSourceStats?
+                        for try await event in connection.query(query(token)) {
+                            switch event {
+                            case .items(let documents):
+                                read += documents.count
+                                continuation.yield(event)
+                            case .complete(let stats): end = stats
+                            }
+                        }
+                        guard let end else { break }
+                        missing = missing ?? end.missing
+                        if read < count, let next = end.nextPageToken, next != token {
+                            token = next
+                            continue
+                        }
+                        continuation.yield(.complete(DataSourceStats(
+                            itemsReturned: read, duration: end.duration, nextPageToken: end.nextPageToken,
+                            isCutShort: end.isCutShort, missing: missing
+                        )))
+                        break
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 

@@ -80,7 +80,7 @@ actor PagedConnection: DataSourceConnection, DocumentPaging {
         var token: String?
         switch request {
         case .qdrantScroll(_, _, let next): token = next
-        case .esScroll: if log.others.count > 1 { token = "next" }
+        case .esScroll(_, _, let next): token = next
         default: break
         }
         let isFirst = token == nil
@@ -314,6 +314,20 @@ struct CollectionPagesTests {
             #expect(state.buffer.items.compactMap { $0["id"]?.integer } == [1, 2] && !state.hasMore)
             #expect(state.sortProblem("name") != nil && state.fixedOrderReason != nil)
         }
+    }
+
+    @Test(arguments: [DataSourceKind.vector, .search])
+    func aWriteKeepsThePagesOfTheOtherStores(kind: DataSourceKind) async {
+        let connection = PagedConnection { _ in [] }
+        let state = tab(connection, kind: kind)
+        state.run()
+        await state.buffer.waitUntilFinished()
+        state.loadMore()
+        await state.buffer.waitUntilFinished()
+        await state.delete([.object([("id", .int(9)), ("_id", .string("9"))])]) { _ in Self.written }
+        await state.buffer.waitUntilFinished()
+        #expect(state.buffer.items.compactMap { $0["id"]?.integer } == [1, 2] && !state.hasMore)
+        #expect(state.buffer.stats?.itemsReturned == 2 && connection.queries.count == 4)
     }
 
     @Test func aFieldWithADotCannotBeSortedBy() {
