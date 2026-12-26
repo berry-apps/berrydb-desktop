@@ -2,7 +2,7 @@ import AppKit
 import BerryCore
 import SwiftUI
 
-/// Backup manager tab: an icon toolbar
+/// Backup manager tab: a toolbar
 /// (New Backup / Restore / Delete / Reveal / Refresh) over the list of a
 /// connection's past backups. New Backup opens the object-selection sheet;
 /// Restore opens the restore sheet with the selected backup.
@@ -24,6 +24,8 @@ struct BackupManagerView: View {
     /// By the file with its date and size: another one of that name was not
     /// checked.
     @State private var findings: [BackupFile: BackupCheck.Finding] = [:]
+
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = true
 
     /// Off for a view that shows the files it finds in the model.
     private let refreshes: Bool
@@ -109,43 +111,57 @@ struct BackupManagerView: View {
 
     private var isConnected: Bool { viewModel.session != nil || viewModel.dataSourceSession != nil }
 
+    /// Where there is no room for every name, the first three buttons still
+    /// have theirs: two of them restore, and their symbols do not say so.
     private var toolbar: some View {
-        HStack(spacing: 4) {
-            toolButton(L("New Backup"), "plus", enabled: isConnected) {
-                showNewBackup = true
+        ViewThatFits(in: .horizontal) {
+            if showButtonLabels {
+                tools(namesFirst: true, namesOthers: true)
+                tools(namesFirst: true, namesOthers: false)
             }
-            toolButton(L("Restore"), "arrow.up.doc", enabled: selectedFile != nil && isConnected) {
-                restoreRequest = RestoreRequest(file: selectedFile?.url)
-            }
-            .startsWrite()
-            toolButton(L("Restore from File…"), "arrow.counterclockwise.circle", enabled: isConnected) {
-                restoreRequest = RestoreRequest(file: nil)
-            }
-            .startsWrite()
-            toolButton(L("Check"), "checkmark.shield", enabled: selectedFile != nil && check == nil) {
-                if let file = selectedFile { startCheck(of: file) }
-            }
-            // Not under a restore, which reads the file.
-            let isRead = selectedFile.map { viewModel.runningWork.isRestoring($0.name) } ?? true
-            toolButton(L("Move to Trash"), "trash", enabled: !isRead && check == nil) { deletion = selectedFile }
-            toolButton(L("Show in Finder"), "folder", enabled: selectedFile != nil) {
-                if let file = selectedFile { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
-            }
-            toolButton(L("Refresh"), "arrow.clockwise", enabled: true) { viewModel.refreshBackups() }
-            Spacer()
-            Button(L("Close"), action: onClose)
+            tools(namesFirst: false, namesOthers: false)
         }
         .padding(.horizontal, 8).padding(.vertical, 5)
         .background(.bar)
     }
 
-    private func toolButton(_ title: String, _ icon: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon) }
-            .buttonStyle(.borderless)
+    private func tools(namesFirst: Bool, namesOthers: Bool) -> some View {
+        HStack(spacing: 4) {
+            toolButton(L("New Backup"), "plus", showsName: namesFirst, enabled: isConnected) {
+                showNewBackup = true
+            }
+            toolButton(L("Restore"), "arrow.up.doc", showsName: namesFirst, enabled: selectedFile != nil && isConnected) {
+                restoreRequest = RestoreRequest(file: selectedFile?.url)
+            }
+            .startsWrite()
+            toolButton(L("Restore from File…"), "arrow.counterclockwise.circle", showsName: namesFirst, enabled: isConnected) {
+                restoreRequest = RestoreRequest(file: nil)
+            }
+            .startsWrite()
+            toolButton(L("Check"), "checkmark.shield", showsName: namesOthers, enabled: selectedFile != nil && check == nil) {
+                if let file = selectedFile { startCheck(of: file) }
+            }
+            // Not under a restore, which reads the file.
+            let isRead = selectedFile.map { viewModel.runningWork.isRestoring($0.name) } ?? true
+            toolButton(L("Move to Trash"), "trash", showsName: namesOthers, enabled: !isRead && check == nil) { deletion = selectedFile }
+            toolButton(L("Show in Finder"), "folder", showsName: namesOthers, enabled: selectedFile != nil) {
+                if let file = selectedFile { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
+            }
+            toolButton(L("Refresh"), "arrow.clockwise", showsName: namesOthers, enabled: true) { viewModel.refreshBackups() }
+            Spacer(minLength: 0)
+            Button(L("Close"), action: onClose)
+        }
+    }
+
+    private func toolButton(
+        _ title: String, _ icon: String, showsName: Bool, enabled: Bool, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) { Label(title, systemImage: icon) }
+            .buttonStyle(IconButtonStyle(showsLabel: showsName))
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: showsName))
             .focusEffectDisabled()
             .disabled(!enabled)
             .help(title)
-            .accessibilityLabel(title)
     }
 
     // MARK: List
@@ -153,12 +169,13 @@ struct BackupManagerView: View {
     @ViewBuilder
     private var content: some View {
         if viewModel.backupFiles.isEmpty {
-            ContentUnavailableView(
-                L("No backups yet"),
-                systemImage: "externaldrive",
-                description: Text(L("Create one with New Backup."))
-            )
-            .frame(maxHeight: .infinity)
+            ContentUnavailableView {
+                Label(L("No backups yet"), systemImage: "externaldrive")
+            } actions: {
+                Button(L("New Backup")) { showNewBackup = true }
+                    .disabled(!isConnected)
+            }
+            .scrollsWhereLow()
         } else {
             Table(viewModel.backupFiles, selection: $selection) {
                 TableColumn(L("Name")) { file in

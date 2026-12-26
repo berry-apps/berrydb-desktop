@@ -211,6 +211,12 @@ struct BackupListPictures {
                 ]
             }
             let old = file("shop.sql") { _ in }
+            for width in [320.0, 560.0] {
+                try await ViewSnapshot.write(
+                    "backups-\(Int(width))-none", size: CGSize(width: width, height: 380),
+                    BackupManagerView(viewModel: fixture.workspace, onClose: {}, refreshes: false)
+                )
+            }
             fixture.workspace.backupFiles = [whole, partial, old]
             for width in [560.0, 980.0] {
                 for (name, selected) in [("whole", whole), ("partial", partial), ("old", old)] {
