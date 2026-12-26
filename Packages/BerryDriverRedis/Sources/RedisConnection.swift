@@ -29,10 +29,8 @@ public actor RedisConnection: KeyValueConnection {
         if let database = config.database, let index = Int(database) {
             configuration.databaseNumber = index
         }
-        // The console has a Stop button in place of a time limit.
         var channelConfiguration = ValkeyConnectionConfiguration(
-            authentication: configuration.authentication.map { .init(username: $0.username, password: $0.password) },
-            commandTimeout: .seconds(86_400), blockingCommandTimeout: .seconds(86_400)
+            authentication: configuration.authentication.map { .init(username: $0.username, password: $0.password) }
         )
         if let tls = try Self.tlsSettings(for: config) {
             configuration.tls = try .enable(tls.configuration, tlsServerName: tls.serverName)
@@ -452,8 +450,11 @@ public actor RedisConnection: KeyValueConnection {
         }
     }
 
-    public func openChannel(database: Int) async throws -> any KeyValueChannel {
+    public func openChannel(database: Int, timeLimit: Duration?) async throws -> any KeyValueChannel {
         var configuration = channelConfiguration
+        // The client has no way to say that there is no limit.
+        let limit = timeLimit ?? .seconds(86_400)
+        (configuration.commandTimeout, configuration.blockingCommandTimeout) = (limit, limit)
         configuration.databaseNumber = database
         return try await RedisChannel.open(address, configuration, within: Self.connectTimeout)
     }

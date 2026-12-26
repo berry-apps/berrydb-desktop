@@ -43,8 +43,6 @@ struct KeyValueBrowserView: View {
 
     private var databasePicker: some View {
         HStack {
-            Image(systemName: "memorychip")
-            Text(L("Keys")).font(.headline)
             if model.capabilities.numberedDatabases {
                 Picker(L("Database"), selection: Binding(
                     get: { model.database },

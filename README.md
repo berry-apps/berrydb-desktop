@@ -59,7 +59,7 @@ Connect to SQL, NoSQL, Key-Value, and Vector databases all in a unified native w
   - **libSQL**: libSQL servers (`sqld`) over the Hrana 3 HTTP protocol, from a `libsql://`, `https://` or `http://` URL. TLS follows the URL scheme, and an auth token is sent over plain `http://` only to a loopback host. No SSH tunnel.
   - **Microsoft SQL Server**: TDS protocol via dynamically linked FreeTDS (`libsybdb`). Requires SQL Server 2012 or later; BerryDB refuses to connect to SQL Server 2008 R2 and older.
 - **In-Memory & Key-Value**:
-  - **Redis & Valkey**: Valkey-Swift driver, key browser, TTL inspection, and viewers for Strings, Hashes, Lists, Sets, Sorted Sets, and Streams.
+  - **Redis & Valkey**: Valkey-Swift driver, key browser with a tree of prefixes, values and expiry edited in place, viewers for Strings, Hashes, Lists, Sets, Sorted Sets, and Streams, a command console, and a view of the server with its clients and slow commands.
 - **Document & Cloud NoSQL**:
   - **MongoDB**: Collection browser, JSON document editor, custom filter syntax, and Replica Set support.
   - **AWS DynamoDB**: Query via PartiQL syntax, item inspection, and AWS SigV4 authentication.

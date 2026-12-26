@@ -68,7 +68,7 @@ extension FakeKeyChannels {
     func access(isProduction: Bool = false, prompter: (any WritePrompter)? = nil) -> KeyChannelAccess {
         let session = GateTestSessions.keyValue(GateTestKeyValueConnection(), isProduction: isProduction)
         return KeyChannelAccess(
-            open: { [self] in try open($0) },
+            open: { [self] database, _ in try open(database) },
             authorize: { await KeyValueWriteGate.authorize($0, on: session, presenter: prompter) },
             send: { try await KeyValueWriteGate.send($0, through: $1, of: session, authorization: $2) }
         )

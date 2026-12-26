@@ -4896,7 +4896,7 @@ public final class WorkspaceViewModel {
 
     private func makeKeyWorkspace(for session: KeyValueSession) -> KeyValueWorkspace {
         KeyValueWorkspace(browser: makeKeyBrowser(for: session), channels: KeyChannelAccess(
-            open: { try await session.connection.openChannel(database: $0) },
+            open: { try await session.connection.openChannel(database: $0, timeLimit: $1) },
             authorize: { await KeyValueWriteGate.authorize($0, on: session, presenter: QueryService.writePrompter) },
             send: { try await KeyValueWriteGate.send($0, through: $1, of: session, authorization: $2) }
         ))

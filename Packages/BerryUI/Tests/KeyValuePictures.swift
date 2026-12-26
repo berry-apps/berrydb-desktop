@@ -166,7 +166,7 @@ struct KeyValuePictures {
         await model.read()
         now = .now
         for part in [KeyServerView.Part.overview, .clients, .slow] {
-            for (suffix, size) in [("wide", Self.wide), ("narrow", CGSize(width: 480, height: 480))] {
+            for (suffix, size) in [("wide", Self.wide), ("narrow", CGSize(width: 480, height: 480)), ("least", Self.narrow)] {
                 try await ViewSnapshot.write("redis-server-\(part)-\(suffix)", size: size, KeyServerView(model: model, part: part) { _ in })
             }
         }

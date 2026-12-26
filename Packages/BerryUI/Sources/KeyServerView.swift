@@ -32,22 +32,40 @@ struct KeyServerView: View {
     }
 
     private var header: some View {
-        HStack(spacing: BerryTheme.Space.sm) {
-            Picker(L("Show as"), selection: $part) {
-                Text(L("Overview")).tag(Part.overview)
-                Text(L("Clients")).tag(Part.clients)
-                Text(L("Slow Commands")).tag(Part.slow)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: BerryTheme.Space.sm) {
+                partPicker.pickerStyle(.segmented).fixedSize()
+                Spacer(minLength: 0)
+                refreshControls
             }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
-            Spacer(minLength: 0)
+            HStack(spacing: BerryTheme.Space.sm) {
+                partPicker.pickerStyle(.menu)
+                Spacer(minLength: 0)
+                refreshControls
+            }
+        }
+        .lineLimit(1)
+        .padding(BerryTheme.Space.sm)
+    }
+
+    private var partPicker: some View {
+        Picker(L("Show as"), selection: $part) {
+            Text(L("Overview")).tag(Part.overview)
+            Text(L("Clients")).tag(Part.clients)
+            Text(L("Slow Commands")).tag(Part.slow)
+        }
+        .labelsHidden()
+    }
+
+    private var refreshControls: some View {
+        HStack(spacing: BerryTheme.Space.sm) {
             Toggle(L("Every 5 seconds"), isOn: $model.refreshesItself).toggleStyle(.checkbox).font(.caption)
             Button { model.reload() } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless)
                 .help(L("Reload"))
                 .accessibilityLabel(L("Reload"))
         }
-        .lineLimit(1)
-        .padding(BerryTheme.Space.sm)
+        .fixedSize()
     }
 
     @ViewBuilder
@@ -159,8 +177,11 @@ struct KeyServerView: View {
             Divider()
             Table(model.slowCommands.sorted(using: slowOrder), sortOrder: $slowOrder) {
                 TableColumn(L("When"), value: \.at) { Text($0.at.formatted(date: .abbreviated, time: .standard)).monospacedDigit() }
+                    .width(min: 60, ideal: 170)
                 TableColumn(L("Duration"), value: \.microseconds) { Text(KeyServerFigure.milliseconds($0.microseconds)).monospacedDigit() }
+                    .width(min: 60, ideal: 80)
                 TableColumn(L("Client"), value: \.client)
+                    .width(min: 60, ideal: 90)
                 TableColumn(L("Command"), value: \.command) { slow in
                     HStack {
                         Text(verbatim: slow.command).font(.system(.body, design: .monospaced)).lineLimit(1).help(slow.command)
@@ -220,7 +241,11 @@ struct KeyServerFigure: Identifiable, Equatable {
         }
         if let rates {
             add(L("Commands"), rate(rates.commands))
-            add(L("Hit rate"), rates.hits.map { $0.formatted(.percent.precision(.fractionLength(0...1))) }, L("since the last reading"))
+            if let hits = rates.hits {
+                add(L("Hit rate"), hits.formatted(.percent.precision(.fractionLength(0...1))), L("since the last reading"))
+            } else if reading.number("keyspace_hits") != nil {
+                add(L("Hit rate"), "—", L("no key was asked for since the last reading"))
+            }
             add(L("Evicted keys"), rate(rates.evicted), count("evicted_keys").map { L("\($0) in all") })
             add(L("Expired keys"), rate(rates.expired), count("expired_keys").map { L("\($0) in all") })
         }

@@ -32,7 +32,7 @@ struct RedisChannelTests {
         guard #available(macOS 15, *) else { return }
         try await withServer { connection in
             let key = "berry:channel:\(UUID().uuidString)"
-            let channel = try await connection.openChannel(database: 4)
+            let channel = try await connection.openChannel(database: 4, timeLimit: nil)
             defer { channel.close() }
             #expect(try await send("SET \(key) \"a\\xff b\" EX 300", channel) == .status("OK"))
             #expect(try await send("GET \(key)", channel) == .bytes(KeyValueBytes(Data([0x61, 0xFF, 0x20, 0x62]))))
@@ -41,14 +41,14 @@ struct RedisChannelTests {
             #expect(try await send("GET \(key)", channel) == .null)
             #expect(try await send("SELECT 4", channel) == .status("OK"))
             #expect(try await send("DEL \(key)", channel) == .integer(1))
-            await #expect(throws: (any Error).self) { _ = try await connection.openChannel(database: 9999) }
+            await #expect(throws: (any Error).self) { _ = try await connection.openChannel(database: 9999, timeLimit: nil) }
         }
     }
 
     @Test func repliesKeepTheirShape() async throws {
         guard #available(macOS 15, *) else { return }
         try await withServer { connection in
-            let channel = try await connection.openChannel(database: 0)
+            let channel = try await connection.openChannel(database: 0, timeLimit: nil)
             defer { channel.close() }
             #expect(try await send("EVAL \"return {1, 'a', {}, false, {'b'}}\" 0", channel)
                 == .list([.integer(1), .bytes("a"), .list([]), .null, .list([.bytes("b")])]))
@@ -75,12 +75,12 @@ struct RedisChannelTests {
         guard #available(macOS 15, *) else { return }
         try await withServer { connection in
             let queue = "berry:channel:queue:\(UUID().uuidString)"
-            let channel = try await connection.openChannel(database: 0)
+            let channel = try await connection.openChannel(database: 0, timeLimit: nil)
             guard case .integer(let id) = try await send("CLIENT ID", channel) else {
                 Issue.record("no client ID"); return
             }
             let waiting = Task { try await send("BLPOP \(queue) 0", channel) }
-            let other = try await connection.openChannel(database: 0)
+            let other = try await connection.openChannel(database: 0, timeLimit: nil)
             defer { other.close() }
             var isBlocked = false
             for _ in 0..<1000 where !isBlocked {
@@ -95,10 +95,22 @@ struct RedisChannelTests {
         }
     }
 
+    @Test func aTimeLimitEndsTheWait() async throws {
+        guard #available(macOS 15, *) else { return }
+        try await withServer { connection in
+            let channel = try await connection.openChannel(database: 0, timeLimit: .milliseconds(200))
+            defer { channel.close() }
+            // The server never answers this one.
+            await #expect(throws: KeyValueConnectionError.noAnswer) {
+                _ = try await send("BLPOP berry:channel:none:\(UUID().uuidString) 0", channel)
+            }
+        }
+    }
+
     @Test func aConnectionTheServerClosesIsLost() async throws {
         guard #available(macOS 15, *) else { return }
         try await withServer { connection in
-            let channel = try await connection.openChannel(database: 0), other = try await connection.openChannel(database: 0)
+            let channel = try await connection.openChannel(database: 0, timeLimit: nil), other = try await connection.openChannel(database: 0, timeLimit: nil)
             defer { other.close() }
             guard case .integer(let id) = try await send("CLIENT ID", channel) else {
                 Issue.record("no client ID"); return
@@ -113,7 +125,7 @@ struct RedisChannelTests {
     @Test func noWriteOfTheServerPassesForARead() async throws {
         guard #available(macOS 15, *) else { return }
         try await withServer { connection in
-            let channel = try await connection.openChannel(database: 0)
+            let channel = try await connection.openChannel(database: 0, timeLimit: nil)
             defer { channel.close() }
             var checked = 0
             func check(_ command: KeyValueReply) {
@@ -139,7 +151,7 @@ struct RedisChannelTests {
     @Test func theServerViewIsAnswered() async throws {
         guard #available(macOS 15, *) else { return }
         try await withServer { connection in
-            let channel = try await connection.openChannel(database: 0)
+            let channel = try await connection.openChannel(database: 0, timeLimit: nil)
             defer { channel.close() }
             let info = try #require(try await send("INFO", channel).text)
             for name in ["run_id:", "uptime_in_seconds:", "used_memory:", "maxmemory:", "total_commands_processed:", "keyspace_hits:", "role:"] {
@@ -165,7 +177,7 @@ struct RedisChannelTests {
                 }
                 #expect(message.hasPrefix("NOPERM"))
             }
-            let owner = try await connection.openChannel(database: 0)
+            let owner = try await connection.openChannel(database: 0, timeLimit: nil)
             #expect(try await send("ACL DELUSER \(user)", owner) == .integer(1))
             owner.close()
         }

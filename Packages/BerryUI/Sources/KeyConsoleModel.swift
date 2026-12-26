@@ -7,7 +7,7 @@ import Observation
 /// what `authorize` approved.
 @MainActor
 struct KeyChannelAccess {
-    var open: @MainActor (_ database: Int) async throws -> any KeyValueChannel
+    var open: @MainActor (_ database: Int, _ timeLimit: Duration?) async throws -> any KeyValueChannel
     /// Nil when it was not approved.
     var authorize: @MainActor ([KeyValueCommand]) async -> WriteAuthorization?
     var send: @MainActor (KeyValueCommand, any KeyValueChannel, WriteAuthorization) async throws -> KeyValueReply
@@ -189,7 +189,7 @@ final class KeyConsoleModel {
             if let open = self.channel {
                 channel = open
             } else {
-                channel = try await access.open(database)
+                channel = try await access.open(database, nil)
                 self.channel = channel
             }
             let reply = try await access.send(command, channel, authorization)

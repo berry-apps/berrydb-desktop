@@ -2373,3 +2373,4 @@
 "Expired keys" = "Expired keys";
 "%@ in all" = "%@ in all";
 "%@ ms" = "%@ ms";
+"no key was asked for since the last reading" = "no key was asked for since the last reading";

@@ -2373,3 +2373,4 @@
 "Expired keys" = "Khóa đã hết hạn";
 "%@ in all" = "%@ tổng cộng";
 "%@ ms" = "%@ ms";
+"no key was asked for since the last reading" = "chưa có khóa nào được hỏi từ lần đọc trước";

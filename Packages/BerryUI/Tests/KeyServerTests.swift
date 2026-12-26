@@ -73,6 +73,8 @@ struct KeyServerTests {
         #expect(databases == [.init(name: "db2", keys: 12, expiring: 3), .init(name: "db10", keys: 1, expiring: 0)])
         #expect(KeyServerReading("redis_version:6.0.1\n", readAt: .now).version == "Redis 6.0.1")
         #expect(figures("").isEmpty)
+        #expect(figures(info(), .init(hits: 0.9))["Hit rate"]?.hasPrefix("90%") == true)
+        #expect(figures(info(), .init())["Hit rate"]?.hasPrefix("—") == true)
     }
 
     @Test func ratesAreOfTheTimeBetweenTwoReadings() throws {

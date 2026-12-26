@@ -12,6 +12,8 @@ final class KeyServerModel {
     typealias Pause = @Sendable (Duration) async throws -> Void
 
     static let interval: Duration = .seconds(5)
+    /// The answers take a moment, so a server that needs longer is not there.
+    static let timeLimit: Duration = .seconds(10)
     /// The server keeps 128 by default.
     static let slowCommandsRead = 256
 
@@ -144,7 +146,7 @@ final class KeyServerModel {
         if let channel {
             open = channel
         } else {
-            open = try await access.open(database)
+            open = try await access.open(database, Self.timeLimit)
             channel = open
         }
         return try await access.send(command, open, authorization)

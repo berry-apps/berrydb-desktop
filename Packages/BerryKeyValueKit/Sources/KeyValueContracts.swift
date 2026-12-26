@@ -45,8 +45,9 @@ public protocol KeyValueConnection: Actor {
     func write(_ change: KeyValueChangeSet) async throws
     nonisolated func cancelCurrentQuery()
     /// A connection of its own on the numbered database, signed in as this one
-    /// is.
-    func openChannel(database: Int) async throws -> any KeyValueChannel
+    /// is. A command that takes longer than `timeLimit` is given up with
+    /// `KeyValueConnectionError.noAnswer`; nil waits for as long as it takes.
+    func openChannel(database: Int, timeLimit: Duration?) async throws -> any KeyValueChannel
     func ping() async -> Bool
     func close() async
 }
