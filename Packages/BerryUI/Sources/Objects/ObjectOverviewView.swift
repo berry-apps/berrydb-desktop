@@ -11,6 +11,7 @@ struct ObjectOverviewView: View {
     /// Whether another tab can be opened from here.
     let isUsable: Bool
     let onAction: (ObjectAction) -> Void
+    @State private var scroller = PageScroller()
 
     private var object: SchemaObject { state.object }
 
@@ -30,6 +31,7 @@ struct ObjectOverviewView: View {
                 .frame(maxWidth: ObjectListWidths.widest, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .scrolledByKeys(scroller)
         }
     }
 
@@ -380,7 +382,7 @@ private struct ObjectKeyRow: View {
             if isIncoming { link } else { code(ownColumns) }
         } second: {
             if isIncoming {
-                code(ownColumns + referencedSuffix)
+                code(ownColumns + referencedSuffix).accessibilityLabel(spokenColumns)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.xs) {
                     Text(verbatim: "→").foregroundStyle(.secondary).accessibilityLabel(L("refers to"))
@@ -411,6 +413,12 @@ private struct ObjectKeyRow: View {
 
     /// The columns of this table that the other one refers to.
     private var referencedSuffix: String { ObjectText.referenced(by: key).map { " → " + $0 } ?? "" }
+
+    /// The same without the arrow, which VoiceOver would read as a symbol.
+    private var spokenColumns: String {
+        guard let referenced = ObjectText.referenced(by: key) else { return ownColumns }
+        return ownColumns + " " + L("refers to") + " " + referenced
+    }
 
     @ViewBuilder
     private var link: some View {
