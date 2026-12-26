@@ -414,7 +414,8 @@ public enum QueryService {
                 // the transaction it ran in.
                 var isTransactionEndUnknown = false
                 // Set for a stopped or failed one that can have saved it
-                // before. It matters only when the transaction is gone.
+                // before. It matters only when the transaction is gone, or
+                // when the one that is open now can be the next.
                 var mayHaveCommitted = false
 
                 func report(
@@ -460,7 +461,7 @@ public enum QueryService {
                     }
                     let tracker = SessionStateTracker.shared
                     let isUndone = tracker.rollbackCount(for: sessionID) != before.rollbacks
-                    if before.isOpen, isUndone, mayHaveCommitted {
+                    if before.isOpen, mayHaveCommitted, isUndone || canOpenNextTransaction() {
                         (history ?? historySink)?.transactionEndedUnknown(sessionID: sessionID)
                         return nil
                     }
@@ -480,6 +481,16 @@ public enum QueryService {
                 /// and a COMMIT can be stopped after it went through.
                 func canEndTransaction() -> Bool {
                     SingleQuery(sql, driver: driver, leads: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"])?.mayLeadOn != false
+                }
+
+                /// Whether a transaction that is open behind the text can be
+                /// another than the one before it: with autocommit off the
+                /// server opens the next by itself, and COMMIT AND CHAIN and
+                /// `COMMIT; BEGIN` do it too.
+                func canOpenNextTransaction() -> Bool {
+                    if SessionStateTracker.shared.state(for: sessionID).isAutocommitOff { return true }
+                    if session.dialect.transactions.boundary(sql) == .opens { return true }
+                    return SessionStateTracker.effects(of: sql, driver: driver).contains(.beginsTransaction)
                 }
 
                 func recordServerTransactionState(afterFailure: Bool) async {

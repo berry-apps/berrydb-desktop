@@ -451,6 +451,39 @@ struct StatementTransactionTests {
         #expect(ends.all == [isSaved])
     }
 
+    /// A transaction that is open afterwards is the same one, unless the
+    /// server or the text itself opens the next.
+    private static let nextTransactions: [(DriverID, String, String, DriverError, [Bool?])] = [
+        (.mysql, "SET autocommit = 0", "ALTER TABLE t ADD a int", .queryFailed(message: "Duplicate column name 'a'", code: 1060), [nil]),
+        (.mysql, "SET autocommit = 0", "COMMIT", .cancelled, [nil]),
+        (.mysql, "SET autocommit = 0", "UPDATE t SET a = 1", .queryFailed(message: "Unknown column 'a'", code: 1054), []),
+        (.postgres, "BEGIN", "COMMIT AND CHAIN", .cancelled, [nil]),
+        (.postgres, "BEGIN", "COMMIT; BEGIN", .cancelled, [nil]),
+        (.postgres, "BEGIN", "ALTER TABLE t ADD a int", .cancelled, []),
+    ]
+
+    @Test(arguments: nextTransactions)
+    func anOpenTransactionCanBeTheNextOne(
+        driver: DriverID, begin: String, last: String, error: DriverError, expected: [Bool?]
+    ) async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails(last, with: error)])
+        let dialect: any SQLDialect = driver == .mysql ? MySQLDialect() : PostgresDialect()
+        let session = makeSession(connection, driver, dialect: dialect)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let ends = RecordedHistory.Ends(of: session)
+        _ = try await RecordedHistory.statements(of: session, ends: ends) {
+            ends.clear()
+            await connection.reportServerTransactionState(.open)
+            for sql in [begin, "INSERT INTO t VALUES (1)"] {
+                for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+            }
+            await #expect(throws: DriverError.self) {
+                for try await _ in QueryService.execute(last, on: session, autoLimit: nil) {}
+            }
+        }
+        #expect(ends.all == expected)
+    }
+
     /// The server can go on with a statement whose connection is gone, which
     /// one that it refused cannot.
     @Test func aStatementThatLostItsConnectionHasNoKnownEnd() async throws {
