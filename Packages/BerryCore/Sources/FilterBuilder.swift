@@ -5,8 +5,10 @@ import Foundation
 /// conditions into a WHERE fragment for the grid. Values are emitted as quoted
 /// string literals — engines coerce them for numeric comparisons — built by
 /// the dialect's `stringLiteral`, the escaping every other generated
-/// statement uses. `contains` and `startsWith` match the typed value as
-/// text: the dialect's `likePattern` escapes its wildcards.
+/// statement uses. A time is written as a grid edit sends it, since how a
+/// server reads another form can depend on the session: without a zone it is
+/// one of the zone the column is shown in. `contains` and `startsWith` match
+/// the typed value as text: the dialect's `likePattern` escapes its wildcards.
 /// Anything more expressive (OR, functions, subqueries, a pattern with
 /// wildcards) still uses the raw WHERE field, which stays the source of
 /// truth.
@@ -47,8 +49,9 @@ public enum FilterBuilder {
     }
 
     /// Render one condition, or nil when it can't form a valid predicate
-    /// (no column, or a value operator with an empty value).
-    public static func render(_ condition: Condition, dialect: any SQLDialect) -> String? {
+    /// (no column, or a value operator with an empty value). `input` is how
+    /// the column is entered, nil when its type is not known.
+    public static func render(_ condition: Condition, dialect: any SQLDialect, input: ColumnInput? = nil) -> String? {
         let column = condition.column.trimmingCharacters(in: .whitespaces)
         guard !column.isEmpty else { return nil }
         let ident = dialect.quoteIdentifier(column)
@@ -59,18 +62,28 @@ public enum FilterBuilder {
         default:
             guard !condition.value.isEmpty else { return nil }
             let value = condition.value
+            let written = literal(of: value, dialect: dialect, input: input)
             switch condition.op {
-            case .equals: return "\(ident) = \(dialect.stringLiteral(value))"
-            case .notEquals: return "\(ident) <> \(dialect.stringLiteral(value))"
-            case .greater: return "\(ident) > \(dialect.stringLiteral(value))"
-            case .greaterOrEqual: return "\(ident) >= \(dialect.stringLiteral(value))"
-            case .less: return "\(ident) < \(dialect.stringLiteral(value))"
-            case .lessOrEqual: return "\(ident) <= \(dialect.stringLiteral(value))"
+            case .equals: return "\(ident) = \(written)"
+            case .notEquals: return "\(ident) <> \(written)"
+            case .greater: return "\(ident) > \(written)"
+            case .greaterOrEqual: return "\(ident) >= \(written)"
+            case .less: return "\(ident) < \(written)"
+            case .lessOrEqual: return "\(ident) <= \(written)"
             case .contains: return textMatch(ident, value, .contains, dialect: dialect)
             case .startsWith: return textMatch(ident, value, .prefix, dialect: dialect)
             case .isNull, .isNotNull: return nil   // handled above
             }
         }
+    }
+
+    /// What is in no form of a time that is known here, such as PostgreSQL's
+    /// `yesterday`, is left to the server.
+    private static func literal(of value: String, dialect: any SQLDialect, input: ColumnInput?) -> String {
+        guard let input, case .temporal(let column) = input.input, column.clock != nil,
+              let sent = try? input.input.sent(value)
+        else { return dialect.stringLiteral(value) }
+        return dialect.literalWriter(to: input.type)(.text(sent))
     }
 
     /// A predicate that holds when the column `ident` contains `value` as
@@ -93,7 +106,10 @@ public enum FilterBuilder {
     }
 
     /// Combine every valid condition with AND. Empty when none are valid.
-    public static func whereClause(_ conditions: [Condition], dialect: any SQLDialect) -> String {
-        conditions.compactMap { render($0, dialect: dialect) }.joined(separator: " AND ")
+    /// `inputs` holds how the columns are entered, by their names.
+    public static func whereClause(
+        _ conditions: [Condition], dialect: any SQLDialect, inputs: [String: ColumnInput] = [:]
+    ) -> String {
+        conditions.compactMap { render($0, dialect: dialect, input: inputs[$0.column]) }.joined(separator: " AND ")
     }
 }

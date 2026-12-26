@@ -33,6 +33,26 @@ struct FilterBuilderTests {
             == "\"email\" LIKE 'a%' ESCAPE '!'")
     }
 
+    /// In the zone the column is shown in, whatever that of the session is.
+    @Test func aTimeIsComparedAsTheGridShowsIt() {
+        func render(_ value: String, _ type: String, _ driver: DriverID, _ dialect: any SQLDialect) -> String? {
+            let input = ColumnInput(catalogType: type, driver: driver, isNullable: true)
+            return FilterBuilder.render(condition("at", .less, value), dialect: dialect, input: input)
+        }
+        let postgres = PostgresDriver.dialect, sqlServer = SQLServerDriver.dialect
+        let moment = "timestamp with time zone", local = "timestamp without time zone"
+        #expect(render("2024-03-04 10:00", moment, .postgres, postgres) == "\"at\" < '2024-03-04T10:00:00+00:00'")
+        #expect(render("2024-03-04T10:00:00.000Z", moment, .postgres, postgres) == "\"at\" < '2024-03-04T10:00:00+00:00'")
+        #expect(render("2024-03-04 10:00+07", moment, .postgres, postgres) == "\"at\" < '2024-03-04T10:00:00+07:00'")
+        #expect(render("2024-03-04T10:00:00.500", local, .postgres, postgres) == "\"at\" < '2024-03-04T10:00:00.5'")
+        let offset = render("2024-03-04 10:00:00-03:30", "datetimeoffset(7)", .sqlserver, sqlServer)
+        #expect(offset?.hasSuffix("'2024-03-04T10:00:00-03:30'") == true)
+        // In a form that only the server knows, and no time at all.
+        #expect(render("yesterday", moment, .postgres, postgres) == "\"at\" < 'yesterday'")
+        #expect(render("2024-3-4", "date", .postgres, postgres) == "\"at\" < '2024-3-4'")
+        #expect(render("007", "integer", .postgres, postgres) == "\"at\" < '007'")
+    }
+
     /// The typed value matches as text: `%`, `_` and the escape character
     /// itself are escaped, and the explicit `ESCAPE` names the character on
     /// every engine and in every MySQL `sql_mode`.

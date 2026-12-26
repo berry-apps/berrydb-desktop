@@ -7,14 +7,18 @@ import SwiftUI
 /// source of truth so power users can still hand-edit it.
 struct FilterBuilderPopover: View {
     let columns: [String]
+    let inputs: [String: ColumnInput]
     let dialect: any SQLDialect
     let onApply: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var conditions: [FilterBuilder.Condition]
 
-    init(columns: [String], dialect: any SQLDialect, onApply: @escaping (String) -> Void) {
+    init(
+        columns: [String], inputs: [String: ColumnInput], dialect: any SQLDialect, onApply: @escaping (String) -> Void
+    ) {
         self.columns = columns
+        self.inputs = inputs
         self.dialect = dialect
         self.onApply = onApply
         _conditions = State(initialValue: [
@@ -46,7 +50,7 @@ struct FilterBuilderPopover: View {
                 }
                 Spacer()
                 Button(L("Apply Filter")) {
-                    onApply(FilterBuilder.whereClause(conditions, dialect: dialect))
+                    onApply(FilterBuilder.whereClause(conditions, dialect: dialect, inputs: inputs))
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)

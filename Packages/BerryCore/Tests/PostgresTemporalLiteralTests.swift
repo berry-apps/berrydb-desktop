@@ -90,6 +90,24 @@ struct PostgresTemporalLiteralTests {
             )
             #expect(same.first?.prefix(3).map { $0 } == [.bool(true), .bool(true), .bool(true)], "\(server.label): \(same)")
 
+            // What the grid shows is what a filter finds, though the session
+            // is 7 hours ahead of it.
+            for (index, type) in [(0, "timestamp with time zone"), (1, "timestamp without time zone")] {
+                let column = ["at", "wall"][index]
+                let input = ColumnInput(catalogType: type, driver: .postgres, isNullable: true)
+                let shown = try #require(row[index].displayString)
+                for typed in [shown, "2024-03-10 23:30:00.123456"] {
+                    let filter = FilterBuilder.whereClause(
+                        [FilterBuilder.Condition(column: column, value: typed)],
+                        dialect: fixture.session.dialect, inputs: [column: input]
+                    )
+                    let found = try await PostgresTemporal.rows(
+                        #"SELECT id FROM "\#(fixture.table)" WHERE \#(filter) ORDER BY id"#, on: fixture.session
+                    )
+                    #expect(found == [[.int(1)], [.int(2)]], "\(server.label): \(filter)")
+                }
+            }
+
             // The copy has the same values, and a key is to find one row.
             _ = try await PostgresTemporal.rows(#"DELETE FROM "\#(fixture.table)" WHERE id = 2"#, on: fixture.session)
             for (index, column) in ["at", "wall", "day"].enumerated() {

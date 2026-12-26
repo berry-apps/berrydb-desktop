@@ -167,6 +167,7 @@ struct TableTabView: View {
                 if let session {
                     FilterBuilderPopover(
                         columns: state.buffer.columns.map(\.name),
+                        inputs: state.staging.inputs(of: state.buffer.columns),
                         dialect: session.dialect
                     ) { clause in
                         state.filterClause = clause

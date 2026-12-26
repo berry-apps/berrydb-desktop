@@ -228,6 +228,13 @@ final class GridEditStaging {
 
     func input(of column: ColumnMeta) -> ColumnInput? { inputs[column.name.lowercased()] }
 
+    /// By the name each column has in the grid.
+    func inputs(of columns: [ColumnMeta]) -> [String: ColumnInput] {
+        var found: [String: ColumnInput] = [:]
+        for column in columns { found[column.name] = input(of: column) }
+        return found
+    }
+
     // MARK: - Staging
 
     /// Appends a staged new row with nothing set, so column DEFAULTs apply
