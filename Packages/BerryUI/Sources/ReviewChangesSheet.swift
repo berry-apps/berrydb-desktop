@@ -87,11 +87,15 @@ struct ReviewChangesSheet: View {
                 }
             }
             if let error = model.error {
-                Label(error, systemImage: "xmark.octagon.fill")
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .lineLimit(8)
-                    .help(error)
+                // The end of a long message names what was not applied.
+                ViewThatFits(in: .vertical) {
+                    errorText(error)
+                    ScrollView { errorText(error) }.frame(height: 150)
+                }
+            }
+            if model.isPartlyApplied {
+                Text(L("Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes."))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
                 Button(L("Copy SQL")) {
@@ -104,7 +108,7 @@ struct ReviewChangesSheet: View {
                     Text(BufferStatusBar.pendingText(count: progress.total, progress: progress))
                         .foregroundStyle(.secondary)
                 }
-                Button(L("Cancel")) { dismiss() }
+                Button(model.isPartlyApplied ? L("Close") : L("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(model.isCommitting)
                     .accessibilityHint(L("Runs nothing and keeps the changes."))
@@ -124,6 +128,14 @@ struct ReviewChangesSheet: View {
             }
         }
         .padding(12)
+    }
+
+    private func errorText(_ error: String) -> some View {
+        Label(error, systemImage: "xmark.octagon.fill")
+            .foregroundStyle(.red)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

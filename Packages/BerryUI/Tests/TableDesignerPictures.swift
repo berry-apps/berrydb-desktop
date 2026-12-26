@@ -152,13 +152,13 @@ struct TableDesignerPictures {
             failedAt: StatementFailure(index: 1, line: nil, error: refused), failedMayBeApplied: false
         )
         failure.restoring = [add]
-        let message = writeFailureMessage(failure)
+        let message = writeFailureMessage(failure, namingTheRest: true)
         let widened = #"ALTER TABLE "shop"."orders" ALTER COLUMN "total" TYPE bigint"#
         try await SQLiteGridFixture.with(["CREATE TABLE t (id INTEGER PRIMARY KEY)"]) { fixture in
             let size = CGSize(width: 820, height: 600)
             let key = ReviewChangesSheetModel(
                 statements: [PlannedStatement(sql: drop, risks: [.foreignKeyGap]), PlannedStatement(sql: add)],
-                changesSchema: true, session: fixture.session
+                changesSchema: true, session: fixture.session, keepsPart: { true }
             ) { _ in message }
             await key.commit()?.value
             #expect(key.error == message)

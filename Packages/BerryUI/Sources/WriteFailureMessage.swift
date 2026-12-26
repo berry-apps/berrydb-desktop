@@ -11,9 +11,8 @@ private let listedStatementLength = 160
 /// import. BerryCore's errors about the transaction around the statements are
 /// written here because its text is not translated; any other error keeps its
 /// own description. `namingTheRest` also lists what was not applied, for the
-/// grid, which keeps those edits staged; the designers' sheets have a fixed
-/// height and no room for it. `bundle` holds the translations; tests pass a
-/// single language's.
+/// grid, which keeps those edits staged, and for the designers. `bundle`
+/// holds the translations; tests pass a single language's.
 func writeFailureMessage(
     _ error: any Error, namingTheRest: Bool = false, bundle: Bundle = berryModuleBundle
 ) -> String {
@@ -26,15 +25,16 @@ func writeFailureMessage(
             localized: "\(partial.applied.count) of \(partial.total) statements were applied and stay in the database. The next one failed: \(reason)\nApplied:\n\(list)",
             bundle: bundle
         )
+        let whole = namingTheRest ? message + "\n" + notApplied(partial, bundle: bundle) : message
         if !partial.restoring.isEmpty {
             // First, since the sheet shows the start of a long message.
             let gone = String(
                 localized: "The old foreign key is gone and the new one was not added. The tab \"\(restoringTabTitle(bundle: bundle))\" holds the statement that brings the old one back.",
                 bundle: bundle
             )
-            return gone + "\n" + (namingTheRest ? message + "\n" + notApplied(partial, bundle: bundle) : reason)
+            return gone + "\n" + whole
         }
-        return namingTheRest ? message + "\n" + notApplied(partial, bundle: bundle) : message
+        return whole
     case is TransactionControlRefused:
         // Only a script holds such a statement, so this names the sheet's
         // toggle as it is labelled.

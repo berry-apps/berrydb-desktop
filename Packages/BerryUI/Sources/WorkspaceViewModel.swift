@@ -2866,10 +2866,11 @@ public final class WorkspaceViewModel {
         if alteration.edited.tables.count > 1 {
             for (index, statement) in statements.enumerated() { notes[index] = statement.changes.first?.table.name }
         }
+        let outcome = SchemaRunOutcome()
         return schemaReview(
-            of: statements, notes: notes, in: alteration.edited.tables.first?.catalog, onApplied: onApplied
+            of: statements, notes: notes, in: alteration.edited.tables.first?.catalog, outcome: outcome, onApplied: onApplied
         ) { [weak self] in
-            await self?.apply(alteration, authorization: $0)
+            await self?.apply(alteration, authorization: $0, outcome: outcome)
         }
     }
 
@@ -2877,12 +2878,13 @@ public final class WorkspaceViewModel {
     /// the connection it was opened on: the approval given in it is worth
     /// nothing on another one.
     private func schemaReview(
-        of statements: [PlannedStatement], notes: [Int: String], in database: String?, onApplied: @escaping @MainActor () -> Void,
-        apply: @escaping ReviewChangesSheetModel.Run
+        of statements: [PlannedStatement], notes: [Int: String], in database: String?, outcome: SchemaRunOutcome,
+        onApplied: @escaping @MainActor () -> Void, apply: @escaping ReviewChangesSheetModel.Run
     ) -> ReviewChangesSheetModel? {
         guard let session, !statements.isEmpty else { return nil }
         return ReviewChangesSheetModel(
-            statements: statements, notes: notes, changesSchema: true, session: session.requiring(database: database)
+            statements: statements, notes: notes, changesSchema: true, session: session.requiring(database: database),
+            keepsPart: { outcome.isPartial }
         ) { [weak self] authorization in
             guard self?.session?.id == session.id else { return L("No connection") }
             if let error = await apply(authorization) { return error }
@@ -2953,7 +2955,9 @@ public final class WorkspaceViewModel {
         )
     }
 
-    private func apply(_ alteration: TableAlteration, authorization: WriteAuthorization?) async -> String? {
+    private func apply(
+        _ alteration: TableAlteration, authorization: WriteAuthorization?, outcome: SchemaRunOutcome? = nil
+    ) async -> String? {
         guard let session else { return L("No connection") }
         let catalog = alteration.edited.tables.first?.catalog
         do {
@@ -2969,6 +2973,7 @@ public final class WorkspaceViewModel {
             // Some statements stay applied on an engine that commits each
             // schema change, so the sidebar is out of date here too.
             if let partial = error as? PartialApplyError {
+                outcome?.isPartial = true
                 let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
                 followRenames(among: planned.prefix(partial.applied.count).flatMap(\.changes), in: catalog)
                 if !partial.restoring.isEmpty {
@@ -2976,7 +2981,7 @@ public final class WorkspaceViewModel {
                 }
                 refreshSchema(harvestReason: .ownDDL)
             }
-            return writeFailureMessage(error, namingTheRest: alteration.edited.tables.count > 1)
+            return writeFailureMessage(error, namingTheRest: true)
         }
     }
 
@@ -5449,4 +5454,11 @@ public struct DataSourceBatchOutcome: Sendable, Equatable {
 
 extension Notification.Name {
     public static let berryDBOpenSQLFile = Notification.Name("BerryDBOpenSQLFile")
+}
+
+/// What a run of schema statements left behind, for the sheet that shows them.
+@MainActor
+private final class SchemaRunOutcome {
+    /// A statement failed and those before it stay applied.
+    var isPartial = false
 }
