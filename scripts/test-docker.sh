@@ -116,6 +116,7 @@ CSV file into a new table, MySQL and MariaDB
 CSV file into a new table, PostgreSQL
 CSV file into a new table, SQL Server
 CSV file into a new table, libSQL
+CSV file into a new table, workspace on MySQL and MariaDB
 CSV import over existing rows, MySQL and MariaDB
 CSV import over existing rows, PostgreSQL
 CSV import over existing rows, SQL Server

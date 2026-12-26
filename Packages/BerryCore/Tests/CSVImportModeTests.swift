@@ -216,11 +216,12 @@ private struct ImportModeCheck {
     }
 
     static func all(_ config: ConnectionConfig, options: String = "") async throws {
-        for part in [
-            updatesByKey, skipsByKey, replaces, aFailedImportChangesNothing, anOpenTransactionCanUndoTheImport, tellsWhatElseChanges,
-        ] {
-            try await run(config, options: options) { try await part($0)() }
-        }
+        try await run(config, options: options) { try await $0.updatesByKey() }
+        try await run(config, options: options) { try await $0.skipsByKey() }
+        try await run(config, options: options) { try await $0.replaces() }
+        try await run(config, options: options) { try await $0.aFailedImportChangesNothing() }
+        try await run(config, options: options) { try await $0.anOpenTransactionCanUndoTheImport() }
+        try await run(config, options: options) { try await $0.tellsWhatElseChanges() }
     }
 }
 

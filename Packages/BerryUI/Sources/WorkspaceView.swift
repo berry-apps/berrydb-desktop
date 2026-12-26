@@ -2762,12 +2762,13 @@ public struct WorkspaceView: View {
             }
         case .importCSV:
             if let model = viewModel.csvImport {
+                let creation: ((TableDesign) -> String)? = viewModel.canCreateTables ? { viewModel.creationText(of: $0) } : nil
                 ImportCSVSheet(
                     model: model,
                     tables: viewModel.importableTables(),
                     loadTarget: { await viewModel.importTarget(of: $0) },
                     schemas: viewModel.availableSchemas,
-                    creation: viewModel.canCreateTables ? { viewModel.creationText(of: $0) } : nil,
+                    creation: creation,
                     onImport: { viewModel.startCSVImport() },
                     onRemove: { table in Task { await viewModel.removeTableLeftByImport(table) } },
                     onClose: close

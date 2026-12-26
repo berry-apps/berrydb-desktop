@@ -285,37 +285,6 @@ struct ImportCSVNewTableTests {
         }
     }
 
-    /// Stop cancels the task that lists the tables again.
-    @Test(.enabled(if: !TestServer.mysqlFamily.isEmpty), arguments: TestServer.mysqlFamily)
-    func aTableLeftByAStoppedImportIsListed(server: TestServer) async throws {
-        DriverRegistry.register(MySQLDriver.self)
-        let manager = ConnectionManager()
-        let session = try await manager.open(ConnectionConfig(
-            driver: .mysql, name: "MySQL", host: server.host, port: server.port, username: server.username,
-            password: server.password, database: server.database
-        ))
-        let vm = try WorkspaceViewModel(storePath: ":memory:")
-        vm.session = session
-        vm.catalog = SchemaCatalog(session: session)
-        let name = "berry_left_\(UUID().uuidString.prefix(8).lowercased())"
-        let design = TableDesign(name: name, columns: [ColumnDesign(name: "a", type: "text")])
-        let outcome = await Task {
-            await vm.runImport(
-                records: (2...4).map { CSVParser.Record(line: $0, fields: ["x"]) }, from: .init(name: "t.csv"),
-                into: SchemaObject(kind: .table, name: name), mapping: [.init(csvIndex: 0, tableColumn: "a")],
-                mode: .create(design), batchSize: 1, presenter: nil,
-                onProgress: { _ in withUnsafeCurrentTask { $0?.cancel() } }
-            )
-        }.value
-        #expect(outcome.kind == .cancelled)
-        let listed = vm.importableTables().first { $0.name == name }
-        #expect(listed != nil)
-        #expect(outcome.leftTable == listed)
-        for try await _ in session.connection.execute("DROP TABLE IF EXISTS \(name)") {}
-        vm.disconnect()
-        await manager.close(session.id)
-    }
-
     /// Imports one row into the new table `t` of a MySQL server.
     private func importIntoNewTable(
         _ replies: [RecordedConnection.Reply]
@@ -412,5 +381,41 @@ struct ImportCSVNewTableTests {
         ] {
             #expect(strings[key] != nil, "\(key)")
         }
+    }
+}
+
+/// A new table that an import leaves behind, as the workspace sees it.
+@MainActor
+@Suite("CSV file into a new table, workspace on MySQL and MariaDB", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct MySQLCSVNewTableWorkspaceTests {
+    /// Stop cancels the task that lists the tables again.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aTableLeftByAStoppedImportIsListed(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let manager = ConnectionManager()
+        let session = try await manager.open(ConnectionConfig(
+            driver: .mysql, name: "MySQL", host: server.host, port: server.port, username: server.username,
+            password: server.password, database: server.database
+        ))
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        vm.session = session
+        vm.catalog = SchemaCatalog(session: session)
+        let name = "berry_left_\(UUID().uuidString.prefix(8).lowercased())"
+        let design = TableDesign(name: name, columns: [ColumnDesign(name: "a", type: "text")])
+        let outcome = await Task {
+            await vm.runImport(
+                records: (2...4).map { CSVParser.Record(line: $0, fields: ["x"]) }, from: .init(name: "t.csv"),
+                into: SchemaObject(kind: .table, name: name), mapping: [.init(csvIndex: 0, tableColumn: "a")],
+                mode: .create(design), batchSize: 1, presenter: nil,
+                onProgress: { _ in withUnsafeCurrentTask { $0?.cancel() } }
+            )
+        }.value
+        #expect(outcome.kind == .cancelled)
+        let listed = vm.importableTables().first { $0.name == name }
+        #expect(listed != nil)
+        #expect(outcome.leftTable == listed)
+        for try await _ in session.connection.execute("DROP TABLE IF EXISTS \(name)") {}
+        vm.disconnect()
+        await manager.close(session.id)
     }
 }

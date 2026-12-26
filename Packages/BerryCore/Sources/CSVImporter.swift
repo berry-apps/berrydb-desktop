@@ -361,7 +361,7 @@ public enum CSVImporter {
     /// no rows, so one that has some was made by somebody else.
     private static func isNewTableThere(_ table: TableRef, on session: Session) async -> Bool? {
         // The task of a stopped import is cancelled, and would send nothing.
-        await Task {
+        await Task { () -> Bool? in
             do {
                 return try await QueryService.holdsRows(table, on: session).map { !$0 }
             } catch DriverError.queryFailed(_, code: 1146?, _) {
