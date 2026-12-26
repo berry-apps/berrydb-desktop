@@ -3059,14 +3059,22 @@ public final class WorkspaceViewModel {
         guard let session else { return L("No connection") }
         let catalog = databaseKey(alteration.database)
         let isPlanned = outcome?.isPlanned == true
+        // Looked up before the run: the connection can be closed until it
+        // ends, and nothing would lead to the plan then.
+        let edits = plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: catalog)]
         let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
         do {
             try await alteration.apply(on: session, authorization: authorization, namesFailure: true)
             let changes = alteration.plan.changes
-            followOnDiagrams(changes, of: alteration)
-            followRenames(among: changes, in: catalog)
+            let isOpen = self.session?.id == session.id
+            if isOpen {
+                followOnDiagrams(changes, of: alteration)
+                followRenames(among: changes, in: catalog)
+            }
             let run = alteration.run(of: planned, endedBy: nil)
-            await followInPlans(run, changes, of: alteration, isComplete: true, isPlanned: isPlanned)
+            if let edits {
+                await followInPlans(edits, run, changes, of: alteration, isOpen: isOpen, isComplete: true, isPlanned: isPlanned)
+            }
             if alteration.original.tables.isEmpty {
                 try await refreshObjects(harvestReason: .ownDDL)
             } else {
@@ -3080,14 +3088,23 @@ public final class WorkspaceViewModel {
             let partial = error as? PartialApplyError
             if !run.isNothing {
                 let changes = planned.prefix(partial?.applied.count ?? 0).flatMap(\.changes)
-                followOnDiagrams(changes, of: alteration)
-                followRenames(among: changes, in: catalog)
-                let after = await followInPlans(run, changes, of: alteration, isComplete: false, isPlanned: isPlanned)
+                let isOpen = self.session?.id == session.id
+                if isOpen {
+                    followOnDiagrams(changes, of: alteration)
+                    followRenames(among: changes, in: catalog)
+                }
+                var after: PlanAfterRun?
+                if let edits {
+                    after = await followInPlans(
+                        edits, run, changes, of: alteration, isOpen: isOpen, isComplete: false, isPlanned: isPlanned
+                    )
+                }
                 outcome?.isPartial = true
                 if let after, isPlanned || after.isInDesigner { outcome?.note = after.note(isPartial: partial != nil) }
                 refreshSchema(harvestReason: .ownDDL)
             } else if isPlanned {
-                confirmPlanAgain(alteration)
+                // The run left nothing behind, and is confirmed as a whole.
+                edits?.clearTicks()
             }
             if let restoring = partial?.restoring, !restoring.isEmpty {
                 openBehind(restoring.map { $0 + ";" }.joined(separator: "\n"), title: restoringTabTitle())
@@ -3162,7 +3179,7 @@ public final class WorkspaceViewModel {
     /// The designer of a new table goes on with the table that is there now.
     func moveDesigner(of draft: TableDesignDraft, to next: TableDesignDraft) {
         let (former, tab) = (WorkspaceTab.alterTable(draft).id, WorkspaceTab.alterTable(next))
-        guard let place = tabs.firstIndex(where: { $0.id == former }) else { return }
+        guard hasDesigner(of: draft), let place = tabs.firstIndex(where: { $0.id == former }) else { return }
         if detachedTabIDs.contains(former) { return closeDetachedTab(former) }
         tabs[place] = tab
         renameTab(former, to: tab.id)

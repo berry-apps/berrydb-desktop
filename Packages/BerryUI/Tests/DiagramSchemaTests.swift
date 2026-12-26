@@ -454,6 +454,21 @@ struct DiagramSchemaTests {
         #expect(through(22) != server(.postgres, database: "shop"))
     }
 
+    /// The plan goes on after a lost connection, and what it removes is looked
+    /// at once more.
+    @Test func whatIsRemovedIsConfirmedAgainAfterConnecting() async throws {
+        try await withShop { shop in
+            await shop.perform(.removeTable(Self.notes))
+            let edits = shop.edits
+            edits.acknowledge(try #require(edits.tables.first?.id), true)
+            let profile = try #require(shop.workspace.profiles.first { $0.name == "Shop" })
+            await shop.workspace.connect(profile: profile)
+            #expect(shop.edits === edits)
+            #expect(edits.tables.map(\.isRemoved) == [true])
+            #expect(edits.acknowledged.isEmpty && edits.failure == nil)
+        }
+    }
+
     /// The changes are still there on the same diagram.
     @Test func thePlanOutlivesALostConnection() async throws {
         try await withShop { shop in

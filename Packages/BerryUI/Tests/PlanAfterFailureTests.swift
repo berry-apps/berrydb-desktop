@@ -446,6 +446,26 @@ struct PlanAfterFailureTests {
         vm.disconnect()
     }
 
+    /// Whether the statement ran or not, it is not planned any more.
+    @Test func aRunThatOutlivesItsConnectionReachesThePlan() async throws {
+        let server = Server([[Server.table("t", ["a"])], [Server.table("t", [])]])
+        let vm = try await server.workspace()
+        let edits = try await plan(for: ["t"], in: vm)
+        edits.change { edited, _ in edited.tables[0].columns.remove(at: 1) }
+        confirm(edits)
+        let review = try #require(vm.review(edits.alteration, isPlanned: true) {})
+        await server.holdStatements()
+        let run = review.commit()
+        let deadline = ContinuousClock.now + DiagramServer.hangLimit
+        while await server.sent.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(await server.sent.count == 1)
+        vm.disconnect()
+        await server.release()
+        await run?.value
+        #expect(!edits.hasEdits && removals(in: edits) == [])
+        expectNoTicks(edits)
+    }
+
     // MARK: Without a reading
 
     /// The next review reads first, and what goes is confirmed after that.

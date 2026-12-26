@@ -30,6 +30,7 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
     private var applied = 0
     private var refusesReadings = false
     private var isHolding = false
+    private var isHoldingStatements = false
     private var held: [CheckedContinuation<Void, Never>] = []
 
     init(_ steps: [[TableDetail]], keys: [ForeignKeyConstraint] = [], failure: Failure? = nil) {
@@ -62,10 +63,12 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
 
     nonisolated func execute(_ sql: String, in database: String) -> AsyncThrowingStream<ResultEvent, Error> { execute(sql) }
 
-    private func run(_ sql: String) throws {
+    private func run(_ sql: String) async throws {
         guard ["ALTER ", "CREATE ", "DROP "].contains(where: sql.hasPrefix) else { return }
         sent.append(sql)
-        guard let failure, sent.count == failure.statement else {
+        let number = sent.count
+        if isHoldingStatements { await withCheckedContinuation { held.append($0) } }
+        guard let failure, number == failure.statement else {
             applied += 1
             return
         }
@@ -79,8 +82,11 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
     /// Gives no answer about a table until `release()`.
     func hold() { isHolding = true }
 
+    /// Gives no answer to a schema statement until `release()`.
+    func holdStatements() { isHoldingStatements = true }
+
     func release() {
-        isHolding = false
+        (isHolding, isHoldingStatements) = (false, false)
         for reading in held { reading.resume() }
         held = []
     }

@@ -137,6 +137,8 @@ extension WorkspaceViewModel {
                 plannedSchemas[key] = nil
                 continue
             }
+            // Whoever connects again looks at what goes once more.
+            edits.clearTicks()
             let open = diagrams(of: key.database)
             // A second attempt to connect finds no diagram any more.
             if !open.isEmpty { edits.diagrams = open.map { ($0.subject, $0.madeTables) } }
@@ -263,13 +265,15 @@ extension WorkspaceViewModel {
 
     /// Takes what ran out of the plans, by the ids of tables and columns, and
     /// then reads the tables that are left. `isComplete` when all of it ran.
+    /// Without `isOpen` the connection of the run is closed: the tabs are
+    /// those of another one by then, and the next review reads the tables.
     /// Returns what a person has to know of it beyond the error.
     @discardableResult
     func followInPlans(
-        _ run: SchemaRun, _ changes: [SchemaChange], of alteration: TableAlteration, isComplete: Bool, isPlanned: Bool
-    ) async -> PlanAfterRun? {
+        _ edits: SchemaEdits, _ run: SchemaRun, _ changes: [SchemaChange], of alteration: TableAlteration,
+        isOpen: Bool, isComplete: Bool, isPlanned: Bool
+    ) async -> PlanAfterRun {
         let database = databaseKey(alteration.database)
-        guard let edits = plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: database)] else { return nil }
         let hadPlan = edits.hasEdits
         if isComplete {
             let applied = Dictionary(alteration.edited.tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -306,15 +310,17 @@ extension WorkspaceViewModel {
             edits.giveUp(known)
         }
         edits.conflicts = []
-        let shown = diagrams(of: database)
+        let shown = isOpen ? diagrams(of: database) : []
         if isPlanned || hadPlan { for state in shown { state.load() } }
         showPlan(on: shown)
         if edits.hasEdits || !run.unknown.isEmpty {
             edits.isUnread = true
-            edits.isChecking = true
-            after.givenUp += await readAgain(edits, besides: run.unknown)
-            edits.isChecking = false
-            showPlan(on: diagrams(of: database))
+            if isOpen {
+                edits.isChecking = true
+                after.givenUp += await readAgain(edits, besides: run.unknown)
+                edits.isChecking = false
+                showPlan(on: diagrams(of: database))
+            }
         }
         after.isUnread = edits.isUnread
         after.isInDesigner = !isPlanned && alteration.edited.tables.contains { edits.draftWith(id: $0.id) != nil }
@@ -334,11 +340,6 @@ extension WorkspaceViewModel {
         if let table = edits.tables.first(where: { $0.id == draft.id }) { takeBack(table, in: edits) }
     }
 
-    /// A run of the plan failed and left nothing behind.
-    func confirmPlanAgain(_ alteration: TableAlteration) {
-        plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: databaseKey(alteration.database))]?.clearTicks()
-    }
-
     /// At once: what was applied would stand on a diagram twice otherwise,
     /// as it was planned and as it was read.
     private func showPlan(on diagrams: [DiagramTabState]) {
@@ -351,9 +352,12 @@ extension WorkspaceViewModel {
     /// statements should have led to. `isUnread` stays set where a reading
     /// failed.
     func readAgain(_ edits: SchemaEdits, besides unknown: Set<UUID> = []) async -> [String] {
-        guard let listed = try? await catalog?.objects(forceRefresh: true) else { return [] }
+        let reader = catalog
+        guard let listed = try? await reader?.objects(forceRefresh: true) else { return [] }
         var (isWhole, givenUp) = (true, [String]())
         for draft in edits.drafts {
+            // Another connection says nothing about these tables.
+            guard catalog === reader else { return givenUp }
             let isAsked = unknown.contains(draft.id) || !draft.createsTable && (draft.hasEdits || edits.dropped.contains(draft.id))
             guard isAsked else { continue }
             let ref = draft.createsTable ? draft.design.plainRef : draft.original.plainRef
@@ -364,6 +368,7 @@ extension WorkspaceViewModel {
                 isWhole = false
                 continue
             }
+            guard catalog === reader else { return givenUp }
             // Given up, applied or closed while it was read.
             guard edits.draftWith(id: draft.id) === draft else { continue }
             guard let current else {
@@ -425,6 +430,7 @@ extension WorkspaceViewModel {
     /// The id of a designer's tab has the name of its table, which `body`
     /// changes to that of `next`.
     private func keepingDesigner(of draft: TableDesignDraft, for next: TableDesign, _ body: () -> Void) {
+        guard hasDesigner(of: draft) else { return body() }
         let (former, id) = (WorkspaceTab.alterTable(draft).id, WorkspaceTab.alterID(of: next))
         if id != former, detachedTabIDs.contains(former) {
             draft.isHeldByDiagram = true
@@ -434,7 +440,13 @@ extension WorkspaceViewModel {
         if id != former { renameTab(former, to: id) }
     }
 
-    func closeDesigner(of draft: TableDesignDraft) { closeWherever(WorkspaceTab.alterTable(draft).id) }
+    func closeDesigner(of draft: TableDesignDraft) {
+        if hasDesigner(of: draft) { closeWherever(WorkspaceTab.alterTable(draft).id) }
+    }
+
+    /// By the draft itself: a table of another connection can have the name,
+    /// and with it the id of the tab.
+    func hasDesigner(of draft: TableDesignDraft) -> Bool { openDrafts.contains { $0 === draft } }
 
     /// Closes the grid of a table that `change` removes, unless edits are
     /// staged in it, and the grid that still has the name which another table
