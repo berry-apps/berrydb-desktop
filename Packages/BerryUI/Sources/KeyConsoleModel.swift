@@ -224,6 +224,7 @@ final class KeyConsoleModel {
             set(id) { $0.outcome = .failed(message) }
             return false
         }
+        var wasSent = false
         do {
             if isStopping { throw KeyValueConnectionError.lost }
             let channel: any KeyValueChannel
@@ -233,6 +234,7 @@ final class KeyConsoleModel {
                 channel = try await access.open(state.database, nil)
                 self.channel = channel
             }
+            wasSent = true
             let answer = try await access.send(step, channel, authorization)
             let reply = state.shown(answer, to: command)
             state.follow(command, answer)
@@ -266,12 +268,13 @@ final class KeyConsoleModel {
             if lost.queued != nil || !lost.isTransactionKnown {
                 sentences.append(command.info?.name == "EXEC"
                     ? L("Whether the transaction was carried out is not known.") : L("The open transaction was not run."))
+            } else if wasSent, command.changesData {
+                sentences.append(L("Whether the command was carried out is not known."))
             }
             if let user = lost.user {
                 sentences.append(L("AUTH had signed in as \(user). The new connection is signed in as the settings of the connection say."))
             }
-            let isOne = sentences.count == 1
-            let message = sentences.map { isOne || $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
+            let message = sentences.count == 1 ? sentences[0] : sentences.map(KeyValueWriteGate.sentence).joined(separator: " ")
             set(id) { $0.outcome = .failed(command.withoutSecrets(message)) }
             return false
         }

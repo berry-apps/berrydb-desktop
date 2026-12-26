@@ -22,6 +22,15 @@ public struct KeyValueCommand: Sendable, Equatable {
         ClassifiedOperation(effect: effect, display: display, typedName: typedName)
     }
 
+    /// Whether it can leave something behind on the server, other than for
+    /// its own connection.
+    public var changesData: Bool {
+        switch effect {
+        case .read, .transactionControl, .sessionState: false
+        default: true
+        }
+    }
+
     private var effect: WriteEffect {
         let words = words
         if words.starts(with: ["DEBUG", "FLUSHALL"]) { return .schemaDrop(.server) }

@@ -113,9 +113,12 @@ actor GateTestKeyValueConnection: KeyValueConnection {
     nonisolated let id = UUID()
     private(set) var writes: [KeyValueChangeSet] = []
     private let failure: KeyValueWriteError?
+    /// How the connection ends before the answer to a write.
+    private let loss: KeyValueConnectionError?
 
-    init(failure: KeyValueWriteError? = nil) {
+    init(failure: KeyValueWriteError? = nil, loss: KeyValueConnectionError? = nil) {
         self.failure = failure
+        self.loss = loss
     }
 
     func selectDatabase(_ index: Int) async throws {}
@@ -135,6 +138,7 @@ actor GateTestKeyValueConnection: KeyValueConnection {
     func write(_ change: KeyValueChangeSet) async throws {
         if let failure { throw failure }
         writes.append(change)
+        if let loss { throw loss }
     }
 
     nonisolated func cancelCurrentQuery() {}

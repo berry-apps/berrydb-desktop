@@ -3065,6 +3065,8 @@
 "SELECT waits for EXEC, and only then the server says whether it takes the number. If it does not, the commands behind it run on database %lld. Choose the database before MULTI." = "SELECT đang chờ EXEC, và đến lúc đó máy chủ mới cho biết có nhận số này không. Nếu không, các lệnh phía sau chạy trên cơ sở dữ liệu %lld. Hãy chọn cơ sở dữ liệu trước MULTI.";
 "Not run: the line was meant for %@ and the console is at %@." = "Chưa chạy: dòng này dành cho %@ còn bảng lệnh đang ở %@.";
 "Whether the transaction was carried out is not known." = "Không biết giao dịch đã được thực hiện hay chưa.";
+"Whether the command was carried out is not known." = "Không biết lệnh đã được thực hiện hay chưa.";
+"Whether the change was made is not known." = "Không biết thay đổi đã được thực hiện hay chưa.";
 "AUTH had signed in as %@. The new connection is signed in as the settings of the connection say." = "AUTH đã đăng nhập bằng %@. Kết nối mới đăng nhập theo cài đặt của kết nối.";
 
 /* Confirmations of the console */

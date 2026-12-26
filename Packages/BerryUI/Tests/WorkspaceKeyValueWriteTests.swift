@@ -41,6 +41,18 @@ struct WorkspaceKeyValueWriteTests {
             == L("The list had changed, so nothing was removed. This is how it is now."))
     }
 
+    /// The server can have done it before the connection went.
+    @Test func aWriteWithoutAnAnswerIsNotSaidToHaveFailed() async throws {
+        let unknown = L("Whether the change was made is not known.")
+        for (loss, reason) in [
+            (KeyValueConnectionError.lost, L("Connection lost") + "."), (.noAnswer, L("The server did not answer in time.")),
+        ] {
+            let session = GateTestSessions.keyValue(GateTestKeyValueConnection(loss: loss), isProduction: false)
+            let message = await KeyValueWriteGate.apply(set, on: session, presenter: nil)
+            #expect(message == reason + " " + unknown)
+        }
+    }
+
     /// `Int(_:)` stops the app on the first four.
     @Test(arguments: ["nan", "inf", "-inf", "1e30", "soon", ""])
     func aTimeToLiveThatIsNoNumberOfSecondsIsNone(_ text: String) {

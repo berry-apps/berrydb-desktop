@@ -325,7 +325,11 @@ enum KeyValueWriteGate {
         _ change: KeyValueChangeSet, on session: KeyValueSession, authorization: WriteAuthorization
     ) async throws {
         try spend(authorization, on: operations(for: change), session: session, under: policy(for: session))
-        try await session.connection.write(change)
+        do {
+            try await session.connection.write(change)
+        } catch let reason as KeyValueConnectionError {
+            throw OutcomeUnknownError(reason: reason)
+        }
     }
 
     /// One approval for commands that somebody typed, as a whole. Each is
@@ -415,6 +419,18 @@ enum KeyValueWriteGate {
             error.localizedDescription
         }
     }
+
+    /// The connection ended before the answer to a write came, and the server
+    /// can have carried it out.
+    struct OutcomeUnknownError: LocalizedError {
+        let reason: KeyValueConnectionError
+        var errorDescription: String? {
+            KeyValueWriteGate.sentence(KeyValueWriteGate.message(for: reason)) + " " + L("Whether the change was made is not known.")
+        }
+    }
+
+    /// `text` as one of several sentences.
+    static func sentence(_ text: String) -> String { text.hasSuffix(".") ? text : text + "." }
 
     struct DatabaseChangedError: LocalizedError {
         var errorDescription: String? { L("Another database was chosen meanwhile, so nothing was changed.") }

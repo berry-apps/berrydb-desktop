@@ -3065,6 +3065,8 @@
 "SELECT waits for EXEC, and only then the server says whether it takes the number. If it does not, the commands behind it run on database %lld. Choose the database before MULTI." = "SELECT waits for EXEC, and only then the server says whether it takes the number. If it does not, the commands behind it run on database %lld. Choose the database before MULTI.";
 "Not run: the line was meant for %@ and the console is at %@." = "Not run: the line was meant for %@ and the console is at %@.";
 "Whether the transaction was carried out is not known." = "Whether the transaction was carried out is not known.";
+"Whether the command was carried out is not known." = "Whether the command was carried out is not known.";
+"Whether the change was made is not known." = "Whether the change was made is not known.";
 "AUTH had signed in as %@. The new connection is signed in as the settings of the connection say." = "AUTH had signed in as %@. The new connection is signed in as the settings of the connection say.";
 
 /* Confirmations of the console */
