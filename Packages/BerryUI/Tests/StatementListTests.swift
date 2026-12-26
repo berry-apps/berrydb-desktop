@@ -171,6 +171,20 @@ struct StatementListTests {
         #expect(!model.hasMore)
     }
 
+    /// The rows are still in the old one.
+    @Test func aFailedSortLeavesTheOrderOfTheList() async {
+        let record = Record()
+        let model = await loaded(record)
+        record.failure = DriverError.connectionLost("reset")
+        model.sort(by: .runs, isAscending: true)
+        await model.waitForLoad()
+        #expect(model.order == .total && !model.isAscending)
+        record.failure = nil
+        model.sort(by: .runs, isAscending: true)
+        await model.waitForLoad()
+        #expect(model.order == .runs && record.asked == ["total down 100", "runs up 100", "runs up 100"])
+    }
+
     @Test func theSelectionStaysInItsDatabase() async {
         func statement(_ id: Int, _ database: String) -> CostlyStatement {
             CostlyStatement(

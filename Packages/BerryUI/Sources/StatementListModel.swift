@@ -68,8 +68,7 @@ final class StatementListModel {
     var missing: StatementSourceMissing? { if case .missing(let missing) = reading { missing } else { nil } }
     var selected: CostlyStatement? { shown.first { $0.id == selection } }
 
-    /// Whether the server has more statements than were read. A read that
-    /// failed leaves the old list, with its limit.
+    /// Whether the server has more statements than were read.
     var hasMore: Bool { listing.map { $0.available > $0.request.limit } ?? false }
 
     // MARK: Reading
@@ -96,6 +95,9 @@ final class StatementListModel {
                     state = .loaded
                 } catch {
                     guard !Task.isCancelled else { return }
+                    // The arrow in the header tells the order of the rows that
+                    // are there. A newer wish is read next.
+                    if !isOutdated, let old = listing?.request { (order, isAscending, limit) = (old.order, old.isAscending, old.limit) }
                     state = .failed(error.localizedDescription)
                 }
             } while isOutdated
