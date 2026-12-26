@@ -145,7 +145,7 @@ struct ImportCSVSheet: View {
     }
 
     /// No object has an empty identifier.
-    private static let newTable = ""
+    private nonisolated static let newTable = ""
 
     @ViewBuilder
     private func newTableOptions(_ table: ImportCSVNewTable) -> some View {

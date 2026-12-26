@@ -162,9 +162,9 @@ private struct CSVValueScanner {
 
     /// The number of exactly `count` digits.
     mutating func number(_ count: Int) -> Int? {
-        let digits = digits()
-        guard digits.count == count else { return nil }
-        return digits.reduce(0) { $0 * 10 + Int($1 - UInt8(ascii: "0")) }
+        let found = digits()
+        guard found.count == count else { return nil }
+        return found.reduce(0) { $0 * 10 + Int($1 - UInt8(ascii: "0")) }
     }
 }
 

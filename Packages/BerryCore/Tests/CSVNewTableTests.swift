@@ -49,18 +49,18 @@ struct CSVColumnProfileTests {
         ([""], .text, "text"), ([], .text, "text"),
     ] as [([String], CSVValueKind, String)])
     func theTypeKeepsEveryValue(values: [String], kind: CSVValueKind, type: String) async throws {
-        let profile = try await profile(values)
-        #expect(profile.likelyKind(on: .postgres) == kind)
-        #expect(profile.type(for: kind, on: .postgres, isKey: false) == type)
+        let found = try await profile(values)
+        #expect(found.likelyKind(on: .postgres) == kind)
+        #expect(found.type(for: kind, on: .postgres, isKey: false) == type)
     }
 
     /// The last row counts as much as the first.
     @Test func aLateValueDecides() async throws {
         let values = (1...5_000).map(String.init) + ["n/a", "?"]
-        let profile = try await profile(values)
-        #expect(profile.likelyKind(on: .postgres) == .text)
-        #expect(profile.misfits[.wholeNumber] == .init(line: 5_002, value: "n/a"))
-        #expect(profile.misfits[.text] == nil)
+        let found = try await profile(values)
+        #expect(found.likelyKind(on: .postgres) == .text)
+        #expect(found.misfits[.wholeNumber] == .init(line: 5_002, value: "n/a"))
+        #expect(found.misfits[.text] == nil)
     }
 
     @Test func anEngineIsGivenOnlyWhatItKeeps() async throws {

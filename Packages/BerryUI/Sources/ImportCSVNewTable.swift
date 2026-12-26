@@ -95,9 +95,9 @@ final class ImportCSVNewTable {
 
     var design: TableDesign {
         TableDesign(name: name, database: schema, columns: included.map { index in
-            let column = column(at: index)
+            let info = column(at: index)
             return ColumnDesign(
-                name: column.name, type: column.declaredType, isNullable: column.isNullable, isPrimaryKey: column.isPrimaryKey
+                name: info.name, type: info.declaredType, isNullable: info.isNullable, isPrimaryKey: info.isPrimaryKey
             )
         })
     }
@@ -145,10 +145,10 @@ final class ImportCSVNewTable {
     }
 
     private func valueProblem(of index: Int, emptyFields: CSVImporter.EmptyFieldValue, bundle: Bundle) -> String? {
-        let column = columns[index], kind = kind(of: index), profile = profiles[index]
-        if let misfit = profile.misfits[kind] {
+        let column = columns[index], chosen = kind(of: index), profile = profiles[index]
+        if let misfit = profile.misfits[chosen] {
             return String(
-                localized: "Line \(misfit.line): “\(misfit.value)” in the column “\(column.name)” does not fit the type \(type(of: index, as: kind) ?? ""). Choose another type, such as text.",
+                localized: "Line \(misfit.line): “\(misfit.value)” in the column “\(column.name)” does not fit the type \(type(of: index, as: chosen) ?? ""). Choose another type, such as text.",
                 bundle: bundle
             )
         }
@@ -157,7 +157,7 @@ final class ImportCSVNewTable {
                 localized: "Line \(line) has no value for the column “\(column.name)”, which does not take NULL.", bundle: bundle
             )
         }
-        if column.isKey, kind == .text, let long = profile.tooLongForKey(on: driver) {
+        if column.isKey, chosen == .text, let long = profile.tooLongForKey(on: driver) {
             return String(
                 localized: "Line \(long.line): the text in the column “\(column.name)” is longer than the \(long.limit) characters that a key can have.",
                 bundle: bundle

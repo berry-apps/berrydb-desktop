@@ -200,19 +200,19 @@ public enum QueryService {
             return RowImportEstimate(table: name, rowCount: rowCount, tableContents: .empty, mode: mode)
         }
         guard mode == .replace else {
-            let contents = policy.isProduction ? try await contents(of: table, on: session) : .unknown
-            return RowImportEstimate(table: name, rowCount: rowCount, tableContents: contents, mode: mode)
+            let found: RowImportEstimate.TableContents = policy.isProduction ? try await contents(of: table, on: session) : .unknown
+            return RowImportEstimate(table: name, rowCount: rowCount, tableContents: found, mode: mode)
         }
-        let count = try await count(of: table, on: session)
+        let present = try await count(of: table, on: session)
         var dependents: [DependentTable]?
         do {
-            dependents = count == 0 ? [] : try await SchemaCatalog(session: session).dependents(of: table)
+            dependents = present == 0 ? [] : try await SchemaCatalog(session: session).dependents(of: table)
         } catch DriverError.queryFailed, DriverError.unsupported {
             dependents = nil
         }
         return RowImportEstimate(
-            table: name, rowCount: rowCount, tableContents: count.map { $0 == 0 ? .empty : .holdsRows } ?? .unknown,
-            mode: mode, removal: .init(rowCount: count, dependents: dependents)
+            table: name, rowCount: rowCount, tableContents: present.map { $0 == 0 ? .empty : .holdsRows } ?? .unknown,
+            mode: mode, removal: .init(rowCount: present, dependents: dependents)
         )
     }
 

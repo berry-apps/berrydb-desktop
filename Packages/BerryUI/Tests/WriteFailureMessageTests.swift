@@ -282,12 +282,12 @@ struct WriteFailureMessageTests {
             Import failed: closed
             No answer came while the import was being saved, so either all of it was saved or nothing. Check before you import the file again.
             """)
-        let vietnamese = try vietnamese()
+        let bundle = try vietnamese()
         for error: any Error in [
             CSVImporter.MissingKeyValue(line: 3, column: "code"), CSVImporter.ModeNeedsTransactions(),
             CSVImporter.TableChangedDuringImport(),
         ] {
-            let message = writeFailureMessage(error, bundle: vietnamese)
+            let message = writeFailureMessage(error, bundle: bundle)
             #expect(message != writeFailureMessage(error, bundle: try ExternalToolFixture.english()))
         }
     }

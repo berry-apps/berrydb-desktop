@@ -272,18 +272,18 @@ struct CSVImportStaging: Sendable {
     }
 
     private func updating(_ lines: ClosedRange<Int>?) -> String {
-        let row = Self.row, condition = condition(known: 1, lines)
+        let row = Self.row, isMatched = condition(known: 1, lines)
         func assignments(to prefix: String) -> String {
             updated.map { "\(prefix)\(name($0)) = \(stage).\(name($0))" }.joined(separator: ", ")
         }
         switch driver {
         case .mysql:
             return "UPDATE \(target) AS \(row) JOIN \(stage) ON \(isSameKey)"
-                + " SET \(assignments(to: row + ".")) WHERE \(condition)"
+                + " SET \(assignments(to: row + ".")) WHERE \(isMatched)"
         case .sqlserver:
-            return "UPDATE \(row) SET \(assignments(to: "")) FROM \(target) AS \(row) JOIN \(stage) ON \(isSameKey) WHERE \(condition)"
+            return "UPDATE \(row) SET \(assignments(to: "")) FROM \(target) AS \(row) JOIN \(stage) ON \(isSameKey) WHERE \(isMatched)"
         default:
-            return "UPDATE \(target) AS \(row) SET \(assignments(to: "")) FROM \(stage) WHERE \(isSameKey) AND \(condition)"
+            return "UPDATE \(target) AS \(row) SET \(assignments(to: "")) FROM \(stage) WHERE \(isSameKey) AND \(isMatched)"
         }
     }
 
