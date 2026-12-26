@@ -98,6 +98,11 @@ struct ComparableSpelling: Sendable, Equatable {
     /// (https://dev.mysql.com/doc/refman/8.4/en/data-type-defaults.html).
     var defaultsAreSQL: Bool { engine != .mysql }
 
+    /// Whether a word in a default can be the name of a column or a table.
+    /// SQLite takes one there, bare or in double quotes, for a text
+    /// (https://www.sqlite.org/quirks.html).
+    var defaultsHaveNames: Bool { engine != .sqlite }
+
     /// Whether the type of a column can name a schema.
     var typesHaveSchemas: Bool { engine == .postgres || engine == .sqlserver }
 
@@ -245,7 +250,10 @@ struct ComparableSpelling: Sendable, Equatable {
     /// A default, a condition or an expression, without the parentheses
     /// around all of it, which SQL Server adds: `((0))`. A query keeps its
     /// comments unless they are ignored.
-    func spelled(_ sql: String, columns: [String: String] = [:], isQuery: Bool = false) -> SpelledText {
+    ///
+    /// - Parameter hasNames: false where no word is the name of a column or a
+    ///   table.
+    func spelled(_ sql: String, columns: [String: String] = [:], isQuery: Bool = false, hasNames: Bool = true) -> SpelledText {
         var words = tokens(of: sql).tokens
         if !isQuery || ignored.contains(.comments) { words = Self.withoutComments(words) }
         if !isQuery { while let inner = Self.unwrapped(words) { words = inner } }
@@ -254,7 +262,7 @@ struct ComparableSpelling: Sendable, Equatable {
             let token = words[place]
             let own = reference(at: place, in: words, isAlsoATable: isAlsoATable)
             var text = token.text
-            if own == nil, token.isName, let name = renamed(token.name, columns: columns) { text = Self.quoted(name, like: token) }
+            if hasNames, own == nil, token.isName, let name = renamed(token.name, columns: columns) { text = Self.quoted(name, like: token) }
             return SpelledText.Piece(kind: token.kind, text: text, space: token.space, reference: own)
         }
         return SpelledText(pieces: pieces, isQuery: isQuery)

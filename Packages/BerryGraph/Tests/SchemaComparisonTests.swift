@@ -985,6 +985,24 @@ struct SchemaComparisonTests {
         #expect(try outcome(elsewhere("Status"), elsewhere("status")) == .different)
     }
 
+    /// SQLite inserts `Active` for `DEFAULT "Active"`, whatever else has the
+    /// name.
+    @Test func aWordInADefaultOfSQLiteIsAText() throws {
+        func side(_ column: String, _ value: String) -> [SchemaSnapshot.Object] {
+            [Compared.table("t", in: "main", [Compared.column(column, "int"), Compared.column("state", "text", default: value)])]
+        }
+        func isStateListed(_ result: SchemaComparison) -> Bool {
+            result.entries.first?.definition?.columnsChanged.map(\.name) == ["state"]
+        }
+        for (one, other) in [("\"Active\"", "\"active\""), ("Active", "active")] {
+            let result = try compare(.sqlite, side("Active", one), side("active", other), .init(ignored: [.nameCase]))
+            #expect(isStateListed(result), "\(one)")
+        }
+        let rename = Rename(schema: "main", table: "t", column: "open", target: "active")
+        #expect(isStateListed(try compare(.sqlite, side("open", "open"), side("active", "active"), .init(renames: [rename]))))
+        #expect(try compare(.sqlite, side("Active", "\"x\""), side("active", "\"x\""), .init(ignored: [.nameCase])).isClean)
+    }
+
     /// Beside renames that were confirmed.
     @Test func aConfirmedRenameGoesBeforeTheCase() throws {
         let one = [Compared.table("Orders", [Compared.column("Id"), Compared.column("total")])]

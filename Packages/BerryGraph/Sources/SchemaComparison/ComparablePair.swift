@@ -85,19 +85,19 @@ private struct Speller {
         targetMade = pair.target.serverNames(of: other).constraints
     }
 
-    private func first(_ sql: String, isQuery: Bool = false) -> SpelledText {
-        source.spelled(sql, columns: isQuery ? [:] : sourceNames, isQuery: isQuery)
+    private func first(_ sql: String, isQuery: Bool = false, hasNames: Bool = true) -> SpelledText {
+        source.spelled(sql, columns: isQuery ? [:] : sourceNames, isQuery: isQuery, hasNames: hasNames)
     }
 
-    private func second(_ sql: String, isQuery: Bool = false) -> SpelledText {
-        target.spelled(sql, columns: isQuery ? [:] : targetNames, isQuery: isQuery)
+    private func second(_ sql: String, isQuery: Bool = false, hasNames: Bool = true) -> SpelledText {
+        target.spelled(sql, columns: isQuery ? [:] : targetNames, isQuery: isQuery, hasNames: hasNames)
     }
 
-    mutating func texts(_ one: String?, _ other: String?, isQuery: Bool = false) -> Texts {
-        guard let one, let other else {
-            return (one.map { first($0, isQuery: isQuery).alone }, other.map { second($0, isQuery: isQuery).alone })
-        }
-        let aligned = SpelledText.align(source: first(one, isQuery: isQuery), target: second(other, isQuery: isQuery))
+    mutating func texts(_ one: String?, _ other: String?, isQuery: Bool = false, hasNames: Bool = true) -> Texts {
+        let old = one.map { first($0, isQuery: isQuery, hasNames: hasNames) }
+        let new = other.map { second($0, isQuery: isQuery, hasNames: hasNames) }
+        guard let old, let new else { return (old?.alone, new?.alone) }
+        let aligned = SpelledText.align(source: old, target: new)
         shared.formUnion(aligned.shared)
         return (aligned.source, aligned.target)
     }
@@ -107,7 +107,7 @@ private struct Speller {
     }
 
     mutating func defaultValue(_ one: String?, _ other: String?) -> Texts {
-        source.defaultsAreSQL ? texts(one, other) : (one, other)
+        source.defaultsAreSQL ? texts(one, other, hasNames: source.defaultsHaveNames) : (one, other)
     }
 
     /// Only columns with something to tell are listed, so one can be missing
