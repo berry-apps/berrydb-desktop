@@ -33,6 +33,10 @@ private actor CollectionStore: DataSourceConnection {
         case nameIsTaken
         /// From the first document on nothing is answered.
         case goesAwayAtInsert
+        /// The user may make a collection and not write to it.
+        case forbidsInserts
+        /// The gate of the app does not let a document through.
+        case approvalEndsAtInsert
     }
 
     nonisolated let id = UUID()
@@ -159,6 +163,8 @@ private actor CollectionStore: DataSourceConnection {
             inserts += 1
             if faults.contains(.goesAwayAtInsert) { isSilent = true }
             if isSilent { throw DataSourceError.connectionLost("cut") }
+            if faults.contains(.forbidsInserts) { throw DataSourceError.notAllowed("not allowed to write to \(name)") }
+            if faults.contains(.approvalEndsAtInsert) { throw WriteNotApprovedError() }
             if document["reject"] != nil { throw DataSourceError.queryFailed("refused") }
             collections[name, default: Collection()].documents.append(document)
         case .dropCollection(let name):
@@ -498,18 +504,62 @@ struct BundleRestoreTests {
         }
     }
 
-    /// Each document that is left would fail after a wait of its own.
+    /// Each document that is left would fail as well, and without a server
+    /// after a wait of its own.
     @Test(arguments: [DataSourceKind.document, .search])
-    func aServerThatIsGoneEndsTheRestore(kind: DataSourceKind) async throws {
+    func aReasonThatHoldsForTheRestIsSaidOnce(kind: DataSourceKind) async throws {
         let full = CollectionStore.Collection(definition: Self.settings, documents: [Self.ann, Self.bob])
+        let faults: [CollectionStore.Fault] = [.goesAwayAtInsert, .forbidsInserts, .approvalEndsAtInsert]
+        let left = 1
         try await withBundle(of: CollectionStore(["users": full, "visits": full]), kind: kind) { bundle in
-            let store = CollectionStore(faults: [.goesAwayAtInsert])
+            for fault in faults {
+                let store = CollectionStore(faults: [fault])
+                let result = try await DataSourceBackupService.restore(
+                    session: GateTestSessions.dataSource(store, isProduction: false, kind: kind), from: bundle, presenter: nil
+                )
+                #expect(await store.inserts == 1, "\(fault)")
+                #expect(await Set(store.collections.keys) == ["users"], "\(fault)")
+                #expect(result.failed == 0 && result.failures.isEmpty, "\(fault): \(result.failures)")
+                let stopped = try #require(result.stopped)
+                #expect(stopped.contains("users") && stopped.hasSuffix(L("Collections not started: \(left).")), "\(stopped)")
+                #expect(!stopped.contains(WriteNotApprovedError().localizedDescription))
+            }
+        }
+    }
+
+    /// The second one would be dropped and not filled either.
+    @Test(arguments: [DataSourceKind.document, .search])
+    func noOtherCollectionIsDroppedWhenTheFirstMayNotBeFilled(kind: DataSourceKind) async throws {
+        let new = CollectionStore.Collection(definition: Self.settings, documents: [Self.ann])
+        try await withBundle(of: CollectionStore(["users": new, "visits": new]), kind: kind) { bundle in
+            let old = CollectionStore.Collection(documents: [Self.bob])
+            let store = CollectionStore(["users": old, "visits": old], faults: [.forbidsInserts])
             let result = try await DataSourceBackupService.restore(
-                session: GateTestSessions.dataSource(store, isProduction: false, kind: kind), from: bundle, presenter: nil
+                session: GateTestSessions.dataSource(store, isProduction: false, kind: kind), from: bundle,
+                existing: ["users": .replace, "visits": .replace], presenter: GateTestPrompter(.approve)
             )
             #expect(await store.inserts == 1)
-            #expect(await Set(store.collections.keys) == ["users"])
-            #expect(result.failed == 1 && result.stopped != nil)
+            #expect(await store.collections["visits"] == old)
+            #expect(result.stopped != nil && result.failures.isEmpty, "\(result.failures)")
+            // MongoDB fills the new one first.
+            let lost: [String] = kind == .document ? [] : ["users"]
+            #expect(result.lost == lost)
+            if kind == .document { #expect(await store.collections["users"] == old) }
+        }
+    }
+
+    /// A role can be for single collections, so each is tried once.
+    @Test func aCollectionThatMayNotBeWrittenToIsNamedOnce() async throws {
+        let full = CollectionStore.Collection(definition: Self.settings, documents: [Self.ann, Self.bob])
+        try await withBundle(of: CollectionStore(["users": full, "visits": full])) { bundle in
+            let store = CollectionStore(["users": .init(), "visits": .init()], faults: [.forbidsInserts])
+            let result = try await DataSourceBackupService.restore(
+                session: GateTestSessions.dataSource(store, isProduction: false), from: bundle,
+                existing: ["users": .add, "visits": .add], presenter: nil
+            )
+            #expect(await store.inserts == 2)
+            #expect(result.failures == ["users: not allowed to write to users", "visits: not allowed to write to visits"])
+            #expect(result.stopped == nil && result.collections == 0 && result.failed == 2)
         }
     }
 

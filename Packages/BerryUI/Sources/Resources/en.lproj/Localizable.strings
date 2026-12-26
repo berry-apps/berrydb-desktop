@@ -2329,6 +2329,11 @@
 "It was stopped." = "It was stopped.";
 "Dropped, and not or only in part there again: %@" = "Dropped, and not or only in part there again: %@";
 "The restore ended early. %@" = "The restore ended early. %@";
+"“%@” was not replaced." = "“%@” was not replaced.";
+"“%@” is restored only in part, with %lld document(s)." = "“%@” is restored only in part, with %lld document(s).";
+"It is not known whether “%@” was created." = "It is not known whether “%@” was created.";
+"Collections not started: %lld." = "Collections not started: %lld.";
+"The protection of this connection was changed and no longer allows these writes." = "The protection of this connection was changed and no longer allows these writes.";
 "Drops %lld collection(s): %@" = "Drops %lld collection(s): %@";
 "They are dropped before the new ones are filled. If the restore is cut off then, their data is gone." = "They are dropped before the new ones are filled. If the restore is cut off then, their data is gone.";
 "It is not known whether “%@” was dropped. %@" = "It is not known whether “%@” was dropped. %@";

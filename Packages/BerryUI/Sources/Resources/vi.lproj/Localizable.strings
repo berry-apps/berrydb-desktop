@@ -2329,6 +2329,11 @@
 "It was stopped." = "Lượt khôi phục đã được dừng.";
 "Dropped, and not or only in part there again: %@" = "Đã xoá và chưa khôi phục được, hoặc chỉ khôi phục được một phần: %@";
 "The restore ended early. %@" = "Lượt khôi phục kết thúc sớm. %@";
+"“%@” was not replaced." = "“%@” chưa bị thay thế.";
+"“%@” is restored only in part, with %lld document(s)." = "“%@” chỉ được khôi phục một phần, với %lld document.";
+"It is not known whether “%@” was created." = "Chưa rõ “%@” đã được tạo hay chưa.";
+"Collections not started: %lld." = "Số collection chưa bắt đầu: %lld.";
+"The protection of this connection was changed and no longer allows these writes." = "Mức bảo vệ của kết nối này đã thay đổi và không còn cho phép ghi.";
 "Drops %lld collection(s): %@" = "Xoá %1$lld collection: %2$@";
 "They are dropped before the new ones are filled. If the restore is cut off then, their data is gone." = "Các collection này bị xoá trước khi ghi dữ liệu mới. Nếu lượt khôi phục bị ngắt lúc đó, dữ liệu của chúng sẽ mất.";
 "It is not known whether “%@” was dropped. %@" = "Chưa rõ “%@” đã bị xoá hay chưa. %@";

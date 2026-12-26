@@ -477,7 +477,8 @@ public struct RestoreDumpSheet: View {
                             // it skipped: a warning, with the reasons in the
                             // log below it.
                             statusMessage = DataSourceBackupService.headline(of: result)
-                            restoreLog = isClean ? nil : (result.failures + result.refused).joined(separator: "\n")
+                            let lines = result.failures + result.refused
+                            restoreLog = lines.isEmpty ? nil : lines.joined(separator: "\n")
                             finishedWithWarnings = !isClean
                         }
                         isRestoring = false
