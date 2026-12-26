@@ -16,6 +16,7 @@ struct DocumentCellViewerSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isReadOnlyConnection) private var isReadOnly
+    @State private var asksToDiscard = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -170,8 +171,14 @@ struct DocumentCellViewerSheet: View {
             Button(L("Keep Editing")) { editor.keepEditing() }
                 .keyboardShortcut(.cancelAction)
                 .accessibilityHint(L("Your changes stay, and nothing is saved."))
-            Button(L("Discard My Changes")) { editor.takeTheirs() }
+            // Nothing brings them back: the undo history belongs to the
+            // version that was opened.
+            Button(L("Discard My Changes…")) { asksToDiscard = true }
                 .accessibilityHint(L("Shows the document as it is on the server."))
+                .confirmationDialog(L("Discard your changes to this document?"), isPresented: $asksToDiscard) {
+                    Button(L("Discard"), role: .destructive) { editor.takeTheirs() }
+                    Button(L("Cancel"), role: .cancel) {}
+                }
             Button(L("Apply My Changes…")) { editor.applyToTheirs(on: session) }
                 .buttonStyle(.borderedProminent)
                 .disabled(conflict.merged == nil || !canWrite)

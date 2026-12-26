@@ -3035,7 +3035,6 @@
 "When you opened it: %@. On the server now: %@. Your version: %@." = "Lúc được mở: %1$@. Hiện có trên máy chủ: %2$@. Bản đang sửa: %3$@.";
 "Keep Editing" = "Sửa tiếp";
 "Your changes stay, and nothing is saved." = "Các thay đổi được giữ lại và chưa có gì được lưu.";
-"Discard My Changes" = "Bỏ các thay đổi";
 "Shows the document as it is on the server." = "Hiện document đúng như trên máy chủ.";
 "Apply My Changes" = "Áp dụng các thay đổi";
 "Apply My Changes…" = "Áp dụng các thay đổi…";
@@ -3044,3 +3043,5 @@
 "This document was deleted" = "Document này đã bị xoá";
 "Someone deleted it after you opened it, so nothing was saved, and it was not created again. Copy your version if you still need it." = "Document đã bị xoá sau khi được mở, nên chưa có gì được lưu và document không được tạo lại. Hãy sao chép bản đang sửa nếu vẫn cần.";
 "There is already a document with the id “%@”, so nothing was saved. Go back and give the new one another id, or open the other document to change it." = "Đã có một document với id “%@”, nên chưa có gì được lưu. Hãy quay lại và đặt id khác cho document mới, hoặc mở document kia để sửa.";
+"Discard My Changes…" = "Bỏ các thay đổi…";
+"Discard your changes to this document?" = "Bỏ các thay đổi của bạn trong document này?";

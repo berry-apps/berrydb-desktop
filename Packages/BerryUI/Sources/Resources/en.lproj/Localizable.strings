@@ -3035,7 +3035,6 @@
 "When you opened it: %@. On the server now: %@. Your version: %@." = "When you opened it: %@. On the server now: %@. Your version: %@.";
 "Keep Editing" = "Keep Editing";
 "Your changes stay, and nothing is saved." = "Your changes stay, and nothing is saved.";
-"Discard My Changes" = "Discard My Changes";
 "Shows the document as it is on the server." = "Shows the document as it is on the server.";
 "Apply My Changes" = "Apply My Changes";
 "Apply My Changes…" = "Apply My Changes…";
@@ -3044,3 +3043,5 @@
 "This document was deleted" = "This document was deleted";
 "Someone deleted it after you opened it, so nothing was saved, and it was not created again. Copy your version if you still need it." = "Someone deleted it after you opened it, so nothing was saved, and it was not created again. Copy your version if you still need it.";
 "There is already a document with the id “%@”, so nothing was saved. Go back and give the new one another id, or open the other document to change it." = "There is already a document with the id “%@”, so nothing was saved. Go back and give the new one another id, or open the other document to change it.";
+"Discard My Changes…" = "Discard My Changes…";
+"Discard your changes to this document?" = "Discard your changes to this document?";
