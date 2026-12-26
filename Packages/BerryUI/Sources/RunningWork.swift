@@ -26,7 +26,7 @@ final class RunningWorkList {
 
     /// Called as work starts. What it returns runs once the work has ended,
     /// also when it failed or was stopped.
-    var untilEnd: @MainActor (UnsavedWork.Item) -> (@MainActor () -> Void)? = { _ in nil }
+    var untilEnd: @MainActor (UnsavedWork.Item) -> (@MainActor () async -> Void)? = { _ in nil }
 
     /// What a step would stop, or leave behind. Work that was stopped before
     /// and still cleans up needs no question; a client runs on all the same.
@@ -45,7 +45,7 @@ final class RunningWorkList {
         let atEnd = untilEnd(item)
         work.task = Task {
             await body(work)
-            atEnd?()
+            await atEnd?()
             works.removeAll { $0 === work }
         }
         return work

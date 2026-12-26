@@ -870,12 +870,20 @@ public final class WorkspaceViewModel {
     /// history, so a change that is read later can be theirs. Noted as it
     /// starts for a client that outlives the app, and again by what this
     /// returns, since the schema can be read in between.
-    private func historyGap(of item: UnsavedWork.Item) -> (@MainActor () -> Void)? {
+    private func historyGap(of item: UnsavedWork.Item) -> (@MainActor () async -> Void)? {
         if case .runningBackup = item { return nil }
         guard let store, let profileID = activeProfileID else { return nil }
-        let note: @MainActor () -> Void = { try? store.noteHistoryGap(profileID: profileID) }
-        note()
-        return note
+        let start = Task { await Self.noteHistoryGap(of: profileID, in: store) }
+        return {
+            // The later date has to be the one that stays.
+            await start.value
+            await Self.noteHistoryGap(of: profileID, in: store)
+        }
+    }
+
+    /// Off the main actor: the store can be busy with what a pass writes.
+    private static func noteHistoryGap(of profileID: UUID, in store: BerryStore) async {
+        await Task.detached { () -> Void in try? store.noteHistoryGap(profileID: profileID) }.value
     }
 
     /// Bounded recent-actions log for the AI `get_ui_state` tool
@@ -2238,7 +2246,7 @@ public final class WorkspaceViewModel {
         let outcome = await harvestCoordinator.request(reason, for: profileID)
         // What this reading found can have been done by statements that were
         // not logged.
-        if !session.recordHistory { try? store?.noteHistoryGap(profileID: profileID) }
+        if !session.recordHistory, let store { await Self.noteHistoryGap(of: profileID, in: store) }
         await reloadSchemaStatus()
         schemaReads[session.id] = schemaReads[session.id].flatMap { $0 > 1 ? $0 - 1 : nil }
         // The session or the window may have closed while the pass ran; its
@@ -2966,7 +2974,11 @@ public final class WorkspaceViewModel {
                 groups.append(page.entries)
                 cursor = page.next
             } while cursor != nil
-            if groups.groups.contains(where: { origins.names(entry.id, in: $0) }) {
+            let changed = groups.groups
+            let isNamed = await Task.detached(priority: .userInitiated) {
+                changed.contains { origins.names(entry.id, in: $0) }
+            }.value
+            if isNamed {
                 openSchemaHistory(at: id)
                 return true
             }
