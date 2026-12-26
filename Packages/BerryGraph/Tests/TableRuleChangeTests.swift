@@ -66,6 +66,22 @@ struct TableRuleChangeTests {
         #expect(changes(old, view(nil)).isEmpty && changes(view(nil), old).isEmpty)
     }
 
+    /// SQL Server keeps the statement that made a view, and
+    /// `CREATE OR ALTER VIEW` leaves another head than `CREATE VIEW`.
+    @Test func howAViewWasMadeIsNoChangeOfIt() {
+        func isSame(_ one: String, _ other: String) -> Bool { changes(TableRules(viewText: one), TableRules(viewText: other)).isEmpty }
+        let plain = "CREATE VIEW dbo.big AS SELECT id FROM dbo.orders"
+        for head in ["CREATE   VIEW [dbo].[big]", "create view big", "CREATE OR ALTER VIEW \"dbo\".\"big\"", "ALTER VIEW dbo . big"] {
+            #expect(isSame(plain, "\(head) AS SELECT id FROM dbo.orders"), "\(head)")
+            #expect(!isSame(plain, "\(head) WITH SCHEMABINDING AS SELECT id FROM dbo.orders"), "\(head)")
+            #expect(!isSame(plain, "\(head) AS SELECT id FROM [dbo].orders"), "\(head)")
+        }
+        #expect(isSame("-- a\nCREATE VIEW v AS SELECT 1 AS a", "-- a\nCREATE  VIEW [v] AS SELECT 1 AS a"))
+        #expect(!isSame("-- a\nCREATE VIEW v AS SELECT 1 AS a", "CREATE VIEW v AS SELECT 1 AS a"))
+        // A query is no such statement, whatever its words are.
+        #expect(!isSame("SELECT id FROM view_a", "SELECT id FROM view_b"))
+    }
+
     @Test func whatIsNotReadableIsNamedBesideARealChangeAndNeverRemoved() {
         var hidden = TableRules.Constraint(name: "positive", kind: .check)
         hidden.unknown = ["definition"]

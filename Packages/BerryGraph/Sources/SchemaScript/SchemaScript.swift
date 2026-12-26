@@ -22,10 +22,12 @@ public struct SchemaScript: Sendable, Equatable {
             /// A type that no column of the target has yet. Types are not
             /// compared.
             case needsType(String)
-            /// PostgreSQL turns a text into no other type by itself.
+            /// PostgreSQL turns a text into no other type without USING
+            /// (https://www.postgresql.org/docs/current/sql-altertable.html).
             case needsCast(String)
             /// MySQL and MariaDB give the rows a value of their own for a new
-            /// required column without a default.
+            /// required column without a default
+            /// (https://dev.mysql.com/doc/refman/8.4/en/data-type-defaults.html).
             case implicitValue(String)
         }
 

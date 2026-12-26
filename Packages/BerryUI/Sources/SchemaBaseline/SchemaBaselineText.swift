@@ -37,8 +37,26 @@ enum SchemaBaselineText {
                 lines.append(check.isSure ? L("No other differences.") : L("No other differences in what could be compared."))
             }
         }
+        if let unchecked = check.unchecked { lines.append(notChecked(unchecked) + ".") }
         if check.accepted > 0 { lines.append(L("Differences accepted as intended: \(check.accepted).")) }
         return lines.joined(separator: " ")
+    }
+
+    /// Beside whatever else is wrong: a table that is dropped while a schema is
+    /// not recorded, or after a right was lost, is told by this alone.
+    static func notChecked(_ unchecked: SchemaBaseline.Unchecked) -> String {
+        L("Tables and views not checked: \(unchecked.count)")
+    }
+
+    /// One table or view that is listed and not counted.
+    static func notChecked(isAccepted: Bool) -> String {
+        isAccepted
+            ? L("Not checked: only a part of this can be seen at present, and that is as it was accepted.")
+            : L("Not checked: this account does not see everything, so this can still be as in the baseline.")
+    }
+
+    static func changed(_ count: Int) -> String {
+        L("Tables and views that changed since they were listed, or are compared in another way by now: \(count). The list shows how they differ at present.")
     }
 
     static func symbol(_ check: SchemaBaseline.Check?) -> String {
@@ -133,11 +151,13 @@ enum SchemaBaselineText {
         var lines: [String] = []
         if let problem = check.problem { lines.append(L("The check against the baseline did not finish: \(reason(problem)).")) }
         if check.counted > 0 { lines.append(L("Tables and views that differ from the baseline: \(check.counted).")) }
+        if let unchecked = check.unchecked { lines.append(notChecked(unchecked) + ".") }
         return (lines + [times(check)]).joined(separator: " ")
     }
 
     static func moment(_ moment: SchemaDriftMoment) -> String {
         switch moment.kind {
+        case let .unchecked(unchecked): notChecked(unchecked)
         case .began: L("The schema began to differ from the baseline")
         case .ended(.matched): L("The schema matches the baseline again")
         case .ended(.accepted): L("The last differences from the baseline were accepted")
@@ -145,13 +165,23 @@ enum SchemaBaselineText {
         case .ended(.removed): L("The baseline was removed")
         }
     }
+
+    static func symbol(_ moment: SchemaDriftMoment) -> String {
+        switch moment.kind {
+        case .began: "pin.slash"
+        case .ended: "pin"
+        case .unchecked: "eye.slash"
+        }
+    }
 }
 
-/// When the schema began to differ from its baseline, or stopped to.
+/// When the schema began to differ from its baseline, or stopped to, and since
+/// when some of it is not checked.
 struct SchemaDriftMoment: Identifiable, Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case began
         case ended(SchemaDriftRecord.End)
+        case unchecked(SchemaBaseline.Unchecked)
     }
 
     let id: String
@@ -159,8 +189,9 @@ struct SchemaDriftMoment: Identifiable, Equatable, Sendable {
     let kind: Kind
 
     /// The latest first.
-    static func all(of drifts: [SchemaDriftRecord]) -> [SchemaDriftMoment] {
+    static func all(of drifts: [SchemaDriftRecord], _ unchecked: SchemaBaseline.Unchecked? = nil) -> [SchemaDriftMoment] {
         var moments: [SchemaDriftMoment] = []
+        if let unchecked { moments.append(SchemaDriftMoment(id: "unchecked", at: unchecked.since, kind: .unchecked(unchecked))) }
         for drift in drifts {
             if let end = drift.endedAt { moments.append(SchemaDriftMoment(id: "end \(drift.id)", at: end, kind: .ended(drift.reason ?? .matched))) }
             moments.append(SchemaDriftMoment(id: "begin \(drift.id)", at: drift.beganAt, kind: .began))
@@ -183,8 +214,10 @@ enum SchemaTimelineRow: Identifiable {
 
     /// The latest first. A drift that a check found stands above the change
     /// the same check recorded.
-    static func all(_ marks: [SchemaChangeRecord], _ drifts: [SchemaDriftRecord]) -> [SchemaTimelineRow] {
-        var moments = SchemaDriftMoment.all(of: drifts)[...]
+    static func all(
+        _ marks: [SchemaChangeRecord], _ drifts: [SchemaDriftRecord], _ unchecked: SchemaBaseline.Unchecked? = nil
+    ) -> [SchemaTimelineRow] {
+        var moments = SchemaDriftMoment.all(of: drifts, unchecked)[...]
         var rows: [SchemaTimelineRow] = []
         for mark in marks {
             while let next = moments.first, next.at >= mark.at {

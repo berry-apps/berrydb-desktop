@@ -73,18 +73,48 @@ struct SchemaScriptServerTests {
         return "ALTER TABLE \(schema).buyer ADD \(column)"
     }
 
+    /// Every text that a table can hold, with a backslash and a quote.
+    private func files(_ schema: String, isMariaDB: Bool) -> [String] {
+        let table = """
+            CREATE TABLE \(schema).files (id int PRIMARY KEY, path varchar(30) DEFAULT 'D:\\\\out' COMMENT 'C:\\\\import',
+                code varchar(30) NOT NULL DEFAULT (concat('a\\\\b', 'it''s')),
+                marked varchar(60) GENERATED ALWAYS AS (concat(path, '\\\\it''s')) STORED,
+                CONSTRAINT files_code CHECK (code REGEXP '^\\\\D+$' AND code <> 'it''s'))
+            """
+        // MariaDB has no index on an expression
+        // (https://mariadb.com/kb/en/create-index/).
+        return [table] + (isMariaDB ? [] : ["CREATE INDEX files_marked ON \(schema).files ((concat(path, '\\\\it''s')))"])
+    }
+
+    /// The row that `files` takes with its defaults, and one its check
+    /// refuses.
+    private func rows(_ side: SchemaScriptRun.Side) async throws -> String? {
+        let table = "\(side.schema ?? "").files"
+        try await SchemaScriptRun.exec(["INSERT INTO \(table) (id) VALUES (1)"], on: side.session)
+        for code in ["7", "it''s"] {
+            await #expect(throws: (any Error).self, "\(code)") {
+                for try await _ in side.session.connection.execute("INSERT INTO \(table) (id, code) VALUES (2, '\(code)')") {}
+            }
+        }
+        return try await SchemaScriptRun.value("SELECT concat(code, '|', marked) FROM \(table)", on: side.session)
+    }
+
     /// The same text gives the same comment and default to a session that
     /// takes a backslash for a plain character.
     private func backslashes(_ run: SchemaScriptRun, _ schema: String) async throws {
         let session = run.target.session
-        let column = #"path varchar(30) DEFAULT 'D:\\out' COMMENT 'C:\\import'"#
-        try await SchemaScriptRun.exec(["CREATE TABLE \(schema).files (id int PRIMARY KEY, \(column))"], on: session)
+        try await SchemaScriptRun.exec(files(schema, isMariaDB: run.version.contains("MariaDB")), on: session)
+        let row = try await rows(run.source)
+        #expect(row == #"a\bit's|D:\out\it's"#)
         let script = try await run.script { builder in Set(builder.items.map(\.id).filter { $0.object.name == "files" }) }.script
         let mode = try await SchemaScriptRun.value("SELECT @@SESSION.sql_mode", on: session) ?? ""
         for own in [mode, "NO_BACKSLASH_ESCAPES,STRICT_TRANS_TABLES", "STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES,NO_ZERO_DATE"] {
             try await SchemaScriptRun.exec(["SET SESSION sql_mode = '\(own)'"], on: session)
             let before = try await SchemaScriptRun.value("SELECT @@SESSION.sql_mode", on: session)
-            try await SchemaScriptRun.exec(text: script.text(of: script.statements), .mysql, on: session)
+            // One that stops behind the first statements, as at an error.
+            let whole = try StatementSplitter.split(script.text(of: script.statements), driver: .mysql).map(\.sql)
+            try await SchemaScriptRun.exec(Array(whole.prefix(2)), on: session)
+            try await SchemaScriptRun.exec(whole, on: session)
             let after = try await SchemaScriptRun.value("SELECT @@SESSION.sql_mode", on: session)
             #expect(after == before)
             try await SchemaScriptRun.exec(["SET SESSION sql_mode = '\(mode)'"], on: session)
@@ -95,6 +125,8 @@ struct SchemaScriptServerTests {
                 on: session
             )
             #expect(comment == #"C:\import"#, "\(own)")
+            let copied = try await rows(run.target)
+            #expect(copied == row, "\(own)")
             try await SchemaScriptRun.exec(text: script.text(of: script.wayBack), .mysql, on: session)
         }
         try await SchemaScriptRun.exec(["DROP TABLE \(schema).files"], on: session)

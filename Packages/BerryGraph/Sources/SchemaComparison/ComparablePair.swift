@@ -56,9 +56,38 @@ struct ComparablePair: Sendable, Equatable {
         speller.spellColumns(&first.columns, &second.columns)
         speller.spell(&first.constraints, &second.constraints)
         speller.spell(&first.indexes, &second.indexes)
+        if source.engine == .sqlite { alignParents(&first.foreignKeys, &second.foreignKeys) }
+        if let one = ViewStatement(first.viewText), let other = ViewStatement(second.viewText), one.head != other.head {
+            let head = "CREATE VIEW \(one.name)"
+            (first.viewText, second.viewText) = (one.text(head: head), other.text(head: head))
+        }
         let query = speller.texts(first.viewText, second.viewText, isQuery: true)
         (first.viewText, second.viewText) = (query.source, query.target)
         return (old == nil ? nil : first, new == nil ? nil : second, speller.shared)
+    }
+
+    /// SQLite takes a key to a table that does not exist, and then tells the
+    /// parent as the key spells it and no column where the key names none
+    /// (https://www.sqlite.org/foreignkeys.html). The same key reads otherwise
+    /// where its parent is there.
+    private func alignParents(_ one: inout [TableRules.ForeignKey], _ other: inout [TableRules.ForeignKey]) {
+        let folded = source.engine.folded
+        func parent(_ key: TableRules.ForeignKey, _ primaryKeys: [String: [String]]) -> [String] {
+            let table = folded(key.referencedTable ?? "")
+            let columns = key.referencedColumns.isEmpty ? primaryKeys[table] ?? [] : key.referencedColumns
+            return [table] + columns.map(folded)
+        }
+        for place in one.indices {
+            let key = one[place]
+            let wanted = parent(key, target.primaryKeys)
+            let match = other.firstIndex { $0.columns == key.columns && parent($0, source.primaryKeys) == wanted }
+            guard let match else { continue }
+            let known = [key, other[match]].first { !$0.referencedColumns.isEmpty } ?? key
+            one[place].referencedTable = known.referencedTable
+            one[place].referencedColumns = known.referencedColumns
+            other[match].referencedTable = known.referencedTable
+            other[match].referencedColumns = known.referencedColumns
+        }
     }
 }
 

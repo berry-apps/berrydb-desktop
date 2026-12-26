@@ -29,7 +29,10 @@ extension SQLServerIntrospector: TableRulesReading {
         for check in found.checks + found.unreadableChecks where check.isSystemNamed {
             rules[check.object]?.systemNames?.insert(check.name)
         }
-        for object in found.objects where object.isVersioned { rules[object.id]?.options = ["SYSTEM_VERSIONING = ON"] }
+        for object in found.objects {
+            let options = [object.partitioning, object.isVersioned ? "SYSTEM_VERSIONING = ON" : nil].compactMap { $0 }
+            if !options.isEmpty { rules[object.id]?.options = options }
+        }
         for column in found.columns {
             var facts = TableRules.Column(name: column.name)
             facts.collation = column.collation

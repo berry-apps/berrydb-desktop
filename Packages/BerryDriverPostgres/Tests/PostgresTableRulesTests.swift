@@ -35,7 +35,9 @@ struct PostgresTableOptionsTests {
     }
 
     @Test func howATableIsStoredIsNoOption() {
-        #expect(options("r", ["fillfactor=70"]).isEmpty && options("m", ["fillfactor=70"]).isEmpty)
+        #expect(options("r", ["fillfactor=70"]).isEmpty)
+        // That it is a materialized view is one, since it is listed as a view.
+        #expect(options("m", ["fillfactor=70"]) == ["MATERIALIZED"])
         #expect(options("r", isUnlogged: true, isSecured: true) == ["UNLOGGED", "ROW LEVEL SECURITY"])
     }
 }

@@ -506,7 +506,7 @@ public struct MySQLIntrospector: TableTriggerReading {
         let kind = type.lowercased()
         let isDate = kind.hasPrefix("datetime") || kind.hasPrefix("timestamp")
         if isDate, value.uppercased().hasPrefix("CURRENT_TIMESTAMP") { return value }
-        if extra?.uppercased().contains("DEFAULT_GENERATED") == true { return "(\(unescaped(value, isMariaDB: false)))" }
+        if extra?.uppercased().contains("DEFAULT_GENERATED") == true { return "(\(unescapedExpression(value)))" }
         // `b'101'`
         if kind.hasPrefix("bit") { return value }
         let escaped = value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''")

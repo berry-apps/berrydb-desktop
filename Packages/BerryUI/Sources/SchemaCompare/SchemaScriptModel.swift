@@ -18,7 +18,7 @@ struct SchemaScriptTarget: Sendable {
 @MainActor @Observable
 final class SchemaScriptModel {
     typealias Item = SchemaScriptItem
-    typealias Read = @MainActor (_ watched: Set<SchemaObjectKey>, _ tables: [SchemaObjectKey]) async throws -> SchemaScriptTarget
+    typealias Read = @MainActor (_ watched: Set<SchemaObjectKey>?, _ tables: [SchemaObjectKey]) async throws -> SchemaScriptTarget
 
     typealias Open = @MainActor (String) -> Void
 
@@ -172,7 +172,7 @@ final class SchemaScriptModel {
         task = Task { [read] in
             do {
                 if !isKnown {
-                    let found = try await read(watched, missing)
+                    let found = try await read(builder.reading(for: chosen), missing)
                     guard turn == self.turn else { return }
                     designs.merge(found.designs) { _, new in new }
                     checked.formUnion(watched)
@@ -252,7 +252,7 @@ final class SchemaScriptModel {
         isUnchecked = true
         defer { isChecking = false }
         do {
-            let found = try await read(builder.watched(by: chosen), [])
+            let found = try await read(builder.reading(for: chosen), [])
             isUnchecked = false
             if !builder.isCurrent(found.objects, for: chosen) { isOutdated = true }
         } catch {

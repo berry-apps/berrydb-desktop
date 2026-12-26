@@ -17,7 +17,7 @@ final class ScriptTarget {
     /// What the target has now.
     var objects: [SchemaSnapshot.Object]
     var error: (any Error)?
-    private(set) var reads: [Set<SchemaObjectKey>] = []
+    private(set) var reads: [Set<SchemaObjectKey>?] = []
 
     /// - Parameter schemas: those the source was read with, or nil for all.
     init(_ source: [SchemaSnapshot.Object], _ target: [SchemaSnapshot.Object], schemas: [String]? = nil) {
@@ -67,7 +67,7 @@ final class ScriptTarget {
                 if let error = self.error { throw error }
                 var designs: [SchemaObjectKey: TableDesign] = [:]
                 for key in tables { designs[key] = self.design(key) }
-                return SchemaScriptTarget(objects: self.objects.filter { watched.contains($0.key) }, designs: designs)
+                return SchemaScriptTarget(objects: self.objects.filter { watched?.contains($0.key) ?? true }, designs: designs)
             },
             editor: editor
         )
@@ -281,6 +281,19 @@ struct SchemaScriptModelTests {
         model.isGentle = false
         try await wait { model.phase == .done }
         #expect(model.migrationReason == nil && !model.text(ofWayBack: false, isMigration: true).isEmpty)
+    }
+
+    @Test("Case 15: that a script changes the mode of its session is said") func theModeOfTheSession() {
+        let line = L("The script changes sql_mode for its session and sets it back at the end. If it stops before that, run its last two lines or close the connection.")
+        for (engine, literal, isSaid) in [
+            (.mysql, #"'C:\\import'"#, true), (.mariadb, #"'C:\\import'"#, true), (.mysql, "'plain'", false), (.postgres, #"'C:\import'"#, false),
+        ] as [(SchemaSnapshot.Engine, String, Bool)] {
+            let statement = SchemaScript.Statement(id: 0, planned: PlannedStatement(sql: "ALTER TABLE orders COMMENT \(literal)"), items: [])
+            let script = SchemaScript(
+                engine: engine, statements: [statement], wayBack: [], left: [:], isWayBackPartial: false, columnsAtEnd: [], hasGentlerForm: false
+            )
+            #expect(SchemaScriptText.remarks(on: script, isWayBack: false, in: nil).contains(line) == isSaid)
+        }
     }
 
     @Test("Case 15: one file, or two for a migration") func files() async throws {

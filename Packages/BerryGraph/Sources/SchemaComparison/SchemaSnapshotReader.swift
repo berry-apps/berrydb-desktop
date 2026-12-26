@@ -69,13 +69,13 @@ public struct SchemaSnapshotReader: Sendable {
     }
 
     /// The tables and views that have the names of `keys`, whichever of both
-    /// they are. One that is not there is not in the result.
-    public func read(named keys: Set<SchemaObjectKey>) async throws -> [SchemaSnapshot.Object] {
-        let schemas = Set(keys.compactMap(\.database)).sorted()
+    /// they are, or all with nil. One that is not there is not in the result.
+    public func read(named keys: Set<SchemaObjectKey>?) async throws -> [SchemaSnapshot.Object] {
+        let schemas = Set((keys ?? []).compactMap(\.database)).sorted()
         let scope: SchemaScope = schemas.isEmpty ? .allUserSchemas : .schemas(schemas)
-        let names = Set(keys.map { [$0.database, $0.name] })
+        let names = keys.map { keys in Set(keys.map { [$0.database, $0.name] }) }
         let summaries = try await scoped { try await introspector.objectSummaries(scope: scope) }
-        let listed = summaries.filter { names.contains([$0.ref.database, $0.ref.name]) }
+        let listed = summaries.filter { names?.contains([$0.ref.database, $0.ref.name]) ?? true }
         var objects: [SchemaSnapshot.Object] = []
         for start in stride(from: 0, to: listed.count, by: chunkSize) {
             try Task.checkCancellation()

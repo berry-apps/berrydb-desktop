@@ -357,6 +357,8 @@ postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()
 postgresTakesEveryFormOfAFilterLeftOut(question:)
 postgresTakesTheTypeOfTheField()
 routinesTriggersAndRawBinaryValuesImport()
+sqlServerEstimatesForTheValues()
+sqlServerMeasuresWithTheValues(server:)
 \"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\""
 
 usage() {

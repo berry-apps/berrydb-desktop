@@ -32,7 +32,9 @@ public struct SchemaBaselines: Sendable {
         /// taken.
         case accept([SchemaBaseline.Accepted])
         case countAgain([SchemaObjectKey])
-        case ignore(Set<SchemaComparison.Ignorable>)
+        /// More kinds of differences to ignore, and those to compare again.
+        /// What another window chose beside them stays.
+        case ignore(Set<SchemaComparison.Ignorable>, again: Set<SchemaComparison.Ignorable> = [])
     }
 
     private let store: BerryStore
@@ -129,7 +131,12 @@ public struct SchemaBaselines: Sendable {
 
     /// The difference `entry` of a result, as a person accepts it.
     public static func accepted(_ entry: SchemaComparison.Entry, in comparison: SchemaComparison) -> SchemaBaseline.Accepted {
-        SchemaBaseline.Accepted(entry.id, mark: SchemaDrift.mark(of: entry, in: comparison))
+        // Only a recorded schema is kept on this Mac.
+        let target = comparison.targetOrigin == .history ? entry.target : nil
+        return SchemaBaseline.Accepted(
+            entry.id, mark: SchemaDrift.mark(of: entry, in: comparison), state: target.flatMap { try? SchemaFile.text(of: $0) },
+            sawEverything: !comparison.mayHideTargets
+        )
     }
 
     // MARK: Checking
@@ -224,13 +231,16 @@ public struct SchemaBaselines: Sendable {
                     isMoved = true
                     return nil
                 }
-                let check = Self.check(result.drift, of: reading, after: baseline.check, isDecision: decision != nil)
-                now.checkJSON = try SchemaBaseline.json(check)
+                var check = Self.check(result.drift, of: reading, after: baseline.check, isDecision: decision != nil)
                 now.acceptedJSON = try SchemaBaseline.json(result.drift.accepted)
                 now.settingsJSON = try SchemaBaseline.json(result.ignored.sorted { $0.rawValue < $1.rawValue })
                 // The schema can have been read before the baseline was
                 // pinned, and it did not differ from this one then.
                 let since = max(reading.schema.readAt, baseline.pinnedAt)
+                check.unchecked = SchemaBaseline.Unchecked(
+                    result.drift.unchecked, at: decision == nil ? since : date, after: baseline.check?.unchecked
+                )
+                now.checkJSON = try SchemaBaseline.json(check)
                 if check.counted > 0 { return .begins(at: decision == nil ? since : date) }
                 guard check.problem == nil else { return nil }
                 if decision != nil { return .ends(at: date, .accepted) }
@@ -257,18 +267,17 @@ public struct SchemaBaselines: Sendable {
             accepted = accepted.filter { !keys.contains($0.key) } + shown
         case let .countAgain(keys)?:
             accepted.removeAll { keys.contains($0.key) }
-        case let .ignore(wanted)?:
+        case let .ignore(more, again: again)?:
+            let wanted = ignored.union(more).subtracting(again)
             // With more ignored, what was accepted is still accepted, though
             // less of it is compared. With less, there is something in it
             // that nobody has seen.
             if wanted.isSuperset(of: ignored) {
                 let before = try drift(ignored, accepted)
                 let after = try drift(wanted, [])
-                let unseen = Set(before.unseen.map(\.key))
-                let keys = Set(before.accepted.map(\.key)).subtracting(unseen)
-                accepted = before.unseen + after.comparison.entries.filter { keys.contains($0.id) && $0.isDifference }.map {
-                    SchemaBaseline.Accepted($0.id, mark: SchemaDrift.mark(of: $0, in: after.comparison))
-                }
+                let keys = Set(before.accepted.filter { $0.isUnseen != true }.map(\.key))
+                let seen = after.comparison.entries.filter { keys.contains($0.id) && $0.isDifference }
+                accepted = before.accepted.filter { $0.isUnseen == true } + seen.map { Self.accepted($0, in: after.comparison) }
             }
             ignored = wanted
         }
@@ -288,9 +297,10 @@ public struct SchemaBaselines: Sendable {
         if isDecision, let earlier = last?.problem, case .failed = earlier { check.problem = earlier }
         check.finishedAt = check.problem == nil ? check.at : last?.finishedAt
         check.counted = found.counted
-        check.accepted = found.accepted.count
+        check.accepted = found.accepted.filter { $0.isUnseen != true }.count
         check.isSure = found.comparison.doubts.isEmpty && found.comparison.isWholeRecord
         check.sawEverything = found.seesEverything || last?.sawEverything == true
+        check.seesEverything = found.seesEverything
         return check
     }
 

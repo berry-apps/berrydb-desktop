@@ -62,7 +62,7 @@ private enum CSVImportCheck {
                 }
                 let file = "id,v\n" + lines.joined(separator: "\n") + "\n"
                 let result = try await importing(file, batchSize: 1_000, into: table, on: session)
-                #expect(result.insertedRows == 0 && result.failure?.line == place + 1 && result.failure?.lastLine == nil)
+                #expect(result.insertedRows == 0 && result.failure?.line == place + 1 && result.failure?.lastLine == place + 1)
                 #expect(try await rows("SELECT id FROM \(table.name)", on: session) == [[.int(5000)]])
             }
         }

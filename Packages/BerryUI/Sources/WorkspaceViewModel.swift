@@ -2280,7 +2280,8 @@ public final class WorkspaceViewModel {
                 ? L("This server accepts only SHA-1 RSA signatures (ssh-rsa), which are outdated, and allowing them weakens the sign-in to this server only.")
                 : L("This server only offers an outdated algorithm, and allowing it weakens the connection to this server only.")
             let server = SSHSecretNeeded.shown("\(host):\(port)")
-            return sentence + "\n\n\(server)\n" + L("Algorithm:") + " " + algorithms.joined(separator: ", ")
+            let label: String = L("Algorithm:"), names: String = algorithms.joined(separator: ", ")
+            return "\(sentence)\n\n\(server)\n\(label) \(names)"
         }
     }
 

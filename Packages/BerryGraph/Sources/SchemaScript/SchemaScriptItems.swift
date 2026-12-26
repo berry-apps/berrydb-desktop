@@ -17,6 +17,8 @@ struct SchemaScriptItems {
     /// The schemas each side was read with, or nil for all.
     let covered: (source: [String]?, target: [String]?)
     let ignored: Set<SchemaComparison.Ignorable>
+    /// Whether the source is a past version.
+    let isPast: Bool
 
     func items() -> [Item] {
         var items: [Item] = []
@@ -62,7 +64,8 @@ struct SchemaScriptItems {
             return [item]
         }
         guard let other = entry.target else {
-            let refusal = notCovered(one, by: .target) ?? (isView ? obstacle(ofView: one) : obstacle(ofTable: one))
+            var refusal = notCovered(one, by: .target) ?? (isView ? obstacle(ofView: one) : obstacle(ofTable: one))
+            if refusal == nil, one.definition?.columns.contains(where: { hasUnsureDefault($0) || hasUnsureType($0) }) == true { refusal = .notRecorded }
             return [Item(id(entry, .object, .create), source: one.key.name, obstacle: refusal)]
         }
         if isView {
@@ -94,6 +97,13 @@ struct SchemaScriptItems {
             if options.contains(where: Self.isPartitioning) { return .partitioned }
             if let versioned = options.first(where: Self.isVersioning) { return .option(versioned) }
         }
+        if SchemaScriptLookup.isView(object.key) { return nil }
+        // A key that nobody read can refer to it all the same.
+        let unread = lookup.comparison.entries.first { entry in
+            guard let other = entry.target, other.key != object.key, !SchemaScriptLookup.isView(other.key) else { return false }
+            return other.rules == nil || entry.source.map { $0.rules == nil } == true
+        }
+        if let name = unread?.target?.key.name { return .notRead(name) }
         return keeper(of: object.key).map { .stillReferenced($0) }
     }
 
@@ -120,7 +130,8 @@ struct SchemaScriptItems {
         return schemas.contains { lookup.folded($0) == lookup.folded(name) } ? nil : .schemaNotRead(side, name)
     }
 
-    private static func isPartitioning(_ option: String) -> Bool { option.hasPrefix("PARTITION BY") }
+    /// `ON [scheme] ([column])` on SQL Server.
+    static func isPartitioning(_ option: String) -> Bool { option.hasPrefix("PARTITION BY") || option.hasPrefix("ON [") }
 
     private static func isVersioning(_ option: String) -> Bool { option.hasPrefix("SYSTEM_VERSIONING") }
 
@@ -171,7 +182,8 @@ struct SchemaScriptItems {
         let definition = entry.definition
         for name in definition?.columnsRemoved ?? [] {
             let column = one.definition?.columns.first { $0.name == name }
-            let refusal = column.map { obstacle(of: $0, in: one, isNewTable: false) } ?? .notRead(name)
+            var refusal = column.map { obstacle(of: $0, in: one, isNewTable: false) } ?? .notRead(name)
+            if refusal == nil, let column, hasUnsureDefault(column) || hasUnsureType(column) { refusal = .notRecorded }
             items.append(Item(id(entry, .column(name), .create), source: name, obstacle: refusal))
         }
         for name in definition?.columnsAdded ?? [] {
@@ -215,6 +227,35 @@ struct SchemaScriptItems {
         return SchemaScriptSpelling.isConstant(value) ? nil : .defaultWorkedOut
     }
 
+    /// Whether a default of the source can be a text or an expression.
+    ///
+    /// `information_schema` of MySQL gives the text `uuid()` and the
+    /// expression `(uuid())` alike, and tells them apart in another column
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html).
+    /// The history keeps the default alone. A number, the bits of a BIT and
+    /// CURRENT_TIMESTAMP of a date are the same either way.
+    private func hasUnsureDefault(_ column: SchemaDefinition.Column) -> Bool {
+        guard isPast, engine == .mysql, let value = column.defaultValue else { return false }
+        let type = column.type.lowercased()
+        func isOne(of names: [String]) -> Bool { names.contains { type.hasPrefix($0) } }
+        if isOne(of: ["datetime", "timestamp"]) { return !value.uppercased().hasPrefix("CURRENT_TIMESTAMP") }
+        if isOne(of: ["bit"]) { return !value.hasPrefix("b'") }
+        let numbers = ["tinyint", "smallint", "mediumint", "int", "bigint", "decimal", "numeric", "float", "double", "year"]
+        return !isOne(of: numbers) || !value.allSatisfy { "0123456789.+-eE".contains($0) }
+    }
+
+    /// Whether the type can be another one where the script is run.
+    ///
+    /// The history of PostgreSQL has a type as `format_type` gave it under the
+    /// search path of the account: `status` for `app.status`
+    /// (https://github.com/postgres/postgres/blob/master/src/backend/utils/adt/format_type.c).
+    private func hasUnsureType(_ column: SchemaDefinition.Column) -> Bool {
+        guard isPast, engine == .postgres else { return false }
+        let words = CatalogToken.all(in: column.type)
+        guard let first = words.first, words.count < 2 || words[1].text != "." else { return false }
+        return first.kind == .quotedName || !ColumnTypeRules.isBuiltIn(column.type)
+    }
+
     private func obstacle(
         ofChange name: String, _ change: SchemaDefinitionDiff.ColumnChange?, _ facts: [TableRuleChange.Fact], in object: SchemaSnapshot.Object
     ) -> SchemaScriptObstacle? {
@@ -225,9 +266,11 @@ struct SchemaScriptItems {
             guard engine == .postgres, identity.before != nil, identity.after != nil else { return .identity }
         }
         if engine == .sqlite, facts.contains(where: { $0.name == "collation" }) { return .tableOfFile }
-        guard let change, change.from.defaultValue != change.to.defaultValue,
-              let column = object.definition?.columns.first(where: { $0.name == name }) else { return nil }
+        guard let change, let column = object.definition?.columns.first(where: { $0.name == name }) else { return nil }
+        if change.from.type != change.to.type, hasUnsureType(column) { return .notRecorded }
+        guard change.from.defaultValue != change.to.defaultValue else { return nil }
         if isMasked(column.defaultValue) { return .password }
+        if hasUnsureDefault(column) { return .notRecorded }
         return source.sequence(of: column, in: object.key.name).map { .sequence($0.name) }
     }
 
@@ -282,7 +325,7 @@ struct SchemaScriptItems {
                 if engine == .sqlite, change.part == .unique || isWritten { refusal = .tableOfFile }
             case .foreignKey:
                 part = .foreignKey(change.relation ?? name)
-                let key = one.rules?.foreignKeys.first { Self.matches($0, change, old) }
+                let key = lookup.foreignKey(of: change, named: old, in: entry, .source)
                 if let key { refusal = obstacle(of: key) } else if change.kind != .added { refusal = .notRead(old) }
             }
             if change.kind == .added, hidesParts { refusal = .sourceHides }
@@ -308,14 +351,6 @@ struct SchemaScriptItems {
     /// With the names of constraints ignored, one is not found by its name.
     private func missing<T>(_ name: String?, _ value: T?) -> SchemaScriptObstacle? { name != nil && value == nil ? .notRead(name) : nil }
 
-    /// A key without a name, as on SQLite, is known by its columns and target.
-    static func matches(_ key: TableRules.ForeignKey, _ change: TableRuleChange, _ name: String?) -> Bool {
-        if let name { return key.name == name }
-        guard key.name == nil, change.kind != .added else { return false }
-        let columns = change.facts.first { $0.name == "columns" }?.before
-        if let columns { return columns == key.columns.joined(separator: ", ") }
-        return change.relation?.hasPrefix("(\(key.columns.joined(separator: ", "))) ->") == true
-    }
 
     private func obstacle(ofOptions one: [String], _ other: [String]) -> SchemaScriptObstacle? {
         let differing = Set(one).symmetricDifference(other).sorted()

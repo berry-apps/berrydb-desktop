@@ -10,7 +10,8 @@ public struct ForeignKeyConstraint: Sendable, Hashable {
     public struct Pair: Sendable, Hashable {
         public let column: String
         /// Nil when the server cannot say which column it is, as SQLite
-        /// cannot for a parent table that does not exist.
+        /// cannot for a key that names none when its parent table does not
+        /// exist. A column that such a key names is given as it is spelled.
         public let referencedColumn: String?
 
         public init(column: String, referencedColumn: String?) {

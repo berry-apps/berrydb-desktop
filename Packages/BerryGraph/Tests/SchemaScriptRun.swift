@@ -77,7 +77,7 @@ struct SchemaScriptRun {
             let ref = TableRef(database: key.database, name: key.name)
             designs[key] = try await TableDesign.load(ref, from: target.session.connection.introspector)
         }
-        let now = try await reader(target).read(named: builder.watched(by: chosen))
+        let now = try await reader(target).read(named: builder.reading(for: chosen))
         #expect(builder.isCurrent(now, for: chosen))
         let script = try #require(builder.script(for: chosen, read: designs))
         return Made(builder: builder, script: script)

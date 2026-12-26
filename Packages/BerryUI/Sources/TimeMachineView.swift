@@ -29,6 +29,7 @@ struct TimeMachineView: View {
     let onArrive: (Bool) -> Void
     /// When the schema differed from its baseline.
     let drifts: [SchemaDriftRecord]
+    let unchecked: SchemaBaseline.Unchecked?
     let openBaseline: (() -> Void)?
     let onClose: () -> Void
 
@@ -45,7 +46,7 @@ struct TimeMachineView: View {
         showStatement: @escaping (UUID) -> Void = { _ in },
         onShow: @escaping @MainActor (ToolScreens.SchemaHistory) -> Void = { _ in },
         target: ScreenTarget? = nil, onArrive: @escaping (Bool) -> Void = { _ in },
-        drifts: [SchemaDriftRecord] = [], openBaseline: (() -> Void)? = nil,
+        drifts: [SchemaDriftRecord] = [], unchecked: SchemaBaseline.Unchecked? = nil, openBaseline: (() -> Void)? = nil,
         onClose: @escaping () -> Void
     ) {
         self.schema = schema
@@ -58,6 +59,7 @@ struct TimeMachineView: View {
         self.target = target
         self.onArrive = onArrive
         self.drifts = drifts
+        self.unchecked = unchecked
         self.openBaseline = openBaseline
         self.onClose = onClose
         _model = State(initialValue: SchemaHistoryModel(
@@ -233,7 +235,7 @@ struct TimeMachineView: View {
                 Text(moment.at, format: .dateTime.year().month().day().hour().minute()).font(.caption2).foregroundStyle(.secondary)
             }
         } icon: {
-            Image(systemName: moment.kind == .began ? "pin.slash" : "pin").foregroundStyle(.secondary)
+            Image(systemName: SchemaBaselineText.symbol(moment)).foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
         .selectionDisabled()
@@ -242,7 +244,8 @@ struct TimeMachineView: View {
     private func markPicker(_ marks: [SchemaChangeRecord]) -> some View {
         List(selection: $model.selectedID) {
             // A drift is of the whole schema, not of one table.
-            ForEach(SchemaTimelineRow.all(model.shown.marks, model.shown.object == nil ? drifts : [])) { row in
+            let isWhole = model.shown.object == nil
+            ForEach(SchemaTimelineRow.all(model.shown.marks, isWhole ? drifts : [], isWhole ? unchecked : nil)) { row in
                 switch row {
                 case let .mark(mark): changeMark(mark, among: marks).tag(mark.id ?? 0)
                 case let .drift(moment): driftMoment(moment)

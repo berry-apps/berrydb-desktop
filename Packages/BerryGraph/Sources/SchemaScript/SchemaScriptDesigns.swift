@@ -41,6 +41,8 @@ struct SchemaScriptDesigns {
     private var parts: [UUID: Set<Item.ID>] = [:]
     private var ofTable: [UUID: Set<Item.ID>] = [:]
     private var tables: [TableRef: UUID] = [:]
+    /// Of both sides on SQL Server, in lower case.
+    private var takenNames: Set<String> = []
 
     private let builder: SchemaScriptBuilder
     private var engine: SchemaSnapshot.Engine { builder.engine }
@@ -49,6 +51,16 @@ struct SchemaScriptDesigns {
     /// - Parameter read: the tables of the target as they are now.
     init(_ builder: SchemaScriptBuilder, _ chosen: Set<Item.ID>, read: [SchemaObjectKey: TableDesign]) {
         self.builder = builder
+        if engine == .sqlserver {
+            for object in builder.comparison.entries.flatMap({ [$0.source, $0.target] }).compactMap({ $0 }) {
+                takenNames.insert(object.key.name.lowercased())
+                takenNames.formUnion((object.rules?.constraints ?? []).compactMap { $0.name?.lowercased() })
+                takenNames.formUnion((object.rules?.foreignKeys ?? []).compactMap { $0.name?.lowercased() })
+            }
+            for column in read.values.flatMap(\.columns) {
+                if let name = column.definition?.defaultConstraint { takenNames.insert(name.lowercased()) }
+            }
+        }
         let byObject = Dictionary(grouping: builder.items.filter { chosen.contains($0.id) }, by: \.id.object)
         for entry in builder.comparison.entries where !SchemaScriptLookup.isView(entry.id) {
             guard let items = byObject[entry.id] else { continue }
@@ -316,7 +328,7 @@ struct SchemaScriptDesigns {
             }
             if engine == .sqlserver, let value = new.defaultValue {
                 var definition = ColumnDefinition(name: name, type: new.type, isNullable: new.isNullable, defaultValue: value)
-                definition.defaultConstraint = "DF_\(one.key.name)_\(name)"
+                definition.defaultConstraint = defaultName(one.key.name, name)
                 new.definition = definition
             }
             table.columns.append(new)
@@ -390,11 +402,24 @@ struct SchemaScriptDesigns {
 
     /// The way back takes a default off by its name, so one that is made by
     /// the script gets a name that is known.
-    private func nameDefault(of column: inout ColumnDesign, in table: String) {
+    private mutating func nameDefault(of column: inout ColumnDesign, in table: String) {
         guard engine == .sqlserver, column.defaultValue != nil, let read = column.definition else { return }
         guard read.defaultConstraint == nil || read.isDefaultNamedByServer else { return }
-        column.definition?.defaultConstraint = "DF_\(table)_\(column.name)"
+        column.definition?.defaultConstraint = defaultName(table, column.name)
         column.definition?.isDefaultNamedByServer = false
+    }
+
+    /// A name of its own: a schema has each once, and it holds 128 characters
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/databases/database-identifiers).
+    private mutating func defaultName(_ table: String, _ column: String) -> String {
+        var number = 1
+        while true {
+            let end = number == 1 ? "" : "_\(number)"
+            var name = "DF_\(table)_\(column)"
+            while name.utf16.count + end.utf16.count > 128 { name.removeLast() }
+            if takenNames.insert((name + end).lowercased()).inserted { return name + end }
+            number += 1
+        }
     }
 
     private func setCollation(_ collation: String?, of column: inout ColumnDesign) {
@@ -478,34 +503,39 @@ struct SchemaScriptDesigns {
     }
 
     /// One that changed is removed and added, since no engine changes a key.
+    /// SQLite tells no name of a key and not whether it is deferred, which
+    /// only the text of the table has. With the id of the old one these stay.
     private mutating func applyForeignKey(_ item: Item, to table: inout TableDesign, _ one: SchemaSnapshot.Object) {
-        guard case .foreignKey(let relation) = item.id.part else { return }
-        let entry = builder.lookup.entries[item.id.object]
-        let change = entry?.rules.first { $0.part == .foreignKey && ($0.relation ?? $0.name ?? "") == relation }
-        guard let change else { return }
+        let lookup = builder.lookup
+        guard case .foreignKey(let relation) = item.id.part, let entry = lookup.entries[item.id.object],
+              let change = entry.rules.first(where: { $0.part == .foreignKey && ($0.relation ?? $0.name ?? "") == relation }) else { return }
+        var replaced: UUID?
         if item.id.action != .create {
-            let names = change.facts.first { $0.name == "columns" }?.after ?? Self.columns(of: relation)
+            let known = lookup.foreignKey(of: change, named: item.targetName, in: entry, .target)
             let place = table.foreignKeys.firstIndex { key in
-                if let name = item.targetName { return key.constraintName == name }
-                return key.pairs.map(\.column).joined(separator: ", ") == names
+                item.targetName.map { key.constraintName == $0 } ?? known.map { isSame(key, $0) } ?? false
             }
             guard let place else { return }
             let old = table.foreignKeys.remove(at: place)
+            if engine == .sqlite { replaced = old.id }
             parts[old.id, default: []].insert(item.id)
             own(.foreignKey(table.id, Self.name(old.constraintName, old.pairs)), item.id)
         }
-        guard item.id.action != .drop,
-              let key = one.rules?.foreignKeys.first(where: { SchemaScriptItems.matches($0, change, item.sourceName) }) else { return }
-        let new = builder.source.foreignKey(key, made: one.rules?.systemNames)
+        guard item.id.action != .drop, let key = lookup.foreignKey(of: change, named: item.sourceName, in: entry, .source) else { return }
+        var new = builder.source.foreignKey(key, made: one.rules?.systemNames)
+        if let replaced { new.id = replaced }
         table.foreignKeys.append(new)
         parts[new.id, default: []].insert(item.id)
         own(.foreignKey(table.id, Self.name(new.constraintName, new.pairs)), item.id)
     }
 
-    /// `(a, b) -> t (c, d)`
-    private static func columns(of relation: String) -> String {
-        guard let end = relation.range(of: ") ->") else { return relation }
-        return String(relation[..<end.lowerBound].dropFirst())
+    /// Whether both are one key of the target, which was read as a design and
+    /// as rules. The columns of the parent can be unknown.
+    private func isSame(_ design: ForeignKeyDesign, _ key: TableRules.ForeignKey) -> Bool {
+        let folded = builder.lookup.folded
+        guard design.pairs.map(\.column) == key.columns, folded(design.referencedTable) == folded(key.referencedTable ?? "") else { return false }
+        let columns = design.pairs.map(\.referencedColumn)
+        return columns.contains("") || key.referencedColumns.isEmpty || columns.map(folded) == key.referencedColumns.map(folded)
     }
 
     // MARK: - Order of new columns

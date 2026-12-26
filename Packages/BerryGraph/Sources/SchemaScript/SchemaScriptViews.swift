@@ -235,17 +235,8 @@ struct SchemaScriptViews {
         case .sqlite: return text
         case .sqlserver:
             // CREATE VIEW has to be alone in its batch, and a script is one.
-            return "EXEC sys.sp_executesql \(SQLQuoting.unicode("CREATE OR ALTER VIEW \(name)\(body(of: text))"))"
+            let statement = ViewStatement(text)?.text(head: "CREATE OR ALTER VIEW \(name)") ?? text
+            return "EXEC sys.sp_executesql \(SQLQuoting.unicode(statement))"
         }
-    }
-
-    /// What follows the name in the CREATE VIEW statement of SQL Server.
-    private static func body(of text: String) -> String {
-        let tokens = CatalogToken.all(in: text)
-        guard let view = tokens.firstIndex(where: { $0.isWord("VIEW") }) else { return text }
-        var place = tokens[(view + 1)...].firstIndex { $0.kind != .comment } ?? tokens.endIndex
-        while place + 2 < tokens.endIndex, tokens[place + 1].text == "." { place += 2 }
-        guard place + 1 < tokens.endIndex else { return "" }
-        return " " + tokens[(place + 1)...].sourceText
     }
 }

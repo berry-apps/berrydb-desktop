@@ -268,14 +268,14 @@ struct SSHStatusDetail: View {
 
     /// One block for each server, as it is copied.
     static func text(_ servers: [SSHServerAlgorithms]) -> String {
-        servers.map { server in
-            [
-                server.server,
-                L("Key exchange:") + " " + server.keyExchange,
-                L("Cipher:") + " " + server.cipher,
-                L("Host key:") + " " + server.hostKeyType,
-            ].joined(separator: "\n")
-        }.joined(separator: "\n\n")
+        let blocks: [String] = servers.map { server in
+            let exchange: String = L("Key exchange:"), cipher: String = L("Cipher:"), key: String = L("Host key:")
+            let lines: [String] = [
+                server.server, "\(exchange) \(server.keyExchange)", "\(cipher) \(server.cipher)", "\(key) \(server.hostKeyType)",
+            ]
+            return lines.joined(separator: "\n")
+        }
+        return blocks.joined(separator: "\n\n")
     }
 
     var body: some View {

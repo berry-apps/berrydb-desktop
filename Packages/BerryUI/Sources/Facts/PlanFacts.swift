@@ -118,7 +118,8 @@ extension TabFacts {
         @MainActor func given(_ text: String) -> String { name(names.contains(text) ? text : statements.masked(text)) }
         let found = step.object.map { names.contains($0.name) ? $0.name : "" } ?? ""
         return Entry(.step, title(step.nativeName) + " " + found) {
-            var head = "Step \(step.id + 1)" + (step.parent.map { ", below step \($0 + 1)" } ?? "") + ": " + title(step.nativeName)
+            let below: String = step.parent.map { ", below step \($0 + 1)" } ?? ""
+            var head = "Step \(step.id + 1)\(below): \(title(step.nativeName))"
             if let object = step.object {
                 head += " on " + (object.kind == .table ? name(object.schema, object.name) : given(object.name))
                 if object.planName != object.name { head += " as \(given(object.planName))" }

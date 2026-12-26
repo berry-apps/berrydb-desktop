@@ -12,7 +12,7 @@ extension SchemaScript {
         of statements: [Statement], header: [String] = [], isMigration: Bool = false, comments: (Statement) -> [String] = { _ in [] }
     ) -> String {
         guard !statements.isEmpty, !isMigration || migrationObstacle == nil else { return "" }
-        let frame = Frame(engine, statements, isMigration: isMigration)
+        let frame = Frame(engine, statements, isMigration: isMigration, changesMode: changesSessionMode(in: statements))
         var parts = header.isEmpty ? [] : [Self.commented(header)]
         if !frame.first.isEmpty { parts.append(frame.first.joined(separator: "\n")) }
         for statement in statements where !frame.moved.contains(statement.id) {
@@ -21,6 +21,16 @@ extension SchemaScript {
         }
         if !frame.last.isEmpty { parts.append(frame.last.joined(separator: "\n")) }
         return parts.joined(separator: "\n\n") + "\n"
+    }
+
+    /// Whether a text of `statements` changes the `sql_mode` of its session,
+    /// and gives it back at its end.
+    ///
+    /// No quoted text with a backslash means the same with and without
+    /// NO_BACKSLASH_ESCAPES, and COMMENT takes nothing else
+    /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sqlmode_no_backslash_escapes).
+    public func changesSessionMode(in statements: [Statement]) -> Bool {
+        engine.readsBackslashes && statements.contains { $0.sql.contains("\\") }
     }
 
     /// Every line of a text is a comment of its own, whatever breaks a name
@@ -43,16 +53,16 @@ extension SchemaScript {
         /// The statements that are in `first`.
         var moved: Set<Int> = []
 
-        init(_ engine: SchemaSnapshot.Engine, _ statements: [Statement], isMigration: Bool) {
-            // No quoted text with a backslash means the same with and without
-            // NO_BACKSLASH_ESCAPES, and COMMENT takes nothing else
-            // (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sqlmode_no_backslash_escapes).
-            if engine.readsBackslashes, statements.contains(where: { $0.sql.contains("\\") }) {
+        init(_ engine: SchemaSnapshot.Engine, _ statements: [Statement], isMigration: Bool, changesMode: Bool) {
+            if changesMode {
+                // A run that stopped in between leaves the changed mode behind
+                // and the variable with the one from before, which the next run
+                // in the session has to keep.
                 first = [
-                    "SET @berrydb_sql_mode = @@SESSION.sql_mode;",
+                    "SET @berrydb_sql_mode = COALESCE(@berrydb_sql_mode, @@SESSION.sql_mode);",
                     "SET SESSION sql_mode = REPLACE(@@SESSION.sql_mode, 'NO_BACKSLASH_ESCAPES', '');",
                 ]
-                last = ["SET SESSION sql_mode = @berrydb_sql_mode;"]
+                last = ["SET SESSION sql_mode = @berrydb_sql_mode;", "SET @berrydb_sql_mode = NULL;"]
             }
             guard !isMigration else { return }
             switch engine {

@@ -155,13 +155,27 @@ struct RecordedSchemaServerTests {
             }
             return try #require(try store.schemaGraphState(profileID: profile)?.lastCheckedAt)
         }
-        func now() async throws -> SchemaSnapshot {
+        func reader(readsListed: Bool) async throws -> SchemaSnapshotReader {
             let introspector = try #require(session.connection.introspector as? any TableRulesReading)
             let facts = try await #require(introspector as? any CatalogFactsReading).catalogFacts(scope: .schemas([Self.schema]))
             let version = try #require(facts.version)
             let engine = try #require(SchemaSnapshot.Engine(driver: driver, version: version))
-            return try await SchemaSnapshotReader(introspector: introspector, engine: engine, version: version, readsListed: true)
-                .read(schemas: [Self.schema])
+            return SchemaSnapshotReader(introspector: introspector, engine: engine, version: version, readsListed: readsListed)
+        }
+        func now() async throws -> SchemaSnapshot { try await reader(readsListed: true).read(schemas: [Self.schema]) }
+        /// The script that brings nothing but removals, and whether the
+        /// server, which nobody changed, is taken for what was compared.
+        func script(from source: SchemaSnapshot) async throws -> (script: SchemaScript?, isCurrent: Bool) {
+            let target = try await now()
+            let builder = SchemaScriptBuilder(
+                comparison: try SchemaComparison(source: source, target: target), source: source, target: target, driver: driver,
+                dialect: session.dialect
+            )
+            let all = Set(builder.items.map(\.id))
+            // As before a script is written, which needs no form of the history.
+            let found = try await reader(readsListed: false).read(named: builder.watched(by: all))
+            #expect(!all.isEmpty && !found.isEmpty)
+            return (builder.script(for: all, read: [:]), builder.isCurrent(found, for: all))
         }
         func past(_ date: Date) throws -> SchemaSnapshot {
             try RecordedSchemaReader(store: store).read(profileID: profile, driver: driver, at: date, schemas: [Self.schema])
@@ -206,6 +220,20 @@ struct RecordedSchemaServerTests {
                 #expect(changed.first?.definition?.columnsAdded == ["note"] && changed.first?.definition?.columnsRemoved == [])
                 #expect(changed.first?.rules.isEmpty == true, "\(changed.first?.rules ?? [])")
             }
+            let recorded = try past(first)
+            let changes = try await script(from: recorded)
+            #expect(changes.isCurrent)
+            // Without anything in it every table and view is looked at again.
+            var empty = SchemaSnapshot(
+                engine: recorded.engine, version: recorded.version, readAt: recorded.readAt, schemas: recorded.schemas, objects: [],
+                facts: recorded.facts
+            )
+            (empty.origin, empty.limitedTo) = (.history, recorded.limitedTo)
+            let removal = try await script(from: empty)
+            #expect(removal.isCurrent)
+            // The history of SQL Server has no length.
+            let back = removal.script?.wayBack.map(\.sql) ?? []
+            #expect(back.contains { $0.contains("(20)") }, "\(back)")
         } catch {
             Issue.record(error)
         }

@@ -34,12 +34,16 @@ public struct SchemaScriptBuilder: Sendable {
         comparison: SchemaComparison, source: SchemaSnapshot, target: SchemaSnapshot, ignored: Set<SchemaComparison.Ignorable> = [],
         driver: DriverID, dialect: any SQLDialect
     ) {
+        let comparison = comparison.withWhole(target)
         self.comparison = comparison
         self.driver = driver
         engine = target.engine
-        // The catalog doubles a backslash in a default, a check and a view
-        // whatever the sql_mode is, so the script is written in that form
-        // alone, and sets the mode itself.
+        // The server prints a text inside an expression with a backslash in
+        // front of each backslash and quote, whatever the sql_mode is
+        // (`Item_string::print` in
+        // https://github.com/mysql/mysql-server/blob/mysql-8.4.3/sql/item.cc
+        // and https://github.com/MariaDB/server/blob/11.8/sql/item.cc), so
+        // the script is written in that form alone and sets the mode itself.
         let dialect = target.engine.readsBackslashes ? dialect.adjustedForQuotingSettings(.text("")) : dialect
         self.dialect = dialect
         self.source = SchemaScriptSpelling(
@@ -51,7 +55,7 @@ public struct SchemaScriptBuilder: Sendable {
         let reader = SchemaScriptItems(
             lookup: lookup, engine: engine, source: self.source,
             hidesObjects: source.engine.hidesObjectsWithoutRights && source.facts?.seesEverything != true,
-            covered: (source: source.limitedTo, target: target.limitedTo), ignored: ignored
+            covered: (source: source.limitedTo, target: target.limitedTo), ignored: ignored, isPast: source.origin == .history
         )
         let items = reader.items()
         let known = Set(items.map(\.id))
@@ -112,16 +116,42 @@ public struct SchemaScriptBuilder: Sendable {
         return names.union(lookup.views(using: names).map(\.key)).union(new)
     }
 
+    /// The names to read for `isCurrent`, or nil for every table and view.
+    public func reading(for chosen: Set<Item.ID>) -> Set<SchemaObjectKey>? {
+        tablesWithRows(removedBy: chosen).isEmpty ? watched(by: chosen) : nil
+    }
+
+    /// The tables that go although a key of another table can refer to them.
+    /// SQLite then deletes the rows of that table or sets them to NULL, as the
+    /// key says (https://www.sqlite.org/foreignkeys.html#fk_schemacommands).
+    /// The other engines refuse the statement.
+    private func tablesWithRows(removedBy chosen: Set<Item.ID>) -> [SchemaObjectKey] {
+        guard engine == .sqlite else { return [] }
+        let removed = Set(chosen.filter { $0.part == .object && $0.action == .drop }.map(\.object))
+        return comparison.entries.filter { removed.contains($0.id) }.compactMap { $0.target?.key }.filter { !SchemaScriptLookup.isView($0) }
+    }
+
     /// Whether the target still is what it was when it was compared.
-    /// - Parameter objects: what has a name of `watched(by:)` now.
+    /// - Parameter objects: what has a name of `reading(for:)` now.
     public func isCurrent(_ objects: [SchemaSnapshot.Object], for chosen: Set<Item.ID>) -> Bool {
         let names = watched(by: chosen)
-        let compared = comparison.entries.compactMap(\.target).filter { names.contains($0.key) }
-        return Self.byKey(compared) == Self.byKey(objects)
+        let removed = tablesWithRows(removedBy: chosen)
+        func canRefer(_ object: SchemaSnapshot.Object) -> Bool {
+            guard !removed.isEmpty, !SchemaScriptLookup.isView(object.key) else { return false }
+            guard let keys = object.rules?.foreignKeys else { return true }
+            return keys.contains { key in removed.contains { lookup.refers(key, of: object, to: $0) } }
+        }
+        let compared = comparison.entries.compactMap(\.target).filter { names.contains($0.key) || canRefer($0) }
+        guard !removed.isEmpty else { return Self.byKey(compared) == Self.byKey(objects) }
+        let places = Set(names.map { SchemaScriptLookup.Name(schema: $0.database, name: $0.name) })
+        let found = objects.filter { object in
+            places.contains(SchemaScriptLookup.Name(schema: object.key.database, name: object.key.name)) || canRefer(object)
+        }
+        return Self.byKey(compared) == Self.byKey(found)
     }
 
     private static func byKey(_ objects: [SchemaSnapshot.Object]) -> [SchemaObjectKey: SchemaSnapshot.Object] {
-        Dictionary(objects.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        Dictionary(objects.map { ($0.key, $0.withoutViewHead) }, uniquingKeysWith: { first, _ in first })
     }
 }
 
@@ -170,6 +200,25 @@ struct SchemaScriptLookup: Sendable {
     func refers(_ key: TableRules.ForeignKey, of object: SchemaSnapshot.Object, to table: SchemaObjectKey) -> Bool {
         guard let name = key.referencedTable, folded(name) == folded(table.name) else { return false }
         return key.referencedSchema ?? object.key.database == table.database
+    }
+
+    /// The foreign keys of one side, each with what the comparison calls it:
+    /// its columns and what it refers to, under the names of the source. A key
+    /// of SQLite has no other name, and two can have the same columns.
+    func foreignKeys(of entry: SchemaComparison.Entry, _ side: SchemaComparison.Side) -> [(key: TableRules.ForeignKey, relation: String)] {
+        let compared = comparison.spelling.rules(entry.source, entry.target)
+        let spelled = (side == .source ? compared.source : compared.target)?.foreignKeys ?? []
+        return zip(entry.object(side)?.rules?.foreignKeys ?? [], spelled).map { (key: $0, relation: TableRuleChange.relation(of: $1)) }
+    }
+
+    /// The key of one side that `change` is about.
+    ///
+    /// - Parameter name: its name on that side.
+    func foreignKey(
+        of change: TableRuleChange, named name: String?, in entry: SchemaComparison.Entry, _ side: SchemaComparison.Side
+    ) -> TableRules.ForeignKey? {
+        if let name { return entry.object(side)?.rules?.foreignKeys.first { $0.name == name } }
+        return foreignKeys(of: entry, side).first { $0.key.name == nil && $0.relation == change.relation }?.key
     }
 
     static func isView(_ key: SchemaObjectKey) -> Bool { key.kind == SchemaObjectKind.view.rawValue }

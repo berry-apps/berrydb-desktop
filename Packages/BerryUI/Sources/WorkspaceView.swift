@@ -2832,7 +2832,8 @@ public struct WorkspaceView: View {
                 showStatement: { viewModel.openHistory(at: $0) },
                 onShow: { viewModel.toolScreens.history = $0 },
                 target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
-                drifts: viewModel.schemaDrifts, openBaseline: { viewModel.openTool(.schemaBaseline) },
+                drifts: viewModel.schemaDrifts, unchecked: viewModel.pinnedSchema?.check?.unchecked,
+                openBaseline: { viewModel.openTool(.schemaBaseline) },
                 onClose: close
             )
             .task { await viewModel.reloadSchemaStatus() }

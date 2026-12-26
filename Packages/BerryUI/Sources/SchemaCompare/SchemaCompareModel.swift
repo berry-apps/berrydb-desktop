@@ -168,7 +168,7 @@ final class SchemaCompareModel {
     @ObservationIgnored private let read: Read
     @ObservationIgnored private let storage: Storage
     /// Told after a person chose what to ignore.
-    @ObservationIgnored private let onIgnoring: @MainActor (Set<SchemaComparison.Ignorable>) -> Void
+    @ObservationIgnored private let onIgnoring: @MainActor (SchemaComparison.Ignorable, Bool) -> Void
     /// What else than a server a side can be, and saving one as a file.
     let sources: SchemaSideSources
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -187,7 +187,7 @@ final class SchemaCompareModel {
         source: UUID?, profiles: @escaping @MainActor () -> [ConnectionProfile],
         storedSchemas: @escaping @MainActor (UUID) async -> [String], storage: Storage = Storage(),
         sources: SchemaSideSources = SchemaSideSources(), ignored: Set<SchemaComparison.Ignorable> = [],
-        onIgnoring: @escaping @MainActor (Set<SchemaComparison.Ignorable>) -> Void = { _ in }, read: @escaping Read
+        onIgnoring: @escaping @MainActor (SchemaComparison.Ignorable, Bool) -> Void = { _, _ in }, read: @escaping Read
     ) {
         self.source = Choice(profileID: source)
         target = Choice()
@@ -406,9 +406,12 @@ final class SchemaCompareModel {
     func setIgnored(_ difference: SchemaComparison.Ignorable, _ isIgnored: Bool) {
         if isIgnored { ignored.insert(difference) } else { ignored.remove(difference) }
         keepDecisions()
-        onIgnoring(ignored)
+        onIgnoring(difference, isIgnored)
         workOutAgain()
     }
+
+    /// Takes what was chosen elsewhere, for the comparison that is made next.
+    func take(ignored differences: Set<SchemaComparison.Ignorable>) { ignored = differences }
 
     func answer(_ rename: SchemaComparison.Rename, isRename: Bool) {
         if isRename { renames.insert(rename) } else { declined.insert(rename) }

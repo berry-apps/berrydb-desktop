@@ -65,10 +65,8 @@ extension SchemaScriptItems {
             let check = rules?.constraints.first { $0.kind == .check && $0.name == item.sourceName }
             return made(columns(in: check?.definition, of: entry), of: entry)
         case .foreignKey(let relation):
-            let key = rules?.foreignKeys.first { key in
-                item.sourceName.map { $0 == key.name } ?? relation.hasPrefix("(\(key.columns.joined(separator: ", "))) ->")
-            }
-            guard let key else { return [] }
+            let change = entry.rules.first { $0.part == .foreignKey && ($0.relation ?? $0.name ?? "") == relation }
+            guard let change, let key = lookup.foreignKey(of: change, named: item.sourceName, in: entry, .source) else { return [] }
             return made(key.columns, of: entry).union(target(of: key, from: entry))
         case .tableName, .columnName, .columnOrder, .exclusion, .options: return []
         }
@@ -156,10 +154,9 @@ extension SchemaScriptItems {
 
     func items(about key: TableRules.ForeignKey, of entry: Entry) -> Set<Item.ID> {
         let changes = entry.rules.filter { $0.part == .foreignKey && $0.kind != .removed }
-        let own = changes.filter { change in
-            if let name = key.name { return change.name == name }
-            return change.relation?.hasPrefix("(\(key.columns.joined(separator: ", "))) ->") == true
-        }
+        guard !changes.isEmpty else { return [] }
+        let relation = key.name == nil ? lookup.foreignKeys(of: entry, .target).first { $0.key == key }?.relation : nil
+        let own = changes.filter { change in key.name.map { change.name == $0 } ?? (relation != nil && change.relation == relation) }
         return Set(own.map { change in
             Item.ID(object: entry.id, part: .foreignKey(change.relation ?? change.name ?? ""), action: change.kind == .added ? .drop : .change)
         })

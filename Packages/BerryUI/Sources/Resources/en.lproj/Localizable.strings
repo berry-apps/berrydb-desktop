@@ -4961,6 +4961,8 @@
 "The way back is not complete: BerryDB has no statement for a part of it." = "The way back is not complete: BerryDB has no statement for a part of it.";
 "These columns stand elsewhere in the source and come last in the target: %@" = "These columns stand elsewhere in the source and come last in the target: %@";
 "Run it with a client that stops at the first error, as sqlite3 -bail does." = "Run it with a client that stops at the first error, as sqlite3 -bail does.";
+"On the way back PostgreSQL refuses to turn text into another type until a conversion is added by hand." = "On the way back PostgreSQL refuses to turn text into another type until a conversion is added by hand.";
+"The script changes sql_mode for its session and sets it back at the end. If it stops before that, run its last two lines or close the connection." = "The script changes sql_mode for its session and sets it back at the end. If it stops before that, run its last two lines or close the connection.";
 "Source: %@" = "Source: %@";
 "Target read at %@, %@" = "Target read at %@, %@";
 "Not in this script: %@" = "Not in this script: %@";
@@ -5121,5 +5123,8 @@
 "Count It Again" = "Count It Again";
 "Accept as Intended" = "Accept as Intended";
 "Not checked: this account does not see everything, so this can still be as in the baseline." = "Not checked: this account does not see everything, so this can still be as in the baseline.";
+"Tables and views not checked: %lld" = "Tables and views not checked: %lld";
+"Not checked: only a part of this can be seen at present, and that is as it was accepted." = "Not checked: only a part of this can be seen at present, and that is as it was accepted.";
+"Tables and views that changed since they were listed, or are compared in another way by now: %lld. The list shows how they differ at present." = "Tables and views that changed since they were listed, or are compared in another way by now: %lld. The list shows how they differ at present.";
 "Leaves this difference out of the count until the object changes once more" = "Leaves this difference out of the count until the object changes once more";
 "Opens the comparison with the baseline" = "Opens the comparison with the baseline";

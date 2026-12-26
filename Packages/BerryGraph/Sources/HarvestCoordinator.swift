@@ -268,6 +268,15 @@ public actor HarvestCoordinator {
         await withCheckedContinuation { idleWaiters[profileID, default: []].append($0) }
     }
 
+    /// Reads the store while no pass of the profile writes to it, neither one
+    /// of this coordinator nor one of another that shares its gate.
+    public func betweenPasses<T: Sendable>(of profileID: UUID, _ read: @escaping @Sendable () throws -> T) async throws -> T {
+        try await passGate.enter(profileID: profileID)
+        let result = await Task.detached(priority: .userInitiated) { Result { try read() } }.value
+        await passGate.leave(profileID: profileID)
+        return try result.get()
+    }
+
     private func resumeIdleWaiters(of profileID: UUID) {
         guard profiles[profileID]?.running == nil, profiles[profileID]?.queued == nil else { return }
         for waiter in idleWaiters.removeValue(forKey: profileID) ?? [] { waiter.resume() }

@@ -14,23 +14,29 @@ extension WorkspaceViewModel {
     }
 
     /// Reads what is stored about the baseline of the open connection, which
-    /// is little: neither the copy nor the recorded schema.
-    func reloadSchemaBaseline() async {
+    /// is little: neither the copy nor the recorded schema. What was shown
+    /// stays when the store does not answer, and the error is returned.
+    @discardableResult
+    func reloadSchemaBaseline() async -> (any Error)? {
         guard let store, let profileID = session?.profileID, activeProfileID == profileID else {
             (pinnedSchema, isBaselineUnreadable, schemaDrifts) = (nil, false, [])
-            return
+            return nil
         }
-        typealias Found = (baseline: Result<SchemaBaseline?, any Error>, drifts: [SchemaDriftRecord])
+        typealias Found = (baseline: Result<SchemaBaseline?, any Error>, drifts: [SchemaDriftRecord]?)
         let found = await Task.detached(priority: .userInitiated) { () -> Found in
             let baselines = SchemaBaselines(store: store)
             let drifts = try? baselines.drifts(of: profileID)
-            return (baseline: Result { try baselines.baseline(of: profileID) }, drifts: drifts ?? [])
+            return (baseline: Result { try baselines.baseline(of: profileID) }, drifts: drifts)
         }.value
-        guard activeProfileID == profileID else { return }
-        schemaDrifts = found.drifts
+        guard activeProfileID == profileID else { return nil }
+        if let drifts = found.drifts { schemaDrifts = drifts }
         switch found.baseline {
-        case let .success(baseline): (pinnedSchema, isBaselineUnreadable) = (baseline, false)
-        case .failure: (pinnedSchema, isBaselineUnreadable) = (nil, true)
+        case let .success(baseline):
+            (pinnedSchema, isBaselineUnreadable) = (baseline, false)
+            return nil
+        case let .failure(error):
+            if case SchemaBaselines.Refusal.unreadable = error { (pinnedSchema, isBaselineUnreadable) = (nil, true) }
+            return error
         }
     }
 
@@ -53,8 +59,7 @@ extension WorkspaceViewModel {
         work.manual = { [weak self] in self?.manualBaseline }
         work.version = { [weak self] in [self?.schemaStatus.revision ?? 0, self?.rulesRevision ?? 0] }
         work.load = { [weak self] in
-            await self?.reloadSchemaBaseline()
-            if self?.isBaselineUnreadable == true { throw SchemaBaselines.Refusal.unreadable }
+            if let failure = await self?.reloadSchemaBaseline() { throw failure }
             return self?.pinnedSchema
         }
         work.copy = { baseline in
@@ -114,7 +119,10 @@ extension WorkspaceViewModel {
         switch origin {
         case .now where isRecorded:
             await readRecordedSchema(of: id)
-            snapshot = try await Self.away { try baselines.recordedWhole(id) }
+            guard let harvestCoordinator else { throw CancellationError() }
+            // Another window can have begun a pass, which writes the schema
+            // step by step.
+            snapshot = try await harvestCoordinator.betweenPasses(of: id) { try baselines.recordedWhole(id) }
             source = .now
         case .now:
             snapshot = try await presentSchema(of: profile)

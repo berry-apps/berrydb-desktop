@@ -74,10 +74,10 @@ struct SchemaSidesReader: Sendable {
         return snapshots
     }
 
-    /// Reads some tables and views of one side once more, as they are now, and
-    /// the design of those of `tables`. The designs come first: when the
-    /// objects are then what they were, so is each design.
-    func readAgain(_ side: Side, watched: Set<SchemaObjectKey>, tables: [SchemaObjectKey]) async throws -> SchemaScriptTarget {
+    /// Reads some tables and views of one side once more, or all with nil, as
+    /// they are now, and the design of those of `tables`. The designs come
+    /// first: when the objects are then what they were, so is each design.
+    func readAgain(_ side: Side, watched: Set<SchemaObjectKey>?, tables: [SchemaObjectKey]) async throws -> SchemaScriptTarget {
         let own = OwnSessions()
         var isDone = false
         defer { close(own, isCut: !isDone, holding: side.tokens) }

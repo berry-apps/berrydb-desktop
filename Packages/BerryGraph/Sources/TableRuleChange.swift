@@ -128,7 +128,11 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         return TableRuleChange(part: part, kind: kind, name: name, relation: relation, facts: facts)
     }
 
-    private var isChange: Bool { kind != .changed || facts.contains { $0.isUnreadable != true } }
+    /// False when all that differs is what the server did not give.
+    var isChange: Bool { kind != .changed || facts.contains { $0.isUnreadable != true } }
+
+    /// What `relation` says of a key: `(a, b) -> t (c, d)`.
+    static func relation(of key: TableRules.ForeignKey) -> String { Item.relation(of: key) }
 
     /// Whether it is a foreign key that joins other columns than before.
     var isAnotherKey: Bool {
@@ -193,9 +197,13 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         }
     }
 
-    /// A query that is written with other spaces or line breaks is the same.
+    /// A query that is written with other spaces or line breaks is the same,
+    /// and so is one whose view was made by another form of the statement.
     private static func compareQueries(_ old: TableRules, _ new: TableRules, readsBackslashes: Bool) -> [TableRuleChange] {
-        func words(_ query: String) -> [String] { CatalogToken.all(in: query, readsBackslashes: readsBackslashes).map(\.text) }
+        func words(_ query: String) -> [String] {
+            let tokens = CatalogToken.all(in: query, readsBackslashes: readsBackslashes)
+            return ViewStatement(tokens).map { $0.comments + $0.body.map(\.text) } ?? tokens.map(\.text)
+        }
         guard let before = old.viewText else { return [] }
         if let after = new.viewText {
             guard words(before) != words(after) else { return [] }
@@ -256,15 +264,21 @@ private struct Item {
     init(_ key: TableRules.ForeignKey) {
         part = .foreignKey
         name = key.name
-        let target = key.referencedTable.map { table in
-            "\(key.referencedSchema.map { "\($0)." } ?? "")\(table) (\(Self.list(key.referencedColumns)))"
-        }
-        shape = "(\(Self.list(key.columns))) -> \(target ?? "?")"
+        let target = Self.target(of: key)
+        shape = Self.relation(of: key)
         relation = shape
         facts = [("columns", Self.list(key.columns)), ("references", target), ("on_delete", key.onDelete), ("on_update", key.onUpdate)]
         facts += Self.state(isEnforced: key.isEnforced, isValidated: key.isValidated)
         unknown = Self.unknown(["references", "on_delete", "on_update"], in: facts)
     }
+
+    private static func target(of key: TableRules.ForeignKey) -> String? {
+        key.referencedTable.map { table in
+            "\(key.referencedSchema.map { "\($0)." } ?? "")\(table) (\(list(key.referencedColumns)))"
+        }
+    }
+
+    static func relation(of key: TableRules.ForeignKey) -> String { "(\(list(key.columns))) -> \(target(of: key) ?? "?")" }
 
     init(_ index: TableRules.Index, validity: Bool) {
         part = .index

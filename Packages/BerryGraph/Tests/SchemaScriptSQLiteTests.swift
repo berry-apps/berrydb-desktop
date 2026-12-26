@@ -50,6 +50,53 @@ struct SchemaScriptSQLiteTests {
         try await run(source, target) { try await $0.thereAndBack() }
     }
 
+    @Test("Case 13: a key with another rule keeps its name and that it is deferred") func aDeferredKey() async throws {
+        func orders(_ rule: String) -> String {
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, buyer INTEGER CONSTRAINT of_buyer REFERENCES buyer (id)\(rule) DEFERRABLE INITIALLY DEFERRED)"
+        }
+        let buyer = "CREATE TABLE buyer (id INTEGER PRIMARY KEY)"
+        try await run([buyer, orders(" ON DELETE CASCADE")], [buyer, orders("")]) { run in
+            try await SchemaScriptRun.exec(try await run.script { $0.usual }.script.statements.map(\.sql), on: run.target.session)
+            let read = try await SchemaScriptRun.value("SELECT sql FROM sqlite_schema WHERE name = 'orders'", on: run.target.session)
+            let text = try #require(read)
+            #expect(text.contains("of_buyer") && text.contains("ON DELETE CASCADE") && text.contains("DEFERRABLE INITIALLY DEFERRED"), "\(text)")
+        }
+    }
+
+    private static let pairsOfKeys: [([String], [String])] = [
+        (["b (id)"], ["a (id) ON DELETE CASCADE", "b (id)"]), (["b (id)"], ["A ON DELETE CASCADE", "b (id)"]),
+        (["a (id)"], ["a (id)", "b (id)"]), (["a (id) ON DELETE CASCADE", "b (id)"], ["b (id)"]), (["a (id)", "b (id)"], ["a (id)"]),
+        (["a (id) ON DELETE CASCADE", "b (id)"], ["b (id)", "a (id)"]), (["a (id)", "b (id) ON DELETE CASCADE"], ["b (id)", "a (id)"]),
+    ]
+
+    /// SQLite lists the last key of a table first and gives no names.
+    @Test("Case 13: of two keys on one column the right one is changed", arguments: pairsOfKeys)
+    func twoKeysOnOneColumn(source: [String], target: [String]) async throws {
+        func tables(_ parents: [String]) -> [String] {
+            let keys = parents.map { "FOREIGN KEY (x) REFERENCES \($0)" }
+            let parts = ["id INTEGER PRIMARY KEY", "x INTEGER"] + keys
+            return ["CREATE TABLE a (id INTEGER PRIMARY KEY)", "CREATE TABLE b (id INTEGER PRIMARY KEY)", "CREATE TABLE t (\(parts.joined(separator: ", ")))"]
+        }
+        try await run(tables(source), tables(target)) { try await $0.thereAndBack() }
+    }
+
+    @Test("Case 9: a new table with a key to one that is removed makes the script outdated") func aNewKeyToARemovedTable() async throws {
+        let orders = "CREATE TABLE orders (id INTEGER PRIMARY KEY)"
+        try await run([orders], [orders, "CREATE TABLE legacy (id INTEGER PRIMARY KEY)"]) { run in
+            let made = try await run.script { Set($0.items.map(\.id)) }
+            let chosen = Set(made.builder.items.map(\.id))
+            #expect(made.builder.reading(for: chosen) == nil && made.builder.reading(for: [])?.isEmpty == true)
+            try await SchemaScriptRun.exec(["CREATE TABLE other (id INTEGER PRIMARY KEY)"], on: run.target.session)
+            let beside = try await run.snapshot(run.target).objects
+            #expect(made.builder.isCurrent(beside, for: chosen))
+            try await SchemaScriptRun.exec(
+                ["CREATE TABLE child (id INTEGER PRIMARY KEY, l INTEGER REFERENCES Legacy (id) ON DELETE CASCADE)"], on: run.target.session
+            )
+            let now = try await run.snapshot(run.target).objects
+            #expect(!made.builder.isCurrent(now, for: chosen))
+        }
+    }
+
     @Test("Case 13: tables that go come back empty") func removedTables() async throws {
         let target = [
             "CREATE TABLE orders (id INTEGER PRIMARY KEY)", "CREATE TABLE legacy (id INTEGER PRIMARY KEY, name TEXT)",
@@ -96,13 +143,18 @@ struct SchemaScriptSQLiteTests {
     }
 
     @Test("Case 6: a table that a key still refers to stays") func aTableStillReferredTo() async throws {
-        let orders = "CREATE TABLE orders (id INTEGER PRIMARY KEY, legacy INTEGER REFERENCES Legacy (id) ON DELETE CASCADE)"
-        try await run([orders], ["CREATE TABLE legacy (id INTEGER PRIMARY KEY)", orders]) { run in
-            let made = try await run.script { Set($0.items.map(\.id)) }
-            #expect(Array(made.script.left.values) == [.stillReferenced("orders")], "\(made.script.left)")
+        func orders(_ column: String) -> String {
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, legacy INTEGER REFERENCES Legacy\(column) ON DELETE CASCADE)"
+        }
+        for column in [" (id)", ""] {
+            try await run([orders(column)], ["CREATE TABLE legacy (id INTEGER PRIMARY KEY)", orders(column)]) { run in
+                let made = try await run.script { Set($0.items.map(\.id)) }
+                #expect(Array(made.script.left.values) == [.stillReferenced("orders")], "\(made.script.left)")
+            }
         }
         // Without the key in the source, the key goes first.
-        try await run(["CREATE TABLE orders (id INTEGER PRIMARY KEY, legacy INTEGER)"], ["CREATE TABLE legacy (id INTEGER PRIMARY KEY)", orders]) { run in
+        let target = ["CREATE TABLE legacy (id INTEGER PRIMARY KEY)", orders(" (id)")]
+        try await run(["CREATE TABLE orders (id INTEGER PRIMARY KEY, legacy INTEGER)"], target) { run in
             let builder = try await run.script { Set($0.items.map(\.id)) }.builder
             let removal = try #require(builder.unasked.first)
             #expect(removal.needs.count == 1)

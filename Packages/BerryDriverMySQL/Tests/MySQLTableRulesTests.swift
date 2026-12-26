@@ -43,6 +43,19 @@ struct MySQLColumnRulesTests {
         #expect(MySQLIntrospector.exactDefault(nil, type: type, extra: extra, version: "8.4.11") == nil)
     }
 
+    /// The first text is what `information_schema` of MySQL 8 has, the second
+    /// what SHOW CREATE TABLE writes and the server reads back.
+    @Test(arguments: [
+        (#"regexp_like(`code`,_utf8mb4\'^\\\\d+$\')"#, #"regexp_like(`code`,_utf8mb4'^\\d+$')"#),
+        (#"(`name` <> _utf8mb4\'it\\\'s\')"#, #"(`name` <> _utf8mb4'it\'s')"#),
+        (#"concat(`a`,_utf8mb4\'\\\\\\n\')"#, #"concat(`a`,_utf8mb4'\\\n')"#),
+        (#"(`a` + 1)"#, "(`a` + 1)"), (#"\n\r\0\Z"#, "\n\r\0\u{1A}"), (#"\x\"#, #"\x\"#),
+    ])
+    func anExpressionIsReadWithoutTheEscapesOfTheCatalog(catalog: String, written: String) {
+        #expect(MySQLIntrospector.unescapedExpression(catalog) == written)
+        #expect(MySQLIntrospector.exactDefault(catalog, type: "varchar(9)", extra: "DEFAULT_GENERATED", version: "8.4.11") == "(\(written))")
+    }
+
     @Test func aGeneratedColumnWithoutItsExpressionSaysSo() {
         let known = MySQLIntrospector.column("a", collation: nil, comment: "c", extra: "STORED GENERATED", expression: "`b` + 1")
         #expect(known.generation == .stored)
@@ -163,6 +176,10 @@ struct MySQLTableRulesTests {
                     CONSTRAINT up FOREIGN KEY (y, z) REFERENCES p (b, a) ON DELETE CASCADE ON UPDATE SET NULL)
                 """,
                 "CREATE TABLE plain (id int) ENGINE = MyISAM",
+                """
+                CREATE TABLE parted (id int, at int) PARTITION BY RANGE (at) SUBPARTITION BY HASH (id) SUBPARTITIONS 2
+                    (PARTITION early VALUES LESS THAN (10), PARTITION late VALUES LESS THAN MAXVALUE)
+                """,
                 "CREATE VIEW v AS SELECT id FROM t",
                 "CREATE SQL SECURITY INVOKER VIEW checked AS SELECT id FROM t WHERE id > 1 WITH LOCAL CHECK OPTION",
             ])
@@ -175,6 +192,9 @@ struct MySQLTableRulesTests {
 
             let plain = try await introspector.tableRules([ref("plain")])
             #expect(plain[ref("plain")]?.options == ["ENGINE = MyISAM"] && all[ref("t")]?.options == nil)
+            // One option, however many partitions there are.
+            let parted = try await introspector.tableRules([ref("parted"), ref("t")])
+            #expect(parted[ref("parted")]?.options == ["PARTITION BY RANGE (`at`) SUBPARTITION BY HASH (`id`)"])
 
             let facts = try await #require(introspector as? any CatalogFactsReading).catalogFacts(scope: .schemas([Self.database]))
             #expect(facts.seesEverything && facts.collation == nil)

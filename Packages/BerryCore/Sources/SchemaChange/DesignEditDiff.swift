@@ -713,6 +713,12 @@ private struct Comparison {
         let isFixed = !driver.changesForeignKeys
         let copyObstacle = rebuildObstacle
         let changeObstacle: BlockedEdit.Reason = copyObstacle ?? .foreignKeyChanged
+        let kept = Set(edited.foreignKeys.map(\.id))
+        if rebuild != nil {
+            // The text of a table finds a key by its columns and its parent, so
+            // the old one has to be gone before another one like it comes in.
+            for key in original.foreignKeys where !kept.contains(key.id) { rebuild?.removeForeignKey(key) }
+        }
         var replaced: [SchemaChange] = []
         var added: [SchemaChange] = []
         for key in edited.foreignKeys {
@@ -745,12 +751,9 @@ private struct Comparison {
                 added.append(.addForeignKey(renamedTable, spec))
             }
         }
-        let kept = Set(edited.foreignKeys.map(\.id))
         var removed: [SchemaChange] = []
-        for key in original.foreignKeys where !kept.contains(key.id) {
-            if rebuild != nil {
-                rebuild?.removeForeignKey(key)
-            } else if isFixed {
+        for key in original.foreignKeys where rebuild == nil && !kept.contains(key.id) {
+            if isFixed {
                 block(.foreignKey(key.id), key.title, copyObstacle ?? .foreignKeyRemoved)
             } else if key.isUnread {
                 block(.foreignKey(key.id), key.title, .foreignKeyUnread)

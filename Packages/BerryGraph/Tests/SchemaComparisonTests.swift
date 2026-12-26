@@ -1113,6 +1113,29 @@ struct SchemaComparisonTests {
         #expect(try compare(source, [moved], .init(renames: [table, last])).differences == 0)
     }
 
+    /// A key can be there without its parent, and SQLite then has no spelling
+    /// of the catalog and no primary key to go by.
+    @Test func aKeyWhoseParentIsMissingOnOneSideIsTheSame() throws {
+        func orders(to table: String, _ columns: [String]) -> SchemaSnapshot.Object {
+            var key = Compared.key(nil, to: table, in: nil)
+            key.referencedColumns = columns
+            return Compared.table("orders", in: nil, [Compared.column("customer_id")], rules: TableRules(foreignKeys: [key]))
+        }
+        let parent = Compared.table("legacy", in: nil, [Compared.column("id", key: true), Compared.column("code")], rules: TableRules(
+            constraints: [.init(name: nil, kind: .primaryKey, columns: ["id"])]
+        ))
+        for (table, columns, isSame) in [
+            ("Legacy", ["ID"], true), ("Legacy", [], true), ("Legacy", ["code"], false), ("other", ["id"], false),
+        ] as [(String, [String], Bool)] {
+            for isTurned in [false, true] {
+                let without = [orders(to: table, columns)], with = [orders(to: "legacy", ["id"]), parent]
+                let result = try compare(.sqlite, isTurned ? with : without, isTurned ? without : with)
+                let entry = try #require(result.entries.first { $0.id.name == "orders" })
+                #expect(entry.rules.isEmpty == isSame, "\(table) \(columns): \(entry.rules)")
+            }
+        }
+    }
+
     /// What the screen shows of a definition marks nothing that was not
     /// counted as different.
     @Test func theComparedObjectsAreSpelledAlike() throws {

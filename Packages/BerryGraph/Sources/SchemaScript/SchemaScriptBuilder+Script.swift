@@ -77,7 +77,8 @@ extension SchemaScriptBuilder {
         let hasGentlerForm: Bool
         do {
             let usual = try alteration.plannedStatements(dialect: dialect)
-            hasGentlerForm = OnlineSchemaChange(driver)?.suits(usual, dialect: dialect) ?? false
+            let suits = OnlineSchemaChange(driver)?.suits(usual, dialect: dialect) ?? false
+            hasGentlerForm = suits && !changesPartitioned(wanted)
             alteration.isOnline = isGentle && hasGentlerForm
             planned = alteration.isOnline ? try alteration.plannedStatements(dialect: dialect) : usual
         } catch {
@@ -102,6 +103,18 @@ extension SchemaScriptBuilder {
         ))
     }
 
+    /// PostgreSQL builds and removes no index of a partitioned table
+    /// CONCURRENTLY
+    /// (https://www.postgresql.org/docs/current/sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY,
+    /// https://www.postgresql.org/docs/current/sql-dropindex.html).
+    private func changesPartitioned(_ wanted: Set<Item.ID>) -> Bool {
+        guard engine == .postgres else { return false }
+        let changed = Set(wanted.map(\.object))
+        return comparison.entries.contains { entry in
+            changed.contains(entry.id) && entry.target?.rules?.options?.contains(where: SchemaScriptItems.isPartitioning) == true
+        }
+    }
+
     private static func items(of statement: PlannedStatement, _ designs: SchemaScriptDesigns) -> Set<Item.ID> {
         guard statement.online?.isSetting != true else { return [] }
         return statement.changes.reduce(into: []) { $0.formUnion(designs.items(of: $1)) }
@@ -124,7 +137,9 @@ extension SchemaScriptBuilder {
         }
     }
 
-    /// PostgreSQL names the schema of every type that is not its own.
+    /// PostgreSQL names the schema of every type that is not its own, since
+    /// the catalog is read with an empty search path (`format_type_extended`
+    /// in https://github.com/postgres/postgres/blob/master/src/backend/utils/adt/format_type.c).
     private func missingTypes(for statement: PlannedStatement) -> [SchemaScript.Statement.Note] {
         guard engine == .postgres else { return [] }
         let types = statement.changes.flatMap { change -> [String] in
@@ -188,7 +203,10 @@ extension SchemaScriptBuilder {
             }
         }
         steps += designs.adjustments.compactMap(\.restoring)
-        return (steps + views.back().last, isPartial)
+        steps += views.back().last
+        // PostgreSQL refuses these as they are written.
+        let isRefused = steps.contains { step in step.notes.contains { if case .needsCast = $0 { true } else { false } } }
+        return (steps, isPartial || isRefused)
     }
 
     /// A column of the primary key gets that again from the change of the

@@ -20,6 +20,8 @@ import Testing
     var manual: SchemaBaselineModel.Manual?
     /// What a check asked for by hand throws.
     var failure: (any Error)?
+    /// What the store throws when it is asked for the baseline.
+    var storeFailure: (any Error)?
     /// Runs after a baseline was pinned by hand, before the screen hears of it.
     var onPinned: @MainActor () -> Void = {}
     private var version = 0
@@ -49,10 +51,13 @@ import Testing
         try check()
     }
 
-    /// The schema is this one from that day on, and was checked.
-    func change(to tables: [SchemaSnapshot.Object], day number: Double, seesEverything: Bool = true) throws {
+    /// The schema is this one from that day on, and was checked. When
+    /// only the rights are another, it is not listed anew.
+    func change(
+        to tables: [SchemaSnapshot.Object], day number: Double, seesEverything: Bool = true, isListedAnew: Bool = true
+    ) throws {
         current = Self.schema(tables, day: number, current.engine, seesEverything: seesEverything)
-        version += 1
+        if isListedAnew { version += 1 }
         try check()
     }
 
@@ -66,7 +71,10 @@ import Testing
         var work = SchemaBaselineModel.Work()
         work.manual = { self.manual }
         work.version = { return [self.version] }
-        work.load = { try baselines.baseline(of: id) }
+        work.load = {
+            if let failure = self.storeFailure { throw failure }
+            return try baselines.baseline(of: id)
+        }
         work.copy = { baseline in try SchemaSideFile(name: "Baseline", data: baselines.copy(of: baseline)) }
         work.recorded = { _ in self.current }
         work.pin = { _ in
@@ -319,6 +327,97 @@ struct SchemaBaselineScreenTests {
         #expect(model.baseline?.accepted.map(\.key.name) == ["orders"] && model.baseline?.check?.problem == .rights)
     }
 
+    @Test("Case 12: after a failed pass, what is hidden since a lost right stays out of the open differences")
+    func aFailedPassAfterALostRight() async throws {
+        let shop = try PinnedShop([wider, notes], driver: "sqlserver")
+        try shop.pin()
+        try shop.change(to: [orders], day: 2, seesEverything: false)
+        try shop.baselines.noteFailure(.connectionFailed, of: shop.profile.id, at: PinnedShop.day(3))
+        let model = shop.model()
+        await model.refresh()
+        try await listed(model)
+        let entries = try #require(model.compare?.outcome?.comparison.entries)
+        #expect(entries.filter(\.isDifference).count == 2 && model.open.isEmpty && !model.hasOpen)
+        let check = try #require(model.baseline?.check)
+        #expect(check.problem == .failed(code: "connection_failed") && check.unchecked?.count == 2)
+        #expect(SchemaBaselineText.result(check).contains("not checked: 2"))
+        #expect(SchemaBaselineText.badge(check).contains("not checked: 2"))
+        let unchecked = try #require(check.unchecked)
+        let rows = SchemaTimelineRow.all([], [], unchecked)
+        #expect(rows.map(\.id) == ["unchecked"])
+        let moment = try #require(SchemaDriftMoment.all(of: [], unchecked).first)
+        #expect(moment.at == PinnedShop.day(2) && SchemaBaselineText.moment(moment).contains("not checked: 2"))
+    }
+
+    @Test("Case 12: a right that comes back lists the differences again, though the recorded schema is the same")
+    func aRightThatComesBack() async throws {
+        let shop = try PinnedShop([orders, notes], driver: "sqlserver")
+        shop.current = PinnedShop.schema([orders, notes], day: 1, .sqlserver, seesEverything: false)
+        try shop.pin()
+        try shop.change(to: [orders], day: 2, seesEverything: false)
+        let model = shop.model()
+        await model.refresh()
+        try await listed(model)
+        #expect(model.open.isEmpty && model.baseline?.check?.problem == .hidden(1))
+        try shop.change(to: [orders], day: 3, isListedAnew: false)
+        await model.refresh()
+        try await wait { model.open.map(\.id.name) == ["notes"] }
+        #expect(model.baseline?.check?.counted == 1)
+    }
+
+    @Test("Case 8, two windows: an answer that another window made void is told, and both choices of what to ignore are kept")
+    func whatTheOtherWindowIgnores() async throws {
+        let shop = try PinnedShop([orders, notes])
+        try shop.pin()
+        var rules = TableRules()
+        var column = TableRules.Column(name: "id")
+        column.comment = "Number"
+        rules.columns = [column]
+        try shop.change(to: [ComparedShops.table("orders", [("id", "bigint"), ("note", "text")], rules: rules), notes], day: 2)
+        let (first, second) = (shop.model(), shop.model())
+        for model in [first, second] {
+            await model.refresh()
+            try await listed(model)
+        }
+        let other = try #require(second.compare)
+        other.setIgnored(.comments, true)
+        try await wait { second.baseline?.ignored == [.comments] }
+
+        first.accept(first.open)
+        try await wait { first.decisionFailure != nil }
+        #expect(first.baseline?.check?.counted == 1 && first.baseline?.accepted.isEmpty == true)
+        try await wait { first.compare?.ignored == [.comments] && first.compare?.phase == .done }
+        first.accept(first.open)
+        try await wait { !first.hasOpen }
+        #expect(first.decisionFailure == nil && first.baseline?.check?.accepted == 1)
+
+        // The second window adds to what the first one chose since.
+        let own = try #require(first.compare)
+        own.setIgnored(.names, true)
+        try await wait { first.baseline?.ignored == [.comments, .names] }
+        try await wait { other.phase == .done }
+        other.setIgnored(.collation, true)
+        try await wait { second.baseline?.ignored == [.comments, .names, .collation] }
+        try await wait { second.compare?.ignored == [.comments, .names, .collation] }
+    }
+
+    @Test("Case 11: a store that does not answer leaves what was shown, and is not taken for a baseline that cannot be read")
+    func aStoreThatDoesNotAnswer() async throws {
+        let shop = try PinnedShop([orders])
+        try shop.pin()
+        let model = shop.model()
+        await model.refresh()
+        shop.storeFailure = DriverError.connectionLost("busy")
+        await model.refresh()
+        #expect(!model.isUnreadable && model.baseline?.check?.counted == 0 && model.failure != nil)
+        shop.storeFailure = nil
+        await model.refresh()
+        #expect(model.failure == nil && model.baseline != nil)
+        shop.storeFailure = SchemaBaselines.Refusal.unreadable
+        await model.refresh()
+        #expect(model.isUnreadable && model.baseline == nil)
+    }
+
     @Test("Case 11: a baseline that cannot be read is not taken for none, and can be removed")
     func anUnreadableBaselineIsTold() async throws {
         let shop = try PinnedShop([orders])
@@ -543,6 +642,11 @@ struct SchemaBaselinePictures {
         try await write("accepted", shop.model(), selecting: "orders")
         try shop.baselines.noteFailure(.connectionFailed, of: shop.profile.id, at: PinnedShop.day(3))
         try await write("not-finished", shop.model())
+
+        let hiding = try PinnedShop([wider, notes], driver: "sqlserver")
+        try hiding.pin()
+        try hiding.change(to: [wider], day: 2, seesEverything: false)
+        try await write("not-checked", hiding.model(), selecting: "notes")
     }
 
     @Test func theBadge() async throws {
@@ -565,6 +669,10 @@ struct SchemaBaselinePictures {
         try shop.change(to: [wider, notes], day: 3)
         try shop.change(to: [orders, notes], day: 5)
         try shop.change(to: [wider, notes], day: 7)
+        let hiding = try PinnedShop([orders, notes], driver: "sqlserver")
+        try hiding.pin()
+        try hiding.change(to: [orders], day: 6, seesEverything: false)
+        let unchecked = try hiding.baselines.baseline(of: hiding.profile.id)?.check?.unchecked
         let drifts = try shop.baselines.drifts(of: shop.profile.id)
         let marks = [7.0, 5, 3, 1].map { number in
             SchemaChangeRecord(
@@ -575,7 +683,7 @@ struct SchemaBaselinePictures {
         for (suffix, size) in [("", Self.wide), ("-narrow", Self.narrow)] {
             try await ViewSnapshot.write("baseline-timeline\(suffix)", size: size, settle: .milliseconds(400), TimeMachineView(
                 schema: .checked, marks: { _ in marks }, entries: { _, _, _ in ([], nil) }, reveal: { _ in nil },
-                drifts: drifts, openBaseline: {}, onClose: {}
+                drifts: drifts, unchecked: unchecked, openBaseline: {}, onClose: {}
             ))
         }
     }

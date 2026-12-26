@@ -198,20 +198,22 @@ struct SchemaBaselineTests {
         // `orders`, which was accepted, and `notes` are hidden.
         let hidden = schema([log], at: day(3), .sqlserver, seesEverything: false)
         let lost = try check(baselines, hidden)
-        #expect(lost.counted == 0 && lost.problem == .rights && lost.accepted == 1 && lost.finishedAt == day(2))
+        #expect(lost.counted == 0 && lost.problem == .rights && lost.accepted == 0 && lost.finishedAt == day(2))
+        #expect(lost.unchecked?.count == 2 && lost.unchecked?.since == day(3))
         #expect(try baselines.drifts(of: profile) == before)
-        #expect(try baselines.baseline(of: profile)?.accepted.map(\.key.name) == ["orders"])
+        let answers = try baselines.baseline(of: profile)?.accepted
+        #expect(answers?.map(\.key.name) == ["orders"] && answers?.map(\.isUnseen) == [true])
         // What the account does see still counts.
         let wider = Compared.table("log", [Compared.column("id"), Compared.column("note", "text")])
         #expect(try check(baselines, schema([wider], at: day(4), .sqlserver, seesEverything: false)).counted == 1)
 
         let back = try check(baselines, schema([orders("by_id"), notes, log], at: day(5), .sqlserver))
-        #expect(back.counted == 0 && back.accepted == 1 && back.problem == nil)
+        #expect(back.counted == 0 && back.accepted == 1 && back.problem == nil && back.unchecked == nil)
         #expect(try check(baselines, schema([orders("by_id", "again"), notes, log], at: day(6), .sqlserver)).counted == 1)
     }
 
-    @Test("Case 12: a part of a table that went with a right is not checked either, and ignoring more forgets no answer")
-    func aHiddenPartIsNoDrift() throws {
+    @Test("Case 12: a part of an accepted table that went with a right is not checked, and ignoring more forgets no answer")
+    func aHiddenPartOfAnAcceptedTable() throws {
         let (_, baselines) = try make("sqlserver")
         try baselines.pin(schema([orders("by_id"), notes], at: day(1), .sqlserver), from: .now, for: profile, at: day(1))
         _ = try check(baselines, schema([orders("by_id"), notes], at: day(1), .sqlserver))
@@ -221,7 +223,7 @@ struct SchemaBaselineTests {
         // Once without any index, and once as in the baseline.
         for (number, table) in [(3.0, orders()), (4, orders("by_id"))] {
             let found = try check(baselines, schema([table, notes], at: day(number), .sqlserver, seesEverything: false))
-            #expect(found.counted == 0 && found.problem == .rights && found.accepted == 1)
+            #expect(found.counted == 0 && found.problem == .rights && found.accepted == 0 && found.unchecked?.count == 1)
         }
         let hidden = schema([notes], at: day(5), .sqlserver, seesEverything: false)
         _ = try check(baselines, hidden)
@@ -244,7 +246,191 @@ struct SchemaBaselineTests {
         #expect(try check(baselines, schema([orders()], at: day(3), .sqlserver, seesEverything: false)).counted == 1)
     }
 
+    // MARK: What an account does not see
+
+    /// With the type of its column, and with what the account may not see of
+    /// its rules left out.
+    private func shop(_ type: String = "int", _ rules: TableRules = TableRules()) -> Object {
+        Compared.table("orders", [Compared.column("id", type)], rules: rules)
+    }
+
+    private func indexed(_ names: String...) -> TableRules {
+        var rules = TableRules()
+        rules.indexes = names.map { TableRules.Index(name: $0, method: "btree", isUnique: false, parts: [.init("id")]) }
+        return rules
+    }
+
+    @Test("Case 8: after a lost right, an accepted table that the account sees counts again when it changes")
+    func aVisibleChangeAfterALostRight() throws {
+        let (_, baselines) = try make("sqlserver")
+        let first = schema([shop(), notes], at: day(1), .sqlserver)
+        try baselines.pin(first, from: .now, for: profile, at: day(1))
+        _ = try check(baselines, first)
+        // Accepted once the right is gone.
+        let added = schema([shop("int", indexed("by_id")), notes], at: day(2), .sqlserver, seesEverything: false)
+        #expect(try check(baselines, added).counted == 1)
+        let answered = try decide(baselines, .accept(try shown(baselines, added)), on: added, at: day(2))
+        #expect(answered.check?.counted == 0 && answered.check?.accepted == 1)
+        let widened = schema([shop("bigint", indexed("by_id")), notes], at: day(3), .sqlserver, seesEverything: false)
+        let found = try check(baselines, widened)
+        #expect(found.counted == 1 && found.accepted == 0 && found.problem == .rights && found.unchecked == nil)
+        #expect(try baselines.baseline(of: profile)?.accepted == [])
+        // The account saw the index when it was accepted, so it is gone.
+        _ = try decide(baselines, .accept(try shown(baselines, widened)), on: widened, at: day(3))
+        let dropped = schema([shop("bigint"), notes], at: day(4), .sqlserver, seesEverything: false)
+        #expect(try check(baselines, dropped).counted == 1)
+    }
+
+    @Test("Case 8: a visible change counts also in a table that was accepted before the right was lost")
+    func aVisibleChangeBesideAHiddenPart() throws {
+        let (_, baselines) = try make("sqlserver")
+        try baselines.pin(schema([shop(), notes], at: day(1), .sqlserver), from: .now, for: profile, at: day(1))
+        let added = schema([shop("int", indexed("by_id", "hidden")), notes], at: day(2), .sqlserver)
+        _ = try check(baselines, added)
+        _ = try decide(baselines, .accept(try shown(baselines, added)), on: added, at: day(2))
+        let partly = schema([shop("int", indexed("by_id")), notes], at: day(3), .sqlserver, seesEverything: false)
+        let hidden = try check(baselines, partly)
+        #expect(hidden.counted == 0 && hidden.accepted == 0 && hidden.unchecked?.count == 1)
+        let widened = schema([shop("bigint", indexed("by_id")), notes], at: day(4), .sqlserver, seesEverything: false)
+        let found = try check(baselines, widened)
+        #expect(found.counted == 1 && found.unchecked == nil)
+        #expect(try baselines.baseline(of: profile)?.accepted == [])
+    }
+
+    @Test("Case 12: hidden parts of a table that was not accepted are not checked, and a visible change beside them counts")
+    func hiddenPartsOfAnyTable() throws {
+        let (_, baselines) = try make("mysql")
+        var whole = indexed("by_id")
+        whole.constraints = [.init(name: "positive", kind: .check, definition: "id > 0")]
+        whole.foreignKeys = [Compared.key(to: "customers", onDelete: .cascade)]
+        let first = schema([shop("int", whole), notes], at: day(1), .mariadb)
+        try baselines.pin(first, from: .now, for: profile, at: day(1))
+        #expect(try check(baselines, first).problem == nil)
+        // An index is missing, and what a key does on delete is not told.
+        var seen = TableRules()
+        seen.unknown = ["checks"]
+        seen.foreignKeys = [Compared.key(to: "customers", onDelete: nil)]
+        let lost = try check(baselines, schema([shop("int", seen), notes], at: day(2), .mariadb, seesEverything: false))
+        #expect(lost.counted == 0 && lost.problem == .rights && lost.unchecked?.count == 1 && lost.unchecked?.since == day(2))
+        #expect(try baselines.drifts(of: profile).isEmpty)
+        let wider = try check(baselines, schema([shop("bigint", seen), notes], at: day(3), .mariadb, seesEverything: false))
+        #expect(wider.counted == 1 && wider.unchecked == nil)
+    }
+
+    @Test("Case 12: hidden checks are no drift for an account that never saw them, and an answer about such a table can be given again")
+    func hiddenChecksOfAReadOnlyAccount() throws {
+        let (_, baselines) = try make("mysql")
+        var whole = TableRules()
+        whole.constraints = [.init(name: "positive", kind: .check, definition: "id > 0")]
+        try baselines.pin(schema([shop("int", whole)], at: day(1), .mariadb), from: .file(name: "staging"), for: profile, at: day(1))
+        func current(_ type: String, _ number: Double, _ indexes: String...) -> SchemaSnapshot {
+            var rules = TableRules()
+            rules.indexes = indexes.map { TableRules.Index(name: $0, method: "btree", isUnique: false, parts: [.init("id")]) }
+            rules.unknown = ["checks"]
+            return schema([shop(type, rules)], at: day(number), .mariadb, seesEverything: false)
+        }
+        let same = try check(baselines, current("int", 2))
+        #expect(same.counted == 0 && same.problem == .notRead(1) && same.unchecked?.count == 1)
+        #expect(try baselines.drifts(of: profile).isEmpty)
+
+        for (number, type) in [(3.0, "bigint"), (4, "decimal(20,0)")] {
+            let changed = current(type, number, "by_id")
+            let found = try check(baselines, changed)
+            #expect(found.counted == 1 && found.accepted == 0)
+            #expect(try baselines.baseline(of: profile)?.accepted == [])
+            let answered = try decide(baselines, .accept(try shown(baselines, changed)), on: changed, at: day(number))
+            #expect(answered.check?.counted == 0 && answered.check?.accepted == 1)
+            // A check that is dropped later cannot be seen, so the table stays
+            // among those that were not checked.
+            #expect(answered.check?.unchecked?.count == 1 && answered.check?.problem == .notRead(1))
+        }
+    }
+
+    @Test("Case 13: a dropped table is told beside a schema that is not recorded any more, also after a failed pass")
+    func aDroppedTableBesideAnUnrecordedSchema() throws {
+        let (_, baselines) = try make("sqlserver")
+        let log = Compared.table("log", in: "audit", [Compared.column("id")])
+        try baselines.pin(schema([orders(), notes, log], at: day(1), .sqlserver, seesEverything: false), from: .now, for: profile, at: day(1))
+        func narrow(_ objects: [Object], _ number: Double) -> SchemaSnapshot {
+            var snapshot = schema(objects, at: day(number), .sqlserver, seesEverything: false)
+            snapshot.limitedTo = ["public"]
+            return snapshot
+        }
+        let before = try check(baselines, narrow([orders(), notes], 2))
+        #expect(before.problem == .schemas(["audit"]) && before.unchecked == nil)
+        let found = try check(baselines, narrow([orders()], 3))
+        #expect(found.problem == .schemas(["audit"]) && found.counted == 0)
+        #expect(found.unchecked?.count == 1 && found.unchecked?.since == day(3))
+        try baselines.noteFailure(.connectionFailed, of: profile, at: day(4))
+        let failed = try #require(try baselines.baseline(of: profile)?.check)
+        #expect(failed.problem == .failed(code: "connection_failed") && failed.unchecked == found.unchecked)
+        #expect(try check(baselines, narrow([orders(), notes], 5)).unchecked == nil)
+    }
+
+    @Test("Case 12: a table that is dropped after a right was lost is told, with the check that missed it")
+    func aDroppedTableAfterALostRight() throws {
+        let (_, baselines) = try make("sqlserver")
+        let first = schema([orders(), notes], at: day(1), .sqlserver)
+        try baselines.pin(first, from: .now, for: profile, at: day(1))
+        _ = try check(baselines, first)
+        let lost = try check(baselines, schema([orders(), notes], at: day(2), .sqlserver, seesEverything: false))
+        #expect(lost.problem == .rights && lost.unchecked == nil)
+        for number in [3.0, 4] {
+            let found = try check(baselines, schema([orders()], at: day(number), .sqlserver, seesEverything: false))
+            #expect(found.problem == .rights && found.unchecked?.count == 1 && found.unchecked?.since == day(3))
+        }
+        // As many, and others.
+        let other = try check(baselines, schema([notes], at: day(5), .sqlserver, seesEverything: false))
+        #expect(other.unchecked?.count == 1 && other.unchecked?.since == day(5))
+    }
+
+    @Test("An answer about a table that is in neither schema any more does not stay for good")
+    func anAcceptedTableIsDropped() throws {
+        let (_, baselines) = try make("sqlserver")
+        let first = schema([orders()], at: day(1), .sqlserver, seesEverything: false)
+        try baselines.pin(first, from: .now, for: profile, at: day(1))
+        let added = schema([orders(), notes], at: day(2), .sqlserver, seesEverything: false)
+        _ = try check(baselines, added)
+        _ = try decide(baselines, .accept(try shown(baselines, added)), on: added, at: day(2))
+        let dropped = try check(baselines, schema([orders()], at: day(3), .sqlserver, seesEverything: false))
+        #expect(dropped.accepted == 0 && dropped.problem == nil)
+        #expect(try check(baselines, schema([orders(), notes], at: day(4), .sqlserver, seesEverything: false)).counted == 1)
+    }
+
+    @Test("The definition of an accepted table is kept only where the schema is recorded")
+    func theStateOfAnAcceptedTable() throws {
+        let (_, baselines) = try make()
+        let baseline = try baselines.pin(schema([orders()], at: day(1)), from: .now, for: profile, at: day(1))
+        var changed = schema([orders("by_id")], at: day(2))
+        let pinned = try baselines.schema(of: baseline)
+        for (origin, isKept) in [(SchemaSnapshot.Origin.history, true), (.server, false)] {
+            changed.origin = origin
+            let comparison = try SchemaComparison(source: pinned, target: changed)
+            let entry = try #require(comparison.entries.first)
+            let answer = SchemaBaselines.accepted(entry, in: comparison)
+            #expect((answer.state != nil) == isKept && answer.sawEverything == true)
+        }
+    }
+
     // MARK: Two windows
+
+    @Test("Two windows: the later of two states of a baseline is the one with the later reading, or the later attempt")
+    func theLaterState() throws {
+        let (_, baselines) = try make()
+        try baselines.pin(schema([orders(), notes], at: day(1)), from: .now, for: profile, at: day(1))
+        _ = try check(baselines, ofTheFirst)
+        let first = try #require(try baselines.baseline(of: profile))
+        let marks = try shown(baselines, ofTheFirst)
+        let answered = try decide(baselines, .accept(marks), on: ofTheFirst, at: day(9))
+        #expect(!first.isNewer(than: answered) && !answered.isNewer(than: first))
+        // Read later, by a clock that is behind.
+        _ = try check(baselines, ofTheSecond)
+        let second = try #require(try baselines.baseline(of: profile))
+        #expect(second.isNewer(than: answered) && !answered.isNewer(than: second))
+        try baselines.noteFailure(.connectionFailed, of: profile, at: day(4))
+        let failed = try #require(try baselines.baseline(of: profile))
+        #expect(failed.isNewer(than: second) && !second.isNewer(than: failed))
+    }
 
     /// Two windows read one difference and then two, on a connection whose
     /// schema is not recorded. The clock of the first is ahead.
@@ -431,7 +617,7 @@ struct SchemaBaselineTests {
         #expect(try counted(.accept(try shown(baselines, changed))) == 0)
         #expect(try counted(.ignore([.comments])) == 0)
         #expect(try baselines.baseline(of: profile)?.ignored == [.comments])
-        #expect(try counted(.ignore([])) == 1)
+        #expect(try counted(.ignore([], again: [.comments])) == 1)
     }
 
     @Test("Cases 2 and 21: a copy of a recorded state keeps the short form of its types")
@@ -544,6 +730,27 @@ struct SchemaBaselineHarvestTests {
         _ = try store.applySchemaListing(profileID: profile, objects: left, relations: [], now: clock.now)
         let next = try await pass()
         #expect(next?.counted == 1 && next?.at == clock.now)
+    }
+
+    @Test("Case 10: a copy to pin is read only while no pass of another window writes the schema")
+    func aCopyWaitsForThePass() async throws {
+        let gate = HarvestPassGate()
+        let coordinator = HarvestCoordinator(
+            store: try BerryStore(path: ":memory:"), introspector: { _ in RulesIntrospector() }, passGate: gate
+        )
+        let id = profile
+        try await gate.enter(profileID: id)
+        let reading = Task { try await coordinator.betweenPasses(of: id) { 7 } }
+        try await waitUntil { await gate.waitingCount == 1 }
+        await gate.leave(profileID: id)
+        let copy = try await reading.value
+        #expect(copy == 7)
+        // The place is given back, also after an error.
+        let refused = Task { try await coordinator.betweenPasses(of: id) { () throws -> Int in throw SchemaBaselines.Refusal.empty } }
+        let failure = await refused.result
+        #expect(throws: SchemaBaselines.Refusal.empty) { try failure.get() }
+        let again = try await coordinator.betweenPasses(of: id) { 8 }
+        #expect(again == 8)
     }
 
     @Test("Case 11: waiting for a profile without a pass returns at once")

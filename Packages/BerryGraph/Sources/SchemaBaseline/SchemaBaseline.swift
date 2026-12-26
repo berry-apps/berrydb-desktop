@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryStore
 import Foundation
 
@@ -24,10 +25,29 @@ public struct SchemaBaseline: Sendable, Equatable, Identifiable {
         /// What the object was when it was accepted: another change of it is
         /// a difference again.
         public let mark: String
+        /// The object of then, in the form of a schema file, to tell a part
+        /// that is hidden by now from one that changed. Nil for an object that
+        /// was not there, and on a connection whose schema is not recorded:
+        /// what is read there is not kept.
+        let state: String?
+        /// Whether the account saw everything then.
+        let sawEverything: Bool?
+        /// Whether the last check could not see all of the object, and what it
+        /// saw is as it was accepted. Nil for false. The answer is kept, and
+        /// the object is not checked.
+        public internal(set) var isUnseen: Bool?
 
-        public init(_ key: SchemaObjectKey, mark: String) {
+        init(_ key: SchemaObjectKey, mark: String, state: String? = nil, sawEverything: Bool? = nil) {
             (database, name, kind) = (key.database, key.name, key.kind)
             self.mark = mark
+            self.state = state
+            self.sawEverything = sawEverything
+        }
+
+        func unseen(_ isUnseen: Bool) -> Accepted {
+            var answer = self
+            answer.isUnseen = isUnseen ? true : nil
+            return answer
         }
 
         public var key: SchemaObjectKey { SchemaObjectKey(database: database, name: name, kind: kind) }
@@ -48,13 +68,30 @@ public struct SchemaBaseline: Sendable, Equatable, Identifiable {
         /// The connection has a server of another engine by now.
         case engine
         /// The account never saw everything, and so many tables and views of
-        /// the baseline are not listed to it. They were dropped, or the
-        /// account lost its right to them.
+        /// the baseline, or accepted since, are not listed to it. They were
+        /// dropped, or the account lost its right to them.
         case hidden(Int)
         /// The pinned schema could not be read.
         case unreadable
         /// The recorded schema could not be read or compared.
         case notCompared
+    }
+
+    /// The tables and views that were not checked, or not in full, and are
+    /// not counted for that.
+    public struct Unchecked: Codable, Sendable, Equatable {
+        public let count: Int
+        /// The check that found these.
+        public let since: Date
+        /// Tells them from as many others.
+        let objects: String
+
+        init?(_ keys: Set<SchemaObjectKey>, at date: Date, after last: Unchecked?) {
+            guard !keys.isEmpty else { return nil }
+            count = keys.count
+            objects = ContentHash.fnv1a64(keys.map { "\($0.database ?? "")\n\($0.name)\n\($0.kind)" }.sorted().joined(separator: "\n\n"))
+            since = last?.objects == objects ? last?.since ?? date : date
+        }
     }
 
     public struct Check: Codable, Sendable, Equatable {
@@ -70,6 +107,9 @@ public struct SchemaBaseline: Sendable, Equatable, Identifiable {
         /// differences in what the baseline does not hold.
         public var isSure = true
         public var problem: Problem?
+        /// Stands beside the problem, whichever that is, and stays when a
+        /// later check fails.
+        public internal(set) var unchecked: Unchecked?
         /// How many readings of the schema were compared with this baseline.
         /// Whoever read a schema notes the number before, and so finds out
         /// whether another reading came first. Dates cannot tell: clocks are
@@ -79,7 +119,9 @@ public struct SchemaBaseline: Sendable, Equatable, Identifiable {
         /// compared, or nil for one that was read for the check alone.
         var revision: Int?
         /// Whether the account saw everything in a check of this baseline.
-        var sawEverything = false
+        public internal(set) var sawEverything = false
+        /// Whether it did in the last one that compared.
+        public internal(set) var seesEverything: Bool?
 
         public init(at: Date) { self.at = at }
     }
@@ -97,6 +139,13 @@ public struct SchemaBaseline: Sendable, Equatable, Identifiable {
 
     /// The number of the reading that the last check compared.
     public var readings: Int { check?.readings ?? 0 }
+
+    /// Whether this was stored after `other`, a state of the same baseline.
+    /// An answer moves neither the number nor the date of the check.
+    public func isNewer(than other: SchemaBaseline) -> Bool {
+        guard id == other.id, let check, let earlier = other.check else { return false }
+        return check.readings == earlier.readings ? check.at > earlier.at : check.readings > earlier.readings
+    }
 
     /// Throws `SchemaBaselines.Refusal.unreadable` for one that a later
     /// version of the app wrote in a way this one does not know. It is there,

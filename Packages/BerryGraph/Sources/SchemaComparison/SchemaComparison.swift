@@ -145,7 +145,7 @@ public struct SchemaComparison: Sendable, Equatable {
     }
 
     /// By schema and name.
-    public let entries: [Entry]
+    public private(set) var entries: [Entry]
     /// The schemas of different names that were compared with each other.
     public let schemaPair: SchemaPair?
     let spelling: ComparablePair
@@ -233,6 +233,27 @@ public struct SchemaComparison: Sendable, Equatable {
             key: object.key, definition: isSource ? definitions.source : definitions.target,
             rules: own.map(names.removed), unread: object.unread
         )
+    }
+
+    /// The same differences, with the objects of the target as the server gave
+    /// them. Beside a past version they are compared in the form of the
+    /// history, which has no length of a type on SQL Server and not the names
+    /// that a server chose. What changes the target or leads back to it, and
+    /// whether it changed since, need the whole.
+    ///
+    /// - Parameter target: the snapshot that was compared.
+    func withWhole(_ target: SchemaSnapshot) -> SchemaComparison {
+        let whole = Dictionary(target.objects.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        var comparison = self
+        comparison.entries = entries.map { entry in
+            guard let key = entry.target?.key, var object = whole[key] else { return entry }
+            object.listed = nil
+            return Entry(
+                id: entry.id, source: entry.source, target: object, outcome: entry.outcome, definition: entry.definition,
+                rules: entry.rules, gaps: entry.gaps, suggestions: entry.suggestions, shared: entry.shared, unrecorded: entry.unrecorded
+            )
+        }
+        return comparison
     }
 
     /// The pairs of tables beyond which no rename is looked for: two databases
@@ -380,6 +401,10 @@ private struct Matching {
         // Those of the same default would only be written at every column.
         if one.engine == .sqlserver, let first = one.facts?.collation, let second = snapshot.facts?.collation, first != second {
             (source.defaultCollation, target.defaultCollation) = (first, second)
+        }
+        if one.engine == .sqlite {
+            source.readPrimaryKeys(of: one.objects)
+            target.readPrimaryKeys(of: snapshot.objects)
         }
         spelling = ComparablePair(source: source, target: target)
     }

@@ -27,6 +27,9 @@ struct ComparableSpelling: Sendable, Equatable {
     /// The collation of the text columns that name none, where that is said
     /// of the whole database and is another one on the other side.
     var defaultCollation: String?
+    /// The primary key of each table by its folded name, both under the names
+    /// of the source.
+    private(set) var primaryKeys: [String: [String]] = [:]
     /// The tables that go by another name here, with the name to use.
     private(set) var tables: [Table: String] = [:]
     /// The same without the schema, which a text need not name.
@@ -48,6 +51,16 @@ struct ComparableSpelling: Sendable, Equatable {
     }
 
     mutating func rename(_ column: String, of table: Table, to name: String) { columns[table, default: [:]][column] = name }
+
+    /// Behind the renames, whose names it takes.
+    mutating func readPrimaryKeys(of objects: [SchemaSnapshot.Object]) {
+        for object in objects {
+            guard let key = object.rules?.constraints.first(where: { $0.kind == .primaryKey })?.columns else { continue }
+            let names = columnNames(of: object.key)
+            let name = table(schema: object.key.database, object.key.name)
+            primaryKeys[engine.folded(name)] = key.map { names[$0] ?? $0 }
+        }
+    }
 
     /// What the rules of both sides tell better than their definitions.
     struct Covered {

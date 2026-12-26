@@ -107,7 +107,7 @@ struct SchemaBaselineView: View {
 
     private var differences: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if case let .failed(reason) = model.phase { SchemaBaselineFailure(reason: reason).padding() }
+            if let reason = model.failure { SchemaBaselineFailure(reason: reason).padding() }
             if let compare = model.compare {
                 SchemaCompareView(model: compare, onClose: onClose, baseline: model)
             } else if model.isLoaded {
@@ -161,7 +161,7 @@ private struct SchemaBaselineChooser: View {
                 }
                 .pickerStyle(.radioGroup)
                 details
-                if case let .failed(reason) = model.phase { SchemaBaselineFailure(reason: reason) }
+                if let reason = model.failure { SchemaBaselineFailure(reason: reason) }
                 HStack {
                     if model.baseline != nil { Button(L("Cancel")) { isChoosing = false } }
                     Button(L("Pin as Baseline")) { if let origin { model.pin(origin) } }
@@ -248,7 +248,7 @@ struct SchemaBaselineDecision: View {
                     Button(L("Count It Again")) { model.countAgain(entry.id) }
                 } else {
                     if model.mayBeHidden(entry) {
-                        Label(L("Not checked: this account does not see everything, so this can still be as in the baseline."), systemImage: "eye.slash")
+                        Label(SchemaBaselineText.notChecked(isAccepted: model.isUnseen(entry.id)), systemImage: "eye.slash")
                             .font(.callout).fixedSize(horizontal: false, vertical: true)
                     }
                     Button(L("Accept as Intended")) { model.accept([entry]) }

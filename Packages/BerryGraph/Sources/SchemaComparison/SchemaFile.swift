@@ -49,6 +49,11 @@ public enum SchemaFile {
         return String(decoding: try encoder.encode(Entry(object)), as: UTF8.self)
     }
 
+    /// Nil for a text that is not from `text(of:)`.
+    static func object(from text: String) -> SchemaSnapshot.Object? {
+        (try? JSONDecoder().decode(Entry.self, from: Data(text.utf8)))?.object
+    }
+
     public static func snapshot(from data: Data) throws -> SchemaSnapshot {
         guard data.count <= largest else { throw Failure.tooLarge }
         let decoder = JSONDecoder()

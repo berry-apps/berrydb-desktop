@@ -111,10 +111,12 @@ struct SchemaScriptTests {
         let builder = try compare(objects("bigint"), target)
         let script = try #require(builder.script(for: builder.usual, read: read(target)))
         let all = script.statements.map(\.sql)
-        #expect(all.map { String($0.prefix(26)) } == [
+        let expected: [String] = [
             #"DROP VIEW "public"."bigger""#, #"DROP VIEW "public"."big""#, #"ALTER TABLE "public"."orders""#,
             #"CREATE VIEW "public"."big" AS"#, #"CREATE VIEW "public"."bigger" AS"#,
-        ].map { String($0.prefix(26)) }, "\(all)")
+        ]
+        let starts: [String] = all.map { String($0.prefix(26)) }
+        #expect(starts == expected.map { String($0.prefix(26)) }, "\(all)")
         #expect(script.statements.allSatisfy { $0.items.count == 1 })
         #expect(script.statements.last?.notes == [.viewMadeAgain("bigger")])
         #expect(script.wayBack.count == 5 && script.wayBack.last?.sql == all.last)
@@ -243,6 +245,56 @@ struct SchemaScriptTests {
         }
     }
 
+    private static let defaultsOfMySQL: [(String, String, Bool)] = [
+        ("varchar(36)", "none", false), ("varchar(36)", "uuid()", false), ("varchar(36)", "", false), ("json", "json_array()", false),
+        ("int", "(1 + 1)", false), ("datetime", "2026-01-01 00:00:00", false), ("datetime", "now()", false),
+        ("bigint unsigned", "3", true), ("decimal(10,2)", "-1.50", true), ("bit(3)", "b'101'", true),
+        ("timestamp(3)", "CURRENT_TIMESTAMP(3)", true),
+    ]
+
+    @Test("Case 4: a recorded default of MySQL that can be a text or an expression is refused", arguments: defaultsOfMySQL)
+    func aRecordedDefaultOfMySQL(type: String, value: String, isKnown: Bool) throws {
+        let id = Compared.column("id", "int"), code = Compared.column("code", type, default: value)
+        let one = [Compared.table("new", in: "shop", [id, code]), Compared.table("adds", in: "shop", [id, code]), Compared.table("differs", in: "shop", [code])]
+        let other = [Compared.table("adds", in: "shop", [id]), Compared.table("differs", in: "shop", [Compared.column("code", type)])]
+        for (engine, origin) in [(SchemaSnapshot.Engine.mysql, SchemaSnapshot.Origin.history), (.mysql, .server), (.mariadb, .history)] {
+            var source = Compared.snapshot(engine, one)
+            source.origin = origin
+            let target = Compared.snapshot(engine, other)
+            let builder = SchemaScriptBuilder(
+                comparison: try SchemaComparison(source: source, target: target), source: source, target: target, driver: .mysql, dialect: MySQLDialect()
+            )
+            // MariaDB records a default as SQL.
+            let isWritten = isKnown || origin == .server || engine == .mariadb
+            #expect(builder.items.count == 3)
+            #expect(builder.items.allSatisfy { $0.obstacle == (isWritten ? nil : .notRecorded) }, "\(builder.items.map(\.obstacle))")
+        }
+    }
+
+    private static let typesOfPostgres: [(String, Bool)] = [
+        ("status", false), ("status[]", false), (#""Status""#, false), ("app.status", true), ("character varying(20)", true),
+        ("timestamp without time zone", true), ("tsvector", true), ("integer[]", true),
+    ]
+
+    @Test("Case 4: a recorded type of PostgreSQL without its schema is refused", arguments: typesOfPostgres)
+    func aRecordedTypeOfPostgres(type: String, isKnown: Bool) throws {
+        let id = Compared.column("id"), code = Compared.column("code", type)
+        let one = [Compared.table("adds", [id, code]), Compared.table("differs", [code]), Compared.table("new", [id, code])]
+        let other = [Compared.table("adds", [id]), Compared.table("differs", [Compared.column("code", "money")])]
+        for origin in [SchemaSnapshot.Origin.history, .server] {
+            var source = Compared.snapshot(.postgres, one)
+            source.origin = origin
+            let target = Compared.snapshot(.postgres, other)
+            let builder = SchemaScriptBuilder(
+                comparison: try SchemaComparison(source: source, target: target), source: source, target: target, driver: .postgres,
+                dialect: PostgresDialect()
+            )
+            let isWritten = isKnown || origin == .server
+            #expect(builder.items.count == 3)
+            #expect(builder.items.allSatisfy { $0.obstacle == (isWritten ? nil : .notRecorded) }, "\(builder.items.map(\.obstacle))")
+        }
+    }
+
     @Test("Case 4: a table that was not read is not removed, as it could not come back") func removingWhatWasNotRead() throws {
         let builder = try compare([], [Compared.table("orders", [], unread: .noAnswer)])
         #expect(try item(builder, "orders", .object, .drop).obstacle == .notRead(nil))
@@ -362,6 +414,46 @@ struct SchemaScriptTests {
         #expect(!builder.isCurrent([other[0], Compared.table("lines", [Compared.column("id")])], for: chosen))
     }
 
+    private static let typesOfThePast: [(SchemaSnapshot.Engine, String, String)] = [
+        (SchemaSnapshot.Engine.postgres, "app.status", "status"), (.mysql, "varchar(50)", "varchar(50)"),
+        (.mariadb, "varchar(50)", "varchar(50)"), (.sqlserver, "nvarchar(50)", "nvarchar"), (.sqlite, "TEXT", "TEXT"),
+    ]
+
+    /// Beside the past the target is compared in the form of the history, and
+    /// what is read again before the script is written has the whole form.
+    @Test("Case 9: a target beside a past version is current and comes back whole", arguments: typesOfThePast)
+    func aTargetBesideThePast(engine: SchemaSnapshot.Engine, type: String, recorded: String) throws {
+        let schema = engine == .sqlite ? nil : "app"
+        func table(_ name: String, _ type: String, _ made: Set<String>?, more: [Compared.Column] = []) -> SchemaSnapshot.Object {
+            var rules = Rules(constraints: [.init(name: "chosen", kind: .check, definition: "CHECK (id > 0)")])
+            rules.systemNames = made
+            return Compared.table(name, in: schema, [Compared.column("id", "int"), Compared.column("code", type, nullable: true)] + more, rules: rules)
+        }
+        let now = [table("orders", type, ["chosen"]), table("old", type, ["chosen"])]
+        let read = now.map { object in
+            var object = object
+            object.listed = table(object.key.name, recorded, nil).definition
+            return object
+        }
+        var orders = table("orders", recorded, nil, more: [Compared.column("note", "int", nullable: true)])
+        // `RecordedSchemaReader` says so of a recording without the length,
+        // and only then is it left out on the other side too.
+        if recorded == "nvarchar" { orders.unrecorded = ["type_length"] }
+        var source = Compared.snapshot(engine, [orders])
+        source.origin = .history
+        let target = Compared.snapshot(engine, read)
+        let builder = SchemaScriptBuilder(
+            comparison: try SchemaComparison(source: source, target: target), source: source, target: target, driver: driver(engine),
+            dialect: dialect(engine)
+        )
+        let chosen = Set(builder.items.map(\.id))
+        #expect(Set(chosen.map(\.object.name)) == ["orders", "old"] && builder.items.count == 2, "\(chosen)")
+        #expect(builder.isCurrent(now, for: chosen))
+        let removal = try item(builder, "old", .object, .drop)
+        let script = try #require(builder.script(for: [removal.id], read: [:]))
+        #expect(script.wayBack.first?.sql.contains(type) == true, "\(script.wayBack.map(\.sql))")
+    }
+
     @Test("Case 10: nothing chosen gives no script") func nothingChosen() throws {
         let builder = try compare([Compared.table("orders", [Compared.column("id")])], [])
         #expect(builder.script(for: [], read: [:]) == nil)
@@ -409,6 +501,30 @@ struct SchemaScriptTests {
         ])
     }
 
+    @Test("Case 9: a view made again with the same query is no other view") func theHeadOfAView() throws {
+        func view(_ head: String, _ limit: Int) -> [SchemaSnapshot.Object] {
+            [Compared.view("big", in: "dbo", "-- large ones\n\(head) AS SELECT id FROM dbo.orders WHERE id > \(limit)")]
+        }
+        let target = view("CREATE VIEW dbo.big", 2)
+        #expect(try compare(view("CREATE   VIEW [dbo].[big]", 2), target, on: .sqlserver).items.isEmpty)
+        let builder = try compare(view("CREATE   VIEW [dbo].[big]", 1), target, on: .sqlserver)
+        #expect(builder.isCurrent(view("CREATE   VIEW [dbo].[big]", 2), for: builder.usual))
+        #expect(!builder.isCurrent(view("CREATE VIEW dbo.big", 3), for: builder.usual))
+        // The comment above it is part of what is kept.
+        #expect(sqls(builder.script(for: builder.usual, read: [:])) == [
+            "EXEC sys.sp_executesql N'-- large ones\nCREATE OR ALTER VIEW [dbo].[big] AS SELECT id FROM dbo.orders WHERE id > 1'",
+        ])
+    }
+
+    @Test("Case 14: the head of a view names no schema") func theHeadOfAViewInAnotherSchema() throws {
+        let one = [Compared.table("orders", in: "dev", [Compared.column("id")]), Compared.view("big", in: "dev", "CREATE VIEW dev.big AS SELECT id FROM dev.orders")]
+        let other = [
+            Compared.table("orders", in: "dbo", [Compared.column("id")]),
+            Compared.view("big", in: "dbo", "CREATE   VIEW [dbo].[big] AS SELECT id FROM dbo.orders"),
+        ]
+        #expect(try compare(one, other, .init(sourceSchemas: ["dev"], targetSchemas: ["dbo"]), on: .sqlserver).items.isEmpty)
+    }
+
     @Test("Case 8: a default that another type makes again has a name for the way back") func theDefaultOfARetypedColumn() throws {
         func orders(_ type: String) -> [SchemaSnapshot.Object] {
             [Compared.table("orders", in: "dbo", [Compared.column("total", type, default: "((1))")])]
@@ -427,6 +543,62 @@ struct SchemaScriptTests {
         #expect(script.wayBack.first?.sql.contains("DROP CONSTRAINT [DF_orders_total]") == true, "\(script.wayBack.map(\.sql))")
     }
 
+    @Test("Case 8: the default of a new column gets a name that is free and fits") func namesOfDefaults() throws {
+        let long = String(repeating: "x", count: 120)
+        func tables(_ added: Bool) -> [SchemaSnapshot.Object] {
+            [("a", "b_c"), ("a_b", "c"), ("a_b_c", long), ("DF_a_b_c_2", "d")].map { table, column in
+                let id = Compared.column("id", "int")
+                return Compared.table(table, in: "dbo", added ? [id, Compared.column(column, "int", default: "((1))")] : [id])
+            }
+        }
+        let builder = try compare(tables(true), tables(false), on: .sqlserver)
+        let forward = sqls(builder.script(for: builder.usual, read: read(tables(false), .sqlserver)))
+        #expect(forward.count == 4, "\(forward)")
+        for name in ["DF_a_b_c", "DF_a_b_c_3", "DF_a_b_c_" + String(long.prefix(119)), "DF_DF_a_b_c_2_d"] {
+            #expect(forward.filter { $0.contains("[\(name)]") }.count == 1, "\(name): \(forward)")
+        }
+    }
+
+    @Test("Case 12: an index of a partitioned table has no gentler form") func anIndexOfAPartitionedTable() throws {
+        for isPartitioned in [true, false] {
+            func orders(_ indexes: [Rules.Index]) -> [SchemaSnapshot.Object] {
+                var rules = Rules(indexes: indexes)
+                rules.options = isPartitioned ? ["PARTITION BY RANGE (id)"] : nil
+                return [Compared.table("orders", [Compared.column("id")], rules: rules)]
+            }
+            let index = Rules.Index(name: "orders_id", method: "btree", isUnique: false, parts: [.init("id")])
+            let builder = try compare(orders([index]), orders([]))
+            let script = try #require(builder.script(for: builder.usual, read: read(orders([])), isGentle: true))
+            #expect(script.hasGentlerForm == !isPartitioned)
+            #expect(sqls(script).contains { $0.contains("CONCURRENTLY") } == !isPartitioned, "\(sqls(script))")
+        }
+    }
+
+    @Test("Case 7: a table that goes needs only the keys to it, also beside one on the same column") func twoKeysOnOneColumn() throws {
+        func lines(_ keys: [Rules.ForeignKey]) -> SchemaSnapshot.Object {
+            Compared.table("lines", in: nil, [Compared.column("x", "INTEGER")], rules: Rules(foreignKeys: keys))
+        }
+        let (a, b) = (Compared.table("a", in: nil, [Compared.column("id", "INTEGER")]), Compared.table("b", in: nil, [Compared.column("id", "INTEGER")]))
+        let toA = Compared.key(nil, ["x"], to: "a", in: nil)
+        let source = [b, lines([Compared.key(nil, ["x"], to: "b", in: nil, onDelete: .cascade)])]
+        let builder = try compare(source, [a, b, lines([toA, Compared.key(nil, ["x"], to: "b", in: nil)])], on: .sqlite)
+        let removal = try item(builder, "a", .object, .drop)
+        let key = try item(builder, "lines", .foreignKey("(x) -> a (id)"), .drop)
+        #expect(removal.needs == [key.id] && builder.items.count == 3, "\(removal.needs)")
+    }
+
+    @Test("Case 6: a table is not removed while the keys of another were not read") func aTableBesideAnUnreadOne() throws {
+        let old = Compared.table("old", [Compared.column("id")])
+        func lines(_ rules: Rules?) -> SchemaSnapshot.Object {
+            Compared.table("lines", [Compared.column("id")], rules: rules)
+        }
+        for (one, other) in [(Rules(), nil), (nil, Rules()), (Rules(), Rules())] as [(Rules?, Rules?)] {
+            let builder = try compare([lines(one)], [lines(other), old])
+            let isRead = one != nil && other != nil
+            #expect(try item(builder, "old", .object, .drop).obstacle == (isRead ? nil : .notRead("lines")))
+        }
+    }
+
     @Test("Case 2: a view bound to its table goes for another NULL rule too") func aBoundView() throws {
         for (binding, isRemoved) in [("WITH SCHEMABINDING ", true), ("", false)] {
             func objects(nullable: Bool) -> [SchemaSnapshot.Object] {
@@ -442,18 +614,23 @@ struct SchemaScriptTests {
         }
     }
 
-    @Test("Case 5: a partitioned table is neither made nor removed") func partitionedTables() throws {
-        func table(_ name: String, _ key: String?) -> SchemaSnapshot.Object {
+    private static let partitionings: [(SchemaSnapshot.Engine, String, String)] = [
+        (SchemaSnapshot.Engine.postgres, "PARTITION BY RANGE (at)", "PARTITION BY LIST (at)"),
+        (.mysql, "PARTITION BY RANGE (year(`at`))", "PARTITION BY HASH (`id`)"), (.mariadb, "PARTITION BY SYSTEM_TIME", "PARTITION BY KEY (`id`)"),
+        (.sqlserver, "ON [by_year] ([at])", "ON [by_month] ([at])"),
+    ]
+
+    @Test("Case 5: a partitioned table is neither made nor removed", arguments: partitionings)
+    func partitionedTables(engine: SchemaSnapshot.Engine, wanted: String, former: String) throws {
+        func table(_ name: String, _ option: String?) -> SchemaSnapshot.Object {
             var rules = Rules()
-            rules.options = key.map { ["PARTITION BY \($0)"] }
+            rules.options = option.map { [$0] }
             return Compared.table(name, [Compared.column("at", "date")], rules: rules)
         }
-        let builder = try compare(
-            [table("new", "RANGE (at)"), table("both", "RANGE (at)")], [table("old", "LIST (at)"), table("both", nil)]
-        )
-        #expect(try item(builder, "new", .object, .create).obstacle == .option("PARTITION BY RANGE (at)"))
+        let builder = try compare([table("new", wanted), table("both", wanted)], [table("old", former), table("both", nil)], on: engine)
+        #expect(try item(builder, "new", .object, .create).obstacle == .option(wanted))
         #expect(try item(builder, "old", .object, .drop).obstacle == .partitioned)
-        #expect(try item(builder, "both", .options, .change).obstacle == .option("PARTITION BY RANGE (at)"))
+        #expect(try item(builder, "both", .options, .change).obstacle == .option(wanted))
     }
 
     @Test("Case 5: what a statement needs or does unasked is said beside it") func notesOnStatements() throws {
@@ -475,6 +652,15 @@ struct SchemaScriptTests {
         #expect(required == [[.implicitValue("code")]])
         let withDefault = try notes([orders([Compared.column("code", "int", default: "1")])], [orders([])], .mysql)
         #expect(withDefault == [[]])
+    }
+
+    @Test("Case 8: a way back that the server refuses is not whole") func aWayBackThatNeedsACast() throws {
+        func orders(_ type: String) -> [SchemaSnapshot.Object] { [Compared.table("orders", [Compared.column("code", type)])] }
+        for (old, new, isPartial) in [("integer", "text", true), ("integer", "bigint", false), ("text", "integer", false)] {
+            let builder = try compare(orders(new), orders(old))
+            let script = try #require(builder.script(for: builder.usual, read: read(orders(old))))
+            #expect(script.wayBack.count == 1 && script.isWayBackPartial == isPartial, "\(old) \(new)")
+        }
     }
 
     @Test("Case 2: a view that MySQL replaces gets another definer") func theDefinerOfAView() throws {
@@ -513,9 +699,12 @@ struct SchemaScriptTests {
             #expect(added.contains("COMMENT \(literal)"), "\(added)")
             for isMigration in [false, true] {
                 let lines = script.text(of: script.statements, isMigration: isMigration).split(separator: "\n").map(String.init)
-                let setsMode = lines.first == "SET @berrydb_sql_mode = @@SESSION.sql_mode;"
-                    && lines.last == "SET SESSION sql_mode = @berrydb_sql_mode;" && lines.contains { $0.contains("'NO_BACKSLASH_ESCAPES', ''") }
+                // The mode from before survives a run that stopped in between.
+                let setsMode = lines.first == "SET @berrydb_sql_mode = COALESCE(@berrydb_sql_mode, @@SESSION.sql_mode);"
+                    && lines.suffix(2) == ["SET SESSION sql_mode = @berrydb_sql_mode;", "SET @berrydb_sql_mode = NULL;"]
+                    && lines.contains { $0.contains("'NO_BACKSLASH_ESCAPES', ''") }
                 #expect(setsMode == comment.contains(#"\"#), "\(lines)")
+                #expect(script.changesSessionMode(in: script.statements) == setsMode)
             }
         }
     }

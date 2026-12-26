@@ -53,11 +53,13 @@ package enum ColumnTypeRules {
 
     /// Whether the type is one of PostgreSQL's own. Another one can be a
     /// domain, which may have a check.
-    static func isBuiltIn(_ type: String) -> Bool {
+    package static func isBuiltIn(_ type: String) -> Bool {
         let others: Set<String> = [
             "smallint", "integer", "bigint", "int", "int2", "int4", "int8", "real", "double", "float", "float4", "float8", "numeric",
             "decimal", "money", "boolean", "bool", "date", "time", "timetz", "timestamp", "timestamptz", "interval", "uuid", "json",
             "jsonb", "xml", "bytea", "bit", "varbit", "inet", "cidr", "macaddr", "text", "varchar", "character", "char", "bpchar",
+            "macaddr8", "tsvector", "tsquery", "point", "line", "lseg", "box", "path", "polygon", "circle", "oid", "name", "jsonpath",
+            "int4range", "int8range", "numrange", "tsrange", "tstzrange", "daterange", "pg_lsn",
         ]
         return others.contains(base(type)) || isSerial(type)
     }

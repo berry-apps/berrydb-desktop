@@ -147,6 +147,22 @@ struct SQLiteRebuildTests {
         }
     }
 
+    /// Removing a key and adding one like it with another rule is one edit in
+    /// the designer, and the text then holds both for a moment.
+    @Test func aForeignKeyIsRemovedAndAddedAgain() async throws {
+        let lines = TableRef(name: "lines")
+        try await onFile { fixture, _ in
+            try await alteration(fixture, of: lines) { design in
+                design.foreignKeys = [
+                    ForeignKeyDesign(column: "order_id", referencedTable: "orders", referencedColumn: "id", onDelete: .setNull),
+                ]
+            }.apply(on: fixture.session)
+            let keys = try await fixture.rows("SELECT \"table\", \"to\", on_delete FROM pragma_foreign_key_list('lines')")
+            #expect(keys == [[.text("orders"), .text("id"), .text("SET NULL")]])
+            #expect(try await fixture.rows("SELECT id FROM lines").count == 2)
+        }
+    }
+
     @Test func aForeignKeyThatRowsBreakIsRefused() async throws {
         try await onFile { fixture, _ in
             try await fixture.rows("UPDATE orders SET customer = 9 WHERE id = 2")

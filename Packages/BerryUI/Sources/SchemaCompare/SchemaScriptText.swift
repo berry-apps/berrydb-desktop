@@ -206,6 +206,8 @@ enum SchemaScriptText {
         var lines: [String] = []
         if script.isWayBackPartial {
             lines.append(L("The way back is not complete: BerryDB has no statement for a part of it."))
+            let casts = script.wayBack.flatMap(\.notes).contains { if case .needsCast = $0 { true } else { false } }
+            if casts { lines.append(L("On the way back PostgreSQL refuses to turn text into another type until a conversion is added by hand.")) }
             let written = Set(script.statements.flatMap(\.items))
             for item in builder?.items ?? [] where written.contains(item.id) {
                 guard let obstacle = item.unrestored else { continue }
@@ -224,6 +226,9 @@ enum SchemaScriptText {
             }
         }
         if statements.contains(where: { $0.planned.online?.standsAlone == true }) { lines.append(SchemaReviewText.severalSteps()) }
+        if script.changesSessionMode(in: statements) {
+            lines.append(L("The script changes sql_mode for its session and sets it back at the end. If it stops before that, run its last two lines or close the connection."))
+        }
         if script.engine == .sqlite, !statements.isEmpty {
             // https://www.sqlite.org/cli.html
             lines.append(L("Run it with a client that stops at the first error, as sqlite3 -bail does."))

@@ -62,6 +62,8 @@ final class SchemaBaselineModel {
         let id: UUID
         let version: [Int]
         let readings: Int?
+        /// A right that came or went moves no revision of the schema.
+        let seesEverything: Bool?
     }
 
     /// A schema that was read here, and the check that compared it.
@@ -76,14 +78,22 @@ final class SchemaBaselineModel {
     /// Nil for a connection that is not saved.
     let profile: ConnectionProfile?
     private(set) var baseline: SchemaBaseline? = nil {
-        didSet { acceptedKeys = Set((baseline?.accepted ?? []).map(\.key)) }
+        didSet {
+            let all = baseline?.accepted ?? []
+            acceptedKeys = Set(all.filter { $0.isUnseen != true }.map(\.key))
+            unseenKeys = Set(all.filter { $0.isUnseen == true }.map(\.key))
+        }
     }
     private var acceptedKeys: Set<SchemaObjectKey> = []
+    /// Those that were accepted and that the last check could not see whole.
+    private var unseenKeys: Set<SchemaObjectKey> = []
     /// Whether there is a baseline that this version of the app cannot read.
     private(set) var isUnreadable = false
     /// Whether the store was asked for one.
     private(set) var isLoaded = false
     private(set) var phase = Phase.idle
+    /// Why the store did not give the baseline. What was shown before stays.
+    private var loadFailure: String?
     /// Why the last answer about a difference was not kept.
     private(set) var decisionFailure: String?
     /// The differences, or nil while there is nothing to list them from.
@@ -94,6 +104,7 @@ final class SchemaBaselineModel {
     @ObservationIgnored private var task: Task<Void, Never>?
     /// The answers about differences, one after another.
     @ObservationIgnored private var deciding: Task<Void, Never>?
+    @ObservationIgnored private var openDecisions = 0
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var listed: Listed?
     /// The schema that was read last, on a connection whose schema is not
@@ -110,6 +121,11 @@ final class SchemaBaselineModel {
     /// Whether the connection can have a baseline at all.
     var canPin: Bool { profile != nil && manual != .unsaved && manual != .notCovered }
     var isBusy: Bool { phase == .pinning || phase == .checking }
+    /// What did not work, in the words of the screen.
+    var failure: String? {
+        if case let .failed(reason) = phase { return reason }
+        return loadFailure
+    }
     var others: [ConnectionProfile] { work.others() }
 
     /// Reads what is stored, and lists the differences again when either side
@@ -127,10 +143,18 @@ final class SchemaBaselineModel {
     private func load() async {
         do {
             baseline = try await work.load()
-            isUnreadable = false
+            (isUnreadable, loadFailure) = (false, nil)
+        } catch SchemaBaselines.Refusal.unreadable {
+            (baseline, isUnreadable, loadFailure) = (nil, true, nil)
         } catch {
-            (baseline, isUnreadable) = (nil, true)
+            loadFailure = error is CancellationError ? nil : SchemaBaselineText.failure(error)
         }
+    }
+
+    /// Takes what was written, unless a later check was loaded since.
+    private func take(_ found: SchemaBaseline?) {
+        if let found, let baseline, baseline.isNewer(than: found) { return }
+        baseline = found
     }
 
     func loadSpan() async { span = await work.span() }
@@ -155,7 +179,8 @@ final class SchemaBaselineModel {
             do {
                 let answer = try await body()
                 guard turn == self.turn else { return await loadAfterStop() }
-                baseline = answer.baseline
+                take(answer.baseline)
+                loadFailure = nil
                 if let schema = answer.read, let found = answer.baseline {
                     read = Read(schema: schema, id: found.id, readings: found.readings)
                 }
@@ -194,7 +219,7 @@ final class SchemaBaselineModel {
     func remove() async {
         do {
             try await work.remove()
-            (baseline, isUnreadable) = (nil, false)
+            (baseline, isUnreadable, loadFailure) = (nil, false, nil)
             read = nil
             listed = nil
             compare?.cancel()
@@ -221,8 +246,14 @@ final class SchemaBaselineModel {
             (compare, listed) = (nil, nil)
             return
         }
-        let wanted = Listed(id: baseline.id, version: isManual ? [] : work.version(), readings: isManual ? read?.readings : nil)
-        guard wanted != listed else { return }
+        let wanted = Listed(
+            id: baseline.id, version: isManual ? [] : work.version(), readings: isManual ? read?.readings : nil,
+            seesEverything: baseline.check?.seesEverything
+        )
+        // Another window can have chosen what is ignored. An answer of this
+        // one is not stored yet while it is being decided.
+        let isIgnoringOther = openDecisions == 0 && compare.map { $0.ignored != baseline.ignored } == true
+        guard wanted != listed || isIgnoringOther else { return }
         let isSame = listed?.id == baseline.id
         listed = wanted
         if !isSame || compare == nil {
@@ -240,6 +271,7 @@ final class SchemaBaselineModel {
         }
         let origin: SchemaSideOrigin = isManual ? .now : .recorded(at: baseline.check?.at ?? baseline.takenAt)
         compare?.cancel()
+        if openDecisions == 0 { compare?.take(ignored: baseline.ignored) }
         compare?.target = SchemaCompareModel.Choice(profileID: profile.id, origin: origin)
         compare?.compare()
     }
@@ -249,7 +281,7 @@ final class SchemaBaselineModel {
         let known = [profile]
         let model = SchemaCompareModel(
             source: nil, profiles: { known }, storedSchemas: { _ in [] }, ignored: baseline.ignored,
-            onIgnoring: { [weak self] in self?.ignore($0) },
+            onIgnoring: { [weak self] in self?.ignore($0, $1) },
             read: { [weak self] _, _, _ in
                 guard let self else { throw CancellationError() }
                 if self.manual != nil, let read = self.read { return (source: pinned, target: read.schema) }
@@ -266,10 +298,15 @@ final class SchemaBaselineModel {
     /// not changed since.
     func isAccepted(_ key: SchemaObjectKey) -> Bool { acceptedKeys.contains(key) }
 
+    /// Whether it was accepted, and only a part of it can be seen by now.
+    func isUnseen(_ key: SchemaObjectKey) -> Bool { unseenKeys.contains(key) }
+
     /// Whether the account may just not see it, so that it is listed and not
     /// counted.
     func mayBeHidden(_ entry: SchemaComparison.Entry) -> Bool {
-        let lostRights = baseline?.check?.problem == .rights
+        if isUnseen(entry.id) { return true }
+        // Of an account that sees everything the comparison hides nothing.
+        let lostRights = baseline?.check?.sawEverything == true
         return compare?.outcome?.comparison.mayBeHidden(entry, lostRights: lostRights) == true
     }
 
@@ -286,24 +323,34 @@ final class SchemaBaselineModel {
     func accept(_ entries: [SchemaComparison.Entry]) {
         guard let comparison = compare?.outcome?.comparison else { return }
         let chosen = entries.filter(\.isDifference)
-        decide { .accept(chosen.map { SchemaBaselines.accepted($0, in: comparison) }) }
+        decide(accepting: chosen.map(\.id)) { .accept(chosen.map { SchemaBaselines.accepted($0, in: comparison) }) }
     }
 
     func countAgain(_ key: SchemaObjectKey) { decide { .countAgain([key]) } }
 
-    private func ignore(_ differences: Set<SchemaComparison.Ignorable>) { decide { .ignore(differences) } }
+    private func ignore(_ difference: SchemaComparison.Ignorable, _ isIgnored: Bool) {
+        decide { isIgnored ? .ignore([difference]) : .ignore([], again: [difference]) }
+    }
 
-    private func decide(_ decision: @escaping @Sendable () -> SchemaBaselines.Decision) {
+    private func decide(accepting keys: [SchemaObjectKey] = [], _ decision: @escaping @Sendable () -> SchemaBaselines.Decision) {
         guard let baseline, let shown = compare?.outcome?.snapshots.target else { return }
         let earlier = deciding
+        openDecisions += 1
         deciding = Task {
             await earlier?.value
             do {
                 let found = try await work.decide(baseline, decision, shown)
+                openDecisions -= 1
                 guard self.baseline?.id == baseline.id else { return }
-                self.baseline = found
-                decisionFailure = nil
+                take(found)
+                let taken = Set((found?.accepted ?? []).map(\.key))
+                let refused = keys.filter { !taken.contains($0) }.count
+                decisionFailure = refused == 0 ? nil : SchemaBaselineText.changed(refused)
+                // They are another object by now, or are compared otherwise.
+                if refused > 0, openDecisions == 0 { listed = nil }
+                await list()
             } catch {
+                openDecisions -= 1
                 // Another window can have replaced or checked it.
                 await refresh()
                 decisionFailure = SchemaBaselineText.failure(error)

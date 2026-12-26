@@ -64,7 +64,9 @@ package struct SQLiteKeys: Sendable {
             guard let source = row.text(0), let id = row.integer(1), let position = row.integer(2),
                   let written = row.text(3), let column = row.text(4) else { continue }
             let parent = parents[Self.folded(written)]
-            pairs.append(.init(column: column, referencedColumn: parent?.column(writtenAs: row.text(5), at: Int(position))))
+            // Without the parent, what the key spells is all there is.
+            let referenced = parent.map { $0.column(writtenAs: row.text(5), at: Int(position)) } ?? row.text(5)
+            pairs.append(.init(column: column, referencedColumn: referenced))
             // The key ends where the next row starts another one.
             if rows.indices.contains(index + 1), rows[index + 1].integer(2) != 0 { continue }
             keys.append(ForeignKeyConstraint(

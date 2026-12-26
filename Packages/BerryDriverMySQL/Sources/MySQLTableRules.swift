@@ -11,10 +11,14 @@ extension MySQLIntrospector: TableRulesReading {
         let shape = try await catalogShape()
         var rules: [String: TableRules] = [:]
         var collations: [String: String] = [:]
+        var partitioned: [TableRef] = []
 
         let condition = Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME")
         for row in try await connection.queryAll(
-            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_COLLATION, TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE \(condition)"
+            """
+            SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_COLLATION, TABLE_TYPE, ENGINE, CREATE_OPTIONS
+            FROM information_schema.TABLES WHERE \(condition)
+            """
         ) {
             guard let table = Self.table(row) else { continue }
             var facts = TableRules()
@@ -28,6 +32,13 @@ extension MySQLIntrospector: TableRulesReading {
             facts.options = options.isEmpty ? nil : options
             rules[table] = facts
             collations[table] = row.text(2)
+            if row.text(5)?.contains("partitioned") == true, let name = row.text(1) {
+                partitioned.append(TableRef(database: row.text(0), name: name))
+            }
+        }
+        for (table, option) in try await partitioning(of: partitioned) {
+            let options = rules[table]?.options ?? []
+            rules[table]?.options = options + [option]
         }
         for row in try await connection.queryAll(
             "SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION, CHECK_OPTION, SECURITY_TYPE FROM information_schema.VIEWS WHERE \(condition)"
@@ -51,7 +62,7 @@ extension MySQLIntrospector: TableRulesReading {
             guard let table = Self.table(row), let name = row.text(2) else { continue }
             let facts = Self.column(
                 name, collation: row.text(3) == collations[table] ? nil : row.text(3), comment: row.text(4),
-                extra: row.text(5) ?? "", expression: row.text(6).map { Self.unescaped($0, isMariaDB: shape.isMariaDB) }
+                extra: row.text(5) ?? "", expression: row.text(6).map(shape.expression)
             )
             if !facts.isPlain { rules[table]?.columns.append(facts) }
         }
@@ -77,6 +88,31 @@ extension MySQLIntrospector: TableRulesReading {
         var result: [TableRef: TableRules] = [:]
         for pair in resolved { result[pair.ref] = rules[pair.table.spelledOut] }
         return result
+    }
+
+    /// What PARTITION BY says of `tables`, without the partitions themselves
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-partitions-table.html).
+    /// Only partitioned ones are asked for, since MariaDB opens each table for
+    /// this (`partitions_fields_info` in its `sql/sql_show.cc`).
+    private func partitioning(of tables: [TableRef]) async throws -> [(table: String, option: String)] {
+        guard !tables.isEmpty else { return [] }
+        let rows = try await connection.queryAll(
+            """
+            SELECT DISTINCT TABLE_SCHEMA, TABLE_NAME, PARTITION_METHOD, PARTITION_EXPRESSION, SUBPARTITION_METHOD, SUBPARTITION_EXPRESSION
+            FROM information_schema.PARTITIONS
+            WHERE \(Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME")) AND PARTITION_METHOD IS NOT NULL
+            """
+        )
+        return rows.compactMap { row in
+            guard let table = Self.table(row), let option = Self.partitioning(row.text(2), row.text(3), row.text(4), row.text(5)) else { return nil }
+            return (table, option)
+        }
+    }
+
+    static func partitioning(_ method: String?, _ expression: String?, _ part: String?, _ partExpression: String?) -> String? {
+        func words(_ method: String, _ expression: String?) -> String { method + (expression.map { " (\($0))" } ?? "") }
+        guard let method else { return nil }
+        return "PARTITION BY " + words(method, expression) + (part.map { " SUBPARTITION BY " + words($0, partExpression) } ?? "")
     }
 
     /// From SHOW CREATE TABLE: `information_schema` has the comment of an
@@ -186,6 +222,13 @@ extension MySQLIntrospector: TableRulesReading {
         /// unique within a table there and within a database on MySQL
         /// (https://mariadb.com/kb/en/information-schema-check_constraints-table/).
         var isMariaDB: Bool { contains("CHECK_CONSTRAINTS.TABLE_NAME") }
+
+        /// An expression as SHOW CREATE TABLE writes it. Only MySQL 8.0 and
+        /// later escape it once more, and these alone have IS_VISIBLE: 5.7
+        /// gives the text of its file
+        /// (https://github.com/mysql/mysql-server/blob/mysql-5.7.44/sql/sql_show.cc),
+        /// and so does MariaDB.
+        func expression(_ text: String) -> String { contains("STATISTICS.IS_VISIBLE") ? MySQLIntrospector.unescapedExpression(text) : text }
     }
 
     /// Which of the columns that came with some version the server has.
@@ -220,11 +263,32 @@ extension MySQLIntrospector: TableRulesReading {
         return facts
     }
 
-    /// MySQL escapes the quotes of an expression once more in
-    /// `information_schema`: `concat(_utf8mb4\'a\')`, where SHOW CREATE TABLE
-    /// writes `_utf8mb4'a'` (observed with MySQL 8.4). MariaDB does not.
-    static func unescaped(_ text: String, isMariaDB: Bool) -> String {
-        isMariaDB ? text : text.replacingOccurrences(of: "\\'", with: "'")
+    /// MySQL escapes the whole text of an expression once more for
+    /// `information_schema`: a default, a generated column, a part of an index
+    /// and a check. `concat(_utf8mb4\'a\')` is there what SHOW CREATE TABLE
+    /// writes as `_utf8mb4'a'`, and `\\\\d` what it writes as `\\d`.
+    /// `convert_and_print` in
+    /// https://github.com/mysql/mysql-server/blob/mysql-8.4.3/sql/dd/dd_table.cc
+    /// does it with `String::print` of
+    /// https://github.com/mysql/mysql-server/blob/mysql-8.4.3/sql-common/sql_string.cc,
+    /// whose six pairs are these.
+    static func unescapedExpression(_ text: String) -> String {
+        guard text.contains("\\") else { return text }
+        let pairs: [Unicode.Scalar: Unicode.Scalar] = ["\\": "\\", "'": "'", "0": "\0", "n": "\n", "r": "\r", "Z": "\u{1A}"]
+        var result = String.UnicodeScalarView()
+        var isEscaped = false
+        for scalar in text.unicodeScalars {
+            if isEscaped {
+                isEscaped = false
+                if let plain = pairs[scalar] { result.append(plain) } else { result.append(contentsOf: ["\\", scalar]) }
+            } else if scalar == "\\" {
+                isEscaped = true
+            } else {
+                result.append(scalar)
+            }
+        }
+        if isEscaped { result.append("\\") }
+        return String(result)
     }
 
     private func indexes(_ condition: String, shape: CatalogShape) async throws -> [(table: String, index: TableRules.Index)] {
@@ -249,7 +313,7 @@ extension MySQLIntrospector: TableRulesReading {
             if let length = row.integer(8) { options.append("(\(length))") }
             if row.text(7) == "D" { options.append("DESC") }
             let column = row.text(5)
-            let text = column ?? row.text(6).map { Self.unescaped($0, isMariaDB: shape.isMariaDB) } ?? ""
+            let text = column ?? row.text(6).map(shape.expression) ?? ""
             indexes[indexes.count - 1].index.parts.append(
                 .init(text, isExpression: column == nil, options: options.isEmpty ? nil : options.joined(separator: " "))
             )
@@ -299,7 +363,7 @@ extension MySQLIntrospector: TableRulesReading {
         }
         return rows.compactMap { row in
             guard let table = Self.table(row) else { return nil }
-            let text = clauses[[row.text(4), row.text(2)]].map { Self.unescaped($0, isMariaDB: false) }
+            let text = clauses[[row.text(4), row.text(2)]].map(shape.expression)
             var check = TableRules.Constraint(name: row.text(2), kind: .check, definition: text)
             check.isEnforced = row.text(3).map { $0.uppercased() == "YES" }
             check.unknown = text == nil ? ["definition"] : nil
