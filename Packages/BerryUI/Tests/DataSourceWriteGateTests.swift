@@ -114,6 +114,34 @@ struct DataSourceWriteGateTests {
         #expect(await connection.writes.isEmpty)
     }
 
+    /// Both forms of the delete of one document, by its id and by a filter
+    /// that is exact, are asked about and refused alike.
+    @Test func bothDeletesOfOneDocumentPassTheSameGate() async {
+        let forms = [false, true].map { hasOwnCollation in
+            DocumentEdit.deletion(of: .string("ann"), in: "users", kind: .document, hasOwnCollation: hasOwnCollation)
+        }
+        #expect(commands(forms)[0] != commands(forms)[1])
+        for change in forms {
+            let production = GateTestDataSourceConnection()
+            let prompter = GateTestPrompter(.decline)
+            let asked = await DataSourceWriteGate.apply(
+                [change], on: GateTestSessions.dataSource(production, isProduction: true), presenter: prompter
+            )
+            #expect(asked.outcome == .cancelled)
+            #expect(prompter.levels == [.confirm(.writeOnProduction)])
+            #expect(await production.writes.isEmpty)
+
+            let readOnly = GateTestDataSourceConnection()
+            let session = GateTestSessions.dataSource(
+                readOnly, protection: ConnectionProtection(confirmation: .never, isReadOnly: true)
+            )
+            let refused = await DataSourceWriteGate.apply([change], on: session, presenter: GateTestPrompter(.approve))
+            #expect(refused.succeeded == 0)
+            #expect(refused.outcome != .succeeded)
+            #expect(await readOnly.writes.isEmpty)
+        }
+    }
+
     @Test func droppingACollectionOnProductionAsksForItsName() async {
         let connection = GateTestDataSourceConnection()
         let session = GateTestSessions.dataSource(connection, isProduction: true)

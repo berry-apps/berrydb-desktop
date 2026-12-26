@@ -1,5 +1,39 @@
 import Foundation
 
+extension DocumentEdit {
+    /// The condition on `_id` that finds this document of MongoDB and no
+    /// other. In a collection with a collation of its own `"ann"` alone also
+    /// finds "ANN", which can have taken the place of a document that was
+    /// deleted. `$regex` knows no collation
+    /// (https://www.mongodb.com/docs/manual/reference/operator/query/regex/)
+    /// and compares the characters. The equality beside it lets the server
+    /// use the index.
+    ///
+    /// Only for an `_id` that is a text: one inside of an object is compared
+    /// as the collection does it.
+    public static func exactID(_ id: BerryDocument, hasOwnCollation: Bool) -> BerryDocument {
+        guard hasOwnCollation, case .string(let text) = id else { return id }
+        // The server takes a NUL in the text of a document, and in a pattern
+        // only as an escape.
+        let escaped = NSRegularExpression.escapedPattern(for: text)
+            .replacingOccurrences(of: "\0", with: "\\x00", options: .literal)
+        return .object([("$eq", id), ("$regex", .string("\\A" + escaped + "\\z"))])
+    }
+
+    /// The delete of the document with this `id`. `hasOwnCollation` counts
+    /// for MongoDB only and is true when it is not known.
+    public static func deletion(
+        of id: BerryDocument, in collection: String, kind: DataSourceKind, hasOwnCollation: Bool = true
+    ) -> DataSourceChangeSet {
+        let byID = DataSourceChangeSet.delete(collection: collection, id: id)
+        // An empty text counts as no id, and a delete by id is refused for it.
+        guard kind == .document, id != .string("") else { return byID }
+        let exact = exactID(id, hasOwnCollation: hasOwnCollation)
+        guard exact != id else { return byID }
+        return .deleteByFilter(collection: collection, filter: .object([("_id", exact)]), multi: false)
+    }
+}
+
 /// The update that turns a MongoDB document into the edited copy of it.
 enum MongoDocumentEdit {
     /// The update sets and unsets the changed paths and nothing else, so a
@@ -21,7 +55,7 @@ enum MongoDocumentEdit {
         func collation(_ compared: [BerryDocument]) -> BerryDocument? {
             hasOwnCollation ? exact(for: .array(compared)) : nil
         }
-        let id = ("_id", opened["_id"] ?? .null)
+        let id = ("_id", DocumentEdit.exactID(opened["_id"] ?? .null, hasOwnCollation: hasOwnCollation))
         guard !difference.isReordered else {
             // The stage form, with `$literal`, takes any field name; a plain
             // replacement document is refused when a name starts with `$`.
@@ -69,8 +103,8 @@ enum MongoDocumentEdit {
     /// (https://www.mongodb.com/docs/manual/reference/collation/). Nil when
     /// `values` hold no text, since a collation is about nothing else.
     ///
-    /// The `_id` is not one of them. It is unique under the collation of the
-    /// collection, and its index is of no use to a filter with another one.
+    /// The `_id` is not one of them. Its condition is exact without that, and
+    /// its index is of no use to a filter with another collation.
     private static func exact(for values: BerryDocument) -> BerryDocument? {
         func holdsText(_ value: BerryDocument) -> Bool {
             switch value {

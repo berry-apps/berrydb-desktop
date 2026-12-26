@@ -336,6 +336,22 @@ struct CollectionPagesTests {
         #expect(try asksForCollation() == collates)
     }
 
+    /// "ANN" can have taken the place of "ann", and is not the document that
+    /// was opened.
+    @Test func aDocumentIsReadAgainByExactlyItsID() async throws {
+        func document(_ number: Int64) -> BerryDocument { .object([("_id", .string("ann")), ("n", .int(number))]) }
+        let connection = PagedConnection { _ in [] }
+        let state = tab(connection)
+        _ = try await state.save(document(2), opened: document(1)) { _ in
+            DataSourceBatchOutcome(succeeded: 1, affected: 0, outcome: .succeeded)
+        }
+        let filters = connection.queries.compactMap { query -> String? in
+            guard case .mongoFind(_, let filter, _, _) = query else { return nil }
+            return ExtendedJSON.text(filter)
+        }
+        #expect(filters == [#"{"_id":{"$eq":"ann","$regex":"\\Aann\\z"}}"#])
+    }
+
     @Test func theOtherStoresGoOnWithTheirToken() async {
         for kind in [DataSourceKind.vector, .search] {
             let connection = PagedConnection { _ in [] }

@@ -286,6 +286,53 @@ struct MongoConformanceTests {
         }
     }
 
+    /// "ann" was deleted and "ANN" made in a collection to which both are the
+    /// same `_id`. A delete and an edit made for the one leave the other.
+    @Test(arguments: [1, 2])
+    func anEditAndADeleteAreForExactlyOneID(strength: Int64) async throws {
+        let name = "berry_conf_\(UUID().uuidString.prefix(8))"
+        defer { Task { await dropCollection(name) } }
+        let client = try MongoWireClient(config: makeConfig())
+        try await client.connect()
+        let collation = BerryDocument.object([("locale", .string("en")), ("strength", .int(strength))])
+        _ = try await client.runCommand(
+            .object([("create", .string(name)), ("collation", collation)]), database: server.database ?? "admin"
+        )
+        await client.close()
+
+        let connection = try await makeConnection()
+        defer { Task { await connection.close() } }
+        // No field that is edited holds a text, so the update names no
+        // collation of its own.
+        func document(_ id: String, _ number: Int64) -> BerryDocument {
+            .object([("_id", .string(id)), ("n", .int(number)), ("m", .int(0))])
+        }
+        func edit(_ id: String) async throws -> Int {
+            let change = try #require(try DocumentEdit(of: document(id, 1), to: document(id, 2), in: name, kind: .document))
+            return try await connection.write(change.command).affectedCount
+        }
+        func delete(_ id: String) async throws -> Int {
+            try await connection.write(DocumentEdit.deletion(of: .string(id), in: name, kind: .document)).affectedCount
+        }
+        _ = try await connection.write(.insert(collection: name, document: document("ann", 1)))
+        #expect(try await delete("ann") == 1)
+        _ = try await connection.write(.insert(collection: name, document: document("ANN", 1)))
+        let edited = try await edit("ann"), deleted = try await delete("ann")
+        #expect(edited == 0 && deleted == 0)
+        #expect(try await findAll(connection, collection: name) == [document("ANN", 1)])
+
+        // The collection does take the two for the same.
+        let byID = try await connection.write(.delete(collection: name, id: .string("ann")))
+        #expect(byID.affectedCount == 1)
+
+        // Each of these is found by its own condition.
+        for id in ["a.b*c+(d)[e]{f}|g/h\\i^j$k?#l -m", "two\nlines\n", "Vi\u{1EC7}t \u{1F600}", "e\u{301}", "nul\0 1"] {
+            _ = try await connection.write(.insert(collection: name, document: document(id, 1)))
+            let edited = try await edit(id), deleted = try await delete(id)
+            #expect(edited == 1 && deleted == 1, "\(id.debugDescription)")
+        }
+    }
+
     @Test func deleteByFilterRemovesOnlyMatchingDocuments() async throws {
         let name = "berry_conf_\(UUID().uuidString.prefix(8))"
         defer { Task { await dropCollection(name) } }

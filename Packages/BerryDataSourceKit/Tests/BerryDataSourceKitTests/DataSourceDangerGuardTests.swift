@@ -71,7 +71,8 @@ struct DataSourceDangerGuardTests {
         let byFilter = DataSourceChangeSet.deleteByFilter(
             collection: "users", filter: .object([("email", .string("a@example.com"))]), multi: false
         )
-        for change in [byID, byIntID, byFilter] {
+        let byExactID = DocumentEdit.deletion(of: .string("abc-123"), in: "users", kind: .document)
+        for change in [byID, byIntID, byFilter, byExactID] {
             #expect(!DataSourceDangerGuard.isUnfiltered(change))
             #expect(effect(change) == .dataWrite(.delete, hasTopLevelWhere: true))
             #expect(level(change, production) == .confirm(.writeOnProduction))

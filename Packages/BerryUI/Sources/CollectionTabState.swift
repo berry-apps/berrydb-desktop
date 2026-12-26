@@ -378,7 +378,8 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     /// the selection, not one per row.
     ///
     /// Elasticsearch deletes a document only in the version that is on screen,
-    /// as it updates one.
+    /// as it updates one. MongoDB deletes one with exactly this `_id`, also
+    /// where the collection takes "ann" and "ANN" for the same.
     func delete(_ documents: [BerryDocument], write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome) async {
         guard !documents.isEmpty else { return }
         var ids = documents.map { Self.id(of: $0, kind: kind) }
@@ -395,12 +396,17 @@ public final class CollectionTabState: @preconcurrency Identifiable {
                 return
             }
         }
-        let batch = await write(ids.map { .delete(collection: ref.name, id: $0) })
+        let isOwn = hasOwnCollation ?? true
+        let changes = ids.map { id -> DataSourceChangeSet in
+            DocumentEdit.deletion(of: id, in: ref.name, kind: kind, hasOwnCollation: isOwn)
+        }
+        let batch = await write(changes)
         writeError = nil
         readAgain()
         switch batch.outcome {
         case .failed(let message): writeError = message
-        case .succeeded where kind == .search && batch.affected < ids.count:
+        // Qdrant does not tell how many points there were.
+        case .succeeded where kind != .vector && batch.affected < ids.count:
             writeError = L("Not all documents were deleted: at least one was changed or deleted on the server in the meantime. The collection was read again.")
         case .succeeded, .cancelled: break
         }
@@ -594,7 +600,8 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         if let store = connection as? any DocumentLookup { return try await store.document(id, in: ref.name) }
         let query: DataSourceQuery
         if kind == .document {
-            query = .mongoFind(collection: ref.name, filter: .object([("_id", id)]), projection: nil, limit: 1)
+            let exact = DocumentEdit.exactID(id, hasOwnCollation: hasOwnCollation ?? true)
+            query = .mongoFind(collection: ref.name, filter: .object([("_id", exact)]), projection: nil, limit: 1)
         } else {
             let name = kind == .vector ? "id" : "_id"
             guard let filter = DocumentFilter.matching([name], opened[name], kind: kind) else { return nil }

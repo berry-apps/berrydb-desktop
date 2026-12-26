@@ -218,6 +218,26 @@ struct CollectionTabStateTests {
         }
     }
 
+    @Test func aMongoDeleteIsForExactlyTheChosenIDs() async {
+        func delete(affected: Int) async -> (changes: [DataSourceChangeSet], error: String?) {
+            let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: .document, connection: RecordingConnection())
+            var sent: [DataSourceChangeSet] = []
+            await state.delete([.object([("_id", .string("ann"))]), .object([("_id", .int(1))])]) { changes in
+                sent += changes
+                return DataSourceBatchOutcome(succeeded: changes.count, affected: affected, outcome: .succeeded)
+            }
+            return (sent, state.writeError)
+        }
+        let both = await delete(affected: 2)
+        #expect(both.changes.map { DataSourceCommandPreview.render($0, kind: .document) } == [
+            #"db.users.deleteOne({"_id":{"$eq":"ann","$regex":"\\Aann\\z"}})"#, "db.users.deleteOne({ _id: 1 })",
+        ])
+        #expect(both.error == nil)
+        // One of them was gone, or is another document by now.
+        let one = await delete(affected: 1)
+        #expect(one.error != nil)
+    }
+
     /// Elasticsearch and Qdrant have no update that asks for the old values,
     /// so nothing is sent before the document was read again.
     @Test(arguments: [DataSourceKind.search, .vector])
