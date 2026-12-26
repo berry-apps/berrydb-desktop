@@ -22,7 +22,8 @@ struct StoreHistorySink: QueryHistorySink {
             errorMessage: statement.errorMessage,
             databaseName: statement.database,
             sessionID: statement.sessionID,
-            transactionState: statement.transaction.flatMap { .init(rawValue: $0.rawValue) }
+            transactionState: statement.transaction.flatMap { .init(rawValue: $0.rawValue) },
+            settledAt: statement.settledAt
         )
         // History must never break the query path — persist failures are
         // logged by GRDB and dropped.

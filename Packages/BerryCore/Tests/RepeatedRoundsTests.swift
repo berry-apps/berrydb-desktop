@@ -108,6 +108,8 @@ struct RepeatedRoundsTests {
         run.finish()
         #expect(sink.statements.map(\.sql) == ["EXEC p\nGO 3", "EXEC p\nGO 3"])
         #expect(sink.statements.first?.transaction == expected)
+        // The entry comes after the end and has to say when that was.
+        #expect(sink.statements.first?.settledAt != nil)
         #expect(sink.ended == isSaved)
     }
 

@@ -732,6 +732,18 @@ struct StatementOriginStoreTests {
         #expect(found.map(\.transactionState) == [.saved, nil, .open])
     }
 
+    /// The rounds of `GO n` are recorded once the last one has run, after
+    /// the COMMIT between them.
+    @Test func aStatementThatIsRecordedAfterItsCommitCountsUntilThen() throws {
+        StoreHistorySink(store: store).record(ExecutedStatement(
+            profileID: profileID, sql: "EXEC p\nGO 3", startedAt: start.addingTimeInterval(-50), duration: .seconds(1),
+            status: .success, rowCount: nil, errorMessage: nil, sessionID: UUID(), transaction: .saved,
+            settledAt: start.addingTimeInterval(1)
+        ))
+        let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50)).entries
+        #expect(found.map(\.sql) == ["EXEC p\nGO 3"])
+    }
+
     /// The reading of rules can have failed while the rest was read, so a
     /// change of them can be older than the last check.
     @Test func aChangeOfRulesReachesBackToTheLastReadingOfRules() throws {

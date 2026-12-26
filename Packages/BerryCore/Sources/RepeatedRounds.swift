@@ -45,11 +45,12 @@ public final class RepeatedRounds: QueryHistorySink, @unchecked Sendable {
         next.transactionEnded(sessionID: sessionID, isSaved: isSaved)
     }
 
-    /// The transaction that the rounds left open has ended.
+    /// The transaction that the rounds left open has ended. Rounds of which
+    /// some were saved before can have left one open too.
     fileprivate func settle(isSaved: Bool) {
         lock.withLock {
-            guard let all = succeeded, all.transaction == .open else { return }
-            succeeded = all.with(transaction: isSaved ? .saved : .undone)
+            guard let all = succeeded, all.transaction == .open || isSaved && all.transaction == .saved else { return }
+            succeeded = all.with(transaction: isSaved ? .saved : .undone, settledAt: Date())
         }
     }
 
@@ -81,7 +82,7 @@ public final class RepeatedRounds: QueryHistorySink, @unchecked Sendable {
             profileID: all.profileID, sql: all.sql, startedAt: all.startedAt, duration: all.duration + round.duration,
             status: all.status, rowCount: rows, errorMessage: nil,
             database: all.database == round.database ? all.database : nil, sessionID: all.sessionID,
-            transaction: lasting(all.transaction, round.transaction)
+            transaction: lasting(all.transaction, round.transaction), settledAt: all.settledAt
         )
     }
 
@@ -130,10 +131,11 @@ public final class RepeatedRun: QueryHistorySink {
 }
 
 private extension ExecutedStatement {
-    func with(sql: String? = nil, transaction: Transaction?) -> ExecutedStatement {
+    func with(sql: String? = nil, transaction: Transaction?, settledAt: Date? = nil) -> ExecutedStatement {
         ExecutedStatement(
             profileID: profileID, sql: sql ?? self.sql, startedAt: startedAt, duration: duration, status: status,
-            rowCount: rowCount, errorMessage: errorMessage, database: database, sessionID: sessionID, transaction: transaction
+            rowCount: rowCount, errorMessage: errorMessage, database: database, sessionID: sessionID, transaction: transaction,
+            settledAt: settledAt ?? self.settledAt
         )
     }
 }

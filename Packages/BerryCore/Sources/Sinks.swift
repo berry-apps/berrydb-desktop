@@ -41,11 +41,15 @@ public struct ExecutedStatement: Sendable {
     /// `open` when the connection was lost, so that nothing says whether the
     /// server went on.
     public let transaction: Transaction?
+    /// When the transaction it ran in ended, for a statement that is recorded
+    /// later than that. The end of one that is still open is told by
+    /// `QueryHistorySink.transactionEnded`.
+    public let settledAt: Date?
 
     public init(
         profileID: UUID?, sql: String, startedAt: Date, duration: Duration,
         status: Status, rowCount: Int?, errorMessage: String?, database: String? = nil,
-        sessionID: UUID? = nil, transaction: Transaction? = nil
+        sessionID: UUID? = nil, transaction: Transaction? = nil, settledAt: Date? = nil
     ) {
         self.profileID = profileID
         self.sql = sql
@@ -57,6 +61,7 @@ public struct ExecutedStatement: Sendable {
         self.errorMessage = errorMessage
         self.sessionID = sessionID
         self.transaction = transaction
+        self.settledAt = settledAt
     }
 }
 
