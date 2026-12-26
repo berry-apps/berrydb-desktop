@@ -3,9 +3,13 @@ import SwiftUI
 /// Two texts of one thing side by side, with what only one of them has
 /// marked: struck through before, underlined after, so the difference does
 /// not rest on a colour.
-struct TextComparisonView: View {
+struct TextComparisonView: View, Equatable {
     let before: String
     let after: String
+
+    /// With `equatable()` the texts are compared once, not at each redraw of
+    /// what is around them.
+    nonisolated static func == (one: Self, other: Self) -> Bool { one.before == other.before && one.after == other.after }
 
     var body: some View {
         let comparison = TextComparison(before, after)

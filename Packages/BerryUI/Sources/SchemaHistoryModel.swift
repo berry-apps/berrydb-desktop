@@ -32,6 +32,8 @@ final class SchemaHistoryModel {
         var isFirstRecord = false
         /// Where its changes came from; nil until they are all read.
         var origins: SchemaChangeOrigins.Reading?
+        /// The origins of each table or view.
+        var parts: [SchemaObjectKey: [SchemaChangeOrigins.Part]] = [:]
     }
 
     private(set) var marks: Marks = .loading
@@ -140,7 +142,15 @@ final class SchemaHistoryModel {
               let place = marks.firstIndex(where: { $0.id == detail.markID }) else { return }
         let earlier = marks.dropFirst(place + 1).first
         let origins = await readOrigins(marks[place], earlier)
-        if self.detail?.markID == detail.markID, self.detail?.object == detail.object { self.detail?.origins = origins }
+        let groups = detail.groups.groups
+        // Each row is compared with each statement of the period.
+        let parts = await Task.detached(priority: .userInitiated) { () -> [SchemaObjectKey: [SchemaChangeOrigins.Part]] in
+            guard case .known(let known)? = origins else { return [:] }
+            return Dictionary(groups.map { ($0.id, known.parts(of: $0)) }, uniquingKeysWith: { first, _ in first })
+        }.value
+        guard self.detail?.markID == detail.markID, self.detail?.object == detail.object else { return }
+        self.detail?.origins = origins
+        self.detail?.parts = parts
     }
 
     /// Reads the selected change from its start. A mark's entries do not move

@@ -221,7 +221,7 @@ struct TimeMachineView: View {
                         note(L("Query logging is off for this connection, so it cannot be said which statement made a change."))
                     }
                     ForEach(detail.groups.groups) { group in
-                        changeGroup(group, origins: isSample(mark, among: marks) ? nil : detail.origins)
+                        changeGroup(group, in: isSample(mark, among: marks) ? nil : detail)
                     }
                     if detail.isLoading {
                         HStack(spacing: BerryTheme.Space.sm) {
@@ -268,7 +268,7 @@ struct TimeMachineView: View {
         }
     }
 
-    private func changeGroup(_ group: SchemaChangeGroup, origins: SchemaChangeOrigins.Reading?) -> some View {
+    private func changeGroup(_ group: SchemaChangeGroup, in detail: SchemaHistoryModel.Detail?) -> some View {
         let open = reveal(group.id)
         return VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
             HStack(alignment: .firstTextBaseline) {
@@ -301,8 +301,8 @@ struct TimeMachineView: View {
             ForEach(group.rows) { row in
                 changeRow(row)
             }
-            if case let .known(origins)? = origins {
-                ForEach(Array(origins.parts(of: group).enumerated()), id: \.offset) { _, part in
+            if let detail, case let .known(origins)? = detail.origins {
+                ForEach(Array(detail.parts[group.id, default: []].enumerated()), id: \.offset) { _, part in
                     Divider()
                     SchemaChangeOriginView(part: part, after: origins.after, until: origins.until, show: showStatement)
                 }
@@ -324,7 +324,7 @@ struct TimeMachineView: View {
                     Text(SchemaChangeText.caption(of: row)).font(.callout)
                 }
                 if row.subject == .viewQuery, let query = row.attributes.first {
-                    TextComparisonView(before: SchemaChangeText.value(query.before), after: SchemaChangeText.value(query.after))
+                    TextComparisonView(before: SchemaChangeText.value(query.before), after: SchemaChangeText.value(query.after)).equatable()
                         .padding(.top, 2)
                 } else if !row.attributes.isEmpty {
                     Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: BerryTheme.Space.sm, verticalSpacing: 2) {
