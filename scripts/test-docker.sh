@@ -67,6 +67,7 @@ mongo-rs BERRYDB_TEST_MONGO_RS 127.0.0.1:27127
 dynamodb-local BERRYDB_TEST_DYNAMODB 127.0.0.1:48000
 sshd BERRYDB_TEST_SSH 127.0.0.1:22229:berry:berrypass
 valkey92 BERRYDB_TEST_REDIS 127.0.0.1:63799
+valkey-busy BERRYDB_TEST_REDIS_BUSY 127.0.0.1:63809
 sqld BERRYDB_TEST_LIBSQL 127.0.0.1:18080
 tls-bastion BERRYDB_TEST_TLS_SSH 127.0.0.1:27341:berry:berrypass
 tls-bastion BERRYDB_TEST_TLS_CA @CERTS@/ca.pem
@@ -201,6 +202,7 @@ Qdrant driver conformance
 Qdrant family smoke
 Query plans on servers with EXPLAIN
 Quitting during a statement
+Redis connections on their database
 Redis console connection
 Redis driver conformance
 Row limit on MySQL
@@ -570,7 +572,7 @@ version_of() {
             curl -s --connect-timeout 2 --max-time 5 http://127.0.0.1:19200/ | grep -oE '"number" *: *"[^"]*"' ;;
         elasticsearch96)
             curl -s --connect-timeout 2 --max-time 5 http://127.0.0.1:19210/ | grep -oE '"number" *: *"[^"]*"' ;;
-        valkey92|valkey)
+        valkey92|valkey-busy|valkey)
             compose exec -T "$1" sh -c 'valkey-cli --tls --cacert /certs/ca.pem --sni valkey -h valkey INFO server 2>/dev/null || valkey-cli INFO server' | grep '^valkey_version' ;;
         sqld)
             compose exec -T sqld /bin/sqld --version ;;

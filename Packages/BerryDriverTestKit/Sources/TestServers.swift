@@ -204,6 +204,8 @@ public struct RedisTestServer: Sendable {
     }
 
     public static let redis = fromEnv("BERRYDB_TEST_REDIS")
+    /// For tests that make the server refuse every other client.
+    public static let redisBusy = fromEnv("BERRYDB_TEST_REDIS_BUSY")
 }
 
 /// Elasticsearch conformance target — no auth needed
