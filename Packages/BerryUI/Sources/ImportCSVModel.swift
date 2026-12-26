@@ -14,6 +14,19 @@ public struct ImportOutcome: Equatable, Sendable {
 
     public let text: String
     public let kind: Kind
+    /// A table that the import made and could not take away again.
+    public var leftTable: SchemaObject?
+}
+
+/// What is known about the table that rows are imported into.
+struct ImportTarget: Sendable {
+    var columns: [ColumnInfo] = []
+    /// The columns that no two of its rows share, nil when the server does
+    /// not say.
+    var keys: [UniqueKey]?
+    /// Whether an import that fails leaves the table as it was, nil when that
+    /// could not be read.
+    var undoesRows: Bool?
 }
 
 /// An import as the tab sets it up and runs it: the file, read again when its
@@ -24,8 +37,13 @@ public struct ImportOutcome: Equatable, Sendable {
 @Observable
 final class ImportCSVModel {
     let driver: DriverID?
+    /// What the database holds now.
+    private let objects: () -> [SchemaObject]
 
-    init(driver: DriverID?) { self.driver = driver }
+    init(driver: DriverID?, objects: @escaping () -> [SchemaObject] = { [] }) {
+        self.driver = driver
+        self.objects = objects
+    }
 
     private(set) var url: URL?
     /// The last file that could be read. While `isReading`, still the one
@@ -53,7 +71,10 @@ final class ImportCSVModel {
     /// it is on for a file that looks like an export.
     var removesFormulaProtection: Bool {
         get { chosenRemoval ?? file?.isFormulaProtected ?? false }
-        set { chosenRemoval = newValue }
+        set {
+            chosenRemoval = newValue
+            readTypes()
+        }
     }
     /// Kept when the same file is read again with another delimiter or
     /// encoding, as `chosenMarker` is.
@@ -62,7 +83,11 @@ final class ImportCSVModel {
     /// A field with this text is NULL. Empty for none.
     var nullMarker: String {
         get { chosenMarker ?? (file?.holdsNullMarker == true ? CSVFile.usualNullMarker : "") }
-        set { chosenMarker = newValue }
+        set {
+            chosenMarker = newValue
+            // Not after each letter.
+            readTypes(after: .milliseconds(300))
+        }
     }
     private var chosenMarker: String?
     /// Nil for the one that fits the engine.
@@ -85,7 +110,8 @@ final class ImportCSVModel {
         chosenHeader = nil
         chosenRemoval = nil
         chosenMarker = nil
-        targets = []
+        matches = []
+        newTable?.name = CSVNames.table(ofFile: url.lastPathComponent, on: newTable?.driver ?? .postgres)
         outcome = nil
         read(delimiter: nil)
     }
@@ -129,7 +155,7 @@ final class ImportCSVModel {
                 }
             }
             findHeader()
-            if columns != sourceColumns || targets.isEmpty { matchColumns() }
+            if columns != sourceColumns || targets.isEmpty { matchColumns() } else { readTypes() }
         }
     }
 
@@ -175,35 +201,70 @@ final class ImportCSVModel {
     // MARK: - Columns
 
     private(set) var table: SchemaObject?
-    private var definedColumns: [ColumnInfo] = []
+    private var target = ImportTarget()
+    private var definedColumns: [ColumnInfo] { target.columns }
+    /// The table to make, when that is what was chosen.
+    private(set) var newTable: ImportCSVNewTable?
     private(set) var isLoadingColumns = false
     /// Where a column of the file can go. DynamoDB defines the key alone and
     /// takes any other attribute with an item, so there the names in the file
     /// are columns too.
-    private(set) var tableColumns: [ColumnInfo] = []
+    var tableColumns: [ColumnInfo] {
+        guard let newTable else { return knownColumns }
+        return newTable.columns.indices.filter { newTable.columns[$0].isIncluded }.map { newTable.column(at: $0) }
+    }
+    private var knownColumns: [ColumnInfo] = []
     /// The table column that each column of the file goes into, nil for none.
-    private(set) var targets: [String?] = []
+    var targets: [String?] { newTable?.targets ?? matches }
+    private var matches: [String?] = []
     private var chosenEmptyFields: [Int: CSVImporter.EmptyFieldValue] = [:]
 
-    func choose(_ table: SchemaObject?, columns: (SchemaObject) async -> [ColumnInfo]) async {
-        self.table = table
-        definedColumns = []
-        tableColumns = []
-        targets = []
-        outcome = nil
+    func choose(_ table: SchemaObject?, target: (SchemaObject) async -> ImportTarget) async {
+        reset(to: table)
         isLoadingColumns = table != nil
         guard let table else { return }
-        let columns = await columns(table)
+        let found = await target(table)
         // Another table can have been chosen meanwhile.
         guard self.table?.id == table.id else { return }
-        definedColumns = columns
+        self.target = found
         isLoadingColumns = false
         findHeader()
         matchColumns()
     }
 
-    /// Without a table there is nothing to compare the first row with.
+    /// The rows are to go into a table that does not exist yet.
+    func chooseNewTable(schemas: [String]) {
+        guard let driver else { return }
+        reset(to: nil)
+        isLoadingColumns = false
+        newTable = ImportCSVNewTable(driver: driver, file: url, schemas: schemas)
+        findHeader()
+        matchColumns()
+    }
+
+    private func reset(to table: SchemaObject?) {
+        self.table = table
+        newTable?.stop()
+        newTable = nil
+        target = ImportTarget()
+        way = .add
+        chosenKey = nil
+        knownColumns = []
+        matches = []
+        outcome = nil
+    }
+
+    private func readTypes(after delay: Duration = .zero) {
+        newTable?.readTypes(of: rows, nullMarker: nullMarker, after: delay)
+    }
+
+    /// Without a table there is nothing to compare the first row with. A new
+    /// one takes its names from it, unless a number or a date is among them.
     private func findHeader() {
+        if newTable != nil {
+            isHeaderFound = !firstRow.contains(where: CSVValueKind.isPlainlyAValue)
+            return
+        }
         isHeaderFound = definedColumns.isEmpty
             || firstRow.contains { name in definedColumns.contains { Self.isSame(name, $0.name) } }
     }
@@ -211,8 +272,8 @@ final class ImportCSVModel {
     /// A table column takes one column of the file, so it leaves the one it
     /// had.
     func choose(target: String?, for column: Int) {
-        if let target, let other = targets.firstIndex(of: target) { targets[other] = nil }
-        targets[column] = target
+        if let target, let other = matches.firstIndex(of: target) { matches[other] = nil }
+        matches[column] = target
         chosenEmptyFields[column] = nil
     }
 
@@ -221,23 +282,28 @@ final class ImportCSVModel {
     private func matchColumns() {
         chosenEmptyFields = [:]
         let names = firstRow
-        targets = names.map { _ in nil }
-        tableColumns = definedColumns
+        if let newTable {
+            newTable.columns = CSVNames.columns(hasHeader ? names : names.map { _ in "" }, on: newTable.driver).map { .init(name: $0) }
+            readTypes()
+            return
+        }
+        matches = names.map { _ in nil }
+        knownColumns = definedColumns
         guard hasHeader else { return }
         if driver == .dynamodb, !definedColumns.isEmpty {
-            for name in names where !name.allSatisfy(\.isWhitespace) && !tableColumns.contains(where: { Self.isSame(name, $0.name) }) {
-                tableColumns.append(
+            for name in names where !name.allSatisfy(\.isWhitespace) && !knownColumns.contains(where: { Self.isSame(name, $0.name) }) {
+                knownColumns.append(
                     ColumnInfo(name: name, declaredType: "", isNullable: true, defaultValue: nil, isPrimaryKey: false)
                 )
             }
         }
-        let columns = tableColumns.map(\.name)
+        let columns = knownColumns.map(\.name)
         let ways: [(String, String) -> Bool] = [
             { $0 == $1 }, { $0.caseInsensitiveCompare($1) == .orderedSame }, Self.isSame,
         ]
         for isSame in ways {
-            for index in names.indices where targets[index] == nil {
-                targets[index] = columns.first { !targets.contains($0) && isSame(names[index], $0) }
+            for index in names.indices where matches[index] == nil {
+                matches[index] = columns.first { !matches.contains($0) && isSame(names[index], $0) }
             }
         }
     }
@@ -251,7 +317,10 @@ final class ImportCSVModel {
         return plainName.isEmpty ? name == other : plainName == plain(other)
     }
 
-    private func tableColumn(for column: Int) -> ColumnInfo? { tableColumns.first { $0.name == targets[column] } }
+    private func tableColumn(for column: Int) -> ColumnInfo? {
+        if let newTable { return newTable.columns[column].isIncluded ? newTable.column(at: column) : nil }
+        return knownColumns.first { $0.name == matches[column] }
+    }
 
     /// What the empty fields of a column can be stored as, none when it has
     /// no empty field or goes nowhere.
@@ -276,9 +345,75 @@ final class ImportCSVModel {
             tableColumn(for: index).map {
                 .init(
                     csvIndex: index, tableColumn: $0.name, catalogType: $0.declaredType,
-                    emptyFields: emptyFieldValue(for: index)
+                    emptyFields: emptyFieldValue(for: index), isTruthValue: newTable?.kind(of: index) == .trueOrFalse
                 )
             }
+        }
+    }
+
+    // MARK: - Rows that are in the table already
+
+    /// `CSVImporter.Mode` before a key is chosen.
+    enum Way: CaseIterable {
+        case add, update, skip, replace
+
+        var comparesKeys: Bool { self == .update || self == .skip }
+    }
+
+    private(set) var way = Way.add
+    private var chosenKey: UniqueKey?
+
+    /// What can be done with this table. Empty where there is no choice at
+    /// all: DynamoDB has no transaction that a whole file fits in.
+    var ways: [Way] {
+        guard driver != .dynamodb, !definedColumns.isEmpty else { return [] }
+        guard target.undoesRows == true else { return [.add] }
+        return keys.isEmpty ? [.add, .replace] : Way.allCases
+    }
+
+    var keys: [UniqueKey] { target.keys ?? [] }
+    var key: UniqueKey? { way.comparesKeys ? chosenKey ?? keys.first : nil }
+
+    func isPrimary(_ key: UniqueKey) -> Bool {
+        Set(key.columns) == Set(definedColumns.filter(\.isPrimaryKey).map(\.name))
+    }
+
+    /// A chosen way allows the same file once more: an update after an import
+    /// that only added rows, for example. Without a `key` the chosen one
+    /// stays.
+    func choose(way: Way, key: UniqueKey? = nil) {
+        self.way = way
+        if let key { chosenKey = key }
+        outcome = nil
+    }
+
+    var mode: CSVImporter.Mode {
+        if let newTable { return .create(newTable.design) }
+        return switch (way, key) {
+        case (.update, let key?): .update(key: key.columns)
+        case (.skip, let key?): .skip(key: key.columns)
+        case (.replace, _): .replace
+        default: .add
+        }
+    }
+
+    /// Why some of the ways are missing.
+    func missingWaysReason(bundle: Bundle = berryModuleBundle) -> String? {
+        guard !ways.isEmpty, ways != Way.allCases else { return nil }
+        switch (target.undoesRows, target.keys) {
+        case (false?, _):
+            return String(localized: "The storage engine of the table cannot undo an import, so rows can only be added.", bundle: bundle)
+        case (nil, _):
+            return String(localized: "The storage engine of the table could not be read, so rows can only be added.", bundle: bundle)
+        case (_, nil):
+            return String(
+                localized: "The keys of the table could not be read, so its rows cannot be compared with those of the file.", bundle: bundle
+            )
+        case (_, _?):
+            return String(
+                localized: "The table has no primary key or unique constraint, so its rows cannot be compared with those of the file.",
+                bundle: bundle
+            )
         }
     }
 
@@ -294,7 +429,7 @@ final class ImportCSVModel {
         guard isFileReady, !mapping.isEmpty, !isRunning else { return false }
         // Imported again, the rows would be in the table twice. Another file
         // or table clears the outcome.
-        return outcome?.kind != .done
+        return outcome?.kind != .done && (newTable == nil || newTable?.profiles.isEmpty == false)
     }
 
     /// Runs `body`, which gets a function to report the rows sent so far to.
@@ -312,6 +447,9 @@ final class ImportCSVModel {
     }
 
     func stop() { importing?.cancel() }
+
+    /// What was said about the last import is no longer so.
+    func forgetOutcome() { outcome = nil }
 
     /// The rows can be written as they were read, or with `notes` said.
     var isFileReady: Bool { !isReading && file != nil && !notes().contains(where: \.isBlocking) }
@@ -364,6 +502,21 @@ final class ImportCSVModel {
             )
             notes.append(Note(text: Self.join(what, short, next, bundle: bundle), isBlocking: false))
         }
+        if let newTable {
+            // After the import it exists because of it.
+            let existing = outcome?.kind == .done ? [] : objects()
+            let problems = newTable.problems(
+                existing: existing, names: sourceColumns, emptyFields: { emptyFieldValue(for: $0) }, bundle: bundle
+            )
+            notes += problems.map { Note(text: $0, isBlocking: true) }
+            if !hasHeader, chosenHeader == nil {
+                notes.append(Note(text: String(
+                    localized: "The first row holds a number or a date, so it is imported as a row and the columns are numbered. If it holds names, turn on “First row is header”.",
+                    bundle: bundle
+                ), isBlocking: false))
+            }
+            return notes
+        }
         guard !definedColumns.isEmpty else { return notes }
         if !hasHeader, chosenHeader == nil {
             notes.append(Note(text: String(
@@ -376,6 +529,21 @@ final class ImportCSVModel {
             notes.append(Note(text: String(
                 localized: "Not imported from the file: \(names(of: left)). To import a column, choose where it goes.", bundle: bundle
             ), isBlocking: false))
+        }
+        if let key {
+            let missing = key.columns.filter { !targets.contains($0) }
+            if !missing.isEmpty {
+                let names = missing.map { "“\($0)”" }.joined(separator: ", ")
+                notes.append(Note(text: String(
+                    localized: "Rows are compared by the key, so choose a column of the file for each of its columns: \(names).",
+                    bundle: bundle
+                ), isBlocking: true))
+            } else if way == .update, mapping.allSatisfy({ key.columns.contains($0.tableColumn) }) {
+                notes.append(Note(text: String(
+                    localized: "Only the key is imported, so there is nothing to update. Choose where another column goes.",
+                    bundle: bundle
+                ), isBlocking: true))
+            }
         }
         let untyped = targets.indices.filter { index in
             targets[index] != nil && !definedColumns.contains { $0.name == targets[index] }

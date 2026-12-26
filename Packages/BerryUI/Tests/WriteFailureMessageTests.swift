@@ -203,6 +203,19 @@ struct WriteFailureMessageTests {
             """)
     }
 
+    /// What the user's transaction had done to the rows is undone as well.
+    @Test func importMessageDoesNotCallTheRowsOfALostTransactionUnchanged() throws {
+        let failure = CSVImporter.Failure(line: 102, message: "deadlock", kind: .endedOpenTransaction)
+        let text = try WorkspaceViewModel.importMessage(
+            for: .init(insertedRows: 0, failure: failure), mode: .update(key: ["id"]), bundle: ExternalToolFixture.english()
+        )
+        #expect(text == """
+            Import failed at line 102: deadlock
+            Nothing was imported.
+            The transaction that was open has ended, so its changes in tables that support transactions were undone.
+            """)
+    }
+
     @Test func importMessageNamesTheOneLineOfARolledBackImport() throws {
         let bundle = try vietnamese()
         let failure = CSVImporter.Failure(line: 5, message: "refused")
@@ -248,5 +261,47 @@ struct WriteFailureMessageTests {
             The rows from line 7 to line 7 may be in the table too. Check before you import the file again.
             """)
         #expect(try text(0, .init(line: nil, message: "", cause: .stopped)) == "Import stopped.\nNothing was imported.")
+    }
+
+    @Test func importMessageCountsWhatHappenedToTheRowsThatWereThere() throws {
+        func text(_ changes: CSVImporter.Changes, _ language: Bundle) -> String {
+            WorkspaceViewModel.importMessage(
+                for: .init(insertedRows: 3, failure: nil, changes: changes), mode: .replace, bundle: language
+            )
+        }
+        let english = try ExternalToolFixture.english()
+        #expect(text(.init(updated: 6), english) == "Rows added: 3. Rows updated: 6.")
+        #expect(text(.init(skipped: 6), try vietnamese()) == "Đã thêm: 3 dòng. Đã bỏ qua: 6 dòng.")
+        #expect(text(.init(removed: 6), english) == "Rows deleted: 6. Rows added: 3.")
+        #expect(text(.init(updated: 6, isCounted: false), english)
+            == "The import is complete. The server did not say how many rows it changed.")
+        #expect(text(.init(updated: 6, leftOut: 2), english).hasSuffix("as a trigger or rule can make it: 2."))
+    }
+
+    /// Each failure says that the rows are as they were, or that nobody knows.
+    @Test func importMessageSaysWhatBecameOfTheRowsThatWereThere() throws {
+        func text(_ failure: CSVImporter.Failure) throws -> String {
+            WorkspaceViewModel.importMessage(
+                for: .init(insertedRows: 0, failure: failure), mode: .replace, bundle: try ExternalToolFixture.english()
+            )
+        }
+        #expect(try text(.init(line: 2, lastLine: 5, message: "", kind: .duplicateKey)) == """
+            Lines 2 and 5 of the file have the same key, so it is not clear which one counts. Correct the file and choose it again.
+            Nothing was imported.
+            The rows that were in the table before are unchanged.
+            """)
+        #expect(try text(.init(line: 7, message: "refused")).hasSuffix("before are unchanged."))
+        #expect(try text(.init(line: nil, message: "closed", cause: .unanswered)) == """
+            Import failed: closed
+            No answer came while the import was being saved, so either all of it was saved or nothing. Check before you import the file again.
+            """)
+        let bundle = try vietnamese()
+        for error: any Error in [
+            CSVImporter.MissingKeyValue(line: 3, column: "code"), CSVImporter.ModeNeedsTransactions(),
+            CSVImporter.TableChangedDuringImport(),
+        ] {
+            let message = writeFailureMessage(error, bundle: bundle)
+            #expect(message != writeFailureMessage(error, bundle: try ExternalToolFixture.english()))
+        }
     }
 }

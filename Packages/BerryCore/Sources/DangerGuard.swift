@@ -55,6 +55,9 @@ public enum DangerReason: Equatable, Sendable {
     /// The rows of a data file inserted into one table on production,
     /// approved as a whole.
     case importOnProduction(table: String)
+    /// Every row of a table deleted and those of a data file put in their
+    /// place.
+    case replaceRows(table: String)
 }
 
 extension DangerReason {

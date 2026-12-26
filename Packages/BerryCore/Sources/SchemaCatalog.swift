@@ -103,6 +103,32 @@ public actor SchemaCatalog {
         try await read(ref.catalog, quietly: quietly) { try await $0.tableDetail(ref) }
     }
 
+    /// The columns no two rows of `table` share, the primary key first. Nil
+    /// when the server does not say. Read apart from `tableDetail`, which
+    /// leaves them out on the servers with a query for many tables.
+    public func uniqueKeys(of table: TableRef) async throws -> [UniqueKey]? {
+        try await read(table.catalog) { introspector in
+            guard let detail = try await introspector.tableDetails([table]).first, let keys = detail.uniqueKeys else { return nil }
+            let primary = Set(detail.columns.filter(\.isPrimaryKey).map(\.name))
+            return keys.filter { Set($0.columns) == primary } + keys.filter { Set($0.columns) != primary }
+        }
+    }
+
+    /// The tables whose rows change when all rows of `table` are deleted.
+    /// Nil when a foreign key does not say what it does.
+    public func dependents(of table: TableRef) async throws -> [DependentTable]? {
+        let found = try await read(table.catalog) { introspector in
+            try await DependentTable.all(of: table) { try await introspector.foreignKeyConstraints(.touching([$0])) }
+        }
+        guard found?.isEmpty == false, driver == .sqlite || driver == .libsql else { return found }
+        // Off unless a statement of this connection turned it on
+        // (https://www.sqlite.org/foreignkeys.html#fk_enable).
+        for try await event in QueryService.execute("PRAGMA foreign_keys", on: session, recordHistory: false, isBackground: true) {
+            if case .rows(let rows) = event, case .int(0)? = rows.first?.first { return [] }
+        }
+        return found
+    }
+
     /// quick-info panel — not cached (unlike `objects`/`tableDetail`
     /// via the catalog's normal flow): row count/size are meant to be
     /// refreshed on demand, not stale from the last schema load.

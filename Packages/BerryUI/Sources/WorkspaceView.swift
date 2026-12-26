@@ -861,7 +861,7 @@ public struct WorkspaceView: View {
             // SQL, Mongo, AND Qdrant sessions alike.
             hasAnySession: viewModel.session != nil || viewModel.dataSourceSession != nil,
             hasIntelligence: license.hasFeature(LicenseFeature.intelligence),
-            canImport: !viewModel.importableTables().isEmpty && !viewModel.isReadOnlySession,
+            canImport: viewModel.canImportCSV && !viewModel.isReadOnlySession,
             canWrite: !viewModel.isReadOnlySession,
             processListSupported: viewModel.processListSupported,
             userManagementSupported: viewModel.userManagementSupported,
@@ -2340,7 +2340,7 @@ public struct WorkspaceView: View {
                          enabled: viewModel.dataSourceSession != nil) { showNewCollectionSheet = true }
                 .startsWrite()
             headerButton(L("Import CSV…"), "square.and.arrow.down",
-                         enabled: !viewModel.importableTables().isEmpty,
+                         enabled: viewModel.canImportCSV,
                          isActive: isToolActive(.importCSV)) { viewModel.openTool(.importCSV) }
                 .startsWrite()
  // Backup manager (feature/04) opens as a tab: a list of
@@ -2801,11 +2801,16 @@ public struct WorkspaceView: View {
                 ImportCSVSheet(
                     model: model,
                     tables: viewModel.importableTables(),
-                    loadColumns: { object in await viewModel.columnDetails(of: object) },
+                    loadTarget: { await viewModel.importTarget(of: $0) },
+                    schemas: viewModel.availableSchemas,
+                    creation: viewModel.canCreateTables ? { viewModel.creationText(of: $0) } : nil,
                     onImport: { viewModel.startCSVImport() },
+                    onRemove: { table in Task { await viewModel.removeTableLeftByImport(table) } },
                     onClose: close
                 )
-                .openTransactionBanner(viewModel.transaction, session: viewModel.session)
+                .openTransactionBanner(
+                    viewModel.transaction, session: viewModel.session, changesSchema: model.newTable != nil
+                )
             }
         case .processes:
             if let model = viewModel.processes {

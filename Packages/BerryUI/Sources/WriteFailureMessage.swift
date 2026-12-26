@@ -61,6 +61,20 @@ func writeFailureMessage(
             localized: "Line \(incomplete.line): the value for the binary column “\(incomplete.column)” is not complete hexadecimal text such as 0x48656C6C6F. An export of an earlier version holds only the start of a long binary value; export the table again. Nothing was imported.",
             bundle: bundle
         )
+    case let missing as CSVImporter.MissingKeyValue:
+        return String(
+            localized: "Line \(missing.line): the key column “\(missing.column)” has no value, so the row cannot be compared with those of the table. Nothing was imported.",
+            bundle: bundle
+        )
+    case is CSVImporter.ModeNeedsTransactions:
+        return String(
+            localized: "The storage engine of the table cannot undo an import, so rows can only be added.", bundle: bundle
+        )
+    case is CSVImporter.TableChangedDuringImport:
+        return String(
+            localized: "Another session changed rows of the table during the import. Nothing was imported. Start it again.",
+            bundle: bundle
+        )
     case is CSVFile.Changed:
         return String(
             localized: "The file has changed since it was chosen. Choose it again to import it. Nothing was imported.",

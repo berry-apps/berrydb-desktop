@@ -9,8 +9,14 @@ import UniformTypeIdentifiers
 struct ImportCSVSheet: View {
     @Bindable var model: ImportCSVModel
     let tables: [SchemaObject]
-    let loadColumns: (SchemaObject) async -> [ColumnInfo]
+    let loadTarget: (SchemaObject) async -> ImportTarget
+    /// The schemas that a new table can go into.
+    var schemas: [String] = []
+    /// The statement of a new table, nil on an engine where none can be made.
+    var creation: ((TableDesign) -> String)?
     let onImport: () -> Void
+    /// Removes a table that a failed import left behind.
+    var onRemove: (SchemaObject) -> Void = { _ in }
     /// Close this tool tab.
     let onClose: () -> Void
 
@@ -32,7 +38,7 @@ struct ImportCSVSheet: View {
                 Divider()
                 mappingColumn
             }
-            .scrollsSideways(under: 560)
+            .scrollsSideways(under: 700)
             // The result is about the file and the table it was started with.
             .disabled(model.isRunning)
             Divider()
@@ -40,6 +46,10 @@ struct ImportCSVSheet: View {
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            // There is nothing else to choose.
+            if tables.isEmpty, creation != nil, model.newTable == nil { model.chooseNewTable(schemas: schemas) }
+        }
         // What the file sets there must not stay hidden.
         .onChange(of: model.nullMarker.isEmpty, initial: true) { if !model.nullMarker.isEmpty { showsMoreOptions = true } }
     }
@@ -88,14 +98,24 @@ struct ImportCSVSheet: View {
             }
 
             Picker(L("Target table"), selection: Binding(
-                get: { model.table?.id },
-                set: { id in Task { await model.choose(tables.first { $0.id == id }, columns: loadColumns) } }
+                get: { model.newTable == nil ? model.table?.id : Self.newTable },
+                set: { id in
+                    if id == Self.newTable { return model.chooseNewTable(schemas: schemas) }
+                    Task { await model.choose(tables.first { $0.id == id }, target: loadTarget) }
+                }
             )) {
                 Text(L("Select…")).tag(String?.none)
+                if creation != nil {
+                    Text(L("New table")).tag(Optional(Self.newTable))
+                    Divider()
+                }
                 ForEach(tables) { table in
                     Text(table.name).tag(Optional(table.id))
                 }
             }
+
+            if let table = model.newTable { newTableOptions(table) }
+            if !model.ways.isEmpty { wayPicker }
 
             DisclosureGroup(L("More options"), isExpanded: $showsMoreOptions) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -124,6 +144,71 @@ struct ImportCSVSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// No object has an empty identifier.
+    private nonisolated static let newTable = ""
+
+    @ViewBuilder
+    private func newTableOptions(_ table: ImportCSVNewTable) -> some View {
+        @Bindable var table = table
+        LabeledContent(L("Table name")) { TextField(L("Table name"), text: $table.name).labelsHidden() }
+        if schemas.count > 1 {
+            Picker(L("Schema"), selection: $table.schema) {
+                ForEach(schemas, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+        }
+        if model.file != nil, table.failure == nil {
+            if table.profiles.isEmpty {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(L("Reading every row to find the types…")).font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                caption(L("The suggested types fit every value: all \(model.rows?.count ?? 0) rows were read. Numbers that start with 0 stay text."))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var wayPicker: some View {
+        if model.ways.count > 1 {
+            Picker(L("Import mode"), selection: Binding(get: { model.way }, set: { model.choose(way: $0) })) {
+                ForEach(model.ways, id: \.self) { Text(Self.label(of: $0)).tag($0) }
+            }
+        }
+        if let key = model.key {
+            Picker(L("Key columns"), selection: Binding(get: { key }, set: { model.choose(way: model.way, key: $0) })) {
+                ForEach(model.keys, id: \.self) { key in
+                    let columns = key.columns.joined(separator: ", ")
+                    Text(verbatim: "\(model.isPrimary(key) ? L("Primary key") : key.name ?? L("Unique")) (\(columns))").tag(key)
+                }
+            }
+        }
+        if model.way == .replace {
+            caption(L("Every row of the table is deleted, then the rows of the file are added. Triggers run for both, and foreign keys can delete or change rows in other tables. If the import fails or is stopped, the earlier rows are still there."), systemImage: "trash", tint: .red)
+        } else if model.way == .update {
+            caption(L("Rows with the same key get the values of the file, and columns that are not imported stay as they are. An empty field that is imported as NULL clears the value in the table. The other rows are added."))
+        } else if model.way == .skip {
+            caption(L("Rows of the file whose key is in the table are left out. The others are added."))
+        }
+        if let reason = model.missingWaysReason() { caption(reason) }
+    }
+
+    private func caption(_ text: String, systemImage: String = "info.circle", tint: Color = .secondary) -> some View {
+        Label { Text(text) } icon: { Image(systemName: systemImage).foregroundStyle(tint) }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private static func label(of way: ImportCSVModel.Way) -> String {
+        switch way {
+        case .add: L("Add rows only")
+        case .update: L("Update rows by key")
+        case .skip: L("Skip rows by key")
+        case .replace: L("Replace the content")
+        }
+    }
+
     private static func label(of delimiter: Character) -> String {
         switch delimiter {
         case ",": L("Comma ( , )")
@@ -147,10 +232,14 @@ struct ImportCSVSheet: View {
     private var mappingColumn: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L("Column mapping")).font(.subheadline).fontWeight(.semibold)
-            if model.table == nil || model.file == nil {
+            if (model.table == nil && model.newTable == nil) || model.file == nil {
                 Text(L("Choose a file and a target table to map their columns")).font(.caption).foregroundStyle(.secondary)
             } else if model.isLoadingColumns {
                 ProgressView().controlSize(.small)
+            } else if let table = model.newTable {
+                ScrollView([.horizontal, .vertical]) { ImportCSVNewTableColumns(model: model, table: table) }
+                    .frame(maxHeight: 260)
+                if let creation { ImportCSVNewTableStatement(sql: creation(table.design)) }
             } else if model.tableColumns.isEmpty {
                 Text(L("The columns of the table could not be read. Choose the table again.")).font(.caption)
             } else {
@@ -256,6 +345,7 @@ struct ImportCSVSheet: View {
                     }
                 }
                 .font(.callout)
+                if let table = result.leftTable { Button(L("Remove Table…")) { onRemove(table) }.startsWrite() }
             }
             Spacer()
             if model.isRunning {
@@ -309,13 +399,25 @@ private struct ColumnRow: View {
                 ForEach(tableColumns, id: \.self) { Text($0).tag(Optional($0)) }
             }
             .frame(width: 170, alignment: .leading)
-            if emptyFieldChoices == [.null] {
+            ImportCSVEmptyFields(value: emptyFields, choices: emptyFieldChoices) { model.choose(emptyFields: $0, for: index) }
+        }
+        .labelsHidden()
+    }
+}
+
+/// What the empty fields of a column are stored as, nothing for one without.
+struct ImportCSVEmptyFields: View {
+    let value: CSVImporter.EmptyFieldValue
+    let choices: [CSVImporter.EmptyFieldValue]
+    let onChoose: (CSVImporter.EmptyFieldValue) -> Void
+
+    var body: some View {
+        Group {
+            if choices == [.null] {
                 Text(Self.label(of: .null)).foregroundStyle(.secondary)
-            } else if !emptyFieldChoices.isEmpty {
-                Picker(L("Empty fields"), selection: Binding(
-                    get: { emptyFields }, set: { model.choose(emptyFields: $0, for: index) }
-                )) {
-                    ForEach(emptyFieldChoices, id: \.self) { Text(Self.label(of: $0)).tag($0) }
+            } else if !choices.isEmpty {
+                Picker(L("Empty fields"), selection: Binding(get: { value }, set: { onChoose($0) })) {
+                    ForEach(choices, id: \.self) { Text(Self.label(of: $0)).tag($0) }
                 }
                 .fixedSize()
             }
@@ -332,16 +434,20 @@ private struct ColumnRow: View {
     }
 }
 
-/// A view of its own, so that a finished batch redraws nothing else.
+/// A view of its own, so that a finished batch redraws nothing else. Once all
+/// rows were sent, how long the server takes with them is not known.
 private struct ImportProgress: View {
     let model: ImportCSVModel
 
     var body: some View {
-        if let done = model.rowsDone, let total = model.rows?.count {
+        if let done = model.rowsDone, let total = model.rows?.count, done < total {
             ProgressView(value: Double(min(done, total)), total: Double(max(total, 1))).frame(width: 160)
             Text(L("\(done) of \(total) rows")).font(.callout).monospacedDigit()
         } else {
             ProgressView().controlSize(.small)
+            if model.rowsDone != nil {
+                Text(model.way.comparesKeys ? L("Comparing with the table and saving…") : L("Saving…")).font(.callout)
+            }
         }
     }
 }

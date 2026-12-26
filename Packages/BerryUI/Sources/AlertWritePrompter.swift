@@ -56,7 +56,7 @@ public struct AlertWritePrompter: WritePrompter {
             message: message,
             details: lines.joined(separator: "\n"),
             statements: prompt.operations.map(\.display), label: prompt.protection.label,
-            typedName: prompt.expectedTypedName, action: prompt.sessionAction, session: prompt.session,
+            typedName: prompt.expectedTypedName, action: prompt.sessionAction, approval: approvalTitle(for: prompt),
             critical: prompt.expectedTypedName != nil || prompt.isProduction,
             openSettings: WorkspaceViewModel.protectionEditor(ofSession: prompt.target.sessionID)
         ) else { return .declined }
@@ -75,13 +75,20 @@ public struct AlertWritePrompter: WritePrompter {
         return lines
     }
 
+    /// The button that approves, called by what it does.
+    static func approvalTitle(for prompt: WritePrompt) -> String {
+        if let action = prompt.sessionAction { return ProcessListText.title(of: action, on: prompt.session) }
+        guard case .rowImport(let rows)? = prompt.estimate else { return L("Run Statement") }
+        return rows.mode == .replace ? L("Replace Rows") : L("Import")
+    }
+
     /// Nil when cancelled; otherwise the typed text, or nil text when no
     /// name was asked for. A wrong name clears the field and asks again, so
     /// a typo does not throw away the whole run.
     @MainActor
     private static func ask(
         message: String, details: String, statements: [String], label: EnvironmentLabel?, typedName: String?, action: SessionAction?,
-        session: SessionSnapshot?, critical: Bool, openSettings: (@MainActor () -> Void)?
+        approval: String, critical: Bool, openSettings: (@MainActor () -> Void)?
     ) -> String?? {
         let alert = NSAlert()
         alert.alertStyle = critical ? .critical : .warning
@@ -115,7 +122,7 @@ public struct AlertWritePrompter: WritePrompter {
             stack.frame = NSRect(origin: .zero, size: stack.fittingSize)
             alert.accessoryView = stack
         }
-        alert.addButton(withTitle: action.map { ProcessListText.title(of: $0, on: session) } ?? L("Run Statement"))
+        alert.addButton(withTitle: approval)
         // "Cancel" beside "Cancel Statement" would read as the same thing.
         let decline = alert.addButton(withTitle: action == .cancelStatement ? L("Keep Running") : L("Cancel"))
         decline.keyEquivalent = "\u{1b}"
@@ -293,6 +300,8 @@ public struct AlertWritePrompter: WritePrompter {
             String(localized: "Run a script on a PRODUCTION connection?", bundle: berryModuleBundle)
         case .importOnProduction:
             String(localized: "Import rows on a PRODUCTION connection?", bundle: berryModuleBundle)
+        case .replaceRows(let table):
+            String(localized: "Replace every row of “\(table)”?", bundle: berryModuleBundle)
         }
     }
 

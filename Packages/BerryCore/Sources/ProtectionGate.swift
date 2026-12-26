@@ -361,6 +361,8 @@ public struct WriteAuthorization: Sendable {
     /// finishes, except the end of a session and an account drop, which every
     /// level asks about. One that nobody was asked about covers only the soft
     /// deletion confirms, so an UPDATE without WHERE inside it still asks.
+    /// Statements that the app writes itself are covered until then either
+    /// way: what the policy asks was asked about all of them together.
     func covers(
         _ text: String, operations: [ClassifiedOperation], sessionID: UUID, policy currentPolicy: ProtectionPolicy
     ) -> Bool {
@@ -395,6 +397,9 @@ public struct WriteAuthorization: Sendable {
         enum Kind {
             case statements
             case script(wasAsked: Bool)
+            /// Written by the app one after another, and approved by what
+            /// they do together.
+            case ownStatements
         }
 
         init(statements: [String]) {
@@ -407,10 +412,18 @@ public struct WriteAuthorization: Sendable {
             kind = .script(wasAsked: level != .safe)
         }
 
+        init(ownStatements: Void) {
+            remaining = [:]
+            kind = .ownStatements
+        }
+
         func consume(_ sql: String) -> Bool {
             lock.withLock {
                 guard !finished else { return false }
-                if case .script = kind { return true }
+                switch kind {
+                case .script, .ownStatements: return true
+                case .statements: break
+                }
                 guard let count = remaining[sql], count > 0 else { return false }
                 remaining[sql] = count - 1
                 return true
@@ -538,6 +551,37 @@ extension ProtectionGate {
 }
 
 extension ProtectionGate {
+    /// Approval of a data file's import that does more than add rows. Built
+    /// apart from a script's, which off production can leave each statement to
+    /// be asked about on its own: here the app writes them, and one question
+    /// names what they do. Replacing the rows of a table is asked about on
+    /// every connection that asks before something is deleted, whatever the
+    /// switch for soft deletions says.
+    static func authorize(
+        _ rows: RowImportEstimate, from file: CSVImporter.SourceFile?, policy: ProtectionPolicy, target: WriteTarget,
+        presenter: (any WritePrompter)?
+    ) async -> WriteAuthorization? {
+        guard !policy.protection.isReadOnly else {
+            await presenter?.explain(.file, on: target)
+            return nil
+        }
+        let name = file?.name ?? rows.table
+        let estimate = WriteEstimate.rowImport(rows)
+        let level: DangerLevel
+        if estimate.isDestructive, !policy.isProduction, policy.protection.confirmation != .never {
+            level = .confirm(.replaceRows(table: rows.table))
+        } else {
+            level = self.level(forStreamNamed: name, estimate: estimate, policy: policy, target: target)
+        }
+        var prompt = WritePrompt(
+            level: level, operations: [], scriptName: name, byteCount: file?.byteCount, target: target,
+            protection: policy.protection
+        )
+        prompt.estimate = estimate
+        guard await approves(prompt, policy: policy, presenter: presenter) else { return nil }
+        return WriteAuthorization(sessionID: target.sessionID, policy: policy, allowance: .init(ownStatements: ()))
+    }
+
     /// Approval to act on `session` by running `sql` once. Built apart from
     /// the classifier: the request says what it does, so it asks whatever
     /// the engine's statement looks like, and it names the session's own

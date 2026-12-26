@@ -3050,6 +3050,16 @@ public final class WorkspaceViewModel {
         objects.filter { $0.kind == .table }
     }
 
+    var canCreateTables: Bool { session?.config.driver.schemaChangeEmitter != nil }
+    var canImportCSV: Bool { canCreateTables || !importableTables().isEmpty }
+
+    /// The statements that make a table, as they will run.
+    func creationText(of design: TableDesign) -> String {
+        guard let session, design.isValid else { return "" }
+        let statements = try? design.statements(driver: session.config.driver, dialect: session.dialect)
+        return (statements ?? []).joined(separator: ";\n")
+    }
+
     public func columns(of object: SchemaObject) async -> [String] {
         await columnDetails(of: object).map(\.name)
     }
@@ -3059,6 +3069,15 @@ public final class WorkspaceViewModel {
     func columnDetails(of object: SchemaObject) async -> [ColumnInfo] {
         guard let catalog else { return [] }
         return (try? await catalog.tableDetail(object.ref))?.columns ?? []
+    }
+
+    /// What the Import CSV tab has to know about a table.
+    func importTarget(of object: SchemaObject) async -> ImportTarget {
+        var target = ImportTarget(columns: await columnDetails(of: object))
+        guard let session, let catalog, session.supportsTransactions, !target.columns.isEmpty else { return target }
+        target.undoesRows = (try? await CSVImporter.undoesRows(of: object.ref, on: session)) ?? nil
+        target.keys = (try? await catalog.uniqueKeys(of: object.ref)) ?? nil
+        return target
     }
 
     /// Columns of a table a foreign key references, for the designer's
@@ -3117,11 +3136,18 @@ public final class WorkspaceViewModel {
 
     /// Runs the import of the Import CSV tab as it is set up.
     func startCSVImport(presenter: (any WritePrompter)? = QueryService.writePrompter) {
-        guard let model = csvImport, let rows = model.rows, let url = model.url, let table = model.table else { return }
-        let mapping = model.mapping, nullMarker = model.nullMarker, batchSize = model.batchSize
+        guard let model = csvImport, let rows = model.rows, let url = model.url else { return }
+        var chosen = (mode: model.mode, table: model.table)
+        if case .create(var design) = chosen.mode {
+            design.catalog = listedDatabase
+            chosen.mode = .create(design)
+            chosen.table = SchemaObject(kind: .table, name: design.name, database: design.database, catalog: design.catalog)
+        }
+        guard let table = chosen.table else { return }
+        let mapping = model.mapping, mode = chosen.mode, nullMarker = model.nullMarker, batchSize = model.batchSize
         model.run { [self] onProgress in
             await runImport(
-                records: rows, from: CSVImporter.SourceFile(url: url), into: table, mapping: mapping,
+                records: rows, from: CSVImporter.SourceFile(url: url), into: table, mapping: mapping, mode: mode,
                 nullMarker: nullMarker, batchSize: batchSize, presenter: presenter,
                 onProgress: onProgress
             )
@@ -3136,6 +3162,7 @@ public final class WorkspaceViewModel {
         from file: CSVImporter.SourceFile,
         into object: SchemaObject,
         mapping: [CSVImporter.ColumnMapping],
+        mode: CSVImporter.Mode = .add,
         nullMarker: String? = nil,
         batchSize: Int? = nil,
         presenter: (any WritePrompter)? = QueryService.writePrompter,
@@ -3149,7 +3176,7 @@ public final class WorkspaceViewModel {
             logWorkspaceAction(
                 "csv_import",
                 description: Self.importLogEntry(
-                    file: file, table: table, rowCount: records.count, outcome: outcome,
+                    file: file, table: table, rowCount: records.count, mode: mode, outcome: outcome,
                     isUncommitted: transaction.isActive
                 ),
                 profileID: profileID
@@ -3160,6 +3187,7 @@ public final class WorkspaceViewModel {
                 records: records,
                 into: table,
                 mapping: mapping,
+                mode: mode,
                 nullMarker: nullMarker,
                 batchSize: batchSize,
                 from: file,
@@ -3170,24 +3198,90 @@ public final class WorkspaceViewModel {
             log(.success(result))
             // Read the table tab again if it is open, so that the rows show
             // up, also those that may have been stored.
-            if result.insertedRows > 0 || result.failure?.mayHaveLeftRows == true,
+            if result.insertedRows > 0 || result.changes != nil || result.failure?.mayHaveLeftRows == true,
                case .table(let state)? = tabs.first(where: { $0.id == WorkspaceTab.tableID(of: object) }) {
                 state.readOnceNothingIsStaged(session: session)
+            }
+            var leftTable: SchemaObject?
+            if case .create = mode {
+                let made = await showNewTable(table, opens: result.failure == nil)
+                if result.leavesTable { leftTable = made ?? object }
             }
             let kind: ImportOutcome.Kind = switch result.failure?.cause {
             case nil: .done
             case .stopped: .cancelled
             case .failed, .failedPartway, .unanswered: .failed
             }
-            return ImportOutcome(text: Self.importMessage(for: result), kind: kind)
+            return ImportOutcome(text: Self.importMessage(for: result, mode: mode), kind: kind, leftTable: leftTable)
         } catch {
             log(.failure(error))
+            var error = error, leftTable: SchemaObject?, addition = ""
+            if let stays = error as? CSVImporter.CreatedTableStays {
+                error = stays.cause
+                let made = await showNewTable(table, opens: false)
+                if stays.isCertain { leftTable = made ?? object }
+                addition = "\n" + (stays.isCertain
+                    ? Self.createdTableStays(berryModuleBundle)
+                    : L("The server may have created the table all the same. Look for it before you import the file again."))
+            } else if !error.isLostConnection, !(error is OpenTransactionLost),
+                      let unchanged = Self.whatIsUnchanged(by: mode, berryModuleBundle) {
+                // A connection that is lost may have saved the import before,
+                // and a transaction that is lost had changed the rows, too.
+                addition = "\n" + unchanged
+            }
             return switch error {
             case DriverError.cancelled, is CancellationError:
-                ImportOutcome(text: L("Import cancelled. Nothing was imported."), kind: .cancelled)
+                ImportOutcome(text: L("Import cancelled. Nothing was imported.") + addition, kind: .cancelled, leftTable: leftTable)
             default:
-                ImportOutcome(text: writeFailureMessage(error), kind: .failed)
+                ImportOutcome(text: writeFailureMessage(error) + addition, kind: .failed, leftTable: leftTable)
             }
+        }
+    }
+
+    /// Reads the objects again after an import made `table`, and shows its
+    /// rows if it `opens`. Nil when it is not among them.
+    private func showNewTable(_ table: TableRef, opens: Bool) async -> SchemaObject? {
+        // The task of a stopped import is cancelled, and would read nothing.
+        await Task { try? await refreshObjects(harvestReason: .ownDDL) }.value
+        let object = listedTable(table)
+        if opens, let object { selectObject(id: object.id) }
+        return object
+    }
+
+    private func listedTable(_ table: TableRef) -> SchemaObject? {
+        let sameName = objects.filter { object in
+            object.kind == .table && object.name.caseInsensitiveCompare(table.name) == .orderedSame
+                && (table.database == nil || object.database == table.database)
+        }
+        return sameName.first { $0.name == table.name } ?? sameName.first
+    }
+
+    /// Removes the table that a failed import left, after approval. The tab
+    /// then no longer says that it is there.
+    func removeTableLeftByImport(
+        _ table: SchemaObject, presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async {
+        guard let session else { return }
+        if let message = await DestructiveStatementRunner.drop([table], on: session, presenter: presenter) {
+            quickActionError = message
+        }
+        guard (try? await refreshObjects(harvestReason: .ownDDL)) != nil, listedTable(table.ref) == nil else { return }
+        csvImport?.forgetOutcome()
+    }
+
+    private nonisolated static func createdTableStays(_ bundle: Bundle) -> String {
+        String(
+            localized: "The new table was created and is still there, since this server saves a CREATE TABLE at once. Remove it before you import the file again.",
+            bundle: bundle
+        )
+    }
+
+    /// Nil for an import that only adds rows, which says so itself.
+    private nonisolated static func whatIsUnchanged(by mode: CSVImporter.Mode, _ bundle: Bundle) -> String? {
+        switch mode {
+        case .add: nil
+        case .create: String(localized: "The table was not created.", bundle: bundle)
+        case .update, .skip, .replace: String(localized: "The rows that were in the table before are unchanged.", bundle: bundle)
         }
     }
 
@@ -3197,14 +3291,15 @@ public final class WorkspaceViewModel {
     /// message. `isUncommitted` when the import joined a transaction that the
     /// user has not ended.
     nonisolated static func importLogEntry(
-        file: CSVImporter.SourceFile, table: TableRef, rowCount: Int,
+        file: CSVImporter.SourceFile, table: TableRef, rowCount: Int, mode: CSVImporter.Mode = .add,
         outcome: Result<CSVImporter.Result, any Error>, isUncommitted: Bool
     ) -> String {
         let result: String
-        var insertedRows = 0, isUncommitted = isUncommitted
+        var hasChanges = false, isUncommitted = isUncommitted
         switch outcome {
         case .success(let imported):
-            insertedRows = imported.insertedRows
+            let insertedRows = imported.insertedRows
+            hasChanges = insertedRows > 0 || imported.changes != nil
             // The rows left by a failure stay whatever becomes of the
             // transaction.
             isUncommitted = isUncommitted && imported.failure == nil && !imported.mayOutliveRollback
@@ -3222,9 +3317,15 @@ public final class WorkspaceViewModel {
                 case .unanswered:
                     "result unknown\(place), rows imported: " + (failure.line == nil ? "unknown" : "\(insertedRows)")
                 }
+            } else if let changes = imported.changes {
+                let counts = [("updated", changes.updated), ("skipped", changes.skipped), ("deleted before", changes.removed)]
+                let others = counts.compactMap { name, count in count.map { ", \(name): \($0)" } }.joined()
+                result = changes.isCounted ? "rows added: \(insertedRows)" + others : "done, rows changed: unknown"
             } else {
                 result = "rows imported: \(insertedRows)"
             }
+        case .failure(let stays as CSVImporter.CreatedTableStays):
+            result = "ended early, rows imported: 0, the table \(stays.isCertain ? "stays" : "may stay")"
         case .failure(DriverError.cancelled), .failure(is CancellationError):
             result = "cancelled, rows imported: 0"
         case .failure(DriverError.connectionLost), .failure(DriverError.connectionFailed), .failure(DriverError.notConnected):
@@ -3236,15 +3337,25 @@ public final class WorkspaceViewModel {
             result = "failed, rows imported: 0"
         }
         let name = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
-        return "CSV import of \(rowCount) rows from \"\(file.name)\" into \"\(name)\": \(result)"
-            + (isUncommitted && insertedRows > 0 ? " (not committed yet)" : "")
+        let way = switch mode {
+        case .add: ""
+        case .update(let key): ", updating by \(key.joined(separator: ", "))"
+        case .skip(let key): ", skipping by \(key.joined(separator: ", "))"
+        case .replace: ", replacing its rows"
+        case .create: ", creating it"
+        }
+        return "CSV import of \(rowCount) rows from \"\(file.name)\" into \"\(name)\"\(way): \(result)"
+            + (isUncommitted && hasChanges ? " (not committed yet)" : "")
     }
 
     /// How an import ended, in the app's language. A row that was sent and
     /// not confirmed can be in the table, and importing the file again would
     /// then store it twice.
-    nonisolated static func importMessage(for result: CSVImporter.Result, bundle: Bundle = berryModuleBundle) -> String {
+    nonisolated static func importMessage(
+        for result: CSVImporter.Result, mode: CSVImporter.Mode = .add, bundle: Bundle = berryModuleBundle
+    ) -> String {
         guard let failure = result.failure else {
+            if let changes = result.changes { return message(for: changes, addedRows: result.insertedRows, bundle: bundle) }
             return String(localized: "Imported \(result.insertedRows) rows", bundle: bundle)
         }
         let reason = failure.kind == .fileChanged
@@ -3252,6 +3363,11 @@ public final class WorkspaceViewModel {
             : failure.message
         var lines: [String] = []
         switch (failure.cause, failure.line, failure.lastLine) {
+        case (_, let first?, let last?) where failure.kind == .duplicateKey:
+            lines.append(String(
+                localized: "Lines \(first) and \(last) of the file have the same key, so it is not clear which one counts. Correct the file and choose it again.",
+                bundle: bundle
+            ))
         case (.stopped, _, _):
             lines.append(String(localized: "Import stopped.", bundle: bundle))
         case (_, let first?, let last?) where last > first:
@@ -3267,6 +3383,14 @@ public final class WorkspaceViewModel {
         switch (failure.cause, failure.line, failure.lastLine) {
         case (.failed, _, _), (.stopped, nil, _):
             if result.insertedRows == 0 { lines.append(String(localized: "Nothing was imported.", bundle: bundle)) }
+            if !result.leavesTable, failure.kind != .endedOpenTransaction, let unchanged = whatIsUnchanged(by: mode, bundle) {
+                lines.append(unchanged)
+            }
+        case _ where mode != .add && !result.leavesTable:
+            lines.append(String(
+                localized: "No answer came while the import was being saved, so either all of it was saved or nothing. Check before you import the file again.",
+                bundle: bundle
+            ))
         case (.failedPartway(let maximum), let first?, let last?):
             lines.append(String(
                 localized: "This table's storage engine keeps the rows of a statement that fails partway, so the rows from line \(first) to line \(last) may be in the table too, at most \(maximum) of them. Check before you import the file again.",
@@ -3283,6 +3407,7 @@ public final class WorkspaceViewModel {
                 bundle: bundle
             ))
         }
+        if result.leavesTable { lines.append(createdTableStays(bundle)) }
         if failure.kind == .endedOpenTransaction {
             lines.append(String(
                 localized: "The transaction that was open has ended, so its changes in tables that support transactions were undone.",
@@ -3290,6 +3415,24 @@ public final class WorkspaceViewModel {
             ))
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// How an import that did more than add rows went, with the server's
+    /// counts or none.
+    private nonisolated static func message(for changes: CSVImporter.Changes, addedRows: Int, bundle: Bundle) -> String {
+        guard changes.isCounted else {
+            return String(localized: "The import is complete. The server did not say how many rows it changed.", bundle: bundle)
+        }
+        var parts: [String] = []
+        if let removed = changes.removed { parts.append(String(localized: "Rows deleted: \(removed).", bundle: bundle)) }
+        parts.append(String(localized: "Rows added: \(addedRows).", bundle: bundle))
+        if let updated = changes.updated { parts.append(String(localized: "Rows updated: \(updated).", bundle: bundle)) }
+        if let skipped = changes.skipped { parts.append(String(localized: "Rows skipped: \(skipped).", bundle: bundle)) }
+        guard changes.leftOut > 0 else { return parts.joined(separator: " ") }
+        return parts.joined(separator: " ") + "\n" + String(
+            localized: "Rows that the server left out without an error, as a trigger or rule can make it: \(changes.leftOut).",
+            bundle: bundle
+        )
     }
 
  // MARK: - Process list
@@ -3705,7 +3848,7 @@ public final class WorkspaceViewModel {
         if !tabs.contains(where: { $0.id == tabID }) {
             if kind == .timeline { timelineObject = nil }
             if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
-            if kind == .importCSV { csvImport = ImportCSVModel(driver: session?.config.driver) }
+            if kind == .importCSV { csvImport = ImportCSVModel(driver: session?.config.driver, objects: { [weak self] in self?.objects ?? [] }) }
             if kind == .processes { processes = makeProcessList() }
             tabs.append(.tool(kind))
         }

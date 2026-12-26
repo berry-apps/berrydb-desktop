@@ -163,12 +163,18 @@ public enum QueryService {
     /// when the session's policy asks before such an import. Throws when that
     /// shows the import cannot run, as a lost connection does.
     static func authorizeRowImport(
-        from file: CSVImporter.SourceFile?, rowCount: Int, into table: TableRef, on session: Session,
-        presenter: (any WritePrompter)?
+        from file: CSVImporter.SourceFile?, rowCount: Int, into table: TableRef, mode: CSVImporter.Mode = .add,
+        on session: Session, presenter: (any WritePrompter)?
     ) async throws -> WriteAuthorization? {
         let session = session.requiring(database: table.catalog)
         let policy = policy(for: session)
         let tableName = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
+        if mode != .add {
+            let rows = try await Self.estimate(of: mode, rowCount: rowCount, table, named: tableName, on: session, policy: policy)
+            return await ProtectionGate.authorize(
+                rows, from: file, policy: policy, target: WriteTarget(session: session), presenter: presenter
+            )
+        }
         var estimate: WriteEstimate?
         if policy.asksBeforeScripts {
             estimate = .rowImport(RowImportEstimate(
@@ -184,31 +190,76 @@ public enum QueryService {
         )
     }
 
+    /// What an import that changes rows does, read as far as the question
+    /// about it needs. What a replacement removes is read wherever deletions
+    /// are asked about.
+    private static func estimate(
+        of mode: CSVImporter.Mode, rowCount: Int, _ table: TableRef, named name: String, on session: Session,
+        policy: ProtectionPolicy
+    ) async throws -> RowImportEstimate {
+        if case .create = mode {
+            return RowImportEstimate(table: name, rowCount: rowCount, tableContents: .empty, mode: mode)
+        }
+        guard mode == .replace, policy.protection.confirmation != .never else {
+            let found: RowImportEstimate.TableContents = policy.asksBeforeScripts ? try await contents(of: table, on: session) : .unknown
+            return RowImportEstimate(table: name, rowCount: rowCount, tableContents: found, mode: mode)
+        }
+        let present = try await count(of: table, on: session)
+        var dependents: [DependentTable]?
+        do {
+            dependents = present == 0 ? [] : try await SchemaCatalog(session: session).dependents(of: table)
+        } catch DriverError.queryFailed, DriverError.unsupported {
+            dependents = nil
+        }
+        return RowImportEstimate(
+            table: name, rowCount: rowCount, tableContents: present.map { $0 == 0 ? .empty : .holdsRows } ?? .unknown,
+            mode: mode, removal: .init(rowCount: present, dependents: dependents)
+        )
+    }
+
+    /// The rows of `table`, counted as `contents(of:on:)` looks for one. Nil
+    /// when the server refuses to.
+    private static func count(of table: TableRef, on session: Session) async throws -> Int? {
+        var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
+        options.joinsOnly = true
+        do {
+            return try await TransactionScope.run(on: session, options: options) { runner -> (Int, TransactionScope.End) in
+                (try await runner.number("SELECT COUNT(*) FROM \(session.dialect.qualifiedName(of: table))"), .commit)
+            }.value
+        } catch DriverError.queryFailed {
+            return nil
+        }
+    }
+
     /// Whether `table` holds a row, from a read of at most one. The read runs
     /// on the session's own connection, which sees what its open transaction
     /// wrote, and behind a savepoint there: on PostgreSQL a refused read
     /// would otherwise end that transaction (checked on a server by
     /// `PostgresTransactionScopeTests`).
     static func contents(of table: TableRef, on session: Session) async throws -> RowImportEstimate.TableContents {
-        let session = session.requiring(database: table.catalog)
-        let sql = session.dialect.selectAll(from: table, limit: nil)
-        // Without the limit the read would return the whole table.
-        guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, driver: session.config.driver, limit: 1) != sql
-        else { return .unknown }
-        var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
-        options.joinsOnly = true
         do {
-            let holdsRows = try await TransactionScope.run(on: session, options: options) { _ -> (Bool, TransactionScope.End) in
-                var found = false
-                for try await event in execute(sql, on: session, autoLimit: 1, recordHistory: false) {
-                    if case .rows(let rows) = event, !rows.isEmpty { found = true }
-                }
-                return (found, .commit)
-            }.value
-            return holdsRows ? .holdsRows : .empty
+            return try await holdsRows(table, on: session).map { $0 ? .holdsRows : .empty } ?? .unknown
         } catch DriverError.queryFailed {
             return .unknown
         }
+    }
+
+    /// As `contents(of:on:)`, and throws what the server refuses the read for.
+    /// Nil where the read would return the whole table.
+    static func holdsRows(_ table: TableRef, on session: Session) async throws -> Bool? {
+        let session = session.requiring(database: table.catalog)
+        let sql = session.dialect.selectAll(from: table, limit: nil)
+        guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, driver: session.config.driver, limit: 1) != sql
+        else { return nil }
+        var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
+        options.joinsOnly = true
+        return try await TransactionScope.run(on: session, options: options) { _ -> (Bool, TransactionScope.End) in
+            var found = false
+            for try await event in execute(sql, on: session, autoLimit: 1, recordHistory: false) {
+                if case .rows(let rows) = event, !rows.isEmpty { found = true }
+            }
+            return (found, .commit)
+        }.value
     }
 
  /// SELECT an entire table for the grid with optional filter/sort

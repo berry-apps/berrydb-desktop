@@ -860,7 +860,7 @@ extension Error {
     }
 
     /// The connection is gone, and with it any transaction it held.
-    var isLostConnection: Bool {
+    package var isLostConnection: Bool {
         switch self as? DriverError {
         case .connectionLost, .notConnected: true
         default: false

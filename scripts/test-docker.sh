@@ -112,6 +112,14 @@ Client tools sign in with a password read from a file
 CSV file into DynamoDB
 CSV file into libSQL
 CSV file into MySQL and MariaDB
+CSV file into a new table, MySQL and MariaDB
+CSV file into a new table, PostgreSQL
+CSV file into a new table, SQL Server
+CSV file into a new table, libSQL
+CSV import over existing rows, MySQL and MariaDB
+CSV import over existing rows, PostgreSQL
+CSV import over existing rows, SQL Server
+CSV import over existing rows, libSQL
 Diagram loading on libSQL
 Diagram loading on MySQL and MariaDB
 Diagram loading on Postgres
