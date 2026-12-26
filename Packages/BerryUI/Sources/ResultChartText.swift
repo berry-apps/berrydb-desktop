@@ -59,7 +59,9 @@ enum ResultChartText {
         if chart.points.count < chart.pointCount {
             notices.append(L("\(chart.points.count) of \(chart.pointCount) points drawn, evenly spaced"))
         }
-        if chart.foldedSeriesCount > 0 {
+        if chart.unjoinedSeries != nil {
+            notices.append(L("The \(chart.foldedSeriesCount) smallest groups are drawn as one, Other, without a line, which would join points of different groups"))
+        } else if chart.foldedSeriesCount > 0 {
             notices.append(L("The \(chart.foldedSeriesCount) smallest groups are drawn as one, Other"))
         }
         return notices

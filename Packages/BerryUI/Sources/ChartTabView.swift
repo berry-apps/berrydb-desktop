@@ -437,13 +437,18 @@ struct ResultChartCard: View {
 
     /// The points of a line that carry the symbol of their group: every one
     /// on a short line, and about ten along a long one, where a symbol on
-    /// each point would hide the line.
+    /// each point would hide the line. Without a line the symbols are all
+    /// there is of a group.
     private var symbolPlaces: Set<Int> {
         guard request.kind == .line, chart.points.count > 200 else { return Set(chart.points.indices) }
         var places = Array(repeating: [Int](), count: groups.count)
         for (offset, point) in chart.points.enumerated() { places[point.series].append(offset) }
         var marked = Set<Int>()
-        for group in places {
+        for (series, group) in places.enumerated() {
+            if series == chart.unjoinedSeries {
+                marked.formUnion(group)
+                continue
+            }
             for index in stride(from: 0, to: group.count, by: max(1, group.count / 10)) { marked.insert(group[index]) }
         }
         return marked
@@ -544,16 +549,19 @@ struct ResultChartCard: View {
                     .accessibilityHidden(true)
             }
         case .line:
-            LineMark(x: x, y: y)
-                .foregroundStyle(by: group)
-                .lineStyle(by: group)
-                .accessibilityLabel(label)
+            if point.series != chart.unjoinedSeries {
+                LineMark(x: x, y: y)
+                    .foregroundStyle(by: group)
+                    .lineStyle(by: group)
+                    .accessibilityLabel(label)
+            }
             if carriesSymbol {
                 PointMark(x: x, y: y)
                     .foregroundStyle(by: group)
                     .symbol(by: group)
                     .symbolSize(30)
-                    .accessibilityHidden(true)
+                    .accessibilityLabel(label)
+                    .accessibilityHidden(point.series != chart.unjoinedSeries)
             }
         case .scatter:
             PointMark(x: x, y: y)

@@ -1154,6 +1154,7 @@
 "%lld rows without a value left out" = "Bỏ qua %lld dòng không có giá trị";
 "%lld of %lld points drawn, evenly spaced" = "Vẽ %1$lld trên %2$lld điểm, cách đều nhau";
 "The %lld smallest groups are drawn as one, Other" = "%lld nhóm nhỏ nhất được gộp thành nhóm “Khác”";
+"The %lld smallest groups are drawn as one, Other, without a line, which would join points of different groups" = "%lld nhóm nhỏ nhất được gộp thành nhóm “Khác”, không có đường nối vì đường đó sẽ nối điểm của các nhóm khác nhau";
 "Bar chart" = "Biểu đồ cột";
 "Line chart" = "Biểu đồ đường";
 "Scatter chart" = "Biểu đồ phân tán";

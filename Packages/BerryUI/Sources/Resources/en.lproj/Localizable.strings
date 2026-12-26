@@ -1154,6 +1154,7 @@
 "%lld rows without a value left out" = "%lld rows without a value left out";
 "%lld of %lld points drawn, evenly spaced" = "%lld of %lld points drawn, evenly spaced";
 "The %lld smallest groups are drawn as one, Other" = "The %lld smallest groups are drawn as one, Other";
+"The %lld smallest groups are drawn as one, Other, without a line, which would join points of different groups" = "The %lld smallest groups are drawn as one, Other, without a line, which would join points of different groups";
 "Bar chart" = "Bar chart";
 "Line chart" = "Line chart";
 "Scatter chart" = "Scatter chart";

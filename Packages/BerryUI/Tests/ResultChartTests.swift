@@ -275,6 +275,36 @@ struct ResultChartTests {
         #expect(ResultChartText.label(of: made.points[1], in: made) == "g9, x: 10")
     }
 
+    /// Fourteen groups with a row for each of six X values.
+    @Test func noLineJoinsPointsOfDifferentGroups() throws {
+        var rows: [[BerryValue]] = []
+        for group in 0 ..< 14 {
+            for x in 0 ..< 6 { rows.append([.int(Int64(x)), .double(Double(group * 3 + x)), .text("g\(group)")]) }
+        }
+
+        let everyRow = try chart(Request(kind: .line, x: 0, y: 1, split: 2), rows)
+        #expect(everyRow.series.last == "Other")
+        #expect(everyRow.unjoinedSeries == 11)
+        // The rows of the three groups are all there, each as it is.
+        let others: [Double] = everyRow.points.filter { $0.series == 11 }.map(\.y)
+        let expected: [Double] = [33, 34, 35, 36, 37, 38, 36, 37, 38, 39, 40, 41, 39, 40, 41, 42, 43, 44]
+        #expect(others.sorted() == expected.sorted())
+        #expect(ResultChartText.notices(for: everyRow, isCutOff: false) == [
+            "The 3 smallest groups are drawn as one, Other, without a line, which would join points of different groups",
+        ])
+
+        // One value for each X value is a line of its own.
+        let sums = try chart(Request(kind: .line, x: 0, y: 1, split: 2, combine: .sum), rows)
+        #expect(sums.unjoinedSeries == nil)
+        let joined = sums.points.filter { $0.series == 11 }
+        #expect(joined.map(\.label) == ["0", "1", "2", "3", "4", "5"])
+        #expect(ResultChartText.notices(for: sums, isCutOff: false) == ["The 3 smallest groups are drawn as one, Other"])
+
+        let few = rows.filter { $0[2] != .text("g12") && $0[2] != .text("g13") }
+        #expect(try chart(Request(kind: .line, x: 0, y: 1, split: 2), few).unjoinedSeries == nil)
+        #expect(try chart(Request(kind: .scatter, x: 0, y: 1, split: 2), rows).unjoinedSeries == nil)
+    }
+
     /// "Other" is an everyday name for a group. Marks of one name are drawn
     /// as one group, so the group that holds the smallest ones takes
     /// another name then.
