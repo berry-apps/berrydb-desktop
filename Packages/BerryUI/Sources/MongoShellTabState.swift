@@ -229,7 +229,7 @@ public final class MongoShellTabState: Identifiable {
         let asked: Result<DataSourceQuery, any Error>
         var canBeMeasured = false
         do {
-            guard let statement = try MongoShellParser.statement(in: text, at: cursorLocation) else { return }
+            guard let statement = try MongoShellParser.statement(in: text, at: cursorLocation) else { throw NoPlan() }
             part = statement.rawText
             let query = try Self.queryToExplain(statement)
             let refusal = Self.refusal(of: query, on: session)

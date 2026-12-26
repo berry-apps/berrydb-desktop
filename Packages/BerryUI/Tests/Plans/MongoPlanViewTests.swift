@@ -133,7 +133,7 @@ struct MongoPlanViewTests {
         #expect(makeState(text).measureRefusal(on: makeSession(connection)) == nil)
     }
 
-    @Test(arguments: ["db.a.deleteOne({ n: 1 })", "db.a.getIndexes()", "no statement of the shell"])
+    @Test(arguments: ["db.a.deleteOne({ n: 1 })", "db.a.getIndexes()", "no statement of the shell", "// a note"])
     func whatHasNoPlanIsNotSent(text: String) async {
         let connection = ExplainingConnection { "" }
         let state = makeState(text)
