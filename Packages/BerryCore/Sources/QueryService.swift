@@ -358,15 +358,17 @@ public enum QueryService {
                 /// history for the statements that ran in it before. Also
                 /// for one that is itself not recorded, such as the COMMIT
                 /// of a script.
-                func settleTransaction() -> ExecutedStatement.Transaction? {
+                func settleTransaction(succeeded: Bool) -> ExecutedStatement.Transaction? {
                     guard tracksSessionState, session.recordHistory, let before else { return nil }
                     let tracker = SessionStateTracker.shared
                     let isUndone = tracker.rollbackCount(for: sessionID) != before.rollbacks
                     let isOpen = tracker.openTransactionOrigin(for: sessionID) != nil
-                    if isUndone || before.isOpen && !isOpen {
+                    let isSavedByServer = succeeded && !isUndone && session.dialect.transactions.savesSchemaChange(sql)
+                    if isUndone || before.isOpen && (!isOpen || isSavedByServer) {
                         historySink?.transactionEnded(sessionID: sessionID, isSaved: !isUndone)
                     }
-                    return isUndone ? .undone : isOpen ? .open : .saved
+                    if isUndone { return .undone }
+                    return isOpen && !isSavedByServer ? .open : .saved
                 }
 
                 func recordServerTransactionState(afterFailure: Bool) async {
@@ -421,7 +423,7 @@ public enum QueryService {
                 // The next in line must find what this statement recorded,
                 // and whoever reads the end of the stream that it has left.
                 func finish(throwing error: (any Error)? = nil) {
-                    if error != nil { _ = settleTransaction() }
+                    if error != nil { _ = settleTransaction(succeeded: false) }
                     hold?.leave()
                     continuation.finish(throwing: error)
                 }
@@ -486,7 +488,7 @@ public enum QueryService {
                             tracker.recordAnswer(serverState, to: readings, sessionID: sessionID)
                         }
                     }
-                    report(status, transaction: settleTransaction())
+                    report(status, transaction: settleTransaction(succeeded: true))
                     finish()
                 } catch let error as DriverError {
                     if case .cancelled = error {

@@ -226,6 +226,15 @@ public struct TransactionDialect: Sendable, Equatable {
         return inAnyReading(of: { leadingTokens(of: statement, limit: 4, skipping: $0) }, mayCommitImplicitly)
     }
 
+    /// Whether `statement` changes the schema and has saved that when it
+    /// succeeds, with all that was open before it. The server counts a
+    /// transaction as open all the same while autocommit is off.
+    public func savesSchemaChange(_ statement: String) -> Bool {
+        mayCommitImplicitly(statement) && inAnyReading(of: { leadingTokens(of: statement, limit: 1, skipping: $0) }) { words in
+            words.first.map { ["CREATE", "ALTER", "DROP", "RENAME"].contains($0) } ?? false
+        }
+    }
+
     private func mayCommitImplicitly(_ words: [String]) -> Bool {
         guard let first = words.first(where: { $0 != "(" }) else { return false }
         switch first {

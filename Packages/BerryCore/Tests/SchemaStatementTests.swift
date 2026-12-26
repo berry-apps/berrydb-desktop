@@ -330,6 +330,21 @@ struct StatementTransactionServerTests {
             #expect(created == [isMySQL ? .saved : .open, .saved])
             #expect(ends.all.contains(false))
             #expect(isMySQL || !ends.all.contains(true))
+            if isMySQL {
+                // With autocommit off the server counts a transaction as open
+                // at all times, and saves a schema change all the same.
+                let withoutAutocommit = try await RecordedHistory.statements(of: session, ends: ends) {
+                    ends.clear()
+                    try await run("SET autocommit = 0")
+                    try await run("CREATE TABLE \(table) (id int)")
+                    try await run("INSERT INTO \(table) VALUES (1)")
+                    try await run("ROLLBACK")
+                    try await run("DROP TABLE \(table)")
+                    try await run("SET autocommit = 1")
+                }
+                let states = withoutAutocommit.filter { !$0.sql.hasPrefix("SET") && $0.sql != "ROLLBACK" }.map(\.transaction)
+                #expect(states == [.saved, .open, .saved])
+            }
         } catch {
             _ = try? await run("DROP TABLE \(table)")
             await manager.close(session.id)
