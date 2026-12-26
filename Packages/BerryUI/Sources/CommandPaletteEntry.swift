@@ -40,6 +40,10 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.canOpenQueryTab, action: "new_sql_tab", perform: actions.newSQLTab
             ),
             CommandPaletteEntry(
+                title: L("New DynamoDB Query"), subtitle: L("Query, scan or write items without PartiQL"),
+                isEnabled: actions.newItemQuery != nil, action: "new_dynamodb_query", perform: actions.newItemQuery ?? {}
+            ),
+            CommandPaletteEntry(
                 title: L("Go to Table…"), subtitle: L("Jump to a table or collection"),
                 isEnabled: actions.hasAnySession, action: "go_to_table", perform: actions.goToTable
             ),

@@ -62,7 +62,12 @@ public struct DynamoDBItemRequest: @unchecked Sendable, Equatable {
         self.operation = operation
         self.table = table
         self.body = body
-        text = DynamoDBJSON.objectText(body, first: [(Self.operationKey, operation.rawValue)])
+        text = Self.text(of: operation, body: body)
+    }
+
+    /// `body` as `text` shows it, also where it is no request yet.
+    public static func text(of operation: DynamoDBOperation, body: [String: Any]) -> String {
+        DynamoDBJSON.objectText(body, first: [(operationKey, operation.rawValue)])
     }
 
     public init(text: String) throws(DynamoDBRequestProblem) {

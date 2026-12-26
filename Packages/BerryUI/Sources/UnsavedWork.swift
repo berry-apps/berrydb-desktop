@@ -193,6 +193,10 @@ extension WorkspaceViewModel {
             return state.isDirty ? [.text(of: tab.title)] : []
         case .elasticsearchQuery(let state):
             return state.isDirty ? [.text(of: tab.title)] : []
+        case .dynamoDBQuery(let state):
+            if case .replacingResults = step { return [] }
+            let item: [UnsavedWork.Item] = state.editor?.isDirty == true ? [.document(in: tab.title)] : []
+            return item + (state.hasUnsentText ? [.text(of: tab.title)] : [])
         case .tool, .mermaidDiagram, .diagram:
             return []
         }

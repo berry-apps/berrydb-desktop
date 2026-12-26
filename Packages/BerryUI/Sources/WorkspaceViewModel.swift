@@ -111,6 +111,8 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
  /// An Elasticsearch query tab — the search-engine
     /// sibling of `.mongoShell`/`.qdrantQuery`, a JSON-only Query DSL surface.
     case elasticsearchQuery(ElasticsearchQueryTabState)
+    /// Requests to the item API of DynamoDB, beside the SQL editor.
+    case dynamoDBQuery(DynamoDBQueryTabState)
 
     public var id: String {
         switch self {
@@ -122,6 +124,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .mongoShell(let state): "mongoShell:\(state.id.uuidString)"
         case .qdrantQuery(let state): "qdrantQuery:\(state.id.uuidString)"
         case .elasticsearchQuery(let state): "elasticsearchQuery:\(state.id.uuidString)"
+        case .dynamoDBQuery(let state): "dynamoDBQuery:\(state.id.uuidString)"
         case .mermaidDiagram(let state): "mermaidDiagram:\(state.id.uuidString)"
         case .diagram(let state): Self.diagramID(of: state.subject)
         }
@@ -173,6 +176,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .mongoShell(let state): state.title
         case .qdrantQuery(let state): state.title
         case .elasticsearchQuery(let state): state.title
+        case .dynamoDBQuery(let state): state.title
         case .mermaidDiagram(let state): state.title
         case .diagram(let state): L("\(state.name) – Diagram")
         }
@@ -188,6 +192,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .mongoShell: "curlybraces.square"
         case .qdrantQuery: "point.3.filled.connected.trianglepath.dotted"
         case .elasticsearchQuery: "magnifyingglass"
+        case .dynamoDBQuery: "bolt.horizontal"
         case .mermaidDiagram: "point.3.connected.trianglepath.dotted"
         case .diagram: DiagramText.systemImage
         }
@@ -764,6 +769,7 @@ public final class WorkspaceViewModel {
             case .mongoShell(let state): state.cancel()
             case .qdrantQuery(let state): state.cancel()
             case .elasticsearchQuery(let state): state.cancel()
+            case .dynamoDBQuery(let state): state.close()
             case .diagram(let state): closeDiagram(state)
             case .tool(.importCSV): csvImport?.stop()
             case .tool, .alterTable, .mermaidDiagram: break
@@ -1069,6 +1075,8 @@ public final class WorkspaceViewModel {
             let state = ElasticsearchQueryTabState(title: L("Untitled"), rawJSON: "", index: "")
             state.pendingFocus = true
             tab = .elasticsearchQuery(state)
+        case .dynamoDBQuery(let source):
+            tab = .dynamoDBQuery(DynamoDBQueryTabState(table: source.form.table))
         default:
             editorCounter += 1
             let document = EditorDocument(title: L("Untitled"), text: "")
@@ -4391,6 +4399,9 @@ public final class WorkspaceViewModel {
         case .elasticsearchQuery(let state):
             state.cancel()
             logWorkspaceAction("tab_closed", description: "Closed tab \"\(state.title)\"")
+        case .dynamoDBQuery(let state):
+            state.close()
+            logWorkspaceAction("tab_closed", description: "Closed tab \"\(state.title)\"")
         }
         tabs.remove(at: index)
     }
@@ -4622,7 +4633,7 @@ public final class WorkspaceViewModel {
         case .mongoShell(let state): state.initialText = state.text
         case .qdrantQuery(let state): state.markSaved()
         case .elasticsearchQuery(let state): state.initialText = state.rawJSON
-        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .collection: break
+        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .collection, .dynamoDBQuery: break
         }
     }
 
@@ -4798,6 +4809,7 @@ public final class WorkspaceViewModel {
             case .mongoShell: kind = "mongoShell"
             case .qdrantQuery(let state): kind = "qdrantQuery"; sql = state.rawJSON
             case .elasticsearchQuery(let state): kind = "elasticsearchQuery"; sql = state.rawJSON
+            case .dynamoDBQuery: kind = "dynamoDBQuery"
             case .mermaidDiagram: kind = "mermaidDiagram"
             case .diagram: kind = "diagram"
             }
@@ -4836,6 +4848,7 @@ public final class WorkspaceViewModel {
             case .mongoShell: kind = "mongoShell"
             case .qdrantQuery: kind = "qdrantQuery"
             case .elasticsearchQuery: kind = "elasticsearchQuery"
+            case .dynamoDBQuery: kind = "dynamoDBQuery"
             case .mermaidDiagram: kind = "mermaidDiagram"
             case .diagram: kind = "diagram"
             }
@@ -5296,7 +5309,7 @@ public final class WorkspaceViewModel {
             linked = (state.rawJSON, state.title, state.savedQueryID)
         case .elasticsearchQuery(let state):
             linked = (state.rawJSON, state.title, state.savedQueryID)
-        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .collection:
+        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .collection, .dynamoDBQuery:
             return nil
         }
         guard let linkedID = linked.savedQueryID,
@@ -5745,11 +5758,28 @@ public final class WorkspaceViewModel {
         logWorkspaceAction("tab_opened", description: "Opened Elasticsearch query tab \"\(state.title)\"")
     }
 
+    /// Whether the connection sends requests to the item API of DynamoDB.
+    var hasItemAPI: Bool { session?.connection is any DynamoDBItemRequesting }
+
+    var itemTables: [String] { objects.filter { $0.kind == .table }.map(\.name) }
+
+    /// A tab for a Query, a Scan or a write of one item, on `table` or with
+    /// `json`. Nothing is sent before Run.
+    func newDynamoDBQueryTab(table: String = "", json: String? = nil) {
+        let state = DynamoDBQueryTabState(table: table, json: json)
+        state.pendingFocus = json != nil
+        let tab = WorkspaceTab.dynamoDBQuery(state)
+        tabs.append(tab)
+        activeTabID = tab.id
+        logWorkspaceAction("tab_opened", description: "Opened DynamoDB query tab \"\(state.title)\"")
+    }
+
  /// Open a query-history entry into a *runnable* surface for the current
     /// connection — mirroring `newQueryTab()`. History always opened a SQL editor
     /// tab, which can't execute against a Mongo/Qdrant/Elasticsearch data source
     /// (no SQL session), so re-running past queries silently failed there.
-    /// - SQL session: a SQL editor tab.
+    /// - SQL session: a SQL editor tab, and for a request to the item API of
+    ///   DynamoDB a tab that can send it.
     /// - Mongo (`.document`): a Mongo shell tab (the entry is the verbatim script).
  /// Qdrant (`.vector`): the entry is the canonical query JSON
     ///   → a Qdrant query tab. Legacy entries were readable descriptions, not JSON;
@@ -5758,6 +5788,10 @@ public final class WorkspaceViewModel {
  /// → an Elasticsearch query tab.
     public func openQueryFromHistory(_ sql: String) {
         if session != nil {
+            if hasItemAPI, (try? DynamoDBItemRequest(text: sql)) != nil {
+                newDynamoDBQueryTab(json: sql)
+                return
+            }
             newEditorTab(text: sql)
             return
         }
