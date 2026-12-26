@@ -608,6 +608,15 @@ struct SchemaChangeHistoryTests {
                 #expect(origin == .notFound)
             }
             #expect(await vm.openSchemaChange(madeBy: entry) == isSaved)
+
+            // The period on the screen is the one that was searched.
+            var mark = try #require(try await vm.timelineSnapshots().first)
+            mark.finishedAt = mark.at.addingTimeInterval(60)
+            guard case let .known(late)? = await vm.schemaChangeOrigins(of: mark, after: nil) else {
+                Issue.record("no origins")
+                return
+            }
+            #expect(late.until == mark.finishedAt)
             return
         }
         Issue.record("the history sink kept being replaced")

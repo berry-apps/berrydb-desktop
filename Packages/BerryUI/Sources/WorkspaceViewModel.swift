@@ -2934,15 +2934,16 @@ public final class WorkspaceViewModel {
         let driver = session.config.driver
         let database = [.postgres, .sqlserver].contains(driver) ? session.openedIn.name : nil
         let after = mark.previousCheckAt ?? earlier?.at
+        let until = mark.finishedAt ?? mark.at
         return try? await Task.detached(priority: .userInitiated) { () -> SchemaChangeOrigins.Reading in
-            let found = try store.statements(profileID: profileID, from: after, through: mark.finishedAt ?? mark.at)
+            let found = try store.statements(profileID: profileID, from: after, through: until)
             var namesakes: [String: Int]?
             if try store.schemaGraphState(profileID: profileID)?.selectedSchemas == nil {
                 let names = try store.recordedSchemaObjects(profileID: profileID).map { $0.name.lowercased() }
                 namesakes = Dictionary(names.map { ($0, 1) }, uniquingKeysWith: +)
             }
             return .known(SchemaChangeOrigins(
-                after: after, until: mark.at, isComplete: found.isComplete,
+                after: after, until: until, isComplete: found.isComplete,
                 statements: found.entries.map { SchemaChangeOrigins.Statement($0, driver: driver) }.filter { !$0.changes.isEmpty },
                 place: SchemaChangeOrigins.Place(driver: driver, database: database, namesakes: namesakes)
             ))
