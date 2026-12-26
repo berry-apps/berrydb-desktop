@@ -55,6 +55,9 @@ extension ChangeSetTests {
         ("bit", .bool(true), SQLServerDriver.dialect, "[c] = 1"),
         ("varchar", .text("one"), SQLServerDriver.dialect, "[c] = N'one' COLLATE Latin1_General_100_BIN2"),
         ("nvarchar", .text("Ấn"), SQLServerDriver.dialect, "[c] = N'Ấn' COLLATE Latin1_General_100_BIN2"),
+        ("datetime2", .text("2024-02-29T10:00:00.0000001"), SQLServerDriver.dialect, "[c] = '2024-02-29T10:00:00.0000001'"),
+        ("datetimeoffset", .text("2024-02-29T10:00:00-03:30"), SQLServerDriver.dialect,
+         "[c] = '2024-02-29T10:00:00-03:30' AND DATENAME(tz, [c]) = '-03:30'"),
         ("", .int(5), SQLiteDriver.dialect, #""c" = 5"#),
         ("", .text("one"), SQLiteDriver.dialect, #""c" = 'one'"#),
     ] as [(String, BerryValue, any SQLDialect, String)])
