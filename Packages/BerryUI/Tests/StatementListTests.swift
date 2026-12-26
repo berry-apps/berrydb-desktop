@@ -162,14 +162,20 @@ struct StatementListTests {
     }
 
     @Test func aStatementWithoutAPlanSaysWhy() async throws {
-        let model = await loaded(Record())
-        model.showPlan(of: model.shown[0])
-        await model.waitForPlan()
-        guard case .failed(let message)? = model.plan?.buffer.state else {
-            Issue.record("the plan did not fail")
-            return
+        let record = Record()
+        let model = await loaded(record)
+        let reasons: [any Error] = [StatementPlanRefused.lacksValues, SidePlanRefused.statement]
+        for reason in reasons {
+            record.plan = .failure(reason)
+            model.showPlan(of: model.shown[0])
+            await model.waitForPlan()
+            guard case .failed(let message)? = model.plan?.buffer.state else {
+                Issue.record("the plan did not fail")
+                return
+            }
+            let text = try #require(StatementListText.refusal(reason))
+            #expect(message == text)
         }
-        #expect(message == StatementListText.refusal(StatementPlanRefused.lacksValues))
     }
 
     // MARK: The texts of the server

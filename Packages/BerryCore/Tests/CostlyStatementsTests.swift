@@ -328,4 +328,16 @@ struct CostlyStatementsTests {
     func aStatementWithoutAPlanIsNotAskedAbout(statement: CostlyStatement, reason: StatementPlanRefused) async {
         await #expect(throws: reason) { _ = try await planned(.mysql, statement) }
     }
+
+    /// MySQL refuses the plan of a write in a read-only transaction, with
+    /// words about a transaction that the user never opened.
+    @Test(arguments: [
+        "UPDATE t SET a = 1 WHERE id = 7", "INSERT INTO t VALUES (1)", "DELETE FROM t WHERE id = 7", "SELECT * FROM t FOR UPDATE",
+        "SELECT /*!80000 1, */ 2",
+    ])
+    func aWriteOfMySQLIsNotAskedAboutHere(sample: String) async {
+        await #expect(throws: SidePlanRefused.statement) {
+            _ = try await planned(.mysql, Self.statement("UPDATE `t` SET `a` = ?", source: sample))
+        }
+    }
 }
