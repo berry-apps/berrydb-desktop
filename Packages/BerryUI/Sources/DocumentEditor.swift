@@ -840,16 +840,20 @@ final class DocumentEditor: Identifiable {
 
         init(_ edit: DocumentEdit, of opened: BerryDocument, edited: BerryDocument, theirs: BerryDocument, kind: DataSourceKind) {
             self.theirs = theirs
-            merged = edit.applied(to: theirs, kind: kind)
+            merged = edit.applied(to: theirs, from: opened, kind: kind)
             let old = DocumentEdit.fields(of: opened, kind: kind), new = DocumentEdit.fields(of: theirs, kind: kind)
             let mine = DocumentEdit.fields(of: edited, kind: kind)
-            var seen: Set<[String]> = []
+            // A list whose items may have moved is shown as a whole: at one
+            // position the versions would show different items.
+            var paths: [[String]] = edit.changes.map { DocumentEdit.certainPath($0.path, from: old, in: new, kind: kind) }
+            paths += DocumentDifference(from: old, to: new, kind: kind).changes.map { $0.path }
+            var shown: [[String]] = []
             var fields: [Field] = []
-            for change in edit.changes + DocumentDifference(from: old, to: new, kind: kind).changes
-            where seen.insert(change.path).inserted {
-                let path = change.path
+            for path in paths where !shown.contains(where: { path.starts(with: $0) }) {
+                shown.append(path)
+                let name = path.isEmpty ? L("The whole document") : DocumentChange(path: path, old: nil, new: nil).name
                 fields.append(Field(
-                    name: change.name, opened: old.value(at: path), theirs: new.value(at: path), mine: mine.value(at: path)
+                    name: name, opened: old.value(at: path), theirs: new.value(at: path), mine: mine.value(at: path)
                 ))
             }
             if edit.vector != nil {

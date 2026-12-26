@@ -210,12 +210,12 @@ struct DocumentEditTests {
     // MARK: Another version on the server
 
     @Test func theSameEditIsMadeToAnotherVersion() throws {
-        let made = try #require(try edit(
-            #"{"_id":1,"a":1,"b":{"c":1},"list":[1,2],"old":1}"#, #"{"_id":1,"a":2,"b":{"c":1,"d":3},"list":[1,5]}"#, .document
-        ))
+        let first = #"{"_id":1,"a":1,"b":{"c":1},"list":[1,2],"old":1}"#
+        let made = try #require(try edit(first, #"{"_id":1,"a":2,"b":{"c":1,"d":3},"list":[1,5]}"#, .document))
+        let opened = try read(first, .document)
         let theirs = try read(#"{"_id":1,"a":9,"b":{"c":4},"list":[7,2],"old":1,"more":true}"#, .document)
         let both = try read(#"{"_id":1,"a":2,"b":{"c":4,"d":3},"list":[7,5],"more":true}"#, .document)
-        #expect(made.applied(to: theirs, kind: .document) == both)
+        #expect(made.applied(to: theirs, from: opened, kind: .document) == both)
         #expect(!made.isApplied(to: theirs, kind: .document))
         #expect(made.isApplied(to: both, kind: .document))
     }
@@ -224,14 +224,64 @@ struct DocumentEditTests {
     @Test(arguments: [#"{"_id":1,"list":[2,1]}"#, #"{"_id":1,"list":[1]}"#, #"{"_id":1,"list":3}"#, #"{"_id":1}"#])
     func anItemThatIsNoLongerThereIsNotGuessed(theirs: String) throws {
         let made = try #require(try edit(#"{"_id":1,"list":[1,2]}"#, #"{"_id":1,"list":[1,5]}"#, .document))
-        #expect(try made.applied(to: read(theirs, .document), kind: .document) == nil)
+        let opened = try read(#"{"_id":1,"list":[1,2]}"#, .document), stored = try read(theirs, .document)
+        #expect(made.applied(to: stored, from: opened, kind: .document) == nil)
+    }
+
+    struct Meanwhile: Sendable {
+        let opened, edited, theirs: String
+        /// Nil when the person has to decide.
+        let both: String?
+
+        init(_ opened: String, _ edited: String, _ theirs: String, _ both: String?) {
+            self.opened = opened
+            self.edited = edited
+            self.theirs = theirs
+            self.both = both
+        }
+    }
+
+    static let changedByBoth: [Meanwhile] = [
+        // A line put in front makes another line of the same position.
+        Meanwhile(
+            #"[{"n":"a","p":1},{"n":"b","p":1}]"#, #"[{"n":"a","p":1},{"n":"b","p":9}]"#,
+            #"[{"n":"x","p":1},{"n":"a","p":1},{"n":"b","p":1}]"#, nil
+        ),
+        // One put behind does not.
+        Meanwhile(
+            #"[{"n":"a","p":1},{"n":"b","p":1}]"#, #"[{"n":"a","p":1},{"n":"b","p":9}]"#,
+            #"[{"n":"a","p":1},{"n":"b","p":1},{"n":"x","p":1}]"#, #"[{"n":"a","p":1},{"n":"b","p":9},{"n":"x","p":1}]"#
+        ),
+        // The same line, changed by both.
+        Meanwhile(#"[{"p":1,"q":1}]"#, #"[{"p":9,"q":1}]"#, #"[{"p":1,"q":5}]"#, nil),
+        // Two lines that are alike: either can have moved.
+        Meanwhile("[1,1]", "[1,9]", "[0,1,1]", nil),
+        Meanwhile("[[1,2],3]", "[[1,9],3]", "[[2,1],3]", nil),
+        // A whole list or object, with what somebody added to it.
+        Meanwhile("[1,2]", "[1]", "[1,2,3]", nil),
+        Meanwhile("[1,2]", "[1]", "[1,2]", "[1]"),
+        Meanwhile(#"{"a":1}"#, "5", #"{"a":1,"b":2}"#, nil),
+        Meanwhile("5", #"{"a":1}"#, "6", nil),
+    ]
+
+    @Test(arguments: changedByBoth, [DataSourceKind.document, .vector])
+    func aChangeIsMadeOnlyToWhatItWasMadeTo(_ meanwhile: Meanwhile, kind: DataSourceKind) throws {
+        func document(_ list: String) -> String {
+            kind == .document ? #"{"_id":1,"x":\#(list)}"# : #"{"id":1,"payload":{"x":\#(list)}}"#
+        }
+        let made = try #require(try edit(document(meanwhile.opened), document(meanwhile.edited), kind))
+        let opened = try read(document(meanwhile.opened), kind), theirs = try read(document(meanwhile.theirs), kind)
+        let both = made.applied(to: theirs, from: opened, kind: kind)
+        let expected = try meanwhile.both.map { try read(document($0), kind) }
+        #expect(both == expected, "\(meanwhile.theirs)")
     }
 
     @Test func theVersionOfAPointKeepsItsVector() throws {
         let edited = Self.point.replacingOccurrences(of: #""b":1"#, with: #""b":2"#)
         let made = try #require(try edit(Self.point, edited, .vector))
         let theirs = try read(#"{"id":7,"vector":[3,4],"payload":{"a":{"b":1},"tag":"y"}}"#, .vector)
-        let both = try #require(made.applied(to: theirs, kind: .vector))
+        let opened = try read(Self.point, .vector)
+        let both = try #require(made.applied(to: theirs, from: opened, kind: .vector))
         #expect(both["vector"] == theirs["vector"])
         #expect(both["payload"] == (try read(#"{"a":{"b":2},"tag":"y"}"#, .vector)))
     }

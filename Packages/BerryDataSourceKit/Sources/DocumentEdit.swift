@@ -294,13 +294,19 @@ public struct DocumentEdit: Sendable {
         }
     }
 
-    /// `stored` with these changes made to it. Nil when it has no place for
-    /// one of them, or when it is not certain which item of a list one was
-    /// made to.
-    public func applied(to stored: BerryDocument, kind: DataSourceKind) -> BerryDocument? {
+    /// `stored` with these changes made to it, which were made to `opened`.
+    /// Nil when it has no place for one of them, when it is not certain which
+    /// item of a list one was made to, or when one would replace an object or
+    /// a list that is another one by now.
+    public func applied(to stored: BerryDocument, from opened: BerryDocument, kind: DataSourceKind) -> BerryDocument? {
         guard !isReordered else { return nil }
-        var fields = Self.fields(of: stored, kind: kind)
+        let before = Self.fields(of: opened, kind: kind), theirs = Self.fields(of: stored, kind: kind)
+        var fields = theirs
         for change in changes {
+            let place = Self.certainPath(change.path, from: before, in: theirs, kind: kind)
+            guard place.count == change.path.count,
+                  Self.replacesOnlyWhatWasOpened(change, in: theirs, kind: kind)
+            else { return nil }
             guard let name = change.path.last, let parent = fields.position(of: Array(change.path.dropLast())),
                   let changed = Self.applying(change, named: name, to: fields.value(at: parent))
             else { return nil }
@@ -313,6 +319,57 @@ public struct DocumentEdit: Sendable {
         parts.append((name, fields))
         if let vector { parts.append(("vector", vector.new ?? .null)) }
         return .object(parts)
+    }
+
+    /// `path` as far as it leads to the same place in both versions: up to
+    /// the first list whose item may be another one by now, since somebody
+    /// put one in front, took one away or changed it.
+    public static func certainPath(
+        _ path: [String], from opened: BerryDocument, in stored: BerryDocument, kind: DataSourceKind
+    ) -> [String] {
+        var before = opened, now = stored
+        for (depth, name) in path.enumerated() {
+            if case .array(let old) = before {
+                guard case .array(let new) = now, isSameItem(name, of: old, in: new, kind: kind) else {
+                    return Array(path.prefix(depth))
+                }
+            }
+            guard let nextBefore = before.value(at: [name]), let nextNow = now.value(at: [name]) else { return path }
+            before = nextBefore
+            now = nextNow
+        }
+        return path
+    }
+
+    private static func isSameItem(
+        _ name: String, of old: [BerryDocument], in new: [BerryDocument], kind: DataSourceKind
+    ) -> Bool {
+        guard let index = Int(name), old.indices.contains(index), new.indices.contains(index) else { return false }
+        let item = old[index]
+        func isSame(_ other: BerryDocument) -> Bool { DocumentDifference(from: item, to: other, kind: kind).isEmpty }
+        guard isSame(new[index]) else { return false }
+        if old.count == new.count { return true }
+        // With items added or removed, one of two that are alike can stand
+        // where the other was.
+        let alike = old.filter { isSame($0) }.count + new.filter { isSame($0) }.count
+        return alike == 2
+    }
+
+    /// An object or a list is replaced as a whole, with what others added to
+    /// it or changed in it.
+    private static func replacesOnlyWhatWasOpened(
+        _ change: DocumentChange, in stored: BerryDocument, kind: DataSourceKind
+    ) -> Bool {
+        let now = stored.value(at: change.path)
+        let hasParts = [change.old, change.new, now].contains { value in
+            switch value {
+            case .object?, .array?: true
+            default: false
+            }
+        }
+        guard hasParts else { return true }
+        guard let old = change.old, let now else { return change.old == nil && now == nil }
+        return DocumentDifference(from: old, to: now, kind: kind).isEmpty
     }
 
     private static func applying(_ change: DocumentChange, named name: String, to parent: BerryDocument?) -> BerryDocument? {
@@ -328,9 +385,7 @@ public struct DocumentEdit: Sendable {
             }
             return .object(fields)
         case .array(var items)?:
-            guard let index = Int(name), items.indices.contains(index), let new = change.new, let old = change.old,
-                  items[index].isStored(like: old)
-            else { return nil }
+            guard let index = Int(name), items.indices.contains(index), let new = change.new else { return nil }
             items[index] = new
             return .array(items)
         default: return nil

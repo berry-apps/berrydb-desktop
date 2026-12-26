@@ -551,6 +551,29 @@ struct DocumentEditorTests {
         #expect(value(editor, "name") == .string("eve") && editor.undoName == nil && !editor.hasChanges)
     }
 
+    /// The item at the position is another one now, so the lists are shown
+    /// as they are and nothing is applied.
+    @Test func aListWithAnotherItemInFrontIsLeftToThePerson() async throws {
+        func lines(_ names: [String]) -> BerryDocument {
+            let items = names.map { BerryDocument.object([("name", .string($0)), ("price", .int(1))]) }
+            return .object([("_id", .int(1)), ("lines", .array(items))])
+        }
+        let connection = OneDocumentConnection(stored: lines(["new", "a", "b"]), affected: 0)
+        let session = GateTestSessions.dataSource(connection)
+        let editor = makeEditor(lines(["a", "b"]), connection: connection)
+        #expect(editor.enter("7", at: try path(editor, "lines", "1", "price")) == nil)
+        editor.startReview(on: session)
+        await save(editor, on: session)
+        let conflict = try #require(editor.conflict)
+        #expect(conflict.fields.map(\.name) == ["lines"])
+        #expect(conflict.fields[0].theirs == lines(["new", "a", "b"])["lines"])
+        #expect(conflict.merged == nil)
+        editor.applyToTheirs(on: session)
+        #expect(editor.conflict != nil)
+        editor.keepEditing()
+        #expect(value(editor, "lines", "1", "price") == .int(7))
+    }
+
     @Test func aConflictCanBeLeftInBothDirections() async throws {
         let (editor, _, _) = try await conflicted()
         editor.keepEditing()
