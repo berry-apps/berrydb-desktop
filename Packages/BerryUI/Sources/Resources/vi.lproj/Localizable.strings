@@ -4231,3 +4231,4 @@
 "On SQLite also not compared: ON CONFLICT of NOT NULL." = "Trên SQLite cũng không so sánh: ON CONFLICT của NOT NULL.";
 "Comments" = "Ghi chú";
 "There are no differences to list." = "Không có khác biệt nào để liệt kê.";
+"Too many tables are on one side only to look for renamed ones." = "Có quá nhiều bảng chỉ có ở một bên nên không tìm các bảng đã đổi tên.";

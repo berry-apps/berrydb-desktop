@@ -686,6 +686,16 @@ struct SchemaComparisonTests {
         #expect(try compare(engine, one, changed, .init(ignored: [.comments])).differences == 1)
     }
 
+    @Test func thatNoRenameWasLookedForIsKnown() throws {
+        func side(_ prefix: String, _ count: Int) -> [SchemaSnapshot.Object] {
+            (0..<count).map { Compared.table("\(prefix)\($0)", ["a", "b", "c"].map { Compared.column($0) }) }
+        }
+        let many = try compare(side("old", 201), side("new", 200))
+        #expect(many.isWithoutTableRenames && many.entries.allSatisfy { $0.suggestions.isEmpty })
+        let few = try compare(side("old", 2), side("new", 2))
+        #expect(!few.isWithoutTableRenames && few.entries.contains { !$0.suggestions.isEmpty })
+    }
+
     @Test func aDifferentQueryOfAViewIsReported() throws {
         let result = try compare([Compared.view("v", "SELECT 1")], [Compared.view("v", "SELECT 2")])
         #expect(result.entries.first?.rules.first?.part == .viewQuery && result.differences == 1)

@@ -231,6 +231,10 @@ struct SchemaCompareView: View {
             ForEach(doubts, id: \.self) { doubt in
                 Text(doubt).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
+            if comparison.isWithoutTableRenames {
+                Text(L("Too many tables are on one side only to look for renamed ones."))
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
             Text(L("Source: \(outcome.fullName(.source)). Target: \(outcome.fullName(.target))."))
                 .font(.caption).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if !outcome.settings.ignored.isEmpty {

@@ -197,6 +197,14 @@ public struct SchemaComparison: Sendable, Equatable {
         )
     }
 
+    /// The pairs of tables beyond which no rename is looked for: two databases
+    /// that have nothing in common would take long and give nothing.
+    static let mostPairs = 40_000
+
+    /// Whether there were too many tables on one side only to look for those
+    /// that were renamed.
+    public var isWithoutTableRenames: Bool { count(.onlyInSource) * count(.onlyInTarget) > Self.mostPairs }
+
     public var differences: Int { count(.onlyInSource) + count(.onlyInTarget) + count(.different) }
 
     // MARK: - Working it out
@@ -565,15 +573,11 @@ private struct Matching {
         return renames
     }
 
-    /// The pairs of tables beyond which none is looked for: two databases
-    /// that have nothing in common would take long and give nothing.
-    private static let mostPairs = 40_000
-
     func offeringTableRenames(in entries: [Comparison.Entry]) -> [Comparison.Entry] {
         func columns(_ object: SchemaSnapshot.Object?) -> Set<String> { Set((object?.definition?.columns ?? []).map(\.name)) }
         let here = entries.indices.filter { entries[$0].outcome == .onlyInSource }
         var there = entries.indices.filter { entries[$0].outcome == .onlyInTarget }.map { ($0, columns(entries[$0].target)) }
-        guard !here.isEmpty, !there.isEmpty, here.count * there.count <= Self.mostPairs else { return entries }
+        guard !here.isEmpty, !there.isEmpty, here.count * there.count <= Comparison.mostPairs else { return entries }
         var result = entries
         for index in here {
             let entry = entries[index]
