@@ -66,7 +66,7 @@ struct StatementMeasurementTests {
         let measurement = try await StatementMeasurement.prepare(statement, on: session)
         let authorization = try #require(await measurement.authorize(on: session, presenter: Answers(isApproved: true)))
         return try await measurement.run(
-            on: session, limit: limit, authorization: authorization, stop: stop, driverType: { _ in Driver.self }
+            on: session, limit: limit, authorization: authorization, stop: stop, patience: .seconds(3_600), driverType: { _ in Driver.self }
         )
     }
 
@@ -306,7 +306,7 @@ struct StatementMeasurementTests {
         let approval = try #require(await measurement.authorize(on: session, presenter: Answers(isApproved: true)))
         session.tightenProtection(by: protection)
         await #expect(throws: DriverError.self) {
-            _ = try await measurement.run(on: session, authorization: approval, driverType: { _ in Driver.self })
+            _ = try await measurement.run(on: session, authorization: approval, patience: .seconds(3_600), driverType: { _ in Driver.self })
         }
         #expect(!own.statements.contains { $0.contains(Self.write) })
     }
@@ -333,7 +333,7 @@ struct StatementMeasurementTests {
         let authorization = try #require(await measurement.authorize(on: session, presenter: Answers(isApproved: true)))
         let measured = try await measurement.run(
             on: session, limit: .seconds(3_600), authorization: authorization, stop: MeasurementStop(),
-            driverType: { _ in Driver.self }
+            patience: .seconds(3_600), driverType: { _ in Driver.self }
         )
         #expect(measured.plan.rows == [[.json("[]")]])
         let sent = try #require(own.calls.first { $0.parameterCount > 0 })
@@ -421,7 +421,7 @@ struct StatementMeasurementTests {
         let running = Task {
             try await measurement.run(
                 on: session, limit: .seconds(3_600), authorization: authorization, stop: stop,
-                undoing: { isUndoing.withLock { $0 = true } }, driverType: { _ in Driver.self }
+                undoing: { isUndoing.withLock { $0 = true } }, patience: .seconds(3_600), driverType: { _ in Driver.self }
             )
         }
         try await until { own.statements == ["BEGIN"] }

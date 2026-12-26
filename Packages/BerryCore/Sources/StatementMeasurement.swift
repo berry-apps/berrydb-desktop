@@ -40,7 +40,7 @@ public struct StatementMeasurement: Sendable {
 
     public static let defaultLimit: Duration = .seconds(60)
     /// How long opening the connection and setting it up may take.
-    private static let patience: Duration = .seconds(15)
+    package static let patience: Duration = .seconds(15)
 
     /// Whether the engine measures statements at all. SQLite and libSQL
     /// estimate only.
@@ -425,10 +425,12 @@ extension StatementMeasurement {
     /// as long as the statement did and is waited for until `stop` leaves.
     /// `undoing` is called when that begins. Throws `MeasurementEnded`, or the
     /// error of the server when the statement itself failed and nothing of it
-    /// is left. A test passes `driverType` for a scripted driver.
+    /// is left. A test passes `driverType` for a scripted driver, and a longer
+    /// `patience` because a busy machine can keep it waiting.
     package func run(
         on session: Session, limit: Duration = StatementMeasurement.defaultLimit, authorization: WriteAuthorization,
         stop: MeasurementStop = MeasurementStop(), undoing: @escaping @Sendable () -> Void = {},
+        patience: Duration = StatementMeasurement.patience,
         driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)? = DriverRegistry.driverType
     ) async throws -> MeasuredStatement {
         defer { authorization.finish() }
@@ -441,7 +443,7 @@ extension StatementMeasurement {
         Task {
             let connection: any DriverConnection
             do {
-                connection = try await open(for: session, stop: stop, driverType: driverType)
+                connection = try await open(for: session, stop: stop, patience: patience, driverType: driverType)
             } catch {
                 first.give(.failure(error))
                 return
@@ -620,7 +622,8 @@ extension StatementMeasurement {
     /// A new connection in the database the session is in, set up and with the
     /// transaction begun. Closed again when `stop` was asked for meanwhile.
     private func open(
-        for session: Session, stop: MeasurementStop, driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?
+        for session: Session, stop: MeasurementStop, patience: Duration,
+        driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     ) async throws -> any DriverConnection {
         var steps = setup + [begin(for: session)]
         if marksTransaction(of: session) {
@@ -649,7 +652,7 @@ extension StatementMeasurement {
             }
             return connection
         }
-        guard let opened = await boundedAnswer(within: Self.patience, of: { await opening.result }) else {
+        guard let opened = await boundedAnswer(within: patience, of: { await opening.result }) else {
             Task { if case .success(let connection) = await opening.result { await connection.close() } }
             throw MeasurementEnded.noConnection
         }
