@@ -31,10 +31,13 @@ struct DynamoDBTabFixture {
     let prompter: Prompter
 
     init(
-        _ answers: [Result<DynamoDBItemResponse, any Error>] = [], waitsAtEnd: Bool = false, approves: Bool = true,
+        _ answers: [Result<DynamoDBItemResponse, any Error>] = [], detailsFailures: [any Error] = [],
+        waitsAtEnd: Bool = false, approves: Bool = true,
         protection: ConnectionProtection = ConnectionProtection(isProduction: true)
     ) {
-        let connection = ScriptedItemConnection(details: DynamoDBReadFormTests.details, answers: answers, waitsAtEnd: waitsAtEnd)
+        let connection = ScriptedItemConnection(
+            details: DynamoDBReadFormTests.details, detailsFailures: detailsFailures, answers: answers, waitsAtEnd: waitsAtEnd
+        )
         let prompter = Prompter(approves: approves)
         self.connection = connection
         self.prompter = prompter
@@ -232,7 +235,10 @@ struct DynamoDBQueryTabTests {
         let state = fixture.state
         await state.loadDetails(of: "orders", on: fixture.session)
         state.choose(.json)
-        #expect(state.json == DynamoDBQueryTabState.startOfQuery(table: "orders", index: nil))
+        let start = try DynamoDBItemRequest(text: state.json)
+        #expect(start.body["KeyConditionExpression"] as? String == "#pk = :pk")
+        #expect(start.body["ExpressionAttributeNames"] as? [String: String] == ["#pk": "customer"])
+        #expect(state.json.contains(#""S": """#), "the type of the key is given, its value is not")
         #expect(!state.hasUnsentText)
         state.choose(.form)
         #expect(state.mode == .form)
@@ -264,6 +270,45 @@ struct DynamoDBQueryTabTests {
         fixture.state.run(on: fixture.session)
         #expect(fixture.state.problem == .request(.noOperation))
         #expect(!fixture.state.isRunning)
+        #expect(await fixture.requests().isEmpty)
+    }
+
+    @Test func keysThatCouldNotBeReadAreReadAgain() async {
+        let fixture = Fixture(detailsFailures: [DriverError.connectionFailed("slow")])
+        let state = fixture.state
+        await state.loadDetails(of: "orders", on: fixture.session)
+        #expect(state.tableWithoutKeys == "orders")
+        #expect(!state.canAddItems)
+        state.run(on: fixture.session)
+        #expect(state.problem == .keysUnknown)
+
+        await state.loadDetails(of: "orders", on: fixture.session)
+        #expect(state.tableWithoutKeys == nil)
+        #expect(state.problem == nil)
+        #expect(state.canAddItems)
+    }
+
+    @Test func aPageWithoutAMatchIsNotTheEnd() async {
+        let fixture = Fixture([
+            Fixture.page([], next: Fixture.item(1), read: 100), Fixture.page([], read: 40),
+        ])
+        await fixture.query()
+        #expect(fixture.state.hasOnlyMisses)
+        fixture.state.loadMore(on: fixture.session)
+        await fixture.state.waitUntilFinished()
+        #expect(!fixture.state.hasOnlyMisses, "all was read")
+    }
+
+    /// Stop comes while the question about the write is open.
+    @Test func aWriteThatWasStoppedBeforeItWasSentSaysSo() async {
+        let fixture = Fixture()
+        let state = fixture.state
+        state.mode = .json
+        state.json = #"{"Operation": "DeleteItem", "TableName": "orders", "Key": {"customer": {"S": "c1"}}}"#
+        state.run(on: fixture.session)
+        state.cancel()
+        await state.waitUntilFinished()
+        #expect(state.outcome == .notSent)
         #expect(await fixture.requests().isEmpty)
     }
 
@@ -332,7 +377,7 @@ struct DynamoDBQueryTabTests {
             { [DynamoDBQueryText.totals(.init(items: 3, read: 4, units: 1), bundle: $0)] },
             { bundle in
                 let outcomes: [DynamoDBQueryTabState.Outcome] = [
-                    .stopped, .notApproved, .written(.deleteItem), .written(.putItem), .written(.updateItem),
+                    .stopped, .notSent, .notApproved, .written(.deleteItem), .written(.putItem), .written(.updateItem),
                 ]
                 return outcomes.map { DynamoDBQueryText.outcome($0, bundle: bundle) }
             },

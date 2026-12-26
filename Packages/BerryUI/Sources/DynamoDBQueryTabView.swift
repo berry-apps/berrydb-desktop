@@ -99,7 +99,15 @@ struct DynamoDBQueryTabView: View {
             }
             if let message = requestProblem {
                 Divider()
-                problemLine(message)
+                WrappingBar(spacing: 8) {
+                    problemLine(message)
+                    if let session, let table = state.tableWithoutKeys {
+                        Button(L("Try Again")) { Task { await state.loadDetails(of: table, on: session) } }
+                            .controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
             }
         }
     }
@@ -107,7 +115,7 @@ struct DynamoDBQueryTabView: View {
     private var requestProblem: String? {
         if let problem = state.problem { return DynamoDBQueryText.problem(problem) }
         if state.staysJSON { return L("The form cannot show all of this request, so it stays JSON.") }
-        guard let error = state.detailsErrors[state.form.table], state.mode == .form else { return nil }
+        guard let table = state.tableWithoutKeys, let error = state.detailsErrors[table] else { return nil }
         return L("The keys and indexes of the table could not be read: \(error)")
     }
 
@@ -115,9 +123,6 @@ struct DynamoDBQueryTabView: View {
         Label { Text(verbatim: message).textSelection(.enabled) } icon: { StatusSymbol(mark: .failed) }
             .font(.callout)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
     }
 
     // MARK: - Results
@@ -195,6 +200,7 @@ struct DynamoDBQueryTabView: View {
                     Text(verbatim: DynamoDBQueryText.totals(state.totals)).textSelection(.enabled)
                 }
             }
+            if state.hasOnlyMisses { Text(L("No match so far. There is more to read.")) }
             if let error = state.pageError {
                 Label { Text(verbatim: error).lineLimit(1) } icon: { StatusSymbol(mark: .failed) }
                     .help(error)

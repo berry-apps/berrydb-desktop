@@ -59,7 +59,11 @@ public enum DynamoDBItemGate {
             }
             record(.success, rowCount: request.operation.writes ? nil : response.count ?? response.items.count)
             return response
-        } catch {
+        } catch let ended {
+            // The task of a write is never cancelled, so a request that was
+            // ended all the same can have arrived.
+            let isOpenWrite = request.operation.writes && ended.isCancellation
+            let error: any Error = isOpenWrite ? DriverError.writeOutcomeUnknown : ended
             if error.isCancellation { record(.cancelled) } else { record(.init(endedBy: error), error: error) }
             throw error
         }

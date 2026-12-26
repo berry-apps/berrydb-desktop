@@ -73,6 +73,7 @@ enum DynamoDBQueryText {
     static func outcome(_ outcome: DynamoDBQueryTabState.Outcome, bundle: Bundle = berryModuleBundle) -> String {
         switch outcome {
         case .stopped: String(localized: "Stopped. What was read before the stop can still be billed.", bundle: bundle)
+        case .notSent: String(localized: "Stopped. Nothing was sent.", bundle: bundle)
         case .notApproved: String(localized: "Not approved. Nothing was sent.", bundle: bundle)
         case .written(.deleteItem): String(localized: "The item was deleted.", bundle: bundle)
         case .written(.putItem): String(localized: "The item was written. Run the query again to see it in its place.", bundle: bundle)
@@ -128,7 +129,7 @@ enum DynamoDBQueryText {
             String(localized: "The key attribute “\(name)” must have the type \(expected.rawValue).", bundle: bundle)
         case .change(.tooManyAttributes(let count)):
             String(
-                localized: "This compares \(count.formatted()) attributes, more than one condition can hold. Nothing was sent, because the write could replace a newer value.",
+                localized: "This compares \(count.formatted()) attributes, more than one condition can hold. Nothing was sent, because the write could replace a newer value. As JSON, a request can be sent with a condition of its own.",
                 bundle: bundle
             )
         case .change(.request(let problem)): Self.problem(problem, bundle: bundle)

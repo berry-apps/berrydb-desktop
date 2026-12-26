@@ -3304,6 +3304,8 @@
 "%@ read" = "%@ read";
 "%@ capacity units" = "%@ capacity units";
 "Stopped. What was read before the stop can still be billed." = "Stopped. What was read before the stop can still be billed.";
+"Stopped. Nothing was sent." = "Stopped. Nothing was sent.";
+"No match so far. There is more to read." = "No match so far. There is more to read.";
 "Not approved. Nothing was sent." = "Not approved. Nothing was sent.";
 "The item was deleted." = "The item was deleted.";
 "The item was written. Run the query again to see it in its place." = "The item was written. Run the query again to see it in its place.";
@@ -3324,7 +3326,7 @@
 "“%@” is part of the key, which cannot be changed. Create a new item instead." = "“%@” is part of the key, which cannot be changed. Create a new item instead.";
 "The key attribute “%@” is missing." = "The key attribute “%@” is missing.";
 "The key attribute “%@” must have the type %@." = "The key attribute “%@” must have the type %@.";
-"This compares %@ attributes, more than one condition can hold. Nothing was sent, because the write could replace a newer value." = "This compares %@ attributes, more than one condition can hold. Nothing was sent, because the write could replace a newer value.";
+"This compares %@ attributes, more than one condition can hold. Nothing was sent, because the write could replace a newer value. As JSON, a request can be sent with a condition of its own." = "This compares %@ attributes, more than one condition can hold. Nothing was sent, because the write could replace a newer value. As JSON, a request can be sent with a condition of its own.";
 "Nothing was changed." = "Nothing was changed.";
 "The item no longer exists." = "The item no longer exists.";
 "Nothing was written: the item was changed or deleted after it was read here. Read it again to see how it is now." = "Nothing was written: the item was changed or deleted after it was read here. Read it again to see how it is now.";

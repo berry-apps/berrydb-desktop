@@ -27,6 +27,8 @@ public final class DynamoDBQueryTabState: Identifiable {
     /// What became of the last request, where it is no result and no error.
     enum Outcome: Equatable {
         case stopped
+        /// A write that was stopped before it was sent.
+        case notSent
         case notApproved
         case written(DynamoDBOperation)
     }
@@ -74,6 +76,8 @@ public final class DynamoDBQueryTabState: Identifiable {
     @ObservationIgnored private let presenter: @MainActor () -> (any WritePrompter)?
     /// The JSON the tab was opened with or that the form was turned into.
     @ObservationIgnored private var untypedJSON: String
+    /// The start JSON mode was given because the form was no request yet.
+    @ObservationIgnored private var givenStart: String?
     /// The text of the last request that was sent, which the history has.
     @ObservationIgnored private var sentJSON: String?
 
@@ -134,11 +138,13 @@ public final class DynamoDBQueryTabState: Identifiable {
         staysJSON = false
         switch next {
         case .json:
-            json = (try? formRequest())?.text ?? Self.startOfQuery(table: form.table, index: form.index)
+            let filled = (try? formRequest())?.text
+            json = filled ?? Self.startOfQuery(table: form.table, index: form.index, keys: details[form.table]?.keys)
+            givenStart = filled == nil ? json : nil
             untypedJSON = json
             mode = .json
         case .form:
-            guard !json.allSatisfy(\.isWhitespace), json != Self.startOfQuery(table: form.table, index: form.index) else {
+            guard !json.allSatisfy(\.isWhitespace), json != givenStart else {
                 mode = .form
                 return
             }
@@ -153,12 +159,20 @@ public final class DynamoDBQueryTabState: Identifiable {
         }
     }
 
-    /// What JSON mode starts with when the form is not filled in.
-    static func startOfQuery(table: String, index: String?) -> String {
+    /// What JSON mode starts with when the form is not filled in. With `keys`
+    /// only the value of the partition key is missing.
+    static func startOfQuery(table: String, index: String?, keys: DynamoDBKeySchema?) -> String {
+        var condition = ""
+        var names: [String: Any] = [:]
+        var values: [String: Any] = [:]
+        if let keys, let queried = DynamoDBReadForm.queryKeys(of: keys, index: index) {
+            condition = "#pk = :pk"
+            names["#pk"] = queried.partition.name
+            values[":pk"] = [queried.partition.type.rawValue: ""]
+        }
         var body: [String: Any] = [
-            "TableName": table, "KeyConditionExpression": "", "ExpressionAttributeNames": [String: Any](),
-            "ExpressionAttributeValues": [String: Any](), "Limit": DynamoDBReadForm.defaultLimit,
-            "ReturnConsumedCapacity": "TOTAL",
+            "TableName": table, "KeyConditionExpression": condition, "ExpressionAttributeNames": names,
+            "ExpressionAttributeValues": values, "Limit": DynamoDBReadForm.defaultLimit, "ReturnConsumedCapacity": "TOTAL",
         ]
         if let index { body["IndexName"] = index }
         return DynamoDBItemRequest.text(of: .query, body: body)
@@ -186,6 +200,7 @@ public final class DynamoDBQueryTabState: Identifiable {
         defer { if tableBeingRead == table { tableBeingRead = nil } }
         do {
             details[table] = try await DynamoDBItemGate.tableDetails(of: table, on: session)
+            if problem == .keysUnknown { problem = nil }
         } catch {
             guard !Task.isCancelled else { return }
             detailsErrors[table] = QueryFailure(error).message
@@ -220,7 +235,18 @@ public final class DynamoDBQueryTabState: Identifiable {
 
     func dismissScan() { pendingScan = nil }
 
+    /// The table whose keys could not be read and are missing for what is
+    /// shown: the form, or the items a JSON request found.
+    var tableWithoutKeys: String? {
+        let table: String? = mode == .form ? form.table : ran?.table
+        return table.flatMap { detailsErrors[$0] == nil ? nil : $0 }
+    }
+
     var canLoadMore: Bool { nextKey != nil && ran != nil && !isRunning }
+
+    /// Whether the filters left nothing of what was read so far, which is not
+    /// the end of the table.
+    var hasOnlyMisses: Bool { canLoadMore && totals.items == 0 }
 
     /// Reads one page from where the last one stopped.
     func loadMore(on session: Session) {
@@ -282,7 +308,11 @@ public final class DynamoDBQueryTabState: Identifiable {
             // A write that was sent runs on after Stop, so why it failed counts.
             default: Task.isCancelled && !request.operation.writes
             }
-            if wasStopped { outcome = .stopped } else { failure = QueryFailure(error) }
+            if wasStopped {
+                outcome = request.operation.writes ? .notSent : .stopped
+            } else {
+                failure = QueryFailure(error)
+            }
         }
     }
 

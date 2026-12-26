@@ -3304,6 +3304,8 @@
 "%@ read" = "đã đọc %@";
 "%@ capacity units" = "%@ đơn vị dung lượng";
 "Stopped. What was read before the stop can still be billed." = "Đã dừng. Phần đã đọc trước khi dừng vẫn có thể bị tính phí.";
+"Stopped. Nothing was sent." = "Đã dừng. Chưa gửi gì.";
+"No match so far. There is more to read." = "Chưa có item nào khớp. Vẫn còn dữ liệu để đọc.";
 "Not approved. Nothing was sent." = "Chưa được duyệt. Chưa gửi gì.";
 "The item was deleted." = "Đã xóa item.";
 "The item was written. Run the query again to see it in its place." = "Đã ghi item. Chạy lại truy vấn để thấy item đúng vị trí.";
@@ -3324,7 +3326,7 @@
 "“%@” is part of the key, which cannot be changed. Create a new item instead." = "“%@” là một phần của khóa nên không sửa được. Hãy tạo item mới.";
 "The key attribute “%@” is missing." = "Thiếu thuộc tính khóa “%@”.";
 "The key attribute “%@” must have the type %@." = "Thuộc tính khóa “%@” phải có kiểu %@.";
-"This compares %@ attributes, more than one condition can hold. Nothing was sent, because the write could replace a newer value." = "Cần so sánh %@ thuộc tính, nhiều hơn mức một điều kiện chứa được. Chưa gửi gì, vì lệnh ghi có thể đè lên giá trị mới hơn.";
+"This compares %@ attributes, more than one condition can hold. Nothing was sent, because the write could replace a newer value. As JSON, a request can be sent with a condition of its own." = "Cần so sánh %@ thuộc tính, nhiều hơn mức một điều kiện chứa được. Chưa gửi gì, vì lệnh ghi có thể đè lên giá trị mới hơn. Khi viết bằng JSON, yêu cầu có thể mang điều kiện riêng.";
 "Nothing was changed." = "Chưa có gì thay đổi.";
 "The item no longer exists." = "Item không còn tồn tại.";
 "Nothing was written: the item was changed or deleted after it was read here. Read it again to see how it is now." = "Chưa ghi gì: item đã bị sửa hoặc xóa sau khi được đọc tại đây. Đọc lại để xem item hiện tại.";

@@ -7,21 +7,28 @@ public actor ScriptedItemConnection: DynamoDBItemRequesting {
     public nonisolated let id = UUID()
     public private(set) var requests: [DynamoDBItemRequest] = []
     private let details: DynamoDBTableDetails
+    private var detailsFailures: [any Error]
     private var answers: [Result<DynamoDBItemResponse, any Error>]
     private let waitsAtEnd: Bool
     private nonisolated let recorded = RecordedConnection()
 
     /// Once `answers` are used up, a request gets an empty response, or with
-    /// `waitsAtEnd` none before its task is cancelled.
+    /// `waitsAtEnd` none before its task is cancelled. The details of a table
+    /// come once each of `detailsFailures` was thrown.
     public init(
-        details: DynamoDBTableDetails, answers: [Result<DynamoDBItemResponse, any Error>] = [], waitsAtEnd: Bool = false
+        details: DynamoDBTableDetails, detailsFailures: [any Error] = [],
+        answers: [Result<DynamoDBItemResponse, any Error>] = [], waitsAtEnd: Bool = false
     ) {
         self.details = details
+        self.detailsFailures = detailsFailures
         self.answers = answers
         self.waitsAtEnd = waitsAtEnd
     }
 
-    public func tableDetails(of table: String) async throws -> DynamoDBTableDetails { details }
+    public func tableDetails(of table: String) async throws -> DynamoDBTableDetails {
+        guard detailsFailures.isEmpty else { throw detailsFailures.removeFirst() }
+        return details
+    }
 
     public func send(_ request: DynamoDBItemRequest) async throws -> DynamoDBItemResponse {
         requests.append(request)
