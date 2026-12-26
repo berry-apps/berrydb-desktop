@@ -54,7 +54,8 @@ extension WorkspaceViewModel {
         let database = databaseKey(database)
         let key = PlannedSchemaKey(profile: activeProfileID, database: database)
         if let known = plannedSchemas[key] { return known }
-        let edits = SchemaEdits(database: database, driver: session?.config.driver ?? .sqlite, server: session.map { PlannedServer($0.config, known: database) })
+        let server = session.map { PlannedServer($0.config, known: database) }
+        let edits = SchemaEdits(database: database, driver: session?.config.driver ?? .sqlite, server: server)
         if session != nil { plannedSchemas[key] = edits }
         return edits
     }
