@@ -432,7 +432,7 @@ extension CSVImportStaging {
         func run(_ statement: @Sendable (ClosedRange<Int>?) -> String) async throws -> Int? {
             do {
                 return try await session.runCountingApart(statement(nil), authorization: authorization)
-            } catch let error as DriverError where error.isRefusal {
+            } catch let error as DriverError where error.refusesContent {
                 // No row is on line 0. Refused without a row, as for a missing
                 // privilege or a column that takes no value, the statement
                 // has no line to blame.
@@ -452,7 +452,7 @@ extension CSVImportStaging {
             do {
                 _ = try await session.runCountingApart(sql, authorization: authorization)
                 return nil
-            } catch let error as DriverError where error.isRefusal {
+            } catch let error as DriverError where error.refusesContent {
                 return error
             }
         }
@@ -468,7 +468,7 @@ extension CSVImporter {
 
 extension DriverError {
     /// The server read the statement and refused it for its content.
-    fileprivate var isRefusal: Bool {
+    fileprivate var refusesContent: Bool {
         if case .queryFailed = self { return !isStopByServer }
         return false
     }
