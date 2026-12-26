@@ -62,6 +62,12 @@ struct ValueMaskTests {
         ("INSERT INTO people ('id', name) VALUES (1, Max)", .mysql, "INSERT INTO people ('VALUE_1', name) VALUES (VALUE_2, NAME_1)"),
         ("SELECT INSERT(name, 1, 2, 'x') FROM people", .mysql, "SELECT INSERT(name, VALUE_1, VALUE_2, 'VALUE_3') FROM people"),
         ("INSERT INTO people DEFAULT VALUES (Max)", .postgres, "INSERT INTO people DEFAULT VALUES (NAME_1)"),
+        // Rows in the place of a table.
+        ("SELECT * FROM ((5, Max), (Long, 6)) AS v (id, name) WHERE id = 5", .postgres,
+         "SELECT * FROM ((VALUE_1, NAME_1), (NAME_2, VALUE_2)) AS NAME_3 (id, name) WHERE id = VALUE_1"),
+        ("SELECT * FROM people JOIN ((Max, 5)) v ON id = 5", .mysql, "SELECT * FROM people JOIN ((NAME_1, VALUE_1)) NAME_2 ON id = VALUE_1"),
+        ("MERGE people USING (5, Max) AS s ON id = 5", .sqlserver, "MERGE people USING (VALUE_1, NAME_1) AS NAME_2 ON id = VALUE_1"),
+        ("SELECT id FROM ((people JOIN users USING (id, name)) JOIN city ON id = id)", .postgres, nil),
         ("SELECT * FROM (VALUES Max, Long) x", .postgres, "SELECT * FROM (VALUES NAME_1, NAME_2) NAME_3"),
         ("CREATE TABLE city PARTITION OF people FOR VALUES IN (Max)", .postgres, "CREATE TABLE city PARTITION OF people FOR VALUES NAME_1 (NAME_2)"),
         // A `;` that came too early, and the data of a dump.
