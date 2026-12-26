@@ -802,6 +802,82 @@ struct SchemaComparisonTests {
         #expect(confirmed.entries.first { $0.id.name == "customers" }?.targetName == "clients")
     }
 
+    // MARK: Upper and lower case
+
+    /// A table with everything that names one of its columns.
+    private func shouted(_ table: String, _ column: String, index: String) -> [SchemaSnapshot.Object] {
+        let columns = [Compared.column(column, "int"), Compared.column("note", "text")]
+        let rules = TableRules(
+            constraints: [.init(name: "positive", kind: .check, definition: "(`\(column)` > 0)")],
+            indexes: [.init(name: index, method: "BTREE", isUnique: false, parts: [.init(column)])]
+        )
+        return [
+            Compared.table(table, in: "shop", columns, rules: rules),
+            Compared.table("lines", in: "shop", [Compared.column("order_id", "int")], rules: TableRules(
+                foreignKeys: [Compared.key("k", ["order_id"], to: table, in: "shop", [column])]
+            )),
+            Compared.view("v", in: "shop", "select `\(table)`.`\(column)` from `\(table)`"),
+        ]
+    }
+
+    @Test(arguments: [SchemaSnapshot.Engine.mysql, .mariadb, .sqlite])
+    func aNameInAnotherCaseIsOneNameAndListed(engine: SchemaSnapshot.Engine) throws {
+        let one = shouted("Orders", "Id", index: "By_Id"), other = shouted("orders", "id", index: "by_id")
+        let result = try compare(engine, one, other)
+        #expect(result.entries.count == 3 && result.differences == 1 && !result.isClean, "\(result.entries.map(\.rules))")
+        let entry = try #require(result.entries.first { $0.id.name == "Orders" })
+        #expect(entry.outcome == .different && entry.definition == nil && entry.targetName == "orders" && entry.suggestions.isEmpty)
+        #expect(entry.rules.map(\.part) == [.index, .table, .column] && entry.rules.allSatisfy { facts($0) == ["name"] })
+        #expect(entry.rules.last?.facts.first?.before == "Id" && entry.rules.last?.facts.first?.after == "id")
+        #expect(try compare(engine, one, other, .init(ignored: [.nameCase])).isClean)
+    }
+
+    /// Beside another difference of the same thing.
+    @Test func aNameInAnotherCaseIsListedOnce() throws {
+        func table(_ column: String, _ type: String, _ comment: String, isUnique: Bool) -> [SchemaSnapshot.Object] {
+            var rule = TableRules.Column(name: column)
+            rule.comment = comment
+            let index = TableRules.Index(name: column, method: "BTREE", isUnique: isUnique, parts: [.init(column), .init(isUnique ? "a" : "b")])
+            return [Compared.table("t", [Compared.column(column, type)], rules: TableRules(columns: [rule], indexes: [index]))]
+        }
+        let result = try compare(.mysql, table("Id", "int", "one", isUnique: true), table("id", "bigint", "two", isUnique: false))
+        let entry = try #require(result.entries.first)
+        #expect(entry.definition?.columnsChanged.map(\.name) == ["Id"] && entry.definition?.columnsAdded == [])
+        #expect(entry.rules.map(\.part) == [.index, .column])
+        #expect(entry.rules.map { facts($0) } == [["name", "columns", "unique"], ["name", "comment"]])
+    }
+
+    /// Where the engine keeps both names apart, or a side has both.
+    @Test func namesThatAreTwoAreNotPaired() throws {
+        let one = [Compared.table("t", [Compared.column("Id"), Compared.column("a", "text")])]
+        let other = [Compared.table("t", [Compared.column("id"), Compared.column("a", "text")])]
+        let entry = try #require(try compare(one, other).entries.first)
+        #expect(entry.definition?.columnsRemoved == ["Id"] && entry.definition?.columnsAdded == ["id"])
+        let both = [Compared.table("Orders", [Compared.column("a")]), Compared.table("orders", [Compared.column("b")])]
+        let shouting = try compare(.mysql, both, [Compared.table("ORDERS", [Compared.column("a")])])
+        #expect(shouting.count(.onlyInSource) == 2 && shouting.count(.onlyInTarget) == 1)
+        // The collation of a database of SQL Server decides.
+        func side(_ objects: [SchemaSnapshot.Object], _ collation: String) -> SchemaSnapshot {
+            Compared.snapshot(.sqlserver, objects, collation: collation)
+        }
+        for (collation, isOne) in [("Latin1_General_CI_AS", true), ("Latin1_General_CS_AS", false)] {
+            let result = try SchemaComparison(source: side(one, collation), target: side(other, collation))
+            #expect((result.entries.first?.definition == nil) == isOne)
+        }
+    }
+
+    /// Beside renames that were confirmed.
+    @Test func aConfirmedRenameGoesBeforeTheCase() throws {
+        let one = [Compared.table("Orders", [Compared.column("Id"), Compared.column("total")])]
+        let other = [Compared.table("sales", [Compared.column("id"), Compared.column("sum")])]
+        let result = try compare(.mysql, one, other, .init(renames: [
+            Rename(schema: "public", table: "Orders", target: "sales"), Rename(schema: "public", table: "Orders", column: "total", target: "sum"),
+        ]))
+        let entry = try #require(result.entries.first)
+        #expect(result.entries.count == 1 && entry.definition == nil)
+        #expect(entry.rules.map(\.part) == [.column] && entry.rules.first?.name == "Id")
+    }
+
     /// A saved answer can be older than a table that took the old name since.
     /// Every object of the target must still be in the result.
     @Test func aRenameOntoATakenNameIsNotApplied() throws {

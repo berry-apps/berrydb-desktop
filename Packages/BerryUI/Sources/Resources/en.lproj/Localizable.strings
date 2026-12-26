@@ -4227,3 +4227,5 @@
 "The databases have different default collations: %@ (%@) and %@ (%@). Columns without a collation of their own sort and compare text differently." = "The databases have different default collations: %@ (%@) and %@ (%@). Columns without a collation of their own sort and compare text differently.";
 "Names of constraints and indexes that the server chose are not compared." = "Names of constraints and indexes that the server chose are not compared.";
 "Names of constraints and indexes that the server chose are not compared. Names that look numbered by the server are taken for such." = "Names of constraints and indexes that the server chose are not compared. Names that look numbered by the server are taken for such.";
+"Upper and lower case of names" = "Upper and lower case of names";
+"The table or view itself" = "The table or view itself";

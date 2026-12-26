@@ -28,24 +28,28 @@ struct ComparableSpelling: Sendable, Equatable {
     /// of the whole database and is another one on the other side.
     var defaultCollation: String?
     /// The tables that go by another name here, with the name to use.
-    var tables: [TableRename] = []
-    /// The same for the columns of each table, by the name the table has
-    /// here.
-    var columns: [ColumnRename] = []
+    private(set) var tables: [Table: String] = [:]
+    /// The same without the schema, which a text need not name.
+    private(set) var tableNames: [String: String] = [:]
+    /// The columns that go by another name here, by the table.
+    private(set) var columns: [Table: [String: String]] = [:]
+    /// The names that the sides write in another case and the engine takes for
+    /// one, as `Engine.folded` gives them, with the one to use. Both sides
+    /// have the same: a text need not write a name as the catalog does.
+    var cases: [String: String] = [:]
 
-    struct TableRename: Sendable, Equatable {
+    /// By its name on this side.
+    struct Table: Sendable, Hashable {
         let schema: String?
-        let here: String
         let name: String
     }
 
-    struct ColumnRename: Sendable, Equatable {
-        let schema: String?
-        /// Its name on this side.
-        let table: String
-        let here: String
-        let name: String
+    mutating func rename(_ table: Table, to name: String) {
+        tables[table] = name
+        if tableNames[table.name] == nil { tableNames[table.name] = name }
     }
+
+    mutating func rename(_ column: String, of table: Table, to name: String) { columns[table, default: [:]][column] = name }
 
     /// What the rules of both sides tell better than their definitions.
     struct Covered {
@@ -135,12 +139,11 @@ struct ComparableSpelling: Sendable, Equatable {
 
     /// The name of a table under which it has its counterpart.
     func table(schema: String?, _ name: String) -> String {
-        tables.first { $0.here == name && $0.schema == schema }?.name ?? name
+        tables[Table(schema: schema, name: name)] ?? name
     }
 
     func columnNames(of table: SchemaObjectKey) -> [String: String] {
-        let own = columns.filter { $0.table == table.name && $0.schema == table.database }
-        return Dictionary(own.map { ($0.here, $0.name) }, uniquingKeysWith: { first, _ in first })
+        columns[Table(schema: table.database, name: table.name)] ?? [:]
     }
 
     // MARK: - Columns
@@ -353,7 +356,9 @@ struct ComparableSpelling: Sendable, Equatable {
     }
 
     private func renamed(_ name: String, columns: [String: String]) -> String? {
-        columns[name] ?? tables.first { $0.here == name }?.name
+        let known = columns[name] ?? tableNames[name]
+        guard !cases.isEmpty else { return known }
+        return cases[engine.folded(known ?? name)] ?? known
     }
 
     private static func quoted(_ name: String, like token: Token) -> String {

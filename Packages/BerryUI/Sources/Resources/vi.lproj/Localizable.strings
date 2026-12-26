@@ -4227,3 +4227,5 @@
 "The databases have different default collations: %@ (%@) and %@ (%@). Columns without a collation of their own sort and compare text differently." = "Hai database có collation mặc định khác nhau: %1$@ (%2$@) và %3$@ (%4$@). Các cột không có collation riêng sắp xếp và so sánh văn bản khác nhau.";
 "Names of constraints and indexes that the server chose are not compared." = "Không so sánh tên của ràng buộc và index do máy chủ tự đặt.";
 "Names of constraints and indexes that the server chose are not compared. Names that look numbered by the server are taken for such." = "Không so sánh tên của ràng buộc và index do máy chủ tự đặt. Tên trông giống tên được máy chủ đánh số cũng được coi là như vậy.";
+"Upper and lower case of names" = "Chữ hoa và chữ thường trong tên";
+"The table or view itself" = "Chính bảng hoặc view";

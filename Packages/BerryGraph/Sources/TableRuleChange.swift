@@ -59,11 +59,11 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// app have no options. `made` has the names each server chose: two of
     /// them are no difference, and are given beside another one.
     /// `readsBackslashes` is for the queries of MySQL and MariaDB, as in
-    /// `CatalogToken`.
+    /// `CatalogToken`, and `nameCase` for names the engine takes for one.
     static func all(
         from old: TableRules, to new: TableRules, names: Bool = false, comments: Bool = false, validity: Bool = false,
         options: Bool = false, made: (old: ServerNames, new: ServerNames) = (ServerNames(), ServerNames()),
-        readsBackslashes: Bool = false
+        readsBackslashes: Bool = false, nameCase: NameCase = .counts
     ) -> [TableRuleChange] {
         func constraints(_ rules: TableRules, _ names: ServerNames) -> [Item] {
             rules.constraints.map { Item($0).named(names.constraints) }
@@ -75,10 +75,10 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         let hidden = Set((old.unknown ?? []) + (new.unknown ?? []))
         var changes: [TableRuleChange] = []
         if !hidden.contains("constraints") {
-            changes += compare(constraints(old, made.old), constraints(new, made.new), names: names)
+            changes += compare(constraints(old, made.old), constraints(new, made.new), names: names, nameCase)
         }
-        changes += compare(keys(old, made.old), keys(new, made.new), names: names)
-        changes += compare(indexes(old, made.old), indexes(new, made.new), names: names)
+        changes += compare(keys(old, made.old), keys(new, made.new), names: names, nameCase)
+        changes += compare(indexes(old, made.old), indexes(new, made.new), names: names, nameCase)
         if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments) }
         changes += compareQueries(old, new, readsBackslashes: readsBackslashes)
         if options, !hidden.contains("options"), old.options != new.options {
@@ -89,6 +89,15 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
             changes.append(TableRuleChange(part: .table, kind: .changed, name: nil, relation: nil, facts: [fact]))
         }
         return changes.contains(where: \.isChange) ? changes : []
+    }
+
+    /// What it means that two names differ in upper and lower case only.
+    enum NameCase {
+        /// They are the names of two things.
+        case counts
+        /// They are one name, and the difference is listed.
+        case listed
+        case ignored
     }
 
     /// The facts whose values are texts of the schema's author.
@@ -117,15 +126,16 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// Two items are the same one when they have the same name and shape, else
     /// the same shape, else the same name: a constraint is often changed by
     /// dropping it and adding another, under a name the server may choose.
-    private static func compare(_ old: [Item], _ new: [Item], names: Bool) -> [TableRuleChange] {
+    private static func compare(_ old: [Item], _ new: [Item], names: Bool, _ nameCase: NameCase) -> [TableRuleChange] {
         var before = old
         var pairs: [(old: Item, new: Item)] = []
         var after = new
-        let keys: [(Item) -> String?] = [
+        var keys: [(Item) -> String?] = [
             { item in item.pairing.map { "\(item.part) \($0) \(item.shape)" } },
             { $0.shape.isEmpty ? nil : "\($0.part) \($0.shape)" },
             { item in item.pairing.map { "\(item.part) \($0)" } },
         ]
+        if nameCase != .counts { keys.append { item in item.pairing.map { "\(item.part) \($0.lowercased())" } } }
         for key in keys {
             after = after.filter { item in
                 guard let text = key(item), let place = before.firstIndex(where: { key($0) == text }) else { return true }
@@ -137,6 +147,7 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
             let change = pair.new.change(from: pair.old)
             guard names, pair.old.name != pair.new.name else { return change }
             if pair.old.isNamedByServer, pair.new.isNamedByServer, change?.isChange != true { return change }
+            if nameCase == .ignored, pair.old.name?.lowercased() == pair.new.name?.lowercased() { return change }
             let name = Fact(name: "name", before: pair.old.name, after: pair.new.name, isUnreadable: nil)
             return TableRuleChange(
                 part: pair.new.part, kind: .changed, name: pair.new.name, relation: pair.new.relation,

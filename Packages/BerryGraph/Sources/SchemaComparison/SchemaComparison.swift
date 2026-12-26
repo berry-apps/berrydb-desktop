@@ -16,6 +16,9 @@ public struct SchemaComparison: Sendable, Equatable {
         case columnOrder = "column_order", comments, collation
         /// The names of constraints and indexes that are otherwise the same.
         case names
+        /// That a name is written in upper case on one side and in lower case
+        /// on the other, where the engine takes the two for one.
+        case nameCase = "name_case"
     }
 
     /// A table or column that a person says has another name in the target.
@@ -115,7 +118,8 @@ public struct SchemaComparison: Sendable, Equatable {
             return (definition.map { [entry(.changed, $0, nil)] } ?? []) + (rules.isEmpty ? [] : [entry(.rulesChanged, nil, rules)])
         }
 
-        /// Its name in the target when a rename was confirmed.
+        /// Its name in the target when that is another one: a rename was
+        /// confirmed, or it is written in another case.
         public var targetName: String? {
             guard let source, let target, source.key.name != target.key.name else { return nil }
             return target.key.name
@@ -268,6 +272,10 @@ private struct Matching {
     let pair: Comparison.SchemaPair?
     let settings: Comparison.Settings
     let spelling: ComparablePair
+    /// The tables, views and columns that differ in the case of their name,
+    /// by the key of the object in the source.
+    private let cases: [SchemaObjectKey: [Comparison.Rename]]
+    private let takesCasesForOne: Bool
 
     private var source: ComparableSpelling { spelling.source }
     private var target: ComparableSpelling { spelling.target }
@@ -289,14 +297,26 @@ private struct Matching {
         var target = own(pair?.target, in: snapshot)
         func schema(_ rename: Comparison.Rename) -> String? { rename.schema == pair?.source ? pair?.target ?? rename.schema : rename.schema }
         let renames = Self.applicable(settings.renames, to: snapshot, schema)
-        let tables = renames.filter { $0.column == nil }
-        target.tables = tables.map { ComparableSpelling.TableRename(schema: schema($0), here: $0.target, name: $0.table) }
-        target.columns = renames.compactMap { rename -> ComparableSpelling.ColumnRename? in
-            guard let column = rename.column else { return nil }
-            let table = tables.first { $0.schema == rename.schema && $0.table == rename.table }?.target ?? rename.table
-            return ComparableSpelling.ColumnRename(schema: schema(rename), table: table, here: rename.target, name: column)
-        }
         var source = own(pair?.source, in: one)
+        takesCasesForOne = one.takesCasesForOne && snapshot.takesCasesForOne
+        cases = takesCasesForOne ? Self.casePairs(in: one, snapshot, besides: renames, schema) : [:]
+        let paired = cases.values.flatMap { $0 }
+        // The name of each renamed table in the target, for its columns.
+        var moved: [ComparableSpelling.Table: String] = [:]
+        for rename in renames + paired where rename.column == nil {
+            target.rename(.init(schema: schema(rename), name: rename.target), to: rename.table)
+            moved[.init(schema: rename.schema, name: rename.table)] = rename.target
+        }
+        for rename in renames + paired {
+            guard let column = rename.column else { continue }
+            let table = moved[.init(schema: rename.schema, name: rename.table)] ?? rename.table
+            target.rename(rename.target, of: .init(schema: schema(rename), name: table), to: column)
+        }
+        for rename in paired {
+            let name = rename.column ?? rename.table
+            source.cases[one.engine.folded(name)] = name
+        }
+        target.cases = source.cases
         // Those of the same default would only be written at every column.
         if one.engine == .sqlserver, let first = one.facts?.collation, let second = snapshot.facts?.collation, first != second {
             (source.defaultCollation, target.defaultCollation) = (first, second)
@@ -332,6 +352,66 @@ private struct Matching {
             result.append(rename)
         }
         return result
+    }
+
+    /// The names without an exact partner that have one in another case. MySQL
+    /// can have both `Orders` and `orders`, so where a side has two of them
+    /// nothing is paired.
+    private static func casePairs(
+        in one: SchemaSnapshot, _ other: SchemaSnapshot, besides renames: [Comparison.Rename],
+        _ schema: (Comparison.Rename) -> String?
+    ) -> [SchemaObjectKey: [Comparison.Rename]] {
+        let engine = one.engine
+        /// Those of `names` that are left, by their folded form.
+        func left(_ names: [String], without taken: Set<String>) -> [String: String] {
+            let groups = Dictionary(grouping: names) { engine.folded($0) }
+            return groups.compactMapValues { group in
+                guard group.count == 1, let name = group.first, !taken.contains(name) else { return nil }
+                return name
+            }
+        }
+        let theirs = Dictionary(other.objects.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let ofTables = Dictionary(grouping: renames) { ComparableSpelling.Table(schema: $0.schema, name: $0.table) }
+        let theirKeys = Dictionary(grouping: other.objects.map(\.key)) { "\($0.kind) \($0.database ?? "")" }
+        let ownKeys = Dictionary(grouping: one.objects.map(\.key)) { "\($0.kind) \($0.database ?? "")" }
+        let definitions = Dictionary(one.objects.map { ($0.key, $0.definition) }, uniquingKeysWith: { first, _ in first })
+        /// The columns of one table and of its counterpart.
+        func columns(
+            of key: SchemaObjectKey, _ counterpart: SchemaSnapshot.Object?, _ answers: [Comparison.Rename]
+        ) -> [Comparison.Rename] {
+            guard let new = counterpart?.definition, let old = definitions[key] ?? nil else { return [] }
+            let confirmed = answers.filter { $0.column != nil }
+            let theirs = left(new.columns.map(\.name), without: Set(confirmed.map(\.target)))
+            let own = left(old.columns.map(\.name), without: Set(confirmed.compactMap(\.column)))
+            return old.columns.compactMap { column in
+                let folded = engine.folded(column.name)
+                guard own[folded] == column.name, let match = theirs[folded], match != column.name else { return nil }
+                return Comparison.Rename(schema: key.database, table: key.name, column: column.name, target: match)
+            }
+        }
+        var result: [SchemaObjectKey: [Comparison.Rename]] = [:]
+        for keys in ownKeys.values {
+            guard let first = keys.first else { continue }
+            // Where the schema of these has its counterpart.
+            let place = schema(Comparison.Rename(schema: first.database, table: "", target: ""))
+            let confirmed = renames.filter { $0.column == nil && $0.schema == first.database }
+            let candidates = theirKeys["\(first.kind) \(place ?? "")"] ?? []
+            let tables = left(candidates.map(\.name), without: Set(confirmed.map(\.target)))
+            let own = left(keys.map(\.name), without: Set(confirmed.map(\.table)))
+            for key in keys {
+                let answers = ofTables[.init(schema: key.database, name: key.name)] ?? []
+                var name = answers.first { $0.column == nil }?.target ?? key.name
+                var found: [Comparison.Rename] = []
+                let folded = engine.folded(key.name)
+                if own[folded] == key.name, let match = tables[folded], match != key.name {
+                    name = match
+                    found.append(.init(schema: key.database, table: key.name, target: match))
+                }
+                let object = theirs[SchemaObjectKey(database: place, name: name, kind: key.kind)]
+                result[key] = found + columns(of: key, object, answers)
+            }
+        }
+        return result.filter { !$0.value.isEmpty }
     }
 
     func place(ofSource key: SchemaObjectKey) -> Place {
@@ -380,16 +460,31 @@ private struct Matching {
             let all = TableRuleChange.all(
                 from: oldRules, to: newRules, names: !settings.ignored.contains(.names), comments: !settings.ignored.contains(.comments),
                 validity: true, options: true, made: (source.serverNames(of: one), target.serverNames(of: other)),
-                readsBackslashes: source.engine.readsBackslashes
+                readsBackslashes: source.engine.readsBackslashes,
+                nameCase: !takesCasesForOne ? .counts : settings.ignored.contains(.nameCase) ? .ignored : .listed
             )
             let oneSided = Set((definition?.columnsAdded ?? []) + (definition?.columnsRemoved ?? []))
             // A column that is on one side only is reported as such.
             let changes = all.filter { !($0.part == .column && $0.name.map(oneSided.contains) == true) }
             rules = covered.keys ? Self.withoutIndexesOfConstraints(changes) : changes
         }
+        if !settings.ignored.contains(.nameCase) {
+            for rename in cases[one.key] ?? [] { Self.list(rename, in: &rules) }
+        }
         let isDifferent = definition != nil || !rules.isEmpty
         let unchanged: Comparison.Outcome = gaps.isEmpty ? .equal : .notCompared
         return make(isDifferent ? .different : unchanged, definition, rules, suggestions, sharedByRules.union(spelled.shared))
+    }
+
+    /// Lists that a table, view or column is written in another case.
+    private static func list(_ rename: Comparison.Rename, in rules: inout [TableRuleChange]) {
+        let part: TableRuleChange.Part = rename.column == nil ? .table : .column
+        let fact = TableRuleChange.Fact(name: "name", before: rename.column ?? rename.table, after: rename.target, isUnreadable: nil)
+        let place = rules.firstIndex { $0.part == part && $0.name == rename.column }
+        let known = place.map { rules.remove(at: $0).facts } ?? []
+        rules.insert(
+            TableRuleChange(part: part, kind: .changed, name: rename.column, relation: nil, facts: [fact] + known), at: place ?? rules.endIndex
+        )
     }
 
     /// A primary key or unique constraint and the index the server keeps for

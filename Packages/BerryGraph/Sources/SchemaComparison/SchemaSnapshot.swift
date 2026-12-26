@@ -32,6 +32,14 @@ public struct SchemaSnapshot: Sendable, Equatable {
         /// as in the texts of these servers: `'it\'s'`.
         var readsBackslashes: Bool { self == .mysql || self == .mariadb }
 
+        /// A name as this engine compares it where it takes two that differ in
+        /// upper and lower case for one. SQLite does so for ASCII alone
+        /// (https://www.sqlite.org/c3ref/stricmp.html).
+        func folded(_ name: String) -> String {
+            guard self == .sqlite else { return name.lowercased() }
+            return String(name.map { $0.isASCII ? Character($0.lowercased()) : $0 })
+        }
+
         /// Whether the catalog leaves out a table the account has no right
         /// to, instead of listing it
         /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-introduction.html,
@@ -79,6 +87,18 @@ public struct SchemaSnapshot: Sendable, Equatable {
     public let objects: [Object]
     /// Nil when the server did not tell, or the engine has nothing to tell.
     public let facts: CatalogFacts?
+
+    /// Whether two columns, or two indexes of a table, cannot have names that
+    /// differ in upper and lower case only
+    /// (https://dev.mysql.com/doc/refman/8.4/en/identifier-case-sensitivity.html).
+    /// On SQL Server the collation of the database decides.
+    var takesCasesForOne: Bool {
+        switch engine {
+        case .mysql, .mariadb, .sqlite: true
+        case .sqlserver: facts?.collation?.uppercased().contains("_CI_") == true
+        case .postgres: false
+        }
+    }
 
     public init(engine: Engine, version: String, readAt: Date, schemas: [String], objects: [Object], facts: CatalogFacts? = nil) {
         self.engine = engine

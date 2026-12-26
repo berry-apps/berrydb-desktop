@@ -134,6 +134,7 @@ enum SchemaCompareText {
         case .comments: L("Comments of columns")
         case .collation: L("Collation")
         case .names: L("Names of constraints and indexes")
+        case .nameCase: L("Upper and lower case of names")
         }
     }
 
@@ -256,7 +257,7 @@ enum SchemaCompareText {
         case .index: L("Index")
         case .foreignKey: L("Foreign key")
         case .viewQuery: L("Query of the view")
-        case .options: L("Options")
+        case .options: L("The table or view itself")
         case .columnOrder: L("Order of columns")
         case .earlierDefinitionGone, .unspecified: L("Definition")
         case let .constraint(part, _):
