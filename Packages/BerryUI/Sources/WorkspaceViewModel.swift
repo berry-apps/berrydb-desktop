@@ -2980,10 +2980,7 @@ public final class WorkspaceViewModel {
         guard let session, !statements.isEmpty else { return nil }
         return ReviewChangesSheetModel(
             statements: statements, notes: notes, changesSchema: true, session: session.requiring(database: database),
-            fileName: outcome.isPlanned ? L("schema changes") : nil,
-            partialNote: outcome.isPlanned
-                ? L("Part of these statements is in the database, so they can't run again. The changes that are left stay planned on the diagram, worked out anew from what is in the database now.")
-                : nil,
+            fileName: outcome.isPlanned ? L("schema changes") : nil, partialNote: { outcome.note },
             keepsPart: { outcome.isPartial }
         ) { [weak self] authorization in
             guard self?.session?.id == session.id else { return L("No connection") }
@@ -3062,12 +3059,14 @@ public final class WorkspaceViewModel {
         guard let session else { return L("No connection") }
         let catalog = alteration.database
         let isPlanned = outcome?.isPlanned == true
+        let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
         do {
-            try await alteration.apply(on: session, authorization: authorization, namesFailure: isPlanned)
+            try await alteration.apply(on: session, authorization: authorization, namesFailure: true)
             let changes = alteration.plan.changes
             followOnDiagrams(changes, of: alteration)
             followRenames(among: changes, in: catalog)
-            await followInPlans(changes, of: alteration, isComplete: true, isPlanned: isPlanned)
+            let run = alteration.run(of: planned, endedBy: nil)
+            await followInPlans(run, changes, of: alteration, isComplete: true, isPlanned: isPlanned)
             if alteration.original.tables.isEmpty {
                 try await refreshObjects(harvestReason: .ownDDL)
             } else {
@@ -3077,20 +3076,29 @@ public final class WorkspaceViewModel {
         } catch {
             // Some statements stay applied on an engine that commits each
             // schema change, so the sidebar is out of date here too.
-            if let partial = error as? PartialApplyError {
-                outcome?.isPartial = true
-                let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
-                let changes = planned.prefix(partial.applied.count).flatMap(\.changes)
+            let run = alteration.run(of: planned, endedBy: error)
+            let partial = error as? PartialApplyError
+            if !run.isNothing {
+                let changes = planned.prefix(partial?.applied.count ?? 0).flatMap(\.changes)
                 followOnDiagrams(changes, of: alteration)
                 followRenames(among: changes, in: catalog)
-                await followInPlans(changes, of: alteration, isComplete: false, isPlanned: isPlanned)
-                if !partial.restoring.isEmpty {
-                    openBehind(partial.restoring.map { $0 + ";" }.joined(separator: "\n"), title: restoringTabTitle())
-                }
+                let after = await followInPlans(run, changes, of: alteration, isComplete: false, isPlanned: isPlanned)
+                outcome?.isPartial = true
+                if let after, isPlanned || after.isInDesigner { outcome?.note = after.note(isPartial: partial != nil) }
                 refreshSchema(harvestReason: .ownDDL)
+            } else if isPlanned {
+                confirmPlanAgain(alteration)
+            }
+            if let restoring = partial?.restoring, !restoring.isEmpty {
+                openBehind(restoring.map { $0 + ";" }.joined(separator: "\n"), title: restoringTabTitle())
             }
             if isPlanned, let changed = error as? TableChangedError {
                 return L("The table “\(changed.table.name)” was changed in the database after this review was opened, so nothing was applied. Close the review and open it again to see what is different.")
+            }
+            // A designer shows the statements it ran and needs no more than
+            // the server's words, unless the outcome is not known.
+            if !isPlanned, let undone = error as? UndoneApplyError, !undone.failedMayBeApplied {
+                return writeFailureMessage(undone.failedAt.error, namingTheRest: true)
             }
             return writeFailureMessage(error, namingTheRest: true)
         }
@@ -3140,6 +3148,15 @@ public final class WorkspaceViewModel {
                 renameTab(oldID, to: renamed.id)
             }
         }
+    }
+
+    /// The designer of a new table goes on with the table that is there now.
+    func moveDesigner(of draft: TableDesignDraft, to next: TableDesignDraft) {
+        let (former, tab) = (WorkspaceTab.alterTable(draft).id, WorkspaceTab.alterTable(next))
+        guard let place = tabs.firstIndex(where: { $0.id == former }) else { return }
+        if detachedTabIDs.contains(former) { return closeDetachedTab(former) }
+        tabs[place] = tab
+        renameTab(former, to: tab.id)
     }
 
     /// The panes find a tab by its id, which has the name of its table.
@@ -5852,8 +5869,10 @@ extension Notification.Name {
 /// What a run of schema statements left behind, for the sheet that shows them.
 @MainActor
 private final class SchemaRunOutcome {
-    /// A statement failed and those before it stay applied.
+    /// Statements are applied although the run failed, or may be.
     var isPartial = false
+    /// What became of the rest. Nil for a designer whose table no plan has.
+    var note: String?
     /// The statements carry out what the diagrams hold.
     var isPlanned = false
 }

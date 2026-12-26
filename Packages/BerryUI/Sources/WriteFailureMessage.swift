@@ -46,6 +46,12 @@ func writeFailureMessage(
             String(localized: "The statements before it were rolled back, so nothing was applied.", bundle: bundle)
         }
         return failed + "\n" + undone.failedStatement + "\n" + rest
+    case let unconfirmed as UnconfirmedApplyError:
+        let reason = writeFailureMessage(unconfirmed.cause, bundle: bundle)
+        return String(
+            localized: "The server did not confirm that the statements were saved: \(reason)\nIt is not known whether they are applied.",
+            bundle: bundle
+        )
     case is TransactionControlRefused:
         // Only a script holds such a statement, so this names the sheet's
         // toggle as it is labelled.

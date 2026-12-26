@@ -32,8 +32,9 @@ final class ReviewChangesSheetModel: Identifiable {
     /// What a file with the statements is called at first. Nil where they
     /// make no sense outside the app.
     let fileName: String?
-    /// What to do after a part was applied. Nil for the words of a designer.
-    let partialNote: String?
+    /// What to do after a part was applied, once that is so. Nil for the words
+    /// of a designer.
+    private(set) var partialNote: String?
 
     /// What the gate asks for these statements.
     private(set) var level: DangerLevel
@@ -48,11 +49,13 @@ final class ReviewChangesSheetModel: Identifiable {
 
     @ObservationIgnored private let savedSoFar: @MainActor () -> ApplyProgress?
     @ObservationIgnored private let keepsPart: @MainActor () -> Bool
+    @ObservationIgnored private let noteOnPart: @MainActor () -> String?
     @ObservationIgnored private let run: Run
 
     init(
         statements: [PlannedStatement], notes: [Int: String] = [:], summary: String? = nil, explanation: String? = nil,
-        changesSchema: Bool = false, session: Session, fileName: String? = nil, partialNote: String? = nil,
+        changesSchema: Bool = false, session: Session, fileName: String? = nil,
+        partialNote: @escaping @MainActor () -> String? = { nil },
         progress: @escaping @MainActor () -> ApplyProgress? = { nil },
         keepsPart: @escaping @MainActor () -> Bool = { false }, run: @escaping Run
     ) {
@@ -62,11 +65,11 @@ final class ReviewChangesSheetModel: Identifiable {
         self.explanation = explanation
         self.session = session
         self.fileName = fileName
-        self.partialNote = partialNote
         target = WriteTarget(session: session)
         level = QueryService.level(of: statements.map(\.sql), on: session)
         savedSoFar = progress
         self.keepsPart = keepsPart
+        noteOnPart = partialNote
         self.run = run
 
         var warnings = alterationWarnings(for: statements, driver: session.config.driver)
@@ -139,6 +142,7 @@ final class ReviewChangesSheetModel: Identifiable {
         return Task {
             if let authorization = await authorize() {
                 error = await run(authorization)
+                partialNote = noteOnPart()
                 isPartlyApplied = keepsPart()
                 authorization.finish()
             } else {

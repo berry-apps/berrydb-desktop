@@ -51,8 +51,9 @@ struct AlterTableTabView: View {
         )
         // A pane shows every tab in the same place, so without an identity of
         // its own the designer of the next tab would keep the open review and
-        // the findings of the tab before.
-        .id(tab.id)
+        // the findings of the tab before. Not that of the tab, which changes
+        // with the name of the table while the review shows what ran.
+        .id(draft.id)
         .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
     }
 }

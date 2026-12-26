@@ -190,31 +190,68 @@ extension WorkspaceViewModel {
         }
     }
 
-    /// Takes what was applied out of the plans, and works the rest out anew
-    /// from what the server has by now.
-    func followInPlans(_ changes: [SchemaChange], of alteration: TableAlteration, isComplete: Bool, isPlanned: Bool) async {
+    /// Takes what ran out of the plans, by the ids of tables and columns, and
+    /// then reads the tables that are left. `isComplete` when all of it ran.
+    /// Returns what a person has to know of it beyond the error.
+    @discardableResult
+    func followInPlans(
+        _ run: SchemaRun, _ changes: [SchemaChange], of alteration: TableAlteration, isComplete: Bool, isPlanned: Bool
+    ) async -> PlanAfterRun? {
         let database = alteration.database
-        guard let edits = plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: database)] else { return }
+        guard let edits = plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: database)] else { return nil }
         let hadPlan = edits.hasEdits
         if isComplete {
             let applied = Dictionary(alteration.edited.tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let done = edits.drafts.filter { draft in
-                if alteration.edited.dropped.contains(draft.id) { return true }
                 guard let design = applied[draft.id] else { return false }
                 // Edited in another window while the review was open.
                 return draft.planned.isSame(as: design) || draft.design.isSame(as: design)
             }
             if isPlanned { for draft in done { closeDesigner(of: draft) } }
             edits.forget(Set(done.map(\.id)))
+        } else {
+            edits.clearTicks()
+        }
+        // All of this before the first wait: a review that is opened in
+        // between must not find anything that ran.
+        edits.forget(run.removed)
+        edits.follow(changes)
+        var after = PlanAfterRun()
+        for draft in edits.drafts {
+            if run.touched.contains(draft.id), let now = run.tables.first(where: { $0.id == draft.id }) {
+                if draft.createsTable {
+                    moveDesigner(of: draft, to: edits.adoptMade(now, for: draft))
+                } else {
+                    advance(draft, to: now, in: edits)
+                }
+            }
+            // A new table is no loss when it is there after all: the reading
+            // or the next review finds it.
+            guard run.unknown.contains(draft.id), let known = edits.draftWith(id: draft.id), !known.createsTable else { continue }
+            after.givenUp.append(known.original.name)
+            edits.giveUp(known)
         }
         for case .dropTable(let table, _) in changes { closeGrid(of: table, in: database) }
-        edits.follow(changes)
         edits.conflicts = []
         let shown = diagrams(of: database)
         if isPlanned || hadPlan { for state in shown { state.load() } }
         showPlan(on: shown)
-        if edits.hasEdits { await readAgain(edits, after: changes) }
-        if edits.hasEdits { showPlan(on: diagrams(of: database)) }
+        if edits.hasEdits || !run.unknown.isEmpty {
+            edits.isUnread = true
+            edits.isChecking = true
+            after.givenUp += await readAgain(edits, besides: run.unknown)
+            edits.isChecking = false
+            showPlan(on: diagrams(of: database))
+        }
+        after.isUnread = edits.isUnread
+        after.isInDesigner = !isPlanned && alteration.edited.tables.contains { edits.draftWith(id: $0.id) != nil }
+        edits.failure = after.warning
+        return after
+    }
+
+    /// A run of the plan failed and left nothing behind.
+    func confirmPlanAgain(_ alteration: TableAlteration) {
+        plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: alteration.database)]?.clearTicks()
     }
 
     /// At once: what was applied would stand on a diagram twice otherwise,
@@ -223,32 +260,48 @@ extension WorkspaceViewModel {
         for state in diagrams { state.show(plan(for: state)) }
     }
 
-    private func readAgain(_ edits: SchemaEdits, after changes: [SchemaChange]) async {
-        // Without an answer the rest stays as it is. The next review reads it.
-        guard let listed = try? await catalog?.objects(forceRefresh: true) else { return }
-        var names: [TableRef: String] = [:]
-        var made: Set<TableRef> = []
-        for change in changes {
-            if case .renameTable(let table, let name) = change { names[table] = name }
-            if case .createTable(let table, _) = change { made.insert(TableRef(database: table.database, name: table.name)) }
-        }
-        for draft in edits.drafts where draft.createsTable || draft.hasEdits || edits.dropped.contains(draft.id) {
-            if draft.createsTable, !made.contains(draft.design.plainRef) { continue }
-            let before = draft.createsTable ? draft.design.plainRef : draft.original.plainRef
-            let ref = TableRef(database: before.database, name: names[before] ?? before.name)
+    /// Goes on from the tables as they are on the server now. `unknown` are
+    /// read too, though nothing is planned for them. Returns the names of the
+    /// tables whose plan was given up, since the reading is not what the
+    /// statements should have led to. `isUnread` stays set where a reading
+    /// failed.
+    func readAgain(_ edits: SchemaEdits, besides unknown: Set<UUID> = []) async -> [String] {
+        guard let listed = try? await catalog?.objects(forceRefresh: true) else { return [] }
+        var (isWhole, givenUp) = (true, [String]())
+        for draft in edits.drafts {
+            let isAsked = unknown.contains(draft.id) || !draft.createsTable && (draft.hasEdits || edits.dropped.contains(draft.id))
+            guard isAsked else { continue }
+            let ref = draft.createsTable ? draft.design.plainRef : draft.original.plainRef
             let current: TableDesign?
-            do { current = try await currentDesign(of: ref, in: edits, listed: listed) } catch { continue }
+            do {
+                current = try await currentDesign(of: ref, in: edits, listed: listed)
+            } catch {
+                isWhole = false
+                continue
+            }
+            // Given up, applied or closed while it was read.
+            guard edits.draftWith(id: draft.id) === draft else { continue }
             guard let current else {
-                if edits.dropped.contains(draft.id) { edits.forget([draft.id]) }
+                // A new one was not made. Of one that has edits the next
+                // review says that it is gone.
+                if !draft.createsTable, edits.dropped.contains(draft.id) || !draft.hasEdits { edits.forget([draft.id]) }
                 continue
             }
             if draft.createsTable {
-                closeDesigner(of: draft)
-                edits.adopt(current, for: draft)
-            } else {
+                moveDesigner(of: draft, to: edits.adopt(current, for: draft))
+            } else if unknown.contains(draft.id) {
+                draft.restart(from: current)
+            } else if draft.original.columns.map(\.name).sorted() == current.columns.map(\.name).sorted() {
                 rebase(draft, onto: current, in: edits)
+            } else if draft.isWorkedOut {
+                givenUp.append(draft.original.name)
+                edits.giveUp(draft, from: current)
             }
+            // One that others changed is left to the next review, which shows
+            // the difference.
         }
+        if isWhole { edits.isUnread = false }
+        return givenUp
     }
 
     /// The table as it is on the server. Nil when it is not there. `listed`
@@ -274,16 +327,26 @@ extension WorkspaceViewModel {
         }
     }
 
-    /// The id of a designer's tab has the name of its table.
     func rebase(_ draft: TableDesignDraft, onto current: TableDesign, in edits: SchemaEdits) {
-        let former = WorkspaceTab.alterTable(draft).id
-        let next = WorkspaceTab.alterID(of: current)
-        if next != former, detachedTabIDs.contains(former) {
+        keepingDesigner(of: draft, for: current) { edits.rebase(draft, onto: current) }
+    }
+
+    private func advance(_ draft: TableDesignDraft, to now: TableDesign, in edits: SchemaEdits) {
+        var now = now
+        now.catalog = draft.original.catalog
+        keepingDesigner(of: draft, for: now) { edits.advance(draft, to: now) }
+    }
+
+    /// The id of a designer's tab has the name of its table, which `body`
+    /// changes to that of `next`.
+    private func keepingDesigner(of draft: TableDesignDraft, for next: TableDesign, _ body: () -> Void) {
+        let (former, id) = (WorkspaceTab.alterTable(draft).id, WorkspaceTab.alterID(of: next))
+        if id != former, detachedTabIDs.contains(former) {
             draft.isHeldByDiagram = true
             closeDetachedTab(former)
         }
-        edits.rebase(draft, onto: current)
-        if next != former { renameTab(former, to: next) }
+        body()
+        if id != former { renameTab(former, to: id) }
     }
 
     func closeDesigner(of draft: TableDesignDraft) {
@@ -296,6 +359,41 @@ extension WorkspaceViewModel {
         let id = WorkspaceTab.tableID(of: SchemaObject(kind: .table, name: table.name, database: table.database, catalog: database))
         guard case .table(let state)? = tab(for: id), state.pendingCount == 0 else { return }
         if detachedTabIDs.contains(id) { closeDetachedTab(id) } else { closeTab(id: id) }
+    }
+}
+
+/// What became of the plan of a database after a run.
+struct PlanAfterRun {
+    /// The tables for which nothing is planned any more, since nobody can
+    /// tell what ran.
+    var givenUp: [String] = []
+    /// The tables that are left could not be read.
+    var isUnread = false
+    /// The rest is in the designer that started the run, and not in the list
+    /// of a diagram.
+    var isInDesigner = false
+
+    /// What the diagram says once the review is closed.
+    var warning: String? {
+        var parts: [String] = []
+        if !givenUp.isEmpty {
+            let names = givenUp.sorted().joined(separator: ", ")
+            parts.append(L("It is not known whether all changes of these tables ran, so nothing is planned for them any more: \(names). Look at them before you change them again."))
+        }
+        if isUnread { parts.append(L("The tables could not be read again after the run. The next review does that first.")) }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// What the review says below the error, when its statements cannot run
+    /// again. `isPartial` when some of them ran for certain.
+    func note(isPartial: Bool) -> String {
+        let start = isPartial
+            ? L("Part of these statements is in the database, so they can't run again.")
+            : L("It is not known whether these statements ran, so they can't run again.")
+        let rest = isInDesigner
+            ? L("The changes that are left are in the designer. What is deleted or converted has to be confirmed there again.")
+            : L("The changes that are left stay planned on the diagram. What is deleted or converted has to be confirmed there again.")
+        return [start, rest, warning].compactMap { $0 }.joined(separator: " ")
     }
 }
 

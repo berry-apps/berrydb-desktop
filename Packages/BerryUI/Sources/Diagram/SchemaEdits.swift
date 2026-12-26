@@ -25,8 +25,11 @@ final class SchemaEdits {
     var conflicts: [SchemaConflict] = []
     /// Why the last attempt to change or to review did nothing.
     var failure: String?
-    /// While tables are read again for a review.
+    /// While tables are read again for a review, or after a run.
     var isChecking = false
+    /// Statements ran, and the tables were not read again since. The next
+    /// review does so before anything has to be confirmed.
+    var isUnread = false
     /// The diagrams that were open when the connection was lost, each with the
     /// new tables that were made on it.
     @ObservationIgnored var diagrams: [(subject: DiagramSubject, made: Set<UUID>)] = []
@@ -106,11 +109,11 @@ final class SchemaEdits {
     /// Whether every table and column that goes was confirmed, every
     /// conversion too, and nothing is planned that cannot be done.
     func allowsReview(of tables: [PlannedTable]) -> Bool {
-        !tables.isEmpty && tables.allSatisfy { table in
+        !tables.isEmpty && (isUnread || tables.allSatisfy { table in
             guard table.blocked.isEmpty, table.errors.isEmpty, !table.isRemoved || acknowledged.contains(table.id) else { return false }
             return table.draft.acknowledgedDrops.isSuperset(of: table.review.droppedColumns)
                 && table.draft.acknowledgedConversions.isSuperset(of: table.review.convertedColumns)
-        }
+        })
     }
 
     /// The columns of one table that have to be ticked.
@@ -146,7 +149,8 @@ final class SchemaEdits {
             return new
         }
         guard !known.hasEdits, !dropped.contains(known.id) else { return known }
-        if done.isEmpty, undone.isEmpty { known.restart(from: current) } else { rebase(known, onto: current) }
+        // With the ids it has: a form that is open names a column by its id.
+        rebase(known, onto: current)
         return known
     }
 
@@ -203,6 +207,13 @@ final class SchemaEdits {
 
     func acknowledge(_ table: UUID, _ isTicked: Bool) {
         if isTicked { acknowledged.insert(table) } else { acknowledged.remove(table) }
+    }
+
+    /// After a run that stopped: whoever confirmed a removal did so for a plan
+    /// that was to run as a whole.
+    func clearTicks() {
+        acknowledged = []
+        for draft in drafts { draft.clearTicks() }
     }
 
     /// A tick is for what was planned when it was set.
@@ -325,15 +336,46 @@ final class SchemaEdits {
     func rebase(_ draft: TableDesignDraft, onto current: TableDesign) {
         let before = draft.original
         let result = draft.design.rebased(from: before, onto: current, driver: driver)
-        draft.rebase(original: result.original, design: result.design)
+        // The steps with the ids of this reading, or its columns would be
+        // others in each of them.
+        goOn(draft, from: result.original, with: result.design, isWorkedOut: false)
+    }
+
+    /// Goes on from `now`, what the statements that ran made of the table. Its
+    /// elements have the ids of the draft, so nothing is matched by name: a
+    /// column that took the name of a removed one is not that one.
+    func advance(_ draft: TableDesignDraft, to now: TableDesign) {
+        var now = now
+        now.catalog = draft.original.catalog
+        // By the names that everything gets, which the edits that are left
+        // still lead to.
+        let wanted = SchemaDesign(tables: [draft.design]).settled(from: SchemaDesign(tables: [draft.original]), driver: driver)
+        let design = wanted.tables.first ?? draft.design
+        let left = DesignEditDiff.edits(original: SchemaDesign(tables: [now]), edited: SchemaDesign(tables: [design]), driver: driver)
+        goOn(draft, from: now, with: left.isEmpty ? now : design, isWorkedOut: true)
+    }
+
+    private func goOn(_ draft: TableDesignDraft, from original: TableDesign, with design: TableDesign, isWorkedOut: Bool) {
+        let before = draft.original
+        draft.rebase(original: original, design: design, isWorkedOut: isWorkedOut)
+        acknowledged.remove(draft.id)
+        // What ran is not undone by going back to an earlier step.
         eachSnapshot { snapshot in
             guard let design = snapshot.designs[draft.id] else { return }
-            // With the ids of the reading above, or its columns would be
-            // others in each step.
-            snapshot.designs[draft.id] = design.rebased(from: before, onto: result.original, driver: driver).design
+            let carried = design.carried(from: before, onto: original, driver: driver)
+            snapshot.designs[draft.id] = carried == original ? nil : carried
         }
         dropEmptySteps()
         pruneTicks()
+    }
+
+    /// Nobody can tell what ran for this table, so nothing is planned for it
+    /// any more, in no step either. An open designer goes on without edits.
+    func giveUp(_ draft: TableDesignDraft, from current: TableDesign? = nil) {
+        forget([draft.id])
+        draft.restart(from: current ?? draft.original)
+        drafts.append(draft)
+        settled = snapshot
     }
 
     /// Takes the table as it is on the server now and gives up its edits.
@@ -355,8 +397,25 @@ final class SchemaEdits {
         var empty = TableDesign(name: current.name, database: current.database, catalog: current.catalog)
         empty.id = draft.id
         let result = draft.design.rebased(from: empty, onto: current, driver: driver)
-        let existing = TableDesignDraft(result.original)
-        existing.design = result.design
+        return replace(draft, by: result.original, with: result.design, isWorkedOut: false)
+    }
+
+    /// As `adopt`, for a table that the statements of the app made. `now` has
+    /// the ids of the draft.
+    @discardableResult
+    func adoptMade(_ now: TableDesign, for draft: TableDesignDraft) -> TableDesignDraft {
+        var now = now
+        now.catalog = draft.design.catalog
+        let design = draft.planned
+        let left = DesignEditDiff.edits(original: SchemaDesign(tables: [now]), edited: SchemaDesign(tables: [design]), driver: driver)
+        return replace(draft, by: now, with: left.isEmpty ? now : design, isWorkedOut: true)
+    }
+
+    private func replace(
+        _ draft: TableDesignDraft, by original: TableDesign, with design: TableDesign, isWorkedOut: Bool
+    ) -> TableDesignDraft {
+        let existing = TableDesignDraft(original)
+        existing.rebase(original: original, design: design, isWorkedOut: isWorkedOut)
         existing.isHeldByDiagram = draft.isHeldByDiagram
         forget([draft.id])
         drafts.append(existing)

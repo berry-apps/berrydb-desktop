@@ -21,6 +21,10 @@ public final class TableDesignDraft {
     /// designer then.
     var isHeldByDiagram = false
 
+    /// Whether `original` is what the statements of the app made of the table,
+    /// and not yet a reading of it.
+    private(set) var isWorkedOut = false
+
     /// The same for as long as the draft is there, whatever the table is
     /// called.
     var id: UUID { original.id }
@@ -33,16 +37,26 @@ public final class TableDesignDraft {
 
     /// Starts over from `design`, the table as it is now.
     func restart(from design: TableDesign) {
+        var design = design
+        design.id = id
         original = design
         self.design = design
-        acknowledgedDrops = []
-        acknowledgedConversions = []
+        isWorkedOut = false
+        clearTicks()
     }
 
-    /// Goes on from a later reading of the table. `design` has the edits on it.
-    func rebase(original: TableDesign, design: TableDesign) {
+    /// Goes on from a later state of the table. `design` has the edits on it.
+    /// What was confirmed was confirmed for the table as it was.
+    func rebase(original: TableDesign, design: TableDesign, isWorkedOut: Bool = false) {
         self.original = original
         self.design = design
+        self.isWorkedOut = isWorkedOut
+        clearTicks()
+    }
+
+    func clearTicks() {
+        acknowledgedDrops = []
+        acknowledgedConversions = []
     }
 
     /// The design without rows that were added and left empty.

@@ -3155,7 +3155,6 @@
 "SQL file saved." = "SQL file saved.";
 "Changes planned on the diagrams of “%@”: %lld" = "Changes planned on the diagrams of “%@”: %lld";
 "schema changes" = "schema changes";
-"Part of these statements is in the database, so they can't run again. The changes that are left stay planned on the diagram, worked out anew from what is in the database now." = "Part of these statements is in the database, so they can't run again. The changes that are left stay planned on the diagram, worked out anew from what is in the database now.";
 "The table “%@” was changed in the database after this review was opened, so nothing was applied. Close the review and open it again to see what is different." = "The table “%@” was changed in the database after this review was opened, so nothing was applied. Close the review and open it again to see what is different.";
 "Statement %lld of %lld failed: %@" = "Statement %lld of %lld failed: %@";
 "It is not known whether this statement was applied after all. The others were not." = "It is not known whether this statement was applied after all. The others were not.";
@@ -3265,3 +3264,10 @@
 "%@, current value" = "%@, current value";
 "The calendar cannot show this value. It can be edited as text." = "The calendar cannot show this value. It can be edited as text.";
 "Press Return to choose a value" = "Press Return to choose a value";
+"It is not known whether all changes of these tables ran, so nothing is planned for them any more: %@. Look at them before you change them again." = "It is not known whether all changes of these tables ran, so nothing is planned for them any more: %@. Look at them before you change them again.";
+"The tables could not be read again after the run. The next review does that first." = "The tables could not be read again after the run. The next review does that first.";
+"Part of these statements is in the database, so they can't run again." = "Part of these statements is in the database, so they can't run again.";
+"It is not known whether these statements ran, so they can't run again." = "It is not known whether these statements ran, so they can't run again.";
+"The changes that are left are in the designer. What is deleted or converted has to be confirmed there again." = "The changes that are left are in the designer. What is deleted or converted has to be confirmed there again.";
+"The changes that are left stay planned on the diagram. What is deleted or converted has to be confirmed there again." = "The changes that are left stay planned on the diagram. What is deleted or converted has to be confirmed there again.";
+"The server did not confirm that the statements were saved: %@\nIt is not known whether they are applied." = "The server did not confirm that the statements were saved: %@\nIt is not known whether they are applied.";

@@ -3155,7 +3155,6 @@
 "SQL file saved." = "Đã lưu tệp SQL.";
 "Changes planned on the diagrams of “%@”: %lld" = "Thay đổi đã lên kế hoạch trên các sơ đồ của “%1$@”: %2$lld";
 "schema changes" = "thay đổi cấu trúc";
-"Part of these statements is in the database, so they can't run again. The changes that are left stay planned on the diagram, worked out anew from what is in the database now." = "Một phần câu lệnh đã có trong cơ sở dữ liệu, nên không thể chạy lại. Các thay đổi còn lại vẫn nằm trong kế hoạch trên sơ đồ, tính lại từ những gì đang có trong cơ sở dữ liệu.";
 "The table “%@” was changed in the database after this review was opened, so nothing was applied. Close the review and open it again to see what is different." = "Bảng “%@” đã bị thay đổi trong cơ sở dữ liệu sau khi mở phần xem lại, nên chưa có gì được áp dụng. Đóng phần xem lại rồi mở lại để xem điểm khác.";
 "Statement %lld of %lld failed: %@" = "Câu lệnh %1$lld trên %2$lld bị lỗi: %3$@";
 "It is not known whether this statement was applied after all. The others were not." = "Không rõ câu lệnh này cuối cùng có được áp dụng hay không. Các câu khác thì không.";
@@ -3265,3 +3264,10 @@
 "%@, current value" = "%@, giá trị hiện tại";
 "The calendar cannot show this value. It can be edited as text." = "Lịch không hiển thị được giá trị này. Có thể sửa dưới dạng văn bản.";
 "Press Return to choose a value" = "Nhấn Return để chọn giá trị";
+"It is not known whether all changes of these tables ran, so nothing is planned for them any more: %@. Look at them before you change them again." = "Không rõ các thay đổi của những bảng sau đã chạy hết hay chưa, nên kế hoạch cho chúng đã được bỏ: %@. Hãy xem lại các bảng này trước khi sửa tiếp.";
+"The tables could not be read again after the run. The next review does that first." = "Không đọc lại được các bảng sau khi chạy. Lần xem lại kế tiếp sẽ đọc trước.";
+"Part of these statements is in the database, so they can't run again." = "Một phần câu lệnh đã có trong cơ sở dữ liệu, nên không thể chạy lại.";
+"It is not known whether these statements ran, so they can't run again." = "Không rõ các câu lệnh này đã chạy hay chưa, nên không thể chạy lại.";
+"The changes that are left are in the designer. What is deleted or converted has to be confirmed there again." = "Các thay đổi còn lại vẫn nằm trong trình thiết kế. Những gì bị xoá hoặc chuyển đổi phải được xác nhận lại ở đó.";
+"The changes that are left stay planned on the diagram. What is deleted or converted has to be confirmed there again." = "Các thay đổi còn lại vẫn nằm trong kế hoạch trên sơ đồ. Những gì bị xoá hoặc chuyển đổi phải được xác nhận lại ở đó.";
+"The server did not confirm that the statements were saved: %@\nIt is not known whether they are applied." = "Máy chủ không xác nhận các câu lệnh đã được lưu: %@\nKhông rõ chúng đã được áp dụng hay chưa.";

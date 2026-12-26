@@ -407,6 +407,15 @@ extension WorkspaceViewModel {
         edits.isChecking = true
         defer { edits.isChecking = false }
         edits.failure = nil
+        if edits.isUnread {
+            let givenUp = await readAgain(edits)
+            if edits.isUnread || !givenUp.isEmpty {
+                edits.failure = PlanAfterRun(givenUp: givenUp, isUnread: edits.isUnread).warning
+                return
+            }
+        }
+        // What was confirmed before the reading has to be confirmed again.
+        guard edits.allowsReview(of: edits.tables) else { return }
         do {
             edits.conflicts = try await conflicts(in: edits)
         } catch {
