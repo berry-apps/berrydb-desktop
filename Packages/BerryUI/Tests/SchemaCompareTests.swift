@@ -356,6 +356,21 @@ struct SchemaCompareModelTests {
         #expect(try store.savedSchemaComparisons().map(\.settingsJSON) == kept)
     }
 
+    @Test func cancelReachesTheWorkOfTheComparison() async throws {
+        let shops = snapshots
+        let model = makeModel { _, _, _ in shops }
+        model.compare()
+        try await wait { model.phase == .done }
+        #expect(model.comparing == nil)
+        model.setIgnored(.collation, true)
+        try await wait { model.comparing != nil || model.phase == .done }
+        // It can have ended already on a fast machine.
+        if let work = model.comparing {
+            model.cancel()
+            #expect(work.isCancelled)
+        }
+    }
+
     @Test func aFailureNamesItsSide() async throws {
         let model = makeModel { _, _, _ in throw SchemaSidesReader.SideFailure(side: .target, error: DriverError.connectionLost("reset by peer")) }
         model.compare()

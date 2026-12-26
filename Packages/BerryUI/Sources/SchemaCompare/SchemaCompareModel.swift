@@ -146,6 +146,8 @@ final class SchemaCompareModel {
     @ObservationIgnored private let read: Read
     @ObservationIgnored private let storage: Storage
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// The work away from the main actor, which does not end with `task`.
+    @ObservationIgnored private(set) var comparing: Task<Result<Outcome, any Error>, Never>?
     /// The sides the answers about renames are for, source first.
     @ObservationIgnored private var comparedSides: [Choice] = []
     /// Tells the answer of the last reading or comparing from an older one.
@@ -290,6 +292,7 @@ final class SchemaCompareModel {
         turn += 1
         task?.cancel()
         task = nil
+        comparing?.cancel()
         guard isRunning else { return }
         phase = outcome == nil ? .idle : .done
         // The result that stays was made with these.
@@ -310,7 +313,9 @@ final class SchemaCompareModel {
         settings.targetSchemas = target.schemas
         phase = .comparing
         let chosen = settings
-        let result = await Task.detached(priority: .userInitiated) { () -> Result<Outcome, any Error> in
+        // Of several quick changes only the last one is worked out to its end.
+        comparing?.cancel()
+        let comparing = Task.detached(priority: .userInitiated) { () -> Result<Outcome, any Error> in
             Result {
                 let comparison = try SchemaComparison(source: snapshots.source, target: snapshots.target, settings: chosen)
                 return Outcome(
@@ -318,8 +323,11 @@ final class SchemaCompareModel {
                     rows: comparison.entries.map(Row.init), settings: chosen
                 )
             }
-        }.value
+        }
+        self.comparing = comparing
+        let result = await comparing.value
         guard turn == self.turn else { return }
+        self.comparing = nil
         switch result {
         case let .success(found):
             outcome = found
