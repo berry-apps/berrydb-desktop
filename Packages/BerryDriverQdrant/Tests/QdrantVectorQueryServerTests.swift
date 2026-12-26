@@ -82,7 +82,7 @@ struct QdrantVectorQueryServerTests {
 
     @Test(arguments: QdrantTestServer.qdrantFamily)
     func everyKindOfVectorIsSearched(server: QdrantTestServer) async throws {
-        try await Self.with(server, Self.named, Self.namedPoints) { connection, name in
+        try await Self.with(server, Self.named, Self.namedPoints) { connection, name async throws in
             #expect(try await connection.vectorFields(of: name) == [
                 VectorField(name: "bytes", kind: .dense, size: 2, distance: "Dot", datatype: "uint8"),
                 VectorField(name: "pages", kind: .multi, size: 2, distance: "Cosine"),
