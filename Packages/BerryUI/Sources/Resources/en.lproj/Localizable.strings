@@ -3307,6 +3307,7 @@
 "Others wait until the end, because an earlier statement keeps its lock." = "Others wait until the end, because an earlier statement keeps its lock.";
 "The server refuses this statement if it can't do it while others write." = "The server refuses this statement if it can't do it while others write.";
 "The server refuses this statement if it can't do it while others write. On a system-versioned table it runs all the same, and others have to wait." = "The server refuses this statement if it can't do it while others write. On a system-versioned table it runs all the same, and others have to wait.";
+"If the server can't run this statement that way, switch \"%@\" off in the review. It then runs in its usual form." = "If the server can't run this statement that way, switch \"%@\" off in the review. It then runs in its usual form.";
 "Something that was to be replaced is gone, and the new one was not added. The tab \"%@\" holds the statements that bring it back." = "Something that was to be replaced is gone, and the new one was not added. The tab \"%@\" holds the statements that bring it back.";
 "Restore what was removed" = "Restore what was removed";
 "The index \"%@\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:" = "The index \"%@\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:";

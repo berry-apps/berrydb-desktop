@@ -378,6 +378,22 @@ struct SchemaReviewTests {
         #expect(text(.mysql, english)?.contains("system-versioned") == false)
     }
 
+    @Test func aRefusalPointsAtTheOption() throws {
+        let (english, vietnamese) = (try bundle("en"), try bundle("vi"))
+        let planned = [
+            PlannedStatement(sql: "SET LOCK_TIMEOUT 5000", online: .lockLimit), PlannedStatement(sql: "x", online: .onlineOrRefused),
+        ]
+        let refused = DriverError.queryFailed(message: "x", code: 1712)
+        func hint(at position: Int?, _ bundle: Bundle) -> String? {
+            SchemaReviewText.hint(after: refused, at: position, of: planned, driver: .sqlserver, bundle: bundle)
+        }
+        #expect(hint(at: 1, english)?.contains("\"Use online operations\"") == true)
+        #expect(hint(at: 1, vietnamese) != hint(at: 1, english))
+        #expect(hint(at: 0, english) == nil && hint(at: nil, english) == nil)
+        let usual = SchemaReviewText.hint(after: refused, at: 0, of: [PlannedStatement(sql: "x")], driver: .sqlserver, bundle: english)
+        #expect(usual == nil)
+    }
+
     @Test func theLockOfAnEarlierStatementIsNotCalledARefusal() async {
         let added = PlannedStatement(sql: "x", changes: [.addColumn(Self.orders, ColumnSpec(name: "note", type: "int"))])
         let build = PlannedStatement(sql: "x", changes: Self.unique.changes, online: .onlineOrRefused)

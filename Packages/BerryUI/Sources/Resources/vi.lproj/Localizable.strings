@@ -3307,6 +3307,7 @@
 "Others wait until the end, because an earlier statement keeps its lock." = "Các phiên khác chờ đến khi mọi câu lệnh chạy xong, vì một câu lệnh trước đó vẫn giữ lock.";
 "The server refuses this statement if it can't do it while others write." = "Máy chủ từ chối câu lệnh này nếu không thể thực hiện trong khi các phiên khác ghi.";
 "The server refuses this statement if it can't do it while others write. On a system-versioned table it runs all the same, and others have to wait." = "Máy chủ từ chối câu lệnh này nếu không thể thực hiện trong khi các phiên khác ghi. Với bảng có phiên bản hệ thống (system-versioned), câu lệnh vẫn chạy và các phiên khác phải chờ.";
+"If the server can't run this statement that way, switch \"%@\" off in the review. It then runs in its usual form." = "Nếu máy chủ không chạy được câu lệnh này theo cách đó, hãy tắt \"%@\" trong phần xem lại. Khi đó câu lệnh chạy ở dạng thông thường.";
 "Something that was to be replaced is gone, and the new one was not added. The tab \"%@\" holds the statements that bring it back." = "Một thành phần cần được thay thế đã bị xoá và thành phần mới chưa được thêm. Tab \"%@\" có sẵn các câu lệnh để khôi phục.";
 "Restore what was removed" = "Khôi phục phần đã xoá";
 "The index \"%@\" is incomplete and still on the table. No query uses it, but every write has to update it. This statement removes it:" = "Chỉ mục \"%@\" chưa hoàn chỉnh và vẫn còn trên bảng. Không truy vấn nào dùng nó, nhưng mọi thao tác ghi đều phải cập nhật nó. Câu lệnh sau sẽ xoá nó:";

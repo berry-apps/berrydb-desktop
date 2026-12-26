@@ -3080,13 +3080,13 @@ public final class WorkspaceViewModel {
             // What a failed step left behind keeps the same statements from
             // running again too.
             let unfinished = error as? UnfinishedChangeError
+            let all = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
             if unfinished != nil {
                 outcome?.isPartial = true
                 refreshSchema(harvestReason: .ownDDL)
             }
             if let partial = (unfinished?.cause ?? error) as? PartialApplyError {
                 outcome?.isPartial = true
-                let all = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
                 // The limits on waiting are not counted among those applied.
                 let planned = all.filter { $0.online?.isSetting != true }
                 followRenames(among: planned.prefix(partial.applied.count).flatMap(\.changes), in: catalog)
@@ -3095,7 +3095,8 @@ public final class WorkspaceViewModel {
                 }
                 refreshSchema(harvestReason: .ownDDL)
             }
-            return writeFailureMessage(error, namingTheRest: true)
+            let hint = SchemaReviewText.hint(after: error, at: outcome?.step, of: all, driver: alteration.driver)
+            return [writeFailureMessage(error, namingTheRest: true), hint].compactMap { $0 }.joined(separator: "\n")
         }
     }
 

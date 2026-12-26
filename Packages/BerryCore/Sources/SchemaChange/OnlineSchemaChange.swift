@@ -282,6 +282,35 @@ public enum OnlineSchemaChange: Sendable, Equatable {
         }
     }
 
+    /// Whether `error` can mean that the server has no such form for
+    /// `statement`, on this table or in this edition.
+    ///
+    /// PostgreSQL builds and drops no index of a partitioned table
+    /// CONCURRENTLY, and says so with 0A000
+    /// (https://www.postgresql.org/docs/current/errcodes-appendix.html).
+    /// MySQL and MariaDB have two errors for LOCK=NONE, 1845 and 1846
+    /// (https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html,
+    /// https://mariadb.com/docs/server/reference/error-codes/mariadb-error-codes-1800-to-1899).
+    /// SQL Server has one for each case, so there only those about the rows
+    /// are left out: NULL in a required column and values that are there twice
+    /// (515 and 1505 in https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors).
+    public func canBeRefusal(_ error: any Error, of statement: PlannedStatement) -> Bool {
+        switch statement.online {
+        case .concurrentIndex, .onlineOrRefused: break
+        case .lockLimit, .noLockLimit, .unvalidated, .validation, nil: return false
+        }
+        let cause = (error as? UnfinishedChangeError)?.cause ?? error
+        let failure = (cause as? PartialApplyError)?.failedAt.error ?? cause
+        guard case DriverError.queryFailed(_, let code, let fields) = failure, fields?.isStop != true else { return false }
+        switch self {
+        case .postgres: return fields?.code == "0A000"
+        case .mysql: return code == 1845 || code == 1846
+        case .sqlServer:
+            guard let code else { return false }
+            return code != 515 && code != 1505
+        }
+    }
+
     /// Reads the limit the session has.
     var waitQuery: String {
         switch self {

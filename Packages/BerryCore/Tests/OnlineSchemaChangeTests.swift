@@ -223,6 +223,34 @@ struct OnlineSchemaChangeTests {
         #expect(server.costs(of: behind).last == StatementCost(blocked: .everything, work: .readsRows))
     }
 
+    /// Pointed at the option is only a failure that can come from it.
+    @Test func aRefusalOfTheFormIsToldFromOtherFailures() {
+        func failed(_ code: Int32?, _ letters: String? = nil, isStop: Bool = false) -> DriverError {
+            var fields = ServerErrorFields()
+            fields.code = letters
+            fields.isStop = isStop
+            return .queryFailed(message: "x", code: code, fields: fields)
+        }
+        let build = PlannedStatement(sql: "x", online: .concurrentIndex(Self.users))
+        let asked = PlannedStatement(sql: "x", online: .onlineOrRefused)
+        #expect(OnlineSchemaChange.postgres.canBeRefusal(failed(nil, "0A000"), of: build))
+        #expect(!OnlineSchemaChange.postgres.canBeRefusal(failed(nil, "23505"), of: build))
+        #expect(!OnlineSchemaChange.postgres.canBeRefusal(failed(nil, "0A000"), of: PlannedStatement(sql: "x")))
+        for code: Int32 in [1845, 1846] { #expect(OnlineSchemaChange.mysql.canBeRefusal(failed(code), of: asked)) }
+        #expect(!OnlineSchemaChange.mysql.canBeRefusal(failed(1062), of: asked))
+        #expect(OnlineSchemaChange.sqlServer.canBeRefusal(failed(1712), of: asked))
+        #expect(!OnlineSchemaChange.sqlServer.canBeRefusal(failed(1505), of: asked))
+        #expect(!OnlineSchemaChange.sqlServer.canBeRefusal(failed(1222, isStop: true), of: asked))
+        #expect(!OnlineSchemaChange.sqlServer.canBeRefusal(DriverError.notConnected, of: asked))
+        // Also when statements before it stay, or an index is left.
+        let partial = PartialApplyError(
+            applied: ["y"], failedStatement: "x", notRun: [], total: 2,
+            failedAt: StatementFailure(index: 1, line: nil, error: failed(nil, "0A000")), failedMayBeApplied: false
+        )
+        let left = UnfinishedChangeError(remains: .invalidIndex("i"), removal: "x", cause: partial)
+        #expect(OnlineSchemaChange.postgres.canBeRefusal(partial, of: build) && OnlineSchemaChange.postgres.canBeRefusal(left, of: build))
+    }
+
     // MARK: The run
 
     private func apply(

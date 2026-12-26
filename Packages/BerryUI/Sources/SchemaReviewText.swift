@@ -205,6 +205,18 @@ enum SchemaReviewText {
         return String(localized: "The server refuses this statement if it can't do it while others write.", bundle: bundle)
     }
 
+    /// Points at the option after a failure that can come from it. Nil for
+    /// any other.
+    /// - Parameter position: of the statement that ran last.
+    static func hint(
+        after error: any Error, at position: Int?, of statements: [PlannedStatement], driver: DriverID, bundle: Bundle = berryModuleBundle
+    ) -> String? {
+        guard let position, statements.indices.contains(position), let change = OnlineSchemaChange(driver),
+              change.canBeRefusal(error, of: statements[position]) else { return nil }
+        let option = label(of: change, bundle: bundle)
+        return String(localized: "If the server can't run this statement that way, switch \"\(option)\" off in the review. It then runs in its usual form.", bundle: bundle)
+    }
+
     static func copiesTable(_ statements: [PlannedStatement]) -> Bool {
         statements.contains { $0.changes.contains { if case .rebuildTable = $0 { true } else { false } } }
     }
