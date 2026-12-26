@@ -120,12 +120,12 @@ extension LastSave {
                 }
             }
         }
-        for (index, names) in try await facts.referring(to: added, thatFollow: false, on: session) {
-            rows[index].obstacle = .isReferenced(names)
-        }
-        for (index, names) in try await facts.missing(for: returning, on: session) {
-            rows[index].obstacle = .refersToNothing(names)
-        }
+        let children = try await facts.referring(to: added, thatFollow: false, on: session, allowsUnread: true)
+        let parents = try await facts.missing(for: returning, on: session)
+        for (index, names) in children.unread { rows[index].obstacle = .relatedNotRead(names) }
+        for (index, names) in parents.unread { rows[index].obstacle = .relatedNotRead(names) }
+        for (index, names) in children.tables { rows[index].obstacle = .isReferenced(names) }
+        for (index, names) in parents.tables { rows[index].obstacle = .refersToNothing(names) }
     }
 
     /// MySQL shows a TIMESTAMP in the time zone of the session, where the
@@ -337,7 +337,7 @@ private struct UndoCheck: SaveObserver {
             }
             if row.kind == .added { added[index] = current }
         }
-        let referring = try await undo.facts.referring(to: added, thatFollow: false, on: session, approval: approval)
+        let referring = try await undo.facts.referring(to: added, thatFollow: false, on: session, approval: approval).tables
         if let first = referring.min(by: { $0.key < $1.key }) {
             throw RowConflictError(table: changes.table, key: rows[first.key].key, reason: .isReferenced(tables: first.value))
         }

@@ -96,16 +96,31 @@ public struct UndoFacts: Sendable {
         return hit.contains { $0.onUpdate == nil } ? .effectsUnknown : nil
     }
 
+    /// Names of tables by the position of the row they were looked at for.
+    struct Related: Sendable {
+        var tables: [Int: [String]] = [:]
+        /// Those that could not be read. The server checks a foreign key also
+        /// for an account that may not read the other table.
+        var unread: [Int: [String]] = [:]
+
+        fileprivate var withoutRepeats: Related {
+            Related(tables: tables.mapValues(\.withoutRepeats), unread: unread.mapValues(\.withoutRepeats))
+        }
+    }
+
     /// The tables with rows that refer to each of `rows`, for those that have
     /// any. With `thatFollow` only those the server deletes or changes along
     /// with the row. With `approval`, that of the statements that follow, no
     /// row comes to refer to them until the transaction ends, provided that
     /// `rows` are locked.
+    ///
+    /// A table that cannot be read is an error, unless `allowsUnread`.
     func referring(
-        to rows: [Int: SavedRowReader.Row], thatFollow: Bool, on session: Session, approval: WriteAuthorization? = nil
-    ) async throws -> [Int: [String]] {
-        guard !rows.isEmpty else { return [:] }
-        var names: [Int: [String]] = [:]
+        to rows: [Int: SavedRowReader.Row], thatFollow: Bool, on session: Session, approval: WriteAuthorization? = nil,
+        allowsUnread: Bool = false
+    ) async throws -> Related {
+        var related = Related()
+        guard !rows.isEmpty else { return related }
         for key in incoming {
             if thatFollow, !key.changesRowsOnDelete { continue }
             var wanted: [Int: [BerryValue]] = [:]
@@ -115,20 +130,25 @@ public struct UndoFacts: Sendable {
                 // known is taken for a reference.
                 if values.contains(where: { $0?.isNull == true }) { continue }
                 let known = values.compactMap(\.self)
-                if known.count == values.count { wanted[index] = known } else { names[index, default: []].append(key.source.name) }
+                if known.count == values.count { wanted[index] = known } else { related.tables[index, default: []].append(key.source.name) }
             }
-            for index in try await Self.found(wanted, in: key.pairs.map(\.column), of: key.source, on: session, approval: approval) {
-                names[index, default: []].append(key.source.name)
+            do {
+                for index in try await Self.found(wanted, in: key.pairs.map(\.column), of: key.source, on: session, approval: approval) {
+                    related.tables[index, default: []].append(key.source.name)
+                }
+            } catch {
+                guard allowsUnread, !error.endsTheReads else { throw error }
+                for index in wanted.keys { related.unread[index, default: []].append(key.source.name) }
             }
         }
-        return names.mapValues(\.withoutRepeats)
+        return related.withoutRepeats
     }
 
     /// The tables without the row that each of `rows` refers to, for those
     /// that miss any. A row of the same table can come back with it.
-    func missing(for rows: [Int: SavedRowReader.Row], on session: Session) async throws -> [Int: [String]] {
-        guard !rows.isEmpty else { return [:] }
-        var names: [Int: [String]] = [:]
+    func missing(for rows: [Int: SavedRowReader.Row], on session: Session) async throws -> Related {
+        var related = Related()
+        guard !rows.isEmpty else { return related }
         for key in keys where key.isEnforced != false && isTable(key.source) && !isTable(key.target) {
             let columns = key.pairs.compactMap(\.referencedColumn)
             guard columns.count == key.pairs.count else { continue }
@@ -137,10 +157,15 @@ public struct UndoFacts: Sendable {
                 let values = key.pairs.compactMap { row.value(of: $0.column) }
                 if values.count == columns.count, !values.contains(where: \.isNull) { wanted[index] = values }
             }
-            let found = try await Self.found(wanted, in: columns, of: key.target, on: session)
-            for index in wanted.keys where !found.contains(index) { names[index, default: []].append(key.target.name) }
+            do {
+                let found = try await Self.found(wanted, in: columns, of: key.target, on: session)
+                for index in wanted.keys where !found.contains(index) { related.tables[index, default: []].append(key.target.name) }
+            } catch {
+                guard !error.endsTheReads else { throw error }
+                for index in wanted.keys { related.unread[index, default: []].append(key.target.name) }
+            }
         }
-        return names.mapValues(\.withoutRepeats)
+        return related.withoutRepeats
     }
 
     /// Which of `wanted` a row of `table` has in `columns`.
@@ -195,6 +220,12 @@ public struct UndoFacts: Sendable {
 extension ForeignKeyConstraint {
     /// Of its own table. True when the action is not known.
     fileprivate var changesRowsOnDelete: Bool { onDelete != .noAction && onDelete != .restrict }
+}
+
+extension Error {
+    /// The user gave up, or the transaction or the connection is gone, so
+    /// another read would not tell more.
+    var endsTheReads: Bool { self is OpenTransactionLost || isCancellation || isLostConnection }
 }
 
 extension [String] {

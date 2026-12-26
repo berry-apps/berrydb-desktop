@@ -130,6 +130,41 @@ struct SaveRecorderTests {
         #expect(undo.changes.count == (expected == nil ? 1 : 0))
     }
 
+    /// Its server checks the foreign keys all the same. The rows that need
+    /// none of the tables are undone.
+    @Test func aTableThatMayNotBeReadRefusesItsRowsOnly() async throws {
+        func key(_ source: TableRef, _ target: TableRef, _ column: String, _ referenced: String) -> ForeignKeyConstraint {
+            ForeignKeyConstraint(
+                source: source, target: target, ordinal: 0, pairs: [.init(column: column, referencedColumn: referenced)],
+                onDelete: .noAction, onUpdate: .noAction, isEnforced: true, isValidated: true
+            )
+        }
+        let keys = [key(TableRef(name: "child"), Self.table, "t_id", "id"), key(Self.table, TableRef(name: "parent"), "p", "id")]
+        let facts = UndoFacts(table: Self.table, keys: keys)
+        func deleted(_ id: Int64, parent: BerryValue) -> LastSave.Row {
+            let cells: [LastSave.Cell] = [
+                .init(column: "id", earlier: .int(id), saved: nil), .init(column: "p", earlier: parent, saved: nil),
+            ]
+            return LastSave.Row(kind: .deleted, key: ["id": .int(id)], cells: cells)
+        }
+        let cell = LastSave.Cell(column: "id", earlier: nil, saved: .int(3))
+        let added = LastSave.Row(kind: .added, key: ["id": .int(3)], cells: [cell])
+        let rows = [deleted(1, parent: .int(7)), deleted(2, parent: .null), added]
+        let save = LastSave(table: ChangeSet(table: Self.table, pkColumns: ["id"]), facts: facts, rows: rows)
+        func review(readingFailsWith error: any Error) async throws -> SaveUndo {
+            let session = Self.session(on: RecordedConnection(matching: .contains, replies: [
+                .fails("FROM \"child\"", with: error), .fails("FROM \"parent\"", with: error),
+                .rows("SELECT", columns: ["id"], rows: [[.int(3)]]),
+            ]))
+            defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+            return try await save.undo(on: session, facts: facts)
+        }
+        let undo = try await review(readingFailsWith: DriverError.queryFailed(message: "permission denied", code: nil))
+        #expect(undo.leftOut.map(\.obstacle) == [.relatedNotRead(["parent"]), .relatedNotRead(["child"])])
+        #expect(undo.changes.count == 1)
+        await #expect(throws: (any Error).self) { _ = try await review(readingFailsWith: DriverError.connectionLost("gone")) }
+    }
+
     @Test func anUnknownActionCountsAsOneThatChangesRows() {
         func facts(_ action: ForeignKeyAction?) -> UndoFacts {
             UndoFacts(table: Self.table, keys: [ForeignKeyConstraint(

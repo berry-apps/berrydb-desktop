@@ -42,6 +42,9 @@ public struct LastSave: Sendable {
         case isReferenced([String])
         /// The rows of these tables that the row referred to are gone.
         case refersToNothing([String])
+        /// These tables could not be read, so it is not known whether they hold
+        /// rows that refer to it, or the one it refers to.
+        case relatedNotRead([String])
         /// Other tables inherit from this one. The row can be of one of them,
         /// with columns that were not read, or share its key with one there.
         case isInherited
@@ -155,7 +158,7 @@ public actor SaveRecorder: SaveObserver {
         before = changed.merging(gone) { row, _ in row }
         guard let facts else { return }
         // The DELETE looks for these rows as well and locks them.
-        followers = try await attempt { try await facts.referring(to: gone, thatFollow: true, on: session, approval: approval) }
+        followers = try await attempt { try await facts.referring(to: gone, thatFollow: true, on: session, approval: approval).tables }
     }
 
     /// The rows of the changes at `positions`, by position. Nil when a read
@@ -222,7 +225,7 @@ public actor SaveRecorder: SaveObserver {
         do {
             return try await read()
         } catch {
-            if error is OpenTransactionLost || error.isCancellation || error.isLostConnection { throw error }
+            if error.endsTheReads { throw error }
             guard let session, session.supportsTransactions else { return nil }
             // A deadlock, for one, undoes the whole transaction.
             var options = TransactionScope.Options(recordHistory: false)

@@ -68,6 +68,8 @@ extension LastSave.Row {
             String(localized: "The storage engine of the table has no transactions, so an undo that fails halfway could not be taken back.", bundle: bundle)
         case .unchanged:
             String(localized: "It already holds its earlier values.", bundle: bundle)
+        case .relatedNotRead(let names):
+            String(localized: "These tables could not be read, so its foreign keys could not be checked: \(names.joined(separator: ", ")).", bundle: bundle)
         case .isInherited:
             String(localized: "Other tables inherit from this one, and the row can be one of theirs, with columns that are not shown here.", bundle: bundle)
         case .isReferencedBelow(let names):

@@ -384,6 +384,37 @@ private struct GridOnServer {
         try await behindTheGrid("DROP FUNCTION \(table)_f()")
     }
 
+    /// The account may write the table and not read the one it refers to,
+    /// which the server does for it when it checks the foreign key.
+    func aTableThatMayNotBeReadIsNamed() async throws {
+        try await withTable("_p", "name VARCHAR(20) NULL") { parent in
+            let table = parent + "_child", role = parent + "_role"
+            try await behindTheGrid("CREATE TABLE \(table) (id INT PRIMARY KEY, p INT REFERENCES \(parent) (id))")
+            var failure: (any Error)?
+            do {
+                try await behindTheGrid("INSERT INTO \(parent) VALUES (1, 'one')")
+                try await behindTheGrid("INSERT INTO \(table) VALUES (1, 1), (2, NULL)")
+                try await behindTheGrid("CREATE ROLE \(role)")
+                try await behindTheGrid("GRANT SELECT, INSERT, UPDATE, DELETE ON \(table) TO \(role)")
+                _ = try await Self.rows(session.connection.execute("SET ROLE \(role)"))
+                let grid = try await open(table)
+                grid.stageDeleteRows([0, 1])
+                await grid.save(on: session)
+                #expect(grid.applyError == nil)
+                await grid.openUndo(session: session)?.value
+                let review = try #require(grid.staging.review, "\(grid.applyError ?? "")")
+                #expect(review.leftOut.map(\.name) == ["id = 1"])
+                #expect(review.leftOut.first?.reason.contains(parent) == true)
+                await grid.staging.commitReview()
+                #expect(try await behindTheGrid("SELECT id FROM \(table)") == [[.int(2)]])
+            } catch {
+                failure = error
+            }
+            for sql in ["DROP TABLE \(table)", "DROP OWNED BY \(role)", "DROP ROLE \(role)"] { _ = try? await behindTheGrid(sql) }
+            if let failure { throw failure }
+        }
+    }
+
     /// The deleted row is one of the table that inherits, with a column of its
     /// own.
     func aRowOfAnInheritingTableStaysDeleted() async throws {
@@ -1356,6 +1387,11 @@ struct GridSavePostgresTests {
     @Test(arguments: TestServer.postgresFamily)
     func whatRunsBesideADeleteIsNamed(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.whatRunsBesideADeleteIsNamed() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aTableThatMayNotBeReadIsNamed(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aTableThatMayNotBeReadIsNamed() }
     }
 
     @Test(arguments: TestServer.postgresFamily)
