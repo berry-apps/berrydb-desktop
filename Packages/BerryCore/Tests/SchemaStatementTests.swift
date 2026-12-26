@@ -305,6 +305,10 @@ struct SchemaStatementTests {
         (.sqlserver, "DECLARE @a int = 1 ALTER TABLE t ADD c int ALTER TABLE t ADD c int", ["t: column c added", "t: column c added"]),
         (.sqlserver, "EXEC tidy_up", ["unread"]),
         (.sqlserver, "EXEC sp_rename 't.a', 'b', 'COLUMN'", []),
+        (.sqlserver, "SELECT a INTO copy FROM t", ["copy: created"]),
+        (.sqlserver, "WITH s AS (SELECT a FROM t) SELECT a INTO copy FROM s", ["copy: created"]),
+        (.sqlserver, "SELECT a FROM t", []),
+        (.postgres, "SELECT a INTO copy FROM t", []),
         (.sqlite, "ALTER TABLE t ADD c int; ALTER TABLE t ADD c int", ["t: column c added", "t: column c added"]),
     ] as [(DriverID, String, [String])])
     func aTextThatFailedCanHaveDoneAPart(driver: DriverID, sql: String, left: [String]) {
