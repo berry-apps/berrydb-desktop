@@ -362,7 +362,7 @@ enum SchemaChangeText {
         }
     }
 
-    private static func ruleName(_ name: String) -> String {
+    static func ruleName(_ name: String) -> String {
         switch name {
         case "definition": L("Definition")
         case "references": L("Refers to")
@@ -378,7 +378,12 @@ enum SchemaChangeText {
         case "expression": L("Expression")
         case "identity": L("Identity")
         case "invisible": L("Invisible")
-        default: name
+        case "view_text": L("View query")
+        case "default": L("Default")
+        case "columns": L("Columns")
+        case "constraints": L("Constraints")
+        case "referenced_table": L("Refers to")
+        default: name.replacingOccurrences(of: "_", with: " ")
         }
     }
 

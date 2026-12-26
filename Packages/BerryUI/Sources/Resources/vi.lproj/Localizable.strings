@@ -661,7 +661,7 @@
 "Blast radius" = "Phạm vi ảnh hưởng";
 "References no other tables." = "Không tham chiếu bảng nào khác.";
 "No table or view refers to this one." = "Không bảng hay view nào dùng đến mục này.";
-"Reads no table." = "Không đọc bảng nào.";
+"Reads none of the listed tables and views." = "Không đọc bảng hay view nào trong danh sách.";
 "Dependencies not known" = "Chưa biết quan hệ phụ thuộc";
 "It could not be read which tables this view uses." = "Không đọc được view này dùng những bảng nào.";
 "It could not be read which tables 1 view uses. It may be missing here." = "Không đọc được 1 view dùng những bảng nào. View đó có thể còn thiếu ở đây.";
@@ -2247,7 +2247,7 @@
 "Not used by the server" = "Máy chủ không dùng index này";
 "Rules" = "Quy tắc";
 "No constraints, indexes or column details." = "Không có ràng buộc, index hay chi tiết cột.";
-"Not read yet. Refresh the schema to read constraints, indexes and column details." = "Chưa đọc. Làm mới schema để đọc ràng buộc, index và chi tiết cột.";
+"Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing." = "Chưa đọc. Ràng buộc, index và chi tiết cột được đọc sau các bảng. Làm mới schema nếu vẫn còn thiếu.";
 "Foreign key changed" = "Khóa ngoại thay đổi";
 "Query of the view changed" = "Truy vấn của view thay đổi";
 "Primary key added" = "Khóa chính được thêm";
@@ -2296,5 +2296,5 @@
 "Show in History" = "Xem trong lịch sử";
 "Show Newest" = "Xem mới nhất";
 "The marked statement is shown with those that ran before and after it." = "Câu lệnh được đánh dấu hiển thị cùng các câu lệnh chạy trước và sau nó.";
-"Show the schema change this statement made" = "Xem thay đổi lược đồ do câu lệnh này tạo ra";
-"No recorded change is linked to this statement. The schema may not have been read since it ran, or it changed nothing that is recorded." = "Không có thay đổi nào được ghi lại gắn với câu lệnh này. Có thể lược đồ chưa được đọc lại từ khi nó chạy, hoặc nó không thay đổi điều gì được ghi lại.";
+"Show the schema change this statement made" = "Xem thay đổi schema do câu lệnh này tạo ra";
+"No recorded change is linked to this statement. The schema may not have been read since it ran, or it changed nothing that is recorded." = "Không có thay đổi nào được ghi lại gắn với câu lệnh này. Có thể schema chưa được đọc lại từ khi nó chạy, hoặc nó không thay đổi điều gì được ghi lại.";

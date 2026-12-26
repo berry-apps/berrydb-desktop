@@ -130,7 +130,7 @@ struct GraphExplorerView: View {
                 VStack(alignment: .leading, spacing: BerryTheme.Space.lg) {
                     label(overview.object).font(.title3.weight(.semibold))
                     group(L("Depends on"), systemImage: "arrow.up.right", overview.dependsOn,
-                          empty: overview.object.isView ? L("Reads no table.") : L("References no other tables."),
+                          empty: overview.object.isView ? L("Reads none of the listed tables and views.") : L("References no other tables."),
                           notKnown: overview.sourcesKnown ? nil : L("It could not be read which tables this view uses."))
                     group(L("Depended on by"), systemImage: "arrow.down.left", overview.dependents,
                           empty: L("No table or view refers to this one."), notKnown: viewsNotKnown(overview))
@@ -213,6 +213,13 @@ struct GraphExplorerView: View {
         return side(key.map(\.column)) + " → " + side(key.map(\.referencedColumn))
     }
 
+    /// Nothing is read for a connection that is marked as production, so there
+    /// a refresh is no advice.
+    private var rulesNotRead: String {
+        if schema.status.situation == .production { return schema.status.explanation }
+        return L("Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing.")
+    }
+
     @ViewBuilder private func rulesGroup(_ rules: TableRulesText?) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
             Label(L("Rules"), systemImage: "checkmark.shield").font(.subheadline.weight(.semibold))
@@ -228,7 +235,7 @@ struct GraphExplorerView: View {
                     }
                 }
             } else {
-                Text(L("Not read yet. Refresh the schema to read constraints, indexes and column details."))
+                Text(rulesNotRead)
                     .font(.callout).foregroundStyle(.secondary)
             }
         }

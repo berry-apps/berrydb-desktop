@@ -661,7 +661,7 @@
 "Blast radius" = "Blast radius";
 "References no other tables." = "References no other tables.";
 "No table or view refers to this one." = "No table or view refers to this one.";
-"Reads no table." = "Reads no table.";
+"Reads none of the listed tables and views." = "Reads none of the listed tables and views.";
 "Dependencies not known" = "Dependencies not known";
 "It could not be read which tables this view uses." = "It could not be read which tables this view uses.";
 "It could not be read which tables 1 view uses. It may be missing here." = "It could not be read which tables 1 view uses. It may be missing here.";
@@ -2247,7 +2247,7 @@
 "Not used by the server" = "Not used by the server";
 "Rules" = "Rules";
 "No constraints, indexes or column details." = "No constraints, indexes or column details.";
-"Not read yet. Refresh the schema to read constraints, indexes and column details." = "Not read yet. Refresh the schema to read constraints, indexes and column details.";
+"Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing." = "Not read yet. Constraints, indexes and column details are read after the tables. Refresh the schema if they stay missing.";
 "Foreign key changed" = "Foreign key changed";
 "Query of the view changed" = "Query of the view changed";
 "Primary key added" = "Primary key added";

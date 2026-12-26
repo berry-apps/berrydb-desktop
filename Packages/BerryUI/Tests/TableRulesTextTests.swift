@@ -51,7 +51,7 @@ struct TableRulesTextTests {
         #expect(lines("Constraints", text) == [
             "orders_pkey|PRIMARY KEY (id)|",
             "orders_total_check|CHECK ((total >= (0)::numeric))|\(L("Existing rows not checked"))",
-            "secret_rule|CHECK|\(String(format: L("The server did not give: %@"), "definition"))",
+            "secret_rule|CHECK|\(String(format: L("The server did not give: %@"), L("Definition")))",
         ])
         #expect(lines("Foreign keys", text) == [
             "orders_customer_fkey|(region, customer_id) → shop.customers (region, id) ON DELETE CASCADE ON UPDATE NO ACTION|",
@@ -77,7 +77,7 @@ struct TableRulesTextTests {
     @Test func aViewShowsItsQueryOrThatItIsNotGiven() {
         #expect(lines("View query", TableRulesText(TableRules(viewText: " SELECT 1;\n"))) == ["|SELECT 1;|"])
         let hidden = TableRulesText(TableRules(unknown: ["view_text"]))
-        #expect(hidden.sections.isEmpty && hidden.notes == [String(format: L("The server did not give: %@"), "view text")])
+        #expect(hidden.sections.isEmpty && hidden.notes == [String(format: L("The server did not give: %@"), L("View query"))])
     }
 }
 
