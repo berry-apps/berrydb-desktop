@@ -681,7 +681,6 @@ struct EditorTabView: View {
     /// Aggregate overview of the whole run ("Summary").
     private var summaryView: some View {
         let stopped = document.count(of: .cancelled)
-        let rows = document.results.reduce(0) { $0 + $1.buffer.rowCount }
         return ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 summaryRow(L("Statements"), "\(document.statementCount)")
@@ -692,8 +691,8 @@ struct EditorTabView: View {
                 if stopped > 0 { summaryRow(L("Stopped"), "\(stopped)") }
                 if document.notRunCount > 0 { summaryRow(L("Not run"), "\(document.notRunCount)") }
                 summaryRow(L("Result sets"), "\(document.resultSets.count)")
-                summaryRow(L("Rows returned"), "\(rows)")
-                summaryRow(L("Total time"), totalDurationText)
+                summaryRow(L("Rows returned"), "\(document.returnedRowCount)")
+                summaryRow(L("Total time"), BufferStatusBar.format(document.totalTime))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
@@ -759,12 +758,6 @@ struct EditorTabView: View {
             let rows = affected ?? L("\(result.buffer.rowCount) row(s) returned")
             return [note, rows + time].compactMap(\.self).joined(separator: " ")
         }
-    }
-
-    private var totalDurationText: String {
-        let total = document.results.compactMap { $0.buffer.stats?.duration }
-            .reduce(Duration.zero, +)
-        return BufferStatusBar.format(total)
     }
 
  /// The plan tree for an EXPLAIN result, when its output parses.

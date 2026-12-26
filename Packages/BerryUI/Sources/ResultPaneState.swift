@@ -44,8 +44,9 @@ extension EditorResult {
     /// columns for an empty table, so it keeps its tab, with columns seeded
     /// from the catalog. A failed statement has the error tab, and this one
     /// only for rows that came before the failure.
-    fileprivate var isResultSet: Bool {
+    var isResultSet: Bool {
         if failure != nil { return buffer.rowCount > 0 }
+        if followsResultSet, buffer.state == .running { return true }
         // A plan that has no steps is still the answer to Explain.
         if !buffer.columns.isEmpty || plan != nil { return true }
         guard buffer.state == .complete else { return false }

@@ -37,6 +37,9 @@ public struct EditorResult: Identifiable {
     /// for rows, and for the plan of any other engine, which is shown as the
     /// rows it came in.
     var plan: PlanResult?
+    /// The round before it in a repeated batch returned rows, so the tab
+    /// stays while the rows of this one are on their way.
+    var followsResultSet = false
     /// In-place editing over this result when it maps to a single table
  /// (D4a); stays read-only otherwise.
     let editing = ResultEditState()
@@ -87,6 +90,9 @@ public final class EditorDocument: Identifiable {
     /// How many statements the last run came to, each round of a repeated
     /// batch counted. A plan is not a run.
     private(set) var startedCount = 0
+    /// The rows and the time of the rounds whose results the next one has
+    /// taken the place of.
+    @ObservationIgnored private var earlierRounds = (rows: 0, time: Duration.zero)
     /// How many statements the last run left out, after a failure or a stop.
     private(set) var notRunCount = 0
     /// The line the last run failed on, as it was when the run began.
@@ -488,6 +494,7 @@ public final class EditorDocument: Identifiable {
         for result in results { result.buffer.cancel() }
         results = []
         (startedCount, notRunCount) = (0, 0)
+        earlierRounds = (rows: 0, time: .zero)
         mayHaveChangedSchema = false
         failurePlace = nil
         failedText = nil
@@ -556,7 +563,7 @@ public final class EditorDocument: Identifiable {
                 )
                 // The next round takes the place of the last one.
                 if let round = rounds[source.range.location] {
-                    self.results[round.index] = result
+                    self.showNextRound(result, at: round.index)
                 } else {
                     if source.repeats > 1 {
                         let history = QueryService.historySink.map { RepeatedRounds(source.repeats, into: $0) }
@@ -590,6 +597,27 @@ public final class EditorDocument: Identifiable {
             self.isRunning = false
             onCompleted?()
         }
+    }
+
+    /// Puts `next` in the place of the last round of its statement, and keeps
+    /// it open when that one was.
+    func showNextRound(_ next: EditorResult, at index: Int) {
+        let last = results[index]
+        earlierRounds.rows += last.buffer.rowCount
+        earlierRounds.time += last.buffer.stats?.duration ?? .zero
+        var shown = next
+        shown.followsResultSet = last.isResultSet
+        results[index] = shown
+        if pane.selected == ResultTabKey.result(last.id) { pane.selected = .result(next.id) }
+    }
+
+    /// The rows that the last run returned, those of every round included.
+    var returnedRowCount: Int { results.reduce(earlierRounds.rows) { $0 + $1.buffer.rowCount } }
+
+    /// The time its statements took, that of every round included.
+    var totalTime: Duration {
+        let times = results.compactMap { $0.buffer.stats?.duration }
+        return times.reduce(earlierRounds.time, +)
     }
 
     private static func changesSchema(_ sql: String) -> Bool {
