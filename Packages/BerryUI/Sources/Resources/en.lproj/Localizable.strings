@@ -2979,6 +2979,7 @@
 "The %@ comes with SQL Server 2016 and later." = "The %@ comes with SQL Server 2016 and later.";
 "Your login may not read what the statements of this server cost." = "Your login may not read what the statements of this server cost.";
 "It lacks %@. An administrator can grant it with this statement:" = "It lacks %@. An administrator can grant it with this statement:";
+"It lacks %@. An administrator can grant it." = "It lacks %@. An administrator can grant it.";
 "The server lists this statement without its values, and it cannot plan it without them. Open it in a query tab, put values in and choose Explain there." = "The server lists this statement without its values, and it cannot plan it without them. Open it in a query tab, put values in and choose Explain there.";
 "The server kept only the beginning of this statement, so it cannot plan it." = "The server kept only the beginning of this statement, so it cannot plan it.";
 "The server no longer has a plan of this statement." = "The server no longer has a plan of this statement.";

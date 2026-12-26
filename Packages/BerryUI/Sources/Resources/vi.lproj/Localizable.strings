@@ -2979,6 +2979,7 @@
 "The %@ comes with SQL Server 2016 and later." = "%@ có từ SQL Server 2016 trở đi.";
 "Your login may not read what the statements of this server cost." = "Tài khoản không được đọc chi phí của các câu lệnh trên máy chủ này.";
 "It lacks %@. An administrator can grant it with this statement:" = "Tài khoản thiếu quyền %@. Quản trị viên có thể cấp bằng câu lệnh này:";
+"It lacks %@. An administrator can grant it." = "Tài khoản thiếu quyền %@. Quản trị viên có thể cấp quyền này.";
 "The server lists this statement without its values, and it cannot plan it without them. Open it in a query tab, put values in and choose Explain there." = "Máy chủ liệt kê câu lệnh này không kèm giá trị và không lập được kế hoạch khi thiếu chúng. Hãy mở câu lệnh trong tab truy vấn, điền giá trị rồi chọn Explain ở đó.";
 "The server kept only the beginning of this statement, so it cannot plan it." = "Máy chủ chỉ giữ phần đầu của câu lệnh này nên không lập được kế hoạch.";
 "The server no longer has a plan of this statement." = "Máy chủ không còn giữ kế hoạch của câu lệnh này.";

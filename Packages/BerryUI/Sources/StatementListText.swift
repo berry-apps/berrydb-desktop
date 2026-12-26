@@ -56,7 +56,10 @@ enum StatementListText {
         case .needsPrivilege, .recording, .paused:
             return (
                 text("Your login may not read what the statements of this server cost."),
-                text("It lacks \(missing.privilege ?? source). An administrator can grant it with this statement:")
+                // The statement names the login, which the server may not have said.
+                missing.login == nil || missing.privilege == nil
+                    ? text("It lacks \(missing.privilege ?? source). An administrator can grant it.")
+                    : text("It lacks \(missing.privilege ?? source). An administrator can grant it with this statement:")
             )
         }
     }

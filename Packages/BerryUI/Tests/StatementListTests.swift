@@ -288,12 +288,15 @@ struct StatementListTests {
                 StatementPlanRefused.lacksValues, StatementPlanRefused.cutOff, StatementPlanRefused.noPlan, StatementPlanRefused.notKept,
                 SidePlanRefused.statement, SidePlanRefused.noConnection,
             ]
+            let nameless = StatementSourceMissing(state: .needsPrivilege, database: "shop", privilege: "P", login: nil, version: nil)
+            words.append(StatementListText.missing(nameless, source: "SOURCE", engine: .mysql, text).detail)
             words += [true, false].compactMap { StatementListText.values(inPlanOf: .mysql, areLeftOut: $0, text) }
             return words + refusals.compactMap { StatementListText.refusal($0, text) }
         }
         let first = words(english), second = words(vietnamese)
-        #expect(first.count == second.count && first.count == 62)
+        #expect(first.count == second.count && first.count == 63)
         for (first, second) in zip(first, second) { #expect(first != second, "\(first)") }
+        #expect(first.contains("It lacks P. An administrator can grant it."))
     }
 
     // MARK: Pictures
