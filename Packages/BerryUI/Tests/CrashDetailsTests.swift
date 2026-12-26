@@ -303,7 +303,7 @@ final class CrashDetailsTests {
             )
             self.window = window
             window.isReleasedWhenClosed = false
-            let content = GeometryReader { room in
+            let content = GeometryReader { [weak self] room in
                 Color.clear.onChange(of: room.size.height, initial: true) { [weak self] _, height in self?.contentHeight = height }
             }
             let host = NSHostingView(rootView: content.crashNotice(reports, in: { [weak window] in window }))
