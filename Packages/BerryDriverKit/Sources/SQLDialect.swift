@@ -476,6 +476,9 @@ public protocol MomentLiteralWriting: SQLDialect {
     /// `text`, a time with `Z` or an offset, as the same moment; nil for any
     /// other text.
     func momentLiteral(_ text: String) -> String?
+    /// As `momentLiteral`, to compare a column with. It takes a moment that no
+    /// column stores, too.
+    func comparedMomentLiteral(_ text: String) -> String?
     /// An expression for how many other moments the clock of the session shows
     /// as it shows `literal`: 0, and 1 for an hour that comes twice.
     func countOfSameTime(as literal: String) -> String

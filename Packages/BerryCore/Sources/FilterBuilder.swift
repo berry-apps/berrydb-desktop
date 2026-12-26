@@ -118,6 +118,8 @@ public enum FilterBuilder {
         guard let input, case .temporal = input.input, let sent = try? input.input.sent(value, forComparison: true) else {
             return dialect.stringLiteral(value)
         }
+        if let moments = dialect as? any MomentLiteralWriting, moments.isMomentType(input.type),
+           let moment = moments.comparedMomentLiteral(sent) { return moment }
         return dialect.literalWriter(to: input.type)(.text(sent))
     }
 

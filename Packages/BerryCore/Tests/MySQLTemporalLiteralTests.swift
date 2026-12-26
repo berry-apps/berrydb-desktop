@@ -226,13 +226,15 @@ struct MySQLTemporalLiteralTests {
             var allowed = empty
             allowed.timestampZones = ["Europe/Berlin"]
             allowed.stageUpdate(pk: ["at": read[2]], column: "note", value: .text("d"))
-            for value in ["2024-10-27T03:30:00+00:00", "2024-03-31T01:30:00+00:00", "2024-07-01T10:00:00"] {
+            // At 02:30 the clocks of Berlin went forward on the second day, so
+            // there the literal has digits that its session never shows.
+            for value in ["2024-10-27T03:30:00+00:00", "2024-03-31T01:30:00+00:00", "2024-03-31T02:30:00+00:00", "2024-07-01T10:00:00"] {
                 allowed.stageInsert(values: ["at": .text(value), "note": .text(value)])
             }
             try await allowed.apply(on: session)
             let notes = try await MySQLBackslash.rows("SELECT note, CAST(UNIX_TIMESTAMP(at) AS CHAR) FROM `\(name)` ORDER BY at", on: session)
             #expect(notes.map { $0.compactMap(\.displayString) } == [
-                ["2024-03-31T01:30:00+00:00", "1711848600"], ["2024-07-01T10:00:00", "1719820800"], ["a", "1729989000"],
+                ["2024-03-31T01:30:00+00:00", "1711848600"], ["2024-03-31T02:30:00+00:00", "1711852200"], ["2024-07-01T10:00:00", "1719820800"], ["a", "1729989000"],
                 ["b", "1729992600"], ["d", "1729996200"], ["2024-10-27T03:30:00+00:00", "1729999800"],
             ], "\(server.label)")
         } catch {
@@ -290,6 +292,29 @@ struct MySQLTemporalLiteralTests {
                 try await changes.apply(on: session)
                 let after = try await MySQLBackslash.rows("\(select) ORDER BY at", on: session)
                 #expect(after.map { $0.map(\.displayString) } == [[shown, zone], ["2024-03-10T17:30:00.000Z", nil]], "\(server.label) \(zone)")
+
+                func notes(_ op: FilterBuilder.Operator, _ value: String) async throws -> [String?] {
+                    let condition = FilterBuilder.Condition(column: "at", op: op, value: value)
+                    let filter = FilterBuilder.whereClause([condition], dialect: session.dialect, inputs: ["at": input])
+                    let found = try await MySQLBackslash.rows("SELECT note FROM `\(name)` WHERE \(filter) ORDER BY at", on: session)
+                    return found.map { $0.first?.displayString }
+                }
+                // Days that a TIMESTAMP cannot have, on both sides of it.
+                let around: [(FilterBuilder.Operator, String)] = [
+                    (.less, "2040-01-01"), (.greaterOrEqual, "1970-01-01"), (.less, "2200-01-01"),
+                ]
+                for (op, value) in around {
+                    let found = try await notes(op, value)
+                    #expect(found == [zone, nil], "\(server.label) \(zone): \(op) \(value)")
+                }
+                let none = try await notes(.less, "1970-01-01")
+                #expect(none.isEmpty, "\(server.label) \(zone)")
+                // MariaDB stores later ones from 11.5 on, where MySQL refuses.
+                let later = "INSERT INTO `\(name)` VALUES (CONVERT_TZ(TIMESTAMP'2050-01-01 00:00:00', '+00:00', @@SESSION.time_zone), 'later')"
+                if (try? await MySQLBackslash.rows(later, on: session)) != nil {
+                    let found = try await notes(.equals, "2050-01-01")
+                    #expect(found == ["later"], "\(server.label) \(zone)")
+                }
             }
 
             // Only some servers run a comment with an exclamation mark, so the

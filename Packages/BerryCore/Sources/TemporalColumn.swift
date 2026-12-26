@@ -108,7 +108,7 @@ public struct TemporalColumn: Equatable, Sendable {
     /// as in `<= 23:59:59.999` for the end of a day. MySQL and PostgreSQL
     /// compare with all of them, up to the six they know. SQL Server turns the
     /// text into the type of the column first, which rounds it up to the next
-    /// day.
+    /// day. It also takes a day that a `TIMESTAMP` of MySQL cannot store.
     func sent(_ text: String, forComparison: Bool = false) throws(CellInput.Refusal) -> String {
         let unread = CellInput.Refusal.notTemporal(example: example)
         let word = text.lowercased()
@@ -140,7 +140,7 @@ public struct TemporalColumn: Equatable, Sendable {
             let first = "1970-01-02", last = "2038-01-18"
             let isTimestamp = driver == .mysql && (clock == .connection || clock == .moment)
             let isLater = day > last || (day == last && zone.hasPrefix("-"))
-            if isTimestamp, !isZero, day < first || isLater { throw .outOfRange(first, last) }
+            if isTimestamp, !forComparison, !isZero, day < first || isLater { throw .outOfRange(first, last) }
         } else if isBC {
             throw unread
         }

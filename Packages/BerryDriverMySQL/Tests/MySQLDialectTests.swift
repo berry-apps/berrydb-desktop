@@ -315,6 +315,21 @@ struct MySQLDialectTests {
         }
     }
 
+    /// CONVERT_TZ converts nothing out of its range.
+    @Test func aMomentNoServerStoresIsComparedAsOneBeforeOrAfterAll() {
+        let before = "TIMESTAMP'1969-12-30 00:00:00'", after = "TIMESTAMP'9999-12-31 00:00:00'"
+        let texts = [
+            ("1970-01-01T00:00:00Z", before), ("0001-01-01T00:00:00+07:00", before), ("1970-01-01T00:00:01Z", Self.inSession("1970-01-01 00:00:01")),
+            ("2038-01-19T03:14:07.5Z", Self.inSession("2038-01-19 03:14:07.5")), ("2050-06-01T07:00:00+07:00", Self.inSession("2050-06-01 00:00:00")),
+            ("2106-02-07T06:28:15Z", Self.inSession("2106-02-07 06:28:15")), ("2106-02-07T06:28:16Z", after),
+            ("9999-12-31T23:59:59-05:00", after),
+        ]
+        for (text, literal) in texts { #expect(MySQLDialect().comparedMomentLiteral(text) == literal, "\(text)") }
+        #expect(MySQLDialect().comparedMomentLiteral("2024-03-04T03:00:00") == nil)
+        // What is stored still has to be in the range of every server.
+        #expect(MySQLDialect().momentLiteral("2050-06-01T00:00:00Z") == nil)
+    }
+
     @Test func theOtherMomentWithTheSameTimeIsAShiftAway() {
         let sql = dialect.countOfSameTime(as: "'2024-10-27 02:30:00'")
         #expect(sql.hasPrefix("(SELECT COUNT(*) FROM (SELECT CAST('2024-10-27 02:30:00' AS DATETIME(6)) AS moment) AS shown WHERE moment IN ("))

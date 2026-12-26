@@ -75,6 +75,23 @@ struct FilterBuilderTests {
         }
     }
 
+    /// Every stored value is before 2040 or after the start of 1970, and
+    /// MariaDB stores some that are later.
+    @Test func aTimestampIsComparedWithADayItCannotStore() {
+        let column = ColumnInput(catalogType: "timestamp", driver: .mysql, isNullable: true)
+        let cases: [(value: String, inUTC: Bool, expected: String)] = [
+            ("2040-01-01", true, "CONVERT_TZ(TIMESTAMP'2040-01-01 00:00:00', '+00:00', @@SESSION.time_zone)"),
+            ("1970-01-01", true, "TIMESTAMP'1969-12-30 00:00:00'"), ("2200-01-01", true, "TIMESTAMP'9999-12-31 00:00:00'"),
+            ("2040-01-01", false, "'2040-01-01T00:00:00'"), ("1970-01-01", false, "'1970-01-01T00:00:00'"),
+        ]
+        for (value, inUTC, expected) in cases {
+            let typed = condition("at", .less, value)
+            let written = FilterBuilder.render(typed, dialect: MySQLDriver.dialect, input: inUTC ? column.shownInUTC : column)
+            #expect(written == "`at` < \(expected)", "\(value) \(inUTC)")
+            #expect(throws: CellInput.Refusal.outOfRange("1970-01-02", "2038-01-18")) { try column.entered(value) }
+        }
+    }
+
     /// SQL Server rounds such a text up to the next day, and read others by
     /// the language of the login.
     @Test func aTimeTheServerWouldChangeIsNotSent() {
@@ -83,7 +100,6 @@ struct FilterBuilderTests {
             ("2024-03-04 23:59:59.999", "datetime", .sqlserver, .betweenTicks),
             ("2024-03-04 23:59:59.999", "datetime2(0)", .sqlserver, .tooPrecise(0)),
             ("2024-03-04 23:59:59.9999999", "timestamp", .mysql, .tooPrecise(6)),
-            ("2039-01-01", "timestamp", .mysql, .outOfRange("1970-01-02", "2038-01-18")),
             ("yesterday", "timestamp with time zone", .postgres, .notTemporal(example: "2025-01-31 14:30:00+07:00")),
         ]
         for (value, type, driver, refusal) in cases {

@@ -85,6 +85,32 @@ enum MySQLMoment {
     /// `text`, a time with `Z` or an offset, as the time in UTC. Nil for any
     /// other text, and for a time a `TIMESTAMP` does not hold.
     static func utc(_ text: String) -> String? {
+        // From 1970-01-01 00:00:01 to 2038-01-19 03:14:07. MariaDB holds more
+        // since 11.5, and before that CONVERT_TZ converts nothing later.
+        guard let (seconds, fraction) = moment(text), (1...2_147_483_647).contains(seconds) else { return nil }
+        return utc(seconds: seconds, fraction: fraction)
+    }
+
+    /// As `literal`, for a comparison with a `TIMESTAMP`. That takes a time no
+    /// server stores as well, as in `< 2040-01-01`. Nil for a text without a
+    /// zone.
+    ///
+    /// CONVERT_TZ leaves a time out of its range as it is, which would be hours
+    /// off, so one before the first or after the last moment of any server
+    /// (2106-02-07 06:28:15, https://mariadb.com/kb/en/timestamp/) is replaced
+    /// by one that is so in every time zone. MariaDB before 11.5 and MySQL
+    /// before 8.0.28 convert nothing after 2038 either, and hold nothing. There
+    /// a time in the 14 hours after the last moment can count as one before it.
+    static func comparedLiteral(_ text: String) -> String? {
+        guard let (seconds, fraction) = moment(text) else { return nil }
+        if seconds < 1 { return "TIMESTAMP'1969-12-30 00:00:00'" }
+        if seconds > 4_294_967_295 { return "TIMESTAMP'9999-12-31 00:00:00'" }
+        return literal(utc: utc(seconds: seconds, fraction: fraction))
+    }
+
+    /// The seconds since 1970 of a time with `Z` or an offset, and its
+    /// fraction with the point.
+    private static func moment(_ text: String) -> (seconds: Int, fraction: String)? {
         guard let match = form.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         func part(_ group: Int) -> String? { Range(match.range(at: group), in: text).map { String(text[$0]) } }
         func number(_ group: Int) -> Int { part(group).flatMap { Int($0) } ?? 0 }
@@ -94,12 +120,13 @@ enum MySQLMoment {
         else { return nil }
         let ahead = (number(9) * 60 + number(10)) * (part(8) == "-" ? -1 : 1)
         let minutes = days * 1_440 + hour * 60 + minute - ahead
-        // From 1970-01-01 00:00:01 to 2038-01-19 03:14:07. Out of that range
-        // CONVERT_TZ converts nothing.
-        let seconds = minutes * 60 + second
-        guard (1...2_147_483_647).contains(seconds) else { return nil }
-        let day = BerryValue.day(since1970: minutes / 1_440), rest = minutes % 1_440
+        return (minutes * 60 + second, part(7) ?? "")
+    }
+
+    /// `seconds` are not below 0.
+    private static func utc(seconds: Int, fraction: String) -> String {
+        let day = BerryValue.day(since1970: seconds / 86_400), rest = seconds % 86_400
         let date = String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
-        return date + String(format: " %02d:%02d:%02d", rest / 60, rest % 60, second) + (part(7) ?? "")
+        return date + String(format: " %02d:%02d:%02d", rest / 3_600, rest / 60 % 60, rest % 60) + fraction
     }
 }

@@ -169,6 +169,8 @@ public struct MySQLDialect: SQLDialect, BitLiteralWriting, MomentLiteralWriting 
         MySQLMoment.utc(text).map { MySQLMoment.literal(utc: $0) }
     }
 
+    public func comparedMomentLiteral(_ text: String) -> String? { MySQLMoment.comparedLiteral(text) }
+
     public func countOfSameTime(as literal: String) -> String { MySQLMoment.countOfSameTime(as: literal) }
 
     public var sessionTimeZone: String { "@@SESSION.time_zone" }
