@@ -192,6 +192,14 @@ struct DocumentEditorTests {
         #expect(!editor.hasChanges)
     }
 
+    /// A date outside the calendar is shown as it is typed.
+    @Test(arguments: [Int64.max, .min, 253_402_300_800_000])
+    func aFarDateIsShownAsItsMilliseconds(milliseconds: Int64) {
+        let date = BerryDocument.date(milliseconds: milliseconds)
+        #expect(date.gridCellString == ExtendedJSON.text(date))
+        #expect(date.gridCellString.contains("\"\(milliseconds)\""))
+    }
+
     /// Dates go through the input of the grid, which shows them in its form.
     @Test(arguments: ["at", "distant", "name", "int", "yes", "nothing"])
     func anInputThatIsLeftChangesNothing(field: String) throws {

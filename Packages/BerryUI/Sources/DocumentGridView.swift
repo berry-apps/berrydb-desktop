@@ -349,7 +349,9 @@ extension BerryDocument {
         case .string(let v): return v
         case .binary(let v): return BSONValue.hexPreview(v)
         case .objectID(let v): return v
-        case .date(let v): return ISODate.text(v) ?? v.formatted(.iso8601)
+        // A BSON date can lie so far away that `Date.ISO8601FormatStyle` stops
+        // the process: seen on macOS 15.8 with Int64.max milliseconds.
+        case .date(let v): return ISODate.text(v) ?? ExtendedJSON.text(self)
         case .bson(let v): return v.displayText
         case .vector(let v): return "[\(v.count) dims]"
         case .array: return "[…]"
