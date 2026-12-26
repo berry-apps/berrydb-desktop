@@ -26,6 +26,20 @@ struct QdrantQueryTabView: View {
                     .frame(minHeight: 80, maxHeight: .infinity)
             }
         }
+        .task(id: VectorsNeeded(collection: state.editedCollection, session: session?.id)) { await readVectors() }
+    }
+
+    private struct VectorsNeeded: Equatable {
+        let collection: String
+        let session: UUID?
+    }
+
+    /// Runs again while the name of the collection is typed, so it waits
+    /// until the user pauses.
+    private func readVectors() async {
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        guard !Task.isCancelled else { return }
+        await state.readVectorFields(on: session)
     }
 
     // MARK: - Toolbar
@@ -77,21 +91,37 @@ struct QdrantQueryTabView: View {
             VStack(alignment: .leading, spacing: 10) {
                 labeled(L("Collection")) {
                     if collections.isEmpty {
-                        TextField(L("Collection name"), text: $state.collection)
+                        TextField(L("Collection name"), text: collection)
                             .textFieldStyle(.roundedBorder)
                     } else {
-                        Picker("", selection: $state.collection) {
+                        Picker("", selection: collection) {
                             Text(L("Select a collection")).tag("")
                             ForEach(collections, id: \.self) { Text($0).tag($0) }
                         }
                         .labelsHidden()
                     }
                 }
-                labeled(L("Vector")) {
-                    TextField(L("[0.1, 0.2, …] — empty browses all points"), text: $state.vectorText, axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .lineLimit(1...4)
-                        .font(.system(.callout, design: .monospaced))
+                if !state.vectorFields.isEmpty || state.vectorName != nil {
+                    labeled(L("Vector to search by")) { vectorPicker }
+                }
+                labeled(L("Compare with")) {
+                    Picker(L("Compare with"), selection: $state.comparesWithPoint) {
+                        Text(L("A vector")).tag(false)
+                        Text(L("The vector of a point")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    if state.comparesWithPoint {
+                        TextField(L("Id of the point: a whole number or a UUID"), text: $state.pointText)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.callout, design: .monospaced))
+                    } else {
+                        TextField(vectorHint, text: $state.vectorText, axis: .vertical)
+                            .textFieldStyle(.roundedBorder)
+                            .lineLimit(1...4)
+                            .font(.system(.callout, design: .monospaced))
+                    }
                 }
                 HStack(spacing: 16) {
                     labeled(L("Top K")) {
@@ -99,7 +129,7 @@ struct QdrantQueryTabView: View {
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 80)
                     }
-                    labeled(L("Score ≥")) {
+                    labeled(isNearestSmallest ? L("Distance ≤") : L("Score ≥")) {
                         TextField(L("optional"), text: $state.scoreThresholdText)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 100)
@@ -107,16 +137,52 @@ struct QdrantQueryTabView: View {
                     Spacer()
                 }
                 labeled(L("Payload filter")) {
-                    TextField(L("{ \"lang\": \"vi\" } — optional"), text: $state.payloadFilterText, axis: .vertical)
+                    TextField(filterHint, text: $state.payloadFilterText, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(1...5)
                         .font(.system(.callout, design: .monospaced))
                 }
+                Toggle(L("Load the vectors of the points"), isOn: $state.loadsVectors)
+                    .toggleStyle(.checkbox)
                 Text(L("Switch to JSON for upsert/delete (write) queries."))
                     .font(.caption2).foregroundStyle(.secondary)
             }
             .padding(12)
         }
+    }
+
+    private var collection: Binding<String> {
+        Binding(get: { state.collection }, set: { state.choose(collection: $0) })
+    }
+
+    private var vectorPicker: some View {
+        Picker(L("Vector to search by"), selection: $state.vectorName) {
+            if state.vectorField == nil {
+                Text(state.vectorName ?? L("Select a vector")).tag(state.vectorName)
+            }
+            ForEach(state.vectorFields, id: \.self) { field in
+                Text(field.summary).tag(field.name)
+            }
+        }
+        .labelsHidden()
+    }
+
+    private var isNearestSmallest: Bool { state.vectorField?.isNearestSmallest == true }
+
+    private var vectorHint: String {
+        let example = switch state.vectorField?.kind {
+        case .sparse?: "{\"indices\": [1, 5], \"values\": [0.3, 0.8]}"
+        case .multi?: "[[0.1, 0.2], [0.3, 0.4]]"
+        case .dense?, nil: "[0.1, 0.2, …]"
+        }
+        return L("\(example) — empty browses all points")
+    }
+
+    /// The form that Qdrant takes
+    /// (https://qdrant.tech/documentation/concepts/filtering/).
+    private var filterHint: String {
+        let example = "{\"must\": [{\"key\": \"lang\", \"match\": {\"value\": \"vi\"}}]}"
+        return L("\(example) — optional")
     }
 
     private var jsonEditor: some View {
@@ -126,7 +192,7 @@ struct QdrantQueryTabView: View {
             onCursorMove: { _ in },
             onRun: run,
             completionItems: { text, cursor in
-                QdrantCompletionProvider.suggestions(text: text, utf16Cursor: cursor, collections: collections)
+                QdrantCompletionProvider.suggestions(text: text, utf16Cursor: cursor, collections: collections, vectors: state.vectorFields)
             },
             pendingFocus: state.pendingFocus,
             onDidFocus: { state.pendingFocus = false },
@@ -162,5 +228,18 @@ struct QdrantQueryTabView: View {
     private func run() {
         guard let session else { return }
         state.run(session: session, applyWrites: onApplyWrites, onComplete: onRefreshSchema)
+    }
+}
+
+extension VectorField {
+    /// E.g. "title · dense · 768 · Cosine".
+    var summary: String {
+        let kindName = switch kind {
+        case .dense: L("dense")
+        case .sparse: L("sparse")
+        case .multi: L("several lists")
+        }
+        let parts: [String?] = [name ?? L("no name"), kindName, size.map { String($0) }, distance, datatype]
+        return parts.compactMap { $0 }.joined(separator: " · ")
     }
 }
