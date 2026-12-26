@@ -36,6 +36,8 @@ public struct StatementListing: Sendable, Equatable {
     public let since: Date?
     /// Whether the server takes no new runs into the record.
     public let isPaused: Bool
+    /// Whether that is for want of room.
+    public let isFull: Bool
     /// The privilege without which the statements of others are left out.
     public let missingPrivilege: String?
     public let login: String?
@@ -131,7 +133,7 @@ public struct CostlyStatementReader: Sendable {
     ) async throws -> StatementReading {
         var request = request
         var state = StatementSourceState.recording
-        var login: String?, privilege: String?
+        var login: String?, privilege: String?, isFull = false
         func missing(_ state: StatementSourceState, _ privilege: String?) -> StatementReading {
             .missing(StatementSourceMissing(
                 state: state, database: request.database, privilege: privilege, login: login, version: request.version
@@ -143,6 +145,7 @@ public struct CostlyStatementReader: Sendable {
                 state = answer.text("state").flatMap(StatementSourceState.init) ?? .recording
                 login = answer.text("login") ?? login
                 privilege = answer.text("view_needs") ?? privilege
+                if answer.number("is_full") == 1 { isFull = true }
                 request.schema = answer.text("schema_name") ?? request.schema
                 request.version = answer.text("version") ?? request.version
             }
@@ -155,7 +158,8 @@ public struct CostlyStatementReader: Sendable {
                         statements: records.enumerated().compactMap { statement($1, at: $0, driver: driver) },
                         available: records.first?.number("entries").map { Int($0) } ?? 0,
                         since: records.first?.number("since").map { Date(timeIntervalSince1970: $0) },
-                        isPaused: state == .paused, missingPrivilege: privilege, login: login, request: request, readAt: Date()
+                        isPaused: state == .paused, isFull: isFull, missingPrivilege: privilege, login: login, request: request,
+                        readAt: Date()
                     ))
                 } catch DriverError.queryFailed(let message, let code?, let fields) where statistics.unknown.contains(code) {
                     unknown = DriverError.queryFailed(message: message, code: code, fields: fields)

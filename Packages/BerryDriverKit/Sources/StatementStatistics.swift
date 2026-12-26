@@ -77,8 +77,9 @@ public struct StatementStatisticsSQL: Sendable {
     /// The vendor's page about it, for the version that the check found.
     public let documentation: @Sendable (_ version: String?) -> URL
     /// Each has one row with `state`, a `StatementSourceState`, and may have
-    /// `login`, `view_needs`, `schema_name` and `version`. They are read in
-    /// order until one says something other than `recording`.
+    /// `login`, `view_needs`, `schema_name`, `version` and `is_full`, 1 where the
+    /// record takes no new runs for want of room. They are read in order until
+    /// one says something other than `recording`.
     public let checks: @Sendable (_ database: String) -> [String]
     /// Statements with the columns `id`, `statement`, `db`, `login`, `runs`,
     /// `seconds`, `average`, `row_total`, `entries`, which is how many there

@@ -94,6 +94,11 @@ enum StatementListText {
         return fields?.code ?? "?"
     }
 
+    static func paused(_ source: String, isFull: Bool, _ text: Lookup = { L($0) }) -> String {
+        let state = text("The \(source) is read-only now, so the latest runs are not in this list.")
+        return isFull ? state + " " + text("It is full. An administrator can give it more space.") : state
+    }
+
     static func title(of order: StatementOrder) -> String {
         switch order {
         case .total: L("Total Time")

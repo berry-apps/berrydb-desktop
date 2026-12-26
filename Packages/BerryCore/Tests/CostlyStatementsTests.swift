@@ -148,6 +148,17 @@ struct CostlyStatementsTests {
         #expect(listing.available == 0 && listing.since == nil)
     }
 
+    /// It is read-only also in a database that is, where more room helps nobody.
+    @Test(arguments: [(Int64(1), true), (0, false)])
+    func aRecordWithoutRoomIsToldFromOneThatIsReadOnly(answer: Int64, isFull: Bool) async throws {
+        let script = ScriptedRecord(.success([["state": .text("paused"), "is_full": .int(answer)]]), .success([]))
+        guard case .listing(let listing) = try await Self.read(.sqlserver, script) else {
+            Issue.record("no list")
+            return
+        }
+        #expect(listing.isPaused && listing.isFull == isFull)
+    }
+
     /// MariaDB has no column with a sample.
     @Test func aListTheServerDoesNotKnowIsFollowedByTheNextOne() async throws {
         let script = ScriptedRecord(
@@ -337,7 +348,7 @@ struct CostlyStatementsTests {
         )
         let reader = CostlyStatementReader(connections: MetadataConnections(purpose: .monitor), router: PlanRouter())
         let listing = StatementListing(
-            statements: [statement], available: 1, since: nil, isPaused: false, missingPrivilege: nil, login: nil,
+            statements: [statement], available: 1, since: nil, isPaused: false, isFull: false, missingPrivilege: nil, login: nil,
             request: StatementRequest(database: "shop"), readAt: Date()
         )
         return (try await reader.plan(of: statement, in: listing, on: session), connection)

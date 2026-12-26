@@ -70,7 +70,7 @@ struct StatementListTests {
         }
         return StatementListing(
             statements: own ?? statements, available: 312, since: Date(timeIntervalSince1970: 1_750_000_000), isPaused: isPaused,
-            missingPrivilege: privilege, login: "web", request: request, readAt: Date(timeIntervalSince1970: 1_750_400_000)
+            isFull: isPaused, missingPrivilege: privilege, login: "web", request: request, readAt: Date(timeIntervalSince1970: 1_750_400_000)
         )
     }
 
@@ -313,10 +313,12 @@ struct StatementListTests {
             ]
             let nameless = StatementSourceMissing(state: .needsPrivilege, database: "shop", privilege: "P", login: nil, version: nil)
             words.append(StatementListText.missing(nameless, source: "SOURCE", engine: .mysql, text).detail)
+            words.append(StatementListText.paused("SOURCE", isFull: false, text))
+            words.append(StatementListText.paused("SOURCE", isFull: true, text))
             return words + refusals.compactMap { StatementListText.refusal($0, text) }
         }
         let first = words(english), second = words(vietnamese)
-        #expect(first.count == second.count && first.count == 63)
+        #expect(first.count == second.count && first.count == 65)
         for (first, second) in zip(first, second) { #expect(first != second, "\(first)") }
         #expect(first.contains("It lacks P. An administrator can grant it."))
     }
