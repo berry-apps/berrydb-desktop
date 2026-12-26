@@ -92,6 +92,50 @@ enum ResultChartText {
 
     static func value(_ number: Double) -> String { number.formatted() }
 
+    /// Which of the categories have their name under the axis, and the most
+    /// letters each name has there.
+    struct AxisNames: Equatable {
+        let places: [Int]
+        let length: Int
+    }
+
+    /// The names of an axis with room for `letters` in one line. As many
+    /// stand side by side as fit, at most twelve, each with up to 24 letters.
+    /// Where that names no more than half of the categories, every one gets
+    /// what fits under it instead, if that is six letters or more and tells
+    /// them apart: a bar without a name cannot be identified. Times, numbers
+    /// and classes follow an order from which the missing ones are known, and
+    /// without its middle such a name says nothing.
+    static func axisNames(of chart: ResultChart, kind: ResultChart.Kind, letters: Double) -> AxisNames {
+        let count = chart.categories.count
+        let longest = min(24, chart.categories.map(\.count).max() ?? 1)
+        let whole = AxisNames(places: namedPlaces(among: count, letters: letters, length: longest), length: longest)
+        guard chart.scale == .category, kind != .histogram, whole.places.count * 2 <= count else { return whole }
+        let fitting = Int(letters / Double(max(1, count)))
+        guard fitting >= 6, fitting < longest else { return whole }
+        let shortened = Set(chart.categories.map { short($0, to: fitting) })
+        return shortened.count == count ? AxisNames(places: Array(0 ..< count), length: fitting) : whole
+    }
+
+    /// A name stands under the middle of its category, so the first and the
+    /// last one named are those far enough from the ends of the axis to be
+    /// written whole.
+    private static func namedPlaces(among count: Int, letters: Double, length: Int) -> [Int] {
+        let band = letters / Double(max(1, count))
+        let room = max(1, min(12, Int(letters / Double(length + 2))))
+        let step = max(1, (count + room - 1) / room)
+        let half = Double(length) / 2
+        let first = min(max(0, count - 1), max(0, Int((half / band - 0.5).rounded(.up))))
+        return stride(from: first, to: count, by: step).filter { place in
+            place == first || (Double(place) + 0.5) * band + half <= letters
+        }
+    }
+
+    /// A long name keeps its two ends, where names of one kind differ.
+    static func short(_ name: String, to length: Int) -> String {
+        name.count > length ? "\(name.prefix(length / 2 - 1))…\(name.suffix(length - length / 2))" : name
+    }
+
     /// How the axis names a moment, by the seconds between the first point
     /// and the last. The X values are read as UTC, so the names are in UTC
     /// too: in the time zone of the Mac, a day of the result would stand

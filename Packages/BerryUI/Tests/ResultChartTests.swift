@@ -368,6 +368,57 @@ struct ResultChartTests {
         #expect(await task.value == nil)
     }
 
+    // MARK: Names under the axis
+
+    /// Sum of 1 for each name, as bars.
+    private func bars(_ names: [String]) throws -> ResultChart {
+        try chart(Request(x: 0, y: 1, combine: .sum), names.map { [.text($0), .int(1)] })
+    }
+
+    /// A pane of 520 points has room for about 70 letters.
+    @Test func everyBarHasANameWhereLongOnesLeaveMostWithout() throws {
+        let companies = try bars((1 ... 9).map { "Công ty Trách nhiệm hữu hạn Thương mại và Dịch vụ số \($0)" })
+
+        let names = ResultChartText.axisNames(of: companies, kind: .bar, letters: 70)
+        #expect(names == .init(places: Array(0 ..< 9), length: 7))
+        #expect(ResultChartText.short(companies.categories[2], to: names.length) == "Cô…số 3")
+
+        // Four letters would tell nobody anything.
+        let narrow = ResultChartText.axisNames(of: companies, kind: .bar, letters: 38)
+        #expect(narrow.length == 24)
+        #expect(narrow.places.count == 1)
+        #expect(ResultChartText.short(companies.categories[2], to: 24) == "Công ty Trá…Dịch vụ số 3")
+    }
+
+    @Test func namesThatFitStayWhole() throws {
+        let names = ResultChartText.axisNames(of: try bars(["paid", "open", "refunded"]), kind: .bar, letters: 70)
+
+        #expect(names == .init(places: [0, 1, 2], length: 8))
+    }
+
+    /// Two bars under one name would be worse than one without.
+    @Test func namesThatWouldLookAlikeAreNotShortened() throws {
+        let stores = try bars((0 ..< 9).map { "Cửa hàng số \($0) ở Hà Nội" })
+
+        let names = ResultChartText.axisNames(of: stores, kind: .bar, letters: 70)
+        #expect(names.length == 22)
+        #expect(names.places.count < 5)
+    }
+
+    @Test func daysAndClassesKeepTheirMiddle() throws {
+        let days = try bars((1 ... 12).map { String(format: "2024-%02d-01", $0) })
+        #expect(days.scale == .date)
+        let underDays = ResultChartText.axisNames(of: days, kind: .bar, letters: 80)
+        #expect(underDays.length == 10)
+        #expect(underDays.places.count <= 6)
+
+        let values: [[BerryValue]] = (0 ..< 200).map { [.null, .double(Double($0) * 1.37)] }
+        let classes = try chart(Request(kind: .histogram, x: 0, y: 1), values)
+        let underClasses = ResultChartText.axisNames(of: classes, kind: .histogram, letters: 70)
+        #expect(underClasses.length == min(24, classes.categories.map(\.count).max() ?? 0))
+        #expect(underClasses.places.count < classes.categories.count)
+    }
+
     // MARK: Words
 
     @Test func theTitleNamesWhatIsDrawn() {

@@ -477,39 +477,17 @@ struct ResultChartCard: View {
         }
     }
 
-    /// The longest name written whole under an axis of categories.
-    private static let nameLength = 24
-
-    /// A long name keeps its two ends, where names of one kind differ.
-    private static func short(_ name: String) -> String {
-        name.count > nameLength ? "\(name.prefix(nameLength / 2 - 1))…\(name.suffix(nameLength / 2))" : name
-    }
-
-    /// An axis of categories keeps the order of `categories` and names as
-    /// many of them as stand side by side in the `letters` that fit under
-    /// the chart, at most twelve. A name stands under the middle of its
-    /// category, so the first and the last one named are those far enough
-    /// from the ends of the axis to be written whole. The marks are chosen
-    /// among the automatic ones: on macOS 27.3 an axis of text did not keep
-    /// to the values given to `AxisMarks`, it marked every category and
-    /// drew each name as an ellipsis.
+    /// An axis of categories keeps the order of `categories` and names those
+    /// of `ResultChartText.axisNames`. The marks are chosen among the
+    /// automatic ones: on macOS 27.3 an axis of text did not keep to the
+    /// values given to `AxisMarks`, it marked every category and drew each
+    /// name as an ellipsis.
     @ViewBuilder private func plot(letters: Double) -> some View {
         let marked = symbolPlaces
         let marks = Chart(Array(ordered.enumerated()), id: \.offset) { mark($0.element, carriesSymbol: marked.contains($0.offset)) }
         if usesCategories {
-            let longest = min(Self.nameLength, chart.categories.map(\.count).max() ?? 1)
-            let count = chart.categories.count
-            let width = Double(longest + 2)
-            let room = max(1, min(12, Int(letters / width)))
-            let step = max(1, (count + room - 1) / room)
-            let band = letters / Double(max(1, count))
-            let half = Double(longest) / 2
-            let first = min(max(0, count - 1), max(0, Int((half / band - 0.5).rounded(.up))))
-            let named = Set(
-                stride(from: first, to: count, by: step)
-                    .filter { $0 == first || (Double($0) + 0.5) * band + half <= letters }
-                    .map { chart.categories[$0] }
-            )
+            let names = ResultChartText.axisNames(of: chart, kind: request.kind, letters: letters)
+            let named = Set(names.places.map { chart.categories[$0] })
             marks
                 .chartXScale(domain: chart.categories)
                 .chartXAxis {
@@ -518,7 +496,7 @@ struct ResultChartCard: View {
                             AxisGridLine()
                             AxisTick()
                             AxisValueLabel(collisionResolution: .disabled) {
-                                Text(Self.short(name))
+                                Text(ResultChartText.short(name, to: names.length))
                             }
                         }
                     }
