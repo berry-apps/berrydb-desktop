@@ -134,6 +134,7 @@ struct BufferStatusBar: View {
                     .help(pendingCount > 0
                         ? L("Save or discard the pending changes first")
                         : L("Shows the SQL that puts the earlier values back. Nothing runs before you commit it."))
+                    .startsWrite()
             }
 
             // 4. Compact Actions for Pending Changes (Discard / Review as icons)

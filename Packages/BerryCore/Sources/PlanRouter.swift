@@ -557,14 +557,8 @@ extension PlanRouter {
     ) async throws -> [[[BerryValue]]] {
         switch place {
         case .readOnly:
-            let lease = try await readOnly.lease(for: session)
-            do {
-                let rows = try await Self.rows(of: queries) { lease.connection.executeReadOnly($0, timeout: timeout) }
-                await lease.finish(failed: false)
-                return rows
-            } catch {
-                await lease.finish(failed: !error.isCancellation)
-                throw error
+            return try await onReadOnlyConnection(of: session, in: Surroundings()) { connection in
+                try await Self.rows(of: queries) { connection.executeReadOnly($0, timeout: timeout) }
             }
         case .plain(let database):
             return try await plain.withLease(for: session) { connection in
