@@ -92,6 +92,20 @@ struct ColumnChangeTests {
         #expect(planned.changes.map { planned.risks(of: $0) } == [risks])
     }
 
+    /// The usual reason to widen a serial column is that its numbers run out,
+    /// and the sequence ends where it did. An identity column takes its own
+    /// along.
+    @Test(arguments: [
+        ("nextval('t_a_seq'::regclass)", "bigint", true), ("7", "bigint", false), (nil, "bigint", false),
+        ("nextval('t_a_seq'::regclass)", "integer", false),
+    ] as [(String?, String, Bool)])
+    func aWidenedSerialColumnKeepsItsSequence(value: String?, type: String, isNamed: Bool) {
+        let column = ColumnDefinition(name: "a", type: "integer", isNullable: false, defaultValue: value)
+        let planned = plan(.postgres, column) { ($0.name, $0.type) = ("b", type) }
+        let risks = planned.changes.reduce(into: Set<ChangeRisk>()) { $0.formUnion(planned.risks(of: $1)) }
+        #expect(risks.contains(.sequenceKept(column: "b")) == isNamed)
+    }
+
     /// A new type resets how values are stored, unless the statement says it.
     @Test func storageSettingsAreGivenAgainWithANewType() throws {
         var column = ColumnDefinition(name: "a", type: "character varying(20)", isNullable: true)
@@ -154,6 +168,20 @@ struct ColumnChangeTests {
         let plain = ColumnDefinition(name: "a", type: "int", isNullable: true)
         #expect(plan(.postgres, plain) { $0.isNullable = false }.convertedColumns.isEmpty)
         #expect(plan(.sqlserver, plain) { $0.isNullable = false }.convertedColumns.isEmpty)
+    }
+
+    /// Without strict mode no error stops a conversion that loses values.
+    @Test func mysqlWithoutStrictModeReplacesValues() throws {
+        var column = try mysql("`a` varchar(9) DEFAULT NULL")
+        func risks(_ edit: (inout ColumnDesign) -> Void) -> [Set<ChangeRisk>] {
+            let planned = plan(.mysql, column, edit)
+            return planned.changes.map { planned.risks(of: $0) }
+        }
+        #expect(risks { $0.type = "int" } == [[.valuesConverted(column: "a")]])
+        column.replacesValues = true
+        #expect(risks { $0.type = "int" } == [[.valuesConverted(column: "a"), .valuesReplaced(column: "a")]])
+        #expect(risks { $0.isNullable = false } == [[.valuesConverted(column: "a"), .valuesReplaced(column: "a")]])
+        #expect(risks { $0.defaultValue = "'x'" } == [[]])
     }
 
     @Test func aTimestampThatWouldGetADefaultIsBlocked() throws {

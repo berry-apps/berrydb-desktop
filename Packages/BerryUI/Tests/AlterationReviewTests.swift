@@ -75,12 +75,64 @@ struct AlterationReviewTests {
     }
 
     @Test func warnsOnceAboutEachRisk() throws {
-        let risky = PlannedStatement(sql: "x", risks: [.indexRebuild, .nonTransactional, .valuesConverted(column: "a"), .foreignKeyGap, .tableRenamed, .tableRewritten])
+        let risky = PlannedStatement(sql: "x", risks: [
+            .indexRebuild, .nonTransactional, .valuesConverted(column: "a"), .valuesReplaced(column: "a"), .foreignKeyGap, .tableRenamed,
+            .tableRewritten, .sequenceKept(column: "a"),
+        ])
         let vietnamese = alterationWarnings(for: [risky, risky], bundle: try bundle("vi"))
-        #expect(vietnamese.count == 6)
+        #expect(vietnamese.count == 8)
         #expect(Set(vietnamese).isDisjoint(with: alterationWarnings(for: [risky], bundle: try bundle("en"))))
         // A dropped column has its own checkbox.
         #expect(alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.dataLoss(column: "a")])]).isEmpty)
+    }
+
+    @Test func rightsStayWithTheOldNameOnMySQL() throws {
+        let renamed = [PlannedStatement(sql: "x", risks: [.tableRenamed])]
+        let vietnamese = alterationWarnings(for: renamed, driver: .mysql, bundle: try bundle("vi"))
+        #expect(vietnamese.count == 2)
+        #expect(Set(vietnamese).isDisjoint(with: alterationWarnings(for: renamed, driver: .mysql, bundle: try bundle("en"))))
+        for driver in [DriverID.postgres, .sqlserver, .sqlite] {
+            #expect(alterationWarnings(for: renamed, driver: driver).count == 1)
+        }
+        #expect(alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.indexRebuild])], driver: .mysql).count == 1)
+    }
+
+    /// A unique index that goes with the column is named beside the tick and
+    /// in the review, with what the table accepts without it.
+    @Test func whatGoesWithAColumnIsSaid() throws {
+        let kinds = ColumnDependent.Kind.allCases
+        func dependents(_ outcome: ColumnDependent.Outcome, isCertain: Bool) -> [ColumnDependent] {
+            kinds.map { ColumnDependent(column: "gone", kind: $0, name: "x_\($0.rawValue)", outcome: outcome, isCertain: isCertain) }
+        }
+        let table = TableRef(name: "orders")
+        let english = try bundle("en"), vietnamese = try bundle("vi")
+        func notes(_ dependents: [ColumnDependent]?, _ bundle: Bundle) -> [String] {
+            removedColumnNotes(RemovedColumnUses(table: table, column: "gone", dependents: dependents), column: "gone", bundle: bundle)
+        }
+        for isCertain in [true, false] {
+            for outcome in [ColumnDependent.Outcome.removed, .refused] {
+                let some = dependents(outcome, isCertain: isCertain)
+                let said = notes(some, english), translated = notes(some, vietnamese)
+                #expect(said.count == (outcome == .removed ? 4 : 1))
+                #expect(Set(said).isDisjoint(with: translated))
+                for text in [said[0], translated[0]] {
+                    let column = try #require(text.range(of: "gone"))
+                    #expect(some.allSatisfy { text[column.upperBound...].contains($0.name) })
+                }
+            }
+        }
+        #expect(notes(nil, english).count == 1 && notes(nil, english) != notes(nil, vietnamese))
+        let index = ColumnDependent(column: "gone", kind: .uniqueIndex, name: "one_active", outcome: .removed)
+        #expect(notes([index], english) == [
+            #"Removed together with column "gone": unique index "one_active"."#,
+            "Without its unique index the table accepts duplicate values that it refuses now.",
+        ])
+
+        let uses = RemovedColumnUses(table: table, column: "gone", dependents: [index])
+        let warnings = alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.dataLoss(column: "gone"), .columnUsed(uses)])], bundle: english)
+        #expect(warnings.first == #"Removed together with column "orders.gone": unique index "one_active"."#)
+        let review = AlterationReview(droppedColumns: ["gone"], columnUses: [uses])
+        #expect(review.notes(ofRemoving: "gone").count == 2 && review.notes(ofRemoving: "kept").isEmpty)
     }
 
     @Test func refusalsAreTranslated() throws {

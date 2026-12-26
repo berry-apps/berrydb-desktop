@@ -51,12 +51,13 @@ struct WriteFailureMessageTests {
     @Test func saysWhereTheStatementIsThatBringsAKeyBack() throws {
         var error = partial(applied: ["ALTER TABLE t DROP FOREIGN KEY k"], total: 2)
         error.restoring = ["ALTER TABLE t ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES p (id)"]
-        let lines = writeFailureMessage(error, bundle: try vietnamese()).components(separatedBy: "\n")
+        let lines = writeFailureMessage(error, namingTheRest: true, bundle: try vietnamese()).components(separatedBy: "\n")
         #expect(lines.first?.contains(restoringTabTitle(bundle: try vietnamese())) == true)
-        #expect(lines.last?.contains("Duplicate column") == true)
+        #expect(lines.dropFirst().first?.contains("Duplicate column") == true)
+        #expect(lines.contains("ALTER TABLE t DROP FOREIGN KEY k") && lines.last == "FAILED STATEMENT")
     }
 
-    /// The designers' sheets have a fixed height.
+    /// An alert or a line below a form shows the message whole.
     @Test func shortensALongList() throws {
         let statements = (1...9).map { "ALTER TABLE t ADD c\($0) VARCHAR(\(String(repeating: "9", count: 400)))" }
 
@@ -68,8 +69,8 @@ struct WriteFailureMessageTests {
         #expect(lines.last?.contains("4") == true)
     }
 
-    /// The grid keeps the edits that were not applied, so its message names
-    /// them; a designer's sheet has no room for them.
+    /// The grid keeps the edits that were not applied, and a designer has to
+    /// be told which of its changes are missing.
     @Test(arguments: ["en", "vi"])
     func namesTheEditsThatWereNotApplied(language: String) throws {
         let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))

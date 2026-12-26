@@ -719,6 +719,72 @@ struct MySQLColumnChangeTests {
             // The doubled backslash of the default would be read as two.
             try await fixture.rows("SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')")
             try await fixture.expectBlocked("sku", of: table, .columnHas("NO_BACKSLASH_ESCAPES")) { $0.type = "varchar(90)" }
+
+            // What strict mode refused above is stored as 0 without it.
+            #expect(after.columns.allSatisfy { $0.definition?.replacesValues == false })
+            try await fixture.rows("SET SESSION sql_mode = ''")
+            #expect(try await fixture.design(table).columns.allSatisfy { $0.definition?.replacesValues == true })
+            try await fixture.change("n", of: table) { $0.type = "int" }
+            #expect(try await fixture.rows("SELECT n FROM \(name)") == [[.int(0)]])
+        }
+    }
+}
+
+extension PostgresColumnChangeTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func aWidenedSerialColumnKeepsItsSequence(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_serial")
+        try await AlterationFixture.run(config(.postgres, server), setup: [
+            "CREATE SCHEMA \(schema)", "CREATE TABLE \(schema).t (id serial PRIMARY KEY)",
+        ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
+            let table = TableRef(database: schema, name: "t")
+            let original = try await fixture.design(table)
+            var edited = original
+            edited.columns[0].type = "bigint"
+            let planned = try TableAlteration(original: original, edited: edited, driver: .postgres)
+                .plannedStatements(dialect: fixture.session.dialect)
+            #expect(planned.contains { $0.risks.contains(.sequenceKept(column: "id")) })
+            try await fixture.change("id", of: table) { $0.type = "bigint" }
+            #expect(try await fixture.design(table).columns.map(\.type) == ["bigint"])
+            #expect(try await fixture.rows("SELECT data_type::text FROM pg_sequences WHERE schemaname = '\(schema)'") == [[.text("integer")]])
+        }
+    }
+}
+
+extension MySQLColumnChangeTests {
+    /// The servers write the quote in each of these as `\'`. Read as the end
+    /// of the string, it would make the columns behind it unreadable.
+    @Test(arguments: TestServer.mysqlFamily)
+    func quotesInExpressionsAreReadWhole(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let table = TableRef(database: server.database, name: AlterationFixture.uniqueName("berry_quote"))
+        let name = "`\(table.name)`"
+        try await AlterationFixture.run(config(.mysql, server), setup: [
+            """
+            CREATE TABLE \(name) (
+                id int PRIMARY KEY, a varchar(20) DEFAULT (concat('it''s')), b varchar(20) CHECK (b <> 'it''s'),
+                c varchar(40) AS (concat(b, 'o''clock')) STORED, d int DEFAULT 1, CHECK (b <> 'who''s')
+            ) ENGINE = InnoDB
+            """,
+        ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
+            let before = try await fixture.design(table)
+            #expect(before.columns.map { $0.definition?.text != nil } == [true, true, true, true, true])
+            #expect(before.columns.map { $0.definition?.obstacle } == [nil, nil, nil, .generated, nil])
+            #expect(before.columns.map(\.type) == ["int", "varchar(20)", "varchar(20)", "varchar(40)", "int"]
+                || before.columns.map(\.type) == ["int(11)", "varchar(20)", "varchar(20)", "varchar(40)", "int(11)"])
+
+            try await fixture.change("a", of: table) { $0.type = "varchar(30)" }
+            try await fixture.change("d", of: table) { $0.type = "bigint" }
+            let after = try await fixture.design(table)
+            #expect(after.columns[1].type == "varchar(30)" && after.columns[1].defaultValue == before.columns[1].defaultValue)
+            try await fixture.rows("INSERT INTO \(name) (id, b) VALUES (1, 'x')")
+            #expect(try await fixture.rows("SELECT a, c FROM \(name)") == [[.text("it's"), .text("xo'clock")]])
+            for refused in ["it''s", "who''s"] {
+                await #expect(throws: DriverError.self) {
+                    try await fixture.rows("INSERT INTO \(name) (id, b) VALUES (2, '\(refused)')")
+                }
+            }
         }
     }
 }
@@ -760,6 +826,88 @@ struct SQLServerColumnChangeTests {
             try await fixture.expectBlocked("doubled", of: table, .columnIsGenerated) { $0.type = "bigint" }
             try await fixture.expectBlocked("few", of: table, .columnHas("SPARSE")) { $0.type = "bigint" }
             #expect(try await fixture.design(table).hasSameDefinition(as: after))
+        }
+    }
+}
+
+// MARK: - What goes with a column
+
+extension AlterationFixture {
+    /// The names of what the plan says goes with `column`, and of what keeps
+    /// it, with the plan's own reason when it is refused.
+    fileprivate func uses(of column: String, in table: TableRef) async throws -> (removed: [String], refused: [String]) {
+        let original = try await design(table)
+        var edited = original
+        edited.columns.removeAll { $0.name == column }
+        let plan = TableAlteration(original: original, edited: edited, driver: session.config.driver).plan
+        let dependents = plan.columnUses.first?.dependents ?? []
+        return (
+            dependents.filter { $0.outcome == .removed }.map(\.name), dependents.filter { $0.outcome == .refused }.map(\.name)
+        )
+    }
+}
+
+extension PostgresColumnChangeTests {
+    /// The server drops an index with a column that is only in its condition,
+    /// and says nothing.
+    @Test(arguments: TestServer.postgresFamily)
+    func whatGoesWithAColumnIsNamedFirst(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_uses")
+        let table = TableRef(database: schema, name: "t")
+        try await AlterationFixture.run(config(.postgres, server), setup: [
+            "CREATE SCHEMA \(schema)",
+            """
+            CREATE TABLE \(schema).t (
+                id int PRIMARY KEY, email text, code text, deleted_at date, starts int, ends int, seen int, base int,
+                twice int GENERATED ALWAYS AS (base * 2) STORED, "from" int DEFAULT 3,
+                CONSTRAINT ordered CHECK (starts < ends), CONSTRAINT late CHECK ("from" > 1))
+            """,
+            "CREATE UNIQUE INDEX one_active ON \(schema).t (email) WHERE deleted_at IS NULL",
+            "CREATE UNIQUE INDEX folded ON \(schema).t (lower(code))",
+            "CREATE STATISTICS \(schema).pair ON starts, ends FROM \(schema).t",
+            "CREATE VIEW \(schema).v AS SELECT seen FROM \(schema).t",
+            "CREATE POLICY own ON \(schema).t USING (seen > 0)",
+        ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
+            #expect(try await fixture.uses(of: "deleted_at", in: table) == (["one_active"], []))
+            #expect(try await fixture.uses(of: "code", in: table) == (["folded"], []))
+            #expect(try await fixture.uses(of: "starts", in: table) == (["ordered", "pair"], []))
+            #expect(try await fixture.uses(of: "from", in: table) == (["late"], []))
+            let seen = try await fixture.uses(of: "seen", in: table)
+            #expect(seen.removed.isEmpty && seen.refused.count == 2)
+            // Before PostgreSQL 15 it would go too.
+            let base = try await fixture.uses(of: "base", in: table)
+            #expect(base.removed + base.refused == ["twice"])
+
+            try await fixture.alter(table) { $0.removeColumn("deleted_at") }
+            try await fixture.alter(table) { $0.removeColumn("starts") }
+            let after = try await fixture.design(table)
+            #expect(!after.indexes.contains { $0.name == "one_active" } && after.indexes.contains { $0.name == "folded" })
+            #expect(after.dependents?.contains { $0.name == "ordered" || $0.name == "pair" } == false)
+            await #expect(throws: DriverError.self) { try await fixture.alter(table) { $0.removeColumn("seen") } }
+        }
+    }
+}
+
+extension MySQLColumnChangeTests {
+    /// A check of one column goes with it on MySQL, and MariaDB may refuse.
+    /// One of two columns keeps both.
+    @Test(arguments: TestServer.mysqlFamily)
+    func theCheckOfOneColumnIsNamedFirst(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let name = AlterationFixture.uniqueName("berry_uses")
+        let table = TableRef(database: server.database, name: name)
+        try await AlterationFixture.run(config(.mysql, server), setup: [
+            """
+            CREATE TABLE \(name) (id int PRIMARY KEY, a int, b int, c int, CONSTRAINT \(name)_one CHECK (a > 0),
+                CONSTRAINT \(name)_two CHECK (b < c)) ENGINE = InnoDB
+            """,
+        ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
+            #expect(try await fixture.uses(of: "a", in: table) == (["\(name)_one"], []))
+            #expect(try await fixture.uses(of: "b", in: table) == ([], ["\(name)_two"]))
+            await #expect(throws: DriverError.self) { try await fixture.alter(table) { $0.removeColumn("b") } }
+            let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.first?.displayString.contains("MariaDB") == true
+            if !isMariaDB { try await fixture.alter(table) { $0.removeColumn("a") } }
         }
     }
 }
@@ -821,6 +969,12 @@ extension PostgresColumnChangeTests {
             try await fixture.alter(child) { $0.foreignKeys[0].onUpdate = .cascade }
             let key = try #require(try await fixture.keys(child).first)
             #expect(key.match == "MATCH FULL" && key.attributes == "DEFERRABLE INITIALLY DEFERRED" && key.onDelete == .cascade)
+            try await fixture.rows(#"COMMENT ON CONSTRAINT "Fk 1" ON \#(schema).c IS 'why'"#)
+            let refused = try await #require(throws: BlockedEditsError.self) {
+                try await fixture.alter(child) { $0.foreignKeys[0].onUpdate = .noAction }
+            }
+            #expect(refused.edits.map(\.reason) == [.foreignKeyHas("COMMENT")])
+            try await fixture.rows(#"COMMENT ON CONSTRAINT "Fk 1" ON \#(schema).c IS NULL"#)
             try await fixture.expectKeyChanges("Fk 1", child: child, isUndone: true)
         }
     }
@@ -859,6 +1013,14 @@ extension SQLServerColumnChangeTests {
             "INSERT INTO dbo.\(name) VALUES (1, 1, 2, 9)",
         ], cleanup: ["DROP TABLE IF EXISTS dbo.\(name)", "DROP TABLE IF EXISTS dbo.\(name)_p"]) { fixture in
             let child = TableRef(database: "dbo", name: name)
+            let property = "@name = N'MS_Description', @level0type = N'SCHEMA', @level0name = N'dbo', @level1type = N'TABLE', "
+                + "@level1name = N'\(name)', @level2type = N'CONSTRAINT', @level2name = N'\(name) fk'"
+            try await fixture.rows("EXEC sys.sp_addextendedproperty @value = N'why', \(property)")
+            let described = try await #require(throws: BlockedEditsError.self) {
+                try await fixture.alter(child) { $0.foreignKeys[0].onDelete = .noAction }
+            }
+            #expect(described.edits.map(\.reason) == [.foreignKeyHas("MS_Description")])
+            try await fixture.rows("EXEC sys.sp_dropextendedproperty \(property)")
             try await fixture.expectKeyChanges("\(name) fk", child: child, isUndone: true)
             // The server never calls such a key checked, so it is not changed.
             try await fixture.rows("ALTER TABLE dbo.\(name) ADD FOREIGN KEY (tenant, parent) REFERENCES dbo.\(name)_p (tenant, id) NOT FOR REPLICATION")
@@ -993,6 +1155,70 @@ extension SQLServerColumnChangeTests {
             cleanup: [keys] + tables.map { "DROP TABLE IF EXISTS \($0)" } + ["DROP SCHEMA [\(schema)]"]
         ) { fixture in
             try await fixture.expectDesignIsApplied(prefix: "x_", database: schema, integer: "int", isUndone: true)
+        }
+    }
+}
+
+// MARK: - New names of columns that other tables refer to
+
+extension AlterationFixture {
+    /// In one go `p.id` becomes `uid`, the key from `c` gets another action,
+    /// and a new table `n` refers to the column by the name it had. Without
+    /// the new name in both keys the server refuses the last statements, when
+    /// MySQL has already dropped the old key.
+    fileprivate func expectKeysFollowARenamedColumn(prefix: String, database: String?) async throws {
+        func ref(_ name: String) -> TableRef { TableRef(database: database, name: prefix + name) }
+        let parent = try await design(ref("p")), child = try await design(ref("c"))
+        var renamed = parent, edited = child
+        try renamed.rename(column: "id", to: "uid")
+        edited.foreignKeys[0].onDelete = .cascade
+        let new = TableDesign(
+            name: prefix + "n", database: database,
+            columns: [
+                ColumnDesign(name: "id", type: "int", isNullable: false, isPrimaryKey: true), ColumnDesign(name: "p_id", type: "int"),
+            ],
+            foreignKeys: [ForeignKeyDesign(column: "p_id", referencedTable: prefix + "p", referencedColumn: "id")]
+        )
+        try await TableAlteration(
+            original: SchemaDesign(tables: [parent, child]), edited: SchemaDesign(tables: [renamed, edited, new]),
+            driver: session.config.driver
+        ).apply(on: session)
+        for name in ["c", "n"] {
+            let key = try #require(try await keys(ref(name)).first)
+            #expect(key.target.name == prefix + "p")
+            #expect(key.pairs.map(\.referencedColumn) == ["uid"])
+        }
+        #expect(try await keys(ref("c")).first?.onDelete == .cascade)
+    }
+}
+
+extension PostgresColumnChangeTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func keysFollowARenamedColumn(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_parent")
+        try await AlterationFixture.run(config(.postgres, server), setup: [
+            "CREATE SCHEMA \(schema)", "CREATE TABLE \(schema).p (id int PRIMARY KEY)",
+            "CREATE TABLE \(schema).c (id int PRIMARY KEY, p_id int, CONSTRAINT k FOREIGN KEY (p_id) REFERENCES \(schema).p (id))",
+        ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
+            try await fixture.expectKeysFollowARenamedColumn(prefix: "", database: schema)
+        }
+    }
+}
+
+extension MySQLColumnChangeTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func keysFollowARenamedColumn(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let prefix = AlterationFixture.uniqueName("berry_parent") + "_"
+        try await AlterationFixture.run(config(.mysql, server), setup: [
+            "CREATE TABLE \(prefix)p (id int PRIMARY KEY) ENGINE = InnoDB",
+            """
+            CREATE TABLE \(prefix)c (id int PRIMARY KEY, p_id int, CONSTRAINT \(prefix)k FOREIGN KEY (p_id) REFERENCES \(prefix)p (id))
+                ENGINE = InnoDB
+            """,
+        ], cleanup: ["n", "c", "p"].map { "DROP TABLE IF EXISTS \(prefix)\($0)" }) { fixture in
+            try await fixture.expectKeysFollowARenamedColumn(prefix: prefix, database: server.database)
         }
     }
 }

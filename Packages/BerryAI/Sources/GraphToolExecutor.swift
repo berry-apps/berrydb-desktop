@@ -38,7 +38,7 @@ public final class GraphToolExecutor: AIToolExecutor {
     public var toolSpecs: [AIToolSpec] {
         [
             AIToolSpec(name: "get_stats", description: "Summary statistics of the schema dependency graph (node/edge counts, top objects).", parametersJSON: #"{"type":"object","properties":{}}"#),
-            AIToolSpec(name: "graph_query", description: "Query the schema dependency graph. op: neighbors|path|blast_radius|circular_dependencies|top_centrality|rules. rules returns the constraints, index options, foreign key actions, generated columns and view text of one table as they were last read; its unknown lists what the server did not give.", parametersJSON: #"{"type":"object","properties":{"op":{"type":"string","enum":["neighbors","path","blast_radius","circular_dependencies","top_centrality","rules"]},"table":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"}},"required":["op"]}"#),
+            AIToolSpec(name: "graph_query", description: "Query the schema dependency graph. op: neighbors|path|blast_radius|circular_dependencies|top_centrality|rules. rules returns the constraints, index options, foreign key actions, generated and identity columns, collations, comments and view text of one table as they were last read; its unknown lists what the server did not give.", parametersJSON: #"{"type":"object","properties":{"op":{"type":"string","enum":["neighbors","path","blast_radius","circular_dependencies","top_centrality","rules"]},"table":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"}},"required":["op"]}"#),
         ]
     }
 

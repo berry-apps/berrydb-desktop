@@ -3102,10 +3102,11 @@ public final class WorkspaceViewModel {
         if alteration.edited.tables.count > 1 {
             for (index, statement) in statements.enumerated() { notes[index] = statement.changes.first?.table.name }
         }
+        let outcome = SchemaRunOutcome()
         return schemaReview(
-            of: statements, notes: notes, in: alteration.edited.tables.first?.catalog, onApplied: onApplied
+            of: statements, notes: notes, in: alteration.edited.tables.first?.catalog, outcome: outcome, onApplied: onApplied
         ) { [weak self] in
-            await self?.apply(alteration, authorization: $0)
+            await self?.apply(alteration, authorization: $0, outcome: outcome)
         }
     }
 
@@ -3113,12 +3114,13 @@ public final class WorkspaceViewModel {
     /// the connection it was opened on: the approval given in it is worth
     /// nothing on another one.
     private func schemaReview(
-        of statements: [PlannedStatement], notes: [Int: String], in database: String?, onApplied: @escaping @MainActor () -> Void,
-        apply: @escaping ReviewChangesSheetModel.Run
+        of statements: [PlannedStatement], notes: [Int: String], in database: String?, outcome: SchemaRunOutcome,
+        onApplied: @escaping @MainActor () -> Void, apply: @escaping ReviewChangesSheetModel.Run
     ) -> ReviewChangesSheetModel? {
         guard let session, !statements.isEmpty else { return nil }
         return ReviewChangesSheetModel(
-            statements: statements, notes: notes, changesSchema: true, session: session.requiring(database: database)
+            statements: statements, notes: notes, changesSchema: true, session: session.requiring(database: database),
+            keepsPart: { outcome.isPartial }
         ) { [weak self] authorization in
             guard self?.session?.id == session.id else { return L("No connection") }
             if let error = await apply(authorization) { return error }
@@ -3151,12 +3153,13 @@ public final class WorkspaceViewModel {
  /// runs the same analyzer rules Insight Panel uses against a
     /// hypothetical graph with `edited`'s columns/indexes/foreign keys, before
     /// any DDL runs. Empty when nothing is harvested yet — nothing to compare
-    /// the edit against.
-    public func migrationPreview(editing edited: TableDesign) async -> [Insight] {
+    /// the edit against. `oldName` is the name of the table before the edit,
+    /// when that is another one.
+    public func migrationPreview(editing edited: TableDesign, renamedFrom oldName: String? = nil) async -> [Insight] {
         guard intelligenceEntitled, let session, let graph = await latestGraph() else { return [] }
         let dialect = session.config.driver
         return await Task.detached(priority: .userInitiated) {
-            MigrationPreviewAnalyzer.preview(current: graph, editing: edited, dialect: dialect)
+            MigrationPreviewAnalyzer.preview(current: graph, editing: edited, renamedFrom: oldName, dialect: dialect)
         }.value
     }
 
@@ -3189,7 +3192,9 @@ public final class WorkspaceViewModel {
         )
     }
 
-    private func apply(_ alteration: TableAlteration, authorization: WriteAuthorization?) async -> String? {
+    private func apply(
+        _ alteration: TableAlteration, authorization: WriteAuthorization?, outcome: SchemaRunOutcome? = nil
+    ) async -> String? {
         guard let session else { return L("No connection") }
         let catalog = alteration.edited.tables.first?.catalog
         do {
@@ -3205,6 +3210,7 @@ public final class WorkspaceViewModel {
             // Some statements stay applied on an engine that commits each
             // schema change, so the sidebar is out of date here too.
             if let partial = error as? PartialApplyError {
+                outcome?.isPartial = true
                 let planned = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
                 followRenames(among: planned.prefix(partial.applied.count).flatMap(\.changes), in: catalog)
                 if !partial.restoring.isEmpty {
@@ -3212,7 +3218,7 @@ public final class WorkspaceViewModel {
                 }
                 refreshSchema(harvestReason: .ownDDL)
             }
-            return writeFailureMessage(error, namingTheRest: alteration.edited.tables.count > 1)
+            return writeFailureMessage(error, namingTheRest: true)
         }
     }
 
@@ -3234,10 +3240,15 @@ public final class WorkspaceViewModel {
                 let renamed: WorkspaceTab
                 switch tab {
                 case .table(let state) where state.object.ref == old:
+                    // Edits staged after the review was opened name the old
+                    // table, and stay to be read or discarded.
+                    guard state.pendingCount == 0, !state.isApplying else { continue }
                     state.buffer.cancel()
-                    let grid = TableTabState(object: object)
-                    grid.filterClause = state.filterClause
-                    renamed = .table(grid)
+                    let names = [table, TableRef(database: table.database, name: name)]
+                    renamed = .table(TableTabState(
+                        following: state, as: object,
+                        sortColumn: state.sortColumn.flatMap { Self.name(of: $0, in: names, after: changes) }
+                    ))
                 case .diagram(let state):
                     guard case .table(let subject) = state.subject, subject.ref == old else { continue }
                     renamed = tab
@@ -3258,6 +3269,22 @@ public final class WorkspaceViewModel {
                 }
             }
         }
+    }
+
+    /// What `column` of the table with one of `names` is called after
+    /// `changes`, nil once it is gone. A table changes its columns only once
+    /// in a run, so the first change that names it decides, also when two
+    /// columns swap their names.
+    private static func name(of column: String, in names: [TableRef], after changes: [SchemaChange]) -> String? {
+        for change in changes where names.contains(change.table) {
+            switch change {
+            case .renameColumn(_, let from, let to) where from == column: return to
+            case .alterColumn(_, let from, let to) where from.name == column: return to.name
+            case .dropColumn(_, let dropped) where dropped.name == column: return nil
+            default: break
+            }
+        }
+        return column
     }
 
  /// The CREATE DDL for an object, or nil if the driver can't produce
@@ -4034,12 +4061,14 @@ public final class WorkspaceViewModel {
     }
 
     /// One review for all of `drafts`. The first is the designer it was
-    /// opened from, which closes itself; the others are closed here.
+    /// opened from, which closes itself; the others are closed here, except
+    /// those edited in a window of their own while the review was open.
     func review(_ drafts: [TableDesignDraft], onApplied: @escaping @MainActor () -> Void) -> ReviewChangesSheetModel? {
         guard let together = alteration(of: drafts) else { return nil }
+        let reviewed = drafts.map(\.design)
         return review(together) { [weak self] in
             guard let self else { return }
-            for draft in drafts.dropFirst() {
+            for (draft, design) in zip(drafts, reviewed).dropFirst() where draft.design == design {
                 let id = draft === newTableDraft ? WorkspaceTab.tool(.newTable).id : WorkspaceTab.alterTable(draft).id
                 if detachedTabIDs.contains(id) { closeDetachedTab(id) } else { closeTab(id: id) }
             }
@@ -5983,4 +6012,11 @@ public struct DataSourceBatchOutcome: Sendable, Equatable {
 
 extension Notification.Name {
     public static let berryDBOpenSQLFile = Notification.Name("BerryDBOpenSQLFile")
+}
+
+/// What a run of schema statements left behind, for the sheet that shows them.
+@MainActor
+private final class SchemaRunOutcome {
+    /// A statement failed and those before it stay applied.
+    var isPartial = false
 }
