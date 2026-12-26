@@ -100,7 +100,8 @@ struct CrashDetails: Equatable, Sendable {
     ) -> Set<String> {
         // dyld itself is not in its own list of images.
         var names: Set<String> = ["dyld"]
-        for image in images {
+        // The Data volume holds the home folders, and appears below /System too.
+        for image in images where !image.hasPrefix("/System/Volumes/Data/") {
             let isKnown = image.hasPrefix("/System/") || image.hasPrefix("/usr/lib/") || image.hasPrefix(app + "/")
             if isKnown { names.insert(fileName(image)) }
         }

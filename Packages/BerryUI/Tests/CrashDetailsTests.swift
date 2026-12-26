@@ -126,7 +126,7 @@ struct CrashDetailsTests {
         let images = [
             "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit", "/usr/lib/libobjc.A.dylib",
             "/Users/minh/BerryDB.app/Contents/MacOS/BerryDB", "/Users/minh/libminh.dylib", "/usr/local/lib/libacme.dylib",
-            "/Users/minh/BerryDB.app.old/Contents/MacOS/Old",
+            "/Users/minh/BerryDB.app.old/Contents/MacOS/Old", "/System/Volumes/Data/Users/minh/libhome.dylib",
         ]
         let names = CrashDetails.knownBinaries(images: images, app: "/Users/minh/BerryDB.app")
         #expect(names == ["dyld", "AppKit", "libobjc.A.dylib", "BerryDB"])
