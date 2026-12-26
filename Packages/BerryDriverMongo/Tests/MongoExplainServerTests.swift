@@ -123,7 +123,7 @@ struct MongoExplainServerTests {
 
     @Test(arguments: TestServer.mongoFamily) func theServerSaysWhyAnAccountMayNotExplain(server: TestServer) async throws {
         try await withOrders(1, on: server) { name, _, client in
-            let user = "berry_explain_" + UUID().uuidString.prefix(8), database = server.database ?? "admin"
+            let user = "berry_explain_\(UUID().uuidString.prefix(8))", database = server.database ?? "admin"
             _ = try await client.runCommand(.object([
                 ("createUser", .string(user)), ("pwd", .string(server.password)), ("roles", .array([])),
             ]), database: "admin")

@@ -116,9 +116,7 @@ struct StatementListView: View {
                 Text(StatementListText.summary(listing, hidden: model.hiddenCount)).lineLimit(1).truncationMode(.tail)
                 if model.hasMore { Button(L("Read More")) { model.readMore() }.buttonStyle(.link).disabled(model.state == .loading) }
                 Spacer()
-                Text(([listing.since.map(StatementListText.since)].compactMap(\.self) + [L("Read at \(ProcessListText.time(listing.readAt))")])
-                    .joined(separator: " · "))
-                    .lineLimit(1)
+                Text(times(of: listing)).lineLimit(1)
             } else {
                 Spacer()
             }
@@ -127,6 +125,12 @@ struct StatementListView: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .padding(10)
+    }
+
+    private func times(of listing: StatementListing) -> String {
+        let readAt = L("Read at \(ProcessListText.time(listing.readAt))")
+        guard let since = listing.since else { return readAt }
+        return StatementListText.since(since) + " · " + readAt
     }
 
     // MARK: The list

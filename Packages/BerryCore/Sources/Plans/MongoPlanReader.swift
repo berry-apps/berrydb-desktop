@@ -8,7 +8,7 @@ import BerryDriverKit
 /// cluster of 9.0.9.
 enum MongoPlanReader {
     static func read(_ plan: RawPlan) -> PlanReading {
-        do {
+        do throws(PlanReadFailure) {
             let tree = try MongoPlanTree(OrderedJSON(plan))
             guard !tree.steps.isEmpty else { return .noSteps }
             let isMeasured = tree.steps.contains { $0.measured != nil }
