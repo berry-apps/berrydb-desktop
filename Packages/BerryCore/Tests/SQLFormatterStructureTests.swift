@@ -122,6 +122,75 @@ struct SQLFormatterStructureTests {
             == "SELECT 1;\n\nSELECT 2;\nSELECT 3;\n\n-- note\nSELECT 4")
     }
 
+    // MARK: - Scripts
+
+    /// T-SQL is written without `;`, so its line breaks and what the lines
+    /// begin with are all that shows where a statement starts and which block
+    /// it is in.
+    @Test func statementsWithoutASemicolonKeepTheirLines() {
+        let script = """
+        declare @a int
+        set @a=1
+        if @a = 1
+        begin
+            select a, b from t where a=1
+
+            -- why
+            print @a
+            set @a = 2;
+            exec p @a
+        end
+        else
+        \tprint 'x'
+        select 1 print 2
+        """
+        let expected = """
+        declare @a int
+        SET @a = 1
+        if @a = 1
+        begin
+            SELECT a,
+                b
+            FROM t
+            WHERE a = 1
+
+            -- why
+            print @a
+            SET @a = 2;
+            exec p @a
+        end
+        ELSE
+        \tprint 'x'
+        SELECT 1
+        print 2
+        """
+        #expect(formatted(script, driver: .sqlserver) == expected)
+        #expect(formatted(expected, driver: .sqlserver) == expected)
+        // Outside a block, a `;` parts two statements well enough.
+        #expect(formatted("if @a = 1\n    set @a=2;\n  select 1", driver: .sqlserver) == "if @a = 1\n    SET @a = 2;\nSELECT 1")
+        let oneLine = "DECLARE @a int SET @a = 1 PRINT @a"
+        #expect(formatted(oneLine, driver: .sqlserver) == oneLine)
+    }
+
+    @Test(arguments: ["//", "$$"])
+    func routinesBetweenDelimitersKeepTheirLines(mark: String) {
+        func script(_ last: String) -> String {
+            """
+            delimiter \(mark)
+            create procedure a() begin
+              select  1;
+              end\(mark)
+
+            create procedure b() begin select  2; end \(mark)
+            DROP procedure if EXISTS c \(mark)
+            create procedure c() begin select  3; end \(mark)
+            delimiter ;
+            \(last)
+            """
+        }
+        #expect(SQLFormatter.format(script("select  4"), driver: .mysql) == .formatted(script("SELECT 4"), leaving: .routine))
+    }
+
     // MARK: - What is left as it is
 
     @Test(arguments: [

@@ -6,6 +6,14 @@ struct SQLFormatterLayout {
     private let source: SQLFormatterText
     private let words: SQLFormatterWords
     private let style: SQLFormatter.Style
+    private let isTransactSQL: Bool
+    /// The first token of each statement.
+    private let starts: Set<Int>
+    /// Those that stay on a line of their own though no `;` stands before
+    /// them.
+    private var ownLines: Set<Int> = []
+    /// For each token, what the lines of its statement begin with.
+    private var margins: [String]
     /// Gaps on either side of a client command, which has its line to itself.
     private var aroundCommands: Set<Int> = []
     private var insideCommands: Set<Int> = []
@@ -22,9 +30,19 @@ struct SQLFormatterLayout {
 
     private enum Keeping { case nothing, first, following }
 
-    init(_ source: SQLFormatterText, driver: DriverID?, style: SQLFormatter.Style, kept: [ClosedRange<Int>]) {
+    /// - Parameters:
+    ///   - starts: the first token of each statement.
+    ///   - kept: the tokens of the statements that stay as they are written.
+    init(
+        _ source: SQLFormatterText, driver: DriverID?, style: SQLFormatter.Style, starts: [Int], kept: [ClosedRange<Int>]
+    ) {
         self.source = source
         self.style = style
+        isTransactSQL = driver == .sqlserver
+        var first = Set(starts)
+        if driver == .sqlserver { first.formUnion(source.transactSQLStarts) }
+        self.starts = first
+        margins = Array(repeating: "", count: source.pieces.count)
         keeping = Array(repeating: .nothing, count: source.gaps.count)
         for tokens in kept {
             for index in tokens { keeping[index] = index == tokens.lowerBound ? .first : .following }
@@ -84,17 +102,26 @@ struct SQLFormatterLayout {
 
     private func isBetweenStatements(_ index: Int) -> Bool {
         guard let left = source.piece(index - 1), index < source.pieces.count else { return true }
-        return aroundCommands.contains(index) || left.isPunctuation(";")
+        return aroundCommands.contains(index) || left.isPunctuation(";") || ownLines.contains(index)
     }
 
     private func newLine(before index: Int) -> String {
         guard depths.indices.contains(index) else { return "\n" }
-        return "\n" + String(repeating: " ", count: style.indent * (breaks[index] ?? depths[index]))
+        return "\n" + margins[index] + String(repeating: " ", count: style.indent * (breaks[index] ?? depths[index]))
+    }
+
+    /// What the last line of `space` begins with.
+    private static func margin(of space: Substring.UnicodeScalarView) -> String {
+        guard let lineBreak = space.lastIndex(where: SQLFormatterText.Gap.isLineBreak) else { return "" }
+        return String(Substring(space[space.index(after: lineBreak)...]))
     }
 
     /// A comment stays at the end of its line, or on a line of its own.
     private func spaceBeforeComment(_ gap: SQLFormatterText.Gap, before index: Int) -> String {
         if index == 0 || gap.leading.isEmpty { return "" }
+        if isTransactSQL, ownLines.contains(index), gap.leading.contains(where: SQLFormatterText.Gap.isLineBreak) {
+            return "\n" + Self.margin(of: gap.leading)
+        }
         return gap.leading.contains(where: SQLFormatterText.Gap.isLineBreak) ? newLine(before: index) : " "
     }
 
@@ -164,14 +191,60 @@ struct SQLFormatterLayout {
         var hasColumns = false
     }
 
+    /// The blocks of T-SQL that are open, and where the lines of the
+    /// statement begin.
+    private struct Script {
+        var blocks = 0
+        var margin = ""
+    }
+
+    /// Places the first token of a statement. Behind the `//` of a MySQL
+    /// script and in T-SQL, where few write a `;`, a line break is all that
+    /// parts it from the one before, so it stays. T-SQL is indented by hand
+    /// to show what belongs to an `IF` or a block, so there the statement
+    /// also keeps what its first line begins with. Behind a query, which is
+    /// laid out over several lines, it gets a line in any case.
+    private mutating func startStatement(_ index: Int, isParted: Bool, followsQuery: Bool, in script: inout Script) {
+        if aroundCommands.contains(index) { script.blocks = 0 }
+        let gap = source.gaps[index]
+        let isFree = isParted && script.blocks == 0
+        if isFree {
+            script.margin = ""
+        } else if index > 0, gap.startsLine {
+            breaks[index] = 0
+            ownLines.insert(index)
+            if isTransactSQL { script.margin = Self.margin(of: gap.core.isEmpty ? gap.leading : gap.trailing) }
+        } else if isTransactSQL, followsQuery {
+            breaks[index] = 0
+        }
+        guard isTransactSQL, source.pieces[index].word == "BEGIN" else { return }
+        let isBlock = !["TRAN", "TRANSACTION", "DISTRIBUTED", "DIALOG", "CONVERSATION"].contains(source.piece(index + 1)?.word)
+        if isBlock { script.blocks += 1 }
+    }
+
+    /// Whether the word is the `ELSE` of an `IF` or the `END` of a block, on
+    /// a line of its own. Neither starts a statement for the lexer.
+    private func partsTransactSQL(_ index: Int, in frames: [Frame]) -> Bool {
+        guard isTransactSQL, frames.count == 1, source.pieces[index].depth == 0, source.gaps[index].startsLine else { return false }
+        return ["ELSE", "END"].contains(source.pieces[index].word)
+    }
+
     private mutating func readStructure() {
         var frames = [Frame(kind: .plain, depth: 0)]
         var statement = Statement()
+        var script = Script()
         for index in source.pieces.indices {
             let piece = source.pieces[index]
-            if aroundCommands.contains(index) || (piece.depth == 0 && source.piece(index - 1)?.isPunctuation(";") == true) {
+            let isParted = aroundCommands.contains(index)
+                || (piece.depth == 0 && source.piece(index - 1)?.isPunctuation(";") == true)
+            if isParted || starts.contains(index) || partsTransactSQL(index, in: frames) {
+                startStatement(index, isParted: isParted, followsQuery: frames[0].kind == .query, in: &script)
                 frames = [Frame(kind: .plain, depth: 0)]
                 statement = Statement()
+            }
+            margins[index] = script.margin
+            if isTransactSQL, frames.count == 1, piece.word == "END", source.piece(index + 1)?.word != "CONVERSATION" {
+                script.blocks = max(0, script.blocks - 1)
             }
             var frame: Frame {
                 get { frames[frames.count - 1] }

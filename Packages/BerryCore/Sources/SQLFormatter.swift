@@ -83,8 +83,9 @@ public enum SQLFormatter {
 
         let whole = sql.startIndex..<sql.endIndex
         let (ranges, areWhole) = statements(in: source, of: sql, driver: driver)
+        let starts = ranges.map(\.lowerBound)
         var left = statementsToLeave(in: source, ranges: ranges, areWhole: areWhole)
-        var layout = SQLFormatterLayout(source, driver: driver, style: style, kept: left.map(\.tokens))
+        var layout = SQLFormatterLayout(source, driver: driver, style: style, starts: starts, kept: left.map(\.tokens))
         func isSafe() -> Bool { readsTheSame(sql, apply(layout.edits(within: whole), to: sql, within: whole), driver: driver) }
         if isOutOfTime() { return .unchanged(.timeLimit) }
         if !isSafe() {
@@ -107,7 +108,7 @@ public enum SQLFormatter {
                     left.append(Left(tokens: tokens, reason: .meaningWouldChange))
                 }
             }
-            layout = SQLFormatterLayout(source, driver: driver, style: style, kept: left.map(\.tokens))
+            layout = SQLFormatterLayout(source, driver: driver, style: style, starts: starts, kept: left.map(\.tokens))
             guard isSafe() else { return .unchanged(.meaningWouldChange) }
         }
 
@@ -166,7 +167,8 @@ public enum SQLFormatter {
             guard let range = Range(statement.range, in: sql) else { continue }
             while next < pieces.count, pieces[next].range.lowerBound < range.lowerBound { next += 1 }
             let first = next
-            while next < pieces.count, pieces[next].range.upperBound <= range.upperBound { next += 1 }
+            // For MySQL the `$$` of a script is part of the word in `END$$`.
+            while next < pieces.count, pieces[next].range.lowerBound < range.upperBound { next += 1 }
             if first < next { ranges.append(first...(next - 1)) }
         }
         return (ranges, true)
@@ -289,6 +291,9 @@ struct SQLFormatterText {
     let pieces: [Piece]
     /// `gaps[i]` stands before `pieces[i]`; the last one ends the text.
     let gaps: [Gap]
+    /// The pieces that start a statement with no `;` before it, where SQL
+    /// Server reads the text.
+    let transactSQLStarts: [Int]
     /// What rules out any layout of the text.
     let refusal: SQLFormatter.Refusal?
 
@@ -320,6 +325,13 @@ struct SQLFormatterText {
         gaps.append(Gap(scalars[position...]))
         self.pieces = pieces
         self.gaps = gaps
+        var starts: [Int] = []
+        var count = 0
+        for statement in lexed.statements {
+            for boundary in statement.transactSQLBoundaries { starts.append(count + boundary) }
+            count += statement.tokens.count
+        }
+        transactSQLStarts = starts
         if lexed.hazards.contains(.unterminated) {
             refusal = .unterminated
         } else if pieces.contains(where: { $0.kind == .punctuation("\\") }) {
