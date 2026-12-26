@@ -44,6 +44,9 @@ public struct ConnectionSheet: View {
     @State private var environment: EnvironmentDraft
     @State private var confirmation: WriteConfirmation?
     @State private var isReadOnly: Bool
+    @State private var asksForOwner: Bool
+    /// The connection is being saved, which can wait for the owner of the Mac.
+    @State private var isSaving = false
     @State private var question: ProtectionQuestion?
     /// The last test was the one the Production label offers.
     @State private var testedCertificate = false
@@ -101,14 +104,17 @@ public struct ConnectionSheet: View {
     private let existing: ConnectionProfile?
     private let availableDrivers: [DriverID]
     private let onTest: (ConnectionConfig) async -> ConnectionTestReport
-    private let onSave: (ConnectionProfile, ConnectionSecrets) -> Void
+    private let onSave: @MainActor (ConnectionProfile, ConnectionSecrets) async -> Bool
 
-    /// - Parameter tab: the tab to begin on.
+    /// - Parameters:
+    ///   - onSave: false when the connection was not saved, for which the
+    ///     sheet stays open with what was entered.
+    ///   - tab: the tab to begin on.
     init(
         profile: ConnectionProfile? = nil,
         availableDrivers: [DriverID],
         onTest: @escaping (ConnectionConfig) async -> ConnectionTestReport,
-        onSave: @escaping (ConnectionProfile, ConnectionSecrets) -> Void,
+        onSave: @escaping @MainActor (ConnectionProfile, ConnectionSecrets) async -> Bool,
         tab: ConfigTab = .general
     ) {
         _configTab = State(initialValue: tab)
@@ -128,6 +134,7 @@ public struct ConnectionSheet: View {
         _groupName = State(initialValue: profile?.groupName ?? "")
         _confirmation = State(initialValue: profile?.protection.chosenConfirmation)
         _isReadOnly = State(initialValue: profile?.isReadOnly ?? false)
+        _asksForOwner = State(initialValue: profile?.asksForOwner ?? false)
         _environment = State(initialValue: EnvironmentDraft(profile?.environment))
         _historyEnabled = State(initialValue: profile?.historyEnabled ?? true)
         _filePath = State(initialValue: profile?.filePath ?? "")
@@ -522,7 +529,8 @@ public struct ConnectionSheet: View {
                 case .advanced:
                     Form {
                         ConnectionProtectionSection(
-                            environment: $environment, confirmation: $confirmation, isReadOnly: $isReadOnly, driver: driverID
+                            environment: $environment, confirmation: $confirmation, isReadOnly: $isReadOnly,
+                            asksForOwner: $asksForOwner, driver: driverID
                         ) { certificateCheck }
                         Section(L("Behavior")) {
                             Toggle(L("Log queries to history"), isOn: $historyEnabled)
@@ -635,13 +643,14 @@ public struct ConnectionSheet: View {
                 Spacer()
                 Button(L("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(isSaving)
                 Button(existing == nil ? L("Save Connection") : L("Update")) {
                     let profile = builtProfile()
                     question = ProtectionQuestion(saved: existing, changed: profile)
                     if question == nil { save(profile) }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!isValid)
+                .disabled(!isValid || isSaving)
             }
             .padding(12)
         }
@@ -971,6 +980,7 @@ public struct ConnectionSheet: View {
         profile.environment = environment.label
         profile.writeConfirmation = confirmation?.rawValue
         profile.isReadOnly = isReadOnly
+        profile.asksForOwner = asksForOwner
         profile.historyEnabled = historyEnabled
         profile.filePath = isFileBased ? filePath : nil
         // A combined "host:port" pasted into Host (e.g. copied from a
@@ -1051,8 +1061,13 @@ public struct ConnectionSheet: View {
     }
 
     private func save(_ profile: ConnectionProfile) {
-        onSave(profile, typedSecrets(for: profile))
-        dismiss()
+        let secrets = typedSecrets(for: profile)
+        isSaving = true
+        Task {
+            let isSaved = await onSave(profile, secrets)
+            isSaving = false
+            if isSaved { dismiss() }
+        }
     }
 
     /// A production server should prove who it is. The offer changes the TLS

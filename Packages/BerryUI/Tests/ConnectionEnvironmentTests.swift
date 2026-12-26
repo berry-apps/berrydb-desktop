@@ -200,7 +200,7 @@ struct ConnectionEnvironmentPictures {
         profile.environment = label
         return ConnectionSheet(
             profile: profile, availableDrivers: [.postgres], onTest: { _ in ConnectionTestReport(steps: [], errorMessage: nil) },
-            onSave: { _, _ in }, tab: .advanced
+            onSave: { _, _ in true }, tab: .advanced
         )
     }
 

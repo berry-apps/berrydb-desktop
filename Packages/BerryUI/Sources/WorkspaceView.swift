@@ -327,9 +327,7 @@ public struct WorkspaceView: View {
                 availableDrivers: (DriverRegistry.registered + DataSourceRegistry.registered + KeyValueRegistry.registered)
                     .sorted { $0.rawValue < $1.rawValue },
                 onTest: { config in await viewModel.testConnection(config) },
-                onSave: { profile, secrets in
-                    viewModel.save(profile: profile, secrets: secrets)
-                },
+                onSave: { profile, secrets in await viewModel.saveEdited(profile: profile, secrets: secrets) },
                 tab: target.tab
             )
         }

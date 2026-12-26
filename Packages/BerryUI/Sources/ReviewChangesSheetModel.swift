@@ -108,11 +108,14 @@ final class ReviewChangesSheetModel: Identifiable {
         isCommitting = true
         error = nil
         return Task {
+            let shown = level
             if let authorization = await authorize() {
                 error = await run(authorization)
                 authorization.finish()
             } else {
-                error = L("Not approved. Check what is asked and commit again.")
+                // With the same question, macOS did not confirm the owner.
+                error = level == shown
+                    ? L("Not confirmed. Nothing was changed.") : L("Not approved. Check what is asked and commit again.")
             }
             isCommitting = false
         }

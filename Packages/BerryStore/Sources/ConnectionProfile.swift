@@ -19,6 +19,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     public var writeConfirmation: String?
     /// See `ConnectionProtection.isReadOnly`.
     public var isReadOnly = false
+    /// See `ConnectionProtection.asksForOwner`.
+    public var asksForOwner = false
     public var sortOrder: Int
 
     // SQLite
@@ -183,7 +185,7 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     public var protection: ConnectionProtection {
         ConnectionProtection(
             label: environment, confirmation: writeConfirmation.map { WriteConfirmation(rawValue: $0) ?? .everyWrite },
-            isReadOnly: isReadOnly
+            isReadOnly: isReadOnly, asksForOwner: asksForOwner
         )
     }
 

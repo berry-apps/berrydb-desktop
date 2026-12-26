@@ -1229,6 +1229,12 @@ public final class BerryStore: Sendable {
                 t.add(column: "rowLimit", .integer)
             }
         }
+        migrator.registerMigration("v130-connection-asks-for-owner") { db in
+            // Off, so no connection asks more than before.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "asksForOwner", .boolean).notNull().defaults(to: false)
+            }
+        }
         return migrator
     }
 

@@ -33,6 +33,22 @@ private final class RoutingGate: AIApprovalGate {
     }
 }
 
+/// Stands in for macOS and its question for the owner of the Mac.
+private final class OwnerAnswer: OwnerCheck, @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked: [OwnerQuestion] = []
+    private let isConfirmed: Bool
+
+    init(isConfirmed: Bool) { self.isConfirmed = isConfirmed }
+
+    var questions: [OwnerQuestion] { lock.withLock { asked } }
+
+    func confirms(_ question: OwnerQuestion) async -> Bool {
+        lock.withLock { asked.append(question) }
+        return isConfirmed
+    }
+}
+
 /// Records each statement and the path it took, and answers it with one
 /// row. Serves as a session's own connection and as its read-only one.
 private actor RecordingConnection: ReadOnlyExecuting {
@@ -505,6 +521,27 @@ struct QueryToolExecutorReadOnlyRoutingTests {
         await waitUntil { healthy.handedBack.count == 1 && refusing.handedBack.count == 1 }
         #expect(healthy.handedBack == [false])
         #expect(refusing.handedBack == [true])
+    }
+
+    /// The card approves the statement, and macOS confirms who approved it.
+    @Test(arguments: [true, false])
+    func aWriteNeedsItsCardAndTheOwnerOfTheMac(isConfirmed: Bool) async {
+        let main = RecordingConnection()
+        let session = Session(
+            id: UUID(), profileID: nil, protection: ConnectionProtection(asksForOwner: true),
+            config: ConnectionConfig(driver: .sqlite, name: "scripted"), connection: main,
+            capabilities: Capabilities(), dialect: SQLiteDialect(),
+            driverDisplayName: "Scripted", tunnel: nil, recordHistory: false
+        )
+        let gate = RoutingGate(approves: true), owner = OwnerAnswer(isConfirmed: isConfirmed)
+        let tools = executor(session, gate: gate, routing: nil)
+        _ = await OwnerAuthentication.$standIn.withValue(owner) {
+            await runSQL(tools, "DELETE FROM t WHERE id = 1")
+        }
+        #expect(gate.cards == ["DELETE FROM t WHERE id = 1"])
+        #expect(owner.questions == [OwnerQuestion(connectionName: "scripted", action: .deleteData)])
+        let sent = await main.onSessionPath
+        #expect(sent.contains("DELETE FROM t WHERE id = 1") == isConfirmed)
     }
 
     /// An approval could not make a write run there, so nobody is asked and

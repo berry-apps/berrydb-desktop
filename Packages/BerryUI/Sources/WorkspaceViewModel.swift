@@ -1121,7 +1121,33 @@ public final class WorkspaceViewModel {
 
  // MARK: - Profile CRUD
 
+    /// Saves what the connection editor holds. Taking the check of the owner
+    /// away needs that check itself. False when macOS did not confirm, and
+    /// nothing is saved then.
+    func saveEdited(profile: ConnectionProfile, secrets: ConnectionSecrets) async -> Bool {
+        var mayTurnOff = false
+        if let saved = savedProfile(id: profile.id), saved.asksForOwner, !profile.asksForOwner {
+            // By the name the connection had, which is the one it is known by.
+            guard await OwnerAuthentication.confirms(OwnerQuestion(connectionName: saved.name, action: .turnOff)) else { return false }
+            mayTurnOff = true
+        }
+        save(profile: profile, secrets: secrets, mayTurnOffOwnerCheck: mayTurnOff)
+        return true
+    }
+
+    /// As it is stored now, since another window can have saved it.
+    private func savedProfile(id: UUID) -> ConnectionProfile? {
+        let stored = (try? store?.allProfiles()) ?? profiles
+        return stored.first { $0.id == id }
+    }
+
     public func save(profile: ConnectionProfile, secrets: ConnectionSecrets) {
+        save(profile: profile, secrets: secrets, mayTurnOffOwnerCheck: false)
+    }
+
+    private func save(profile edited: ConnectionProfile, secrets: ConnectionSecrets, mayTurnOffOwnerCheck: Bool) {
+        var profile = edited
+        if !mayTurnOffOwnerCheck, savedProfile(id: edited.id)?.asksForOwner == true { profile.asksForOwner = true }
         do {
             try store?.save(profile)
  // Single Keychain write point — only freshly typed secrets

@@ -25,6 +25,7 @@ struct BerryDBApp: App {
         DataDirectoryLaunch.migrate()
         BerryDBAppComposition.registerDrivers()
         BerryDBAppComposition.installWritePrompter()
+        BerryDBAppComposition.installOwnerCheck()
     }
 
     var body: some Scene {
@@ -106,6 +107,12 @@ enum BerryDBAppComposition {
         install: (any WritePrompter) -> Void = { QueryService.writePrompter = $0 }
     ) {
         install(AlertWritePrompter())
+    }
+
+    /// Installs the check behind connections whose writes need Touch ID or
+    /// the password of the Mac. Without it those writes are refused.
+    static func installOwnerCheck(install: (any OwnerCheck) -> Void = { OwnerAuthentication.install($0) }) {
+        install(SystemOwnerCheck())
     }
 }
 

@@ -64,6 +64,17 @@ enum ProtectionQuestion: Equatable {
     static func losses(from saved: ConnectionProtection, to changed: ConnectionProtection) -> [String] {
         var losses: [String] = []
         if saved.isReadOnly, !changed.isReadOnly { losses.append(L("Statements that change data or structure can run again.")) }
+        if saved.asksForOwner, !changed.asksForOwner {
+            losses.append(L("Writes no longer need Touch ID or the password of this Mac."))
+            // What Production asked besides is listed below.
+            if !saved.isProduction {
+                switch changed.confirmation {
+                case .never: losses.append(L("Writes run without a question, also those that delete or drop something."))
+                case .destructive: losses.append(L("Writes run without a question. Only statements that delete or drop something still ask."))
+                case .everyWrite: break
+                }
+            }
+        }
         guard saved.isProduction, !changed.isProduction else { return losses }
         let writes: [String] = switch changed.confirmation {
         case .never: [L("Writes run without a question, also those that delete or drop something.")]
@@ -104,6 +115,7 @@ struct ConnectionProtectionSection<CertificateCheck: View>: View {
     @Binding var environment: EnvironmentDraft
     @Binding var confirmation: WriteConfirmation?
     @Binding var isReadOnly: Bool
+    @Binding var asksForOwner: Bool
     let driver: DriverID
     /// Offers to have the server prove who it is, and shows what came of it.
     /// Empty where there is nothing to offer.
@@ -138,16 +150,22 @@ struct ConnectionProtectionSection<CertificateCheck: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         Section(L("Confirmation")) {
-            // Production has one answer, shown and not offered. A level chosen
-            // before stays stored for when the label is taken away.
-            Picker(L("Ask before writing"), selection: isProduction ? .constant(.everyWrite) : $confirmation) {
-                if !isProduction { Text(L("Default")).tag(WriteConfirmation?.none) }
+            // Production has one answer, shown and not offered, and so has a
+            // connection that needs the owner of the Mac. A level chosen before
+            // stays stored for when that is taken away.
+            Picker(L("Ask before writing"), selection: isFixed ? .constant(.everyWrite) : $confirmation) {
+                if !isFixed { Text(L("Default")).tag(WriteConfirmation?.none) }
                 Text(L("Never")).tag(WriteConfirmation?.some(.never))
                 Text(L("Before destructive statements")).tag(WriteConfirmation?.some(.destructive))
                 Text(L("Before every write")).tag(WriteConfirmation?.some(.everyWrite))
             }
-            .disabled(isProduction)
+            .disabled(isFixed)
             Text(explanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle(L("Then require Touch ID or the password of this Mac"), isOn: $asksForOwner)
+            Text(L("Asks before every write. Once a write is confirmed, macOS asks for Touch ID, an Apple Watch or the password, once for a run of several. Reading never asks. Other apps that use this database are not affected."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -155,10 +173,12 @@ struct ConnectionProtectionSection<CertificateCheck: View>: View {
     }
 
     private var isProduction: Bool { environment.kind == .production }
+    private var isFixed: Bool { isProduction || asksForOwner }
 
     private var explanation: String {
         if isProduction { return L("A production connection always asks before every write.") }
-        return switch confirmation {
+        let shown: WriteConfirmation? = asksForOwner ? .everyWrite : confirmation
+        return switch shown {
         case nil: L("Asks before statements that delete or drop something, unless that warning is turned off for the whole app.")
         case .never: L("Statements you run start at once. Ending a session and dropping an account still ask, and the assistant still waits for your approval.")
         case .destructive: L("Asks before statements that delete or drop something, and once before each script, whatever is set for the whole app.")

@@ -62,11 +62,17 @@ public struct ConnectionProtection: Hashable, Sendable {
     /// Nothing that changes something is sent, whoever asks and whatever was
     /// approved.
     public var isReadOnly: Bool
+    /// A write that was confirmed also needs the owner of the Mac: Touch ID,
+    /// an Apple Watch or the password of the account.
+    public var asksForOwner: Bool
 
-    public init(label: EnvironmentLabel? = nil, confirmation: WriteConfirmation? = nil, isReadOnly: Bool = false) {
+    public init(
+        label: EnvironmentLabel? = nil, confirmation: WriteConfirmation? = nil, isReadOnly: Bool = false, asksForOwner: Bool = false
+    ) {
         self.label = label
         chosenConfirmation = confirmation
         self.isReadOnly = isReadOnly
+        self.asksForOwner = asksForOwner
     }
 
     public init(isProduction: Bool) {
@@ -75,8 +81,13 @@ public struct ConnectionProtection: Hashable, Sendable {
 
     public var isProduction: Bool { label == .production }
 
-    /// The level that counts. Production is never below the strictest one.
-    public var confirmation: WriteConfirmation { isProduction ? .everyWrite : chosenConfirmation ?? .destructive }
+    /// The level that counts. Production is never below the strictest one,
+    /// and neither is a connection whose writes need the owner: a write that
+    /// asks nothing would run without them.
+    public var confirmation: WriteConfirmation {
+        if isProduction || asksForOwner { return .everyWrite }
+        return chosenConfirmation ?? .destructive
+    }
 
     /// This protection after the saved connection changed to `saved` while it
     /// is open. What is stricter counts at once. What is looser waits for the
@@ -86,7 +97,8 @@ public struct ConnectionProtection: Hashable, Sendable {
         ConnectionProtection(
             label: isProduction ? label : saved.label,
             confirmation: Self.stricter(chosenConfirmation, saved.chosenConfirmation),
-            isReadOnly: isReadOnly || saved.isReadOnly
+            isReadOnly: isReadOnly || saved.isReadOnly,
+            asksForOwner: asksForOwner || saved.asksForOwner
         )
     }
 

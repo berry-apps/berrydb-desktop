@@ -463,6 +463,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         endpoint.environment = nil
         endpoint.writeConfirmation = nil
         endpoint.isReadOnly = false
+        endpoint.asksForOwner = false
         endpoint.sortOrder = 0
         endpoint.createdAt = .distantPast
         endpoint.historyEnabled = false

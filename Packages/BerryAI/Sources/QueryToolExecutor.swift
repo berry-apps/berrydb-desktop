@@ -1946,6 +1946,9 @@ public final class QueryToolExecutor: AIToolExecutor {
             runner = { connection.executeReadOnly($0, timeout: bound) }
         }
         let authorization = try await Self.authorizeAfterCard(sql, on: session, card: card)
+        // macOS can have asked for the owner of the Mac, which takes as long
+        // as they need.
+        guard lease.isValid else { throw CancellationError() }
         for try await event in QueryService.execute(sql, on: session, authorization: authorization, via: runner) {
             try Task.checkCancellation()
             guard lease.isValid else { throw CancellationError() }

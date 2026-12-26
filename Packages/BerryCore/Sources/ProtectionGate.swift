@@ -58,6 +58,7 @@ public struct ProtectionPolicy: Equatable, Sendable {
         environment == earlier.environment && protection.confirmation <= earlier.protection.confirmation
             && (earlier.asksBeforeSoftDeletions || !asksBeforeSoftDeletions)
             && (earlier.asksBeforeScripts || !asksBeforeScripts)
+            && (earlier.protection.asksForOwner || !protection.asksForOwner)
     }
 }
 
@@ -523,6 +524,9 @@ extension ProtectionGate {
             ? .confirm(reason) : .typedConfirm(objectName: target.confirmationName, reason: reason)
     }
 
+    /// Every question of the gate is asked here. Where the connection needs
+    /// the owner of the Mac, macOS asks for them last, once the request was
+    /// shown and confirmed.
     static func approves(_ prompt: WritePrompt, policy: ProtectionPolicy, presenter: (any WritePrompter)?) async -> Bool {
         if prompt.level == .safe { return true }
         if let name = prompt.expectedTypedName, name.isEmpty { return false }
@@ -531,8 +535,9 @@ extension ProtectionGate {
         case .declined:
             return false
         case .approved(let typed):
-            guard let expected = prompt.expectedTypedName else { return true }
-            return typed == expected
+            if let expected = prompt.expectedTypedName, typed != expected { return false }
+            guard policy.protection.asksForOwner else { return true }
+            return await OwnerAuthentication.confirms(OwnerQuestion(prompt))
         }
     }
 }

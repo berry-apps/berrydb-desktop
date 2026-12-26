@@ -314,7 +314,7 @@ struct MongoConnectionPictures {
                 mongoAuthDatabase: "admin"
             ),
             availableDrivers: [.mongodb],
-            onTest: { _ in ConnectionTestReport(steps: [], errorMessage: nil) }, onSave: { _, _ in }
+            onTest: { _ in ConnectionTestReport(steps: [], errorMessage: nil) }, onSave: { _, _ in true }
         )
         try await ViewSnapshot.write("mongo-editor", size: CGSize(width: 540, height: 900), sheet)
     }
