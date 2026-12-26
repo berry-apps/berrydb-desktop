@@ -109,6 +109,41 @@ struct DesignerReviewTests {
         }
     }
 
+    /// SQLite removes the column without a word, and then the trigger of the
+    /// other table stops every write there.
+    @Test func aTriggerThatOnlySetsARemovedColumnIsNamedFirst() async throws {
+        try await withWorkspace { workspace, session in
+            for sql in [
+                "CREATE TABLE log (x INT)", "CREATE TRIGGER g AFTER INSERT ON log BEGIN UPDATE t SET name = 'a'; END",
+            ] { for try await _ in session.connection.execute(sql) {} }
+            let table = try #require(workspace.objects.first { $0.name == "t" })
+            let original = try #require(await workspace.tableDesign(of: table))
+            var edited = original
+            edited.columns.removeAll { $0.name == "name" }
+
+            let alteration = workspace.alterReview(original: original, edited: edited)
+            #expect(alteration.blocked.isEmpty && !alteration.allowsApply(acknowledging: []))
+            #expect(alteration.allowsApply(acknowledging: ["name"]))
+            let uses = try #require(alteration.columnUses.first)
+            for (language, words) in [("en", "stop working"), ("vi", "sẽ lỗi")] {
+                let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+                let bundle = try #require(Bundle(path: path))
+                let notes = removedColumnNotes(uses, column: "name", bundle: bundle)
+                #expect(notes.count == 1 && notes[0].contains(words) && notes[0].contains("trigger g on log"))
+            }
+
+            let review = try #require(workspace.reviewAlteration(original: original, edited: edited) {})
+            #expect(review.warnings.contains { $0.contains("trigger g on log") })
+            review.typedName = review.expectedName ?? ""
+            await review.commit()?.value
+            #expect(review.error == nil)
+            #expect(try await columns(of: "t", on: session) == [.text("id")])
+            await #expect(throws: (any Error).self) {
+                for try await _ in session.connection.execute("INSERT INTO log VALUES (1)") {}
+            }
+        }
+    }
+
     /// The grid of the table goes on under the new name, unless it holds
     /// edits: those are written for the old one.
     @Test func theOpenGridFollowsARenamedTable() async throws {
