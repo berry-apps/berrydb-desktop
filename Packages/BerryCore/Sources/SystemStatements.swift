@@ -10,10 +10,10 @@ extension ListedStatementText {
     /// and the time of a COMMIT can matter. From 17 on PostgreSQL puts a
     /// placeholder for the name of a savepoint
     /// (https://www.postgresql.org/docs/17/release-17.html), so BerryDB's are
-    /// no longer told from others there. `sample` is a run of the statement
-    /// with its comments.
-    static func isSystem(_ text: String, sample: String? = nil, driver: DriverID) -> Bool {
-        if (sample ?? text).hasPrefix(ownComment) { return true }
+    /// no longer told from others there. The comment with which BerryDB names
+    /// its purpose on MySQL says nothing: the server counts statements that
+    /// differ only in comments as one and keeps one run of them.
+    static func isSystem(_ text: String, driver: DriverID) -> Bool {
         let read = SQLLexer.lex(text, driver: driver)
         let tokens = read.statements.flatMap(\.tokens)
         let words = tokens.map { $0.kind == .word ? $0.text(in: read.text).uppercased() : "" }
@@ -36,10 +36,6 @@ extension ListedStatementText {
         default: return false
         }
     }
-
-    /// How the comment begins with which a connection of BerryDB's own names
-    /// its purpose on MySQL (`OwnSessionRole.applicationName`).
-    private static let ownComment = "/* BerryDB "
 }
 
 /// The tables and functions that a query names.

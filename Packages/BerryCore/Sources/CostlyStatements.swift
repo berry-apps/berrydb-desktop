@@ -191,7 +191,7 @@ public struct CostlyStatementReader: Sendable {
             id: place, key: key, text: text, source: sample ?? (driver == .postgres ? listed : text),
             isSourceCut: row.number("is_sample_cut") == 1, database: row.text("db"), login: row.text("login"),
             runs: row.number("runs") ?? 0, total: row.number("seconds") ?? 0, average: row.number("average") ?? 0,
-            rows: row.number("row_total"), isSystem: ListedStatementText.isSystem(text, sample: sample, driver: driver)
+            rows: row.number("row_total"), isSystem: ListedStatementText.isSystem(text, driver: driver)
         )
     }
 

@@ -265,10 +265,10 @@ struct CostlyStatementsTests {
         #expect(!ListedStatementText.isSystem(text, driver: driver), "\(text)")
     }
 
-    /// MySQL leaves comments out of the text it groups by, not out of the
-    /// sample.
-    @Test(arguments: [(SideConnectionPurpose.metadata.applicationName, true), (SideConnectionPurpose.plan.readOnlyApplicationName, true), ("shop", false)])
-    func aStatementThatNamesItsPurposeIsBerryDBs(name: String, isSystem: Bool) async throws {
+    /// MySQL counts the runs of an application and of BerryDB as one
+    /// statement, and the sample can be BerryDB's.
+    @Test(arguments: [SideConnectionPurpose.metadata.applicationName, SideConnectionPurpose.plan.readOnlyApplicationName])
+    func aStatementOfAnApplicationIsShownAfterBerryDBRanItToo(name: String) async throws {
         let script = ScriptedRecord(
             .success([["state": .text("recording")]]), .success([["state": .text("recording")]]),
             .success([[
@@ -279,7 +279,7 @@ struct CostlyStatementsTests {
             Issue.record("no list")
             return
         }
-        #expect(listing.statements.map(\.isSystem) == [isSystem])
+        #expect(listing.statements.map(\.isSystem) == [false])
     }
 
     @Test(arguments: [
