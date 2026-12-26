@@ -17,6 +17,11 @@ struct DiagramLegend: View {
                 }
                 if symbol == .missingTable { Divider() }
             }
+            Divider()
+            Text(L("Drag from either end of a column to another column to make a foreign key."))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 260, alignment: .leading)
         }
         .font(.callout)
         .padding(12)

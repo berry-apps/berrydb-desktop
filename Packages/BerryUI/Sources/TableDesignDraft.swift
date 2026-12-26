@@ -17,6 +17,13 @@ public final class TableDesignDraft {
     var acknowledgedDrops: Set<String> = []
     /// Columns whose conversion was ticked, by the name they get.
     var acknowledgedConversions: Set<String> = []
+    /// Whether a diagram changed the design. Its edits are not lost with the
+    /// designer then.
+    var isHeldByDiagram = false
+
+    /// The same for as long as the draft is there, whatever the table is
+    /// called.
+    var id: UUID { original.id }
 
     init(_ original: TableDesign, createsTable: Bool = false) {
         self.original = original
@@ -31,6 +38,15 @@ public final class TableDesignDraft {
         acknowledgedDrops = []
         acknowledgedConversions = []
     }
+
+    /// Goes on from a later reading of the table. `design` has the edits on it.
+    func rebase(original: TableDesign, design: TableDesign) {
+        self.original = original
+        self.design = design
+    }
+
+    /// The design without rows that were added and left empty.
+    var planned: TableDesign { Self.withoutEmptyRows(design) }
 
     /// Whether something was entered. A row that was added and left empty is
     /// nothing to lose.

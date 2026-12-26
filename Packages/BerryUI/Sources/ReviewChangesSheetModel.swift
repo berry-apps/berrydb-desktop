@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import Foundation
@@ -28,6 +29,11 @@ final class ReviewChangesSheetModel: Identifiable {
     let warnings: [String]
     let session: Session
     let target: WriteTarget
+    /// What a file with the statements is called at first. Nil where they
+    /// make no sense outside the app.
+    let fileName: String?
+    /// What to do after a part was applied. Nil for the words of a designer.
+    let partialNote: String?
 
     /// What the gate asks for these statements.
     private(set) var level: DangerLevel
@@ -46,7 +52,7 @@ final class ReviewChangesSheetModel: Identifiable {
 
     init(
         statements: [PlannedStatement], notes: [Int: String] = [:], summary: String? = nil, explanation: String? = nil,
-        changesSchema: Bool = false, session: Session,
+        changesSchema: Bool = false, session: Session, fileName: String? = nil, partialNote: String? = nil,
         progress: @escaping @MainActor () -> ApplyProgress? = { nil },
         keepsPart: @escaping @MainActor () -> Bool = { false }, run: @escaping Run
     ) {
@@ -55,6 +61,8 @@ final class ReviewChangesSheetModel: Identifiable {
         self.summary = summary
         self.explanation = explanation
         self.session = session
+        self.fileName = fileName
+        self.partialNote = partialNote
         target = WriteTarget(session: session)
         level = QueryService.level(of: statements.map(\.sql), on: session)
         savedSoFar = progress
@@ -104,6 +112,21 @@ final class ReviewChangesSheetModel: Identifiable {
     /// The statements as a script.
     var script: String {
         statements.map { $0.sql.hasSuffix(";") ? $0.sql : $0.sql + ";" }.joined(separator: "\n")
+    }
+
+    /// Why the last attempt to write a file failed.
+    private(set) var fileError: String?
+
+    /// Writes the statements to a file, and runs nothing.
+    func save(chooseFile: @MainActor (String) -> URL? = { ExportPanel.chooseFile(named: $0, fileExtension: "sql") }) {
+        guard let fileName, let url = chooseFile(fileName) else { return }
+        do {
+            try Data((script + "\n").utf8).write(to: url, options: .atomic)
+            fileError = nil
+            NSAccessibility.announce(L("SQL file saved."))
+        } catch {
+            fileError = error.localizedDescription
+        }
     }
 
     /// Asks the gate and runs the statements it approved. `isCommitting` is

@@ -994,7 +994,7 @@ struct UnsavedWorkQuestionTests {
             #expect(alerts[0].buttons[0].title != alerts[1].buttons[0].title)
         }
         let items: [UnsavedWork.Item] = [
-            .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .document(in: "x"),
+            .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .plannedChanges(count: 2, in: "x"), .document(in: "x"),
             .cellText, .openTransaction, .runningBackup(of: "x"), .runningClient("psql", file: "x"), .runningScript(in: "x"),
         ] + [true, false].flatMap { isUndone -> [UnsavedWork.Item] in
             [.runningRestore(of: "x", isUndone: isUndone), .runningImport(of: "x", isUndone: isUndone)]

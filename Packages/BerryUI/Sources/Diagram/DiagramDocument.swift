@@ -10,6 +10,8 @@ struct DiagramStepBack {
     let expanded: Set<DiagramNodeID>
     /// What was still to be laid out then.
     let arrangement: DiagramArrangement?
+    /// Tells whether it was made before or after a planned schema edit.
+    var stamp: Int
 }
 
 /// Which tables are laid out again.
@@ -36,7 +38,7 @@ final class DiagramDocument {
     /// again from there.
     var isDeleted = false
     /// What was chosen since counts from these tables, in every window.
-    let subject: DiagramSubject?
+    private(set) var subject: DiagramSubject?
     private let save: Save?
 
     /// Where the tables are, with the last change of a person. Nil for a
@@ -106,6 +108,18 @@ final class DiagramDocument {
     /// Has another window lay out what this one cannot.
     func handOver(from tab: DiagramTabState) {
         tabs.first { $0 !== tab && $0.canLayOut }?.layOutAgain()
+    }
+
+    /// Tables that have another name now, or were only planned before, keep
+    /// their places. The steps to undo name the tables of before, so they go.
+    func follow(_ tables: [DiagramNodeID: TableRef], as subject: DiagramSubject) {
+        guard !tables.isEmpty else { return }
+        let ids = tables.mapValues { DiagramNodeID($0) }
+        board?.follow(ids)
+        expanded = Set(expanded.map { ids[$0] ?? $0 })
+        reading?.choice.follow(tables)
+        if self.subject != nil { self.subject = subject }
+        (done, undone) = ([], [])
     }
 
     // MARK: Writing

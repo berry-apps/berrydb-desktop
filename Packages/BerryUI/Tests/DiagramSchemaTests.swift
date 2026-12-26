@@ -1,0 +1,287 @@
+import BerryCredentials
+import BerryDiagram
+import BerryDriverKit
+import BerryDriverSQLite
+import BerryStore
+import Foundation
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// Changing the tables of a diagram, from a command to the statements and
+/// back to what the server has then.
+@MainActor
+@Suite("Changing tables on a diagram")
+struct DiagramSchemaTests {
+    @MainActor
+    private struct Shop {
+        let workspace: WorkspaceViewModel
+        let state: DiagramTabState
+        let session: Session
+
+        var edits: SchemaEdits { workspace.plannedSchema(in: state.subject.catalog) }
+
+        func perform(_ command: DiagramSchemaCommand) async { await workspace.plan(command, on: state)?.value }
+
+        func run(_ sql: String) async throws { for try await _ in session.connection.execute(sql) {} }
+
+        func columns(of table: String) async throws -> [BerryValue] {
+            var names: [BerryValue] = []
+            for try await event in session.connection.execute("SELECT name FROM pragma_table_info('\(table)') ORDER BY cid") {
+                if case .rows(let rows) = event { names += rows.map { $0[0] } }
+            }
+            return names
+        }
+    }
+
+    private static func id(_ name: String) -> DiagramNodeID { DiagramNodeID(TableRef(name: name)) }
+    private static let (customers, orders, notes) = (id("customers"), id("orders"), id("notes"))
+
+    /// A database with `orders`, which refers to `customers`, and `notes`,
+    /// with the diagram of all.
+    private func withShop(isReadOnly: Bool = false, _ body: (Shop) async throws -> Void) async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-diagram-edit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let database = folder.appendingPathComponent("data.sqlite").path
+        FileManager.default.createFile(atPath: database, contents: nil)
+        let setup = try await SQLiteDriver().connect(.sqlite(path: database))
+        for sql in [
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)",
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers (id))",
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)",
+        ] {
+            for try await _ in setup.execute(sql) {}
+        }
+        await setup.close()
+        let workspace = try WorkspaceViewModel(storePath: folder.appendingPathComponent("store.sqlite").path)
+        var profile = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: database)
+        profile.isReadOnly = isReadOnly
+        workspace.save(profile: profile, secrets: ConnectionSecrets())
+        await workspace.connect(profile: profile)
+        let session = try #require(workspace.session, "\(workspace.errorMessage ?? "no session")")
+        let table = try #require(workspace.objects.first { $0.name == "orders" })
+        workspace.openDiagram(.schema(table.database, name: "Shop", catalog: table.catalog))
+        guard case .diagram(let state)? = workspace.activeTab else { Issue.record("no diagram"); return }
+        try await waitUntil { state.reading != nil }
+        try #require(state.reading != nil)
+        try await body(Shop(workspace: workspace, state: state, session: session))
+        workspace.disconnect()
+    }
+
+    /// Plans another column for `orders` through its form.
+    private func planColumn(_ name: String, in shop: Shop) async throws {
+        await shop.perform(.addColumn(Self.orders))
+        guard case .column(let form)? = shop.state.schemaForm else { Issue.record("no form"); return }
+        form.column.name = name
+        form.save()
+        shop.state.schemaForm = nil
+    }
+
+    private func shownColumns(of table: DiagramNodeID, on state: DiagramTabState) -> [String] {
+        state.reading?.model.tables.first { $0.id == table }?.columns.map(\.name) ?? []
+    }
+
+    // MARK: To the server and back
+
+    @Test func aPlannedColumnIsSentFromTheReviewOnly() async throws {
+        try await withShop { shop in
+            try await planColumn("note", in: shop)
+            #expect(shop.edits.tables.map(\.name) == ["orders"])
+            #expect(try await shop.columns(of: "orders") == [.text("id"), .text("customer_id")])
+
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            let review = try #require(shop.state.schemaReview, "\(shop.edits.failure ?? "no review")")
+            #expect(try await shop.columns(of: "orders") == [.text("id"), .text("customer_id")])
+            await review.commit()?.value
+
+            #expect(review.error == nil)
+            #expect(try await shop.columns(of: "orders") == [.text("id"), .text("customer_id"), .text("note")])
+            #expect(!shop.edits.hasEdits && shop.edits.done.isEmpty)
+            #expect(shop.state.schemaReview == nil)
+            // What is shown now was read from the server.
+            try await waitUntil { shownColumns(of: Self.orders, on: shop.state).contains("note") }
+            #expect(shownColumns(of: Self.orders, on: shop.state) == ["id", "customer_id", "note"])
+        }
+    }
+
+    @Test func aRenameIsARenameStatement() async throws {
+        try await withShop { shop in
+            await shop.perform(.renameTable(Self.notes))
+            guard case .table(let form)? = shop.state.schemaForm else { Issue.record("no form"); return }
+            form.design.name = "memos"
+            form.save()
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            let review = try #require(shop.state.schemaReview, "\(shop.edits.failure ?? "no review")")
+            #expect(review.statements.count == 1)
+            #expect(review.statements.first?.sql.contains("RENAME TO") == true)
+            await review.commit()?.value
+            #expect(review.error == nil)
+            #expect(try await shop.columns(of: "memos") == [.text("id"), .text("body")])
+        }
+    }
+
+    @Test func aNewTableIsMade() async throws {
+        try await withShop { shop in
+            await shop.perform(.newTable)
+            guard case .table(let form)? = shop.state.schemaForm else { Issue.record("no form"); return }
+            form.design.name = "made"
+            form.save()
+            let plan = try #require(shop.workspace.plan(for: shop.state))
+            let card = DiagramPlan.node(ofNew: form.design.id)
+            shop.state.show(plan)
+            try await waitUntil { shop.state.drawing?.frame(of: card) != nil }
+            #expect(shop.state.drawing?.frame(of: card) != nil)
+
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            let review = try #require(shop.state.schemaReview, "\(shop.edits.failure ?? "no review")")
+            await review.commit()?.value
+            #expect(review.error == nil)
+            #expect(try await shop.columns(of: "made") == [.text("id")])
+            try await waitUntil { !shownColumns(of: Self.id("made"), on: shop.state).isEmpty }
+            #expect(shownColumns(of: Self.id("made"), on: shop.state) == ["id"])
+        }
+    }
+
+    @Test func aTableIsRemovedOnlyAfterItsNameWasConfirmed() async throws {
+        try await withShop { shop in
+            await shop.perform(.removeTable(Self.notes))
+            #expect(shop.edits.tables.map(\.isRemoved) == [true])
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            #expect(shop.state.schemaReview == nil)
+
+            shop.edits.acknowledge(try #require(shop.edits.tables.first?.id), true)
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            let review = try #require(shop.state.schemaReview, "\(shop.edits.failure ?? "no review")")
+            await review.commit()?.value
+            #expect(review.error == nil)
+            #expect(try await shop.columns(of: "notes").isEmpty)
+            #expect(!shop.edits.hasEdits)
+        }
+    }
+
+    /// Their keys go first, so they are part of the plan and are shown in it.
+    @Test func theTablesThatReferToARemovedOneAreTakenIn() async throws {
+        try await withShop { shop in
+            await shop.perform(.removeTable(Self.customers))
+            #expect(Set(shop.edits.tables.map(\.name)) == ["customers", "orders"])
+            let orders = try #require(shop.edits.draftOf(TableRef(name: "orders")))
+            #expect(orders.design.foreignKeys.isEmpty && !orders.original.foreignKeys.isEmpty)
+            await shop.perform(.takeBack(.table(Self.customers)))
+            #expect(!shop.edits.hasEdits)
+        }
+    }
+
+    // MARK: What stops it
+
+    @Test func aTableThatChangedMeanwhileIsShownBeforeTheReview() async throws {
+        try await withShop { shop in
+            try await planColumn("note", in: shop)
+            try await shop.run("ALTER TABLE orders ADD COLUMN theirs TEXT")
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            #expect(shop.state.schemaReview == nil)
+            let conflict = try #require(shop.edits.conflicts.first)
+            guard case .changed(let differences) = conflict.kind else { Issue.record("\(conflict.kind)"); return }
+            #expect(differences.map(\.name) == ["theirs"])
+
+            await shop.workspace.settle(conflict, keepingPlan: true, in: shop.edits)
+            #expect(shop.edits.conflicts.isEmpty)
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            let review = try #require(shop.state.schemaReview, "\(shop.edits.failure ?? "no review")")
+            #expect(review.statements.count == 1)
+            await review.commit()?.value
+            #expect(review.error == nil)
+            #expect(try await shop.columns(of: "orders").suffix(2) == [.text("theirs"), .text("note")])
+        }
+    }
+
+    @Test func aPlanForATableThatIsGoneCanOnlyBeDropped() async throws {
+        try await withShop { shop in
+            await shop.perform(.removeTable(Self.notes))
+            shop.edits.acknowledge(try #require(shop.edits.tables.first?.id), true)
+            try await shop.run("DROP TABLE notes")
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            let conflict = try #require(shop.edits.conflicts.first)
+            #expect(conflict.kind == .missing)
+            await shop.workspace.settle(conflict, keepingPlan: false, in: shop.edits)
+            #expect(!shop.edits.hasEdits && shop.edits.conflicts.isEmpty)
+        }
+    }
+
+    /// The name is taken by a view, which no reading of the tables finds.
+    @Test func aFailureNamesItsStatementAndLeavesThePlan() async throws {
+        try await withShop { shop in
+            try await shop.run("CREATE VIEW made AS SELECT id FROM notes")
+            try await planColumn("note", in: shop)
+            await shop.perform(.newTable)
+            guard case .table(let form)? = shop.state.schemaForm else { Issue.record("no form"); return }
+            form.design.name = "made"
+            form.save()
+            await shop.workspace.reviewPlannedSchema(on: shop.state)
+            let review = try #require(shop.state.schemaReview, "\(shop.edits.failure ?? "no review")")
+            await review.commit()?.value
+            let error = try #require(review.error)
+            #expect(error.contains("of 2 failed"))
+            #expect(error.contains("CREATE TABLE"))
+            #expect(try await shop.columns(of: "orders") == [.text("id"), .text("customer_id")])
+            #expect(Set(shop.edits.tables.map(\.name)) == ["orders", "made"])
+        }
+    }
+
+    @Test func aReadOnlyConnectionSaysWhyNothingCanBeChanged() async throws {
+        try await withShop(isReadOnly: true) { shop in
+            #expect(shop.workspace.schemaRefusal(on: shop.state) == ReadOnlyText.reason)
+            #expect(shop.workspace.plan(.newTable, on: shop.state) == nil)
+            #expect(shop.state.schemaForm == nil && !shop.edits.hasEdits)
+        }
+    }
+
+    // MARK: The draft and its tabs
+
+    @Test func aDesignerAndTheDiagramHaveOneDraft() async throws {
+        try await withShop { shop in
+            try await planColumn("note", in: shop)
+            await shop.perform(.editTable(Self.orders))
+            guard case .alterTable(let draft)? = shop.workspace.activeTab else { Issue.record("no designer"); return }
+            #expect(draft.design.columns.map(\.name) == ["id", "customer_id", "note"])
+            draft.design.columns.append(ColumnDesign(name: "typed"))
+            #expect(shop.edits.tables.first?.edits.map(\.name) == ["note", "typed"])
+
+            // The diagram goes on with what was typed.
+            shop.workspace.closeDesigner(of: draft)
+            #expect(shop.edits.tables.first?.edits.count == 2)
+        }
+    }
+
+    @Test func closingTheLastDiagramAsksForWhatIsPlanned() async throws {
+        try await withShop { shop in
+            let tab = WorkspaceTab.diagram(shop.state)
+            #expect(shop.workspace.unsavedWork(in: [tab], before: .closingTabs).items.isEmpty)
+            try await planColumn("note", in: shop)
+            let losses: [(tabs: [WorkspaceTab]?, step: UnsavedWork.Step)] = [([tab], .closingTabs), (nil, .disconnecting), (nil, .quitting)]
+            for loss in losses {
+                let items = shop.workspace.unsavedWork(in: loss.tabs, before: loss.step).items
+                #expect(items.contains { if case .plannedChanges(let count, _) = $0 { count == 1 } else { false } })
+            }
+            shop.workspace.closeTab(id: tab.id)
+            #expect(!shop.edits.hasEdits)
+        }
+    }
+
+    /// The changes are still there on the same diagram.
+    @Test func thePlanOutlivesALostConnection() async throws {
+        try await withShop { shop in
+            try await planColumn("note", in: shop)
+            let profile = try #require(shop.workspace.profiles.first { $0.name == "Shop" })
+            await shop.workspace.connect(profile: profile)
+            try await waitUntil {
+                if case .diagram? = shop.workspace.activeTab { true } else { false }
+            }
+            guard case .diagram(let again)? = shop.workspace.activeTab else { Issue.record("no diagram"); return }
+            #expect(again !== shop.state)
+            #expect(shop.edits.tables.flatMap(\.edits).map(\.name) == ["note"])
+        }
+    }
+}

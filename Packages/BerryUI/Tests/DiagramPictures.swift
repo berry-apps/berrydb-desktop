@@ -62,6 +62,43 @@ struct DiagramPictures {
         return state
     }
 
+    /// What is planned on the diagram and in its list, what holds it back,
+    /// and the three forms.
+    @Test func planned() async throws {
+        try await withSample { vm in
+            let state = try await diagram(of: "orders", in: vm)
+            let edits = vm.plannedSchema(in: state.subject.catalog)
+            func id(_ name: String) -> DiagramNodeID { DiagramNodeID(TableRef(name: name)) }
+            func write(_ name: String, size: CGSize = CGSize(width: 1100, height: 620)) async throws {
+                state.show(vm.plan(for: state))
+                try await ViewSnapshot.write(name, size: size, settle: .milliseconds(700), WorkspaceDiagramTab(viewModel: vm, state: state))
+            }
+            await vm.plan(.addColumn(id("orders")), on: state)?.value
+            guard case .column(let column)? = state.schemaForm else { Issue.record("no form"); return }
+            column.column.name = "note"
+            try await ViewSnapshot.write("diagram-form-column", size: CGSize(width: 460, height: 360), SchemaFormSheet(form: .column(column)))
+            column.save()
+            state.schemaForm = nil
+            await vm.plan(.addKey(from: id("orders"), column: "note", to: id("customers"), referencedColumn: "id"), on: state)?.value
+            guard case .key(let key)? = state.schemaForm else { Issue.record("no form"); return }
+            await key.loadParent()
+            try await ViewSnapshot.write("diagram-form-key", size: CGSize(width: 460, height: 380), SchemaFormSheet(form: .key(key)))
+            state.schemaForm = nil
+            try await write("diagram-planned")
+            try await write("diagram-planned-narrow", size: CGSize(width: 700, height: 520))
+
+            await vm.plan(.removeTable(id("customers")), on: state)?.value
+            try await write("diagram-planned-removal")
+            if let draft = edits.drafts.first(where: { $0.design.name == "orders" }) {
+                edits.conflicts = [SchemaConflict(
+                    id: draft.id, name: "orders",
+                    kind: .changed([DesignEdit(subject: .column(UUID()), kind: .added, name: "theirs")]), current: draft.original
+                )]
+            }
+            try await write("diagram-planned-conflict")
+        }
+    }
+
     /// The list beside the diagram, what a search marks, a path and the map.
     @Test func finding() async throws {
         try await withSample { vm in

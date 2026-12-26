@@ -107,13 +107,14 @@ extension DiagramText {
                 + reasons(evidence, for: key, in: model, bundle).map { $0 + "." }
         }
         let constraint = key.constraint
-        guard constraint.isTargetKnown else { return [] }
+        let plan = planned(key.mark, bundle).map { [$0 + "."] } ?? []
+        guard constraint.isTargetKnown else { return plan }
         let (child, parent) = (name(of: constraint.source, in: model), name(of: constraint.target, in: model))
         let isParentShown = model.tables.contains { $0.id == key.parent }
-        let place = isParentShown ? [] : [
+        let place = plan + (isParentShown ? [] : [
             hasPlus ? localized("\(parent) is not on this diagram. Click the plus to add it.", bundle)
                 : localized("\(parent) is not on this diagram.", bundle),
-        ]
+        ])
         if constraint.isEnforced == false { return place + [localized("The database does not enforce this key.", bundle)] }
 
         let isKnown = knownEnds(of: key, in: model)

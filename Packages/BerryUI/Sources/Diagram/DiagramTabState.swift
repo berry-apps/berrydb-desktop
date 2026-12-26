@@ -43,6 +43,14 @@ public final class DiagramTabState {
     private(set) var drawing: DiagramDrawing?
     /// What `drawing` was made from. Nil until a reading ended.
     private(set) var reading: DiagramReading?
+    /// What is planned for the tables and not applied. It is drawn over
+    /// `reading`, which stays what the server has.
+    @ObservationIgnored private(set) var plan: DiagramPlan?
+    /// The plan that `drawing` shows.
+    @ObservationIgnored private var drawnPlan: DiagramPlan?
+    /// The new tables that were planned on this diagram. No key need join
+    /// them to its other tables.
+    @ObservationIgnored var madeTables: Set<UUID> = []
     private(set) var showsProgress = false
     /// Says why the diagram could not be read again, or no tables added. The
     /// one from before stays.
@@ -80,6 +88,10 @@ public final class DiagramTabState {
     var keepingHint: Bool?
     /// Set to give the keyboard to a canvas that is on the screen already.
     var wantsFocus = false
+    /// What a change of the tables is asked for in.
+    var schemaForm: SchemaForm?
+    /// The statements of all that is planned, before they run.
+    var schemaReview: ReviewChangesSheetModel?
 
     /// How long the canvas stays empty before it shows that something is
     /// being read. Most diagrams are there sooner, and a card that comes and
@@ -258,7 +270,7 @@ public final class DiagramTabState {
             if case .failed(let reason) = interruption {
                 reloadFailure = addition == nil ? DiagramText.notReloaded(reason) : DiagramText.notAdded(reason)
             }
-            if canLayOut, isKept, document.version != start.version { layOutAgain() }
+            if canLayOut, isKept && document.version != start.version || plan != drawnPlan { layOutAgain() }
             return
         }
         if let moved { (document.database, document.known) = (moved, [:]) }
@@ -353,10 +365,12 @@ public final class DiagramTabState {
             if isKept, reading.interruption == nil, otherDatabase == nil { document.reading = reading }
         }
         let (version, expanded, board, arrangement) = (document.version, document.expanded, document.board, document.arrangement)
+        let plan = plan
         arranging = Task {
             guard let reading = await checked(reading),
                   var drawing = await Self.drawing(
-                      of: reading, expanded: expanded, on: board, arranging: arrangement, after: earlier, anchor: anchor, focus: focus
+                      of: reading, showing: plan, expanded: expanded, on: board, arranging: arrangement, after: earlier, anchor: anchor,
+                      focus: focus
                   ),
                   !Task.isCancelled else { return }
             drawing.focusedColumn = column
@@ -364,6 +378,7 @@ public final class DiagramTabState {
             finish(drawing)
             self.reading = reading
             self.drawing = drawing
+            drawnPlan = plan
             guard isOwn, isKept else { return }
             // Without its tables it has no lines to be kept.
             guard isComplete, let placed = drawing.board else { return document.handOver(from: self) }
@@ -376,12 +391,36 @@ public final class DiagramTabState {
         showsProgress = false
     }
 
+    /// Draws what is planned. A reading that is under way does it when it
+    /// ends.
+    func show(_ plan: DiagramPlan?) {
+        guard plan != self.plan else { return }
+        self.plan = plan
+        if canLayOut { layOutAgain() }
+    }
+
+    /// Tables were renamed or made in the database. The next reading looks
+    /// for them by the names they have now, and their cards stay where the
+    /// planned ones were.
+    func follow(_ tables: [DiagramNodeID: TableRef], as subject: DiagramSubject) {
+        // Where the cards of before are laid out just now is not kept.
+        document.version += 1
+        document.follow(tables, as: subject)
+        if !isKept { reading?.choice.follow(tables) }
+        madeTables = madeTables.filter { tables[DiagramPlan.node(ofNew: $0)] == nil }
+        if case .table(let id) = selection, let ref = tables[id] { selection = .table(DiagramNodeID(ref)) }
+        if subject != self.subject { loader.change(to: subject) }
+    }
+
     /// Off the main actor. Nil when the task is cancelled.
     private nonisolated static func drawing(
-        of reading: DiagramReading, expanded: Set<DiagramNodeID>, on board: DiagramBoard? = nil, arranging arrangement: DiagramArrangement? = nil,
-        after earlier: DiagramDrawing? = nil, anchor: DiagramNodeID? = nil, focus: DiagramTarget? = nil
+        of reading: DiagramReading, showing plan: DiagramPlan? = nil, expanded: Set<DiagramNodeID>, on board: DiagramBoard? = nil,
+        arranging arrangement: DiagramArrangement? = nil, after earlier: DiagramDrawing? = nil, anchor: DiagramNodeID? = nil,
+        focus: DiagramTarget? = nil
     ) async -> DiagramDrawing? {
-        try? DiagramDrawing(reading, expanded: expanded, on: board, arranging: arrangement, after: earlier, anchor: anchor, focus: focus)
+        try? DiagramDrawing(
+            reading.showing(plan), expanded: expanded, on: board, arranging: arrangement, after: earlier, anchor: anchor, focus: focus
+        )
     }
 
     /// Stops all work of a tab that is closed.
@@ -488,10 +527,10 @@ public final class DiagramTabState {
     /// selected.
     func export() {
         guard canExport, let drawing, let reading else { return }
-        let (expanded, selection) = (expanded, selection)
+        let (expanded, selection, plan) = (expanded, selection, drawnPlan)
         saving = Task {
             defer { saving = nil }
-            let contents = await Self.contents(of: drawing, reading, expanded: expanded, selection: selection, from: loader)
+            let contents = await Self.contents(of: drawing, reading, showing: plan, expanded: expanded, selection: selection, from: loader)
             guard !Task.isCancelled, let file = await exporter.save(contents, named: name) else { return }
             announce(DiagramText.saved(file), for: Self.messageDuration)
         }
@@ -516,15 +555,15 @@ public final class DiagramTabState {
     /// Off the main actor: the tables that are selected are laid out again,
     /// or they would stand as far apart as they do between the others.
     private nonisolated static func contents(
-        of drawing: DiagramDrawing, _ reading: DiagramReading, expanded: Set<DiagramNodeID>, selection: DiagramTarget?,
-        from loader: DiagramLoader
+        of drawing: DiagramDrawing, _ reading: DiagramReading, showing plan: DiagramPlan?, expanded: Set<DiagramNodeID>,
+        selection: DiagramTarget?, from loader: DiagramLoader
     ) async -> [DiagramFileContent] {
         func content(_ reading: DiagramReading, _ drawing: DiagramDrawing, title: String) async -> DiagramFileContent {
             var content = await file(reading, drawing, title: title)
             guard !reading.model.guesses.isEmpty else { return content }
             var declared = reading
             declared.model.guesses = []
-            if let drawing = await Self.drawing(of: declared, expanded: expanded, on: drawing.board, after: drawing) {
+            if let drawing = await Self.drawing(of: declared, showing: plan, expanded: expanded, on: drawing.board, after: drawing) {
                 content.declared = [await file(declared, drawing, title: title)]
             }
             return content
@@ -550,7 +589,7 @@ public final class DiagramTabState {
         case .note, .area: nil
         }
         guard tables.count < count, let name = tables.first(where: { $0.id == first })?.ref.name,
-              let picture = await Self.drawing(of: part, expanded: expanded) else { return [all] }
+              let picture = await Self.drawing(of: part, showing: plan?.showing([]), expanded: expanded) else { return [all] }
         return [all, await content(part, picture, title: DiagramText.selected(name, others: tables.count - 1))]
     }
 

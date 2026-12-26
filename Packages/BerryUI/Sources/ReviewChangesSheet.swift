@@ -104,8 +104,10 @@ struct ReviewChangesSheet: View {
                     ScrollView { errorText(error) }.frame(height: 150)
                 }
             }
+            if let error = model.fileError { errorText(error) }
             if model.isPartlyApplied {
-                Text(L("Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes."))
+                Text(verbatim: model.partialNote
+                    ?? L("Part of these statements is in the database, so they can't run again. Close the designer and open the table again to make the remaining changes."))
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
@@ -114,6 +116,11 @@ struct ReviewChangesSheet: View {
                     NSPasteboard.general.setString(model.script, forType: .string)
                 }
                 .accessibilityHint(L("Copies every statement shown here."))
+                if model.fileName != nil {
+                    Button(L("Save as SQL File…")) { model.save() }
+                        .accessibilityHint(L("Writes every statement shown here to a file and runs nothing."))
+                        .disabled(model.isCommitting)
+                }
                 Spacer()
                 if let progress = model.progress {
                     Text(BufferStatusBar.pendingText(count: progress.total, progress: progress))

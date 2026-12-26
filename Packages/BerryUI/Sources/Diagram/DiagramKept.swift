@@ -95,7 +95,11 @@ extension DiagramTabState {
     /// All that the store keeps. Nil for a diagram that is not complete. One
     /// that no window has read is as it was.
     func kept() -> KeptDiagram? {
-        guard let reading = document.reading ?? (isComplete ? newest : nil), let board = board ?? drawing?.madeBoard else { return document.written }
+        guard let reading = document.reading ?? (isComplete ? newest : nil), var board = board ?? drawing?.madeBoard else { return document.written }
+        // What is planned is not kept, and neither is where it stands.
+        for table in board.places.keys where DiagramPlan.isNew(table) { board.remove(table) }
+        board.routes.removeAll { DiagramPlan.isNew(DiagramNodeID(rawValue: $0.id)) }
+        let expanded = expanded.filter { !DiagramPlan.isNew($0) }
         let place = drawing.flatMap { drawing in viewport?.moved(by: CGVector(dx: -drawing.offset.dx, dy: -drawing.offset.dy)) }
         return KeptDiagram(
             database: database, catalog: subject.catalog, tables: reading.model.tables.map { .init(schema: $0.ref.database, name: $0.ref.name) },
@@ -116,7 +120,7 @@ extension DiagramTabState {
 
     private var stepBack: DiagramStepBack? {
         guard let board, let newest else { return nil }
-        return DiagramStepBack(reading: newest, board: board, expanded: expanded, arrangement: document.arrangement)
+        return DiagramStepBack(reading: newest, board: board, expanded: expanded, arrangement: document.arrangement, stamp: DiagramSteps.next())
     }
 
     func undo() { go(back: \.done, keeping: \.undone) }
@@ -125,7 +129,8 @@ extension DiagramTabState {
     private func go(
         back steps: ReferenceWritableKeyPath<DiagramDocument, [DiagramStepBack]>, keeping others: ReferenceWritableKeyPath<DiagramDocument, [DiagramStepBack]>
     ) {
-        guard canEdit, let now = stepBack, let step = document[keyPath: steps].popLast() else { return }
+        guard canEdit, var now = stepBack, let step = document[keyPath: steps].popLast() else { return }
+        now.stamp = step.stamp
         document[keyPath: others].append(now)
         (document.board, document.expanded, document.arrangement) = (step.board, step.expanded, step.arrangement)
         showChange(step.reading.updated(from: now.reading))

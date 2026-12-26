@@ -35,6 +35,17 @@ func writeFailureMessage(
             return gone + "\n" + whole
         }
         return whole
+    case let undone as UndoneApplyError:
+        let (number, reason) = (undone.failedAt.index + 1, writeFailureMessage(undone.failedAt.error, bundle: bundle))
+        let failed = String(localized: "Statement \(number) of \(undone.total) failed: \(reason)", bundle: bundle)
+        let rest = if undone.failedMayBeApplied {
+            String(localized: "It is not known whether this statement was applied after all. The others were not.", bundle: bundle)
+        } else if number == 1 {
+            String(localized: "Nothing was applied.", bundle: bundle)
+        } else {
+            String(localized: "The statements before it were rolled back, so nothing was applied.", bundle: bundle)
+        }
+        return failed + "\n" + undone.failedStatement + "\n" + rest
     case is TransactionControlRefused:
         // Only a script holds such a statement, so this names the sheet's
         // toggle as it is labelled.
