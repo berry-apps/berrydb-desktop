@@ -153,6 +153,49 @@ struct DesignerReviewTests {
         }
     }
 
+    /// The review does not hold back a grid in another window.
+    @Test func editsStagedDuringTheReviewAreKept() async throws {
+        try await withWorkspace { workspace, session in
+            for try await _ in session.connection.execute("INSERT INTO t VALUES (1, 'a')") {}
+            let table = try #require(workspace.objects.first { $0.name == "t" })
+            workspace.select(table)
+            guard case .table(let grid)? = workspace.activeTab else { Issue.record("no grid"); return }
+            await grid.buffer.waitUntilFinished()
+            try await waitUntil { grid.canEdit }
+            let original = try #require(await workspace.tableDesign(of: table))
+            var edited = original
+            edited.name = "people"
+            let review = try #require(workspace.reviewAlteration(original: original, edited: edited) {})
+            grid.stageEdit(row: 0, column: 1, text: "b")
+            await review.commit()?.value
+
+            #expect(review.error == nil)
+            guard case .table(let kept)? = workspace.activeTab else { Issue.record("no grid"); return }
+            #expect(kept === grid && kept.pendingCount == 1)
+        }
+    }
+
+    @Test(arguments: ["label", nil] as [String?])
+    func theGridKeepsItsOrderUnderTheNewName(newColumn: String?) async throws {
+        try await withWorkspace { workspace, session in
+            let table = try #require(workspace.objects.first { $0.name == "t" })
+            workspace.select(table)
+            guard case .table(let grid)? = workspace.activeTab else { Issue.record("no grid"); return }
+            grid.sort(by: "name", ascending: false, session: session)
+            let original = try #require(await workspace.tableDesign(of: table))
+            var edited = original
+            edited.name = "people"
+            if let newColumn { edited.columns[1].name = newColumn } else { edited.columns.remove(at: 1) }
+            let review = try #require(workspace.reviewAlteration(original: original, edited: edited) {})
+            await review.commit()?.value
+
+            #expect(review.error == nil)
+            guard case .table(let state)? = workspace.activeTab else { Issue.record("no grid"); return }
+            #expect(state.object.name == "people")
+            #expect(state.sortColumn == newColumn && !state.sortAscending)
+        }
+    }
+
     @Test func theDiagramFollowsARenamedTable() async throws {
         try await withWorkspace { workspace, _ in
             let table = try #require(workspace.objects.first { $0.name == "t" })
@@ -210,6 +253,26 @@ struct DesignerReviewTests {
             for name in ["teams", "members"] {
                 #expect(try await columns(of: name, on: session) == [.text("id"), .text("other_id")])
             }
+        }
+    }
+
+    /// What was entered after the review opened did not run.
+    @Test func aDesignerEditedDuringTheReviewStaysOpen() async throws {
+        try await withWorkspace { workspace, session in
+            workspace.openTool(.newTable)
+            workspace.openAnotherNewTable()
+            let first = try #require(workspace.newTableDraft)
+            guard case .alterTable(let second)? = workspace.activeTab else { Issue.record("no designer"); return }
+            first.design.name = "teams"
+            second.design.name = "members"
+            let review = try #require(workspace.review([first, second]) {})
+            second.design.columns.append(ColumnDesign(name: "late", type: "TEXT"))
+            await review.commit()?.value
+
+            #expect(review.error == nil)
+            #expect(try await columns(of: "members", on: session) == [.text("id")])
+            #expect(workspace.tab(for: WorkspaceTab.alterTable(second).id) != nil)
+            #expect(second.design.columns.last?.name == "late")
         }
     }
 

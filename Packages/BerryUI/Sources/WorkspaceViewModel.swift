@@ -3003,10 +3003,15 @@ public final class WorkspaceViewModel {
                 let renamed: WorkspaceTab
                 switch tab {
                 case .table(let state) where state.object.ref == old:
+                    // Edits staged after the review was opened name the old
+                    // table, and stay to be read or discarded.
+                    guard state.pendingCount == 0, !state.isApplying else { continue }
                     state.buffer.cancel()
-                    let grid = TableTabState(object: object)
-                    grid.filterClause = state.filterClause
-                    renamed = .table(grid)
+                    let names = [table, TableRef(database: table.database, name: name)]
+                    renamed = .table(TableTabState(
+                        following: state, as: object,
+                        sortColumn: state.sortColumn.flatMap { Self.name(of: $0, in: names, after: changes) }
+                    ))
                 case .diagram(let state):
                     guard case .table(let subject) = state.subject, subject.ref == old else { continue }
                     renamed = tab
@@ -3027,6 +3032,22 @@ public final class WorkspaceViewModel {
                 }
             }
         }
+    }
+
+    /// What `column` of the table with one of `names` is called after
+    /// `changes`, nil once it is gone. A table changes its columns only once
+    /// in a run, so the first change that names it decides, also when two
+    /// columns swap their names.
+    private static func name(of column: String, in names: [TableRef], after changes: [SchemaChange]) -> String? {
+        for change in changes where names.contains(change.table) {
+            switch change {
+            case .renameColumn(_, let from, let to) where from == column: return to
+            case .alterColumn(_, let from, let to) where from.name == column: return to.name
+            case .dropColumn(_, let dropped) where dropped.name == column: return nil
+            default: break
+            }
+        }
+        return column
     }
 
  /// The CREATE DDL for an object, or nil if the driver can't produce
@@ -3579,12 +3600,14 @@ public final class WorkspaceViewModel {
     }
 
     /// One review for all of `drafts`. The first is the designer it was
-    /// opened from, which closes itself; the others are closed here.
+    /// opened from, which closes itself; the others are closed here, except
+    /// those edited in a window of their own while the review was open.
     func review(_ drafts: [TableDesignDraft], onApplied: @escaping @MainActor () -> Void) -> ReviewChangesSheetModel? {
         guard let together = alteration(of: drafts) else { return nil }
+        let reviewed = drafts.map(\.design)
         return review(together) { [weak self] in
             guard let self else { return }
-            for draft in drafts.dropFirst() {
+            for (draft, design) in zip(drafts, reviewed).dropFirst() where draft.design == design {
                 let id = draft === newTableDraft ? WorkspaceTab.tool(.newTable).id : WorkspaceTab.alterTable(draft).id
                 if detachedTabIDs.contains(id) { closeDetachedTab(id) } else { closeTab(id: id) }
             }
