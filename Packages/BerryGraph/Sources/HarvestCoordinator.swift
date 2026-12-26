@@ -612,7 +612,9 @@ struct HarvestPass: Sendable {
         }
         return try zip(objects, refs).compactMap { object, ref in
             guard let rules = rules[ref] else { return nil }
-            return SchemaRulesRecord(database: object.database, name: object.name, kind: object.kind, rules: try rules.json())
+            return SchemaRulesRecord(
+                database: object.database, name: object.name, kind: object.kind, rules: try rules.withoutPasswords().json()
+            )
         }
     }
 

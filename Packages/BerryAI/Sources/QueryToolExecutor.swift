@@ -613,7 +613,8 @@ public final class QueryToolExecutor: AIToolExecutor {
                 continue
             }
             guard lease.isValid else { return .denied }
-            let ddl = (try? await catalog.ddl(of: object)) ?? ""
+            // The query of a view can hold a connection string.
+            let ddl = SQLSecretRedactor.redact((try? await catalog.ddl(of: object)) ?? "", driver: nil)
             guard lease.isValid else { return .denied }
             entries.append(["name": object.name, "kind": object.kind.rawValue, "ddl": Self.bounded(ddl, to: remaining)])
             remaining -= ddl.count
