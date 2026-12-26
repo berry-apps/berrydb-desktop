@@ -83,7 +83,11 @@ struct MigrationPreviewAnalyzerTests {
 
         edited.columns.append(column("carrier_id"))
         edited.columns[0].isNullable = false
+        // Only a table with a key can be referred to.
         current.addNode(GraphNode(id: "table:.carriers", kind: .table, name: "carriers"))
+        current.addNode(GraphNode(id: "column:.carriers.id", kind: .column, name: "id",
+                                  attrs: ["type": "int", "nullable": "false", "primaryKey": "true"]))
+        current.addEdge(GraphEdge(src: "table:.carriers", dst: "column:.carriers.id", kind: .hasColumn))
         #expect(added(edited, renamedFrom: "orders") == ["schema.hidden_fk.purchases.carrier_id"])
 
         let renamed = MigrationPreviewAnalyzer.renaming("orders", to: "purchases", in: nil, of: current)
