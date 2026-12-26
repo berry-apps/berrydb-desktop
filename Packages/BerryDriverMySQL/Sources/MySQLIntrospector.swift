@@ -94,6 +94,9 @@ public struct MySQLIntrospector: TableTriggerReading {
     /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-user-privileges-table.html).
     /// A right that comes from a role is not in this view, and then more is
     /// said to be hidden than is.
+    ///
+    /// `EXTRA` says which columns have `ON UPDATE CURRENT_TIMESTAMP`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html).
     public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
         var limits = RowLimits()
         limits.followsRollback = try await tableStats(table).engineSupportsTransactions == true
@@ -104,6 +107,16 @@ public struct MySQLIntrospector: TableTriggerReading {
             """
         )
         limits.mayOmitEffects = (rights.first?.integer(0) ?? 0) == 0
+        let schema = (table.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
+        let moving = try await connection.queryAll(
+            """
+            SELECT COLUMN_NAME FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = \(schema) AND TABLE_NAME = \(MySQLStringLiteral.render(table.name))
+              AND LOWER(EXTRA) LIKE '%on update current_timestamp%'
+            ORDER BY ORDINAL_POSITION
+            """
+        )
+        limits.columnsSetOnUpdate = moving.compactMap { $0.text(0) }
         return limits
     }
 

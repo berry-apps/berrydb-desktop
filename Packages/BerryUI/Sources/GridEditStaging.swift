@@ -742,6 +742,10 @@ final class GridEditStaging {
         if !undo.runsTriggers.isEmpty {
             notices.append(L("Commit runs triggers, which can change other rows: \(undo.runsTriggers.joined(separator: ", "))."))
         }
+        let notPutBack = undo.columnsNotPutBack
+        if !notPutBack.isEmpty {
+            notices.append(L("The server sets these columns with every edit, so they do not get their earlier values back: \(notPutBack.joined(separator: ", "))."))
+        }
         if undo.mayMissEffects, !edits.isEmpty {
             notices.append(L("This account may not see all triggers and foreign keys of the table. If there are others, what they change is not undone."))
         }

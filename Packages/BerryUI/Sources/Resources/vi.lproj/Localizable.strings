@@ -2987,6 +2987,7 @@
 "Other tables inherit from this one, and the row can be one of theirs, with columns that are not shown here." = "Có bảng khác kế thừa từ bảng này, và hàng có thể thuộc một trong các bảng đó, với những cột không hiển thị ở đây.";
 "These tables refer directly to a partition or to a table that inherits from this one, and their rows can change with it: %@." = "Các bảng này tham chiếu trực tiếp đến một phân vùng hoặc một bảng kế thừa từ bảng này, và hàng của chúng có thể thay đổi theo: %@.";
 "Its new key can have moved it to another partition. The server then deletes and adds it, and what that did in other tables could not be undone." = "Khoá mới có thể đã chuyển hàng sang phân vùng khác. Khi đó máy chủ xoá rồi thêm lại hàng, và những gì việc này làm ở các bảng khác không thể hoàn tác.";
+"The server sets these columns with every edit, so they do not get their earlier values back: %@." = "Máy chủ tự đặt các cột này mỗi khi hàng được sửa, nên chúng không trở về giá trị trước đó: %@.";
 "It could not be found out whether rows of other tables change with it." = "Không xác định được các hàng của bảng khác có thay đổi theo hay không.";
 "Its values could not be read when it was saved." = "Không đọc được các giá trị của hàng khi lưu.";
 "Nothing was undone: the server did not store the earlier values of the row “%@” (%@). A trigger or a setting of the session may set others." = "Chưa hoàn tác gì: máy chủ không lưu các giá trị trước đó của hàng “%1$@” (%2$@). Có thể một trigger hoặc một thiết lập của phiên đặt giá trị khác.";

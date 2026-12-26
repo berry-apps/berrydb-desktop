@@ -14,6 +14,15 @@ public struct SaveUndo: Sendable {
     public let runsTriggers: [String]
     /// Whether the account may not see all triggers and foreign keys.
     public var mayMissEffects: Bool { facts.limits.mayOmitEffects }
+    /// The columns that the server set with an edit of the save and sets again
+    /// with its undo. Their earlier values were not read, as those of any other
+    /// column that was not edited.
+    public var columnsNotPutBack: [String] {
+        let edits = rows.filter { $0.kind == .changed }
+        return facts.limits.columnsSetOnUpdate.filter { column in
+            edits.contains { row in !row.cells.contains { $0.column.caseInsensitiveCompare(column) == .orderedSame } }
+        }
+    }
     /// The rows of `changes`, in the same order.
     let rows: [LastSave.Row]
     /// Where they are in the save.

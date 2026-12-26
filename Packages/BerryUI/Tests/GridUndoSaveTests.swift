@@ -261,6 +261,24 @@ struct GridUndoSaveTests {
         }
     }
 
+    /// The server sets `score` with every edit, unless the statement does.
+    @Test(arguments: [false, true])
+    func aColumnTheServerSetsIsNamed(isEdited: Bool) async throws {
+        try await SQLiteGridFixture.with(Self.setup) { fixture in
+            let grid = try await fixture.openTable()
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            if isEdited { grid.stageEdit(row: 0, column: 2, text: "9") }
+            await grid.save(on: fixture.session)
+            var limits = RowLimits()
+            limits.columnsSetOnUpdate = ["score"]
+            let facts: UndoFacts? = UndoFacts(table: TableRef(name: "t"), limits: limits)
+            await grid.staging.openUndo(on: fixture.session, facts: { Task { facts } }, readAgain: { _ in nil })?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.statements.count == 1)
+            #expect(review.warnings.contains { $0.contains("score") } == !isEdited)
+        }
+    }
+
     /// Undone again, its list would show the same values.
     @Test func anOlderTransactionOfMySQLIsToBeEndedFirst() {
         let session = Session(

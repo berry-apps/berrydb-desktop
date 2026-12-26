@@ -548,6 +548,21 @@ private struct GridOnServer {
         }
     }
 
+    /// The time of the last edit is that of the undo, as the review says.
+    func aTimeTheServerSetsIsNamed() async throws {
+        try await withTable("_u", "name VARCHAR(20) NULL, updated_at DATETIME NULL ON UPDATE CURRENT_TIMESTAMP") { table in
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 'one', '2020-01-01 00:00:00')")
+            let grid = try await open(table)
+            grid.stageEdit(row: 0, column: 1, text: "new")
+            await grid.save(on: session)
+            await grid.openUndo(session: session)?.value
+            let review = try #require(grid.staging.review)
+            #expect(review.warnings.contains { $0.contains("updated_at") })
+            await grid.staging.commitReview()
+            #expect(try await behindTheGrid("SELECT name, updated_at > '2020-01-01' FROM \(table)") == [[.text("one"), .int(1)]])
+        }
+    }
+
     func anEngineWithoutTransactionsIsNotUndone(_ engine: String) async throws {
         try await withTable("_e", "name VARCHAR(20) NULL") { table in
             try await behindTheGrid("ALTER TABLE \(table) ENGINE = \(engine)")
@@ -1534,6 +1549,11 @@ struct GridSaveMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func aTimeIsPutBackOnlyInItsTimeZone(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aTimeIsPutBackOnlyInItsTimeZone() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aTimeTheServerSetsIsNamed(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aTimeTheServerSetsIsNamed() }
     }
 
     @Test(arguments: TestServer.mysqlFamily, ["MyISAM", "MEMORY"])

@@ -55,6 +55,8 @@ public struct RowLimits: Sendable, Equatable {
     /// Whether the catalog can leave out triggers and foreign keys that the
     /// account has no right on, and does not say so.
     public var mayOmitEffects = false
+    /// Columns the server sets anew when an UPDATE changes others of the row.
+    public var columnsSetOnUpdate: [String] = []
     public var tablesBelow = TablesBelow.none
     /// Those whose action can change the rows that refer. The foreign keys of
     /// the table itself do not include them.
