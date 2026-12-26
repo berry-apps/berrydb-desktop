@@ -80,6 +80,8 @@ public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
     /// What an existing key is that no statement of this app makes again, in
     /// the words of SQL.
     public var obstacle: String?
+    /// Whether the server said all that `obstacle` depends on.
+    public var isReadWhole = true
 
     public init(
         id: UUID = UUID(),
@@ -98,7 +100,9 @@ public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
         self.onUpdate = onUpdate
     }
 
-    init(_ key: ForeignKeyConstraint) {
+    /// `properties` is what `TableRulesReading.foreignKeyProperties` says of
+    /// the key, nil when that was not read.
+    init(_ key: ForeignKeyConstraint, properties: [String]? = []) {
         self.init(
             referencedSchema: key.target.database, referencedTable: key.target.name, onDelete: key.onDelete, onUpdate: key.onUpdate
         )
@@ -116,7 +120,10 @@ public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
             obstacle = "NOT ENFORCED"
         } else if key.isValidated == false {
             obstacle = "NOT VALID"
+        } else {
+            obstacle = properties?.first
         }
+        isReadWhole = properties != nil
     }
 
     /// The first pair, which is the whole of most keys.
@@ -216,7 +223,11 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
             // A key as a whole and with its name, which `tableDetail` leaves
             // out.
             if let keys = try await orNil({ try await reader.foreignKeyConstraints(.from([ref])) }) {
-                design.foreignKeys = keys.map { ForeignKeyDesign($0) }
+                var properties: [String: [String]]? = [:]
+                if !keys.isEmpty { properties = try await orNil { try await reader.foreignKeyProperties(of: ref) } ?? nil }
+                design.foreignKeys = keys.map { key in
+                    ForeignKeyDesign(key, properties: properties.map { $0[key.name ?? ""] ?? [] })
+                }
             }
             let rules = try await orNil { try await reader.rulesWithoutKeys(of: [ref])[ref] } ?? nil
             let properties = try await orNil { try await reader.indexProperties(of: ref) } ?? nil

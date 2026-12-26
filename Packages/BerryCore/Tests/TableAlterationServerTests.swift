@@ -910,6 +910,12 @@ extension PostgresColumnChangeTests {
             try await fixture.alter(child) { $0.foreignKeys[0].onUpdate = .cascade }
             let key = try #require(try await fixture.keys(child).first)
             #expect(key.match == "MATCH FULL" && key.attributes == "DEFERRABLE INITIALLY DEFERRED" && key.onDelete == .cascade)
+            try await fixture.rows(#"COMMENT ON CONSTRAINT "Fk 1" ON \#(schema).c IS 'why'"#)
+            let refused = try await #require(throws: BlockedEditsError.self) {
+                try await fixture.alter(child) { $0.foreignKeys[0].onUpdate = .noAction }
+            }
+            #expect(refused.edits.map(\.reason) == [.foreignKeyHas("COMMENT")])
+            try await fixture.rows(#"COMMENT ON CONSTRAINT "Fk 1" ON \#(schema).c IS NULL"#)
             try await fixture.expectKeyChanges("Fk 1", child: child, isUndone: true)
         }
     }
@@ -948,6 +954,14 @@ extension SQLServerColumnChangeTests {
             "INSERT INTO dbo.\(name) VALUES (1, 1, 2, 9)",
         ], cleanup: ["DROP TABLE IF EXISTS dbo.\(name)", "DROP TABLE IF EXISTS dbo.\(name)_p"]) { fixture in
             let child = TableRef(database: "dbo", name: name)
+            let property = "@name = N'MS_Description', @level0type = N'SCHEMA', @level0name = N'dbo', @level1type = N'TABLE', "
+                + "@level1name = N'\(name)', @level2type = N'CONSTRAINT', @level2name = N'\(name) fk'"
+            try await fixture.rows("EXEC sys.sp_addextendedproperty @value = N'why', \(property)")
+            let described = try await #require(throws: BlockedEditsError.self) {
+                try await fixture.alter(child) { $0.foreignKeys[0].onDelete = .noAction }
+            }
+            #expect(described.edits.map(\.reason) == [.foreignKeyHas("MS_Description")])
+            try await fixture.rows("EXEC sys.sp_dropextendedproperty \(property)")
             try await fixture.expectKeyChanges("\(name) fk", child: child, isUndone: true)
             // The server never calls such a key checked, so it is not changed.
             try await fixture.rows("ALTER TABLE dbo.\(name) ADD FOREIGN KEY (tenant, parent) REFERENCES dbo.\(name)_p (tenant, id) NOT FOR REPLICATION")

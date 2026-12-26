@@ -53,6 +53,18 @@ extension PostgresIntrospector: TableRulesReading {
         return result
     }
 
+    public func foreignKeyProperties(of table: TableRef) async throws -> [String: [String]]? {
+        guard let oid = try await PostgresCatalogReader.oid(of: table, on: connection) else { return [:] }
+        let rows = try await connection.queryAll(
+            """
+            SELECT k.conname::text FROM pg_constraint k
+            JOIN pg_description d ON d.classoid = 'pg_constraint'::regclass AND d.objoid = k.oid AND d.objsubid = 0
+            WHERE k.conrelid = \(oid) AND k.contype = 'f'
+            """
+        )
+        return Dictionary(rows.compactMap { $0.text(0) }.map { ($0, ["COMMENT"]) }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// From `pg_depend`, by which the server itself decides: a column is not
     /// dropped while a normal dependent is there, and every other one goes
     /// with it, without a word

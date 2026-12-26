@@ -549,7 +549,7 @@ private struct Comparison {
 
     /// Why the key cannot be made again with all it has.
     private static func obstacle(toReplacing key: ForeignKeyDesign) -> BlockedEdit.Reason? {
-        key.isUnread ? .foreignKeyUnread : key.obstacle.map { .foreignKeyHas($0) }
+        key.isUnread || !key.isReadWhole ? .foreignKeyUnread : key.obstacle.map { .foreignKeyHas($0) }
     }
 
     private func referencesItself(_ key: ForeignKeyDesign) -> Bool {
