@@ -32,7 +32,7 @@ struct EditorRoutineTests {
     }
 
     private static func session(
-        _ driver: DriverID, on connection: any DriverConnection, isProduction: Bool = false
+        _ driver: DriverID, on connection: any DriverConnection, isProduction: Bool = false, recordHistory: Bool = false
     ) -> Session {
         let dialect: any SQLDialect = switch driver {
         case .mysql: MySQLDialect()
@@ -40,9 +40,10 @@ struct EditorRoutineTests {
         default: PostgresDialect()
         }
         return Session(
-            id: UUID(), profileID: nil, isProduction: isProduction, config: ConnectionConfig(driver: driver, name: "recorded"),
+            id: UUID(), profileID: recordHistory ? UUID() : nil, isProduction: isProduction,
+            config: ConnectionConfig(driver: driver, name: "recorded"),
             connection: connection, capabilities: Capabilities(transactions: true, explain: true), dialect: dialect,
-            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: recordHistory
         )
     }
 
@@ -85,6 +86,26 @@ struct EditorRoutineTests {
         #expect(prompter.prompts.count == 1)
         let prompt = try #require(prompter.prompts.first)
         #expect(AlertWritePrompter.objectLines(prompt) == ["GO 3 runs its batch 3 times."])
+    }
+
+    /// The history keeps the newest 10,000 entries of a connection, so each
+    /// round as one of its own could push out all others.
+    @Test func aRepeatedStatementIsOneEntryOfTheHistory() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("missing")])
+        let session = Self.session(.sqlserver, on: connection, recordHistory: true)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let recorded = try await HistoryRecorder.statements(of: session, control: "SELECT 'control'") {
+            for text in ["INSERT INTO t VALUES (1); INSERT INTO u VALUES (2)\nGO 3\nSELECT 1", "SELECT 2; DELETE FROM missing WHERE id = 1\nGO 5"] {
+                let document = EditorDocument(title: "Script", text: text)
+                document.autoLimit = nil
+                document.run(.all, on: session, presenter: Approving())
+                try await until { await !document.isRunning }
+            }
+        }
+        #expect(recorded.filter { !$0.contains("control") } == [
+            "INSERT INTO t VALUES (1)\nGO 3", "INSERT INTO u VALUES (2)\nGO 3", "SELECT 1",
+            "DELETE FROM missing WHERE id = 1", "SELECT 2",
+        ])
     }
 
     /// The third insert breaks the primary key.

@@ -536,8 +536,9 @@ public final class EditorDocument: Identifiable {
             }
             defer { authorization.finish() }
 
-            // The result of a repeated statement, by where it stands.
-            var rounds: [Int: Int] = [:]
+            // The result and the history of a repeated statement, by where
+            // it stands.
+            var rounds: [Int: (index: Int, history: RepeatedRounds?)] = [:]
             for (source, values) in zip(script.statements, script.values.ofStatements) {
                 let statement = source.sql
                 guard stops == self.stops else { break }
@@ -550,17 +551,21 @@ public final class EditorDocument: Identifiable {
                     sessionID: session.id, rowLimit: limited.addedLimit, parameters: values
                 )
                 // The next round takes the place of the last one.
-                if let index = rounds[source.range.location] {
-                    self.results[index] = result
+                if let round = rounds[source.range.location] {
+                    self.results[round.index] = result
                 } else {
-                    if source.repeats > 1 { rounds[source.range.location] = self.results.count }
+                    if source.repeats > 1 {
+                        let history = QueryService.historySink.map { RepeatedRounds(source.repeats, into: $0) }
+                        rounds[source.range.location] = (index: self.results.count, history: history)
+                    }
                     self.results.append(result)
                 }
                 self.startedCount += 1
                 let run = StatementRun()
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
-                    authorization: authorization, run: run, parameters: values
+                    authorization: authorization, run: run, parameters: values,
+                    history: rounds[source.range.location]?.history
                 ), rowLimit: limited.rowsToKeep, run: run)
                 await buffer.waitUntilFinished()
                 if result.failure != nil {
@@ -574,6 +579,7 @@ public final class EditorDocument: Identifiable {
                 }
                 if buffer.state == .cancelled { break }
             }
+            for round in rounds.values.sorted(by: { $0.index < $1.index }) { round.history?.finish() }
             self.notRunCount = script.statements.count - self.startedCount
             if let failed = self.failedResult { self.openFailure(of: failed, on: session) }
             self.isRunning = false

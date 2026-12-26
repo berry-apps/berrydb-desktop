@@ -69,6 +69,9 @@ public enum QueryService {
     /// `parameters` has the values of the places `StatementParameters` finds
     /// in `sql`. They go to the session's own connection apart from the text,
     /// which is what is approved and recorded, and never into the history.
+    ///
+    /// `history` takes the entry in place of the installed sink, for a
+    /// caller that makes one entry of several runs.
     public static func execute(
         _ sql: String,
         on session: Session,
@@ -79,6 +82,7 @@ public enum QueryService {
         countingRows: Bool = false,
         run: StatementRun? = nil,
         parameters: [TypedParameter] = [],
+        history: (any QueryHistorySink)? = nil,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let effectiveSQL = applyAutoLimitIfNeeded(
@@ -94,7 +98,7 @@ public enum QueryService {
         return instrumented(
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
             authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil, run: run,
-            bound: bound
+            bound: bound, history: history
         ) {
             if let bound {
                 guard let connection = session.connection as? any ParameterBinding else {
@@ -313,6 +317,7 @@ public enum QueryService {
         tracksSessionState: Bool = true,
         run: StatementRun? = nil,
         bound: StatementParameters.Bound? = nil,
+        history: (any QueryHistorySink)? = nil,
         check: (@Sendable () async throws -> Void)? = nil,
         makeInner: @escaping @Sendable () -> AsyncThrowingStream<ResultEvent, Error>
     ) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -347,7 +352,7 @@ public enum QueryService {
  // opt out so they don't masquerade as user history;
  // lets a connection disable history entirely.
                     guard shouldRecord else { return }
-                    historySink?.record(ExecutedStatement(
+                    (history ?? historySink)?.record(ExecutedStatement(
                         profileID: profileID,
                         sql: SQLSecretRedactor.redact(sql, driver: driver),
                         startedAt: startedAt,
