@@ -2951,6 +2951,9 @@
 "Read the value again" = "Đọc lại giá trị";
 "The value could not be read" = "Không đọc được giá trị";
 "The key does not exist" = "Key không tồn tại";
+"This value cannot be shown" = "Không hiển thị được giá trị này";
+"It has the type %@, which a module of the server adds. The commands of the module read it in the console." = "Giá trị có kiểu %@, do một module của máy chủ thêm vào. Dùng lệnh của module đó trong bảng lệnh để đọc.";
+"The server did not tell the type of this key." = "Máy chủ không cho biết kiểu của key này.";
 "The key has expired" = "Key đã hết hạn";
 "On the server now:" = "Hiện có trên máy chủ:";
 "Use the server's value" = "Dùng giá trị của máy chủ";

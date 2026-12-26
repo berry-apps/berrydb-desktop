@@ -26,11 +26,16 @@ enum KeyValueCommandPreview {
         case .hashFieldSet(let key, let field, let value):
             return command("HSETNX", key, field, value)
         case .hashFieldReplace(let key, let field, let value, _):
-            return command("HSET", key, field, value)
+            // Whether the field has an expiry is known only when the value is
+            // written.
+            return """
+            \(command("HSET", key, field, value))
+            # \(command("HPEXPIREAT", key)) <expiry> FIELDS 1 \(command(field)), if the field has an expiry
+            """
         case .hashFieldDelete(let key, let field):
             return command("HDEL", key, field)
         case .listPush(let key, let value, let end):
-            return command(end == .head ? "LPUSH" : "RPUSH", key, value)
+            return command(end == .head ? "LPUSHX" : "RPUSHX", key, value)
         case .listRemove(let key, let index, let value):
             // The mark is made up when the commands are sent.
             return """
@@ -51,7 +56,7 @@ enum KeyValueCommandPreview {
         case .sortedSetRemove(let key, let member):
             return command("ZREM", key, member)
         case .streamAdd(let key, let field, let value):
-            return command("XADD", key, "*", field, value)
+            return command("XADD", key, "NOMKSTREAM", "*", field, value)
         }
     }
 }

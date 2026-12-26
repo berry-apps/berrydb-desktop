@@ -189,10 +189,30 @@ public actor RedisConnection: KeyValueConnection {
         if !pattern.isEmpty { command += ["MATCH", KeyValueBytes(pattern)] }
         let reply = try await Self.send(command, on: client).items
         let keys = reply.last?.items.compactMap(\.bytes) ?? []
-        // One round trip for the types of the page, not one for each key.
-        let types = keys.isEmpty ? [] : try await Self.send(keys.map { ["TYPE", $0] }, on: client)
-        let entries = zip(keys, types).map { KeyValueEntry(key: $0, type: Self.mapRedisTypeName($1.text)) }
+        let types = try await Self.keyTypes(of: keys, on: client)
+        let entries = zip(keys, types).map { KeyValueEntry(key: $0, type: $1) }
         return KeyValueScanPage(entries: entries, nextCursor: Self.nextCursor(in: reply))
+    }
+
+    /// One round trip for all of them, not one for each key. SCAN also lists
+    /// keys that the login has no right to and keys that move to another node
+    /// of a cluster. The server refuses their TYPE, and the others still have
+    /// one, so that the scan goes on.
+    private static func keyTypes(of keys: [KeyValueBytes], on client: ValkeyClient) async throws -> [KeyValueType] {
+        guard !keys.isEmpty else { return [] }
+        let pipeline: [any ValkeyCommand] = keys.map { RedisCommand(["TYPE", $0]) }
+        var types: [KeyValueType] = []
+        for result in await client.execute(pipeline) {
+            switch result {
+            case .success(let token):
+                types.append(keyType(named: KeyValueReply(token).text))
+            case .failure(let error):
+                let reason = readable(error)
+                guard reason is KeyValueServerError else { throw reason }
+                types.append(.unknown)
+            }
+        }
+        return types
     }
 
     /// Nil at the end, which the server says with the cursor 0.
@@ -207,10 +227,14 @@ public actor RedisConnection: KeyValueConnection {
         let batch = KeyValueBytes(String(Self.maxCollectionMembers))
         let cursor = KeyValueBytes(next ?? "0")
         let count: KeyValueBytes, read: [KeyValueBytes]
-        let type = Self.mapRedisTypeName(try await Self.send(["TYPE", key], on: client).text)
+        let type = Self.keyType(named: try await Self.send(["TYPE", key], on: client).text)
         switch type {
-        case .none:
+        case .none, .unknown:
             return KeyValuePage(value: .none)
+        case .other(let name):
+            // Only its module can read it, and it still has an expiry.
+            guard let left = try await Self.send(["PTTL", key], on: client).integer, left != -2 else { return KeyValuePage(value: .none) }
+            return KeyValuePage(value: .other(type: name), timeLeft: left >= 0 ? Double(left) / 1000 : nil)
         case .string:
             count = "STRLEN"
             read = next == nil ? ["GETRANGE", key, "0", KeyValueBytes(String(Self.maxStringUnasked - 1))] : ["GET", key]
@@ -236,7 +260,7 @@ public actor RedisConnection: KeyValueConnection {
         }
         let found = reply.items.last?.items ?? []
         switch type {
-        case .none:
+        case .none, .unknown, .other:
             return KeyValuePage(value: .none)
         case .string:
             guard let bytes = reply.bytes else { return KeyValuePage(value: .none) }
@@ -321,27 +345,28 @@ public actor RedisConnection: KeyValueConnection {
             guard try await Self.send(["PERSIST", key], on: client).integer == 0 else { return }
             guard try await Self.send(["EXISTS", key], on: client).integer == 1 else { throw KeyValueWriteError.keyMissing }
         case .hashFieldSet(let key, let field, let value):
-            guard try await Self.send(["HSETNX", key, field, value], on: client).integer == 1 else {
+            guard try await add(["HSETNX", key, field, value], to: key, on: client)?.integer == 1 else {
                 throw KeyValueWriteError.memberExists(field)
             }
         case .hashFieldReplace(let key, let field, let value, let expected):
             try await replace(in: key, reading: ["HGET", key, field], on: client) { $0.bytes == expected } with: { connection in
                 let set: [KeyValueBytes] = ["HSET", key, field, value]
-                guard let time = await Self.expiry(ofField: field, in: key, on: connection) else { return [set] }
+                guard let time = try await Self.expiry(ofField: field, in: key, on: connection) else { return [set] }
                 return [set, ["HPEXPIREAT", key, time, "FIELDS", "1", field]]
             }
         case .hashFieldDelete(let key, let field):
             _ = try await Self.send(["HDEL", key, field], on: client)
         case .listPush(let key, let value, let end):
-            _ = try await Self.send([end == .head ? "LPUSH" : "RPUSH", key, value], on: client)
+            let command: KeyValueBytes = end == .head ? "LPUSHX" : "RPUSHX"
+            guard try await Self.send([command, key, value], on: client).integer != 0 else { throw KeyValueWriteError.keyMissing }
         case .listRemove(let key, let index, let value):
             try await removeListElement(at: Self.number(index), holding: value, from: key, on: client)
         case .setAdd(let key, let member):
-            _ = try await Self.send(["SADD", key, member], on: client)
+            _ = try await add(["SADD", key, member], to: key, on: client)
         case .setRemove(let key, let member):
             _ = try await Self.send(["SREM", key, member], on: client)
         case .sortedSetAdd(let key, let member, let score):
-            guard try await Self.send(["ZADD", key, "NX", Self.number(score), member], on: client).integer == 1 else {
+            guard try await add(["ZADD", key, "NX", Self.number(score), member], to: key, on: client)?.integer == 1 else {
                 throw KeyValueWriteError.memberExists(member)
             }
         case .sortedSetScore(let key, let member, let score, let expected):
@@ -351,7 +376,34 @@ public actor RedisConnection: KeyValueConnection {
         case .sortedSetRemove(let key, let member):
             _ = try await Self.send(["ZREM", key, member], on: client)
         case .streamAdd(let key, let field, let value):
-            _ = try await Self.send(["XADD", key, "*", field, value], on: client)
+            try await append(field, value, toStream: key, on: client)
+        }
+    }
+
+    /// Adds to a collection with `command`, which would make one that has
+    /// expired or was deleted meanwhile again, without the expiry it had. So
+    /// it runs only while the key is there. LPUSHX, RPUSHX and NOMKSTREAM say
+    /// the same in one command, which matters for lists and streams: others
+    /// write to them all the time.
+    private func add(_ command: [KeyValueBytes], to key: KeyValueBytes, on client: ValkeyClient) async throws -> KeyValueReply? {
+        do {
+            let replies = try await replace(in: key, reading: ["EXISTS", key], on: client) { $0.integer == 1 } with: { _ in [command] }
+            return replies.first
+        } catch KeyValueWriteError.valueChanged(let now) where now?.text != "1" {
+            throw KeyValueWriteError.keyMissing
+        }
+    }
+
+    private func append(
+        _ field: KeyValueBytes, _ value: KeyValueBytes, toStream key: KeyValueBytes, on client: ValkeyClient
+    ) async throws {
+        do {
+            let reply = try await Self.send(["XADD", key, "NOMKSTREAM", "*", field, value], on: client)
+            guard reply != .null else { throw KeyValueWriteError.keyMissing }
+        } catch let refusal as KeyValueServerError where refusal.message.contains("Invalid stream ID") {
+            // Servers before 6.2 take the option for an ID (`t_stream.c` of
+            // Redis 6.0.0, read and not tried).
+            _ = try await add(["XADD", key, "*", field, value], to: key, on: client)
         }
     }
 
@@ -364,15 +416,23 @@ public actor RedisConnection: KeyValueConnection {
 
     /// When a field of a hash expires, in milliseconds since 1970. HSET would
     /// take that from it (seen on Valkey 9.2.2). Nil without an expiry, and on
-    /// a server that knows none for fields and refuses the command.
+    /// a server that knows none for fields. Any other refusal, as for a login
+    /// without the right to ask, stops the write: the expiry can be there.
     private static func expiry(
         ofField field: KeyValueBytes, in key: KeyValueBytes, on connection: ValkeyConnection
-    ) async -> KeyValueBytes? {
+    ) async throws -> KeyValueBytes? {
         let command = RedisCommand(["HPEXPIRETIME", key, "FIELDS", "1", field])
-        guard let reply = try? await connection.execute(command) else { return nil }
-        guard let time = KeyValueReply(reply).items.first?.integer, time > 0 else { return nil }
+        let reply: KeyValueReply
+        do {
+            reply = KeyValueReply(try await connection.execute(command))
+        } catch where isUnknownCommand(error.message) {
+            return nil
+        }
+        guard let time = reply.items.first?.integer, time > 0 else { return nil }
         return KeyValueBytes(String(time))
     }
+
+    static func isUnknownCommand(_ message: String?) -> Bool { message?.hasPrefix("ERR unknown command") == true }
 
     /// Runs `commands` as one transaction, and only while `reading` still
     /// answers what `isExpected` accepts. WATCH makes the server drop the
@@ -380,13 +440,16 @@ public actor RedisConnection: KeyValueConnection {
     /// (https://redis.io/docs/latest/develop/using-commands/transactions/).
     /// It watches the whole key, so another field of the hash or the expiry
     /// can be what changed, and then it is read again.
+    ///
+    /// - Returns: what the server answered to each of `commands`.
+    @discardableResult
     private func replace(
         in key: KeyValueBytes, reading: [KeyValueBytes], on client: ValkeyClient,
         while isExpected: @Sendable (KeyValueReply) -> Bool,
         with commands: @Sendable (ValkeyConnection) async throws -> [[KeyValueBytes]]
-    ) async throws {
+    ) async throws -> [KeyValueReply] {
         do {
-            try await client.withConnection { connection in
+            return try await client.withConnection { connection -> [KeyValueReply] in
                 var last: KeyValueBytes?
                 for _ in 0..<20 {
                     _ = try await connection.execute(RedisCommand(["WATCH", key]))
@@ -401,7 +464,7 @@ public actor RedisConnection: KeyValueConnection {
                         _ = try? await connection.execute(RedisCommand(["UNWATCH"]))
                         throw error
                     }
-                    if try await Self.run(changes, on: connection) { return }
+                    if let replies = try await Self.run(changes, on: connection) { return replies }
                 }
                 throw KeyValueWriteError.valueChanged(now: last)
             }
@@ -419,13 +482,14 @@ public actor RedisConnection: KeyValueConnection {
         }
     }
 
-    /// False when a watched key changed and nothing was done.
-    private static func run(_ commands: [any ValkeyCommand], on connection: ValkeyConnection) async throws -> Bool {
+    /// Nil when a watched key changed and nothing was done.
+    private static func run(_ commands: [any ValkeyCommand], on connection: ValkeyConnection) async throws -> [KeyValueReply]? {
         do {
-            for result in try await connection.transaction(commands) { _ = try result.get() }
-            return true
+            var replies: [KeyValueReply] = []
+            for result in try await connection.transaction(commands) { replies.append(KeyValueReply(try result.get())) }
+            return replies
         } catch ValkeyTransactionError.transactionAborted {
-            return false
+            return nil
         } catch ValkeyTransactionError.transactionErrors(let queued, let failure) {
             // The refused command says more than EXEC, which only answers
             // that an earlier one failed.
@@ -474,7 +538,9 @@ public actor RedisConnection: KeyValueConnection {
         runTask.cancel()
     }
 
-    private static func mapRedisTypeName(_ name: String?) -> KeyValueType {
+    /// Modules name their types themselves, such as `ReJSON-RL`:
+    /// https://valkey.io/commands/type/
+    static func keyType(named name: String?) -> KeyValueType {
         switch name {
         case "string": return .string
         case "hash": return .hash
@@ -482,7 +548,8 @@ public actor RedisConnection: KeyValueConnection {
         case "set": return .set
         case "zset": return .sortedSet
         case "stream": return .stream
-        default: return .none
+        case "none", nil: return .none
+        case let name?: return .other(name)
         }
     }
 }

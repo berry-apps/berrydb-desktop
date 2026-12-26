@@ -2951,6 +2951,9 @@
 "Read the value again" = "Read the value again";
 "The value could not be read" = "The value could not be read";
 "The key does not exist" = "The key does not exist";
+"This value cannot be shown" = "This value cannot be shown";
+"It has the type %@, which a module of the server adds. The commands of the module read it in the console." = "It has the type %@, which a module of the server adds. The commands of the module read it in the console.";
+"The server did not tell the type of this key." = "The server did not tell the type of this key.";
 "The key has expired" = "The key has expired";
 "On the server now:" = "On the server now:";
 "Use the server's value" = "Use the server's value";

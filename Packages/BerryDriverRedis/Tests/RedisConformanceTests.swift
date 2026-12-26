@@ -20,13 +20,16 @@ import Valkey
 @Suite("Redis driver conformance", .enabled(if: RedisTestServer.redis != nil))
 struct RedisConformanceTests {
     @available(macOS 15, *)
-    private func makeConnection(database: String? = nil) async throws -> RedisConnection {
+    private func makeConnection(database: String? = nil, user: String? = nil) async throws -> RedisConnection {
         let server = RedisTestServer.redis!
         return try await RedisConnection(config: ConnectionConfig(
             driver: .redis,
             name: "test",
             host: server.host,
             port: server.port,
+            username: user,
+            // Any will do for a user without one.
+            password: user == nil ? nil : "none",
             database: database,
             // The conformance container has no TLS listener — ConnectionConfig's
             // default (.prefer) would otherwise try a TLS handshake and fail,
@@ -427,7 +430,7 @@ struct RedisConformanceTests {
         let prefix = "berry:conformance:bytes:\(UUID().uuidString):"
         let key = KeyValueBytes(Data(prefix.utf8) + [0xFF, 0x00, 0x0A])
         let first = KeyValueBytes(Data([0xFF])), second = KeyValueBytes(Data([0xFE]))
-        try await conn.write(.hashFieldSet(key: key, field: first, value: second))
+        try await seed(["HSET", key, first, second])
         try await conn.write(.hashFieldSet(key: key, field: second, value: first))
         guard case .hash(let fields) = try await conn.get(key) else {
             Issue.record("expected .hash"); return
@@ -554,6 +557,68 @@ struct RedisConformanceTests {
         await conn.close()
     }
 
+    /// The collection expired after it was read. A new one would not expire.
+    @Test func nothingIsAddedToACollectionThatIsGone() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let key: KeyValueBytes = "berry:conformance:gone:\(UUID().uuidString)"
+        let additions: [KeyValueChangeSet] = [
+            .hashFieldSet(key: key, field: "f", value: "v"), .setAdd(key: key, member: "m"),
+            .sortedSetAdd(key: key, member: "m", score: 1), .streamAdd(key: key, field: "f", value: "v"),
+            .listPush(key: key, value: "v", end: .head), .listPush(key: key, value: "v", end: .tail),
+        ]
+        for addition in additions {
+            await #expect(throws: KeyValueWriteError.keyMissing) { try await conn.write(addition) }
+            #expect(try await conn.get(key) == .none, "\(addition)")
+        }
+        await conn.close()
+    }
+
+    /// HSET alone would take the expiry from the field without a word.
+    @Test func aFieldWhoseExpiryIsNotToldIsNotWritten() async throws {
+        guard #available(macOS 15, *) else { return }
+        let name = UUID().uuidString.prefix(8), key: KeyValueBytes = "berry:conformance:untold:\(name)"
+        let user = "berry-untold-\(name)"
+        try await seed(
+            ["HSET", key, "f", "old"], ["HPEXPIRE", key, "500000", "FIELDS", "1", "f"],
+            ["ACL", "SETUSER", KeyValueBytes(user), "on", "nopass", "~*", "+@all", "-hpexpiretime"]
+        )
+        let conn = try await makeConnection(user: user)
+        do {
+            try await conn.write(.hashFieldReplace(key: key, field: "f", value: "new", expected: "old"))
+            Issue.record("the field was written")
+        } catch {
+            #expect(error.localizedDescription.hasPrefix("NOPERM"))
+        }
+        #expect(try await conn.get(key) == .hash([KeyValueField(name: "f", value: "old")]))
+        await conn.close()
+        try await seed(["DEL", key], ["ACL", "DELUSER", KeyValueBytes(user)])
+    }
+
+    /// SCAN lists every key, and TYPE is refused for those the user has no
+    /// right to.
+    @Test func aKeyWithoutARightDoesNotEndTheScan() async throws {
+        guard #available(macOS 15, *) else { return }
+        let name = UUID().uuidString.prefix(8), prefix = "berry:conformance:rights:\(name):"
+        let open = KeyValueBytes(prefix + "open"), closed = KeyValueBytes(prefix + "closed")
+        let user = "berry-rights-\(name)"
+        try await seed(
+            ["RPUSH", open, "a"], ["SET", closed, "b"],
+            ["ACL", "SETUSER", KeyValueBytes(user), "on", "nopass", KeyValueBytes("~" + prefix + "open"), "+@all"]
+        )
+        let conn = try await makeConnection(user: user)
+        var found: [KeyValueBytes: KeyValueType] = [:]
+        var cursor: String?
+        repeat {
+            let page = try await conn.scan(pattern: prefix + "*", cursor: cursor)
+            for entry in page.entries { found[entry.key] = entry.type }
+            cursor = page.nextCursor
+        } while cursor != nil
+        #expect(found == [open: .list, closed: .unknown])
+        await conn.close()
+        try await seed(["DEL", open, closed], ["ACL", "DELUSER", KeyValueBytes(user)])
+    }
+
     /// The parts of a collection together are the whole of it.
     @Test func aLongCollectionComesInParts() async throws {
         guard #available(macOS 15, *) else { return }
@@ -670,7 +735,7 @@ struct RedisConformanceTests {
         let suffix = UUID().uuidString
 
         let hashKey: KeyValueBytes = "berry:conformance:write:hash:\(suffix)"
-        try await conn.write(.hashFieldSet(key: hashKey, field: "f1", value: "v1"))
+        try await seed(["HSET", hashKey, "f1", "v1"])
         try await conn.write(.hashFieldSet(key: hashKey, field: "f2", value: "v2"))
         guard case .hash(let hashAfterAdd) = try await conn.get(hashKey) else {
             Issue.record("expected .hash"); return
@@ -684,21 +749,22 @@ struct RedisConformanceTests {
         try await conn.write(.delete(key: hashKey))
 
         let listKey: KeyValueBytes = "berry:conformance:write:list:\(suffix)"
-        try await conn.write(.listPush(key: listKey, value: "b", end: .tail))
+        try await seed(["RPUSH", listKey, "b"])
+        try await conn.write(.listPush(key: listKey, value: "c", end: .tail))
         try await conn.write(.listPush(key: listKey, value: "a", end: .head))
         guard case .list(let listAfterPush) = try await conn.get(listKey) else {
             Issue.record("expected .list"); return
         }
-        #expect(listAfterPush == ["a", "b"])
+        #expect(listAfterPush == ["a", "b", "c"])
         try await conn.write(.listRemove(key: listKey, index: 0, value: "a"))
         guard case .list(let listAfterRemove) = try await conn.get(listKey) else {
             Issue.record("expected .list"); return
         }
-        #expect(listAfterRemove == ["b"])
+        #expect(listAfterRemove == ["b", "c"])
         try await conn.write(.delete(key: listKey))
 
         let setKey: KeyValueBytes = "berry:conformance:write:set:\(suffix)"
-        try await conn.write(.setAdd(key: setKey, member: "x"))
+        try await seed(["SADD", setKey, "x"])
         try await conn.write(.setAdd(key: setKey, member: "y"))
         guard case .set(let setAfterAdd) = try await conn.get(setKey) else {
             Issue.record("expected .set"); return
@@ -712,7 +778,7 @@ struct RedisConformanceTests {
         try await conn.write(.delete(key: setKey))
 
         let zsetKey: KeyValueBytes = "berry:conformance:write:zset:\(suffix)"
-        try await conn.write(.sortedSetAdd(key: zsetKey, member: "one", score: 1))
+        try await seed(["ZADD", zsetKey, "1", "one"])
         try await conn.write(.sortedSetAdd(key: zsetKey, member: "two", score: 2))
         guard case .sortedSet(let zsetAfterAdd) = try await conn.get(zsetKey) else {
             Issue.record("expected .sortedSet"); return
@@ -726,12 +792,13 @@ struct RedisConformanceTests {
         try await conn.write(.delete(key: zsetKey))
 
         let streamKey: KeyValueBytes = "berry:conformance:write:stream:\(suffix)"
+        try await seed(["XADD", streamKey, "*", "first", "1"])
         try await conn.write(.streamAdd(key: streamKey, field: "field", value: "streamvalue"))
         guard case .stream(let streamAfterAdd) = try await conn.get(streamKey) else {
             Issue.record("expected .stream"); return
         }
-        #expect(streamAfterAdd.count == 1)
-        #expect(streamAfterAdd.first?.fields == [KeyValueField(name: "field", value: "streamvalue")])
+        #expect(streamAfterAdd.count == 2)
+        #expect(streamAfterAdd.last?.fields == [KeyValueField(name: "field", value: "streamvalue")])
         try await conn.write(.delete(key: streamKey))
     }
 }

@@ -343,6 +343,45 @@ struct KeyValueDetailTests {
         #expect(model.memberChange == nil)
     }
 
+    @Test func typingDuringTheSaveOfAMemberIsKept() async throws {
+        store.pages["h"] = [KeyValuePage(value: .hash([field("a", "1")]), total: 1)]
+        let model = await store.open("h")
+        model.beginEditing(try #require(model.rows.first))
+        model.edit?.text = "one"
+        store.duringWrite = { model.edit?.text = "one more" }
+        await model.saveMember()
+        #expect(model.rows.first?.value == "one")
+        #expect(model.edit?.text == "one more")
+        store.duringWrite = {}
+        await model.saveMember()
+        #expect(model.edit == nil)
+        #expect(store.writes.last == .hashFieldReplace(key: "h", field: "a", value: "one more", expected: "one"))
+    }
+
+    @Test func whatWasTypedToBeAddedCanBeCopiedWhenTheKeyIsGone() async {
+        store.pages["h"] = [KeyValuePage(value: .hash([field("a", "1")]), total: 1)]
+        let model = await store.open("h")
+        model.addition = .init(name: "b", value: "2")
+        #expect(model.orphanedText == nil)
+        store.refusal = KeyValueWriteError.keyMissing
+        let isAdded = await model.add(.hashFieldSet(key: "h", field: "b", value: "2"))
+        #expect(!isAdded)
+        #expect(model.state == .missing)
+        #expect(model.orphanedText == "b\n2")
+        await model.discardTyped()
+        #expect(model.orphanedText == nil)
+    }
+
+    /// It has an expiry and can be deleted, only its value is not read.
+    @Test func aValueOfAModuleIsNotSaidToBeMissing() async {
+        store.pages["j"] = [KeyValuePage(value: .other(type: "ReJSON-RL"), timeLeft: 60)]
+        let model = await store.open("j")
+        #expect(model.state == .shown)
+        #expect(model.type == .other("ReJSON-RL"))
+        #expect(model.expiresAt != nil)
+        #expect(model.rows.isEmpty)
+    }
+
     @Test func aScoreIsANumber() async throws {
         store.pages["z"] = [KeyValuePage(value: .sortedSet([SortedSetMember(member: "m", score: 2)]), total: 1)]
         let model = await store.open("z")

@@ -37,11 +37,11 @@ public protocol KeyValueConnection: Actor {
     func page(_ key: KeyValueBytes, after next: String?) async throws -> KeyValuePage
     /// `nil` means no TTL is set (the key doesn't expire).
     func ttl(_ key: KeyValueBytes) async throws -> TimeInterval?
-    /// Nothing is confirmed here: the caller holds an approval of the write
-    /// gate that covers `change`, as for `DataSourceConnection.write`.
     /// The bytes that each key and its value take in the server's memory, by
     /// its own estimate; nil for a key that is gone.
     func memoryUsage(of keys: [KeyValueBytes]) async throws -> [Int?]
+    /// Nothing is confirmed here: the caller holds an approval of the write
+    /// gate that covers `change`, as for `DataSourceConnection.write`.
     func write(_ change: KeyValueChangeSet) async throws
     nonisolated func cancelCurrentQuery()
     /// A connection of its own on the numbered database, signed in as this one

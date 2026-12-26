@@ -2,8 +2,26 @@ import Foundation
 
 /// Redis/Valkey's type tags (`TYPE` command) — schemaless key space, so this
 /// is the closest thing to a "kind" a key has.
-public enum KeyValueType: String, Sendable, Equatable, Hashable {
+public enum KeyValueType: Sendable, Hashable {
     case string, hash, list, set, sortedSet, stream, none
+    /// A type that a module of the server adds, by the name it has there.
+    case other(String)
+    /// The server refused to say it for this key.
+    case unknown
+
+    public var name: String {
+        switch self {
+        case .string: "string"
+        case .hash: "hash"
+        case .list: "list"
+        case .set: "set"
+        case .sortedSet: "sortedSet"
+        case .stream: "stream"
+        case .none: "none"
+        case .other(let name): name
+        case .unknown: "?"
+        }
+    }
 }
 
 /// One `SCAN` result row — key + its type, so the browser can pick a value
@@ -78,6 +96,8 @@ public enum KeyValueValue: Sendable, Equatable {
     case set([KeyValueBytes])
     case sortedSet([SortedSetMember])
     case stream([KeyValueStreamEntry])
+    /// The key is there, and its value has a type that only a module reads.
+    case other(type: String)
 }
 
 /// One part of a key's value. A collection comes in parts, and so does a
@@ -121,6 +141,8 @@ public enum KeyValueChangeSet: Sendable, Equatable {
     case persist(key: KeyValueBytes)
     /// A new field. Refused with `KeyValueWriteError.memberExists` where the
     /// hash has one of that name, which need not be among the loaded ones.
+    /// This and the other cases that add something are refused with
+    /// `KeyValueWriteError.keyMissing` where the key is gone.
     case hashFieldSet(key: KeyValueBytes, field: KeyValueBytes, value: KeyValueBytes)
     /// Keeps the time the field has left, where the server knows one.
     case hashFieldReplace(key: KeyValueBytes, field: KeyValueBytes, value: KeyValueBytes, expected: KeyValueBytes)

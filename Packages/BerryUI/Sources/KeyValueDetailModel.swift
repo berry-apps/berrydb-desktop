@@ -41,6 +41,12 @@ final class KeyValueDetailModel {
         var text: String
     }
 
+    /// What is typed for a new member. A set and a list use one of them.
+    struct Addition: Equatable {
+        var name = ""
+        var value = ""
+    }
+
     /// A longer string is not opened: laying it out and comparing it at each
     /// step takes seconds.
     static let maxEditedBytes = 16 << 20
@@ -68,6 +74,7 @@ final class KeyValueDetailModel {
     /// What somebody else stored after the string was read.
     private(set) var conflict: KeyValueBytes?
     var edit: MemberEdit?
+    var addition = Addition()
 
     @ObservationIgnored private var next: String?
     @ObservationIgnored private var names: Set<KeyValueBytes> = []
@@ -151,7 +158,7 @@ final class KeyValueDetailModel {
             }
         }
         switch value {
-        case .none, .string: return []
+        case .none, .string, .other: return []
         case .hash(let fields):
             let sorted = fields.sorted { $0.name < $1.name }
             return numbered(sorted.map { ($0.name, Row(id: 0, value: $0.value)) })
@@ -218,8 +225,20 @@ final class KeyValueDetailModel {
 
     /// What was typed where its editor is gone with the key, to be copied.
     var orphanedText: String? {
-        if isMemberChanged, state != .shown || type == .string { return edit?.text }
-        return isStringChanged && !isEditable ? typed : nil
+        var texts: [String] = []
+        if state != .shown || !hasMembers {
+            if isMemberChanged, let edit { texts.append(edit.text) }
+            texts += [addition.name, addition.value].filter { !$0.isEmpty }
+        }
+        if isStringChanged, !isEditable { texts.append(typed) }
+        return texts.isEmpty ? nil : texts.joined(separator: "\n")
+    }
+
+    private var hasMembers: Bool {
+        switch type {
+        case .hash, .list, .set, .sortedSet, .stream: true
+        case .string, .none, .other, .unknown: false
+        }
     }
 
     var canSave: Bool {
@@ -288,7 +307,7 @@ final class KeyValueDetailModel {
 
     /// Lets go of what was typed for a value that is no longer there.
     func discardTyped() async {
-        (string, text, json, edit) = (nil, "", JSONCellText(), nil)
+        (string, text, json, edit, addition) = (nil, "", JSONCellText(), nil, Addition())
         await load()
     }
 
@@ -337,13 +356,16 @@ final class KeyValueDetailModel {
     }
 
     func saveMember() async {
-        guard let change = memberChange, let edit, await write(change) else { return }
-        if case .score = edit.stored {
-            replace(edit.name, with: .score(Self.score(edit.text) ?? 0))
+        guard let change = memberChange, let saved = edit, await write(change) else { return }
+        let stored: MemberEdit.Stored
+        if case .score = saved.stored {
+            stored = .score(Self.score(saved.text) ?? 0)
         } else {
-            replace(edit.name, with: .value(KeyValueBytes(edit.text)))
+            stored = .value(KeyValueBytes(saved.text))
         }
-        self.edit = nil
+        replace(saved.name, with: stored)
+        // Typing goes on while the server is asked.
+        if edit?.text == saved.text { edit = nil } else { edit?.stored = stored }
     }
 
     /// Removes a member or element, and shows the rest as it is.
@@ -449,6 +471,7 @@ extension KeyValueValue {
         case .set: .set
         case .sortedSet: .sortedSet
         case .stream: .stream
+        case .other(let name): .other(name)
         }
     }
 }

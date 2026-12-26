@@ -97,9 +97,15 @@ struct KeyValueDetailView: View {
         case .expired:
             ContentUnavailableView(L("The key has expired"), systemImage: "clock.badge.xmark")
         case .shown:
-            if model.type == .string {
+            switch model.type {
+            case .string:
                 KeyValueStringView(model: model, canWrite: canWrite)
-            } else {
+            case .other(let name):
+                ContentUnavailableView(
+                    L("This value cannot be shown"), systemImage: "puzzlepiece.extension",
+                    description: Text(L("It has the type \(name), which a module of the server adds. The commands of the module read it in the console."))
+                )
+            default:
                 KeyValueMembersView(model: model, canWrite: canWrite)
             }
         }
@@ -416,14 +422,13 @@ private struct KeyValueMemberEditor: View {
 
 /// Adds a member of the kind the key holds.
 private struct KeyValueAddBar: View {
-    let model: KeyValueDetailModel
+    @Bindable var model: KeyValueDetailModel
 
-    @State private var name = ""
-    @State private var value = ""
     @State private var end = ListEnd.tail
 
     private var change: KeyValueChangeSet? {
-        let key = model.key, hasName = !name.trimmingCharacters(in: .whitespaces).isEmpty
+        let key = model.key, name = model.addition.name, value = model.addition.value
+        let hasName = !name.trimmingCharacters(in: .whitespaces).isEmpty
         switch model.type {
         case .hash where hasName: return .hashFieldSet(key: key, field: KeyValueBytes(name), value: KeyValueBytes(value))
         case .stream where hasName: return .streamAdd(key: key, field: KeyValueBytes(name), value: KeyValueBytes(value))
@@ -440,15 +445,15 @@ private struct KeyValueAddBar: View {
             HStack {
                 switch model.type {
                 case .hash, .stream:
-                    TextField(L("Field"), text: $name)
-                    TextField(L("Value"), text: $value)
+                    TextField(L("Field"), text: $model.addition.name)
+                    TextField(L("Value"), text: $model.addition.value)
                 case .set:
-                    TextField(L("Member"), text: $name)
+                    TextField(L("Member"), text: $model.addition.name)
                 case .sortedSet:
-                    TextField(L("Member"), text: $name)
-                    TextField(L("Score"), text: $value)
+                    TextField(L("Member"), text: $model.addition.name)
+                    TextField(L("Score"), text: $model.addition.value)
                 default:
-                    TextField(L("Value"), text: $value)
+                    TextField(L("Value"), text: $model.addition.value)
                     Picker(L("End of the list"), selection: $end) {
                         Text(L("Head")).tag(ListEnd.head)
                         Text(L("Tail")).tag(ListEnd.tail)
@@ -456,8 +461,9 @@ private struct KeyValueAddBar: View {
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
                 KeyValueWriteButton(model.type == .list ? L("Push") : L("Add")) {
+                    let typed = model.addition
                     guard let change, await model.add(change) else { return }
-                    (name, value) = ("", "")
+                    if model.addition == typed { model.addition = .init() }
                 }
                 .disabled(change == nil || model.isBusy || model.edit != nil)
             }

@@ -110,12 +110,14 @@ struct KeyValueTypeBadge: View {
     let type: KeyValueType
 
     var body: some View {
-        Text(type.rawValue)
+        Text(verbatim: type.name)
             .font(.caption2)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(Capsule().fill(Color.secondary.opacity(0.15)))
             .fixedSize()
+            .help(type == .unknown ? L("The server did not tell the type of this key.") : type.name)
+            .accessibilityLabel(type == .unknown ? L("The server did not tell the type of this key.") : type.name)
     }
 }
 

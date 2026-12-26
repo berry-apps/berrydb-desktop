@@ -31,11 +31,11 @@ struct KeyValueCommandPreviewTests {
     }
 
     @Test func listPushToTail() {
-        #expect(KeyValueCommandPreview.render(.listPush(key: "l", value: "v", end: .tail)) == "RPUSH l v")
+        #expect(KeyValueCommandPreview.render(.listPush(key: "l", value: "v", end: .tail)) == "RPUSHX l v")
     }
 
     @Test func listPushToHead() {
-        #expect(KeyValueCommandPreview.render(.listPush(key: "l", value: "v", end: .head)) == "LPUSH l v")
+        #expect(KeyValueCommandPreview.render(.listPush(key: "l", value: "v", end: .head)) == "LPUSHX l v")
     }
 
     @Test func listRemove() {
@@ -65,12 +65,15 @@ struct KeyValueCommandPreviewTests {
     }
 
     @Test func streamAdd() {
-        #expect(KeyValueCommandPreview.render(.streamAdd(key: "st", field: "f", value: "v")) == "XADD st * f v")
+        #expect(KeyValueCommandPreview.render(.streamAdd(key: "st", field: "f", value: "v")) == "XADD st NOMKSTREAM * f v")
     }
 
     @Test(arguments: [
         (KeyValueChangeSet.stringReplace(key: "k", value: "a b", expected: "a"), #"SET k "a b" XX KEEPTTL"#),
-        (.hashFieldReplace(key: "h", field: "f", value: "", expected: "a"), #"HSET h f """#),
+        (
+            .hashFieldReplace(key: "h", field: "f", value: "", expected: "a"),
+            "HSET h f \"\"\n# HPEXPIREAT h <expiry> FIELDS 1 f, if the field has an expiry"
+        ),
         (.sortedSetScore(key: "z", member: "m", score: 2, expected: 1), "ZADD z XX 2.0 m"),
         (.expireAt(key: "k", date: Date(timeIntervalSince1970: 1_800_000_000)), "EXPIREAT k 1800000000"),
         (.persist(key: "k"), "PERSIST k"),
