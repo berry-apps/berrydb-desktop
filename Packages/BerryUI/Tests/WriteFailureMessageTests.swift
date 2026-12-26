@@ -131,7 +131,7 @@ struct WriteFailureMessageTests {
             OpenTransactionLost(cause: refused), OpenTransactionRefusal.openedElsewhere,
             OpenTransactionRefusal.schemaChange, OpenTransactionRefusal.schemaChangeWithoutAutocommit,
             OpenTransactionRefusal.statementMayCommit(line: 3),
-            OpenTransactionRefusal.statementMayCommitWithoutAutocommit(line: 3),
+            OpenTransactionRefusal.statementMayCommitWithoutAutocommit(line: 3), OpenTransactionRefusal.accountChange,
         ]
         for error in errors {
             #expect(writeFailureMessage(error, bundle: bundle) != writeFailureMessage(error))

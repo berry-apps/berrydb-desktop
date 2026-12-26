@@ -85,6 +85,11 @@ public protocol DataSourceConnection: Actor {
     /// Drops a user. Can fail server-side (e.g. insufficient privilege); that
     /// error is surfaced as-is, same as `SQLDialect.dropUserSQL`'s contract.
     func dropUser(username: String) async throws
+    /// Gives a user another password. When the connection signs in as that
+    /// user, what it opens from then on uses the new one.
+    func changePassword(of username: String, to password: String) async throws
+    /// Whether the connection signs in as this one of the listed users.
+    nonisolated func signsIn(as username: String) -> Bool
 }
 
 extension DataSourceConnection {
@@ -101,6 +106,12 @@ extension DataSourceConnection {
     public func dropUser(username: String) async throws {
         throw DataSourceError.unsupported("User management")
     }
+
+    public func changePassword(of username: String, to password: String) async throws {
+        throw DataSourceError.unsupported("User management")
+    }
+
+    public nonisolated func signsIn(as username: String) -> Bool { false }
 }
 
 /// Introspection for schema-less stores — deliberately narrower than

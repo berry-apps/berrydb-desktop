@@ -185,7 +185,8 @@ struct UserAccessModelTests {
         UserManagementView(
             session: nil, model: model, driver: .postgres, grantOptions: [],
             tables: [TableRef(database: "sales", name: "customers"), TableRef(database: "sales", name: "orders")],
-            onReload: {}, onDrop: { _ in nil }, designPreview: { _ in [] }, designRejection: { _ in nil }, onCreate: { _ in nil }, onClose: {}
+            onReload: {}, onDrop: { _ in nil }, passwordChange: { _, _ in nil }, designPreview: { _ in [] }, designRejection: { _ in nil },
+            onCreate: { _ in nil }, onClose: {}
         )
     }
 

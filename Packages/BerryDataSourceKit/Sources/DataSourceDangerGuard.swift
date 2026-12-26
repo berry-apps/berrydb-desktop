@@ -103,6 +103,11 @@ public enum DataSourceDangerGuard {
         [ClassifiedOperation(effect: .privilege, display: display)]
     }
 
+    /// Changing a user's password, with `display` as in `classifyCreateUser`.
+    public static func classifyPasswordChange(display: String) -> [ClassifiedOperation] {
+        [ClassifiedOperation(effect: .privilege, display: display)]
+    }
+
     /// Dropping `username`, which a confirmation asks to be typed.
     public static func classifyDropUser(username: String, display: String) -> [ClassifiedOperation] {
         [ClassifiedOperation(effect: .accountDrop, display: display, typedName: username)]

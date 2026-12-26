@@ -73,7 +73,7 @@ public struct AccountDirectory: Sendable {
 
     /// Runs `body` with the side connection, and gives a connection up that
     /// no longer answers, so that the next read connects again.
-    private func reading<Value: Sendable>(
+    func reading<Value: Sendable>(
         _ session: Session, _ body: @escaping @Sendable (any AccountReading, any ActivityQuerying) async throws -> Value
     ) async throws -> Value {
         guard let dialect = session.dialect as? any AccountReading else {

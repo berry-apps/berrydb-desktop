@@ -41,6 +41,19 @@ enum UserAccessText {
         return account.name.database.map { L("It exists only in the database “\($0)”.") }
     }
 
+    /// Why an account has no password that can be changed here, nil when it
+    /// has one.
+    static func passwordRefusal(_ account: AccountInfo) -> String? {
+        switch account.kind {
+        case .password: nil
+        case .windowsUser, .windowsGroup: L("Windows keeps its password.")
+        case .entraUser, .entraGroup: L("Microsoft Entra ID keeps its password.")
+        case .external(let method): L("It signs in with \(method), not with a password kept on this server.")
+        case .role: L("A role that cannot sign in needs no password.")
+        case .databaseUser: L("It has no login, so it has no password.")
+        }
+    }
+
     /// The predefined roles of PostgreSQL that lead out of the database
     /// (https://www.postgresql.org/docs/current/predefined-roles.html).
     static func risk(of role: AccountName, scope: AccessScope) -> String? {

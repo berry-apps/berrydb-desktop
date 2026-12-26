@@ -2833,6 +2833,7 @@ public struct WorkspaceView: View {
                     tables: viewModel.tablesWithPrivileges,
                     onReload: { viewModel.loadUsers(into: usersModel) },
                     onDrop: { account in await viewModel.dropAccount(account) },
+                    passwordChange: { account, listing in viewModel.passwordChange(of: account, in: listing) },
                     designPreview: { design in viewModel.userDesignPreview(design) },
                     designRejection: { design in viewModel.userDesignRejection(design) },
                     onCreate: { design in await viewModel.applyUserDesign(design) },
@@ -2843,6 +2844,7 @@ public struct WorkspaceView: View {
                 DataSourceUserManagementView(
                     onLoad: { try await viewModel.loadDataSourceUsers() },
                     onDrop: { username in await viewModel.dropDataSourceUser(username: username) },
+                    passwordChange: { username in viewModel.dataSourcePasswordChange(of: username) },
                     preview: { username, roles in
                         DataSourceUserCommandPreview.render(
                             username: username, roles: roles, scope: viewModel.dataSourceSession?.connection.accountScope

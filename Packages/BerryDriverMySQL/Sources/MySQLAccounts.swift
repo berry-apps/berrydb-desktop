@@ -20,7 +20,7 @@ extension MySQLDialect: AccountReading {
     private static let refusals: Set<Int32> = [1044, 1142, 1143]
 
     /// `sql` on the grant tables, its refusal named.
-    private func grantTable(_ sql: String, _ server: any ActivityQuerying, reader: String?) async throws -> [AccountRow] {
+    func grantTable(_ sql: String, _ server: any ActivityQuerying, reader: String?) async throws -> [AccountRow] {
         do {
             return try await rows(sql, server)
         } catch let DriverError.queryFailed(_, code?, _) where Self.refusals.contains(code) {
@@ -401,7 +401,13 @@ extension MySQLDialect: AccountReading {
     public func dropStatement(for account: AccountInfo) -> String? {
         guard !account.isPermanent else { return nil }
         if account.kind == .role, account.name.host?.isEmpty == true { return "DROP ROLE \(quoteIdentifier(account.name.name))" }
-        return dropUserSQL(username: account.name.name, host: account.name.host)
+        return "DROP USER \(exactText(account.name))"
+    }
+
+    /// An account that is no role. An empty host is one of its own beside
+    /// `%`, which `quotedUserAt` would write for it.
+    func exactText(_ account: AccountName) -> String {
+        account.host?.isEmpty == true ? "\(quoteIdentifier(account.name))@''" : quotedUserAt(account.name, account.host)
     }
 
     /// A MariaDB role has no host, and one written for it names another

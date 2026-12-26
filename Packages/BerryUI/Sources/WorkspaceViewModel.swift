@@ -1479,6 +1479,12 @@ public final class WorkspaceViewModel {
     /// items of their own, so no test writes to the login keychain.
     var secretReader: StoredProfileSecrets.Reader = StoredProfileSecrets.keychain
 
+    /// Stores the new password of an account for a saved connection the
+    /// person chose; tests replace the Keychain here too.
+    var savedPasswordWriter: PasswordChangeModel.SavePassword = {
+        KeychainService.savePassword($0, kind: .database, profileID: $1)
+    }
+
     /// Opens and closes the SQL sessions. A test that tunnels gives this
     /// and `tunnelKnownHosts` a host key store of its own, so the host keys
     /// of its throwaway SSH servers are not pinned in the app's store.

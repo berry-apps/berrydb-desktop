@@ -131,23 +131,18 @@ enum SCRAM {
         // a combining mark after the client's part would change.
         guard serverFirst.nonce.utf8.starts(with: clientFirst.nonce.utf8) else { throw SCRAMError.nonceMismatch }
 
-        let saltedPassword = pbkdf2(
-            password: Data(password.utf8), salt: serverFirst.salt, iterations: serverFirst.iterations, hash: hash
-        )
-        let clientKey = hmac(key: saltedPassword, data: Data("Client Key".utf8), hash: hash)
-        let storedKey = Data(Hash.hash(data: clientKey))
+        let keys = SCRAMKeys(password: password, salt: serverFirst.salt, iterations: serverFirst.iterations, hash: hash)
 
         let channelBindingB64 = "biws" // base64("n,,") — no channel binding
         let finalWithoutProof = "c=\(channelBindingB64),r=\(serverFirst.nonce)"
         let authMessage = Data("\(clientFirst.messageBare),\(serverFirst.raw),\(finalWithoutProof)".utf8)
 
-        let clientSignature = hmac(key: storedKey, data: authMessage, hash: hash)
-        let clientProof = Data(zip(clientKey, clientSignature).map { $0 ^ $1 })
+        let clientSignature = SCRAMKeys.hmac(key: keys.storedKey, data: authMessage, hash: hash)
+        let clientProof = Data(zip(keys.clientKey, clientSignature).map { $0 ^ $1 })
 
-        let serverKey = hmac(key: saltedPassword, data: Data("Server Key".utf8), hash: hash)
         return ClientFinal(
             message: "\(finalWithoutProof),p=\(clientProof.base64EncodedString())",
-            serverSignatureExpected: hmac(key: serverKey, data: authMessage, hash: hash)
+            serverSignatureExpected: SCRAMKeys.hmac(key: keys.serverKey, data: authMessage, hash: hash)
         )
     }
 
@@ -168,27 +163,5 @@ enum SCRAM {
             result[String(part[part.startIndex..<eq])] = String(part[part.index(after: eq)...])
         }
         return result
-    }
-
-    // MARK: - Crypto primitives (CryptoKit — Apple platform framework, no vendored dependency)
-
-    private static func hmac<Hash: HashFunction>(key: Data, data: Data, hash: Hash.Type) -> Data {
-        Data(HMAC<Hash>.authenticationCode(for: data, using: SymmetricKey(data: key)))
-    }
-
-    /// PBKDF2 with HMAC (RFC 2898), which CryptoKit does not have. SCRAM
-    /// asks for a key as long as the hash (`Hi` in RFC 5802 section 2.2),
-    /// so the first block is all of it.
-    private static func pbkdf2<Hash: HashFunction>(
-        password: Data, salt: Data, iterations: Int, hash: Hash.Type
-    ) -> Data {
-        let key = SymmetricKey(data: password)
-        var u = Data(HMAC<Hash>.authenticationCode(for: salt + Data([0, 0, 0, 1]), using: key))
-        var result = [UInt8](u)
-        for _ in 1..<iterations {
-            u = Data(HMAC<Hash>.authenticationCode(for: u, using: key))
-            for (index, byte) in u.enumerated() { result[index] ^= byte }
-        }
-        return Data(result)
     }
 }

@@ -175,6 +175,29 @@ struct MongoConnectionTests {
         try await connection.dropUser(username: "ann")
     }
 
+    /// The mechanisms the user has are named, and the roles are not, so both
+    /// stay as they are.
+    @Test func aNewPasswordKeepsTheMechanismsAndTheRoles() async throws {
+        let mechanisms = BerryDocument.array([.string("SCRAM-SHA-256")])
+        let connection = try await makeConnection(authDatabase: "admin", handlers: [
+            { request in
+                #expect(request["usersInfo"]?["user"] == .string("ann"))
+                #expect(request["$db"] == .string("admin"))
+                return okReply([("users", .array([.object([("user", .string("ann")), ("mechanisms", mechanisms)])]))])
+            },
+            { request in
+                #expect(request["updateUser"] == .string("ann"))
+                #expect(request["pwd"] == .string("new"))
+                #expect(request["mechanisms"] == mechanisms)
+                #expect(request["roles"] == nil)
+                #expect(request["$db"] == .string("admin"))
+                return okReply()
+            },
+        ])
+        try await connection.changePassword(of: "ann", to: "new")
+        #expect(!connection.signsIn(as: "ann"))
+    }
+
     // MARK: write — insert
 
     @Test func insertReturnsAffectedCountAndInsertedID() async throws {

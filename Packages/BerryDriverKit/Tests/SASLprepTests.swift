@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import BerryDriverMongo
+@testable import BerryDriverKit
 
 @Suite("SASLprep")
 struct SASLprepTests {

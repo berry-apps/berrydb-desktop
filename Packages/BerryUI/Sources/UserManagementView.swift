@@ -14,6 +14,8 @@ struct UserManagementView: View {
     let tables: [TableRef]
     let onReload: () -> Void
     let onDrop: (AccountInfo) async -> String?
+    /// Nil where the engine has no such change.
+    let passwordChange: (AccountInfo, AccountListing) -> PasswordChangeModel?
     let designPreview: (UserDesign) -> [String]
     let designRejection: (UserDesign) -> String?
     let onCreate: (UserDesign) async -> String?
@@ -23,6 +25,7 @@ struct UserManagementView: View {
     @State private var dropError: String?
     @State private var droppingUser: AccountName?
     @State private var showCreateSheet = false
+    @State private var changingPassword: PasswordChangeModel?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -56,6 +59,12 @@ struct UserManagementView: View {
                 },
                 onClose: { showCreateSheet = false }
             )
+        }
+        .sheet(item: $changingPassword) { change in
+            PasswordChangeSheet(session: session, model: change) {
+                changingPassword = nil
+                if change.hasSent { onReload() }
+            }
         }
     }
 
@@ -179,6 +188,17 @@ struct UserManagementView: View {
 
     @ViewBuilder
     private func actions(for account: AccountInfo) -> some View {
+        if session?.dialect is any PasswordChanging {
+            let passwordRefusal = UserAccessText.passwordRefusal(account)
+            Button(L("Change Password…")) {
+                guard let listing = model.listing else { return }
+                changingPassword = passwordChange(account, listing)
+            }
+            .disabled(passwordRefusal != nil)
+            .startsWrite()
+            if let passwordRefusal { Text(verbatim: passwordRefusal) }
+            Divider()
+        }
         let refusal = UserAccessText.dropRefusal(account)
         Button(account.kind == .role ? L("Drop Role") : L("Drop User"), role: .destructive) { drop(account) }
             .disabled(droppingUser != nil || refusal != nil)

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// TLS behaviour for network drivers.
 public enum TLSMode: String, Sendable, CaseIterable, Codable {
@@ -120,7 +121,9 @@ public struct ConnectionConfig: Sendable {
     public let host: String?
     public let port: Int?
     public let username: String?
-    public let password: String?
+    /// See `changePassword(to:)`.
+    public var password: String? { livePassword.withLock { $0 } }
+    private var livePassword: LivePassword
     public let database: String?
     public let tlsMode: TLSMode
     /// Custom CA certificate (PEM) used to verify the server when `tlsMode`
@@ -260,7 +263,7 @@ public struct ConnectionConfig: Sendable {
         self.host = host
         self.port = port
         self.username = username
-        self.password = password
+        self.livePassword = LivePassword(initialState: password)
         self.database = database
         self.tlsMode = tlsMode
         // An empty path is no CA file. The drivers would otherwise load
@@ -340,6 +343,22 @@ public struct ConnectionConfig: Sendable {
         }
     }
 
+    private typealias LivePassword = OSAllocatedUnfairLock<String?>
+
+    /// Gives this configuration and everything that was copied from it the
+    /// password its account has from now on. What an open connection opens
+    /// later signs in with it: another one beside it, one that cancels a
+    /// statement, a client tool.
+    public func changePassword(to password: String) {
+        livePassword.withLock { $0 = password }
+    }
+
+    private func sharingPassword(of other: ConnectionConfig) -> ConnectionConfig {
+        var copy = self
+        copy.livePassword = other.livePassword
+        return copy
+    }
+
     /// Copy of this config whose connection the server lists under `name`.
     public func withApplicationName(_ name: String) -> ConnectionConfig {
         ConnectionConfig(
@@ -356,7 +375,7 @@ public struct ConnectionConfig: Sendable {
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: name,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
             tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath, isReadOnly: isReadOnly
-        )
+        ).sharingPassword(of: self)
     }
 
     /// Copy of this config that opens `database`, every other setting kept.
@@ -375,7 +394,7 @@ public struct ConnectionConfig: Sendable {
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
             tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath, isReadOnly: isReadOnly
-        )
+        ).sharingPassword(of: self)
     }
 
     public static func sqlite(path: String, name: String? = nil) -> ConnectionConfig {
@@ -560,6 +579,6 @@ public struct ConnectionConfig: Sendable {
             tlsServerName: tlsServerName ?? (self.host?.isEmpty == false ? self.host : nil),
             tunnelTargetPort: throughSSHTunnel ? tunnelTargetPort : self.port,
             tunnelSocketPath: socketPath, isReadOnly: isReadOnly
-        )
+        ).sharingPassword(of: self)
     }
 }

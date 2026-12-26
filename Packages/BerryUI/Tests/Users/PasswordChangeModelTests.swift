@@ -1,0 +1,248 @@
+import AppKit
+import BerryCredentials
+import BerryDriverKit
+import BerryDriverPostgres
+import BerryDriverTestKit
+import BerryStore
+import SwiftUI
+import Synchronization
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// The sheet for a new password: what it sends, what it saves and what it
+/// keeps.
+@MainActor
+@Suite("Password change: the sheet", .serialized)
+struct PasswordChangeModelTests {
+    /// What the sheet did, seen from outside.
+    private final class Record: Sendable {
+        let sent = Mutex<[String]>([])
+        let saved = Mutex<[UUID: String]>([:])
+    }
+
+    private let shop = PasswordChangeModel.SavedConnection(id: UUID(), name: "Shop")
+    private let reports = PasswordChangeModel.SavedConnection(id: UUID(), name: "Reports")
+
+    private func prepared(
+        _ record: Record, outcome: PasswordChangeOutcome = .changed, isOwn: Bool = false, unsaved: Set<UUID> = []
+    ) async -> PasswordChangeModel {
+        let model = PasswordChangeModel(
+            accountText: "app@10.%", isOwn: isOwn, savedConnections: [shop, reports], isMatchedByNameOnly: true,
+            savePassword: { password, id in
+                guard !unsaved.contains(id) else { return false }
+                record.saved.withLock { $0[id] = password }
+                return true
+            }
+        ) {
+            PasswordChangeModel.Plan(
+                preview: "ALTER USER `app`@`10.%` IDENTIFIED BY '********'",
+                delivery: L("MySQL gets the password itself, so that it can check it against its password rules. It leaves passwords out of its logs unless it was started with --log-raw."),
+                exposure: L("This connection is not encrypted. Others on the network can read the new password.")
+            ) { password in
+                record.sent.withLock { $0.append(password) }
+                return outcome
+            }
+        }
+        await model.prepare()
+        return model
+    }
+
+    private func enter(_ password: String, into model: PasswordChangeModel) {
+        model.password = password
+        model.confirmation = password
+    }
+
+    @Test func nothingIsSentUntilBothFieldsAgree() async {
+        let record = Record(), model = await prepared(record)
+        #expect(!model.canApply)
+        model.password = "hunter2"
+        #expect(!model.canApply && !model.doesNotMatch)
+        model.confirmation = "hunter"
+        #expect(!model.canApply && model.doesNotMatch)
+        await model.apply()
+        #expect(record.sent.withLock { $0 } == [])
+        model.confirmation = "hunter2"
+        #expect(model.canApply)
+    }
+
+    /// No saved connection gets the password that was not chosen, and nothing
+    /// typed stays behind.
+    @Test func onlyChosenConnectionsGetThePassword() async {
+        let record = Record(), model = await prepared(record)
+        #expect(model.chosen.isEmpty)
+        enter("hunter2", into: model)
+        model.choose(reports, true)
+        await model.apply()
+        #expect(record.sent.withLock { $0 } == ["hunter2"])
+        #expect(record.saved.withLock { $0 } == [reports.id: "hunter2"])
+        #expect(model.isFinished && model.hasSent)
+        #expect(model.password.isEmpty && model.confirmation.isEmpty)
+    }
+
+    /// The change is made then, so the sheet stays open to say what is left.
+    @Test func aPasswordTheKeychainDidNotTakeIsSaid() async {
+        let record = Record(), model = await prepared(record, unsaved: [shop.id])
+        enter("hunter2", into: model)
+        model.choose(shop, true)
+        model.choose(reports, true)
+        await model.apply()
+        guard case .changed(let message) = model.phase else {
+            Issue.record("The sheet does not say what is left to do")
+            return
+        }
+        #expect(message.contains("Shop") && !message.contains("Reports") && !message.contains("hunter2"))
+        #expect(!model.isFinished && model.plan == nil)
+    }
+
+    /// The sheet stays open with the server's words and what was typed.
+    @Test func aRefusalKeepsTheSheetOpen() async {
+        let record = Record(), model = await prepared(record, outcome: .refused("password is too short"))
+        enter("hunter2", into: model)
+        model.choose(shop, true)
+        await model.apply()
+        #expect(model.problem == "password is too short")
+        #expect(model.canApply && !model.isFinished && !model.hasSent)
+        #expect(record.saved.withLock { $0 }.isEmpty)
+    }
+
+    /// One send, nothing saved, and how to find out what happened.
+    @Test func anUnknownOutcomeSavesNothingAndSendsNothingAgain() async throws {
+        let record = Record(), model = await prepared(record, outcome: .unknown("connection reset"))
+        enter("hunter2", into: model)
+        model.choose(shop, true)
+        await model.apply()
+        let problem = try #require(model.problem)
+        #expect(problem.contains("may or may not") && problem.contains("sign in with the new password") && problem.contains("connection reset"))
+        #expect(record.sent.withLock { $0 }.count == 1)
+        #expect(record.saved.withLock { $0 }.isEmpty)
+        #expect(model.hasSent && !model.isFinished)
+    }
+
+    @Test func aDeclinedConfirmationSaysNothing() async {
+        let record = Record(), model = await prepared(record, outcome: .declined)
+        enter("hunter2", into: model)
+        await model.apply()
+        #expect(model.problem == nil && !model.isFinished && !model.hasSent && model.canApply)
+    }
+
+    // MARK: Generated and copied
+
+    /// Every policy that counts kinds of characters is met, and no two
+    /// passwords are the same.
+    @Test func aGeneratedPasswordHasEveryKindOfCharacter() {
+        let made = (0..<200).map { _ in PasswordGenerator.make() }
+        #expect(Set(made).count == made.count)
+        let known = Set(PasswordGenerator.groups.flatMap { $0 })
+        for password in made {
+            #expect(password.count == 24)
+            #expect(Set(password).isSubset(of: known))
+            for group in PasswordGenerator.groups { #expect(!Set(password).isDisjoint(with: group)) }
+        }
+        #expect(known.isDisjoint(with: "0O1lI'\"\\`$%@ "))
+    }
+
+    @Test func aCopiedPasswordIsMarkedAsSecret() {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("berrydb-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        PasswordClipboard.copy("hunter2", to: pasteboard)
+        #expect(pasteboard.string(forType: .string) == "hunter2")
+        #expect(pasteboard.types?.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) == true)
+    }
+
+    // MARK: In the workspace
+
+    private func profile(_ name: String, host: String = "db.example", username: String = "app", ssh: String? = nil) -> ConnectionProfile {
+        var profile = ConnectionProfile(
+            driverID: "postgres", name: name, host: host, port: 5432, username: username, database: "shop", sshEnabled: ssh != nil
+        )
+        profile.sshHost = ssh
+        profile.sshUsername = "ops"
+        return profile
+    }
+
+    /// Only connections that sign in to the same server with the account are
+    /// named, and the change leaves them alone.
+    @Test func savedConnectionsWithTheAccountAreNamed() async throws {
+        let vm = try WorkspaceViewModel(storePath: NSTemporaryDirectory() + "berry-password-\(UUID().uuidString).sqlite")
+        let record = Record()
+        vm.savedPasswordWriter = { password, id in
+            record.saved.withLock { $0[id] = password }
+            return true
+        }
+        let same = profile("Same", host: "DB.example"), other = profile("Other server", host: "db2.example")
+        let otherUser = profile("Other user", username: "admin"), tunnelled = profile("Behind a bastion", ssh: "bastion.example")
+        for profile in [same, other, otherUser, tunnelled] { vm.save(profile: profile, secrets: ConnectionSecrets()) }
+
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(
+                driver: .postgres, name: "Users \(UUID().uuidString)", host: "db.example", username: "admin", password: "old", database: "shop"
+            ),
+            connection: connection, capabilities: Capabilities(transactions: true, userManagement: true), dialect: PostgresDialect(),
+            driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: false
+        )
+        vm.session = session
+        let side = RecordedConnection(matching: .contains, replies: UserAccessCatalog.postgres + [
+            .rows("password_encryption", columns: ["encryption", "iterations"], rows: [[.text("scram-sha-256"), .text("2")]]),
+        ])
+        vm.accountConnections = UserAccessCatalog.connections(to: side, named: session.config.name)
+
+        let scope = AccessScope(reader: AccountName("admin"), database: "shop", product: .postgres(version: 170_000))
+        let app = AccountInfo(AccountName("app"))
+        let listing = AccountListing(scope: scope, accounts: [app])
+        let model = try #require(vm.passwordChange(of: app, in: listing, presenter: nil))
+        #expect(model.savedConnections.map(\.name) == ["Same"])
+        #expect(!model.isOwn && !model.isMatchedByNameOnly)
+
+        await model.prepare()
+        let plan = try #require(model.plan)
+        #expect(plan.preview == #"ALTER ROLE "app" WITH PASSWORD '\#(SQLSecretRedactor.mask)'"#)
+        // The server gets no password, so an open network is no danger to it.
+        #expect(plan.exposure == nil)
+        enter("hunter2", into: model)
+        await model.apply()
+        #expect(model.isFinished)
+        #expect(record.saved.withLock { $0 }.isEmpty)
+        #expect(session.config.password == "old")
+        #expect(connection.statements.contains { $0.contains("SCRAM-SHA-256$2:") })
+        #expect(!connection.statements.contains { $0.contains("hunter2") })
+        #expect(!side.statements.contains { $0.hasPrefix("ALTER") })
+    }
+
+    /// The network is named where the password itself goes over it.
+    @Test func anOpenNetworkIsSaid() {
+        func exposure(_ mode: TLSMode, host: String = "db.example") -> String? {
+            PasswordText.exposure(ConnectionConfig(driver: .mysql, name: "Shop", host: host, tlsMode: mode))
+        }
+        #expect(exposure(.disable)?.contains("not encrypted") == true)
+        #expect(exposure(.prefer)?.contains("only if the server offers it") == true)
+        #expect(exposure(.require) == nil)
+        #expect(exposure(.disable, host: "127.0.0.1") == nil)
+    }
+
+    // MARK: Pictures
+
+    @Test(.enabled(if: ViewSnapshot.folder != nil))
+    func pictures() async throws {
+        let ready = await prepared(Record(), isOwn: true)
+        ready.password = "hunter2"
+        ready.confirmation = "hunter"
+        let size = CGSize(width: 480, height: 620)
+        try await ViewSnapshot.write("password-change", size: size, PasswordChangeSheet(session: nil, model: ready, onClose: {}))
+        let refused = await prepared(Record(), outcome: .unknown("connection reset by peer"))
+        enter("hunter2", into: refused)
+        await refused.apply()
+        try await ViewSnapshot.write("password-change-unknown", size: size, PasswordChangeSheet(session: nil, model: refused, onClose: {}))
+        let unsaved = await prepared(Record(), unsaved: [shop.id])
+        enter("hunter2", into: unsaved)
+        unsaved.choose(shop, true)
+        await unsaved.apply()
+        try await ViewSnapshot.write(
+            "password-change-not-stored", size: CGSize(width: 480, height: 260), looks: [.light],
+            PasswordChangeSheet(session: nil, model: unsaved, onClose: {})
+        )
+    }
+}
