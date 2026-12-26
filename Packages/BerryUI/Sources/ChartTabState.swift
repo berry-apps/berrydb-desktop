@@ -16,7 +16,21 @@ struct ChartSource: Equatable {
     let rowCount: Int
     /// The result may have more rows than were loaded.
     let isCutOff: Bool
-    let takenAt: Date
+    /// When the statement ended. Nil for rows that were stored and shown
+    /// again: nobody knows by then when they were read.
+    let readAt: Date?
+    /// `ResultBuffer.version` of the rows.
+    let version: Int
+}
+
+/// How the rows in the query tab stand to those of the chart.
+enum ChartOffer: Equatable {
+    /// The same result, with this many rows now.
+    case changed(rowCount: Int)
+    /// The same statement was run again.
+    case runAgain(rowCount: Int)
+    /// Another statement has the place of the one that is drawn.
+    case otherStatement
 }
 
 /// The tab of a chart. It holds the rows it was opened with, so another run
@@ -34,26 +48,25 @@ public final class ChartTabState: Identifiable {
     @ObservationIgnored private weak var document: EditorDocument?
     @ObservationIgnored private let driver: DriverID?
     @ObservationIgnored private let pasteboard: NSPasteboard
-    @ObservationIgnored private let now: @MainActor () -> Date
+    /// The whole statement, to find it again. `source` has its start.
+    @ObservationIgnored private var sql: String
 
-    init(
-        _ result: EditorResult, in document: EditorDocument, driver: DriverID?, pasteboard: NSPasteboard = .general,
-        now: @escaping @MainActor () -> Date = { Date() }
-    ) {
+    init(_ result: EditorResult, in document: EditorDocument, driver: DriverID?, pasteboard: NSPasteboard = .general) {
         self.document = document
         self.driver = driver
         self.pasteboard = pasteboard
-        self.now = now
-        source = Self.describe(result, in: document, driver: driver, at: now())
+        sql = result.sql
+        source = Self.describe(result, in: document, driver: driver)
         model = ResultChartModel(
             columns: result.buffer.columns, rows: result.buffer.rows, isCutOff: result.mayHaveMoreRows, pasteboard: pasteboard
         )
     }
 
-    private static func describe(_ result: EditorResult, in document: EditorDocument, driver: DriverID?, at date: Date) -> ChartSource {
+    private static func describe(_ result: EditorResult, in document: EditorDocument, driver: DriverID?) -> ChartSource {
         ChartSource(
             resultID: result.id, title: document.title, name: document.name(of: result), statement: result.label(driver: driver),
-            rowCount: result.buffer.rowCount, isCutOff: result.mayHaveMoreRows, takenAt: date
+            rowCount: result.buffer.rowCount, isCutOff: result.mayHaveMoreRows,
+            readAt: result.origin == .snapshot ? nil : result.buffer.readAt, version: result.buffer.version
         )
     }
 
@@ -61,17 +74,27 @@ public final class ChartTabState: Identifiable {
 
     /// The result of the query tab to take instead of the one that is drawn:
     /// the same one with other rows, or after another run the one of the same
-    /// statement or in the same place. Nil while a statement runs, since its
-    /// rows are still arriving.
+    /// statement, or else what is in the same place. Nil while a statement
+    /// runs, since its rows are still arriving.
     var newerResult: EditorResult? {
         guard let document, !document.isRunning else { return nil }
         if let same = document.results.first(where: { $0.id == source.resultID }) {
-            let hasOtherRows = same.buffer.rowCount != source.rowCount
-            return hasOtherRows && same.canBeCharted ? same : nil
+            return same.buffer.version != source.version && same.canBeCharted ? same : nil
         }
-        let drawable = document.results.filter(\.canBeCharted)
-        let repeated = drawable.first { $0.label(driver: driver) == source.statement }
-        return repeated ?? drawable.first { document.name(of: $0) == source.name }
+        let drawable = document.resultSets.filter { $0.result.canBeCharted }
+        let sameStatement = drawable.filter { $0.result.sql == sql }
+        func inSamePlace(_ results: [(number: Int, result: EditorResult)]) -> EditorResult? {
+            results.first { L("Result \($0.number)") == source.name }?.result
+        }
+        if let same = inSamePlace(sameStatement) { return same }
+        return sameStatement.isEmpty ? inSamePlace(drawable) : sameStatement[0].result
+    }
+
+    /// What is known of `result` when it takes the place of the rows that are
+    /// drawn.
+    func offer(of result: EditorResult) -> ChartOffer {
+        if shows(result) { return .changed(rowCount: result.buffer.rowCount) }
+        return result.sql == sql ? .runAgain(rowCount: result.buffer.rowCount) : .otherStatement
     }
 
     /// Draws what `newerResult` is by now.
@@ -90,7 +113,8 @@ public final class ChartTabState: Identifiable {
         if columns.map(\.name) == model.columns { next.request = model.request }
         model.close()
         model = next
-        source = Self.describe(result, in: document, driver: driver, at: now())
+        sql = result.sql
+        source = Self.describe(result, in: document, driver: driver)
         next.start()
     }
 

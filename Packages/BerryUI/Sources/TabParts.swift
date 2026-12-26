@@ -1,3 +1,5 @@
+import AppKit
+import Observation
 import SwiftUI
 
 /// A line under the bar of a tab for what is out of the ordinary, with what
@@ -29,6 +31,30 @@ struct TabNotice<Buttons: View>: View {
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.vertical, 6)
         .background(.bar)
+    }
+}
+
+/// What was just done, said below a tab for a time. A failure stays longer.
+@MainActor
+@Observable
+final class PassingMessage {
+    private(set) var text: String?
+    @ObservationIgnored private var ending: Task<Void, Never>?
+
+    func say(_ text: String, isFailure: Bool = false) {
+        self.text = text
+        NSAccessibility.announce(text)
+        ending?.cancel()
+        let duration = isFailure ? DiagramTabState.errorDuration : DiagramTabState.messageDuration
+        ending = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: duration.nanoseconds)
+            if !Task.isCancelled { self?.text = nil }
+        }
+    }
+
+    func clear() {
+        ending?.cancel()
+        text = nil
     }
 }
 

@@ -958,6 +958,10 @@
 "The database does not list it any more: it was dropped or renamed." = "Cơ sở dữ liệu không còn liệt kê đối tượng này: nó đã bị xóa hoặc đổi tên.";
 "The database does not list it any more: it was dropped or renamed. What is shown was read before." = "Cơ sở dữ liệu không còn liệt kê đối tượng này: nó đã bị xóa hoặc đổi tên. Nội dung bên dưới được đọc từ trước.";
 "The connection to the server was lost. What is shown was read before." = "Đã mất kết nối tới máy chủ. Nội dung bên dưới được đọc từ trước.";
+"Rows read at %@" = "Các dòng được đọc lúc %@";
+"The rows of this result have changed. It has %@ now." = "Các dòng của kết quả này đã thay đổi. Hiện có %@ dòng.";
+"The query tab shows the result of another statement now." = "Tab truy vấn hiện đang hiển thị kết quả của một câu lệnh khác.";
+"Show That Result" = "Hiện kết quả đó";
 "Count Rows" = "Đếm số dòng";
 "Count Again" = "Đếm lại";
 "Stop Counting" = "Dừng đếm";
@@ -1067,8 +1071,6 @@
 "1 row" = "1 dòng";
 "All %@ rows" = "Toàn bộ %@ dòng";
 "First %@ rows" = "%@ dòng đầu";
-"As of %@" = "Lấy lúc %@";
-"This result has %@ rows now." = "Kết quả này hiện có %@ dòng.";
 "The query was run again and has %@ rows now." = "Truy vấn đã chạy lại và hiện có %@ dòng.";
 "Show Newer Rows" = "Xem dòng mới hơn";
 

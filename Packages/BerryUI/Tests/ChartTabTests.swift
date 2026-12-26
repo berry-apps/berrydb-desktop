@@ -23,7 +23,7 @@ struct ChartTabTests {
     static func chart(in document: EditorDocument, _ totals: [String]) async throws -> ChartTabState {
         try await load(totals, in: document)
         let result = try #require(document.results.first)
-        let state = ChartTabState(result, in: document, driver: .sqlite, pasteboard: .withUniqueName(), now: { ObjectSamples.day })
+        let state = ChartTabState(result, in: document, driver: .sqlite, pasteboard: .withUniqueName())
         state.model.start()
         await state.model.waitUntilLoaded()
         return state
@@ -51,6 +51,8 @@ struct ChartTabTests {
         #expect(state.source.rowCount == 2)
         #expect(state.model.chart?.points.count == 2)
         let newer = try #require(state.newerResult)
+        #expect(state.offer(of: newer) == .runAgain(rowCount: 3))
+        #expect(ChartText.words(for: .runAgain(rowCount: 3)) == "The query was run again and has 3 rows now.")
 
         state.take(newer)
         await state.model.waitUntilLoaded()
@@ -72,7 +74,43 @@ struct ChartTabTests {
         // The rows are still arriving.
         #expect(state.newerResult == nil)
         await buffer.waitUntilFinished()
-        #expect(state.newerResult?.id == state.source.resultID)
+        let newer = try #require(state.newerResult)
+        #expect(newer.id == state.source.resultID)
+        #expect(state.offer(of: newer) == .changed(rowCount: 3))
+    }
+
+    /// A saved edit leaves the number of rows as it was.
+    @Test func changedRowsAreOffered() async throws {
+        let document = EditorDocument(title: "Sales")
+        let state = try await Self.chart(in: document, ["1", "2"])
+        let buffer = try #require(document.results.first).buffer
+        buffer.merge(changed: [0: [.text("day 0"), .text("9")]], removed: [], added: [])
+        let newer = try #require(state.newerResult)
+        #expect(state.offer(of: newer) == .changed(rowCount: 2))
+        state.takeNewerResult()
+        #expect(state.newerResult == nil)
+    }
+
+    /// The statement of the chart is found again where others were run
+    /// before it.
+    @Test func theSameStatementIsFoundInAnotherPlace() async throws {
+        let document = EditorDocument(title: "Sales")
+        let state = try await Self.chart(in: document, ["1"])
+        let rows: [[String?]] = [["day 0", "2"]]
+        document.loadSnapshotResults([
+            (sql: "SELECT 1, 2", columns: ["day", "total"], rows: rows), (sql: Self.sql, columns: ["day", "total"], rows: rows),
+        ])
+        for result in document.results { await result.buffer.waitUntilFinished() }
+        #expect(state.newerResult?.id == document.results.last?.id)
+    }
+
+    /// The time is that of the rows. A chart can be opened hours later, and
+    /// of rows that were stored nobody knows it.
+    @Test func theTimeIsThatOfTheRows() async throws {
+        let ran = await ChartSamples.tab()
+        #expect(ran.source.readAt == ObjectSamples.day)
+        let stored = try await Self.chart(in: EditorDocument(title: "Sales"), ["1"])
+        #expect(stored.source.readAt == nil)
     }
 
     /// Another statement now stands where the drawn one was.
@@ -81,7 +119,12 @@ struct ChartTabTests {
         let state = try await Self.chart(in: document, ["1", "2"])
         state.model.request.combine = .maximum
         try await Self.load(["5"], sql: "SELECT shop, stock FROM shops", columns: ["shop", "stock"], in: document)
-        state.take(try #require(state.newerResult))
+        let other = try #require(state.newerResult)
+        #expect(state.offer(of: other) == .otherStatement)
+        #expect(ChartText.words(for: .otherStatement) == "The query tab shows the result of another statement now.")
+        state.take(other)
+        #expect(state.newerResult == nil)
+        #expect(state.source.statement == "SELECT shop, stock FROM shops")
         #expect(state.model.columns == ["shop", "stock"])
         #expect(state.model.request.combine != .maximum)
     }

@@ -28,7 +28,8 @@ final class ResultChartModel {
     private(set) var drawn: ResultChart.Request
     private(set) var isLoading = false
     /// What the last copy or save did.
-    private(set) var message: String?
+    var message: String? { said.text }
+    private let said = PassingMessage()
     private var rows: [[BerryValue]]
     @ObservationIgnored private let pasteboard: NSPasteboard
     @ObservationIgnored private var loading: Task<Void, Never>?
@@ -69,7 +70,7 @@ final class ResultChartModel {
         loading?.cancel()
         guard hasRows else { return }
         isLoading = true
-        message = nil
+        said.clear()
         loading = Task { [request, rows] in
             let made = await Self.make(request, rows: rows)
             guard !Task.isCancelled, let made else { return }
@@ -110,7 +111,7 @@ final class ResultChartModel {
     }
 
     func copyPicture() {
-        guard let png = picture() else { return say(L("The picture could not be made.")) }
+        guard let png = picture() else { return say(L("The picture could not be made."), isFailure: true) }
         pasteboard.clearContents()
         pasteboard.setData(png, forType: .png)
         say(L("Picture copied."))
@@ -120,7 +121,7 @@ final class ResultChartModel {
     /// pasteboard itself.
     func pictureToCopy() -> [NSItemProvider] {
         guard let png = picture() else {
-            say(L("The picture could not be made."))
+            say(L("The picture could not be made."), isFailure: true)
             return []
         }
         say(L("Picture copied."))
@@ -130,20 +131,17 @@ final class ResultChartModel {
     /// `chooseFile` shows the save panel and returns nil when it is
     /// cancelled.
     func savePicture(chooseFile: @MainActor () -> URL? = { ExportPanel.chooseFile(named: "chart", fileExtension: "png") }) {
-        guard let png = picture() else { return say(L("The picture could not be made.")) }
+        guard let png = picture() else { return say(L("The picture could not be made."), isFailure: true) }
         guard let url = chooseFile() else { return }
         do {
             try png.write(to: url, options: .atomic)
             say(L("Picture saved."))
         } catch {
-            say(error.localizedDescription)
+            say(error.localizedDescription, isFailure: true)
         }
     }
 
-    private func say(_ text: String) {
-        message = text
-        NSAccessibility.announce(text)
-    }
+    private func say(_ text: String, isFailure: Bool = false) { said.say(text, isFailure: isFailure) }
 }
 
 /// The chart of a result: a bar with the choices, the chart in all the room
@@ -158,13 +156,25 @@ struct ChartTabView: View {
     var body: some View {
         let request = Bindable(state.model).request
         VStack(spacing: 0) {
-            WrappingBar(spacing: BerryTheme.Space.sm, startsAtLeading: true) {
-                kindPicker(request.kind)
-                choices(request)
-                actions
+            // Without the labels of the buttons where they would take a line
+            // from the chart.
+            ViewThatFits(in: .horizontal) {
+                if showButtonLabels {
+                    HStack(spacing: BerryTheme.Space.sm) {
+                        kindPicker(request.kind)
+                        choices(request)
+                        actions(showsLabels: true)
+                        Spacer(minLength: 0)
+                    }
+                }
+                WrappingBar(spacing: BerryTheme.Space.sm, startsAtLeading: true) {
+                    kindPicker(request.kind)
+                    choices(request)
+                    actions(showsLabels: false)
+                }
             }
             .controlSize(.small)
-            .padding(.horizontal, BerryTheme.Space.sm)
+            .padding(.horizontal, BerryTheme.Space.md)
             .padding(.vertical, 3)
             .background(.bar)
             Divider()
@@ -252,10 +262,10 @@ struct ChartTabView: View {
         .fixedSize()
     }
 
-    private var actions: some View {
+    private func actions(showsLabels: Bool) -> some View {
         HStack(spacing: BerryTheme.Space.xs) { pictureButtons }
-            .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
-            .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+            .buttonStyle(IconButtonStyle(showsLabel: showsLabels))
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
     }
 
     @ViewBuilder
@@ -271,10 +281,11 @@ struct ChartTabView: View {
     // MARK: Chart
 
     private func newerNotice(_ newer: EditorResult) -> some View {
-        TabNotice(ChartText.newer(newer, than: state.source)) {
+        let offer = state.offer(of: newer)
+        return TabNotice(ChartText.words(for: offer)) {
             // Without `newer`, whose rows the button would keep alive after
             // the query tab is closed.
-            Button(L("Show Newer Rows")) { state.takeNewerResult() }
+            Button(offer == .otherStatement ? L("Show That Result") : L("Show Newer Rows")) { state.takeNewerResult() }
         }
     }
 
@@ -327,14 +338,16 @@ struct ChartTabView: View {
                     .help(state.source.statement)
             }
             Spacer(minLength: 0)
-            Text(verbatim: ChartText.taken(at: state.source.takenAt))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .layoutPriority(1)
+            if let readAt = state.source.readAt {
+                Text(verbatim: ChartText.read(at: readAt))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .layoutPriority(1)
+            }
         }
         .font(.caption)
         .lineLimit(1)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, BerryTheme.Space.md)
         .padding(.vertical, 4)
         .background(.bar)
     }
@@ -349,15 +362,14 @@ enum ChartText {
         return source.rowCount == 1 ? L("1 row") : L("All \(source.rowCount.formatted()) rows")
     }
 
-    static func taken(at date: Date) -> String {
-        L("As of \(date.formatted(date: .omitted, time: .shortened))")
-    }
+    static func read(at date: Date, now: Date = Date()) -> String { L("Rows read at \(ReadTime.text(date, now: now))") }
 
-    static func newer(_ result: EditorResult, than source: ChartSource) -> String {
-        let count = result.buffer.rowCount.formatted()
-        return result.id == source.resultID
-            ? L("This result has \(count) rows now.")
-            : L("The query was run again and has \(count) rows now.")
+    static func words(for offer: ChartOffer) -> String {
+        switch offer {
+        case .changed(let count): L("The rows of this result have changed. It has \(count.formatted()) now.")
+        case .runAgain(let count): L("The query was run again and has \(count.formatted()) rows now.")
+        case .otherStatement: L("The query tab shows the result of another statement now.")
+        }
     }
 }
 

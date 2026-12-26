@@ -958,6 +958,10 @@
 "The database does not list it any more: it was dropped or renamed." = "The database does not list it any more: it was dropped or renamed.";
 "The database does not list it any more: it was dropped or renamed. What is shown was read before." = "The database does not list it any more: it was dropped or renamed. What is shown was read before.";
 "The connection to the server was lost. What is shown was read before." = "The connection to the server was lost. What is shown was read before.";
+"Rows read at %@" = "Rows read at %@";
+"The rows of this result have changed. It has %@ now." = "The rows of this result have changed. It has %@ now.";
+"The query tab shows the result of another statement now." = "The query tab shows the result of another statement now.";
+"Show That Result" = "Show That Result";
 "Count Rows" = "Count Rows";
 "Count Again" = "Count Again";
 "Stop Counting" = "Stop Counting";
@@ -1067,8 +1071,6 @@
 "1 row" = "1 row";
 "All %@ rows" = "All %@ rows";
 "First %@ rows" = "First %@ rows";
-"As of %@" = "As of %@";
-"This result has %@ rows now." = "This result has %@ rows now.";
 "The query was run again and has %@ rows now." = "The query was run again and has %@ rows now.";
 "Show Newer Rows" = "Show Newer Rows";
 

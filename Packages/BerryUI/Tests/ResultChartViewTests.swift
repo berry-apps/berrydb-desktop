@@ -39,7 +39,7 @@ enum ChartSamples {
         sql: String = "SELECT to_char(ordered_at, 'YYYY-MM') AS month, status, sum(total) AS total, note FROM orders GROUP BY 1, 2, 4",
         _ change: (inout ResultChart.Request) -> Void = { _ in }
     ) async -> ChartTabState {
-        let buffer = ResultBuffer(), columns = Self.columns
+        let buffer = ResultBuffer(now: { ObjectSamples.day }), columns = Self.columns
         buffer.consume(AsyncThrowingStream { continuation in
             continuation.yield(.columns(columns))
             continuation.yield(.rows(rows))
@@ -48,7 +48,7 @@ enum ChartSamples {
         await buffer.waitUntilFinished()
         let result = EditorResult(sql: sql, buffer: buffer, origin: .run, sessionID: nil, rowLimit: isCutOff ? rows.count : nil)
         let state = ChartTabState(
-            result, in: EditorDocument(title: title), driver: .postgres, pasteboard: .withUniqueName(), now: { ObjectSamples.day }
+            result, in: EditorDocument(title: title), driver: .postgres, pasteboard: .withUniqueName()
         )
         change(&state.model.request)
         state.model.start()
