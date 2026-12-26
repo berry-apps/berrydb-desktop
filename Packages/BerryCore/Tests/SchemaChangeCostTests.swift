@@ -332,6 +332,25 @@ struct SchemaReachTests {
         #expect(reach.queries == ["SELECT * FROM users"])
     }
 
+    /// The removed table is the one that others use, not the one that takes
+    /// its name.
+    @Test func aRemovedTableIsFoundWhenAnotherTakesItsName() {
+        let empty = TableSpec(columns: [])
+        let takers: [(change: SchemaChange, before: [TableRef])] = [
+            (.renameTable(Self.orders, to: "users"), [Self.users, Self.orders]), (.createTable(Self.users, empty), [Self.users]),
+        ]
+        for (taker, before) in takers {
+            let statements = [SchemaChange.dropTable(Self.users, empty), taker].map { PlannedStatement(sql: "x", changes: [$0]) }
+            #expect(SchemaServer.tables(before: statements) == before)
+            #expect(ChangedName.all(in: statements) == before.map { ChangedName(table: $0, column: nil) })
+            let cost = SchemaServer(driver: .postgres, version: "16").costs(of: statements).first ?? nil
+            #expect(cost?.blocked == .everything)
+        }
+        let reach = found(for: [.dropTable(Self.users, empty), .createTable(Self.users, empty)], statements: ["SELECT * FROM users"])
+        #expect(reach.tables == [Self.orders])
+        #expect(reach.queries == ["SELECT * FROM users"])
+    }
+
     @Test func aHistoryThatIsOffIsNotAnEmptyOne() {
         #expect(found(for: [.renameTable(Self.users, to: "people")], statements: nil).queries == nil)
         #expect(!SchemaReach().isSchemaRead)

@@ -479,6 +479,7 @@ extension SchemaServer {
 struct NamesBefore {
     private var tables: [TableRef: TableRef] = [:]
     private var created: Set<TableRef> = []
+    private var removed: Set<TableRef> = []
     /// Tables, by their new names, that lose their primary key only after the
     /// renames, as on MySQL.
     private var losingKeyLater: Set<TableRef> = []
@@ -492,6 +493,7 @@ struct NamesBefore {
         for change in changes {
             switch change {
             case .createTable(let table, _): created.insert(table)
+            case .dropTable(let table, _): removed.insert(table)
             case .renameTable(let table, let name): tables[TableRef(database: table.database, name: name)] = table
             // Each column is renamed once, from the name it has now, also when
             // two swap their names.
@@ -505,7 +507,7 @@ struct NamesBefore {
                 if old.name != new.name { columns[table, default: [:]][new.name] = old.name }
                 if old.type != new.type { changed[table, default: []].insert(new.name) }
             case .dropKey(let table, _): if tables[table] != nil { losingKeyLater.insert(table) }
-            case .dropTable, .dropColumn, .createIndex, .dropIndex, .renameIndex, .addForeignKey, .dropForeignKey, .addKey,
+            case .dropColumn, .createIndex, .dropIndex, .renameIndex, .addForeignKey, .dropForeignKey, .addKey,
                  .addCheck, .dropCheck, .renameConstraint, .rebuildTable: break
             }
         }
@@ -531,12 +533,13 @@ struct NamesBefore {
     func table(_ table: TableRef) -> TableRef? { created.contains(table) ? nil : tables[table] ?? table }
 
     /// The table a change is about. What is removed or copied goes before the
-    /// tables are renamed, so its name can be one that another table takes.
+    /// tables are renamed or made, so its name can be one that another table
+    /// takes.
     func table(of change: SchemaChange) -> TableRef? {
         switch change {
         case .dropKey(let table, _) where losingKeyLater.contains(table): break
         case .renameTable, .dropTable, .dropColumn, .dropIndex, .dropForeignKey, .dropKey, .dropCheck, .rebuildTable:
-            if tables.values.contains(change.table) { return change.table }
+            if removed.contains(change.table) || tables.values.contains(change.table) { return change.table }
         case .createTable, .addColumn, .renameColumn, .alterColumn, .createIndex, .renameIndex, .addForeignKey, .addKey, .addCheck,
              .renameConstraint:
             break
