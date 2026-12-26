@@ -89,11 +89,12 @@ package struct ValueMask: Sendable {
 
     // MARK: Statement
 
-    /// Nil when a quote or a comment never closes, or the server decides by
-    /// its version what is a comment: nothing then tells what is inside.
+    /// Nil when a quote or a comment never closes or a quote closes too early,
+    /// or the server decides by its version what is a comment: nothing then
+    /// tells what is inside.
     package mutating func mask(statement text: String) -> String? {
         guard !keepsValues else { return text }
-        guard let pieces = Self.pieces(of: text, in: language) else { return nil }
+        guard let pieces = Self.pieces(of: text, in: language), !Self.hasTornQuote(pieces, text.unicodeScalars) else { return nil }
         let source = text.unicodeScalars, inRows = rowValues(in: pieces, of: source)
         var sent: [(range: Range<String.Index>, text: String)] = [], index = 0
         while index < pieces.count {
@@ -109,6 +110,28 @@ package struct ValueMask: Sendable {
         for content in contents.values { valueWords.formUnion(content.unicodeScalars.split { !Piece.isWord($0) }.map { String($0).lowercased() }) }
         return sentText(sent[...], from: source.startIndex)
     }
+
+    /// Whether a quote has a letter, a digit or another quote right beside it.
+    /// Two apostrophes that were not doubled, as in `'Ann's order, Max's list'`,
+    /// close every quote, and what stands between them is no word of the
+    /// language.
+    private static func hasTornQuote(_ pieces: [Piece], _ source: String.UnicodeScalarView) -> Bool {
+        func isQuoted(_ piece: Piece) -> Bool { ["'", "\"", "`"].contains(piece.quotes.close) }
+        func isLetter(_ scalar: Unicode.Scalar) -> Bool { scalar.properties.isAlphabetic || Piece.isDigit(scalar) || scalar == "_" }
+        for (last, next) in zip(pieces, pieces.dropFirst()) where last.range.upperBound == next.range.lowerBound {
+            if isQuoted(last) {
+                if isQuoted(next) || isLetter(source[next.range.lowerBound]) { return true }
+            } else if isQuoted(next), isLetter(source[source.index(before: next.range.lowerBound)]) {
+                let word = String(source[last.range]).lowercased()
+                if !word.hasPrefix("_"), !quotePrefixes.contains(word) { return true }
+            }
+        }
+        return false
+    }
+
+    /// What can stand right before a quote, beside the character sets of MySQL
+    /// such as `_utf8mb4`.
+    private static let quotePrefixes: Set<String> = ["b", "date", "e", "interval", "n", "time", "timestamp", "timestamptz", "x"]
 
     private static func hasComments(_ pieces: [Piece], _ source: String.UnicodeScalarView) -> Bool {
         let gaps = zip([source.startIndex] + pieces.map(\.range.upperBound), pieces.map(\.range.lowerBound) + [source.endIndex])
