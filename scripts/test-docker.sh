@@ -5,7 +5,7 @@
 #
 #   scripts/test-docker.sh
 #       Starts every service, exports every BERRYDB_TEST_* variable, runs
-#       `swift test` in three parts, the SQL Server one beside the others, and
+#       `swift test` in several parts, the SQL Server one beside the others, and
 #       fails when a suite that needs a server was skipped instead of run.
 #
 #   scripts/test-docker.sh --service <name> [--service <name>...] [--expect-label] -- <command...>
@@ -38,6 +38,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT=berrydb-desktop-test
 MAIN_FILE="$ROOT/Tests/docker/compose.yml"
 TLS_FILE="$ROOT/Tests/docker/tls-tunnel/compose.yml"
+# shellcheck source=scripts/ui-test-parts.sh
+. "$ROOT/scripts/ui-test-parts.sh" || exit 1
 LOG="${BERRYDB_DOCKER_TEST_LOG:-$ROOT/.build/test-docker.log}"
 # Estimated from the services rather than measured on a full run: two SQL
 # Servers need at least 2 GB each (https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-setup#system-requirements),
@@ -788,7 +790,8 @@ if [ -n "$SERVICES" ]; then
     exit "$status"
 fi
 
-# BerryMCPStdioTests runs in a process of its own, as in CI. The
+# BerryMCPStdioTests runs in a process of its own and BerryUITests in several,
+# as in CI (scripts/run-test-suite.sh, scripts/ui-test-parts.sh). The
 # SQL Server suites run without parallelism: `.serialized` orders tests only
 # within one suite and its children
 # (https://github.com/swiftlang/swift-testing/blob/main/Sources/Testing/Testing.docc/Parallelization.md),
@@ -811,8 +814,15 @@ set -m
 swift test --skip-build --ignore-lock --filter SQLServer --no-parallel > "$sqlserver_log" 2>&1 </dev/null &
 SQLSERVER_PID=$!
 set +m
-run_logged swift test --skip-build --ignore-lock --skip BerryMCPStdioTests --skip SQLServer || status=$?
-run_logged swift test --skip-build --ignore-lock --filter BerryMCPStdioTests || { s=$?; [ "$status" -eq 0 ] && status=$s; }
+# Runs the tests that the options $@ choose. A failure does not stop the later
+# parts, and the first one is the status of the run.
+part() {
+    run_logged swift test --skip-build --ignore-lock "$@" || { s=$?; [ "$status" -eq 0 ] && status=$s; }
+}
+ui_part() { part "$@" --skip SQLServer; }
+part --skip BerryMCPStdioTests --skip SQLServer --skip "$ui_tests"
+each_ui_part ui_part
+part --filter BerryMCPStdioTests
 wait "$SQLSERVER_PID" || { s=$?; [ "$status" -eq 0 ] && status=$s; }
 SQLSERVER_PID=""
 tee -a "$LOG" < "$sqlserver_log"

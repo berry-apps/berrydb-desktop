@@ -211,7 +211,7 @@ setup() {
     SANDBOX="$TMP/case"
     rm -rf "$SANDBOX"
     mkdir -p "$SANDBOX/scripts" "$SANDBOX/Tests/docker/tls-tunnel" "$SANDBOX/state"
-    cp "$REAL_ROOT/scripts/test-docker.sh" "$SANDBOX/scripts/"
+    cp "$REAL_ROOT/scripts/test-docker.sh" "$REAL_ROOT/scripts/ui-test-parts.sh" "$SANDBOX/scripts/"
     cp "$REAL_ROOT/Tests/docker/compose.yml" "$SANDBOX/Tests/docker/"
     cp "$REAL_ROOT/Tests/docker/tls-tunnel/compose.yml" "$REAL_ROOT/Tests/docker/tls-tunnel/make-certs.sh" \
         "$SANDBOX/Tests/docker/tls-tunnel/"
@@ -322,13 +322,24 @@ check "a full run starts the slow servers before the others" \
 check "exactly one final down after up" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
 check "the SQL Server step runs without parallelism" \
     "$(grep -qx 'ARGS=test --skip-build --ignore-lock --filter SQLServer --no-parallel' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
-check "the main step skips SQL Server and the stdio suite" \
-    "$(grep -qx 'ARGS=test --skip-build --ignore-lock --skip BerryMCPStdioTests --skip SQLServer' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+check "the main step skips SQL Server, the stdio suite and BerryUI" \
+    "$(grep -qxF 'ARGS=test --skip-build --ignore-lock --skip BerryMCPStdioTests --skip SQLServer --skip BerryUITests\.' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
 check "the stdio suite runs on its own" \
     "$(grep -qx 'ARGS=test --skip-build --ignore-lock --filter BerryMCPStdioTests' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+sed -n 's/^ARGS=//p' "$STATE/swift.calls" > "$TMP/swift.args"
+division="$(python3 -I "$REAL_ROOT/scripts/check-test-division.py" "$TMP/swift.args" 2>&1)"
+check "each test runs in one of the steps" "$?" "$(echo "$division" | tail -n 20)"
+# The calls for BerryUI of the script that CI runs, without what only one of
+# the two scripts adds.
+ui_filters() { grep -F -e '--filter BerryUITests' "$1" | sed 's/^.*--skip-build //; s/--ignore-lock //; s/ --skip SQLServer$//'; }
+(cd "$TMP" && SWIFT="$BIN/swift" FAKE_STATE="$TMP" "$REAL_ROOT/scripts/run-test-suite.sh" "$TMP/suite.log") > /dev/null 2>&1
+check "BerryUI is divided as in CI" \
+    "$([ "$(ui_filters "$TMP/swift.args" | wc -l)" -gt 1 ] && [ "$(ui_filters "$TMP/swift.args")" = "$(ui_filters "$TMP/swift.calls")" ]; echo $?)" \
+    "here: $(ui_filters "$TMP/swift.args" | tr '\n' ';') in CI: $(ui_filters "$TMP/swift.calls" | tr '\n' ';')"
 check "everything is built once, before the first tests" \
     "$([ "$(grep '^ARGS=' "$STATE/swift.calls" | head -1)" = 'ARGS=build --build-tests' ] &&
         [ "$(grep -c '^ARGS=build' "$STATE/swift.calls")" -eq 1 ]; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+steps="$(grep -c '^ARGS=test' "$STATE/swift.calls")"
 check "the output of the SQL Server tests is in the log" \
     "$(grep -qx 'from the SQL Server tests' "$SANDBOX/test-docker.log" && [ ! -e "$SANDBOX/test-docker.log.sqlserver" ]; echo $?)" \
     "$(tail -5 "$SANDBOX/test-docker.log")"
@@ -357,7 +368,7 @@ setup
 FAKE_SWIFT_LOG="$GOOD_LOG" FAKE_SWIFT_STATUS=1 run
 check "a failing swift test fails the run" "$([ "$STATUS" -eq 1 ]; echo $?)" "exit $STATUS"
 check "a failing swift test still stops the project" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
-check "a failing first step does not stop the other two" "$([ "$(grep -c '^ARGS=test' "$STATE/swift.calls")" -eq 3 ]; echo $?)" \
+check "a failing first step does not stop the others" "$([ "$(grep -c '^ARGS=test' "$STATE/swift.calls")" -eq "$steps" ]; echo $?)" \
     "$(grep ARGS "$STATE/swift.calls")"
 
 setup
