@@ -236,13 +236,18 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private var holdsTransaction = false
 
     private enum SessionZone {
-        /// Nil when the session does not name one for certain.
+        /// Nil when it is not certain which one it is.
         case known(MySQLSessionZone?)
+        /// The session has a name for it, and these zones may be meant.
+        case named(String, [TimeZone])
         /// A statement that may have changed it ran since it was read.
         case unread
     }
 
     private var sessionZone = SessionZone.unread
+    /// By the names the session and the server have for them. Nil for one
+    /// that no guess was right about.
+    private var provenZones: [String: MySQLSessionZone?] = [:]
     private nonisolated let announced = OSAllocatedUnfairLock(initialState: CurrentDatabase.unknown)
     /// Whether names that differ in case are one database, once read.
     private var ignoresDatabaseCase: Bool?
@@ -642,8 +647,31 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         let sql = "SELECT CONNECTION_ID() AS id, @@SESSION.time_zone AS session_zone, @@system_time_zone AS system_zone"
         guard let row = try? await connection.simpleQuery(sql).get().first else { return nil }
         let session = row.column("session_zone")?.string, system = row.column("system_zone")?.string
-        sessionZone = .known(MySQLSessionZone(session: session, system: system))
+        let guesses = MySQLSessionZone.guesses(session: session, system: system)
+        if let certain = MySQLSessionZone(session: session, system: system) {
+            sessionZone = .known(certain)
+        } else if guesses.isEmpty {
+            sessionZone = .known(nil)
+        } else {
+            sessionZone = .named("\(session ?? "") \(system ?? "")", guesses)
+        }
         return row
+    }
+
+    /// The one of `guesses` whose clock shows what that of the server does,
+    /// always. Asked once for each name on a connection.
+    private func provenZone(named name: String, among guesses: [TimeZone]) async -> MySQLSessionZone? {
+        if let found = provenZones[name] { return found }
+        for guess in guesses {
+            let zone = MySQLSessionZone(guess)
+            let proof = zone.proof()
+            guard let row = try? await connection.simpleQuery(proof.sql).get().first else { return nil }
+            guard row.column("times")?.string == proof.answer else { continue }
+            provenZones.updateValue(zone, forKey: name)
+            return zone
+        }
+        provenZones.updateValue(nil, forKey: name)
+        return nil
     }
 
     /// The time zone that `statement` reads its rows in, nil when that is not
@@ -654,8 +682,14 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private func zoneOfRows(in statement: String) async -> MySQLSessionZone? {
         guard Self.keepsZone(statement) else { return nil }
         if case .unread = sessionZone { _ = await sessionRow() }
-        guard case .known(let zone) = sessionZone else { return nil }
-        return zone
+        switch sessionZone {
+        case .known(let zone): return zone
+        case .unread: return nil
+        case .named(let name, let guesses):
+            let zone = await provenZone(named: name, among: guesses)
+            sessionZone = .known(zone)
+            return zone
+        }
     }
 
     /// What cannot change the database cannot change the time zone either,

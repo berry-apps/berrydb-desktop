@@ -8,6 +8,8 @@ import Foundation
 struct MySQLSessionZone: Sendable {
     let zone: TimeZone
 
+    init(_ zone: TimeZone) { self.zone = zone }
+
     /// `session` is the `time_zone` of the session, and `system` the zone of
     /// the server that `SYSTEM` stands for, an abbreviation
     /// (https://dev.mysql.com/doc/refman/8.4/en/time-zone-support.html). Nil
@@ -21,6 +23,64 @@ struct MySQLSessionZone: Sendable {
         } else {
             return nil
         }
+    }
+
+    /// Zones that these names may stand for, to be proven by `isProven`. The
+    /// name of a region can have other rules in the tables of the server, and
+    /// an abbreviation such as `CST` is that of several zones. A server often
+    /// runs where the app does.
+    static func guesses(session: String?, system: String?, here: TimeZone = .current) -> [TimeZone] {
+        guard let session, !session.isEmpty else { return [] }
+        guard session.uppercased() == "SYSTEM" else { return [TimeZone(identifier: session)].compactMap { $0 } }
+        guard let system, !system.isEmpty else { return [] }
+        // Zones without an abbreviation are named like `+07`.
+        let fixed = offset(system + (system.contains(":") ? "" : ":00")).flatMap { TimeZone(secondsFromGMT: $0) }
+        var found: [TimeZone] = []
+        for zone in [here, fixed, TimeZone(abbreviation: system)] {
+            if let zone, !found.contains(zone) { found.append(zone) }
+        }
+        return found
+    }
+
+    /// Seconds since 1970 that tell the zone from another one: both sides of
+    /// each change of its clocks in the range of a `TIMESTAMP`, and a day in
+    /// winter and in summer of each year for the changes of another zone.
+    private var telling: [Int] {
+        let first = 86_400, last = 2_147_400_000, week = 7 * 86_400
+        var seconds: Set<Int> = [first, last]
+        for year in 1971...2037 {
+            for month in [1, 7] {
+                if let days = BerryValue.daysSince1970(year: year, month: month, day: 1) { seconds.insert(days * 86_400) }
+            }
+        }
+        for start in stride(from: first, to: last, by: week) {
+            var before = start, after = min(start + week, last)
+            guard offset(at: before) != offset(at: after) else { continue }
+            while after - before > 1 {
+                let middle = (before + after) / 2
+                if offset(at: middle) == offset(at: before) { before = middle } else { after = middle }
+            }
+            seconds.formUnion([before, after])
+        }
+        return seconds.sorted()
+    }
+
+    private func offset(at second: Int) -> Int { zone.secondsFromGMT(for: Date(timeIntervalSince1970: Double(second))) }
+
+    /// Asks a server what its clock shows at the moments that tell the zone,
+    /// and what it answers in the column `times` when it is this one.
+    /// `FROM_UNIXTIME` answers in the time zone of the session
+    /// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_from-unixtime).
+    func proof() -> (sql: String, answer: String) {
+        let seconds = telling
+        let calls = seconds.map { "FROM_UNIXTIME(\($0))" }.joined(separator: ",")
+        let times = seconds.map { second in
+            let local = second + offset(at: second)
+            let day = BerryValue.day(since1970: local / 86_400), rest = local % 86_400
+            let date = String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
+            return date + String(format: " %02d:%02d:%02d", rest / 3_600, rest / 60 % 60, rest % 60)
+        }
+        return ("SELECT CONCAT_WS(',',\(calls)) AS times", times.joined(separator: ","))
     }
 
     /// The seconds of `+07:00` or `-3:30`.
