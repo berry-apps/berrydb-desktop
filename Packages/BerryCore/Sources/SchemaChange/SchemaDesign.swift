@@ -26,6 +26,7 @@ struct TableChanges {
     var blocked: [BlockedEdit] = []
     var rebuiltIndexes: Set<String> = []
     var convertedColumns: Set<String> = []
+    var columnUses: [RemovedColumnUses] = []
 }
 
 /// What the tables of a design are called before and after the change.

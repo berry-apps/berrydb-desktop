@@ -528,6 +528,15 @@ struct TableDesignerSheet: View {
                         dropToggle(column)
                             .padding(.horizontal, 10)
                             .padding(.top, 6)
+                        ForEach(alteration.notes(ofRemoving: column), id: \.self) { note in
+                            Text(verbatim: note)
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, 28)
+                                .padding(.trailing, 10)
+                                .padding(.top, 4)
+                        }
                     }
                     ForEach(alteration.convertedColumns, id: \.self) { column in
                         conversionToggle(column)

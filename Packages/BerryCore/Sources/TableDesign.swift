@@ -153,6 +153,10 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
     public var columns: [ColumnDesign]
     public var indexes: [IndexDesign]
     public var foreignKeys: [ForeignKeyDesign]
+    /// What uses the columns of an existing table and is not shown in the
+    /// designer. Nil when the server did not give it. An edit leaves it as it
+    /// is.
+    public var dependents: [ColumnDependent]? = []
 
     public init(
         name: String = "",
@@ -221,6 +225,8 @@ public struct TableDesign: Sendable, Equatable, Identifiable {
                 let index = rules?.indexes.first { $0.name == name }
                 design.indexes[place].extras = properties.flatMap { index?.extras(and: $0[name] ?? []) }
             }
+            let listed = try await orNil { try await reader.columnDependents(of: ref) } ?? nil
+            design.dependents = listed ?? rules?.dependents(of: design.columns.map(\.name))
         }
         return design
     }

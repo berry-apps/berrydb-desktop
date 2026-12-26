@@ -16,6 +16,11 @@ struct TableDesignerPictures {
         return column
     }
 
+    private static let goesWithLegacyCode = [
+        ColumnDependent(column: "legacy_code", kind: .uniqueIndex, name: "orders_open_reference", outcome: .removed),
+        ColumnDependent(column: "legacy_code", kind: .constraint, name: "orders_legacy_code_check", outcome: .removed),
+    ]
+
     /// `orders` with edits that can run, and with `isBlocked` some that cannot.
     private static func draft(isBlocked: Bool) -> TableDesignDraft {
         var id = read("id", "bigint")
@@ -24,7 +29,7 @@ struct TableDesignerPictures {
         gross.definition?.obstacle = .generated
         var index = IndexDesign(name: "orders_reference", columns: ["reference"], isUnique: true)
         if isBlocked { index.extras = ["NULLS NOT DISTINCT"] }
-        let original = TableDesign(
+        var original = TableDesign(
             name: "orders", database: "shop",
             columns: [
                 id, read("reference", "character varying(20)", default: "'new'::character varying"), read("total", "integer"),
@@ -33,6 +38,7 @@ struct TableDesignerPictures {
             indexes: [index],
             foreignKeys: []
         )
+        original.dependents = goesWithLegacyCode
         let draft = TableDesignDraft(original)
         draft.design.columns[1].type = "character varying(80)"
         draft.design.columns[2].type = isBlocked ? "bigint" : "smallint"
@@ -161,6 +167,15 @@ struct TableDesignerPictures {
                 statements: [PlannedStatement(sql: widened, risks: [.tableRewritten])], changesSchema: true, session: fixture.session
             ) { _ in nil }
             try await ViewSnapshot.write("designer-review-rewritten", size: size, ReviewChangesSheet(model: type))
+            let uses = RemovedColumnUses(
+                table: TableRef(database: "shop", name: "orders"), column: "legacy_code", dependents: Self.goesWithLegacyCode
+            )
+            let removal = PlannedStatement(
+                sql: #"ALTER TABLE "shop"."orders" DROP COLUMN "legacy_code""#,
+                risks: [.dataLoss(column: "legacy_code"), .columnUsed(uses)]
+            )
+            let column = ReviewChangesSheetModel(statements: [removal], changesSchema: true, session: fixture.session) { _ in nil }
+            try await ViewSnapshot.write("designer-review-removed", size: size, ReviewChangesSheet(model: column))
         }
     }
 }

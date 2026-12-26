@@ -66,6 +66,23 @@ struct SQLiteTableRulesTests {
         #expect(indexes.map { $0.parts.map(\.options) } == [["COLLATE BINARY", nil], ["COLLATE NOCASE", nil]])
     }
 
+    /// SQLite drops the check of a column with it, and refuses the column
+    /// while anything else uses it.
+    @Test func theOwnCheckOfAColumnGoesWithIt() async throws {
+        let connection = try SQLiteConnection(path: ":memory:")
+        for sql in [
+            "CREATE TABLE t (a INT, b INT CONSTRAINT own CHECK (b > 0), c INT, d INT AS (c * 2), CHECK (a < 9))",
+            "CREATE INDEX some ON t (b) WHERE c > 1",
+        ] { for try await _ in connection.execute(sql) {} }
+        let introspector = try #require(connection.introspector as? any TableRulesReading)
+        let rules = try #require(try await introspector.tableRules([TableRef(name: "t")])[TableRef(name: "t")])
+        let dependents = rules.dependents(of: ["a", "b", "c", "d"])
+        #expect(dependents.filter { $0.column == "b" } == [ColumnDependent(column: "b", kind: .constraint, name: "own", outcome: .removed)])
+        #expect(dependents.filter { $0.column == "a" }.map(\.outcome) == [nil])
+        #expect(dependents.filter { $0.column == "c" }.map(\.name) == ["some", "d"])
+        await connection.close()
+    }
+
     @Test func aTableOfAModuleHasNoRulesOfItsOwn() async throws {
         let all = try await rules(["CREATE VIRTUAL TABLE f USING fts5(a, b)"], of: ["f"])
         #expect(all[TableRef(name: "f")] == TableRules())

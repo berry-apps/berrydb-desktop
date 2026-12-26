@@ -179,6 +179,9 @@ extension SchemaChange {
 public enum ChangeRisk: Sendable, Hashable {
     /// The values of the column are deleted with it.
     case dataLoss(column: String)
+    /// Other objects use the removed column: some go with it, and some keep
+    /// the server from removing it.
+    case columnUsed(RemovedColumnUses)
     /// The values of the column are converted to another type, or to one
     /// that is not NULL.
     case valuesConverted(column: String)

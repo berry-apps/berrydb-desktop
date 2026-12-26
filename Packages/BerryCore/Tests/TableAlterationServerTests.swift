@@ -764,6 +764,88 @@ struct SQLServerColumnChangeTests {
     }
 }
 
+// MARK: - What goes with a column
+
+extension AlterationFixture {
+    /// The names of what the plan says goes with `column`, and of what keeps
+    /// it, with the plan's own reason when it is refused.
+    fileprivate func uses(of column: String, in table: TableRef) async throws -> (removed: [String], refused: [String]) {
+        let original = try await design(table)
+        var edited = original
+        edited.columns.removeAll { $0.name == column }
+        let plan = TableAlteration(original: original, edited: edited, driver: session.config.driver).plan
+        let dependents = plan.columnUses.first?.dependents ?? []
+        return (
+            dependents.filter { $0.outcome == .removed }.map(\.name), dependents.filter { $0.outcome == .refused }.map(\.name)
+        )
+    }
+}
+
+extension PostgresColumnChangeTests {
+    /// The server drops an index with a column that is only in its condition,
+    /// and says nothing.
+    @Test(arguments: TestServer.postgresFamily)
+    func whatGoesWithAColumnIsNamedFirst(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_uses")
+        let table = TableRef(database: schema, name: "t")
+        try await AlterationFixture.run(config(.postgres, server), setup: [
+            "CREATE SCHEMA \(schema)",
+            """
+            CREATE TABLE \(schema).t (
+                id int PRIMARY KEY, email text, code text, deleted_at date, starts int, ends int, seen int, base int,
+                twice int GENERATED ALWAYS AS (base * 2) STORED, "from" int DEFAULT 3,
+                CONSTRAINT ordered CHECK (starts < ends), CONSTRAINT late CHECK ("from" > 1))
+            """,
+            "CREATE UNIQUE INDEX one_active ON \(schema).t (email) WHERE deleted_at IS NULL",
+            "CREATE UNIQUE INDEX folded ON \(schema).t (lower(code))",
+            "CREATE STATISTICS \(schema).pair ON starts, ends FROM \(schema).t",
+            "CREATE VIEW \(schema).v AS SELECT seen FROM \(schema).t",
+            "CREATE POLICY own ON \(schema).t USING (seen > 0)",
+        ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
+            #expect(try await fixture.uses(of: "deleted_at", in: table) == (["one_active"], []))
+            #expect(try await fixture.uses(of: "code", in: table) == (["folded"], []))
+            #expect(try await fixture.uses(of: "starts", in: table) == (["ordered", "pair"], []))
+            #expect(try await fixture.uses(of: "from", in: table) == (["late"], []))
+            let seen = try await fixture.uses(of: "seen", in: table)
+            #expect(seen.removed.isEmpty && seen.refused.count == 2)
+            // Before PostgreSQL 15 it would go too.
+            let base = try await fixture.uses(of: "base", in: table)
+            #expect(base.removed + base.refused == ["twice"])
+
+            try await fixture.alter(table) { $0.removeColumn("deleted_at") }
+            try await fixture.alter(table) { $0.removeColumn("starts") }
+            let after = try await fixture.design(table)
+            #expect(!after.indexes.contains { $0.name == "one_active" } && after.indexes.contains { $0.name == "folded" })
+            #expect(after.dependents?.contains { $0.name == "ordered" || $0.name == "pair" } == false)
+            await #expect(throws: DriverError.self) { try await fixture.alter(table) { $0.removeColumn("seen") } }
+        }
+    }
+}
+
+extension MySQLColumnChangeTests {
+    /// A check of one column goes with it on MySQL, and MariaDB may refuse.
+    /// One of two columns keeps both.
+    @Test(arguments: TestServer.mysqlFamily)
+    func theCheckOfOneColumnIsNamedFirst(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let name = AlterationFixture.uniqueName("berry_uses")
+        let table = TableRef(database: server.database, name: name)
+        try await AlterationFixture.run(config(.mysql, server), setup: [
+            """
+            CREATE TABLE \(name) (id int PRIMARY KEY, a int, b int, c int, CONSTRAINT \(name)_one CHECK (a > 0),
+                CONSTRAINT \(name)_two CHECK (b < c)) ENGINE = InnoDB
+            """,
+        ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
+            #expect(try await fixture.uses(of: "a", in: table) == (["\(name)_one"], []))
+            #expect(try await fixture.uses(of: "b", in: table) == ([], ["\(name)_two"]))
+            await #expect(throws: DriverError.self) { try await fixture.alter(table) { $0.removeColumn("b") } }
+            let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.first?.displayString.contains("MariaDB") == true
+            if !isMariaDB { try await fixture.alter(table) { $0.removeColumn("a") } }
+        }
+    }
+}
+
 // MARK: - Changes of a foreign key
 
 extension AlterationFixture {

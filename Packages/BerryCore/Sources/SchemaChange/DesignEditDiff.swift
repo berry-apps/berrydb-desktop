@@ -48,7 +48,8 @@ public enum DesignEditDiff {
         return SchemaChangePlan(
             changes: changes, blocked: parts.flatMap(\.blocked) + renames.blocked,
             rebuiltIndexes: parts.reduce(into: Set<String>()) { $0.formUnion($1.rebuiltIndexes) },
-            convertedColumns: parts.reduce(into: Set<String>()) { $0.formUnion($1.convertedColumns) }
+            convertedColumns: parts.reduce(into: Set<String>()) { $0.formUnion($1.convertedColumns) },
+            columnUses: parts.flatMap(\.columnUses)
         )
     }
 
@@ -201,7 +202,7 @@ private struct Comparison {
             droppedKeys: keys.dropped, droppedIndexes: indexes.dropped, droppedColumns: columns.dropped,
             renamedParts: indexes.renamed + columns.renamed, alteredColumns: columns.altered, addedColumns: columns.added,
             createdIndexes: indexes.created, addedKeys: keys.added, blocked: blocked, rebuiltIndexes: indexes.rebuilt,
-            convertedColumns: converted
+            convertedColumns: converted, columnUses: usesOfRemovedColumns(besides: indexes.dropped)
         )
     }
 
@@ -242,8 +243,12 @@ private struct Comparison {
             }
             if column.isPrimaryKey != before.isPrimaryKey { block(subject, before.name, .primaryKeyChanged) }
         }
-        let dropped = original.columns.filter { editedNames.byID[$0.id] == nil }
-            .map { SchemaChange.dropColumn(table, ColumnSpec($0)) }
+        // A generated column goes before those it is computed from, which the
+        // server keeps as long as it is there.
+        let removed = original.columns.filter { editedNames.byID[$0.id] == nil }
+        let computed = removed.filter { $0.definition?.obstacle == .generated }
+        let others = removed.filter { $0.definition?.obstacle != .generated }
+        let dropped = (Array(computed.reversed()) + others).map { SchemaChange.dropColumn(table, ColumnSpec($0)) }
 
         var (ordered, cyclic) = Rename.runnable(renames)
         if driver == .mysql {
@@ -305,6 +310,54 @@ private struct Comparison {
             CatalogToken.all(in: check.text).contains { $0.name.lowercased() == old.name.lowercased() }
         }
         return old.name != new.name && namesItself ? .checkNamesColumn : nil
+    }
+
+    // MARK: What uses a removed column
+
+    /// Without what a statement of the plan removes or a blocked edit names.
+    private func usesOfRemovedColumns(besides dropped: [SchemaChange]) -> [RemovedColumnUses] {
+        let removed = original.columns.map(\.name).filter(isRemoved)
+        guard let dependents = original.dependents else {
+            return removed.map { RemovedColumnUses(table: table, column: $0, dependents: nil) }
+        }
+        var settled: Set<String> = []
+        for case .dropIndex(_, let index) in dropped { settled.insert(index.name) }
+        for edit in blocked {
+            if case .index = edit.subject, case .usesRemovedColumn = edit.reason { settled.insert(edit.name) }
+        }
+        return removed.compactMap { column in
+            var uses: [ColumnDependent] = []
+            for var use in dependents where use.column == column {
+                let isSettled = switch use.kind {
+                case .index, .uniqueIndex: settled.contains(use.name)
+                case .generatedColumn: removed.contains(use.name)
+                case .constraint, .statistics, .other: false
+                }
+                guard !isSettled else { continue }
+                use.outcome = outcome(of: use, among: dependents)
+                uses.append(use)
+            }
+            return uses.isEmpty ? nil : RemovedColumnUses(table: table, column: column, dependents: uses)
+        }
+    }
+
+    /// PostgreSQL drops indexes and constraints with a column
+    /// (https://www.postgresql.org/docs/current/sql-altertable.html). MySQL
+    /// does so with a check that uses no other column
+    /// (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html). Otherwise
+    /// the server refuses, as do SQLite
+    /// (https://www.sqlite.org/lang_altertable.html#altertabdropcol) and SQL
+    /// Server
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
+    private func outcome(of use: ColumnDependent, among all: [ColumnDependent]) -> ColumnDependent.Outcome {
+        if let known = use.outcome { return known }
+        switch driver {
+        case .postgres: return .removed
+        case .mysql where use.kind == .constraint:
+            let columns = all.filter { $0.kind == .constraint && $0.name == use.name }
+            return columns.count == 1 ? .removed : .refused
+        default: return .refused
+        }
     }
 
     // MARK: Column names in indexes and foreign keys
@@ -577,13 +630,16 @@ extension IndexSpec {
 }
 
 extension TableDesign {
+    /// What a removed column can take along without a statement of its own.
+    fileprivate var silentDependents: [ColumnDependent] { (dependents ?? []).filter { $0.outcome != .refused } }
+
     /// The table without its catalog, as the statements name it.
     var plainRef: TableRef { TableRef(database: database, name: name) }
 
     /// Whether both describe the same table, whatever the ids. Indexes and
     /// foreign keys are compared without their order, which not every
     /// introspection query fixes, and with what decides whether they can be
-    /// built again.
+    /// built again. What goes with a column counts too: a review names it.
     func hasSameDefinition(as other: TableDesign) -> Bool {
         func count<Element: Hashable>(_ elements: [Element]) -> [Element: Int] {
             Dictionary(elements.map { ($0, 1) }, uniquingKeysWith: +)
@@ -592,7 +648,8 @@ extension TableDesign {
               columns.map(ColumnSpec.init) == other.columns.map(ColumnSpec.init),
               count(indexes.map(IndexSpec.init)) == count(other.indexes.map(IndexSpec.init)),
               count(indexes.map(\.rest)) == count(other.indexes.map(\.rest)),
-              count(foreignKeys.map(\.rest)) == count(other.foreignKeys.map(\.rest)) else { return false }
+              count(foreignKeys.map(\.rest)) == count(other.foreignKeys.map(\.rest)),
+              count(silentDependents) == count(other.silentDependents) else { return false }
         return count(foreignKeys.map { ForeignKeySpec($0) }) == count(other.foreignKeys.map { ForeignKeySpec($0) })
     }
 }
