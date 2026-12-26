@@ -299,6 +299,50 @@ struct KeyValueDetailTests {
         #expect(model.memberChange == nil)
     }
 
+    /// The key goes with its last member, and the editor with the key.
+    @Test func theLastMemberThatIsGoneKeepsTheTypedText() async throws {
+        store.pages["h"] = [KeyValuePage(value: .hash([field("a", "1")]), total: 1)]
+        let model = await store.open("h")
+        model.beginEditing(try #require(model.rows.first))
+        model.edit?.text = "one"
+        #expect(model.orphanedText == nil)
+        store.refusal = KeyValueWriteError.valueChanged(now: nil)
+        await model.saveMember()
+        #expect(model.state == .missing)
+        #expect(model.orphanedText == "one")
+        await model.discardTyped()
+        #expect(model.orphanedText == nil)
+        #expect(!model.isDirty)
+    }
+
+    @Test func aMemberTypedWhileTheKeyExpiresKeepsItsText() async throws {
+        var now = Date(timeIntervalSince1970: 1000)
+        store.pages["z"] = [KeyValuePage(value: .sortedSet([SortedSetMember(member: "m", score: 2)]), total: 1, timeLeft: 5)]
+        let model = await store.open("z", now: { now })
+        model.beginEditing(try #require(model.rows.first))
+        model.edit?.text = "3"
+        now = Date(timeIntervalSince1970: 1006)
+        store.pages["z"] = nil
+        await model.timeIsUp()
+        #expect(model.state == .expired)
+        #expect(model.orphanedText == "3")
+    }
+
+    /// Load More can find a key of another type under the name.
+    @Test(arguments: [KeyValuePage(value: .none), KeyValuePage(value: .string("s"), total: 1), KeyValuePage(value: .list(["a"]), total: 1)])
+    func aMemberOfAReplacedKeyKeepsItsText(_ page: KeyValuePage) async throws {
+        store.pages["h"] = [KeyValuePage(value: .hash([field("a", "1")]), total: 2, next: "1"), page]
+        let model = await store.open("h")
+        model.beginEditing(try #require(model.rows.first))
+        model.edit?.text = "one"
+        await model.loadMore()
+        #expect(model.edit?.text == "one")
+        #expect(model.isDirty)
+        // Beside the members of a list its editor is still there.
+        #expect(model.orphanedText == (page.value.type == .list ? nil : "one"))
+        #expect(model.memberChange == nil)
+    }
+
     @Test func aScoreIsANumber() async throws {
         store.pages["z"] = [KeyValuePage(value: .sortedSet([SortedSetMember(member: "m", score: 2)]), total: 1)]
         let model = await store.open("z")

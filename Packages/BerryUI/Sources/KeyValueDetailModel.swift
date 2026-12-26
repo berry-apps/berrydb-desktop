@@ -103,7 +103,10 @@ final class KeyValueDetailModel {
     }
 
     private func show(_ page: KeyValuePage) async {
-        (rows, names, conflict, edit) = ([], [], nil, nil)
+        (rows, names, conflict) = ([], [], nil)
+        // What was typed for a member stays when another key took the place
+        // of the one it is in.
+        if isMemberChanged { edit?.stored = nil } else { edit = nil }
         take(page)
         if case .string(let bytes) = page.value {
             await open(bytes)
@@ -201,21 +204,23 @@ final class KeyValueDetailModel {
     private var typed: String { form == .json && json.isOpen ? json.value : text }
     private var isStringChanged: Bool { string?.isText == true && KeyValueBytes(typed) != string }
 
-    /// Something typed that the server does not hold.
-    var isDirty: Bool {
-        if let edit {
-            switch edit.stored {
-            case .value(let stored): if KeyValueBytes(edit.text) != stored { return true }
-            case .score(let stored): if Double(edit.text) != stored { return true }
-            case nil: return true
-            }
+    private var isMemberChanged: Bool {
+        guard let edit else { return false }
+        return switch edit.stored {
+        case .value(let stored): KeyValueBytes(edit.text) != stored
+        case .score(let stored): Double(edit.text) != stored
+        case nil: true
         }
-        return isStringChanged
     }
 
-    /// What was typed for a string that cannot be written any more, to be
-    /// copied.
-    var orphanedText: String? { isStringChanged && !isEditable ? typed : nil }
+    /// Something typed that the server does not hold.
+    var isDirty: Bool { isMemberChanged || isStringChanged }
+
+    /// What was typed where its editor is gone with the key, to be copied.
+    var orphanedText: String? {
+        if isMemberChanged, state != .shown || type == .string { return edit?.text }
+        return isStringChanged && !isEditable ? typed : nil
+    }
 
     var canSave: Bool {
         isEditable && isStringChanged && !isBusy && conflict == nil && (form == .text || json.isValid)
