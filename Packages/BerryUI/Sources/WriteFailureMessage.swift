@@ -62,6 +62,13 @@ func writeFailureMessage(
             localized: "The table \"\(changed.table.name)\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.",
             bundle: bundle
         )
+    case let unchecked as UncheckedObjectsError:
+        // A database can have hundreds of them.
+        let names = unchecked.objects.prefix(10).joined(separator: ", ") + (unchecked.objects.count > 10 ? ", …" : "")
+        return String(
+            localized: "This server doesn't check whether views and triggers still work after a column is removed or renamed, so nothing was applied. Remove them first and create them again afterwards: \(names)",
+            bundle: bundle
+        )
     case let refused as BlockedEditsError:
         return refused.edits.map { blockedEditMessage($0, bundle: bundle) }.joined(separator: "\n")
     case let incomplete as CSVImporter.IncompleteBinaryValue:

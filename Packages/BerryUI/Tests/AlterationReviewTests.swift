@@ -122,8 +122,10 @@ struct AlterationReviewTests {
             }
         }
         #expect(notes(nil, english).count == 1 && notes(nil, english) != notes(nil, vietnamese))
-        let open = dependents(.unsettled, isCertain: false)
-        #expect(notes(open, english).count == 1 && notes(open, english) != notes(open, vietnamese))
+        for outcome in [ColumnDependent.Outcome.unsettled, .broken] {
+            let some = dependents(outcome, isCertain: false)
+            #expect(notes(some, english).count == 1 && notes(some, english) != notes(some, vietnamese))
+        }
         // A check without a column left has nothing to refuse.
         var check = ColumnDependent(column: "gone", kind: .constraint, name: "positive", outcome: .removed)
         #expect(notes([check], english).count == 2)
@@ -159,6 +161,8 @@ struct AlterationReviewTests {
         let vietnamese = try bundle("vi")
         let changed = TableChangedError(table: TableRef(name: "orders"))
         #expect(writeFailureMessage(changed, bundle: vietnamese).contains("Bảng \"orders\""))
+        let unchecked = writeFailureMessage(UncheckedObjectsError(objects: (1...30).map { "view v\($0)" }), bundle: vietnamese)
+        #expect(unchecked.hasPrefix("Máy chủ này") && unchecked.hasSuffix("view v9, view v10, …"))
         let blocked = BlockedEditsError(edits: [BlockedEdit(subject: .table, name: "orders", reason: .tableMoved)])
         #expect(writeFailureMessage(blocked, bundle: vietnamese).hasPrefix("Chưa hỗ trợ"))
     }

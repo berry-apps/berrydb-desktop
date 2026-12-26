@@ -147,9 +147,15 @@ func removedColumnNotes(_ uses: RemovedColumnUses, column: String, bundle: Bundl
     if lost.contains(.generatedColumn) {
         notes.append(text("The values of a removed generated column are deleted too."))
     }
-    let open = dependents.filter { $0.outcome == .unsettled }.map { dependentTitle($0, bundle: bundle) }.joined(separator: ", ")
+    let open = dependents.filter { $0.outcome == .unsettled }
     if !open.isEmpty {
-        notes.append(text("The server may remove these with column \"\(column)\", or keep the column because of them: \(open)."))
+        let names = dependentTitles(open, bundle: bundle)
+        notes.append(text("The server may remove these with column \"\(column)\", or keep the column because of them: \(names)."))
+    }
+    let broken = dependents.filter { $0.outcome == .broken }
+    if !broken.isEmpty {
+        let names = dependentTitles(broken, bundle: bundle)
+        notes.append(text("These may use column \"\(column)\", and then stop working or give another result once it is removed: \(names)."))
     }
     if let names = titles(.refused, isCertain: true) {
         notes.append(text("The server does not remove column \"\(column)\" as long as these use it: \(names)."))

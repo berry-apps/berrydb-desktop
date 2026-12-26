@@ -606,6 +606,34 @@ struct LibSQLTableAlterationTests {
     }
 }
 
+extension LibSQLTableAlterationTests {
+    /// The server refuses the column by itself: its setting cannot be changed
+    /// and is off.
+    @Test func aColumnThatAViewUsesStays() async throws {
+        DriverRegistry.register(LibSQLDriver.self)
+        let server = try #require(LibSQLTestServer.libsql)
+        let table = TableRef(name: AlterationFixture.uniqueName("berry_viewed"))
+        let view = table.name + "_view"
+        try await AlterationFixture.run(
+            .libsql(
+                host: "http://\(server.host):\(server.port)", port: server.port, authToken: server.authToken, tlsMode: .disable
+            ),
+            setup: [
+                "CREATE TABLE \(table.name) (id INTEGER PRIMARY KEY, code INT, note TEXT)",
+                "CREATE VIEW \(view) AS SELECT code FROM \(table.name)",
+            ],
+            cleanup: ["DROP VIEW IF EXISTS \(view)", "DROP TABLE IF EXISTS \(table.name)"]
+        ) { fixture in
+            #expect(try await fixture.rows("PRAGMA legacy_alter_table") == [[.int(0)]])
+            let error = await #expect(throws: DriverError.self) { try await fixture.alter(table) { $0.removeColumn("code") } }
+            #expect(error?.localizedDescription.contains(view) == true)
+            try await fixture.alter(table) { $0.removeColumn("note") }
+            #expect(try await fixture.detail(table).columns.map(\.name) == ["id", "code"])
+            #expect(try await fixture.rows("SELECT code FROM \(view)").isEmpty)
+        }
+    }
+}
+
 // MARK: - Changes of a column
 
 extension AlterationFixture {

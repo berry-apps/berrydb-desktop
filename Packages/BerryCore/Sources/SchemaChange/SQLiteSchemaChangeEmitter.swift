@@ -1,17 +1,37 @@
 import BerryDriverKit
 
 struct SQLiteSchemaChangeEmitter: StatementPerChangeEmitter {
-    /// With this setting on, a renamed table leaves its old name in the keys
-    /// and views of others
-    /// (https://www.sqlite.org/pragma.html#pragma_legacy_alter_table). The
-    /// library of macOS has it on for every connection (observed with SQLite
-    /// 3.54.0). `TableAlteration` puts it back.
-    static let renamesEverywhere = "PRAGMA legacy_alter_table = OFF"
+    /// False for libSQL, whose server reads the setting but does not let a
+    /// client set it, and leaves it off in its own build
+    /// (`libsql-server/src/query_analysis.rs` and `libsql-ffi/build.rs` in
+    /// https://github.com/tursodatabase/libsql). `TableAlteration` reads it.
+    let setsLegacyAlter: Bool
 
-    func sqls(for change: SchemaChange, dialect: any SQLDialect) throws -> [String] {
-        let statement = try sql(for: change, dialect: dialect)
-        if case .renameTable = change { return [Self.renamesEverywhere, statement] }
-        return [statement]
+    /// With this setting on, SQLite does not look at the views and triggers
+    /// that a removed or renamed column breaks, and a renamed table leaves
+    /// its old name in the keys and views of others
+    /// (https://www.sqlite.org/pragma.html#pragma_legacy_alter_table). Off,
+    /// it refuses such a change and names the object. The library of macOS
+    /// has it on for every connection (observed with SQLite 3.54.0).
+    /// `TableAlteration` puts it back.
+    static let checksOthers = "PRAGMA legacy_alter_table = OFF"
+
+    func statements(for plan: SchemaChangePlan, dialect: any SQLDialect) throws -> [PlannedStatement] {
+        var statements = try plan.changes.map { change in
+            PlannedStatement(sql: try sql(for: change, dialect: dialect), risks: plan.risks(of: change), changes: [change])
+        }
+        if setsLegacyAlter, let first = plan.changes.firstIndex(where: Self.canBreakOthers) {
+            statements.insert(PlannedStatement(sql: Self.checksOthers, changes: [plan.changes[first]]), at: first)
+        }
+        return statements.markingNonTransactional(dialect)
+    }
+
+    /// Whether a view or a trigger can use what the change takes away.
+    static func canBreakOthers(_ change: SchemaChange) -> Bool {
+        switch change {
+        case .renameTable, .dropColumn, .renameColumn: true
+        default: false
+        }
     }
 
     /// https://www.sqlite.org/lang_altertable.html

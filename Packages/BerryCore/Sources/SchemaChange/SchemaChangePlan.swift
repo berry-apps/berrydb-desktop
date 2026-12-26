@@ -239,6 +239,20 @@ public struct BlockedEditsError: LocalizedError, Sendable {
     }
 }
 
+/// The server does not check whether these views and triggers still work
+/// after the change, so nothing was sent.
+public struct UncheckedObjectsError: LocalizedError, Sendable, Equatable {
+    /// In the words of the catalog, such as `view v`.
+    public let objects: [String]
+
+    public init(objects: [String]) { self.objects = objects }
+
+    public var errorDescription: String? {
+        "The server does not check whether these still work after a column is removed or renamed, so nothing was applied: "
+            + objects.joined(separator: ", ")
+    }
+}
+
 /// The table no longer matches the design the edits were made from, so
 /// nothing was sent.
 public struct TableChangedError: LocalizedError, Sendable {

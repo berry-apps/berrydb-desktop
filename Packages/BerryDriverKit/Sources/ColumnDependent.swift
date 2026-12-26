@@ -16,6 +16,9 @@ public struct ColumnDependent: Sendable, Hashable {
         case removed
         /// The server does not remove the column while this is there.
         case refused
+        /// The column goes and this stays, and then it fails or gives another
+        /// result.
+        case broken
         /// It goes or it keeps the column, and what is known of the server
         /// does not say which.
         case unsettled

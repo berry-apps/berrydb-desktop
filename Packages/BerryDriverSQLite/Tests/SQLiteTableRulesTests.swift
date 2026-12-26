@@ -87,6 +87,29 @@ struct SQLiteTableRulesTests {
         await connection.close()
     }
 
+    /// `quoted` goes on without the column and gives the text `b`.
+    @Test func viewsAndTriggersThatNameAColumnAreFound() async throws {
+        let connection = try SQLiteConnection(path: ":memory:")
+        for sql in [
+            "CREATE TABLE t (a INT, b INT, c INT)", "CREATE TABLE other (b INT)",
+            "CREATE VIEW direct AS SELECT t.b FROM t -- not c", "CREATE VIEW over AS SELECT B FROM direct",
+            #"CREATE VIEW quoted AS SELECT a, "b" AS x FROM t"#, #"CREATE VIEW qualified AS SELECT t."b" FROM t"#,
+            "CREATE VIEW elsewhere AS SELECT b FROM other",
+            "CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO other VALUES (NEW.b); END",
+        ] { for try await _ in connection.execute(sql) {} }
+        let introspector = try #require(connection.introspector as? any TableRulesReading)
+        let table = TableRef(name: "t")
+        let rules = try await introspector.rulesWithoutKeys(of: [table])[table]
+        let found = try #require(try await introspector.columnDependents(of: table, columns: ["a", "b", "c"], rules: rules))
+        #expect(found.map { "\($0.column): \($0.name)" } == [
+            "b: view direct", "b: view over", "b: view qualified", "a: view quoted", "b: view quoted", "b: trigger tr",
+        ])
+        #expect(found.filter { $0.outcome == .broken }.map(\.name) == ["view quoted"])
+        #expect(found.allSatisfy { !$0.isCertain })
+        #expect(try await introspector.columnDependents(of: table, columns: ["a"], rules: nil) == nil)
+        await connection.close()
+    }
+
     @Test func aTableOfAModuleHasNoRulesOfItsOwn() async throws {
         let all = try await rules(["CREATE VIRTUAL TABLE f USING fts5(a, b)"], of: ["f"])
         #expect(all[TableRef(name: "f")] == TableRules())
