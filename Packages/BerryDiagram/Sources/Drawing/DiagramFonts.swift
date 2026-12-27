@@ -19,12 +19,29 @@ import CoreText
 /// | `noteStrong` | system 12, semibold |
 /// | `noteEmphasis` | system 12, italic |
 /// | `noteCode` | monospaced system 11 |
-public struct DiagramFonts: DiagramTextMeasuring {
-    let font: @Sendable (DiagramTextRole) -> CTFont
+///
+/// Each font is made once and kept, and not made for every text. Core Text
+/// allows a font to several threads at a time, which the compiler does not
+/// know
+/// (https://developer.apple.com/library/archive/documentation/StringsTextFonts/Conceptual/CoreText_Programming/Introduction/Introduction.html).
+public struct DiagramFonts: DiagramTextMeasuring, @unchecked Sendable {
+    private let fonts: [DiagramTextRole: CTFont]
 
-    public init(_ font: @escaping @Sendable (DiagramTextRole) -> CTFont) {
-        self.font = font
+    public init(_ font: (DiagramTextRole) -> CTFont) {
+        fonts = Dictionary(uniqueKeysWithValues: DiagramTextRole.allCases.map { role in (role, Self.made { font(role) }) })
     }
+
+    /// `NSFont.monospacedSystemFont` returns nil now and then when several
+    /// threads ask at a time, although its type rules that out: 7 of 1.25
+    /// million calls from four threads on macOS 27.3. A text with such a font
+    /// ends the app with an exception, so it is asked for again.
+    private static func made(_ font: () -> CTFont) -> CTFont {
+        while true {
+            if let font = unsafeBitCast(font(), to: CTFont?.self) { return font }
+        }
+    }
+
+    func font(_ role: DiagramTextRole) -> CTFont { fonts[role]! }
 
     public func width(of text: String, as role: DiagramTextRole) -> CGFloat {
         CTLineGetTypographicBounds(line(text, as: role), nil, nil, nil)
