@@ -54,6 +54,11 @@
 #   last line cut off was killed by a signal, and memorystatus (jetsam)
 #   logs each process it kills for memory.
 #
+# At the end it ends the test processes before swift test, which then prints
+# the lines it still held, and names the tests that started and did not end. In
+# a hang on the macos-15 runner 16 KB were lost that way, and with them the
+# results of the tests that had ended.
+#
 # The watchdog's own calls have time limits: on an overloaded machine ps did
 # not answer for over 120 s, and a watchdog waiting for such a call would
 # leave the run to the job timeout with nothing printed. A call that ran out
@@ -394,6 +399,33 @@ pipe_holders() {
         $5 == "PIPE" && ($6 in end) { print $2 }' | sort -u
 }
 
+# Ends the test processes, those of $1 that this script's run did not start
+# itself, and waits up to 10 s for swift test to print the rest. The run is
+# stopped meanwhile, so that it does not start the next swift test.
+print_held_output() {
+    local direct pid waited=0
+    direct=$(probe pgrep -P "$runner") || return
+    [ -n "$direct" ] || return
+    kill -STOP "$runner" 2> /dev/null || return
+    for pid in $1; do
+        grep -qx "$pid" <<< "$direct" || kill -9 "$pid" 2> /dev/null
+    done
+    # With the run stopped, a child of it that has ended stays as a zombie.
+    while [ "$waited" -lt 10 ] && probe ps -o stat= -p "$(echo $direct | tr ' ' ',')" | grep -qv '^Z'; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+# The tests with a line in the log that says they started and none that says
+# how they ended.
+unfinished_tests() {
+    perl -ne 's/\e\[[0-9;]*m//g;
+        if (/ Test (?!run |case )(.+) started\.$/) { push @started, $1 }
+        elsif (/ Test (?!run |case )(.+?)(?: with \d+ test cases?)? (?:passed|failed) after /) { $ended{$1} = 1 }
+        END { print map { "$_\n" } grep { !$ended{$_} } @started }' "$log"
+}
+
 last=-1
 quiet=0 windows_seen=0
 while [ ! -f "$status_file" ]; do
@@ -445,6 +477,9 @@ while [ ! -f "$status_file" ]; do
             > "$work/kernel-log" 2>&1
         tail -n 60 "$work/kernel-log"
         while read -r line; do echo "::error::The watchdog could not see everything: $line."; done < "$work/unanswered"
+        print_held_output "$all"
+        echo "== tests that started and did not end"
+        unfinished_tests
         # The group first: with only its swift test killed, the run would go
         # on to start the next one.
         stop_run KILL

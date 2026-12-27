@@ -27,6 +27,10 @@ case "$1" in
     pass | later | windows) echo "main suite"; exit 0 ;;
     fail) echo "main suite"; exit 3 ;;
     hang) echo "main suite"; /bin/sleep 600 & echo \$! > "$TMP/sleeper"; wait ;;
+    # swift test holds the last lines until the test process has ended.
+    held) echo "◇ Test ended() started."; echo "◇ Test stuck(value:) started."
+          /bin/sleep 600 & echo \$! > "$TMP/sleeper"; wait
+          echo "✔ Test ended() passed after 1.000 seconds." ;;
     # The test process died on SIGSEGV, and ReportCrash writes its report
     # a moment after swift test has exited. The other suites then fail too.
     crash) echo "main suite"; mkdir -p "$TMP/reports"
@@ -276,6 +280,24 @@ if [ "$(grep -c . "$TMP/swift.calls")" -eq 1 ]; then
     pass "a hang does not start the next suite"
 else
     fail "a hang does not start the next suite" "calls: $(cat "$TMP/swift.calls")"
+fi
+
+stand_in held
+run; status=$?
+if [ "$status" -eq 1 ] && grep -q "Test ended() passed" "$TMP/stdout"; then
+    pass "a hang prints what swift test still held"
+else
+    fail "a hang prints what swift test still held" "status $status, output: $(tail -20 "$TMP/stdout")"
+fi
+if [ "$(sed -n '/^== tests that started and did not end/,$p' "$TMP/stdout" | sed 1d)" = "stuck(value:)" ]; then
+    pass "a hang names the test that did not end, and no other"
+else
+    fail "a hang names the test that did not end, and no other" "output: $(tail -5 "$TMP/stdout")"
+fi
+if [ "$(grep -c . "$TMP/swift.calls")" -eq 1 ] && ! sleeping "$(cat "$TMP/sleeper")"; then
+    pass "the next suite does not start while the rest is printed"
+else
+    fail "the next suite does not start while the rest is printed" "calls: $(cat "$TMP/swift.calls")"
 fi
 
 # ps reports each process's elapsed time in whole seconds of its own clock
