@@ -395,7 +395,7 @@ pipe_holders() {
 }
 
 last=-1
-quiet=0
+quiet=0 windows_seen=0
 while [ ! -f "$status_file" ]; do
     sleep "$poll"
     [ -f "$status_file" ] && break
@@ -403,7 +403,12 @@ while [ ! -f "$status_file" ]; do
     if [ "$lines" = "$last" ] && [ ! -f "$work/collecting" ]; then quiet=$((quiet + poll)); else quiet=0; fi
     last=$lines
     limit=$quiet_limit
-    [ -f "$work/windows" ] && limit=$((quiet_limit * 4))
+    if [ -f "$work/windows" ]; then
+        limit=$((quiet_limit * 4)) windows_seen=1
+    elif [ "$windows_seen" -eq 1 ]; then
+        # The silence of that call is not the next one's.
+        quiet=0 windows_seen=0
+    fi
     if [ "$quiet" -ge "$limit" ]; then
         echo "::error::No test output for $limit seconds; sampling every test process."
         probes_end=$(($(date +%s) + probes_limit))
