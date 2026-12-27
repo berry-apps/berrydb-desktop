@@ -92,7 +92,8 @@ class CheckUITextsTests(unittest.TestCase):
     def test_a_text_that_is_not_looked_up(self):
         self.assertIn("without being looked up", self.check('Text("Hello")')[0])
         self.assertIn("without being looked up", self.check('row.help("Drag \\(name) here")')[0])
-        for code in ('Text(verbatim: "Hello")', 'Text("\\(count)")', 'Text("·")', 'Button("NULL") {}', 'Button(L("Known \\(name)")) {}', 'print("Text(")'):
+        self.assertIn("reads as Markdown", self.check('Text("\\(count)")')[0])
+        for code in ('Text(verbatim: "Hello")', 'Text(verbatim: "\\(count)")', 'Text("·")', 'Button("NULL") {}', 'Button(L("Known \\(name)")) {}', 'print("Text(")'):
             with self.subTest(code):
                 self.assertEqual(self.check(code), [])
 
