@@ -212,8 +212,6 @@ jobs:
           BERRYDB_VERSION: ${{ needs.version.outputs.version }}
           SIGNING_IDENTITY: ${{ secrets.SIGNING_IDENTITY }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APP_SPEC_PASSWORD: ${{ secrets.APP_SPEC_PASSWORD }}
           NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
@@ -230,15 +228,14 @@ jobs:
         # builtin, so the key reaches the script's stdin without appearing in
         # any process's arguments.
         #
-        # With the App Store Connect API key in the secrets, release.sh signs
-        # in to the notary service with it, from a file. Without it, with the
-        # Apple ID and its app-specific password.
+        # release.sh signs in to the notary service with the App Store Connect
+        # API key, from a file.
         run: |
           set -eu
-          if [ -n "$NOTARY_KEY_P8_BASE64" ]; then
-            export NOTARY_KEY_PATH="$RUNNER_TEMP/notary-key.p8"
-            (umask 077; printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$NOTARY_KEY_PATH")
-          fi
+          [ -n "$NOTARY_KEY_P8_BASE64" ] \
+            || { echo "the secret NOTARY_KEY_P8_BASE64 is empty or missing" >&2; exit 1; }
+          export NOTARY_KEY_PATH="$RUNNER_TEMP/notary-key.p8"
+          (umask 077; printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$NOTARY_KEY_PATH")
           printf '%s\n' "$SPARKLE_PRIVATE_ED_KEY" | scripts/release-values.sh exec swift scripts/sparkle-feed-signature.swift check-key
           bash deploy/release.sh "$BERRYDB_VERSION"
 

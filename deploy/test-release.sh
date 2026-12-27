@@ -71,7 +71,7 @@ run_release() {
   while [ $# -gt 0 ] && [ "$1" != -- ]; do assignments+=("$1"); shift; done
   shift
   (cd "$dir" && env -i HOME="$HOME" PATH="$dir/bin:/usr/bin:/bin:/usr/sbin:/sbin" CALLS="$dir/calls.log" \
-    APPLE_ID=release@example.com APP_SPEC_PASSWORD="$SECRET" APPLE_TEAM_ID=TEAM000000 \
+    NOTARY_KEYCHAIN_PROFILE=fixture APPLE_TEAM_ID=TEAM000000 \
     SIGNING_IDENTITY="Developer ID Application: Fixture" BERRYDB_PROVISION_PROFILE=fixture.provisionprofile \
     ${assignments[@]+"${assignments[@]}"} bash deploy/release.sh "$@") >"$dir/out" 2>&1
 }
@@ -107,19 +107,23 @@ D="$TMP/release"
 # with one login.
 submissions() { grep "^xcrun notarytool submit" "$1/calls.log" | sed 's/^xcrun notarytool submit [^ ]* //' | sort -u; }
 [ "$(grep -c "^xcrun notarytool submit" "$D/calls.log")" = 2 ] \
-  && [ "$(submissions "$D")" = "--apple-id release@example.com --password $SECRET --team-id TEAM000000 --wait" ] \
-  && pass "without an API key or a profile, Apple gets the app and the DMG with the Apple ID" \
-  || fail "without an API key or a profile, Apple gets the app and the DMG with the Apple ID" "$(submissions "$D")"
-D="$TMP/api-key"; make_sandbox "$D"
-run_release "$D" APPLE_ID= APP_SPEC_PASSWORD= NOTARY_KEY_PATH=/fixture/key.p8 NOTARY_KEY_ID=KEY0000000 NOTARY_ISSUER_ID=issuer -- 1.4.0 \
-  && [ "$(submissions "$D")" = "--key /fixture/key.p8 --key-id KEY0000000 --issuer issuer --wait" ] \
-  && pass "an API key is used by its path, and no password is needed" \
-  || fail "an API key is used by its path, and no password is needed" "$(submissions "$D") $(tail -3 "$D/out")"
-D="$TMP/profile"; make_sandbox "$D"
-run_release "$D" APPLE_ID= APP_SPEC_PASSWORD= NOTARY_KEYCHAIN_PROFILE=fixture -- 1.4.0 \
   && [ "$(submissions "$D")" = "--keychain-profile fixture --wait" ] \
-  && pass "a keychain profile is used by its name, and no password is needed" \
-  || fail "a keychain profile is used by its name, and no password is needed" "$(submissions "$D") $(tail -3 "$D/out")"
+  && pass "Apple gets the app and the DMG with the keychain profile" \
+  || fail "Apple gets the app and the DMG with the keychain profile" "$(submissions "$D")"
+D="$TMP/api-key"; make_sandbox "$D"
+run_release "$D" NOTARY_KEYCHAIN_PROFILE= NOTARY_KEY_PATH=/fixture/key.p8 NOTARY_KEY_ID=KEY0000000 NOTARY_ISSUER_ID=issuer -- 1.4.0 \
+  && [ "$(submissions "$D")" = "--key /fixture/key.p8 --key-id KEY0000000 --issuer issuer --wait" ] \
+  && pass "an API key is used by its path" \
+  || fail "an API key is used by its path" "$(submissions "$D") $(tail -3 "$D/out")"
+# notarytool would take the password of an Apple ID only as an argument, which
+# every process on the machine can read.
+D="$TMP/apple-id"; make_sandbox "$D"
+if ! run_release "$D" NOTARY_KEYCHAIN_PROFILE= APPLE_ID=release@example.com APP_SPEC_PASSWORD="$SECRET" -- 1.4.0 \
+  && [ ! -s "$D/calls.log" ] && grep -q NOTARY_KEYCHAIN_PROFILE "$D/out"; then
+  pass "an Apple ID and its password alone stop the release before anything runs"
+else
+  fail "an Apple ID and its password alone stop the release before anything runs" "$(cat "$D/calls.log" "$D/out")"
+fi
 D="$TMP/half-key"; make_sandbox "$D"
 if ! run_release "$D" NOTARY_KEY_PATH=/fixture/key.p8 -- 1.4.0 && [ ! -s "$D/calls.log" ] && grep -q NOTARY_KEY_ID "$D/out"; then
   pass "an API key without its ID stops the release before anything runs"
