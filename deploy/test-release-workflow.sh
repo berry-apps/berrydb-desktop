@@ -541,15 +541,12 @@ side_by_side = ci_steps.find { |s| pair.all? { |path| s["run"].to_s.include?(pat
 end
 
 # Every process on a machine can read the arguments of every other one, so a
-# secret reaches a tool through a file or standard input. The one exception is
-# the Apple ID login of deploy/release.sh, which notarytool takes only so and
-# which goes once every release signs in with an App Store Connect API key.
+# secret reaches a tool through a file, the environment or standard input.
 password_argument = /(--password|\s-[pPk]) +"?\$\{?\w*(PASS|SECRET|TOKEN)/
 with_password = (Dir[File.join(root, ".github/workflows/*.yml")] + Dir[File.join(root, "deploy/*.sh")]).sort
   .reject { |path| File.basename(path).start_with?("test-") }
   .flat_map { |path| File.readlines(path).grep(password_argument).grep_v(/^\s*mkdir\s/).map { |l| "#{File.basename(path)}: #{l.strip}" } }
-check("no script or workflow puts a password into an argument, but for the Apple ID login",
-      with_password == ['release.sh: NOTARY_LOGIN=(--apple-id "$APPLE_ID" --password "$APP_SPEC_PASSWORD" --team-id "$APPLE_TEAM_ID")'], with_password.inspect)
+check("no script or workflow puts a password into an argument", with_password.empty?, with_password.inspect)
 { "release.yml" => [steps, "build.keychain"], "app-store.yml" => [store_steps, "app-store.keychain"] }.each do |file, (list, keychain)|
   made = list.index { |s| s["run"].to_s.include?("scripts/signing-keychain.sh create #{keychain} ") }
   removed = list.index { |s| s["run"].to_s.include?("scripts/signing-keychain.sh delete #{keychain}") }

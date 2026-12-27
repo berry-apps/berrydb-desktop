@@ -45,18 +45,15 @@ need APPLE_TEAM_ID
 # How notarytool signs in. An App Store Connect API key (a file) and a keychain
 # profile (`xcrun notarytool store-credentials`, for a developer's Mac) keep
 # the credential out of the process list. notarytool 1.1.4 takes the password
-# of an Apple ID only as an argument or from a prompt, so that login is used
-# only while neither of the others is set up, and can go after that.
+# of an Apple ID only as an argument or from a prompt, so that login is not
+# offered.
 if [ -n "${NOTARY_KEY_PATH:-}" ]; then
   need NOTARY_KEY_ID
   need NOTARY_ISSUER_ID
   NOTARY_LOGIN=(--key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
-elif [ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]; then
-  NOTARY_LOGIN=(--keychain-profile "$NOTARY_KEYCHAIN_PROFILE")
 else
-  need APPLE_ID
-  need APP_SPEC_PASSWORD
-  NOTARY_LOGIN=(--apple-id "$APPLE_ID" --password "$APP_SPEC_PASSWORD" --team-id "$APPLE_TEAM_ID")
+  need NOTARY_KEYCHAIN_PROFILE
+  NOTARY_LOGIN=(--keychain-profile "$NOTARY_KEYCHAIN_PROFILE")
 fi
 notarize() { xcrun notarytool submit "$1" "${NOTARY_LOGIN[@]}" --wait; }
 # The provisioning profile (a path) that allows the app's access group.

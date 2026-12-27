@@ -94,7 +94,7 @@ To rehearse without publishing, run the workflow manually from the Actions tab w
 
 Any process on a machine can read the arguments of the others. Both workflows therefore make their keychain with `scripts/signing-keychain.sh`, which hands the certificates' passwords to `security` on standard input, gives the keychain a random password and is called again at the end of the job, also after a failure, to remove it. `altool` reads its password from the environment (`-p @env:`).
 
-`notarytool` signs in with an App Store Connect API key: the secret `NOTARY_KEY_P8_BASE64` (the `.p8` file in base64) with `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. Make a team key with the role Developer in App Store Connect, Users and Access, Integrations. On a developer's Mac, `NOTARY_KEYCHAIN_PROFILE` names a profile made once with `xcrun notarytool store-credentials`. While neither is set, `release.sh` uses `APPLE_ID` and `APP_SPEC_PASSWORD`, which `notarytool` takes only as arguments. A dry run signs in the same way a release does.
+`notarytool` signs in with an App Store Connect API key: the secret `NOTARY_KEY_P8_BASE64` (the `.p8` file in base64) with `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. Make a team key with the role Developer in App Store Connect, Users and Access, Integrations. On a developer's Mac, `NOTARY_KEYCHAIN_PROFILE` names a profile made once with `xcrun notarytool store-credentials`. `release.sh` stops when neither is set: `notarytool` takes the password of an Apple ID only as an argument. A dry run signs in the same way a release does.
 
 ### The jobs of `release.yml`
 
@@ -120,7 +120,7 @@ The secrets of the two workflows belong to three GitHub environments. A job gets
 
 `build` waits for its approval as soon as the version is named, so a release asks once in each workflow, at the start, and never again. Before approving a run, look at the branch or tag it runs from: the approval gives that branch's copy of the workflow the signing secrets. `publish` needs no approval of its own, because it starts only after the approved `build` and the tests. Approve or reject at once: a waiting run holds the concurrency group `berrydb-release`, so the next one waits behind it, and a third would cancel the second.
 
-`APPLE_TEAM_ID` is needed in both `release` and `app-store`, as are `APPLE_ID` and `APP_SPEC_PASSWORD` while there is no notary key. A secret an environment lacks is taken from the repository's secrets, so only a run without those shows that the environments are complete. A referenced environment that does not exist is created by GitHub without any rule.
+`APPLE_TEAM_ID` is needed in both `release` and `app-store`. A secret an environment lacks is taken from the repository's secrets, so only a run without those shows that the environments are complete. A referenced environment that does not exist is created by GitHub without any rule.
 
 ### Both builds from one tag
 
@@ -128,7 +128,7 @@ A `v*` tag starts two workflows on the same commit:
 
 | Workflow | Produces | Secrets and variables |
 | :--- | :--- | :--- |
-| `release.yml` | The Developer ID DMG, notarized, on R2 with the appcast and a GitHub Release | `MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `SIGNING_IDENTITY`, `MACOS_PROVISION_PROFILE_BASE64`, `APPLE_TEAM_ID`, `NOTARY_KEY_P8_BASE64`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID` (or `APPLE_ID` and `APP_SPEC_PASSWORD`), `SPARKLE_PRIVATE_ED_KEY`, the R2 and Cloudflare secrets; variable `R2_BUCKET` |
+| `release.yml` | The Developer ID DMG, notarized, on R2 with the appcast and a GitHub Release | `MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `SIGNING_IDENTITY`, `MACOS_PROVISION_PROFILE_BASE64`, `APPLE_TEAM_ID`, `NOTARY_KEY_P8_BASE64`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`, `SPARKLE_PRIVATE_ED_KEY`, the R2 and Cloudflare secrets; variable `R2_BUCKET` |
 | `app-store.yml` | The Mac App Store package, validated by App Store Connect and uploaded to TestFlight | `MACOS_APPSTORE_DISTRIBUTION_P12_BASE64`, `MACOS_APPSTORE_DISTRIBUTION_P12_PASSWORD`, `MACOS_APPSTORE_INSTALLER_P12_BASE64`, `MACOS_APPSTORE_INSTALLER_P12_PASSWORD`, `MACOS_APPSTORE_PROFILE_BASE64`, `APPLE_TEAM_ID`, `APPLE_ID`, `APP_SPEC_PASSWORD` |
 
 `app-store.yml` runs `deploy/app-store.sh <version> <build>`, which:
@@ -245,7 +245,7 @@ A failure of the live check comes after the DMG and the feed are live and after 
 | Category | Variables | Description |
 | :--- | :--- | :--- |
 | **Apple Signing** | `SIGNING_IDENTITY`, `APPLE_TEAM_ID`, `BERRYDB_PROVISION_PROFILE` | Developer ID certificate, team and provisioning profile |
-| **Notarization** | `NOTARY_KEYCHAIN_PROFILE`, or `APPLE_ID` and `APP_SPEC_PASSWORD` | How `notarytool` signs in; see "Passwords stay out of process arguments" in section 3 |
+| **Notarization** | `NOTARY_KEYCHAIN_PROFILE` | How `notarytool` signs in; see "Passwords stay out of process arguments" in section 3 |
 | **Sparkle Updates** | `SPARKLE_BIN` | Overrides the `sign_update` path. The public key, the feed and the download address are in `deploy/release-values.txt` |
 | **Cloudflare R2** | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | S3-compatible credentials and release bucket |
 | **CDN Cache Purge** | `CF_ZONE_ID`, `CF_API_TOKEN` | Purges Cloudflare cache upon upload |
