@@ -94,6 +94,9 @@ public struct TestServer: Sendable, CustomStringConvertible {
     /// a SHA-1 `ssh-rsa` signature and offers only the fixed RSA host key.
     /// Public-key only, like `sshKeys`; its own sshd listens on port 22.
     public static let sshOldOpenSSH = fromEnv("BERRYDB_TEST_SSH_OLD_OPENSSH")
+    /// The server `ssh-codes` of `Tests/docker/compose.yml`, which wants a
+    /// key and then the password as the answer to a question.
+    public static let sshCodes = fromEnv("BERRYDB_TEST_SSH_CODES")
     /// Mongo has real user/password SCRAM auth (unlike Qdrant's API-key-only
     /// shape), so it reuses this general `host:port:user:pass:database`
     /// shape rather than a narrower type — same as Postgres/MySQL

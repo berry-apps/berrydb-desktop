@@ -130,7 +130,7 @@ struct StatsHarvesterTests {
             AND schemaname NOT LIKE 'pg!_toast!_temp!_%' ESCAPE '!'
             """)
         #expect(StatsHarvester.postgresScope(.schemas(["shop", "a'b"])) == "schemaname IN ('shop', 'a''b')")
-        #expect(StatsHarvester.postgresScope(.schemas(["back\\slash"])) == #"schemaname IN ('back\slash')"#)
+        #expect(StatsHarvester.postgresScope(.schemas(["back\\slash"])) == #"schemaname IN (E'back\\slash')"#)
         #expect(StatsHarvester.postgresScope(.schemas([])) == "FALSE")
     }
 

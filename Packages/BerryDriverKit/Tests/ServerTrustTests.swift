@@ -63,6 +63,29 @@ struct ServerTrustTests {
         #expect(try ServerTrust.custom(for: verifyCA, dialedHost: "127.0.0.1")?.serverName == nil)
     }
 
+    /// The other drivers get a port on 127.0.0.1, and these none.
+    @Test("The drivers on SwiftNIO SSL reach an SSH tunnel through its Unix socket")
+    func tunnelSocketDrivers() {
+        func dials(_ tlsMode: TLSMode) -> [DriverID] {
+            DriverID.allCases.filter { ConnectionConfig(driver: $0, name: "db", tlsMode: tlsMode).dialsTunnelSocket }
+        }
+        #expect(dials(.disable) == [.postgres, .mysql])
+        #expect(dials(.verifyFull) == [.postgres, .mysql, .redis])
+    }
+
+    /// The tunnel is open before it shows whether the server has TLS.
+    @Test("In the Automatic setting a tunnel to Redis has a port as well")
+    func tunnelPortWhileTheServerIsNotKnown() {
+        func needsPort(_ driver: DriverID, _ recognition: ServerRecognition?) -> Bool {
+            var config = ConnectionConfig(driver: driver, name: "db", tlsMode: .verifyFull)
+            config.recognition = recognition
+            return config.needsTunnelPort
+        }
+        #expect(needsPort(.redis, .new) && !needsPort(.redis, nil))
+        #expect(!needsPort(.postgres, .new) && !needsPort(.mysql, .new))
+        #expect(needsPort(.sqlserver, .new) && needsPort(.sqlserver, nil))
+    }
+
     @Test("The default evaluation stays where it already fits")
     func defaultWhereItFits() throws {
         #expect(try ServerTrust.custom(for: config(tlsMode: .verifyFull), dialedHost: "db.example.test") == nil)

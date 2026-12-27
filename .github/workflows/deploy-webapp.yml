@@ -26,6 +26,12 @@ on:
         required: true
         type: string
 
+# The jobs read the repository and nothing else: the pages are written to the
+# web server's own disk. A called workflow otherwise starts with the rights of
+# the job that calls it.
+permissions:
+  contents: read
+
 concurrency:
   group: berrydb-webapp-deploy
   cancel-in-progress: false
@@ -52,6 +58,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: true
+          persist-credentials: false
 
       - name: "Reset sparse checkout"
         run: |

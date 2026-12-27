@@ -43,6 +43,10 @@ public enum DriverError: Error, Sendable {
     /// The person's own `known_hosts` marks the server's key as revoked.
     /// Nothing in the app overrides that.
     case sshHostKeyRevoked(host: String, port: Int, fingerprint: String)
+    /// The SSH server takes the password only together with a new one
+    /// (SSH_MSG_USERAUTH_PASSWD_CHANGEREQ, RFC 4252 section 8), which BerryDB
+    /// does not send. `server` is "user@host:port".
+    case sshPasswordExpired(server: String)
     /// The SSH server at `host:port` shares no algorithm of a family with
     /// the system ssh except outdated ones, which ssh no longer offers by
     /// default, or accepts an RSA key only with a SHA-1 `ssh-rsa`
@@ -125,6 +129,27 @@ extension DriverError {
 }
 
 extension DriverError {
+    /// The region is a part of the address that a connection to AWS goes to.
+    public static func noAWSRegion(_ region: String) -> DriverError {
+        .connectionFailed(String(
+            localized: "“\(region)” is no AWS region. Write its code, such as eu-west-1: small letters, digits and hyphens. Nothing was sent.",
+            bundle: driverKitModuleBundle
+        ))
+    }
+}
+
+extension DriverError {
+    /// A libSQL server named `host` for the rest of a transaction, and the
+    /// connection is for `own`.
+    public static func otherServerNamed(_ host: String, instead own: String) -> DriverError {
+        .connectionFailed(String(
+            localized: "The server asks to go on with the transaction at another host, \(host). BerryDB sends the statements and the access token of this connection only to \(own), so it did not go there. If that host is yours, connect to it directly, or set SQLD_HTTP_SELF_URL of the server to the address of this connection.",
+            bundle: driverKitModuleBundle
+        ))
+    }
+}
+
+extension DriverError {
     /// Stands in for a result whose long values the server may have cut
     /// without saying so. Shown, they would look whole and could be saved
     /// over the real ones.
@@ -147,6 +172,41 @@ extension DriverError {
     public static func rowTooLong(limit: Int) -> DriverError {
         .queryFailed(message: String(
             localized: "A row of this result is longer than \(limit.formatted()) bytes, the most that can be read at once, so the result is not complete. Leave a long column out, or read it in parts with SUBSTRING.",
+            bundle: driverKitModuleBundle
+        ), code: nil)
+    }
+
+    /// An answer of a MySQL or MariaDB server that does not keep to the
+    /// protocol. The rows before it may have been shown already.
+    public static var unreadableAnswer: DriverError {
+        .queryFailed(message: String(
+            localized: "A part of the server's answer cannot be read, so the result is not complete. Try again. If this comes back, check the server and any proxy in front of it.",
+            bundle: driverKitModuleBundle
+        ), code: nil)
+    }
+
+    /// An answer that an `HTTPDriverSession` stopped reading.
+    static var answerTooLong: DriverError {
+        let limit = HTTPDriverSession.longestAnswer.formatted(.byteCount(style: .memory))
+        return .queryFailed(message: String(
+            localized: "The server's answer is longer than \(limit), the most that is read at once, so it is not shown. Ask for fewer results, or leave out long fields.",
+            bundle: driverKitModuleBundle
+        ), code: nil)
+    }
+
+    /// A server that wants more rounds of SCRAM than `SCRAMKeys` calculates.
+    static func tooManyIterations(_ count: Int) -> DriverError {
+        let limit = SCRAMKeys.maximumIterations.formatted()
+        return .queryFailed(message: String(
+            localized: "The server asks for \(count.formatted()) rounds of password hashing (SCRAM iterations), more than the \(limit) that BerryDB calculates, so the password was not used. Set a smaller number on the server, then try again.",
+            bundle: driverKitModuleBundle
+        ), code: nil)
+    }
+
+    /// A row of the server's catalog with fewer columns than were asked for.
+    public static var incompleteCatalogAnswer: DriverError {
+        .queryFailed(message: String(
+            localized: "The server's description of its tables is incomplete, so it was not used. Connect again. If this comes back, check the server and any proxy in front of it.",
             bundle: driverKitModuleBundle
         ), code: nil)
     }
@@ -252,6 +312,11 @@ extension DriverError: LocalizedError {
         case .sshHostKeyRevoked(let host, let port, let fingerprint):
             return String(
                 localized: "Your known_hosts file marks the key of the SSH server \(host):\(String(port)) as revoked (\(fingerprint)). The connection was refused.",
+                bundle: driverKitModuleBundle
+            )
+        case .sshPasswordExpired(let server):
+            return String(
+                localized: "The SSH server says that the password for \(server) has expired. Sign in with ssh in Terminal to change it, then connect again with the new password.",
                 bundle: driverKitModuleBundle
             )
         case .sshLegacyAlgorithmsRequired(let host, let port, let algorithms)

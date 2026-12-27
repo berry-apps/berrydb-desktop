@@ -36,6 +36,17 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     public var database: String?
  /// raw value of `TLSMode`; defaults to `prefer`.
     public var tlsMode: String
+    /// Whether somebody picked `tlsMode`. Nil for a row from before v244,
+    /// which kept no difference between a choice and the default.
+    public var tlsIsChosen: Bool?
+    /// What is remembered of the server, a `KnownServer` as JSON. Written by
+    /// `BerryStore.remember(_:for:key:)` and `remember(_:)`.
+    public private(set) var tlsKnownServer: String?
+    /// Whether the address that was pasted for this connection asks for
+    /// encryption. In the "Automatic" setting a person is then asked before
+    /// it goes on without, also where no network lies before the server. Nil
+    /// for no, which adds nothing to what is sealed.
+    public var tlsIsAskedFor: Bool?
  /// path to a custom CA certificate (PEM) for verifying servers.
  /// A file path, not a secret, so it lives in the profile.
     public var tlsCACertPath: String?
@@ -183,6 +194,76 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
 
     public var driver: DriverID? { DriverID(rawValue: driverID) }
 
+    /// Nil for a stored value that is none of the known ones, as a newer
+    /// version can write. It is never replaced by a guess.
+    public var knownTLSMode: TLSMode? { TLSMode(rawValue: tlsMode) }
+
+    /// Whether it opens `filePath` and reaches no server. A driver that is
+    /// not known counts as SQLite, as in `makeConfig`.
+    public var opensFile: Bool { (driver ?? .sqlite) == .sqlite }
+
+    /// `tlsMode` of a connection in the "Automatic" setting: nobody chose a
+    /// mode, and the server decides which one is used.
+    public static let automaticTLS = "automatic"
+
+    /// How the connection stands to its server in the "Automatic" setting;
+    /// nil with a TLS mode chosen by hand.
+    ///
+    /// "Prefer" was the default before v244, so in a row from then nobody
+    /// chose it. For SQL Server that goes for every mode.
+    public var recognition: ServerRecognition? {
+        guard let driver, driver.recognisesServers, tlsIsChosen != true else { return nil }
+        if tlsMode == Self.automaticTLS {
+            // A value that cannot be read counts as none, which asks.
+            let data = tlsKnownServer.map { Data($0.utf8) }
+            let known = data.flatMap { try? JSONDecoder().decode(KnownServer.self, from: $0) }
+            return known.map(ServerRecognition.known) ?? .new
+        }
+        let wasNoChoice = driver == .sqlserver ? knownTLSMode != nil : knownTLSMode == .prefer
+        return wasNoChoice ? .earlier : nil
+    }
+
+    /// Puts the connection into the "Automatic" setting with what is known of
+    /// its server, nil for nothing.
+    public mutating func remember(_ server: KnownServer?) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        tlsMode = Self.automaticTLS
+        tlsIsChosen = nil
+        tlsCACertPath = nil
+        tlsCACertBookmark = nil
+        tlsKnownServer = server.flatMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Meets the server anew where it decides about TLS. One saved before
+    /// servers were remembered is then asked about like a new one.
+    public mutating func forgetServer() {
+        if recognition != nil { remember(nil) }
+    }
+
+    /// Takes the TLS mode and what is remembered of the server from `other`.
+    public mutating func keepServer(of other: ConnectionProfile) {
+        (tlsMode, tlsIsChosen, tlsKnownServer) = (other.tlsMode, other.tlsIsChosen, other.tlsKnownServer)
+        (tlsCACertPath, tlsCACertBookmark) = (other.tlsCACertPath, other.tlsCACertBookmark)
+    }
+
+    /// Goes by a mode that somebody picked, with nothing remembered.
+    public mutating func choose(_ mode: TLSMode) {
+        (tlsMode, tlsIsChosen, tlsKnownServer, tlsIsAskedFor) = (mode.rawValue, true, nil, nil)
+    }
+
+    /// Whether this connects to the same server the same way as `other`, so
+    /// that what is known of it counts for both. That it has no TLS was
+    /// accepted without a question where nothing asked for TLS.
+    public func hasServer(of other: ConnectionProfile) -> Bool {
+        guard (tlsIsAskedFor == true) == (other.tlsIsAskedFor == true) else { return false }
+        let usualPort = driver?.defaultPort
+        guard driverID == other.driverID, host == other.host, sshEnabled == other.sshEnabled,
+              (port ?? usualPort) == (other.port ?? usualPort), mongoAdditionalHosts == other.mongoAdditionalHosts
+        else { return false }
+        return !sshEnabled || hasSSHHost(of: other)
+    }
+
     /// Nil also for a stored value that is none of the known ones.
     public var environment: EnvironmentLabel? {
         get {
@@ -312,7 +393,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
             let hosts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             return hosts.isEmpty ? nil : hosts
         }
-        return ConnectionConfig(
+        let recognition = recognition
+        var config = ConnectionConfig(
             driver: driver ?? .sqlite,
             name: name,
             filePath: filePath,
@@ -321,8 +403,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
             username: isDynamoDB ? nil : username,
             password: isDynamoDB ? nil : password,
             database: isDynamoDB ? nil : database,
-            tlsMode: TLSMode(rawValue: tlsMode) ?? .prefer,
-            caCertPath: tlsCACertPath,
+            tlsMode: recognition == nil ? knownTLSMode ?? .verifyFull : .prefer,
+            caCertPath: recognition == nil ? tlsCACertPath : nil,
             clientCertPath: tlsClientCertPath,
             clientKeyPath: tlsClientKeyPath,
             ssh: ssh,
@@ -337,6 +419,13 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
             elasticsearchAPIKey: (driver == .elasticsearch && elasticsearchAPIKeyEnabled) ? elasticsearchAPIKey : nil,
             isReadOnly: isReadOnly
         )
+        guard let recognition else {
+            config.hasUnknownTLSMode = knownTLSMode == nil
+            return config
+        }
+        config.recognition = recognition
+        config.asksForTLS = tlsIsAskedFor == true
+        return recognition.known.map { config.recognised(as: $0) } ?? config
     }
 }
 

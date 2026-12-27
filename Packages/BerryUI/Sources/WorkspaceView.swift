@@ -148,93 +148,9 @@ public struct WorkspaceView: View {
     public var body: some View {
         windowWithAlerts
         .task {
-            // propose_sql inserts/edits the active query tab, or reuses an
- // open query tab if none is active. create_debug_tab
- // has its own, separate closure below that never reuses.
-            // `title` names a tab this has to CREATE. An existing tab keeps its
-            // own name — `renameOnReuse` is false for propose_sql, because
-            // renaming a tab the user is working in would be wrong, and true for
-            // the callers that pass a title the model chose explicitly.
-            let applyQueryToTab = { (sql: String, title: String?, renameOnReuse: Bool) in
-                let reuseTitle = renameOnReuse ? title : nil
-                switch viewModel.activeTab {
-                case .editor(let document):
-                    document.text = sql
-                    if let reuseTitle, !reuseTitle.isEmpty { document.title = reuseTitle }
-                case .mongoShell(let state):
-                    state.text = sql
-                    if let reuseTitle, !reuseTitle.isEmpty { state.title = reuseTitle }
-                case .qdrantQuery(let state):
-                    state.rawJSON = sql
-                    if let reuseTitle, !reuseTitle.isEmpty { state.title = reuseTitle }
-                case .elasticsearchQuery(let state):
-                    state.rawJSON = sql
-                    if let reuseTitle, !reuseTitle.isEmpty { state.title = reuseTitle }
-                default:
-                    // If a query tab is already open in the workspace, reuse and focus it:
-                    if let existing = viewModel.tabs.compactMap({ tab -> (id: String, apply: (String, String?) -> Void)? in
-                        switch tab {
-                        case .editor(let doc):
-                            return (tab.id, { newText, newTitle in
-                                doc.text = newText
-                                if let t = newTitle, !t.isEmpty { doc.title = t }
-                            })
-                        case .mongoShell(let state):
-                            return (tab.id, { newText, newTitle in
-                                state.text = newText
-                                if let t = newTitle, !t.isEmpty { state.title = t }
-                            })
-                        case .qdrantQuery(let state):
-                            return (tab.id, { newText, newTitle in
-                                state.rawJSON = newText
-                                if let t = newTitle, !t.isEmpty { state.title = t }
-                            })
-                        case .elasticsearchQuery(let state):
-                            return (tab.id, { newText, newTitle in
-                                state.rawJSON = newText
-                                if let t = newTitle, !t.isEmpty { state.title = t }
-                            })
-                        default:
-                            return nil
-                        }
-                    }).first {
-                        viewModel.activeTabID = existing.id
-                        existing.apply(sql, reuseTitle)
-                    } else {
-                        // Otherwise open a single new query tab, matching this
-                        // connection's native query shape. A SQL editor tab
-                        // can't run Qdrant or Elasticsearch queries.
-                        switch viewModel.dataSourceSession?.kind {
-                        case .document: viewModel.newMongoShellTab(text: sql)
-                        case .vector: viewModel.newQdrantQueryTab(rawJSON: sql, title: title)
-                        case .search: viewModel.newElasticsearchQueryTab(rawJSON: sql, title: title)
-                        case nil: viewModel.newEditorTab(text: sql, title: title)
-                        }
-                    }
-                }
-            }
-
-            // The title only takes effect where `applyQueryToTab` has to CREATE a
-            // tab — an already-open tab keeps its own name, since renaming a tab
-            // the user is working in would be wrong. Without it, every tab
- // propose_sql opened landed as "Untitled".
-            aiController.onPropose = { sql, title in
-                applyQueryToTab(sql, title, false)
-            }
-            aiController.createDebugTab = { sql, title in
- // always a fresh
-                // tab — never reuses/overwrites an existing one, unlike
-                // propose_sql/applyQueryToTab above. A debug tab has no
-                // stable identity to match against (not a saved query, not a
-                // table/tool), so any reuse heuristic risks clobbering
-                // unsaved user edits in an already-open tab.
-                switch viewModel.dataSourceSession?.kind {
-                case .document: viewModel.newMongoShellTab(text: sql, title: title)
-                case .vector: viewModel.newQdrantQueryTab(rawJSON: sql, title: title)
-                case .search: viewModel.newElasticsearchQueryTab(rawJSON: sql, title: title)
-                case nil: viewModel.newEditorTab(text: sql, title: title)
-                }
-            }
+            aiController.onPropose = { viewModel.showProposal($0, title: $1) }
+            aiController.onProposalPart = { viewModel.showPart(ofProposal: $0) }
+            aiController.createDebugTab = { viewModel.showProposal($0, title: $1, inNewTab: true) }
             aiController.useFix = { viewModel.use($0) }
             aiController.openScreenItem = { viewModel.go(to: $0, from: $1) }
             viewModel.assistant = aiController
@@ -290,6 +206,7 @@ public struct WorkspaceView: View {
                     )
                 }
             }
+            aiController.settingsProblem = { viewModel.assistantSettingsProblem(profileID: $0) }
             aiController.saveSettings = { profileID, settings in
                 let encode = { (ids: Set<String>) -> String in
                     (try? JSONEncoder().encode(Array(ids).sorted())).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
@@ -358,7 +275,7 @@ public struct WorkspaceView: View {
         }
         .dropDestination(for: URL.self) { urls, _ in
             var handled = false
-            for url in urls where url.pathExtension.lowercased() == "sql" {
+            for url in urls where url.isFileURL && url.pathExtension.lowercased() == "sql" {
                 Task {
                     do {
                         _ = try await viewModel.openSQLFile(at: url)
@@ -561,26 +478,8 @@ public struct WorkspaceView: View {
                 onClose: { schemaScope = nil }
             )
         }
-        .onChange(of: viewModel.protectionToEdit) { _, profile in
-            guard let profile else { return }
-            viewModel.protectionToEdit = nil
-            connectionSheetTarget = .protection(profile)
-        }
-        .sheet(item: $connectionSheetTarget) { target in
-            // Bound to an item so that editing a profile builds a fresh sheet
-            // with its fields. The sheet for a new one kept its empty state.
-            ConnectionSheet(
-                profile: target.profile,
-                // One `DriverID` covers the three driver families, so their
-                // lists can be joined.
-                availableDrivers: (DriverRegistry.registered + DataSourceRegistry.registered + KeyValueRegistry.registered)
-                    .sorted { $0.rawValue < $1.rawValue },
-                onTest: { config, typed in await viewModel.testConnection(config, typed: typed) },
-                onSave: { profile, secrets in await viewModel.saveEdited(profile: profile, secrets: secrets) },
-                tab: target.tab
-            )
-        }
-        .modifier(SSHConnectionAlerts(viewModel: viewModel))
+        .modifier(ConnectionForms(viewModel: viewModel, place: nil, target: $connectionSheetTarget))
+        .modifier(SSHConnectionAlerts(viewModel: viewModel, place: nil))
     }
 
     private var windowWithAlerts: some View {
@@ -596,17 +495,7 @@ public struct WorkspaceView: View {
         } message: {
             Text(L("Name this query to save it"))
         }
-        .alert(
-            L("Couldn't complete the action"),
-            isPresented: Binding(
-                get: { viewModel.quickActionError != nil },
-                set: { if !$0 { viewModel.quickActionError = nil } }
-            )
-        ) {
-            Button(L("OK"), role: .cancel) {}
-        } message: {
-            Text(viewModel.quickActionError ?? "")
-        }
+        .modifier(ActionErrorAlert(viewModel: viewModel, place: nil))
         .alert(
             L("Large SQL File"),
             isPresented: Binding(
@@ -640,7 +529,7 @@ public struct WorkspaceView: View {
             }
         } message: {
             if let warning = viewModel.pendingLargeFile {
-                Text(String(format: L("This file is %.1f MB. Opening large SQL files in the interactive editor may cause sluggishness. Would you like to open it anyway?"), warning.sizeInMB))
+                Text(warning.question)
             }
         }
         .alert(
@@ -1402,7 +1291,7 @@ public struct WorkspaceView: View {
                     Text(group.name ?? "")
                         .font(BerryTheme.Typeface.sidebarSection)
                     Spacer()
-                    Text("(\(group.totalCount))")
+                    Text(verbatim: "(\(group.totalCount.formatted()))")
                         .font(BerryTheme.Typeface.sidebarSection)
                         .foregroundStyle(.secondary)
                 }
@@ -1752,6 +1641,18 @@ public struct WorkspaceView: View {
                 .help(L("More than 20,000 tables — pick the schemas to index"))
                 .accessibilityLabel(L("More than 20,000 tables — pick the schemas to index"))
             }
+            if let driver = profile.driver, ConnectionSheet.refusesHost(profile.host ?? "", driver: driver) {
+                Button {
+                    connectionSheetTarget = .address(profile)
+                } label: {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                .buttonStyle(.plain)
+                .help(L("The host of this connection holds more than the name of a server, possibly a password. Click to take it apart and check it before you save."))
+                .accessibilityLabel(L("Take the address of \(profile.name) apart"))
+            }
             if let label = profile.environment {
                 EnvironmentBadge(label: label).accessibilityHidden(true)
             }
@@ -1781,7 +1682,7 @@ public struct WorkspaceView: View {
         .contextMenu {
             Button(L("Connect")) { confirmConnect(to: profile) }
             Button(L("Edit…")) {
-                connectionSheetTarget = .edit(profile)
+                connectionSheetTarget = .edit(profile, .general)
             }
             Button(L("Duplicate")) {
                 viewModel.duplicate(profile: profile)
@@ -2165,8 +2066,9 @@ public struct WorkspaceView: View {
     private var detail: some View {
         detailContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .tunnelBanner(viewModel.isConnecting ? nil : viewModel.tunnelWatch)
+            .tunnelBanner(viewModel.isConnecting ? nil : viewModel.tunnelWatch) { viewModel.reconnectTunnel(from: nil) }
             .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }
+            .safeAreaInset(edge: .top, spacing: 0) { ChangedProtectionNotice(viewModel: viewModel) }
             .safeAreaInset(edge: .top, spacing: 0) { LostDatabaseNotice(viewModel: viewModel, onChoose: showDatabaseList) }
             .connectionWaitBanner(viewModel.session)
     }
@@ -2234,6 +2136,11 @@ public struct WorkspaceView: View {
                 TunnelMark(
                     state: watch.state, servers: { watch.tunnel.algorithms }, certificates: { watch.tunnel.certificates }
                 )
+                .padding(.trailing, 4)
+            } else if let notice = viewModel.serverNotice {
+                ServerMark(notice: notice) {
+                    if let profile = viewModel.openProfile { connectionSheetTarget = .edit(profile, .tls) }
+                }
                 .padding(.trailing, 4)
             }
             WindowEnvironmentBadge(connectionName: viewModel.connectionTitle).padding(.trailing, 4)
@@ -2457,7 +2364,7 @@ public struct WorkspaceView: View {
             // Pane number (top pane = 1) so the user and the AI can refer to the
  // same pane when a split is open (get_open_tabs).
             if viewModel.groups.count > 1, let number = viewModel.paneNumber(of: group.id) {
-                Text("\(number)")
+                Text(verbatim: "\(number)")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(group.id == viewModel.focusedGroupID ? Color.white : .secondary)
                     .frame(width: 16, height: 16)
@@ -2709,6 +2616,7 @@ public struct WorkspaceView: View {
         case .savedQueries:
             SavedQueriesView(
                 queries: viewModel.savedQueries,
+                connectionID: viewModel.activeProfileID,
                 currentSQL: viewModel.activeEditorSQL,
                 onOpen: { query in viewModel.openSavedQuery(query) },
                 onSave: { name, sql, folder, global in
@@ -2912,52 +2820,67 @@ public struct WorkspaceView: View {
 
 /// What the connection sheet is editing — drives `.sheet(item:)` so New and Edit
 /// each build a fresh sheet instead of reusing stale @State.
-private enum ConnectionSheetTarget: Identifiable {
+enum ConnectionSheetTarget: Identifiable {
     case new
-    case edit(ConnectionProfile)
-    /// The same editor on the tab with the protection of the connection.
-    case protection(ConnectionProfile)
+    case edit(ConnectionProfile, ConnectionSheet.ConfigTab)
+    /// The same editor with the parts of an address that was saved as host.
+    case address(ConnectionProfile)
+    /// The list of what the owner of the Mac can confirm.
+    case confirm(UnconfirmedConnections)
 
     var id: String {
         switch self {
         case .new: return "new"
-        case .edit(let profile), .protection(let profile): return profile.id.uuidString
+        case .edit(let profile, _), .address(let profile): return profile.id.uuidString
+        case .confirm(let unconfirmed): return unconfirmed.id.uuidString
         }
     }
 
     var tab: ConnectionSheet.ConfigTab {
-        if case .protection = self { return .advanced }
+        if case .edit(_, let tab) = self { return tab }
         return .general
+    }
+
+    var takesHostApart: Bool {
+        if case .address = self { return true }
+        return false
     }
 
     var profile: ConnectionProfile? {
         switch self {
-        case .new: return nil
-        case .edit(let profile), .protection(let profile): return profile
+        case .new, .confirm: return nil
+        case .edit(let profile, _), .address(let profile): return profile
         }
     }
 }
 
 /// The questions about the SSH tunnel: a new or a changed host key, a
-/// password or passphrase, and an outdated algorithm a server needs.
+/// password or passphrase, what a server asks itself, and an outdated
+/// algorithm a server needs.
 /// They are kept out of `WorkspaceView.body` so the compiler type-checks them
 /// as a separate expression.
-private struct SSHConnectionAlerts: ViewModifier {
+struct SSHConnectionAlerts: ViewModifier {
     let viewModel: WorkspaceViewModel
+    /// The window this is on, as `WorkspaceViewModel.sshPlace`.
+    let place: String?
+
+    private var isHere: Bool { viewModel.sshPlace == place }
 
     func body(content: Content) -> some View {
         content
             .sheet(item: Binding(
-                get: { viewModel.hostKeyQuestion },
+                get: { isHere ? viewModel.hostKeyQuestion : nil },
                 set: { if $0 == nil { viewModel.dismissHostKeyQuestion() } }
             )) { question in
-                SSHHostKeySheet(question: question, connection: viewModel.askedConnectionName) {
+                SSHHostKeySheet(
+                    question: question, connection: viewModel.askedConnectionName, problem: viewModel.hostKeyProblem
+                ) {
                     guard let profile = viewModel.admitHostKey(question) else { return }
                     viewModel.continueSSH(profile)
                 }
             }
             .sheet(item: Binding(
-                get: { viewModel.sshSecretQuestion },
+                get: { isHere ? viewModel.sshSecretQuestion : nil },
                 set: { if $0 == nil { viewModel.dismissSSHSecretQuestion() } }
             )) { question in
                 SSHSecretSheet(question: question) { secret in
@@ -2965,10 +2888,12 @@ private struct SSHConnectionAlerts: ViewModifier {
                     viewModel.continueSSH(profile)
                 }
             }
+            .modifier(SSHServerQuestions(
+                conversation: viewModel.sshConversation, isHere: isHere, onCancel: viewModel.cancelSSHQuestion))
             .alert(
                 viewModel.legacyAlgorithmRequest?.title ?? L("Allow an Outdated Algorithm?"),
                 isPresented: Binding(
-                    get: { viewModel.legacyAlgorithmRequest != nil },
+                    get: { isHere && viewModel.legacyAlgorithmRequest != nil },
                     set: { if !$0 { viewModel.dismissLegacyAlgorithmRequest() } }
                 )
             ) {

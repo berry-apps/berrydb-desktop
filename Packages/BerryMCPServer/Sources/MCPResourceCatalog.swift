@@ -56,7 +56,7 @@ public enum MCPResourceCatalog {
             harvestedAt: connection.graphHarvestedAt, checkedAt: stats.checkedAt, stale: stats.stale,
             tables: summary.tables, unusedIndexes: summary.unusedIndexes
         )
-        return [try content(payload, uri: uri)]
+        return [try content(MCPToolRouter.Noted(payload), uri: uri)]
     }
 
     private struct ProjectPayload: Encodable {

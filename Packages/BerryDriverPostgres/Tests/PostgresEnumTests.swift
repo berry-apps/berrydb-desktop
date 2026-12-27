@@ -40,6 +40,9 @@ struct PostgresTimeDecodeTests {
         }
         #expect(text(.timestamp, -64_464_465_600_000_000) == .text("0044-03-15 12:00:00 BC"))
         #expect(text(.timestamptz, -64_464_465_600_000_000) == .text("0044-03-15 12:00:00+00 BC"))
+        // The counts next to the infinities.
+        #expect(text(.timestamp, .min + 1) == .text("290279-12-22 19:59:05.224193 BC"))
+        #expect(text(.timestamp, .max - 1) == .text("294277-01-09T04:00:54.775806"))
         guard case .timestamp = text(.timestamp, 1_500_000) else {
             Issue.record("A time of today is one that a Date holds")
             return

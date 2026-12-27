@@ -23,6 +23,7 @@ public struct QdrantDriver: DataSourceDriver {
     public init() {}
 
     public func connect(_ config: ConnectionConfig) async throws -> any DataSourceConnection {
+        try config.checkTLSChoice()
         let connection = try QdrantConnection(config: config)
         // Fail fast on a bad host/port instead of only surfacing the problem
  // on the first query — same expectation "Test connection"

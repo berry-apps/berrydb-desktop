@@ -372,6 +372,8 @@ struct CostlyStatementsTests {
         (.postgres, "SELECT count(*) FROM generate_series($1, $2)"), (.mysql, "SELECT `build_report` ( ) FROM DUAL"),
         (.sqlserver, "SELECT dbo.build_report(?)"), (.postgres, "SELECT (WITH a AS (SELECT oid FROM pg_class) SELECT oid FROM a) FROM orders"),
         (.postgres, "SELECT pg_advisory_lock($1)"), (.postgres, "SELECT pg_sleep($1)"), (.postgres, "SELECT build_report() FROM pg_class"),
+        (.postgres, "SELECT (oid::bigint).pg_advisory_lock FROM pg_class"), (.postgres, "SELECT ($1).pg_sleep"),
+        (.postgres, "SELECT a.pg_sleep FROM pg_class, abs($1) AS a"), (.postgres, #"SELECT ($1).U&"rebuild" FROM pg_class"#),
         (.postgres, "SELECT pg_advisory_lock(oid::bigint) FROM pg_class"), (.postgres, "SELECT shop.length(relname) FROM pg_class"),
         (.postgres, "WITH a AS (SELECT oid FROM pg_class) SELECT oid, build_report() FROM a"), (.postgres, "SELECT * FROM build_rows($1), pg_class"), (.mysql, "SELECT `build_report` ( )"), (.mysql, "SELECT `GET_LOCK` (...)"),
         (.mysql, "SELECT `build_report` ( ) FROM `information_schema` . `TABLES`"), (.sqlserver, "SELECT dbo.build_report(name) FROM sys.objects"),

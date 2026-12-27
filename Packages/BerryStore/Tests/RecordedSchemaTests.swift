@@ -245,7 +245,10 @@ struct RecordedSchemaTests {
         let (server, other) = (UUID(), UUID())
         try queue.write { db in
             for (id, driver) in [(server, "sqlserver"), (other, "postgres")] {
-                try ConnectionProfile(id: id, driverID: driver, name: driver).insert(db)
+                try db.execute(
+                    sql: "INSERT INTO connection_profile (id, driverID, name, sortOrder, createdAt, tlsMode, sshEnabled, historyEnabled, elasticsearchAPIKeyEnabled) VALUES (?, ?, ?, 0, ?, 'prefer', 0, 1, 0)",
+                    arguments: [id, driver, driver, day(0)]
+                )
                 try db.execute(
                     sql: "INSERT INTO schema_graph_state (profileID, versionToken, lastCheckedAt) VALUES (?, 'v1', ?)", arguments: [id, day(1)]
                 )

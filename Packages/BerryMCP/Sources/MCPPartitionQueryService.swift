@@ -150,6 +150,7 @@ public struct MCPPartitionQueryResult: Encodable, Equatable, Sendable {
     /// True when any item or attribute was left out, or more items follow.
     public let truncated: Bool
     public let elapsedMs: Int
+    public let contentNotice = MCPDatabaseText.notice
 
     // Spelled out so the result encodes the same under any key strategy.
     enum CodingKeys: String, CodingKey {
@@ -162,13 +163,14 @@ public struct MCPPartitionQueryResult: Encodable, Equatable, Sendable {
         case skippedItems = "skipped_items"
         case truncated
         case elapsedMs = "elapsed_ms"
+        case contentNotice = "content_notice"
     }
 }
 
 public enum MCPPartitionQueryError: Error, Equatable, Sendable, CustomStringConvertible {
     case unknownConnection, liveReadNotEnabled, liveReadExpired, noProject, unsupportedDatabase, tunnelUnsupported
     case invalidRequest(String), unknownTable, unknownIndex, invalidCursor, throttled, queryFailed(String)
-    case connectionFailed, sshServerNotTrusted, openTimedOut(seconds: Int), timedOut(seconds: Int), resultTooLarge
+    case connectionFailed, sshServerNotTrusted, serverNotRecognised, openTimedOut(seconds: Int), timedOut(seconds: Int), resultTooLarge
     case tooManyConcurrentReads(limit: Int), openStillPending(retryAfterSeconds: Int)
 
     public var description: String {
@@ -184,8 +186,10 @@ public enum MCPPartitionQueryError: Error, Equatable, Sendable, CustomStringConv
         case .unknownIndex: "No index by that name exists on this table."
         case .invalidCursor: "The cursor does not belong to this query or came from another session; start again without it."
         case .throttled: "DynamoDB throttled this query; try again later, with a smaller limit or on a read replica."
-        case .queryFailed(let message): "DynamoDB refused the query: \(message)"
+        case .queryFailed(let message): MCPDatabaseText.refusal(by: "DynamoDB", message)
         case .connectionFailed: "BerryDB could not connect to this database."
+        case .serverNotRecognised:
+            "BerryDB does not recognise the server of this connection: it is new, its certificate has changed, or it no longer offers encryption. BerryDB sent it nothing about the account. The user can decide by opening the connection in a BerryDB window."
         case .sshServerNotTrusted:
             "The SSH server of this connection is not trusted yet, so BerryDB sent it nothing. The user can approve it by opening the connection in a BerryDB window."
         case .openTimedOut(let seconds): "BerryDB could not open a connection to this database within \(seconds) seconds."
@@ -217,6 +221,7 @@ extension MCPPartitionQueryError {
         case .queryFailed: "query_failed"
         case .connectionFailed: "connection_failed"
         case .sshServerNotTrusted: "ssh_server_not_trusted"
+        case .serverNotRecognised: "server_not_recognised"
         case .openTimedOut: "open_timed_out"
         case .timedOut: "timed_out"
         case .resultTooLarge: "result_too_large"
@@ -584,12 +589,14 @@ public struct MCPPartitionQueryService: Sendable {
             }
         case let error as MCPResultLimiterError where error == .metadataExceedsByteLimit:
             return MCPPartitionQueryError.resultTooLarge
+        case is ServerQuestion:
+            return MCPPartitionQueryError.serverNotRecognised
         case let error as DriverError:
             switch error {
             case .sshHostKeyUnknown:
                 return MCPPartitionQueryError.sshServerNotTrusted
             case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged, .sshHostKeyRevoked,
-                 .sshLegacyAlgorithmsRequired:
+                 .sshPasswordExpired, .sshLegacyAlgorithmsRequired:
                 return MCPPartitionQueryError.connectionFailed
             case .queryFailed(let message, _, _) where wasRead:
                 return classified(message)

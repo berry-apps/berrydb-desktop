@@ -6,8 +6,11 @@ import Foundation
 /// `sp_executesql`
 /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-executesql-transact-sql).
 enum SQLServerCall {
-    /// As `dbsqlexec` answers, so the caller reads both alike.
-    static func send(_ sql: String, binding: [TypedParameter], on dbproc: OpaquePointer) -> RETCODE {
+    /// As `dbsqlexec` answers, so the caller reads both alike. Every text for
+    /// the server goes through here, and is refused when `dbcmd` would read
+    /// only a part of it.
+    static func send(_ sql: String, binding: [TypedParameter] = [], on dbproc: OpaquePointer) throws -> RETCODE {
+        try StatementText.requireWhole(sql)
         guard !binding.isEmpty else {
             dbcmd(dbproc, sql)
             return dbsqlexec(dbproc)

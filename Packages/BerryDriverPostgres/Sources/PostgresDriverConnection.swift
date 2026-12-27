@@ -197,6 +197,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     private var afterReadOnlyPreamble: (@Sendable () async -> Void)?
 
     static let batchSize = 500
+    /// A batch of large values is handed on before it has that many rows.
+    static let batchBytes = 1 << 20
     private static let logger: Logger = {
         var logger = Logger(label: "berrydb.driver.postgres")
         logger.logLevel = .error
@@ -313,12 +315,46 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     }
 
     private static func makeRawConnection(_ config: ConnectionConfig) async throws -> PostgresConnection {
+        if !config.trustedCertificates.isEmpty {
+            return try await makeRawConnection(config, to: config.trustedCertificates)
+        }
         var pgConfig = try connectionConfiguration(for: config)
         let forms = passwordForms(config.password)
         for (index, password) in forms.enumerated() {
             pgConfig.password = password
             do {
                 return try await PostgresConnection.connect(configuration: pgConfig, id: 1, logger: logger)
+            } catch {
+                guard index < forms.count - 1, isRefusedSignIn(error) else {
+                    throw DriverError.connectionFailed(Self.describe(error))
+                }
+            }
+        }
+        throw DriverError.connectionFailed("Missing password")
+    }
+
+    /// Signs in on a channel whose TLS handshake `certificates` have already
+    /// decided about. Each form of the password gets a channel of its own.
+    private static func makeRawConnection(
+        _ config: ConnectionConfig, to certificates: [TrustedCertificate]
+    ) async throws -> PostgresConnection {
+        let forms = passwordForms(config.password)
+        for (index, password) in forms.enumerated() {
+            do {
+                let channel = try await PostgresKnownServer.channel(to: certificates, config)
+                var pgConfig = PostgresConnection.Configuration(
+                    establishedChannel: channel, tls: .disable, username: config.username ?? "postgres",
+                    password: password, database: config.database)
+                pgConfig.options.additionalStartupParameters = startupParameters(for: config)
+                do {
+                    return try await PostgresConnection.connect(
+                        on: channel.eventLoop, configuration: pgConfig, id: 1, logger: logger)
+                } catch {
+                    channel.close(promise: nil)
+                    throw error
+                }
+            } catch let error as DriverError {
+                throw error
             } catch {
                 guard index < forms.count - 1, isRefusedSignIn(error) else {
                     throw DriverError.connectionFailed(Self.describe(error))
@@ -611,7 +647,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             if !columns.isEmpty {
                 let query = PostgresTextColumns.typesWithoutBinaryForm(among: Set(columns.map(\.type.rawValue)))
                 for try await type in try await send(PostgresQuery(unsafeSQL: query)).decode(Int64.self) {
-                    types.insert(UInt32(type))
+                    if let type = UInt32(exactly: type) { types.insert(type) }
                 }
             }
             if isInTransaction { try await command("RELEASE SAVEPOINT berrydb_columns") }
@@ -639,6 +675,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let textTypes = textTypes
         var batch: [[BerryValue]] = []
         batch.reserveCapacity(Self.batchSize)
+        var held = 0
 
         for try await row in rows {
             let cells = Array(row)
@@ -649,11 +686,14 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
                     ColumnMeta(name: $0.columnName, declaredType: String(describing: $0.dataType))
                 }))
             }
-            batch.append(cells.map { Self.berryValue(from: $0, textTypes: textTypes) })
-            if batch.count >= Self.batchSize {
+            let values = cells.map { Self.berryValue(from: $0, textTypes: textTypes) }
+            held += values.reduce(0) { $0 + $1.heldBytes }
+            batch.append(values)
+            if batch.count >= Self.batchSize || held >= Self.batchBytes {
                 continuation.yield(.rows(batch))
                 hasHandedOnRows = true
                 batch.removeAll(keepingCapacity: true)
+                held = 0
                 await Task.yield()
             }
         }
@@ -843,6 +883,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         default: break
         }
         let groups = (0..<Int(count)).map { _ in bytes.readInteger(as: UInt16.self) ?? 0 }
+        // Each group is four decimal digits.
+        guard groups.allSatisfy({ $0 < 10_000 }) else { return nil }
         func digits(at position: Int) -> String {
             let group = groups.indices.contains(position) ? String(groups[position]) : ""
             return String(repeating: "0", count: 4 - group.count) + group
@@ -896,7 +938,11 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         // 2^32 seconds from 1970, where `displayString` begins to round.
         let distance = abs(count / second + 946_684_800)
         guard distance >= 4_294_967_296 else { return nil }
-        let days = count / dayLength - (count % dayLength < 0 ? 1 : 0), rest = count - days * dayLength
+        // From the remainder, since the start of the earliest day is a count
+        // below the smallest one.
+        let remainder = count % dayLength
+        let days = count / dayLength - (remainder < 0 ? 1 : 0)
+        let rest = remainder < 0 ? remainder + dayLength : remainder
         let (year, month, day) = BerryValue.day(since1970: Int(days) + daysTo2000)
         let date = String(format: "%04d-%02d-%02d", year < 1 ? 1 - year : year, month, day)
         let clock = clockText(rest)
@@ -920,7 +966,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let text = clockText(count)
         guard cell.dataType == .timetz else { return text }
         guard let west = bytes.readInteger(as: Int32.self) else { return nil }
-        let east = abs(west)
+        let east = west.magnitude
         var zone = String(format: "%@%02d:%02d", west > 0 ? "-" : "+", east / 3600, east / 60 % 60)
         if east % 60 != 0 { zone += String(format: ":%02d", east % 60) }
         return text + zone
@@ -1239,6 +1285,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
 
     private func send(_ query: PostgresQuery) async throws -> PostgresRowSequence {
         try requireOpenConnection()
+        try StatementText.requireWhole(query.sql)
         return try await connection.query(query, logger: Self.logger)
     }
 
@@ -1306,6 +1353,8 @@ extension PostgresDriverConnection {
     /// also from a function
     /// (https://www.postgresql.org/docs/current/sql-set-transaction.html).
     private func inReadOnlyMode<T: Sendable>(_ sql: String, _ body: () async throws -> T) async throws -> T {
+        // Before a transaction is opened or taken to be over.
+        try StatementText.requireWhole(sql)
         // The transaction of a catalog read scope is read-only already.
         guard config.isReadOnly, openScope == nil else { return try await body() }
         if let boundary = TransactionDialect.postgres.boundary(sql) {
@@ -1526,7 +1575,9 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
         try await command("SAVEPOINT \(name)")
         do {
             try await command(noted("PREPARE \(name) AS \(statement)"))
-            let count = try await lastInt32("SELECT cardinality(parameter_types) FROM pg_prepared_statements WHERE name = '\(name)'") ?? 0
+            // The protocol counts parameters in 16 bits
+            // (https://www.postgresql.org/docs/current/protocol-message-formats.html).
+            let count = try await min(65_535, lastInt32("SELECT cardinality(parameter_types) FROM pg_prepared_statements WHERE name = '\(name)'") ?? 0)
             let values = count > 0 ? "(\(Array(repeating: "NULL", count: Int(count)).joined(separator: ", ")))" : ""
             var hasRows = false
             _ = try await streamRows(

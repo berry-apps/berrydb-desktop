@@ -26,10 +26,9 @@ build_dylib() { # build_dylib <path>
   clang -dynamiclib -mmacosx-version-min=15.0 -install_name "@rpath/$(basename "$1")" -o "$1" "$TMP/lib.c"
 }
 
-# A bundle laid out as scripts/make_app.sh lays it out, plus a second helper,
-# a second dylib and a library without the .dylib extension standing in for
-# code added after sign.sh was written, and a Sparkle.framework whose current
-# version is not B.
+# A bundle laid out as scripts/make_app.sh lays it out, plus a second dylib and
+# a library without the .dylib extension standing in for code added after
+# sign.sh was written, and a Sparkle.framework whose current version is not B.
 APP="$TMP/BerryDB.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Frameworks"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -45,7 +44,7 @@ build_exe "$APP/Contents/MacOS/BerryDB"
 build_exe "$APP/Contents/Helpers/berrydb-mcp"
 build_exe "$APP/Contents/Helpers/psql"
 build_exe "$APP/Contents/Helpers/berrydb-ssh-supervisor"
-build_exe "$APP/Contents/Helpers/another-tool"
+build_exe "$APP/Contents/Helpers/pg_restore"
 build_dylib "$APP/Contents/Frameworks/libsybdb.5.dylib"
 build_dylib "$APP/Contents/Frameworks/libadded-later.dylib"
 mkdir -p "$APP/Contents/Frameworks/lib"
@@ -105,18 +104,17 @@ grep -qF "<string>dev.berrydb.app-spki</string>" <<<"$(entitlements "$APP")" \
   && pass "the Developer ID app may reach Sparkle's installer services" \
   || fail "the Developer ID app may reach Sparkle's installer services" "$(entitlements "$APP")"
 
-# The tools the app runs, psql, the ssh supervisor and one no list names,
-# inherit the app's sandbox and carry nothing else.
-for tool in psql berrydb-ssh-supervisor another-tool; do
+# The tools the app runs inherit the app's sandbox and carry nothing else.
+for tool in psql pg_restore berrydb-ssh-supervisor; do
   file="$APP/Contents/Helpers/$tool"
   [ "$(entitlements_json "$file")" = '{"com.apple.security.app-sandbox": true, "com.apple.security.inherit": true}' ] \
     && pass "Helpers/$tool carries only the sandbox and inherit" \
     || fail "Helpers/$tool carries only the sandbox and inherit" "$(entitlements "$file")"
 done
 
-# Nothing else nested inherits entitlements, and code no list names is
+# Nothing else nested inherits entitlements, and a library no list names is
 # signed too.
-for nested in Helpers/another-tool Frameworks/libsybdb.5.dylib Frameworks/libadded-later.dylib \
+for nested in Helpers/pg_restore Frameworks/libsybdb.5.dylib Frameworks/libadded-later.dylib \
   Frameworks/lib/libnoextension Frameworks/Sparkle.framework/Versions/C/Autoupdate; do
   file="$APP/Contents/$nested"
   signature="$(codesign -dvv "$file" 2>&1)"
@@ -370,6 +368,21 @@ OUT="$(cd "$ROOT" && sign_app "$OTHER" - 2>&1)" \
     *"no signing order for Contents/Frameworks/Else.framework"*) pass "another bundle in Contents/Frameworks stops the signing" ;;
     *) fail "another bundle in Contents/Frameworks stops the signing" "$OUT" ;;
   esac
+
+# A program scripts/make_app.sh does not put in Contents/Helpers: refused
+# before it is signed.
+ADDED="$TMP/Added.app"
+cp -R "$APP" "$ADDED"
+build_exe "$ADDED/Contents/Helpers/added-tool"
+BEFORE="$(shasum -a 256 < "$ADDED/Contents/Helpers/added-tool")"
+OUT="$(cd "$ROOT" && sign_app "$ADDED" - 2>&1)" \
+  && fail "an unknown program in Contents/Helpers stops the signing" "signed" \
+  || case "$OUT" in
+    *"Contents/Helpers/added-tool is not a program"*) pass "an unknown program in Contents/Helpers stops the signing" ;;
+    *) fail "an unknown program in Contents/Helpers stops the signing" "$OUT" ;;
+  esac
+[ "$(shasum -a 256 < "$ADDED/Contents/Helpers/added-tool")" = "$BEFORE" ] \
+  && pass "the unknown program is not signed" || fail "the unknown program is not signed" "the file changed"
 
 # An ad-hoc signature has no team and no timestamp: verify_app must refuse it
 # and name the file.

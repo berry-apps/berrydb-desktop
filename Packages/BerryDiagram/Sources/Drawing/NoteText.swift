@@ -89,11 +89,16 @@ struct NoteText: Sendable, Equatable {
             let intent = run.inlinePresentationIntent ?? []
             let role: DiagramTextRole = intent.contains(.code) ? .noteCode
                 : intent.contains(.stronglyEmphasized) ? .noteStrong : intent.contains(.emphasized) ? .noteEmphasis : .note
-            return (String(text[run.range].characters), role, run.link.flatMap { opens($0) ? $0 : nil })
+            return (String(text[run.range].characters), role, run.link.flatMap { TextLink.opens($0) ? $0 : nil })
         }
     }
+}
 
-    /// Whether a click opens it. A note can come from anyone with access to
-    /// the file, and a link can also start a program or open a file.
-    private static func opens(_ url: URL) -> Bool { ["https", "http", "mailto"].contains(url.scheme?.lowercased()) }
+/// The links of a text that the person did not write: a note of a diagram,
+/// which can come from anyone with access to the file, or an answer of the
+/// assistant.
+public enum TextLink {
+    /// Whether a click may open it. A link can also start a program or open
+    /// a file.
+    public static func opens(_ url: URL) -> Bool { ["https", "http", "mailto"].contains(url.scheme?.lowercased()) }
 }

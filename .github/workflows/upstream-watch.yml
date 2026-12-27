@@ -38,6 +38,7 @@ on:
       - "scripts/testdata/upstream-watch/**"
       - "deploy/upstream-watch.json"
       - "deploy/upstream-watch-acknowledged.json"
+      - "deploy/upstreams.json"
       - "deploy/*-version.txt"
       - "Package.resolved"
       - "Packages/BerryUI/Sources/Resources/mermaid.min.js"

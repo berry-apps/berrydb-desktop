@@ -345,6 +345,29 @@ struct ImportSQLSheetTests {
         #expect(message != error.localizedDescription)
     }
 
+    @Test("A tool kept out of the tunnel names what works instead, and what the tool said", arguments: ["en", "vi"])
+    func tunnelRefusalNamesAWayOut(language: String) throws {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        func text(_ key: String, _ arguments: String...) -> String {
+            String(format: bundle.localizedString(forKey: key, value: nil, table: nil), arguments: arguments)
+        }
+        for (name, isBundled) in [("psql", true), ("mysql", false)] {
+            let error = ExternalToolError.tunnelRefused(tool: name, isBundled: isBundled, output: "server closed the connection")
+            let script = text("If %@ is a script that starts another program, install the program itself.", name)
+
+            let imported = ImportSQLSheet.cliFailureMessage(error, bundle: bundle)
+            #expect(imported.contains(text("Import with %@", name)))
+            #expect(imported.contains(script) == !isBundled)
+            #expect(imported.hasSuffix("\nserver closed the connection"))
+
+            let restored = RestoreDumpSheet.failureMessage(error, bundle: bundle)
+            #expect(restored.hasSuffix(text("A dump in plain SQL can be restored through this tunnel, because BerryDB runs it itself.")))
+            #expect(restored.contains(script) == !isBundled)
+            #expect(!restored.contains(text("Import with %@", name)))
+        }
+    }
+
     @Test("Other command-line import failures keep their own description")
     func otherCLIFailureMessage() {
         let error = NSError(domain: "SQLCLIImporter", code: 1, userInfo: [NSLocalizedDescriptionKey: "psql: error: boom"])

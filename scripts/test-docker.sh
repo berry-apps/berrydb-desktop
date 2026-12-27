@@ -79,6 +79,7 @@ ssh-rsa-host BERRYDB_TEST_SSH_RSA_HOST 127.0.0.1:22259:berry:
 ssh-jump-edge BERRYDB_TEST_SSH_JUMP 127.0.0.1:22269:berry:
 ssh-rekey BERRYDB_TEST_SSH_REKEY 127.0.0.1:22279:berry:
 ssh-old-openssh BERRYDB_TEST_SSH_OLD_OPENSSH 127.0.0.1:22289:berry:
+ssh-codes BERRYDB_TEST_SSH_CODES 127.0.0.1:22299:berry:berrypass
 postgres19 BERRYDB_TEST_POSTGRES19 127.0.0.1:54339:berry:berrypass:berrydb_test
 mysql97 BERRYDB_TEST_MYSQL97 127.0.0.1:33089:root:berrypass:berrydb_test
 mysql2610 BERRYDB_TEST_MYSQL2610 127.0.0.1:33099:root:berrypass:berrydb_test
@@ -167,6 +168,8 @@ Errors of PostgreSQL in an editor tab
 Errors of SQL Server in an editor tab
 Explain side effects on MySQL
 Explain side effects on Postgres
+Function calls on MySQL
+Function calls on Postgres
 Harvest on Postgres
 Harvest of changed rules on servers
 Grid after a rollback on Postgres
@@ -227,6 +230,7 @@ pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
 Plan summary on libSQL
 Postgres aborted transaction reproduction
+Postgres backslash write paths
 Postgres bulk introspection
 Postgres cancel target
 Postgres catalog read scopes
@@ -249,6 +253,7 @@ Qdrant driver conformance
 Qdrant family smoke
 Qdrant vector queries on servers
 Query plans on servers with EXPLAIN
+Questions of an OpenSSH server
 Quitting during a statement
 Redis connections on their database
 Redis console connection
@@ -274,6 +279,7 @@ SQL Server change set and transaction scope
 SQL Server connection turn
 SQL Server current database
 SQL Server driver conformance
+SQL Server encryption on servers
 SQL Server family smoke
 SQL Server grid filter
 SQL Server long value export
@@ -364,7 +370,7 @@ routinesTriggersAndRawBinaryValuesImport()
 sqlServerEstimatesForTheValues()
 sqlServerKeepsQueriesInTheirWorkspace(server:)
 sqlServerMeasuresWithTheValues(server:)
-\"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\""
+\"Through a real SSH tunnel psql dials the port opened for it and reaches the server\""
 
 usage() {
     echo "usage: $0" >&2
@@ -649,7 +655,7 @@ version_of() {
             compose exec -T "$1" sh -c 'valkey-cli --tls --cacert /certs/ca.pem --sni valkey -h valkey INFO server 2>/dev/null || valkey-cli INFO server' | grep '^valkey_version' ;;
         sqld)
             compose exec -T sqld /bin/sqld --version ;;
-        sshd|tls-bastion|ssh-keys|ssh-ecdsa-host|ssh-rsa-host|ssh-jump-edge|ssh-jump-inner|ssh-jump-target|ssh-rekey|ssh-old-openssh)
+        sshd|tls-bastion|ssh-keys|ssh-ecdsa-host|ssh-rsa-host|ssh-jump-edge|ssh-jump-inner|ssh-jump-target|ssh-rekey|ssh-old-openssh|ssh-codes)
             compose exec -T "$1" ssh -V ;;
         *)
             return 1 ;;

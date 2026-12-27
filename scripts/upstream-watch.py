@@ -5,9 +5,14 @@ Run weekly by .github/workflows/upstream-watch.yml. Reads the pins from the
 repository and compares them with what the upstream projects publish:
 
   - security advisories published on each watched GitHub repository, read
-    from the repository itself (GET /repos/{owner}/{repo}/security-advisories);
-  - tags of each watched repository: a newer release in the pinned line, or
-    for an upstream tracked by a baseline version, any newer release;
+    from the repository itself (GET /repos/{owner}/{repo}/security-advisories):
+    the repositories deploy/upstream-watch.json names, and that of every other
+    package in Package.resolved, so a new package is covered as soon as it is
+    pinned. For a fork that deploy/upstreams.json records, the original
+    project is read;
+  - tags of each repository deploy/upstream-watch.json names: a newer release
+    in the pinned line, or for an upstream tracked by a baseline version, any
+    newer release;
   - CVE records an upstream publishes in a repository instead of as GitHub
     advisories, which OpenSSL does in openssl/release-metadata;
   - OSV, for every Package.resolved pin and the vendored npm packages;
@@ -40,15 +45,18 @@ wrong before, so nothing unreadable is assumed to be harmless.
 
 Exit status: 0 nothing needs review, 1 something needs review, 2 the check
 could not complete (configuration, pin or fetch errors). The workflow relies on
-a non-zero status to notify; it opens no issues and posts nothing.
+a non-zero status to notify; it opens no issues and posts nothing. The two
+kinds of failure print annotations with different titles, so the page of a run
+tells them apart.
 
 Standard library only. The HTTP opener is injectable so the tests never touch
 a network, and the GitHub token goes to api.github.com and nowhere else.
 
 CVE records are read with one request each, 313 for OpenSSL on 2026-12-20.
 Each pair of tags compared costs one more, 11 on the same day, and so does each
-advisory looked up in the global database, 10 that day. That fits the 1,000
-requests an hour allowed to a workflow's GITHUB_TOKEN, but not the 60 an hour
+advisory looked up in the global database, 10 that day. The packages that only
+Package.resolved names cost 35 on 2026-12-26. That fits the 1,000 requests an
+hour allowed to a workflow's GITHUB_TOKEN, but not the 60 an hour
 of a run without a token:
 https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
 """
@@ -85,6 +93,11 @@ MAX_RECORDS = 1000  # CVE records per source, one request each
 
 DEFAULT_CONFIG = "deploy/upstream-watch.json"
 DEFAULT_ACKNOWLEDGED = "deploy/upstream-watch-acknowledged.json"
+UPSTREAMS = "deploy/upstreams.json"
+
+# The tags of a Swift package that deploy/upstream-watch.json does not name:
+# SwiftPM resolves versions from tags of this form, with or without the v.
+PACKAGE_TAGS = r"^v?([0-9]+)\.([0-9]+)\.([0-9]+)$"
 
 REVIEW = "review"
 NOT_AFFECTED = "not-affected"
@@ -399,19 +412,19 @@ def _record_range_contains(item: dict, version: Version) -> Optional[bool]:
     return True
 
 
-def record_affects(record, product: str, version: Version) -> Optional[bool]:
-    """Judge a CVE JSON 5 record's `affected` list for `product`. True when
-    an entry lists the version as affected. False when every entry for the
-    product leaves it unaffected, by an `unaffected` range or by a
-    `defaultStatus` of unaffected. Otherwise None, which includes a record
-    that does not name the product at all."""
+def record_affects(record, products: Sequence[str], version: Version) -> Optional[bool]:
+    """Judge a CVE JSON 5 record's `affected` list for a product that goes by
+    any of the names in `products`. True when an entry lists the version as
+    affected. False when every entry for the product leaves it unaffected, by
+    an `unaffected` range or by a `defaultStatus` of unaffected. Otherwise
+    None, which includes a record that does not name the product at all."""
     try:
         affected = record["containers"]["cna"]["affected"]
     except (KeyError, TypeError):
         return None
     if not isinstance(affected, list):
         return None
-    entries = [a for a in affected if isinstance(a, dict) and str(a.get("product", "")).lower() == product.lower()]
+    entries = [a for a in affected if isinstance(a, dict) and str(a.get("product", "")).lower() in {p.lower() for p in products}]
     if not entries:
         return None
     verdict = False
@@ -538,10 +551,13 @@ def load_config(path: pathlib.Path) -> dict:
         at = f"{where}: github[{i}] ({source['repo']})"
         _string(source["repo"], at, _REPO)
         if "cve_records" in source:
-            records = _object(source["cve_records"], f"{at}: cve_records", ("repo", "path", "product"))
+            records = _object(source["cve_records"], f"{at}: cve_records", ("repo", "path", "products"))
             _string(records["repo"], f"{at}: cve_records", _REPO)
             _string(records["path"], f"{at}: cve_records", _RECORD_PATH)
-            _string(records["product"], f"{at}: cve_records")
+            if not isinstance(records["products"], list) or not records["products"]:
+                raise ConfigError(f"{at}: cve_records: products must list at least one name")
+            for name in records["products"]:
+                _string(name, f"{at}: cve_records")
         if _regex(source["tag_pattern"], at).groups < 1:
             raise ConfigError(f"{at}: tag_pattern needs at least one group")
         if "tag_prefix" in source and not (isinstance(source["tag_prefix"], str) and _TAG_PREFIX.match(source["tag_prefix"])):
@@ -590,6 +606,7 @@ class Pin:
     revision: Optional[str]
     source: str  # the repository file it was read from
     osv_name: Optional[str] = None  # SwiftURL package name, for Package.resolved pins
+    upstream: Optional[str] = None  # owner/repo of the original project, for Package.resolved pins
 
 
 @dataclasses.dataclass
@@ -605,7 +622,25 @@ def _read_text(root: pathlib.Path, relative: str) -> str:
         raise ConfigError(f"{relative}: {exc.strerror if isinstance(exc, OSError) else exc}") from None
 
 
+def _github_repo(url) -> Optional[str]:
+    match = re.match(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", url) if isinstance(url, str) else None
+    return match.group(1) if match else None
+
+
+def _original_projects(root: pathlib.Path) -> dict:
+    """identity -> the original project's URL, for the packages that
+    deploy/upstreams.json lists. scripts/check-dependency-sources.sh checks
+    that file against Package.resolved; a package it does not list yet is
+    read from its own address."""
+    try:
+        entries = json.loads(_read_text(root, UPSTREAMS))["swift_packages"]
+        return {entry["identity"]: entry["upstream"] for entry in entries}
+    except (ValueError, KeyError, TypeError):
+        raise ConfigError(f"{UPSTREAMS}: not a list of swift_packages with an identity and an upstream each") from None
+
+
 def _resolved_pins(root: pathlib.Path, relative: str) -> dict:
+    originals = _original_projects(root)
     try:
         data = json.loads(_read_text(root, relative))
         entries = data["pins"]
@@ -617,8 +652,7 @@ def _resolved_pins(root: pathlib.Path, relative: str) -> dict:
             identity, location, state = entry["identity"], entry["location"], entry["state"]
         except (KeyError, TypeError):
             raise ConfigError(f"{relative}: a pin lacks identity, location or state") from None
-        match = re.match(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", location)
-        repo = match.group(1) if match else None
+        repo = _github_repo(location)
         osv_name = re.sub(r"^https?://", "", location)
         osv_name = osv_name[:-4] if osv_name.endswith(".git") else osv_name
         version = parse_version(state.get("version")) if state.get("version") else None
@@ -626,7 +660,7 @@ def _resolved_pins(root: pathlib.Path, relative: str) -> dict:
         if version is None and not (isinstance(revision, str) and re.match(r"^[0-9a-f]{40}$", revision)):
             raise ConfigError(f"{relative}: {identity} has neither a version nor a revision")
         label = f"{repo or osv_name}@{version.text if version else revision[:12]}"
-        pins[identity] = Pin(label, repo, version, revision, relative, osv_name)
+        pins[identity] = Pin(label, repo, version, revision, relative, osv_name, _github_repo(originals.get(identity, location)))
     return pins
 
 
@@ -924,6 +958,7 @@ class Report:
     pins: PinSet
     findings: list = dataclasses.field(default_factory=list)
     errors: list = dataclasses.field(default_factory=list)
+    unread_records: list = dataclasses.field(default_factory=list)  # advisory ids whose reviewed record the token may not read
     newer_lines: list = dataclasses.field(default_factory=list)  # (repo, version, pin label)
     records: list = dataclasses.field(default_factory=list)  # (source, read, outside the affected versions, pin label)
     stale: list = dataclasses.field(default_factory=list)
@@ -1016,6 +1051,11 @@ class _Tags:
             raise FetchError(f"no tag matches {source['tag_pattern']}")
         return tags
 
+    def check(self):
+        """Raises the error of a listing that was needed and failed."""
+        if self._error is not None:
+            raise self._error
+
 
 def _ancestry(repo: str, tags: _Tags, client: Client, report: Report) -> Includes:
     """An `Includes` that asks GitHub's compare API whether the version's tag
@@ -1060,14 +1100,27 @@ def _package(package) -> Optional[tuple]:
     return tuple(str(package.get(key) or "").strip().lower() for key in ("ecosystem", "name"))
 
 
+# What GitHub answers a workflow's GITHUB_TOKEN, with status 403, for an
+# advisory the global database does not hold. In the run of 2026-12-21 it did
+# so for seven advisories for which another token got 404, and answered for the
+# Mermaid advisories the database holds.
+_NOT_ACCESSIBLE = "Resource not accessible by integration"
+
+
 def _second_reading(gid, vulnerabilities, version: Version, includes: Includes, client: Client, report: Report, repo: str, why: str):
     """The status and reason for an advisory whose own fields cannot decide,
     judged again by its reviewed record (see _reviewed_entries). Anything
-    short of the record excluding the version leaves it needing review."""
+    short of the record excluding the version leaves it needing review. So a
+    record that the token may not read is noted rather than reported as an
+    error: reading it could only have cleared the advisory. Any other failure,
+    a rate limit included, is an error."""
     packages = {package for _, _, package in vulnerabilities if package is not None}
     try:
         entries, absent = _reviewed_entries(gid, packages, client)
     except FetchError as exc:
+        if exc.status == 403 and _NOT_ACCESSIBLE in str(exc):
+            report.unread_records.append(gid)
+            return REVIEW, f"{why}; the token may not read its record in the GitHub Advisory Database, if there is one"
         report.errors.append(f"{repo} advisory {gid} in the GitHub Advisory Database: {exc}")
         return REVIEW, why
     if absent:
@@ -1129,6 +1182,10 @@ def _github_advisories(source, pin: Optional[Pin], client: Client, report: Repor
     includes = _ancestry(repo, tags, client, report)
     for advisory in advisories:
         if not isinstance(advisory, dict) or advisory.get("withdrawn_at"):
+            continue
+        # A token of someone who maintains the repository is also shown its
+        # drafts. Only what everyone can read belongs in the report.
+        if advisory.get("state", "published") != "published":
             continue
         gid = _item_id(advisory.get("ghsa_id"))
         if not gid:
@@ -1220,7 +1277,8 @@ def _cve_records(source, pin: Optional[Pin], client: Client, report: Report, tag
     after publication (openssl/release-metadata corrected CVE-2026-88822 on
     2026-11-10)."""
     spec = source["cve_records"]
-    repo, path, product = spec["repo"], spec["path"], spec["product"]
+    repo, path, products = spec["repo"], spec["path"], spec["products"]
+    product = products[0]
     label, version, _ = _judged_against(source, pin)
     listing = client.json(f"{GITHUB_API}/repos/{repo}/contents/{path}")
     if not isinstance(listing, list):
@@ -1265,7 +1323,7 @@ def _cve_records(source, pin: Optional[Pin], client: Client, report: Report, tag
             containers = record.get("containers")
             cna = containers.get("cna") if isinstance(containers, dict) else None
             cna = cna if isinstance(cna, dict) else {}
-            verdict = record_affects(record, product, version)
+            verdict = record_affects(record, products, version)
             if verdict is False:
                 outside += 1
                 continue
@@ -1396,6 +1454,26 @@ def _homebrew(config, pins: PinSet, client: Client, report: Report):
             report.errors.append(f"Homebrew {entry.get('formula') or entry.get('dependency_of')}: {exc}")
 
 
+def _package_advisories(config, pins: PinSet, client: Client, report: Report):
+    """The advisories of every Package.resolved pin whose project the
+    configuration does not name. Their newer releases are not listed: a
+    package is named in the configuration when its releases matter too."""
+    named = {source["repo"].lower() for source in config["github"]}
+    for pin in pins.resolved:
+        if pin.upstream is None:
+            report.errors.append(f"{pin.label}: its project is not on GitHub, so its advisories cannot be read")
+            continue
+        if pin.upstream.lower() in named:
+            continue
+        source = {"repo": pin.upstream, "tag_pattern": PACKAGE_TAGS}
+        tags = _Tags(source, client)
+        for kind, step in (("advisories", lambda: _github_advisories(source, pin, client, report, tags)), ("tags", tags.check)):
+            try:
+                step()
+            except FetchError as exc:
+                report.errors.append(f"{pin.upstream} {kind}: {exc}")
+
+
 def collect(config: dict, pins: PinSet, client: Client) -> Report:
     report = Report(pins)
     for source in config["github"]:
@@ -1409,6 +1487,7 @@ def collect(config: dict, pins: PinSet, client: Client) -> Report:
                 step(source, pin, client, report, tags)
             except FetchError as exc:
                 report.errors.append(f"{source['repo']} {kind}: {exc}")
+    _package_advisories(config, pins, client, report)
     try:
         _osv(config, pins, client, report)
     except FetchError as exc:
@@ -1515,6 +1594,15 @@ def render_markdown(report: Report, acknowledged_file: str, config_file: str) ->
         lines.append("")
     if report.errors:
         lines += ["### Could not check", ""] + [f"- {_cell(e, 500)}" for e in report.errors] + [""]
+    if report.unread_records:
+        lines += [
+            "### Reviewed records not read",
+            "",
+            f"GitHub did not let this run's token read a record in the GitHub Advisory Database for "
+            f"{', '.join(_code(gid) for gid in report.unread_records)}. It answers so when it has no record. The repository "
+            f"advisory was read, and stays listed unless it is acknowledged.",
+            "",
+        ]
     if acknowledged:
         lines += ["### Acknowledged", "", "| Item | Judged against | Reason | Expires |", "|---|---|---|---|"]
         for f in acknowledged:
@@ -1637,9 +1725,9 @@ def main(
 
     review = sum(1 for f in report.findings if f.status == REVIEW)
     if review:
-        print(f"::error title=Upstream watch::{_count(review, 'item needs review', 'items need review')}; see the job summary.", file=out)
+        print(f"::error title=Upstream items need review::{_count(review, 'item needs review', 'items need review')}; see the job summary.", file=out)
     if report.errors:
-        print(f"::error title=Upstream watch::{_count(len(report.errors), 'source', 'sources')} could not be checked; see the job summary.", file=out)
+        print(f"::error title=Upstream watch incomplete::{_count(len(report.errors), 'source', 'sources')} could not be checked; see the job summary.", file=out)
     return 2 if report.errors else 1 if review else 0
 
 

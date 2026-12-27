@@ -5,7 +5,7 @@ import Foundation
 /// live in the Keychain). Separate from the DB-secret path because it is a
 /// different kind of secret with its own lifecycle.
 enum LicenseKeychain {
-    private static let item = KeychainItem(service: "dev.berrydb.license", account: "api_token")
+    private static let item = KeychainItem.licenseToken
 
     static func saveToken(_ token: String) {
         try? MigratingKeychain.standard.write(Data(token.utf8), to: item)

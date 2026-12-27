@@ -29,8 +29,12 @@ updates:
         patterns:
           - "*"
 
+  # "/" covers .github/workflows only; the actions this repository keeps for
+  # itself are named beside it.
   - package-ecosystem: github-actions
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/*"
     schedule:
       interval: weekly
     cooldown:

@@ -1,14 +1,12 @@
 name: Native Libraries Pilot
 
 # Builds OpenSSL, FreeTDS, LZ4 and Zstd from their pinned source releases with
-# scripts/build-native-libs.sh, on the image the release uses today (with two
-# of its Xcode versions) and on the newest image with Xcode 27, and checks the
-# result against what the shipped bundle links. Only the logs are uploaded; no
-# library built here is shipped, as the release still embeds Homebrew's
-# copies. The run shows whether those sources build with the
-# newer SDKs before the release moves off Homebrew and off macos-15, whose
-# image GitHub retires in November 2027
-# (https://github.com/actions/runner-images/issues/15456).
+# scripts/build-native-libs.sh, as the release does, but also with the newest
+# Xcode 26 and with Xcode 27 on the newest image, and checks the result
+# against what the bundle links. Only the logs are uploaded; no library built
+# here is shipped. The run shows whether those sources build with the newer
+# SDKs before the release moves off macos-15, whose image GitHub retires in
+# November 2027 (https://github.com/actions/runner-images/issues/15456).
 #
 # It is a separate workflow, so a build failure here does not fail ci.yml,
 # and no ruleset on main requires it. ci.yml does run
@@ -87,13 +85,12 @@ jobs:
       matrix:
         include:
           # Xcode 26.3 is what release.yml selects for packaging on this image
-          # (the newest Xcode_26*), and SDK 26 is newer than the SDK the
-          # Homebrew bottles shipped today were built with.
+          # (the newest Xcode_26*).
           - image: macos-15
             xcode_version: "26.3"
           # The image's default Xcode, which ci.yml uses for everything and
-          # release.yml uses to build the PostgreSQL tools before it selects
-          # Xcode 26.
+          # release.yml uses to build these libraries and the PostgreSQL
+          # tools before it selects Xcode 26.
           - image: macos-15
             xcode_version: "16.4"
           # Xcode 27.3 is the Release Candidate today

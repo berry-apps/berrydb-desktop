@@ -19,6 +19,8 @@ struct MarkdownMessageView: View {
     /// The names to turn into links once the text is whole. While it streams
     /// it has none: each part of it would be searched again.
     var links: ScreenLinks?
+    /// For a message of the person, see `RenderedChatBlock.render`.
+    var keepsMentions = false
     // Cached so `body` re-evaluating for reasons unrelated to THIS message's
     // text (e.g. another turn streaming in — @Observable invalidates the
     // whole transcript array on every token) doesn't re-run the full parse.
@@ -57,11 +59,11 @@ struct MarkdownMessageView: View {
     /// instead of a near-zero one that grows once the blocks arrive.
     private var shownBlocks: [RenderedChatBlock] {
         guard blocks.isEmpty, !text.isEmpty else { return blocks }
-        return isStreaming ? MarkdownRenderCache.blocks(for: text, cacheable: false) : settledBlocks(of: text)
+        return isStreaming ? MarkdownRenderCache.blocks(for: text, cacheable: false, keepsMentions: keepsMentions) : settledBlocks(of: text)
     }
 
     private func settledBlocks(of text: String) -> [RenderedChatBlock] {
-        let settled = MarkdownRenderCache.blocks(for: text, cacheable: true)
+        let settled = MarkdownRenderCache.blocks(for: text, cacheable: true, keepsMentions: keepsMentions)
         guard let links else { return settled }
         return settled.map { $0.linked(by: links) }
     }
@@ -82,7 +84,7 @@ struct MarkdownMessageView: View {
                 return
             }
             guard !blocks.isEmpty else {
-                blocks = RenderedChatBlock.render(newText)
+                blocks = RenderedChatBlock.render(newText, keepsMentions: keepsMentions)
                 return
             }
             guard pendingParse == nil else { return }
@@ -99,7 +101,7 @@ struct MarkdownMessageView: View {
                 try? await Task.sleep(nanoseconds: 100_000_000)
                 pendingParse = nil
                 guard !Task.isCancelled else { return }
-                blocks = RenderedChatBlock.render(latestText)
+                blocks = RenderedChatBlock.render(latestText, keepsMentions: keepsMentions)
             }
         }
         // The throttle above only ever *schedules* a reparse of whatever
@@ -144,7 +146,7 @@ struct MarkdownMessageView: View {
             listView(items) { _ in Text("•").foregroundStyle(.secondary) }
         case let .orderedList(startIndex, items):
             listView(items) { index in
-                Text("\(startIndex + index).").foregroundStyle(.secondary).monospacedDigit()
+                Text(verbatim: "\(startIndex + index).").foregroundStyle(.secondary).monospacedDigit()
             }
         case let .table(header, rows):
             MarkdownTableView(header: header, rows: rows)

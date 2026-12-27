@@ -17,6 +17,25 @@ public enum DriverID: String, Sendable, Hashable, CaseIterable {
     case mongodb
     case qdrant
     case elasticsearch
+
+    /// Whether there is a server with TLS to recognise, which the "Automatic"
+    /// setting does. The address of a libSQL database decides about TLS.
+    public var recognisesServers: Bool { self != .sqlite && self != .libsql }
+
+    /// The port a server of this kind usually listens on, 0 for a file.
+    public var defaultPort: Int {
+        switch self {
+        case .postgres: 5432
+        case .mysql: 3306
+        case .redis: 6379
+        case .sqlserver: 1433
+        case .mongodb: 27017
+        case .qdrant: 6333
+        case .elasticsearch: 9200
+        case .dynamodb, .libsql: 443
+        case .sqlite: 0
+        }
+    }
 }
 
 /// Driver capabilities — the UI reads these to show/hide features; never

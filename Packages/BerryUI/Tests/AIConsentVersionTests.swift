@@ -32,7 +32,8 @@ struct AIConsentVersionTests {
     /// A licensed controller bound to `profileID`, whose stored settings are
     /// `saved` and whose saves land in `saves`.
     private func makeController(
-        profileID: UUID, saved: AIPanelController.AIConnectionSettings?, saves: SavedSettings = SavedSettings()
+        profileID: UUID, saved: AIPanelController.AIConnectionSettings?, saves: SavedSettings = SavedSettings(),
+        problem: ((UUID) -> String?)? = nil
     ) async throws -> AIPanelController {
         let controller = AIPanelController(
             license: LicenseManager(client: LicenseClient(baseURL: URL(string: "https://example.invalid")!)),
@@ -43,6 +44,7 @@ struct AIConsentVersionTests {
         controller.useOfflineAccount()
         controller.loadSettings = { _ in saved }
         controller.saveSettings = { _, settings in saves.value = settings }
+        controller.settingsProblem = problem
         controller.bind(session: try await makeSQLiteSession(), catalog: nil, objects: [], profileID: profileID)
         return controller
     }
@@ -53,6 +55,22 @@ struct AIConsentVersionTests {
         let profileID = UUID()
         defer { UserDefaults.standard.removeObject(forKey: AIPanelController.consentVersionKey(profileID)) }
         try await body(profileID)
+    }
+
+    /// The panel says why stored settings do not count, until new ones are
+    /// saved.
+    @Test func whySettingsDoNotCountIsShownUntilTheyAreSaved() async throws {
+        try await withProfile { profileID in
+            let saves = SavedSettings()
+            let off = AIPanelController.AIConnectionSettings(
+                enabled: false, allowSampleRows: false, autoApproveSelects: false, consentGiven: false)
+            let controller = try await makeController(
+                profileID: profileID, saved: off, saves: saves, problem: { _ in saves.value == nil ? "Not confirmed" : nil })
+            #expect(controller.availability == .disabledForConnection)
+            #expect(controller.settingsNote == "Not confirmed")
+            controller.enabledForConnection = true
+            #expect(controller.settingsNote == nil)
+        }
     }
 
     @Test func anAcceptanceWithNoRecordedVersionAsksAgain() async throws {

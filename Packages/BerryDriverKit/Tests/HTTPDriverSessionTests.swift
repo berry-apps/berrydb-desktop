@@ -35,10 +35,20 @@ struct HTTPDriverSessionTests {
             try trustDelegate(tunneled(profile), tunnelEndpoint)
         )
         #expect(delegate.trust.serverName == "search.example.test")
-        #expect(delegate.host == "127.0.0.1")
-        #expect(delegate.port == 6000)
         let plain = ConnectionConfig(driver: .elasticsearch, name: "es", host: "search.example.test", port: 9200, tlsMode: .disable)
         #expect(try sessionDelegate(tunneled(plain), URL(string: "http://127.0.0.1:6000")!) == nil)
+    }
+
+    @Test("A session through a tunnel uses no proxy, any other one those of the system", arguments: [TLSMode.disable, .verifyFull])
+    func proxiesOnlyWithoutTunnel(tlsMode: TLSMode) throws {
+        let direct = ConnectionConfig(driver: .elasticsearch, name: "es", host: "search.example.test", port: 9200, tlsMode: tlsMode)
+        func proxies(_ config: ConnectionConfig) throws -> [AnyHashable: Any]? {
+            let endpoint = URL(string: "\(tlsMode == .disable ? "http" : "https")://127.0.0.1:6000")!
+            let session = try HTTPDriverSession(config: config, endpoint: endpoint)
+            return withExtendedLifetime(session) { session.urlSession.configuration.connectionProxyDictionary }
+        }
+        #expect(try proxies(tunneled(direct))?.isEmpty == true)
+        #expect(try proxies(direct) == nil)
     }
 
     @Test("A direct verifying config with a CA file gets a delegate for its endpoint")
@@ -51,15 +61,19 @@ struct HTTPDriverSessionTests {
         let delegate = try #require(
             try trustDelegate(config, directEndpoint)
         )
-        #expect(delegate.host == "search.example.test")
-        #expect(delegate.port == 9200)
+        #expect(delegate.trust.serverName == "search.example.test")
         #expect(delegate.trust.anchors?.count == 1)
     }
 
-    @Test("An endpoint without a port is matched on the scheme's port")
-    func defaultPort() throws {
-        let delegate = try #require(try trustDelegate(tunneled(profile), URL(string: "https://127.0.0.1")!))
-        #expect(delegate.port == 443)
+    @Test("An address without a host fails when its certificate needs a check of its own")
+    func addressWithoutHostThrows() throws {
+        let endpoint = try #require(URL(string: "https:///path"))
+        let ca = try TestCertificateAuthority()
+        defer { ca.remove() }
+        let config = ConnectionConfig(
+            driver: .elasticsearch, name: "es", host: "search.example.test", port: 9200, tlsMode: .verifyFull, caCertPath: ca.caPath
+        )
+        #expect(throws: DriverError.self) { try HTTPDriverSession(config: config, endpoint: endpoint) }
     }
 
     @Test("An unreadable CA file fails instead of trusting the system roots")
@@ -114,6 +128,10 @@ struct HTTPDriverSessionTests {
                 authenticationMethod: NSURLAuthenticationMethodServerTrust
             )
         }
+        return answer(delegate, space)
+    }
+
+    private func answer(_ delegate: ServerTrustDelegate, _ space: URLProtectionSpace) -> Outcome {
         let challenge = URLAuthenticationChallenge(
             protectionSpace: space, proposedCredential: nil, previousFailureCount: 0,
             failureResponse: nil, error: nil, sender: NoSender()
@@ -127,12 +145,55 @@ struct HTTPDriverSessionTests {
         return outcome
     }
 
-    @Test("A challenge from anywhere but the endpoint gets the default handling")
-    func otherHostsDefault() throws {
+    @Test("A challenge without a certificate is refused")
+    func challengeWithoutCertificate() throws {
         let delegate = try #require(
             try trustDelegate(tunneled(profile), tunnelEndpoint)
         )
-        #expect(answer(delegate, host: "elsewhere.example.test", port: 6000, trust: nil).disposition == .performDefaultHandling)
+        #expect(answer(delegate, host: "127.0.0.1", port: 6000, trust: nil).disposition == .cancelAuthenticationChallenge)
+    }
+
+    @Test("A request for a client certificate gets the default handling")
+    func clientCertificateDefault() throws {
+        let delegate = try #require(
+            try trustDelegate(tunneled(profile), tunnelEndpoint)
+        )
+        let space = URLProtectionSpace(
+            host: "127.0.0.1", port: 6000, protocol: "https", realm: nil,
+            authenticationMethod: NSURLAuthenticationMethodClientCertificate
+        )
+        #expect(answer(delegate, space).disposition == .performDefaultHandling)
+    }
+
+    /// The name the certificate has to list is that of the address, whatever
+    /// host the challenge gives.
+    @Test("Every spelling of the host uses the CA file", arguments: [
+        ("search.example.test", ["search.example.test", "SEARCH.example.test", "search.example.test."], "DNS:search.example.test"),
+        ("Search.Example.Test", ["search.example.test"], "DNS:search.example.test"),
+        ("search.example.test.", ["search.example.test", "search.example.test."], "DNS:search.example.test"),
+        ("b\u{00FC}cher.example.test", ["xn--bcher-kva.example.test", "b\u{00FC}cher.example.test"], "DNS:xn--bcher-kva.example.test"),
+        ("[::1]", ["::1", "[::1]", "0:0:0:0:0:0:0:1"], "IP:::1"),
+    ] as [(String, [String], String)])
+    func spellingsUseCAFile(host: String, reported: [String], names: String) throws {
+        let ca = try TestCertificateAuthority()
+        let other = try TestCertificateAuthority()
+        defer { ca.remove(); other.remove() }
+        let config = ConnectionConfig(
+            driver: .elasticsearch, name: "es", host: host, port: 9200, tlsMode: .verifyFull, caCertPath: ca.caPath
+        )
+        let endpoint = try #require(URL(string: "https://\(host):9200"))
+        let delegate = try #require(try trustDelegate(config, endpoint))
+        let leaf = try ca.issue("leaf", subjectAltName: names)
+        let foreign = try other.issue("leaf", subjectAltName: names)
+        for spelling in reported {
+            let trusted = try TestCertificateAuthority.serverTrust(leafPath: leaf.certPath, dialedHost: spelling)
+            let untrusted = try TestCertificateAuthority.serverTrust(leafPath: foreign.certPath, dialedHost: spelling)
+            #expect(answer(delegate, host: spelling, port: 9200, trust: trusted).disposition == .useCredential, "\(spelling)")
+            #expect(
+                answer(delegate, host: spelling, port: 9200, trust: untrusted).disposition == .cancelAuthenticationChallenge,
+                "\(spelling)"
+            )
+        }
     }
 
     @Test("A challenge from the tunnel is accepted only for a certificate naming the profile's host")
@@ -180,8 +241,8 @@ struct HTTPDriverSessionTests {
 
     /// A real handshake through URLSession, so the delegate is shown to be
     /// asked for the endpoint it was made for.
-    @Test("A request succeeds only against a server with a certificate from the CA file")
-    func requestUsesCAFile() async throws {
+    @Test("A request succeeds only against a server with a certificate from the CA file", arguments: ["localhost", "LOCALHOST", "localhost."])
+    func requestUsesCAFile(host: String) async throws {
         let ca = try TestCertificateAuthority()
         let other = try TestCertificateAuthority()
         defer { ca.remove(); other.remove() }
@@ -189,9 +250,9 @@ struct HTTPDriverSessionTests {
             let leaf = try issuer.issue("localhost", subjectAltName: "DNS:localhost")
             let server = try await TestTLSServer(certPath: leaf.certPath, keyPath: leaf.keyPath, http: true)
             defer { server.stop() }
-            let endpoint = try #require(URL(string: "https://localhost:\(server.port)/"))
+            let endpoint = try #require(URL(string: "https://\(host):\(server.port)/"))
             let config = ConnectionConfig(
-                driver: .elasticsearch, name: "es", host: "localhost", port: server.port, tlsMode: .verifyFull, caCertPath: ca.caPath
+                driver: .elasticsearch, name: "es", host: host, port: server.port, tlsMode: .verifyFull, caCertPath: ca.caPath
             )
             let session = try HTTPDriverSession(config: config, endpoint: endpoint)
             let response = try? await session.data(for: URLRequest(url: endpoint)).1
@@ -199,45 +260,6 @@ struct HTTPDriverSessionTests {
         }
         #expect(try await status(ca) == 200)
         #expect(try await status(other) == nil)
-    }
-
-    /// URLSession reports the challenge's host in lower case whatever case
-    /// the URL spells it in, so the delegate has to match it regardless.
-    @Test("A host spelled in upper case still trusts only the CA file")
-    func mixedCaseHostUsesCAFile() async throws {
-        let ca = try TestCertificateAuthority()
-        let other = try TestCertificateAuthority()
-        defer { ca.remove(); other.remove() }
-        func status(_ issuer: TestCertificateAuthority) async throws -> Int? {
-            let leaf = try issuer.issue("localhost", subjectAltName: "DNS:localhost")
-            let server = try await TestTLSServer(certPath: leaf.certPath, keyPath: leaf.keyPath, http: true)
-            defer { server.stop() }
-            let endpoint = try #require(URL(string: "https://LOCALHOST:\(server.port)/"))
-            let config = ConnectionConfig(
-                driver: .elasticsearch, name: "es", host: "LOCALHOST", port: server.port, tlsMode: .verifyFull, caCertPath: ca.caPath
-            )
-            let session = try HTTPDriverSession(config: config, endpoint: endpoint)
-            let response = try? await session.data(for: URLRequest(url: endpoint)).1
-            return (response as? HTTPURLResponse)?.statusCode
-        }
-        #expect(try await status(ca) == 200)
-        #expect(try await status(other) == nil)
-    }
-
-    @Test("A challenge matches the endpoint's host in any case")
-    func challengeHostIgnoresCase() throws {
-        let ca = try TestCertificateAuthority()
-        defer { ca.remove() }
-        let config = ConnectionConfig(
-            driver: .elasticsearch, name: "es", host: "Search.Example.Test", port: 9200, tlsMode: .verifyFull, caCertPath: ca.caPath
-        )
-        let endpoint = try #require(URL(string: "https://Search.Example.Test:9200"))
-        let delegate = try #require(
-            try trustDelegate(config, endpoint)
-        )
-        let leaf = try ca.issue("leaf", subjectAltName: "DNS:search.example.test")
-        let trust = try TestCertificateAuthority.serverTrust(leafPath: leaf.certPath, dialedHost: "search.example.test")
-        #expect(answer(delegate, host: "search.example.test", port: 9200, trust: trust).disposition == .useCredential)
     }
 }
 

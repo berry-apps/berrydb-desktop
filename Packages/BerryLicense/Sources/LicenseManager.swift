@@ -60,10 +60,6 @@ public final class LicenseManager {
  /// Grace window after expiry.
     public nonisolated static let graceDays = 14
 
-    /// Dev signing public key from berrydb-backend's built-in seed. Replace
-    /// with the production key before shipping (it is logged at backend start).
-    public nonisolated static let devPublicKeyBase64 = "QO61pbhIAIDcPXg6qAfoNzLXZWIozEEJ9offnvoc1Xk="
-
     public private(set) var status: LicenseStatus = .none
     public private(set) var payload: LicensePayload?
     public private(set) var lastError: String?
@@ -78,11 +74,13 @@ public final class LicenseManager {
 
     public init(
         client: LicenseClient,
-        publicKeyBase64: String = LicenseManager.devPublicKeyBase64,
+        publicKeyBase64: String = BerryService.current?.licenseKeyBase64 ?? "",
         appVersion: String = "1.0"
     ) {
         self.client = client
         self.appVersion = appVersion
+        // Without a usable key the key of a fresh pair, which no license is
+        // signed with.
         self.publicKey = (try? Self.publicKey(fromBase64: publicKeyBase64))
             ?? Curve25519.Signing.PrivateKey().publicKey
         loadInstalled()
@@ -123,6 +121,9 @@ public final class LicenseManager {
     public func restorePurchase(email: String) async {
         await run { try await self.client.licenseByEmail(email: email, deviceHash: DeviceID.deviceHash()) }
     }
+
+    /// `lastError` when the service named a payment page the app must not open.
+    public nonisolated static let unknownPaymentPageCode = "unknown_payment_page"
 
     /// True while `awaitTopup` is polling after opening a Paddle checkout
     /// for AI credit.
@@ -196,11 +197,13 @@ public final class LicenseManager {
     /// backend to open a Paddle checkout for `amountCents`. Returns the
     /// checkout URL to open, or nil (with `lastError` set) on failure — e.g.
     /// below the admin-configured minimum (`amount_too_small`).
+    ///
+    /// An address `BerryService.paymentPage` does not know is a failure too.
     public func startTopup(amountCents: Int) async -> URL? {
         // A real installed token only (like `refreshNow`/`awaitTopup`, not
-        // `apiToken()`'s "dev-token" fallback) — a topup binds to this
-        // specific token's device via the webhook, which the dev-token
-        // placeholder has no stable identity to receive.
+        // `apiToken()`'s development token): a topup binds to this
+        // specific token's device via the webhook, and the development
+        // token has no stable identity to receive it.
         guard let token = LicenseKeychain.readToken() else {
             lastError = "plan_required"
             return nil
@@ -212,7 +215,11 @@ public final class LicenseManager {
         lastError = nil
         do {
             let response = try await client.topup(amountCents: amountCents, token: token)
-            return URL(string: response.checkoutURL)
+            guard let page = BerryService.paymentPage(response.checkoutURL, service: client.baseURL) else {
+                lastError = Self.unknownPaymentPageCode
+                return nil
+            }
+            return page
         } catch let error as APIError {
             notePendingDeletion(error)
             lastError = error.code
@@ -412,10 +419,15 @@ public final class LicenseManager {
         Double(exp) - now.timeIntervalSince1970 <= window
     }
 
- /// Bearer token for the AI gateway, minted at
- /// activation and stored in the Keychain. Nil until activated.
+    /// Bearer token for the AI gateway, minted at activation and stored in
+    /// the Keychain. Nil until activated; a debug build then has the token
+    /// that a berrydb-api under development accepts.
     public nonisolated static func apiToken() -> String? {
-        LicenseKeychain.readToken() ?? "dev-token"
+        #if DEBUG
+        return LicenseKeychain.readToken() ?? "dev-token"
+        #else
+        return LicenseKeychain.readToken()
+        #endif
     }
 
     /// Whether there's anything locally installed worth offering to sign out

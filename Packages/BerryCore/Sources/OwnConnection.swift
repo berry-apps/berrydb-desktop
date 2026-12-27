@@ -17,7 +17,9 @@ package enum OwnConnection {
         _ config: ConnectionConfig, named name: String, role: OwnSessionRole, sessionID: UUID?, profileID: UUID?,
         driver: any DatabaseDriver.Type, ownSessions: OwnServerSessions = .shared
     ) async throws -> any DriverConnection {
-        let connection = try await driver.init().connect(config.withApplicationName(name))
+        let connection = try await config.withApplicationName(name).connecting {
+            try await driver.init().connect($0)
+        }
         if let identifying = connection as? any ServerSessionIdentifying {
             await ownSessions.register(identifying, role: role, sessionID: sessionID, profileID: profileID)
         }

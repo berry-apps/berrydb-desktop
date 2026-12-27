@@ -1,5 +1,6 @@
 .build/
 .build-app-store/
+.build-native-libs/
 .swiftpm/
 DerivedData/
 *.xcworkspace

@@ -92,6 +92,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+    outputs:
+      digest: ${{ steps.render.outputs.digest }}
 
     steps:
       - name: "Checkout source"
@@ -108,6 +110,7 @@ jobs:
           persist-credentials: false
 
       - name: "Render the exact messages into the job summary"
+        id: render
         # No channel secret is mapped into this job, and the script never posts
         # in --preview mode. The tag is a tag name or free-form manual input, so
         # it goes through the environment, never into the script text.
@@ -115,7 +118,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.workflow_run.head_branch || inputs.tag }}
           CHANNELS: ${{ inputs.channels || 'telegram,facebook' }}
-        run: python3 deploy/announce-release.py --tag "$TAG" --only "$CHANNELS" --preview --summary-file "$GITHUB_STEP_SUMMARY"
+        run: python3 deploy/announce-release.py --tag "$TAG" --only "$CHANNELS" --preview --summary-file "$GITHUB_STEP_SUMMARY" --digest-file "$GITHUB_OUTPUT"
 
   post:
     name: "Post the announcement"
@@ -152,14 +155,16 @@ jobs:
           persist-credentials: false
 
       - name: "Post to the selected channels"
-        # The script reads the release again, so edits made to the release
-        # notes while this job waited for approval are what gets posted.
+        # The script reads the release again and posts only when the messages
+        # are the ones the preview showed: notes edited while this job waited
+        # for approval fail the step before anything is posted.
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.workflow_run.head_branch || inputs.tag }}
           CHANNELS: ${{ inputs.channels || 'telegram,facebook' }}
+          DIGEST: ${{ needs.preview.outputs.digest }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
           FACEBOOK_PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
-        run: python3 deploy/announce-release.py --tag "$TAG" --only "$CHANNELS"
+        run: python3 deploy/announce-release.py --tag "$TAG" --only "$CHANNELS" --expect-digest "$DIGEST"

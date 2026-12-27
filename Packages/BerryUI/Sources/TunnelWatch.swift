@@ -30,6 +30,7 @@ final class TunnelWatch {
     @ObservationIgnored private let reopen: @MainActor () async throws -> Void
     @ObservationIgnored private let forget: @MainActor () -> Void
     @ObservationIgnored private let ask: @MainActor (any Error) -> Bool
+    @ObservationIgnored private let answers: @MainActor () -> SSHTypedSecrets
     /// The person asked for the try that goes on, so they are there for its
     /// questions. Nothing asks for a try that began by itself.
     @ObservationIgnored private var asksNext = false
@@ -43,16 +44,19 @@ final class TunnelWatch {
     ///     question, so that what they typed for it is not kept.
     ///   - ask: asks the person about the error that stopped the tries, and
     ///     returns false for one that leaves nothing to ask.
+    ///   - answers: what the person gives to the try they ask for now.
     init(
         _ tunnel: SSHTunnel, suspend: @escaping @MainActor () -> SessionLoss,
         reopen: @escaping @MainActor () async throws -> Void, forget: @escaping @MainActor () -> Void = {},
-        ask: @escaping @MainActor (any Error) -> Bool
+        ask: @escaping @MainActor (any Error) -> Bool,
+        answers: @escaping @MainActor () -> SSHTypedSecrets = { SSHTypedSecrets() }
     ) {
         self.tunnel = tunnel
         self.forget = forget
         self.suspend = suspend
         self.reopen = reopen
         self.ask = ask
+        self.answers = answers
         let statuses = tunnel.statuses()
         following = Task { [weak self] in
             for await status in statuses {
@@ -71,7 +75,7 @@ final class TunnelWatch {
     private func follow(_ status: SSHTunnelStatus) async {
         if status.isConnected {
             guard state != .connected else { return }
-            await reopenSession()
+            await reopenSession(asks: asksNext)
         } else {
             let isNew = switch state {
             case .connected, .reopening, .failed: true
@@ -93,7 +97,9 @@ final class TunnelWatch {
         }
     }
 
-    private func reopenSession() async {
+    /// `asks` as for `asksNext`: a new question about the server of the
+    /// database is asked then, and is said in words otherwise.
+    private func reopenSession(asks: Bool) async {
         guard state != .reopening else { return }
         asksNext = false
         state = .reopening
@@ -103,7 +109,9 @@ final class TunnelWatch {
             state = .connected
         } catch {
             guard !Task.isCancelled else { return }
-            state = .failed(error.localizedDescription)
+            let question = error as? ServerQuestion
+            state = .failed(question?.refusal ?? error.localizedDescription)
+            if asks, let question { _ = ask(question) }
         }
     }
 
@@ -120,19 +128,17 @@ final class TunnelWatch {
     func tryNow() {
         guard !tunnel.isConnected else {
             guard case .failed = state else { return }
-            reopening = Task { [weak self] in await self?.reopenSession() }
+            reopening = Task { [weak self] in await self?.reopenSession(asks: true) }
             return
         }
         if case .down(let status) = state, status.phase == .stopped(.refused), let error = tunnel.lastError, ask(error) { return }
-        asksNext = true
-        tunnel.tryNow()
+        answered()
     }
 
-    /// Goes on after the person answered what `ask` asked, with what they
-    /// typed.
-    func answered(with secrets: SSHTypedSecrets) {
+    /// Goes on after the person answered what `ask` asked.
+    func answered() {
         asksNext = true
-        tunnel.tryNow(with: secrets)
+        tunnel.tryNow(with: answers())
     }
 
     func stop() { tunnel.stopTrying() }
@@ -171,7 +177,8 @@ extension WorkspaceViewModel {
         tunnelWatch = tunnel.map { tunnel in
             TunnelWatch(
                 tunnel, suspend: suspend, reopen: signedIn, forget: { [weak self] in self?.forgetTypedSSHSecrets() },
-                ask: { [weak self] in self?.askAboutSSH($0) ?? false })
+                ask: { [weak self] in self?.askAboutReconnecting($0) ?? false },
+                answers: { [weak self] in self?.sshAnswers() ?? SSHTypedSecrets() })
         }
     }
 }

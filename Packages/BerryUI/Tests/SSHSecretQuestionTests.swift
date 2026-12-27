@@ -425,6 +425,19 @@ struct SSHSecretQuestionTests {
         #expect(closed.values == [7])
     }
 
+    /// The test of a connection waits for its tunnel the way an attempt does.
+    @Test func aTestRunsAfterAStoppedAttempt() async throws {
+        let store = TemporaryStoreFile()
+        defer { store.remove() }
+        let vm = try WorkspaceViewModel(storePath: store.path)
+        _ = try? await vm.waiting { vm.cancelConnecting() } closing: { _ in }
+        #expect(vm.wasStopped)
+        _ = await vm.testConnection(ConnectionConfig(driver: .redis, name: "test", host: "127.0.0.1", port: 1))
+        #expect(!vm.wasStopped)
+        let value = try await vm.waiting { 7 } closing: { _ in }
+        #expect(value == 7)
+    }
+
     @MainActor private final class Closed {
         var values: [Int] = []
     }
@@ -440,6 +453,9 @@ struct SSHSecretQuestionTests {
         let afterKey = SSHSecretSheet.Words(SSHSecretNeeded(
             kind: .password, wasWrong: false, server: "ops@edge:22", message: "", followsKey: true))
         #expect(afterKey.explanation != password.explanation)
+        let both = SSHSecretSheet.Words(SSHSecretNeeded(
+            kind: .password, wasWrong: true, server: "ops@edge:22", message: "", followsKey: true))
+        #expect(both.explanation.contains("neither the private key nor the password"))
         let moved = SSHSecretSheet.Words(SSHSecretNeeded(
             kind: .password, wasWrong: false, server: "ops@edge:22", message: "",
             withheldPassword: .savedFor("ops\u{202E}@old:22")))

@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 import Testing
 
@@ -80,6 +81,34 @@ struct SCRAMTests {
     func anIterationCountBelowTheMinimumIsRefused(iterations: Int) {
         #expect(throws: SCRAM.SCRAMError.self) {
             try SCRAM.parseServerFirst("r=nonce,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=\(iterations)")
+        }
+    }
+
+    @Test(arguments: [SCRAMKeys.maximumIterations + 1, Int(Int32.max), .max])
+    func anIterationCountAboveTheMaximumIsRefused(iterations: Int) {
+        let error = #expect(throws: DriverError.self) {
+            try SCRAM.parseServerFirst("r=nonce,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=\(iterations)")
+        }
+        #expect(error?.errorDescription?.contains(SCRAMKeys.maximumIterations.formatted()) == true)
+    }
+
+    @Test func theMaximumIterationCountIsAccepted() throws {
+        let message = "r=nonce,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=\(SCRAMKeys.maximumIterations)"
+        #expect(try SCRAM.parseServerFirst(message).iterations == SCRAMKeys.maximumIterations)
+    }
+
+    /// Of a task that is cancelled already, so that no clock decides.
+    @Test func aCancelledTaskEndsTheCalculation() async {
+        let clientFirst = SCRAM.clientFirst(username: "user", nonce: clientNonce)
+        let message = serverFirstMessage
+        await #expect(throws: CancellationError.self) {
+            try await Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                _ = try SCRAM.clientFinal(
+                    password: "pencil", clientFirst: clientFirst, serverFirst: SCRAM.parseServerFirst(message),
+                    mechanism: .scramSHA256
+                )
+            }.value
         }
     }
 

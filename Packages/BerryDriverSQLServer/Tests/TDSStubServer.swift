@@ -1,9 +1,10 @@
+import BerryDriverTestKit
 import Darwin
 import Foundation
 
 /// A SQL Server as far as a login and statements without a result go, for the
-/// ways a connection can end. It speaks TDS 7.3 without encryption
-/// (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/)
+/// ways a connection can end. It speaks TDS 7.3, encrypted as `Encryption` says
+/// (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/),
 /// and answers every batch with success, except for the ones that contain a
 /// word of `Order`.
 final class TDSStubServer: @unchecked Sendable {
@@ -16,6 +17,29 @@ final class TDSStubServer: @unchecked Sendable {
         case dropped
         /// No answer at all.
         case silent
+    }
+
+    /// What the server says about encryption, and does.
+    enum Encryption {
+        case none
+        /// As SQL Server with a certificate: the client chooses between the
+        /// whole session and the login alone.
+        case offered(certPath: String, keyPath: String)
+        /// The login alone, whatever the client asks for.
+        case loginOnly(certPath: String, keyPath: String)
+        /// The whole session. A client without encryption is hung up on.
+        case forced(certPath: String, keyPath: String)
+        /// None, and a client that asks for the whole session gets no answer
+        /// but the end of the connection.
+        case closedWhenAsked
+    }
+
+    /// How a login reached the server.
+    enum Arrival: Equatable {
+        case plain
+        /// Encrypted, and the rest of the session is not.
+        case loginEncrypted
+        case encrypted
     }
 
     /// What a statement makes the stub do.
@@ -52,11 +76,19 @@ final class TDSStubServer: @unchecked Sendable {
     let port: Int
     private let listener: Int32
     private let login: Login
+    private let answersSessionShort: Bool
     private let lock = NSLock()
     private var isStopped = false
+    private let encryption: Encryption
+    private var arrived: [Arrival] = []
+    private var named: [String?] = []
 
-    init(login: Login = .accepted) throws {
+    /// `answersSessionShort` gives the question for the session's number one
+    /// column in place of two.
+    init(login: Login = .accepted, encryption: Encryption = .none, answersSessionShort: Bool = false) throws {
         self.login = login
+        self.encryption = encryption
+        self.answersSessionShort = answersSessionShort
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
@@ -80,6 +112,12 @@ final class TDSStubServer: @unchecked Sendable {
 
     func stop() { lock.withLock { isStopped = true } }
 
+    /// Every login the server was sent, in order.
+    var arrivals: [Arrival] { lock.withLock { arrived } }
+
+    /// The server each of them named, nil where it cannot be read.
+    var serverNames: [String?] { lock.withLock { named } }
+
     private func acceptConnections() {
         while !lock.withLock({ isStopped }) {
             var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
@@ -89,8 +127,9 @@ final class TDSStubServer: @unchecked Sendable {
             var on: Int32 = 1
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
             Thread.detachNewThread { [self] in
-                serve(client)
-                Darwin.close(client)
+                let connection = Client(client)
+                serve(connection)
+                connection.close()
             }
         }
         Darwin.close(listener)
@@ -98,7 +137,7 @@ final class TDSStubServer: @unchecked Sendable {
 
     // MARK: - One connection
 
-    private func serve(_ client: Int32) {
+    private func serve(_ client: Client) {
         switch login {
         case .dropped:
             return
@@ -108,10 +147,27 @@ final class TDSStubServer: @unchecked Sendable {
         case .accepted, .refused:
             break
         }
-        guard readMessage(client) != nil else { return }
-        // PRELOGIN: the version, and no encryption.
-        send(client, [0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xFF, 16, 0, 0x10, 0, 0, 0, 2])
-        guard readMessage(client) != nil else { return }
+        guard let hello = readMessage(client) else { return }
+        // PRELOGIN: the version, and the encryption.
+        let asked = Self.askedEncryption(hello)
+        if case .closedWhenAsked = encryption, asked == Self.on { return }
+        let answer = Self.encryptionFlag(encryption, asked: asked)
+        send(client, [0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xFF, 16, 0, 0x10, 0, 0, 0, answer.flag])
+        guard !answer.hangsUp else { return }
+        if answer.flag != Self.notSupported {
+            guard startTLS(client) else { return }
+        }
+        guard let request = readMessage(client) else { return }
+        let arrival: Arrival = switch answer.flag {
+        case Self.notSupported: .plain
+        case Self.off: .loginEncrypted
+        default: .encrypted
+        }
+        lock.withLock {
+            arrived.append(arrival)
+            named.append(Self.serverName(request))
+        }
+        if arrival == .loginEncrypted { client.endTLS() }
         if case .refused = login {
             send(client, Self.message(0xAA, 18456, severity: 14, Self.refusal) + Self.done(error: true))
             return
@@ -122,6 +178,10 @@ final class TDSStubServer: @unchecked Sendable {
         send(client, Self.token(0xAD, accepted) + Self.done())
 
         while let batch = readMessage(client) {
+            if answersSessionShort, batch.firstRange(of: Self.text("@@SPID")) != nil {
+                send(client, Self.row + Self.done())
+                continue
+            }
             let order = Order.allCases.first { batch.firstRange(of: Self.text($0.rawValue)) != nil }
             switch order {
             case nil:
@@ -133,7 +193,7 @@ final class TDSStubServer: @unchecked Sendable {
             case .reset:
                 // Closing with a linger time of 0 sends RST instead of FIN.
                 var linger = Darwin.linger(l_onoff: 1, l_linger: 0)
-                setsockopt(client, SOL_SOCKET, SO_LINGER, &linger, socklen_t(MemoryLayout<Darwin.linger>.size))
+                setsockopt(client.descriptor, SOL_SOCKET, SO_LINGER, &linger, socklen_t(MemoryLayout<Darwin.linger>.size))
                 return
             case .noticeThenClose:
                 send(client, Self.message(0xAB, 50000, severity: 5, Self.notice), isLast: false)
@@ -161,36 +221,153 @@ final class TDSStubServer: @unchecked Sendable {
         }
     }
 
+    /// The server name in a LOGIN7 message: at 52 its offset in bytes, then
+    /// its length in characters of two bytes, each number in two bytes
+    /// (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/773a62b6-ee89-4c02-9e5e-344882630aac).
+    private static func serverName(_ request: [UInt8]) -> String? {
+        guard request.count >= 56 else { return nil }
+        let start = Int(request[52]) | Int(request[53]) << 8
+        let count = Int(request[54]) | Int(request[55]) << 8
+        guard start + 2 * count <= request.count else { return nil }
+        let units = (0..<count).map { index -> UInt16 in
+            let at = start + 2 * index
+            return UInt16(request[at]) | UInt16(request[at + 1]) << 8
+        }
+        return String(decoding: units, as: UTF16.self)
+    }
+
+    // MARK: - Encryption
+
+    /// The values of ENCRYPTION in PRELOGIN
+    /// (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/60f56408-0188-4cd5-8b90-25c6f2423868).
+    private static let off: UInt8 = 0
+    private static let on: UInt8 = 1
+    private static let notSupported: UInt8 = 2
+    private static let required: UInt8 = 3
+
+    /// The answer of the table there, for what the client asked.
+    private static func encryptionFlag(_ encryption: Encryption, asked: UInt8) -> (flag: UInt8, hangsUp: Bool) {
+        switch encryption {
+        case .none, .closedWhenAsked:
+            return (notSupported, false)
+        case .offered:
+            return (asked, false)
+        case .loginOnly:
+            return (asked == notSupported ? notSupported : off, false)
+        case .forced:
+            return (asked == on ? on : required, asked == notSupported)
+        }
+    }
+
+    /// The value of the option ENCRYPTION, 1, in the client's PRELOGIN. Each
+    /// option has its number, then the offset and the length of its value in
+    /// two bytes each; 0xFF ends the list.
+    private static func askedEncryption(_ hello: [UInt8]) -> UInt8 {
+        var index = 0
+        while index + 4 < hello.count, hello[index] != 0xFF {
+            let offset = Int(hello[index + 1]) << 8 | Int(hello[index + 2])
+            if hello[index] == 1, offset < hello.count { return hello[offset] }
+            index += 5
+        }
+        return notSupported
+    }
+
+    /// The handshake travels in packets of the type PRELOGIN, and what
+    /// follows it is TLS from the first byte.
+    private func startTLS(_ client: Client) -> Bool {
+        guard let tls = makeTLS() else { return false }
+        while !tls.isHandshakeDone {
+            guard let message = readMessage(client), (try? tls.receive(message)) != nil,
+                  let answer = try? tls.output() else {
+                tls.close()
+                return false
+            }
+            if !answer.isEmpty { send(client, answer, type: 0x12) }
+        }
+        client.startTLS(tls)
+        return true
+    }
+
+    private func makeTLS() -> TLSServerEnd? {
+        switch encryption {
+        case .none, .closedWhenAsked:
+            return nil
+        case .offered(let certPath, let keyPath), .loginOnly(let certPath, let keyPath), .forced(let certPath, let keyPath):
+            return try? TLSServerEnd(certPath: certPath, keyPath: keyPath)
+        }
+    }
+
+    /// One connection, read and written through TLS while it has one.
+    private final class Client {
+        let descriptor: Int32
+        private var tls: TLSServerEnd?
+        /// Decrypted, and not read yet.
+        private var decrypted: [UInt8] = []
+
+        init(_ descriptor: Int32) { self.descriptor = descriptor }
+
+        func startTLS(_ tls: TLSServerEnd) { self.tls = tls }
+
+        func endTLS() {
+            tls?.close()
+            tls = nil
+        }
+
+        func close() {
+            endTLS()
+            Darwin.close(descriptor)
+        }
+
+        func read(_ count: Int) -> [UInt8]? {
+            var bytes = decrypted
+            while bytes.count < count {
+                // Without TLS no more than asked for, so nothing is left over.
+                let limit = tls == nil ? count - bytes.count : 16_384
+                guard var received = receive(upTo: limit) else { return nil }
+                if let session = tls {
+                    guard let plain = try? session.receive(received) else { return nil }
+                    received = plain
+                }
+                bytes += received
+            }
+            decrypted = Array(bytes.dropFirst(count))
+            return Array(bytes.prefix(count))
+        }
+
+        private func receive(upTo limit: Int) -> [UInt8]? {
+            var bytes = [UInt8](repeating: 0, count: limit)
+            let got = bytes.withUnsafeMutableBytes { recv(descriptor, $0.baseAddress, limit, 0) }
+            return got > 0 ? Array(bytes.prefix(got)) : nil
+        }
+
+        func write(_ bytes: [UInt8]) {
+            var sent = bytes
+            if let tls { sent = (try? tls.encrypt(bytes)) ?? [] }
+            _ = sent.withUnsafeBytes { Darwin.send(descriptor, $0.baseAddress, $0.count, 0) }
+        }
+    }
+
+    // MARK: - Packets
+
     /// The bytes of the client's next message without the packet headers, nil
     /// at the end of the connection.
-    private func readMessage(_ client: Int32) -> [UInt8]? {
+    private func readMessage(_ client: Client) -> [UInt8]? {
         var message: [UInt8] = []
         while true {
-            guard let header = readBytes(client, 8) else { return nil }
+            guard let header = client.read(8) else { return nil }
             let length = Int(header[2]) << 8 | Int(header[3])
-            guard length >= 8, let body = readBytes(client, length - 8) else { return nil }
+            guard length >= 8, let body = client.read(length - 8) else { return nil }
             message += body
             if header[1] & 1 != 0 { return message }
         }
     }
 
-    private func readBytes(_ client: Int32, _ count: Int) -> [UInt8]? {
-        var bytes = [UInt8](repeating: 0, count: count)
-        var have = 0
-        while have < count {
-            let got = bytes.withUnsafeMutableBytes { recv(client, $0.baseAddress! + have, count - have, 0) }
-            guard got > 0 else { return nil }
-            have += got
-        }
-        return bytes
-    }
-
     /// One packet of a server's answer.
-    private func send(_ client: Int32, _ body: [UInt8], isLast: Bool = true) {
+    private func send(_ client: Client, _ body: [UInt8], isLast: Bool = true, type: UInt8 = 4) {
         let length = body.count + 8
-        var packet: [UInt8] = [4, isLast ? 1 : 0, UInt8(length >> 8), UInt8(length & 0xFF), 0, 0, 1, 0]
+        var packet: [UInt8] = [type, isLast ? 1 : 0, UInt8(length >> 8), UInt8(length & 0xFF), 0, 0, 1, 0]
         packet += body
-        _ = packet.withUnsafeBytes { Darwin.send(client, $0.baseAddress, $0.count, 0) }
+        client.write(packet)
     }
 
     // MARK: - Tokens

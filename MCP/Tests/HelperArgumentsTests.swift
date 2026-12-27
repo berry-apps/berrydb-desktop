@@ -24,6 +24,19 @@ struct HelperArgumentsTests {
         )
     }
 
+    /// The flag of the tests is an unknown argument in a release build, and
+    /// its path is not repeated.
+    @Test
+    func aBuildWithoutTheSocketFlagRefusesIt() throws {
+        #expect(throws: HelperArgumentsError.unknown("--socket-path")) {
+            try HelperArguments.parse(["--socket-path", "/tmp/mcp.sock"], hasSocketFlag: false)
+        }
+        #expect(
+            try HelperArguments.parse(["--project", "shop"], hasSocketFlag: false)
+                == HelperArguments(project: "shop", socketPath: nil)
+        )
+    }
+
     @Test
     func eachFlagIsOptional() throws {
         #expect(

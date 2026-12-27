@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import BerryStore
 import SwiftUI
 
@@ -73,6 +74,7 @@ struct SSHJumpHostDraft: Identifiable {
     var problem: String? {
         if trimmedHost.isEmpty { return L("Enter the jump host's address.") }
         if trimmedHost.contains(where: \.isWhitespace) { return L("The jump host's address cannot contain spaces.") }
+        if !ServerAddressRule.allows(trimmedHost) { return ServerAddressRule.refusal }
         if trimmedUsername.isEmpty { return L("Enter the user name for the jump host.") }
         if trimmedUsername.contains(where: \.isWhitespace) { return L("The user name cannot contain spaces.") }
         let trimmedPort = port.trimmingCharacters(in: .whitespaces)

@@ -14,7 +14,10 @@ Checked in the Swift sources of the app:
   3. each text looked up with `L(…)` or `String(localized:)` is in the string
      table of every language, and the tables have the same keys, each once;
   4. no view is given a text that is not looked up at all, unless it is all
-     in capitals, as `NULL` is.
+     in capitals, as `NULL` is;
+  5. a view that is given a text with a value in it takes it verbatim or
+     looked up. SwiftUI reads any other as Markdown, and the value can come
+     from a database or from the assistant.
 What a view hides, or replaces by a name of its own, is left out of 1 and 2.
 `// ui-texts: <reason>` on the line of a finding accepts it.
 
@@ -241,7 +244,7 @@ def is_words(said):
 
 
 def untranslated(source, tables):
-    """Rules 3 and 4."""
+    """Rules 3 to 5."""
     for start, said in source.literals.items():
         before = source.code[max(0, start - 60):start]
         if re.search(r"(?<!\w)(L\(|localized:)\s*$", before):
@@ -250,6 +253,8 @@ def untranslated(source, tables):
                 yield source.line(start), f"“{said}” is not in the string table of {', '.join(missing)}"
         elif re.search(rf"(?<!\w)({TITLED})\(\s*$", before) and is_words(said):
             yield source.line(start), f"“{said}” is shown without being looked up"
+        elif re.search(rf"(?<!\w)({TITLED})\(\s*$", before) and GAP in said:
+            yield source.line(start), "a value is shown in a text that SwiftUI reads as Markdown; use verbatim:"
 
 
 def table(path):

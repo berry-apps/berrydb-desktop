@@ -13,8 +13,10 @@
 #   APPSTORE_SIGNING_IDENTITY    the "Apple Distribution: …" identity
 #   APPSTORE_INSTALLER_IDENTITY  the Mac installer identity
 #   APPLE_TEAM_ID, APPLE_ID, APP_SPEC_PASSWORD
-# Optional: BERRYDB_UPLOAD (0 or 1, default 0), BERRYDB_BACKEND_URL and
-# BERRYDB_LICENSE_PUBLIC_KEY (embedded by scripts/make_app.sh).
+# Optional: BERRYDB_UPLOAD (0 or 1, default 0).
+#
+# The backend's address and the licence key the app embeds come from
+# deploy/release-values.txt; the environment may not hold others.
 #
 # deploy/.env is not read: it holds SU_PUBLIC_ED_KEY for the Developer ID
 # build, which this build refuses.
@@ -68,6 +70,8 @@ need APP_SPEC_PASSWORD
 [ -f "$BERRYDB_APPSTORE_PROFILE" ] || fail "the provisioning profile $BERRYDB_APPSTORE_PROFILE does not exist"
 # scripts/make_app.sh refuses it too, but only after a full build.
 [ -z "${SU_PUBLIC_ED_KEY:-}" ] || fail "SU_PUBLIC_ED_KEY is set, but the App Store build has no updater"
+RELEASE_VALUES="$(scripts/release-values.sh export BERRYDB_BACKEND_URL BERRYDB_LICENSE_PUBLIC_KEY)"
+eval "$RELEASE_VALUES"
 
 # Read by Package.swift (no Sparkle), scripts/make_app.sh and deploy/sign.sh
 # (the App Store entitlements, and a Mac App Store profile required).
@@ -78,6 +82,11 @@ export BERRYDB_BUILD_DIR=.build-app-store
 APP="dist/BerryDB.app"
 PKG="dist/BerryDB-${VERSION}.pkg"
 SYMBOLS="dist/BerryDB-${VERSION}-${BUILD}-app-store.dSYM"
+
+# FreeTDS, OpenSSL, LZ4 and Zstd, as in deploy/release.sh.
+echo "▸ Building the native libraries…"
+BERRYDB_NATIVE_LIBS="$(scripts/build-native-libs.sh --ensure)"
+export BERRYDB_NATIVE_LIBS
 
 # berrydb-mcp reports the version embedded in its own Info.plist, so the
 # stamped copy must exist before the helper is linked (Package.swift).
@@ -154,6 +163,9 @@ embed_profile "$APP" "$BERRYDB_APPSTORE_PROFILE"
 
 echo "▸ Codesigning (hardened runtime, inside-out)…"
 sign_app "$APP" "$APPSTORE_SIGNING_IDENTITY"
+# make_app.sh also reads a developer's .env files, so what matters is what the
+# signed Info.plist holds.
+scripts/release-values.sh check-app "$APP" app-store
 # The same checks as the Developer ID release (deploy/sign.sh): team,
 # hardened runtime and timestamp on every Mach-O, which App Store
 # validation accepts; the exact App Store entitlements; and an unexpired

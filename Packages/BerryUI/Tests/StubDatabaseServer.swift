@@ -1,3 +1,4 @@
+import BerryCredentials
 import BerryDataSourceKit
 import BerryDriverKit
 import BerryDriverTestKit
@@ -73,8 +74,8 @@ final class StubDatabaseServer: Sendable {
 
     /// A window of its own on the store at `path`.
     @MainActor
-    func window(on path: String) throws -> WorkspaceViewModel {
-        let window = try WorkspaceViewModel(storePath: path)
+    func window(on path: String, sealKeys: MCPAccessKeyStore? = nil) throws -> WorkspaceViewModel {
+        let window = try WorkspaceViewModel(storePath: path, sealKeys: sealKeys)
         window.intelligenceEntitled = false
         window.secretReader = { _, _ in nil }
         window.connectionManager = ConnectionManager(driverType: { _ in StubDatabaseDriver.self })

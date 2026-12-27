@@ -42,6 +42,34 @@ public enum SQLQuoting {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/nchar-and-nvarchar-transact-sql).
     public static func unicode(_ text: String) -> String { "N" + quoted(text, open: "'", close: "'") }
 
+    /// A text for PostgreSQL that every session reads back as `text`.
+    ///
+    /// With a backslash in it the text is written as `E'…'`, with backslash
+    /// and quote doubled: that form is read alike whatever
+    /// `standard_conforming_strings` says, while in `'…'` a backslash is an
+    /// ordinary character only where the setting is on, its default since
+    /// PostgreSQL 9.1
+    /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS-ESCAPE).
+    /// The quote is doubled there too, because `\'` depends on another
+    /// setting, `backslash_quote`. Other text stays in the standard form,
+    /// which every tool reads.
+    ///
+    /// It lives here for the statistics harvester, which depends on no driver.
+    public static func postgres(_ text: String) -> String {
+        let quote = UInt8(ascii: "'")
+        let backslash = UInt8(ascii: "\\")
+        guard text.utf8.contains(backslash) else { return quoted(text, open: "'", close: "'") }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(text.utf8.count + 8)
+        bytes.append(contentsOf: "E'".utf8)
+        for byte in text.utf8 {
+            bytes.append(byte)
+            if byte == quote || byte == backslash { bytes.append(byte) }
+        }
+        bytes.append(quote)
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     /// `data` in hexadecimal between `prefix` and `suffix`, for a literal. A
     /// file stored in a column is written through here whole, so the digits
     /// go into one buffer: a string for each byte takes sixteen times the

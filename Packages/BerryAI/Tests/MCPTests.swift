@@ -104,22 +104,31 @@ struct MCPTests {
         #expect(errorResponse?.error == "Method not found")
     }
 
-    @Test func lineFramerEmitsCompleteLines() {
+    @Test func lineFramerEmitsCompleteLines() throws {
         let framer = LineFramer()
-        #expect(framer.feed(Data("{\"a\":1}\n{\"b\"".utf8)).isEmpty == false)
+        #expect(try framer.feed(Data("{\"a\":1}\n{\"b\"".utf8)).isEmpty == false)
         // First feed yields the first complete line only.
         let first = LineFramer()
-        #expect(first.feed(Data("{\"a\":1}\n{\"b\"".utf8)) == ["{\"a\":1}"])
-        #expect(first.feed(Data(":2}\n".utf8)) == ["{\"b\":2}"])
+        #expect(try first.feed(Data("{\"a\":1}\n{\"b\"".utf8)) == ["{\"a\":1}"])
+        #expect(try first.feed(Data(":2}\n".utf8)) == ["{\"b\":2}"])
     }
 
-    @Test func lineFramerJoinsACharacterSplitAcrossFeeds() {
+    @Test func lineFramerJoinsACharacterSplitAcrossFeeds() throws {
         // The euro sign is the bytes E2 82 AC; the first feed ends after E2.
         let bytes = Array("{\"v\":\"\u{20AC}\"}\n".utf8)
         let split = bytes.firstIndex(of: 0xE2)! + 1
         let framer = LineFramer()
-        #expect(framer.feed(Data(bytes[..<split])) == [])
-        #expect(framer.feed(Data(bytes[split...])) == ["{\"v\":\"\u{20AC}\"}"])
+        #expect(try framer.feed(Data(bytes[..<split])) == [])
+        #expect(try framer.feed(Data(bytes[split...])) == ["{\"v\":\"\u{20AC}\"}"])
+    }
+
+    @Test func lineFramerStopsAtALineThatDoesNotEnd() throws {
+        let framer = LineFramer(limit: 10)
+        #expect(try framer.feed(Data("0123456789".utf8)).isEmpty)
+        #expect(try framer.feed(Data("\n01234".utf8)) == ["0123456789"])
+        #expect(throws: StreamLimitError(sender: "The MCP server", limit: 10)) {
+            try framer.feed(Data("567890".utf8))
+        }
     }
 
  // MARK: - Namespacing + routing

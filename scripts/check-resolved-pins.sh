@@ -9,7 +9,8 @@
 # manifest), then compares the Package.resolved SwiftPM leaves with the one
 # committed at HEAD:
 #   - a pin whose location, revision, version or branch changed fails;
-#   - a pin SwiftPM added fails, except one listed in OLD_SWIFT_ADDED on a
+#   - a pin SwiftPM added fails, except one that old_swift_packages in
+#     deploy/upstreams.json lists, from the address given there, on a
 #     toolchain older than Swift 6.2;
 #   - a pin SwiftPM removed fails, except one --allow-removed names, or one
 #     listed in OLD_SWIFT_REMOVED on a toolchain older than Swift 6.2;
@@ -18,6 +19,8 @@
 #     root dependency list the hash covers, and Swift 6.1.2 wrote a
 #     different hash for the same manifest;
 #   - any other change to the top-level fields fails.
+# Then scripts/check-package-artifacts.sh compares the binaries and plugins the
+# resolved packages bring with deploy/upstreams.json.
 # Whenever the file changed it prints the diff. On failure it puts back the
 # bytes the file had before the run; on success it leaves the file SwiftPM
 # wrote, so the build that follows resolves nothing new.
@@ -75,7 +78,8 @@ cd "$ROOT"
 # target depends on AsyncHTTPClient only under its AsyncHTTPClient trait, and
 # the CI build compiled none of them. Their versions float within the ranges
 # their dependents declare, because the committed file does not pin them.
-OLD_SWIFT_ADDED="async-http-client swift-certificates swift-http-structured-headers swift-http-types swift-nio-extras swift-nio-http2"
+# old_swift_packages in deploy/upstreams.json lists them with the address each
+# may come from.
 # Removed: swift-configuration, which valkey-swift 1.4.0 depends on only
 # under `#if compiler(>=6.2)` in its Package.swift.
 OLD_SWIFT_REMOVED="swift-configuration"
@@ -106,13 +110,17 @@ if ! cmp -s "$TMP/committed.json" Package.resolved; then
     diff -u "$TMP/committed.json" Package.resolved | sed '1,2d' || true
 fi
 
-if ! python3 -I - "$TMP/committed.json" Package.resolved "$TOOLCHAIN" "$OLD_SWIFT_ADDED" "$OLD_SWIFT_REMOVED" "$ALLOW_REMOVED" <<'PY'
+if ! python3 -I - "$TMP/committed.json" Package.resolved "$TOOLCHAIN" deploy/upstreams.json "$OLD_SWIFT_REMOVED" "$ALLOW_REMOVED" <<'PY'
 import json
 import re
 import sys
 
-committed_path, resolved_path, toolchain, old_added, old_removed, allow_removed = sys.argv[1:7]
-old_added = set(old_added.split())
+committed_path, resolved_path, toolchain, upstreams_path, old_removed, allow_removed = sys.argv[1:7]
+try:
+    with open(upstreams_path, encoding="utf-8") as f:
+        old_added = {entry["identity"]: entry["location"] for entry in json.load(f)["old_swift_packages"]}
+except (OSError, ValueError, KeyError, TypeError) as error:
+    sys.exit(f"check-resolved-pins: cannot read old_swift_packages from {upstreams_path}: {error!r}")
 old_removed = set(old_removed.split())
 allow_removed = set(allow_removed.split())
 
@@ -163,7 +171,9 @@ for identity, pin in sorted(committed_pins.items()):
 for identity, pin in sorted(resolved_pins.items()):
     if identity in committed_pins:
         continue
-    if before_fix and identity in old_added:
+    if before_fix and identity in old_added and pin.get("location") != old_added[identity]:
+        problems.append(f"{identity} added from another address than {old_added[identity]} ({describe(pin)})")
+    elif before_fix and identity in old_added:
         notes.append(f"{identity} added by {toolchain} for a trait BerryDB does not enable ({describe(pin)})")
     else:
         problems.append(f"{identity} added ({describe(pin)})")
@@ -185,6 +195,11 @@ if problems:
 print(f"check-resolved-pins: OK, every committed pin resolved unchanged ({len(resolved_pins)} pins)")
 PY
 then
+    restore
+    exit 1
+fi
+
+if ! bash scripts/check-package-artifacts.sh ${RESOLVE_ARGS[@]+"${RESOLVE_ARGS[@]}"}; then
     restore
     exit 1
 fi

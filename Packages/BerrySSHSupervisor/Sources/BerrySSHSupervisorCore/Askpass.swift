@@ -3,8 +3,9 @@
 /// and prints the answer.
 ///
 /// The connections that run through it sign in with a key held by an
-/// agent, so the only question it answers is whether to trust the server's
-/// host key. ssh accepts a fingerprint as the answer and compares it with
+/// agent, so the only question it answers itself is whether to trust the
+/// server's host key. Whether ssh may open another forward is for the app
+/// to say. ssh accepts a fingerprint as the answer and compares it with
 /// the key the server holds (`confirm()` in sshconnect.c of OpenSSH 10.6),
 /// so the answer is a fingerprint, never "yes": a pinned host is answered
 /// with the pin, and ssh refuses a server whose key does not match it. A host
@@ -13,10 +14,25 @@ public enum Askpass {
     public enum Reply: Equatable, Sendable {
         /// Printed on standard output, followed by a line break.
         case answer(String)
+        /// The app decides. Its yes is printed as "yes", and anything else
+        /// is a refusal: ssh takes an empty answer for a yes
+        /// (`ask_permission()` in readpass.c of OpenSSH 10.6p1).
+        case askApp
         /// Nothing is printed and the program exits with a failure, which
         /// ssh reads as a cancelled prompt.
         case refuse
     }
+
+    /// How ssh begins the question whether it may open a local forward it was
+    /// asked for on its control socket (`mux_master_process_open_fwd()` in
+    /// mux.c of OpenSSH 10.6p1). Its questions about anything else that can
+    /// be asked for there, such as a shell or a proxy, are refused.
+    public static let forwardQuestion = "Open local forward "
+
+    /// The app's answer to a question passed on to it: the number that came
+    /// before the question, and 1 for a yes or 0.
+    public static let answerLength = questionNumberLength + 1
+    public static let questionNumberLength = 8
 
     /// The reply to `prompt`, and the host and the key ssh showed when the
     /// prompt is the host key question about one of `hosts`. Each host's
@@ -32,8 +48,9 @@ public enum Askpass {
     /// fingerprint (observed with OpenSSH 10.6p1). Any other prompt, such as
     /// a passphrase or password prompt, is refused.
     public static func reply(
-        to prompt: String, hosts: [AskpassHost]
+        to prompt: String, hosts: [AskpassHost], asksAppAboutForwards: Bool = false
     ) -> (reply: Reply, presented: (alias: String, key: PresentedKey)?) {
+        if asksAppAboutForwards, prompt.hasPrefix(forwardQuestion) { return (.askApp, nil) }
         for host in hosts {
             if let presented = keyInQuestion(prompt, alias: host.alias) {
                 return (.answer(host.pin ?? "no"), (host.alias, presented))

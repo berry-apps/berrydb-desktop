@@ -2,8 +2,9 @@ import Darwin
 import Foundation
 import Synchronization
 
-/// Files written for one run of a client tool and removed once it exits:
-/// the keychain's root certificates and the connection's password.
+/// Files written for one run of a client tool, or one sign-in through a C
+/// library, and removed after it: root certificates, the connection's password
+/// and the settings of a SQL Server login.
 ///
 /// The caller removes a file once the tool that reads it exits. A crash or a
 /// forced quit while the tool runs skips that removal, so each new file is
@@ -12,15 +13,21 @@ import Synchronization
 /// created and held until the file is removed. The kernel drops the lock when
 /// the descriptor is closed or the process exits (flock(2)), so an unlocked
 /// file belongs to no running import of any app process.
-enum ToolRunFile {
+package enum ToolRunFile {
     /// The names one sort of file is written under, and how long a sweep
     /// keeps an unlocked one.
-    struct Kind: Equatable, Sendable {
+    package struct Kind: Equatable, Sendable {
         let namePrefix: String
         let nameSuffix: String
         /// An unlocked file younger than this survives a sweep. Zero removes
         /// every unlocked file.
         let staleAge: TimeInterval
+
+        package init(namePrefix: String, nameSuffix: String, staleAge: TimeInterval) {
+            self.namePrefix = namePrefix
+            self.nameSuffix = nameSuffix
+            self.staleAge = staleAge
+        }
     }
 
     /// Descriptors that hold the lock of each file this process is using,
@@ -39,7 +46,7 @@ enum ToolRunFile {
     /// Sweeps stale files of `kind` from `directory`, then creates a new
     /// file there holding `contents`, readable by its owner only, and keeps
     /// it locked until `remove(_:)`.
-    static func write(_ contents: Data, kind: Kind, in directory: URL) throws -> URL {
+    package static func write(_ contents: Data, kind: Kind, in directory: URL) throws -> URL {
         removeStale(kind: kind, in: directory)
         for _ in 0..<creationAttempts {
             if let url = try writeNew(contents, kind: kind, in: directory) { return url }
@@ -104,7 +111,7 @@ enum ToolRunFile {
 
     /// Removes a file a run is done with, then releases its lock. Removing
     /// first means no sweep can find the file unlocked in between.
-    static func remove(_ url: URL) {
+    package static func remove(_ url: URL) {
         try? FileManager.default.removeItem(at: url)
         let descriptor = heldLocks.withLock { $0.removeValue(forKey: url.path) }
         if let descriptor { close(descriptor) }
@@ -113,7 +120,7 @@ enum ToolRunFile {
     /// Removes the files of `kind` in `directory` that runs of this process
     /// still hold, for a process about to exit, which ends those runs
     /// without their own cleanup.
-    static func removeHeld(kind: Kind, in directory: URL) {
+    package static func removeHeld(kind: Kind, in directory: URL) {
         let held = heldLocks.withLock { Array($0.keys) }.map { URL(fileURLWithPath: $0) }
         for url in held where url.deletingLastPathComponent().path == directory.path && isName(url.lastPathComponent, of: kind) {
             remove(url)
@@ -125,7 +132,7 @@ enum ToolRunFile {
     /// Only regular files owned by this user, with a name `isName` accepts,
     /// directly inside `directory` are considered; symlinks are never
     /// followed. Errors are ignored: the next sweep tries again.
-    static func removeStale(kind: Kind, in directory: URL, olderThan minimumAge: TimeInterval? = nil, now: Date = Date()) {
+    package static func removeStale(kind: Kind, in directory: URL, olderThan minimumAge: TimeInterval? = nil, now: Date = Date()) {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
         for name in names where isName(name, of: kind) {
             removeIfStale(directory.appendingPathComponent(name).path, olderThan: minimumAge ?? kind.staleAge, now: now)

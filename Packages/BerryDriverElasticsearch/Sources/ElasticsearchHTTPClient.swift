@@ -218,7 +218,7 @@ struct ElasticsearchHTTPClient: Sendable {
     /// The other indexes that have `alias`.
     func indexes(withAlias alias: String) async throws -> [String] {
         do {
-            return try await send(request(method: "GET", path: "_alias/\(alias)"), .reads).keys.sorted()
+            return try await send(request(method: "GET", path: "_alias/\(Self.onePart(alias))"), .reads).keys.sorted()
         } catch DataSourceError.queryFailed(let message) where message.hasPrefix("HTTP 404") { return [] }
     }
 
@@ -285,7 +285,7 @@ struct ElasticsearchHTTPClient: Sendable {
     private static func onePart(_ index: String) throws -> String {
         guard !index.contains("/") else { throw DataSourceError.refused(.indexHasSlash(index)) }
         let first = index.prefix { $0 != "," }
-        guard !first.hasPrefix("_") || first == "_all", index != ".", index != ".." else {
+        guard !first.hasPrefix("_") || first == "_all", QueryRefusal.isOnePathPart(index) else {
             throw DataSourceError.refused(.noIndexName(index))
         }
         return index

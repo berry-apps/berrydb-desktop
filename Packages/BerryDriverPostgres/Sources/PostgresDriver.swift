@@ -24,7 +24,8 @@ public struct PostgresDriver: DatabaseDriver {
     public init() {}
 
     public func connect(_ config: ConnectionConfig) async throws -> any DriverConnection {
-        try await PostgresDriverConnection(config: config)
+        try config.checkTLSChoice()
+        return try await PostgresDriverConnection(config: config)
     }
 }
 
@@ -64,16 +65,15 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
         return PlanSteps(plan: "\(prefix) \(request.statement)", format: format, kind: request.kind)
     }
 
+    /// The hexadecimal form of `bytea`, which starts with a backslash
+    /// (https://www.postgresql.org/docs/current/datatype-binary.html#DATATYPE-BINARY-BYTEA-HEX-FORMAT),
+    /// written as `SQLQuoting.postgres` writes any text with one.
     public func blobLiteral(_ data: Data) -> String {
-        SQLQuoting.hex(data, prefix: "'\\x", suffix: "'")
+        SQLQuoting.hex(data, prefix: "E'\\\\x", suffix: "'")
     }
 
-    /// `'…'` with `'` doubled. With `standard_conforming_strings` on, the
-    /// default since PostgreSQL 9.1, a backslash in `'…'` is an ordinary
-    /// character
-    /// (https://www.postgresql.org/docs/current/runtime-config-compatible.html#GUC-STANDARD-CONFORMING-STRINGS).
     public func stringLiteral(_ s: String) -> String {
-        SQLQuoting.quoted(s, open: "'", close: "'")
+        SQLQuoting.postgres(s)
     }
 
     /// A `bit` column takes digits in a string and refuses a number
@@ -82,8 +82,8 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
         if case .int(let digits) = value { stringLiteral(String(digits)) } else { literal(value) }
     }
 
-    /// The same form as `stringLiteral`, which is already a plain quoted
-    /// string; a role's password takes it.
+    /// The same form as `stringLiteral`: the grammar has one token for
+    /// `'…'` and `E'…'`, so a role's password takes both.
     public func plainQuotedString(_ s: String) -> String {
         stringLiteral(s)
     }

@@ -46,9 +46,12 @@ struct SupervisorLifecycleTests {
         }
 
         func options(
-            ssh: String, agentSockets: Int = 1, askpass: SupervisorOptions.AskpassOptions? = nil
+            ssh: String, agentSockets: Int = 1, askpass: SupervisorOptions.AskpassOptions? = nil,
+            asksAppAboutForwards: Bool = false
         ) -> SupervisorOptions {
-            SupervisorOptions(sshPath: ssh, configPath: config, alias: "hop0", agentSockets: agentSockets, askpass: askpass)
+            SupervisorOptions(
+                sshPath: ssh, configPath: config, alias: "hop0", agentSockets: agentSockets, askpass: askpass,
+                asksAppAboutForwards: asksAppAboutForwards)
         }
 
         func waitForRecordedSSH() throws -> [String] {
@@ -312,6 +315,31 @@ struct SupervisorLifecycleTests {
         _ = try supervisor.waitForExit()
     }
 
+    /// The descriptor after the agent sockets is ssh's standard input, where
+    /// its askpass program finds the app.
+    @Test func sshIsStartedWithTheWayToTheApp() throws {
+        let sandbox = try Sandbox()
+        let (app, shared) = try socketPair()
+        defer { close(app) }
+        let agent = socket(AF_UNIX, SOCK_STREAM, 0)
+        let ssh = try sandbox.fakeSSH("echo question >&0; exec /bin/sleep 600")
+        let options = sandbox.options(ssh: ssh, asksAppAboutForwards: true)
+        let supervisor = try Running(
+            Self.binary.path, arguments: options.arguments, environment: Self.appEnvironment,
+            directory: sandbox.directory.path, sockets: 0, passing: [agent, shared])
+        close(agent)
+        close(shared)
+        let recorded = try sandbox.waitForRecordedSSH()
+        #expect(recorded.contains("SSH_ASKPASS_REQUIRE=force"))
+        #expect(recorded.contains("\(AskpassEnvironment.role)=\(AskpassEnvironment.roleValue)"))
+        #expect(recorded.contains("\(AskpassEnvironment.forwards)=1"))
+        var buffer = [UInt8](repeating: 0, count: 64)
+        let count = read(app, &buffer, buffer.count)
+        #expect(String(decoding: buffer.prefix(max(0, count)), as: UTF8.self) == "question\n")
+        supervisor.closeInput()
+        _ = try supervisor.waitForExit()
+    }
+
     /// The app killed outright: the supervisor's parent ends while its
     /// standard input is still open, here held by the test, so only the
     /// watch on the parent's exit can notice.
@@ -413,6 +441,56 @@ struct SupervisorLifecycleTests {
         return (process.terminationStatus, text)
     }
 
+    /// Two connected sockets that no child inherits, whose reads end after
+    /// ten seconds.
+    private func socketPair() throws -> (Int32, Int32) {
+        var ends: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        var limit = timeval(tv_sec: 10, tv_usec: 0)
+        for end in ends {
+            _ = fcntl(end, F_SETFD, FD_CLOEXEC)
+            setsockopt(end, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        }
+        return (ends[0], ends[1])
+    }
+
+    /// ssh takes an empty answer with status 0 for a yes, so every answer but
+    /// the app's yes ends the program with a failure. An answer that came too
+    /// late for the question before counts for neither side.
+    @Test(arguments: ["yes", "no", "gone", "late no, yes", "late yes, no"])
+    func asAskpassItSaysYesToAForwardOnlyForTheApp(answer: String) throws {
+        let question = "Open local forward ./f1:-2 -> 10.0.0.1:5432 on bastion?"
+        let (app, shared) = try socketPair()
+        let output = try Spawn.pipe()
+        let environment = [
+            AskpassEnvironment.role: AskpassEnvironment.roleValue, AskpassEnvironment.forwards: "1",
+        ]
+        let pid = try Spawn.start(
+            Self.binary.path, arguments: ["askpass", question], environment: environment,
+            stdin: .descriptor(shared), stdout: .descriptor(output.write), stderr: .devNull, newSession: false)
+        close(shared)
+        close(output.write)
+        var asked = [UInt8](repeating: 0, count: 12 + question.utf8.count)
+        #expect(recv(app, &asked, asked.count, MSG_WAITALL) == asked.count)
+        #expect(asked.prefix(4) == [0, 0, 0, UInt8(8 + question.utf8.count)])
+        #expect(asked.dropFirst(12).elementsEqual(question.utf8))
+        let number = Array(asked[4..<12])
+        let isYes = answer.hasSuffix("yes")
+        var reply: [UInt8] = []
+        if answer.hasPrefix("late") {
+            reply += number.map { ~$0 }
+            reply.append(isYes ? 0 : 1)
+        }
+        if answer != "gone" { reply += number + [isYes ? 1 : 0] }
+        #expect(write(app, reply, reply.count) == reply.count)
+        close(app)
+        let printed = FileHandle(fileDescriptor: output.read, closeOnDealloc: true).readDataToEndOfFile()
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+        #expect(String(decoding: printed, as: UTF8.self) == (isYes ? "yes\n" : ""))
+        #expect((status == 0) == isYes)
+    }
+
     static let presented = "SHA256:jwcUTA9m97/PENHTx2+U3sLGO5dA1wQ6JsadKMFsYz4"
     static let question = """
         The authenticity of host 'hop0 ([127.0.0.1]:22999)' can't be established.
@@ -448,6 +526,13 @@ struct SupervisorOptionsTests {
     func argumentsRoundTrip(askpass: SupervisorOptions.AskpassOptions?) {
         let options = SupervisorOptions(configPath: "/c", alias: "hop1", agentSockets: 2, askpass: askpass)
         #expect(SupervisorOptions(arguments: options.arguments) == options)
+    }
+
+    @Test func theQuestionAboutForwardsRoundTrips() {
+        let options = SupervisorOptions(configPath: "/c", alias: "hop0", askpass: nil, asksAppAboutForwards: true)
+        #expect(SupervisorOptions(arguments: options.arguments) == options)
+        let other = options.arguments.map { $0 == "ask" ? "yes" : $0 }
+        #expect(SupervisorOptions(arguments: other) == nil)
     }
 
     @Test func anythingElseIsRefused() {

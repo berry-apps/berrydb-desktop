@@ -72,7 +72,7 @@ public struct SSHUserAgent: Sendable, Equatable {
     /// Whether something listens on the socket and this process may connect
     /// to it, which a sandboxed one may not.
     public func isReachable() -> Bool {
-        guard let descriptor = try? connection() else { return false }
+        guard let descriptor = try? Self.connection(to: socketPath) else { return false }
         Darwin.close(descriptor)
         return true
     }
@@ -122,31 +122,17 @@ public struct SSHUserAgent: Sendable, Equatable {
 
     // MARK: - Socket
 
-    private func connection() throws -> Int32 {
+    /// A connection to the Unix domain socket at `socketPath` that does not
+    /// block. The caller closes it.
+    static func connection(to socketPath: String) throws -> Int32 {
         func unreachable(_ code: Int32) -> Problem {
             .unreachable(path: SystemSSHConfig.shown(socketPath), reason: String(cString: strerror(code)))
         }
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let path = Array(socketPath.utf8)
-        guard path.count < MemoryLayout.size(ofValue: address.sun_path), !path.contains(0) else {
-            throw unreachable(ENAMETOOLONG)
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path) }
-        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard descriptor >= 0 else { throw unreachable(errno) }
-        _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
-        var on: Int32 = 1
-        setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-        let connected = withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard connected == 0 else {
-            let code = errno
-            Darwin.close(descriptor)
-            throw unreachable(code)
+        let descriptor: Int32
+        do {
+            descriptor = try SSHLocalSocket.connect(to: socketPath)
+        } catch {
+            throw unreachable(error.code)
         }
         _ = fcntl(descriptor, F_SETFL, O_NONBLOCK)
         return descriptor
@@ -156,10 +142,22 @@ public struct SSHUserAgent: Sendable, Equatable {
         to request: [UInt8], limit: Duration, interrupt: Int32 = -1, patience: Duration? = nil,
         onWait: () -> Void = {}
     ) throws -> [UInt8] {
-        let descriptor = try connection()
+        let descriptor = try Self.connection(to: socketPath)
         defer { Darwin.close(descriptor) }
-        var unsent = SSHAgentFrames.frame(request)[...]
         var frames = SSHAgentFrames()
+        return try Self.answer(
+            on: descriptor, to: request, frames: &frames, limit: limit, interrupt: interrupt, patience: patience,
+            onWait: onWait)
+    }
+
+    /// Sends `request` and returns the first message `isAnswer` accepts.
+    /// `frames` holds what was read of the next one.
+    static func answer(
+        on descriptor: Int32, to request: [UInt8], frames: inout SSHAgentFrames, limit: Duration,
+        interrupt: Int32 = -1, patience: Duration? = nil, onWait: () -> Void = {},
+        isAnswer: ([UInt8]) -> Bool = { _ in true }
+    ) throws -> [UInt8] {
+        var unsent = SSHAgentFrames.frame(request)[...]
         var buffer = [UInt8](repeating: 0, count: 4096)
         var patience = patience
         let start = ContinuousClock.now
@@ -197,7 +195,9 @@ public struct SSHUserAgent: Sendable, Equatable {
             guard count > 0 else { throw Problem.malformed }
             frames.append(Array(buffer[0..<count]))
             do {
-                if let message = try frames.next() { return message }
+                while let message = try frames.next() {
+                    if isAnswer(message) { return message }
+                }
             } catch {
                 throw Problem.malformed
             }
@@ -249,8 +249,11 @@ struct SSHAgentKey: Sendable {
 
     /// The signature blob over `data`, checked: an agent that ignores the
     /// flags signs with SHA-1 (draft-ietf-sshm-ssh-agent leaves an unknown
-    /// flag to the agent), and such a signature is not passed on.
-    func signature(of data: [UInt8], flags: UInt32, algorithm: String, interrupt: Int32) throws -> [UInt8] {
+    /// flag to the agent), and such a signature is not passed on. `onWait`
+    /// runs once when the signature takes longer than `patience`.
+    func signature(
+        of data: [UInt8], flags: UInt32, algorithm: String, interrupt: Int32, onWait: () -> Void = {}
+    ) throws -> [UInt8] {
         let blob = [UInt8](key.publicKey.wireBlob)
         var waited = false
         defer { if waited { progress?(.waitingForAgentEnded) } }
@@ -259,12 +262,36 @@ struct SSHAgentKey: Sendable {
         ) {
             waited = true
             progress?(.waitingForAgent)
+            onWait()
         }
         var reader = AgentReader(signature)
         guard reader.name() == algorithm, SSHHostKeySignature.isValid(signature, of: data, by: blob) else {
             throw SSHUserAgent.Problem.malformed
         }
         return signature
+    }
+
+    /// The error of a sign-in that got no signature. A server that is asked
+    /// again does not mend it, so it is not inside `SSHUnreachable`: a
+    /// connection that comes back by itself does not ask the agent, and with
+    /// it the person, again and again.
+    func error(for problem: SSHUserAgent.Problem) -> DriverError {
+        .connectionFailed(
+            "SSH: no signature with the key \(key.comment) (\(key.fingerprint)): \(problem.localizedDescription)")
+    }
+}
+
+/// Names of what needed the person at a sign-in, kept while the app runs.
+typealias SSHPersonNeeded = NIOLockedValueBox<Set<String>>
+
+extension SSHPersonNeeded {
+    /// The first of `names` that needs the person, who is not there. With
+    /// one there the names are forgotten: this sign-in tells anew.
+    func first(of names: [String], isAttended: Bool) -> String? {
+        withLockedValue { known in
+            if isAttended { known.subtract(names) }
+            return names.first { known.contains($0) }
+        }
     }
 }
 
@@ -274,7 +301,7 @@ struct SSHAgentKey: Sendable {
 /// app runs: work without a window opens a tunnel of its own each time.
 final class SSHAgentQuestions: Sendable {
     /// The fingerprints of the keys whose agent waited for the person.
-    typealias Asked = NIOLockedValueBox<Set<String>>
+    typealias Asked = SSHPersonNeeded
     private static let everyone = Asked([])
     private let asked: Asked
 
@@ -286,9 +313,7 @@ final class SSHAgentQuestions: Sendable {
 
     /// Throws where `request` would need the person again.
     func begin(_ request: SSHSignInRequest, for ssh: SSHConfig) throws {
-        let keys = Self.keys(of: ssh)
-        guard request.isAutomatic else { return asked.withLockedValue { $0.subtract(keys) } }
-        guard asked.withLockedValue({ !$0.isDisjoint(with: keys) }) else { return }
+        guard asked.first(of: Self.keys(of: ssh), isAttended: !request.isAutomatic) != nil else { return }
         throw DriverError.connectionFailed(
             "SSH: the SSH agent waited for you at the last sign-in, so BerryDB does not ask it by itself")
     }
@@ -305,8 +330,8 @@ final class SSHAgentQuestions: Sendable {
     }
 }
 
-/// What the system ssh signs in to a server with: a public key, and who
-/// signs for it.
+/// A key to sign in to a server with: its public half, and who signs for
+/// it.
 struct SSHIdentity: Sendable {
     enum Signer: Sendable {
         /// A key read from its file. It signs in this process.
@@ -330,6 +355,45 @@ struct SSHIdentity: Sendable {
         switch signer {
         case .file(let key): key.publicKeyBlob
         case .agent(let key): [UInt8](key.key.publicKey.wireBlob)
+        }
+    }
+
+    /// What a sign-in request names and carries (RFC 4252 section 7), where
+    /// `algorithm` is the one of the signature: with a certificate, both are
+    /// the certificate's (PROTOCOL.certkeys of OpenSSH 10.0p1).
+    func signInAlgorithm(_ algorithm: String) -> String {
+        certificate == nil ? algorithm : algorithm + SSHCertificate.suffix
+    }
+
+    var signInKey: [UInt8] { certificate?.blob ?? publicKeyBlob }
+
+    /// The signature blob over `data`. It can wait for the person.
+    func signature(
+        of data: [UInt8], flags: UInt32, algorithm: String, interrupt: Int32, onWait: () -> Void = {}
+    ) throws -> [UInt8] {
+        switch signer {
+        case .file(let key):
+            return try SSHAgentSigner.signature(of: data, with: key, flags: flags)
+        case .agent(let key):
+            return try key.signature(
+                of: data, flags: flags, algorithm: algorithm, interrupt: interrupt, onWait: onWait)
+        }
+    }
+
+    /// The algorithm of the signature where this process writes the request
+    /// itself. RSA signs with SHA-512, never with the SHA-1 of `ssh-rsa`
+    /// (RFC 8332 section 3).
+    var ownAlgorithm: String { keyType == "ssh-rsa" ? "rsa-sha2-512" : keyType }
+
+    /// The signature blob with `ownAlgorithm`. The error is one to show.
+    func ownSignature(of data: [UInt8], interrupt: Int32, onWait: () -> Void) throws -> [UInt8] {
+        let flags = keyType == "ssh-rsa" ? SSHAgentSigner.rsaSHA512 : 0
+        do {
+            return try signature(
+                of: data, flags: flags, algorithm: ownAlgorithm, interrupt: interrupt, onWait: onWait)
+        } catch {
+            if case .agent(let key) = signer { throw key.error(for: error as? SSHUserAgent.Problem ?? .malformed) }
+            throw DriverError.connectionFailed("SSH: \(SSHKeyError.malformed.userMessage)")
         }
     }
 

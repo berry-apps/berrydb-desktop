@@ -46,22 +46,25 @@ actor SQLServerRuntime {
         // it. `dbsetlogintime` is process-global (applies to every
         // dbopen() from here on), so one call at init time is enough.
         _ = dbsetlogintime(15)
+        // FreeTDS puts these over the login record (`tds_fix_login` in
+        // FreeTDS 1.6.6 `src/tds/config.c`). A protocol version below 7.1 has
+        // no encryption at all, and the other two name another server.
+        for name in ["TDSVER", "TDSHOST", "TDSPORT"] { unsetenv(name) }
         initialized = true
     }
 
     /// Returns a `SQLServerHandle` (not a raw `OpaquePointer`, which isn't
     /// `Sendable` and can't cross this actor boundary) wrapping the newly
-    /// opened `DBPROCESS`.
-    func open(host: String, port: Int, username: String, password: String, appName: String) throws -> SQLServerHandle {
+    /// opened `DBPROCESS`. `directory` is where the files of the sign-in are
+    /// kept while it lasts.
+    func open(
+        _ target: SQLServerTarget, username: String, password: String, appName: String,
+        directory: URL = FileManager.default.temporaryDirectory
+    ) throws -> SQLServerHandle {
         try prepare()
         let login = try Self.makeLogin(username: username, password: password, appName: appName)
         defer { dbloginfree(login) }
-
-        SQLServerErrorBox.shared.clearLogin()
-        guard let dbproc = dbopen(login, "\(host):\(port)") else {
-            let message = SQLServerErrorBox.shared.takeLogin() ?? "Could not connect to \(host):\(port)"
-            throw DriverError.connectionFailed(message)
-        }
+        let dbproc = try signIn(to: target, with: login, filesIn: directory)
         SQLServerErrorBox.shared.register(dbproc: dbproc)
         // For a report of garbled text. The client charset is named as set on
         // the login: the Homebrew libsybdb does not export `dbgetcharset`,
@@ -72,9 +75,36 @@ actor SQLServerRuntime {
         return SQLServerHandle(dbproc: dbproc)
     }
 
-    /// A login record with everything `dbopen` needs; the caller frees it
-    /// with `dbloginfree`. `setCharset` is the shim's wrapper, replaced only
-    /// by a test.
+    /// The settings file is one for the process. It is set, read by `dbopen`
+    /// and taken away again without a suspension, so on this actor no other
+    /// sign-in can see it.
+    private func signIn(
+        to target: SQLServerTarget, with login: OpaquePointer, filesIn directory: URL
+    ) throws -> OpaquePointer {
+        let trustRoots = try target.writeTrustRoots(in: directory)
+        defer { if let trustRoots { KeychainTrustRoots.removeFile(trustRoots) } }
+        let settings = Data(try target.settings(trustRootsPath: trustRoots?.path).utf8)
+        let file = try ToolRunFile.write(settings, kind: SQLServerTarget.fileKind, in: directory)
+        defer { ToolRunFile.remove(file) }
+        cfreetds_dbsetifile(file.path)
+        defer { cfreetds_dbsetifile(nil) }
+
+        var failure: SQLServerErrorBox.LoginFailure?
+        for level in target.encryptionLevels {
+            guard cfreetds_dbsetlencryption(login, level) == SUCCEED else {
+                throw DriverError.connectionFailed("FreeTDS could not set the encryption level \(level)")
+            }
+            SQLServerErrorBox.shared.clearLogin()
+            if let dbproc = dbopen(login, SQLServerTarget.section) { return dbproc }
+            failure = SQLServerErrorBox.shared.takeLogin()
+            guard SQLServerTarget.goesOn(after: failure) else { break }
+        }
+        throw DriverError.connectionFailed(target.message(for: failure))
+    }
+
+    /// A login record with everything `dbopen` needs but the server and the
+    /// encryption level; the caller frees it with `dbloginfree`. `setCharset`
+    /// is the shim's wrapper, replaced only by a test.
     static func makeLogin(
         username: String, password: String, appName: String,
         setCharset: (OpaquePointer, String) -> RETCODE = { cfreetds_dbsetlcharset($0, $1) }
@@ -101,6 +131,12 @@ actor SQLServerRuntime {
         guard setCharset(login, clientCharset) == SUCCEED else {
             dbloginfree(login)
             throw DriverError.connectionFailed("FreeTDS could not set the client charset to \(clientCharset)")
+        }
+        // The protocol of SQL Server 2008 and later. Without it the version
+        // FreeTDS was built with counts, and one below 7.1 cannot encrypt.
+        guard dbsetlversion(login, BYTE(DBVERSION_73)) == SUCCEED else {
+            dbloginfree(login)
+            throw DriverError.connectionFailed("FreeTDS could not set the protocol version")
         }
         return login
     }
@@ -131,6 +167,19 @@ final class SQLServerErrorBox: @unchecked Sendable {
         var message: Message?
         /// The server refused something, and `message` says what.
         var isServerError = false
+        /// See `LoginFailure`.
+        var code: Int32 = 0
+        var isConsequence = false
+    }
+
+    /// Why a login failed.
+    struct LoginFailure: Equatable {
+        let text: String
+        /// The number of an error of the library (`sybdb.h`), zero for one of
+        /// the server.
+        var code: Int32 = 0
+        /// `text` only says that the login failed.
+        var isUnexplained = false
     }
 
     private var login = Slot()
@@ -167,10 +216,11 @@ final class SQLServerErrorBox: @unchecked Sendable {
         lock.withLock { login = Slot() }
     }
 
-    func takeLogin() -> String? {
+    func takeLogin() -> LoginFailure? {
         lock.withLock {
             defer { login = Slot() }
-            return login.message?.text
+            let slot = login
+            return slot.message.map { LoginFailure(text: $0.text, code: slot.code, isUnexplained: slot.isConsequence) }
         }
     }
 
@@ -230,10 +280,10 @@ final class SQLServerErrorBox: @unchecked Sendable {
     /// failed" after a login the server refused with a reason of its own.
     /// `isConsequence` marks a text that only says that an earlier error
     /// ended the login or the connection.
-    func recordLibrary(dbproc: OpaquePointer?, message: String, isConsequence: Bool) {
+    func recordLibrary(dbproc: OpaquePointer?, message: String, code: Int32 = 0, isConsequence: Bool) {
         record(dbproc) { slot in
             guard !slot.isServerError, !isConsequence || slot.message == nil else { return }
-            slot.message = Message(text: message)
+            slot = Slot(message: Message(text: message), code: code, isConsequence: isConsequence)
         }
     }
 
@@ -277,8 +327,8 @@ final class SQLServerErrorBox: @unchecked Sendable {
 /// Registered once via `dberrhandle` — must be a plain top-level `let`
 /// closure capturing no context (C function pointer, not a Swift closure
 /// with state). INT_CANCEL makes DB-Library abandon the operation and return
-/// to the caller. It is the right answer to a timeout as well when that is
-/// the bound on the login, or a query timeout the user set in freetds.conf.
+/// to the caller. It is the right answer to a timeout as well, which is the
+/// bound on the login: no settings file with a query timeout is read.
 /// INT_CANCEL then closes the connection (`tds_goodread` in FreeTDS 1.6.5
 /// `src/tds/net.c`), INT_CONTINUE and INT_TIMEOUT wait on. For anything but a
 /// timeout those two end the process, as INT_EXIT always does
@@ -294,7 +344,7 @@ let sqlServerErrorHandler: EHANDLEFUNC = { dbproc, severity, dberr, oserr, dberr
     if dberr == SYBETIME, SQLServerHandle.interrupts(dbproc) { return INT_TIMEOUT }
     let message = dberrstr.map { String(cString: $0) } ?? "Unknown FreeTDS error (severity \(severity), dberr \(dberr))"
     SQLServerErrorBox.shared.recordLibrary(
-        dbproc: dbproc, message: message, isConsequence: dberr == SYBEFCON || dberr == SYBEDDNE
+        dbproc: dbproc, message: message, code: dberr, isConsequence: dberr == SYBEFCON || dberr == SYBEDDNE
     )
     return INT_CANCEL
 }

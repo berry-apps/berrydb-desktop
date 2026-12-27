@@ -109,7 +109,7 @@ struct SSHReconnectWorkspaceTests {
         var reopens = 0
         var forgets = 0
         var asked: [any Error] = []
-        var failure: DriverError?
+        var failure: (any Error)?
         var loss = SessionLoss()
 
         func watch(_ tunnel: SSHTunnel) -> TunnelWatch {
@@ -197,7 +197,7 @@ struct SSHReconnectWorkspaceTests {
         let server = try await LoopbackSSHServer.start()
         let tunnel = try await openTunnel(to: server, knownHosts: knownHosts.store)
         let calls = Calls()
-        calls.failure = .connectionFailed("The database is starting up")
+        calls.failure = DriverError.connectionFailed("The database is starting up")
         let watch = calls.watch(tunnel)
         await server.dropConnections()
         try await wait(for: watch, hasFailed)
@@ -210,6 +210,34 @@ struct SSHReconnectWorkspaceTests {
         await server.close()
     }
 
+    /// Nobody may be there when the tunnel comes back by itself.
+    @Test func aQuestionAboutTheServerIsAskedOnceThePersonTries() async throws {
+        let knownHosts = TemporaryKnownHosts()
+        defer { knownHosts.remove() }
+        let server = try await LoopbackSSHServer.start()
+        let tunnel = try await openTunnel(to: server, knownHosts: knownHosts.store)
+        let calls = Calls()
+        let question = try ServerQuestionPictures.question()
+        calls.failure = question
+        let watch = calls.watch(tunnel)
+        await server.dropConnections()
+        try await wait(for: watch, hasFailed)
+        #expect(watch.state == .failed(question.refusal))
+        #expect(calls.asked.isEmpty)
+
+        watch.tryNow()
+        try await until { await MainActor.run { calls.asked.count == 1 } }
+        #expect(calls.asked.first as? ServerQuestion == question)
+        #expect(watch.state == .failed(question.refusal))
+        // The answer is what the next try goes on with.
+        calls.failure = nil
+        watch.tryNow()
+        try await wait(for: watch) { $0 == .connected }
+        watch.end()
+        await tunnel.close()
+        await server.close()
+    }
+
     /// The tunnel can be back before the database is.
     @Test func aDatabaseThatDoesNotAnswerIsTriedAgainByHand() async throws {
         let knownHosts = TemporaryKnownHosts()
@@ -217,7 +245,7 @@ struct SSHReconnectWorkspaceTests {
         let server = try await LoopbackSSHServer.start()
         let tunnel = try await openTunnel(to: server, knownHosts: knownHosts.store)
         let calls = Calls()
-        calls.failure = .connectionFailed("The database is starting up")
+        calls.failure = DriverError.connectionFailed("The database is starting up")
         let watch = calls.watch(tunnel)
         await server.dropConnections()
         try await wait(for: watch, hasFailed)
@@ -797,6 +825,12 @@ struct SSHReconnectWorkspaceTests {
 
         await vm.connect(profile: profile)
         let question = try #require(vm.hostKeyQuestion)
+        // While the key cannot be saved, the question stays with the reason.
+        try Data([0xFF, 0xFE]).write(to: knownHosts.url)
+        #expect(vm.admitHostKey(question) == nil)
+        #expect(vm.hostKeyQuestion == question)
+        #expect(vm.hostKeyProblem?.contains(knownHosts.url.path) == true)
+        knownHosts.remove()
         await vm.connect(profile: try #require(vm.admitHostKey(question)))
         #expect(vm.session != nil)
         #expect(vm.hostKeyQuestion == nil)

@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import Testing
 @testable import BerryCore
@@ -60,6 +61,74 @@ struct CLIInvocationTests {
                 ? SSHConfig(host: "bastion.example", username: "ops", password: "ssh-pass", keyPassphrase: "key-pass")
                 : nil
         )
+    }
+
+    /// psql is given the one certificate as its only root. The file is one of
+    /// those removed after the run.
+    @Test("A server known by its own certificate is checked by the client tools too")
+    func knownServer() throws {
+        let ca = try TestCertificateAuthority()
+        defer { ca.remove() }
+        let certificate = try TestCertificateAuthority.chain(ca.caPath)[0]
+        let known = TrustedCertificate(certificate: certificate, authority: certificate, name: nil)
+        let config = postgres(password: nil).recognised(as: .trusted([known]))
+
+        let invocation = try SQLCLIImporter.invocation(
+            for: .psql, fileURL: file, config: config, mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:],
+            systemTrustRoots: noRoots, passwordFile: { _ in throw UnexpectedExport() })
+        defer { invocation.removeTemporaryFiles() }
+
+        #expect(invocation.environment["PGSSLMODE"] == "verify-ca")
+        let roots = try #require(invocation.environment["PGSSLROOTCERT"])
+        #expect(invocation.temporaryFiles.map(\.path) == [roots])
+        #expect(try ServerTrust.certificates(inPEMFile: roots) == [certificate])
+    }
+
+    @Test("The file with the certificate goes when the tool is not started")
+    func knownServerWithoutARun() throws {
+        let ca = try TestCertificateAuthority()
+        defer { ca.remove() }
+        let certificate = try TestCertificateAuthority.chain(ca.caPath)[0]
+        let known = TrustedCertificate(certificate: certificate, authority: certificate, name: nil)
+        let config = postgres(password: "secret").recognised(as: .trusted([known]))
+        func files() throws -> Set<String> {
+            Set(try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path))
+        }
+        var written: Set<String> = []
+        let before = try files()
+
+        #expect(throws: UnexpectedExport.self) {
+            try SQLCLIImporter.invocation(
+                for: .psql, fileURL: file, config: config, mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:],
+                systemTrustRoots: noRoots,
+                passwordFile: { _ in
+                    // Other tests write files of their own meanwhile.
+                    let folder = FileManager.default.temporaryDirectory
+                    written = try files().subtracting(before).filter { name in
+                        (try? ServerTrust.certificates(inPEMFile: folder.appendingPathComponent(name).path)) == [certificate]
+                    }
+                    throw UnexpectedExport()
+                })
+        }
+
+        #expect(written.count == 1)
+        #expect(try files().isDisjoint(with: written))
+    }
+
+    @Test("A certificate only BerryDB can check stops a client tool before it runs")
+    func knownServerWithoutARoot() throws {
+        let ca = try TestCertificateAuthority()
+        defer { ca.remove() }
+        let leaf = try ca.issue("leaf", subjectAltName: "DNS:db.internal.example")
+        let certificate = try TestCertificateAuthority.chain(leaf.certPath)[0]
+        let known = TrustedCertificate(certificate: certificate, authority: nil, name: "db.internal.example")
+        let config = postgres(password: nil).recognised(as: .trusted([known]))
+
+        #expect(throws: DriverError.self) {
+            try SQLCLIImporter.invocation(
+                for: .psql, fileURL: file, config: config, mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:],
+                systemTrustRoots: noRoots, passwordFile: { _ in throw UnexpectedExport() })
+        }
     }
 
     /// TLS options of a mysql invocation: everything from --ssl or
@@ -203,6 +272,7 @@ struct CLIInvocationTests {
         [(false, nil), (true, nil), (false, "/certs/ca.pem"), (true, "/certs/ca.pem")] as [(Bool, String?)]
     )
     func oracleSSLMode(mode: (TLSMode, String), endpoint: (tunneled: Bool, caCertPath: String?)) throws {
+        if mode.0 == .verifyCA && endpoint.caCertPath == nil { return }
         let tunneled = endpoint.tunneled
         let invocation = try SQLCLIImporter.invocation(
             for: .mysql, fileURL: file, config: mysql(tlsMode: mode.0, caCertPath: endpoint.caCertPath, tunneled: tunneled),
@@ -224,10 +294,10 @@ struct CLIInvocationTests {
         #expect(invocation.temporaryFiles == [passwords.url])
     }
 
-    @Test("Oracle mysql in a verifying mode without a CA file checks against the keychain's roots", arguments: [TLSMode.verifyCA, .verifyFull], [false, true])
-    func oracleVerifyWithSystemRoots(mode: TLSMode, tunneled: Bool) throws {
+    @Test("Oracle mysql under verify-full without a CA file checks against the keychain's roots", arguments: [false, true])
+    func oracleVerifyWithSystemRoots(tunneled: Bool) throws {
         let invocation = try SQLCLIImporter.invocation(
-            for: .mysql, fileURL: file, config: mysql(tlsMode: mode, tunneled: tunneled),
+            for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyFull, tunneled: tunneled),
             mysqlClient: .oracle,
             tunnelLocalPort: tunneled ? 61_242 : nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }, passwordFile: passwords.write
         )
@@ -343,7 +413,7 @@ struct CLIInvocationTests {
     func mysqlUnknownClientThrows(mode: TLSMode) {
         #expect(throws: MySQLClientTLSError.unrecognizedClient) {
             try SQLCLIImporter.invocation(
-                for: .mysql, fileURL: file, config: mysql(tlsMode: mode),
+                for: .mysql, fileURL: file, config: mysql(tlsMode: mode, caCertPath: "/certs/ca.pem"),
                 mysqlClient: nil,
                 tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
             )
@@ -414,14 +484,6 @@ struct CLIInvocationTests {
             tunnelLocalPort: tunneled ? 61_248 : nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
         #expect(tlsArguments(custom.arguments) == ["--ssl", "--ssl-verify-server-cert", "--ssl-ca=/certs/ca.pem"])
-
-        let system = try SQLCLIImporter.invocation(
-            for: .mysql, fileURL: file, config: mysql(tlsMode: .verifyCA, tunneled: tunneled),
-            mysqlClient: .mariaDB,
-            tunnelLocalPort: tunneled ? 61_249 : nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }, passwordFile: passwords.write
-        )
-        #expect(tlsArguments(system.arguments) == ["--ssl", "--ssl-verify-server-cert", "--ssl-ca=\(rootsFile.path)"])
-        #expect(system.temporaryFiles == [rootsFile, passwords.url])
     }
 
     @Test("MariaDB's client under verify-full checks the certificate and the host name")
@@ -522,7 +584,7 @@ struct CLIInvocationTests {
             for: .sqlite3, fileURL: file, config: config,
             mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
         )
-        #expect(invocation.arguments == ["-bail", "/tmp/target.db"])
+        #expect(invocation.arguments == ["-bail", "-safe", "/tmp/target.db"])
     }
 
     @Test("Passwords and SSH secrets travel in no argument", arguments: [CLIExecutable.psql, .pg_restore])
@@ -569,15 +631,22 @@ struct CLIInvocationTests {
         #expect(invocation.environment["PGSSLROOTCERT"] == "/certs/ca.pem")
     }
 
-    @Test("verify-ca without a custom CA stays verify-ca against the keychain's roots")
-    func verifyCAWithSystemRoots() throws {
-        let invocation = try SQLCLIImporter.invocation(
-            for: .psql, fileURL: file, config: postgres(tlsMode: .verifyCA),
-            mysqlClient: nil, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: { rootsFile }, passwordFile: passwords.write
-        )
-        #expect(invocation.environment["PGSSLMODE"] == "verify-ca")
-        #expect(invocation.environment["PGSSLROOTCERT"] == rootsFile.path)
-        #expect(invocation.temporaryFiles == [rootsFile, passwords.url])
+    @Test(
+        "No tool runs under verify-ca without a CA file or under an unknown mode, and no file is written",
+        arguments: [CLIExecutable.psql, .pg_restore, .mysql], [false, true]
+    )
+    func refusedTLSChoices(executable: CLIExecutable, isUnknown: Bool) {
+        let mode: TLSMode = isUnknown ? .verifyFull : .verifyCA
+        var config = executable == .mysql ? mysql(tlsMode: mode) : postgres(tlsMode: mode)
+        config.hasUnknownTLSMode = isUnknown
+        let refused = config
+        #expect(throws: DriverError.self) {
+            try SQLCLIImporter.invocation(
+                for: executable, fileURL: file, config: refused,
+                mysqlClient: .oracle, tunnelLocalPort: nil, inheritedEnvironment: [:], systemTrustRoots: noRoots, passwordFile: passwords.write
+            )
+        }
+        #expect(passwords.texts.isEmpty)
     }
 
     @Test("verify-full without a custom CA verifies against the keychain's roots", arguments: [CLIExecutable.psql, .pg_restore])

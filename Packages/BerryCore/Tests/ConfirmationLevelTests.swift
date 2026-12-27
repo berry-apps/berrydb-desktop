@@ -177,14 +177,34 @@ struct ConfirmationLevelTests {
         #expect(prompter.prompts.first?.batchRepeats == [2])
     }
 
-    @Test func aClientToolAsksLikeAScript() async {
+    /// Another program runs the script, which is asked about unless the
+    /// person chose never to be asked and the whole file was read. The sheet
+    /// for archives has only pg_restore, which asks like a script.
+    @Test func aClientThatRunsAScriptIsAskedAbout() {
         let file = URL(filePath: "/dev/null")
-        let run = ExternalToolRun(plan: ExternalToolPlan(executable: .psql, executableURL: file, fileURL: file), estimate: nil)
-        func level(_ policy: ProtectionPolicy) -> DangerLevel { ProtectionGate.level(for: run, policy: policy, target: Self.target) }
-        #expect(level(Self.policy(nil)) == .safe)
-        #expect(level(Self.policy(.never)) == .safe)
-        #expect(level(Self.policy(.destructive)) == .confirm(.externalTool(tool: "psql", destructive: false)))
-        #expect(level(Self.policy(.everyWrite)) == .confirm(.externalTool(tool: "psql", destructive: false)))
+        func level(_ tool: CLIExecutable, _ policy: ProtectionPolicy, read found: Set<WriteEffect>? = []) -> DangerLevel {
+            let plan = ExternalToolPlan(executable: tool, executableURL: file, fileURL: file)
+            let run = ExternalToolRun(plan: plan, estimate: nil, alwaysAsked: found)
+            return ProtectionGate.level(for: run, policy: policy, target: Self.target)
+        }
+        for tool in [CLIExecutable.psql, .mysql, .sqlite3] {
+            let asked = DangerLevel.confirm(.externalTool(tool: tool.binaryName, destructive: false))
+            #expect(level(tool, Self.policy(nil)) == asked)
+            #expect(level(tool, Self.policy(.never)) == .safe)
+            #expect(level(tool, Self.policy(.never), read: nil) == asked)
+            #expect(level(tool, Self.policy(.never), read: [.sessionControl]) == .confirm(.terminateSession))
+            #expect(level(tool, Self.policy(.never), read: [.accountDrop])
+                == .typedConfirm(objectName: "appdb", reason: .dropAccount))
+            // Production and a connection that needs its owner stay strict.
+            #expect(level(tool, Self.policy(.never, label: .production))
+                == .typedConfirm(objectName: "appdb", reason: .externalToolOnProduction(tool: tool.binaryName, destructive: false)))
+            let owned = ProtectionPolicy(ConnectionProtection(confirmation: .never, asksForOwner: true), softDeletionConfirms: false)
+            #expect(level(tool, owned) == asked)
+            #expect(level(tool, Self.policy(.destructive)) == asked)
+            #expect(level(tool, Self.policy(.everyWrite)) == asked)
+        }
+        #expect(level(.pg_restore, Self.policy(nil)) == .safe)
+        #expect(level(.pg_restore, Self.policy(.destructive)) == .confirm(.externalTool(tool: "pg_restore", destructive: false)))
     }
 
     // MARK: Order of the levels

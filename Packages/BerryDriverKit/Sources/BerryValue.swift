@@ -69,6 +69,16 @@ extension BerryValue {
         return BinaryText.text(binary)
     }
 
+    /// The size of the text or the bytes the value holds, 0 for one that is
+    /// no larger than any other. For keeping count of what a read has taken.
+    public var heldBytes: Int {
+        switch self {
+        case .decimal(let text), .text(let text), .json(let text): text.utf8.count
+        case .bytes(let data), .unknown(let data, _): data.count
+        case .null, .bool, .int, .double, .date, .timestamp, .uuid: 0
+        }
+    }
+
     /// The bytes behind a value that `fullText` writes in hexadecimal.
     public var binary: Data? {
         switch self {

@@ -95,7 +95,11 @@ struct CommandPaletteView: View {
                 Text(aiMessage).font(.callout).multilineTextAlignment(.center)
             } else if !query.isEmpty {
                 Button(action: askAI) {
-                    Label("\(L("Ask AI")): \u{201C}\(query)\u{201D}", systemImage: "sparkles")
+                    Label {
+                        Text(verbatim: "\(L("Ask AI")): \u{201C}\(query)\u{201D}")
+                    } icon: {
+                        Image(systemName: "sparkles").accessibilityHidden(true)
+                    }
                 }
                 .buttonStyle(.plain)
                 Text(L("No matching commands — press Return to ask AI"))

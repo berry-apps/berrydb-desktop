@@ -1426,6 +1426,23 @@ public final class BerryStore: Sendable {
                 """)
         }
         migrator.registerMigration("v242-schema-baseline", migrate: createSchemaBaseline)
+        migrator.registerMigration("v243-connection-seal") { db in
+            // Empty until the app, which has the key, seals the rows.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "addressSeal", .blob)
+                t.add(column: "protectionSeal", .blob)
+            }
+            try db.alter(table: "ai_connection_setting") { t in t.add(column: "seal", .blob) }
+        }
+        migrator.registerMigration("v244-known-server") { db in
+            try db.alter(table: "connection_profile") { t in
+                // NULL marks a row whose TLS mode may be the default of its
+                // time: `ConnectionProfile.recognition`.
+                t.add(column: "tlsIsChosen", .boolean)
+                t.add(column: "tlsKnownServer", .text)
+                t.add(column: "tlsIsAskedFor", .boolean)
+            }
+        }
         return migrator
     }
 
@@ -1685,25 +1702,63 @@ public final class BerryStore: Sendable {
         }
     }
 
- /// Delete a profile — the caller MUST also delete the Keychain item.
-    /// The key must be the UUID itself: GRDB stores UUID as a 16-byte blob,
-    /// so a uuidString key would never match.
+    /// Remembers what the server of a connection was recognised as while it
+    /// connected as `opened`. Only the columns about that are written, since
+    /// the connection can have been edited meanwhile; one that now leads to
+    /// another server, or has a TLS mode chosen by hand, is left alone.
     ///
-    /// The profile's MCP access rows go with it by cascade, without an MCP
-    /// key rotation. A copy of those rows restored into the file, together
-    /// with the profile row, could verify again; that is acceptable because
-    /// the profile's secrets are deleted from the Keychain with it, so the
-    /// helper has no credential to use for it, and a connection that needs
-    /// none is one the same-user process can open without BerryDB.
-    ///
-    /// The profile's schema graph, statistics and name embeddings are deleted
-    /// in the same transaction; none of them is tied to the profile row by a
-    /// foreign key, so they would otherwise stay behind as orphans.
-    public func deleteProfile(id: UUID) throws {
-        _ = try write { db in
-            try Self.deleteSchemaGraphRows(db, profileID: id)
-            try ConnectionProfile.deleteOne(db, key: id)
+    /// The fields are sealed. The address, whose key is `sealKey`, and the
+    /// access rows of the connection are sealed again where they verified
+    /// before, with what they said then. `key` is asked for the present access
+    /// key only when there are such rows; when it throws, nothing is written,
+    /// since the rows would stop to verify.
+    /// - Returns: whether anything was written.
+    @discardableResult
+    public func remember(
+        _ server: KnownServer, for opened: ConnectionProfile, sealKey: SymmetricKey?, key: () throws -> SymmetricKey?
+    ) throws -> Bool {
+        let ofProfile = Column("profileID") == opened.id
+        let isSealed = try read { db in
+            try !MCPProjectProfileRecord.filter(ofProfile && Column("integrityTag") != nil).isEmpty(db)
         }
+        let sealingKey = isSealed ? try key() : nil
+        return try write { db in
+            guard let before = try ConnectionProfile.fetchOne(db, key: opened.id),
+                  before.recognition != nil, before.recognition != .known(server), before.hasServer(of: opened)
+            else { return false }
+            var after = before
+            after.remember(server)
+            let rows = try MCPProjectProfileRecord.filter(ofProfile).fetchAll(db)
+            for row in rows {
+                guard let sealingKey, let tag = Self.renewedTag(of: row, among: rows, from: before, to: after, key: sealingKey) else { continue }
+                try MCPProjectProfileRecord
+                    .filter(ofProfile && Column("projectID") == row.projectID)
+                    .updateAll(db, Column("integrityTag").set(to: tag))
+            }
+            try Self.renewAddressSeal(db, from: before, to: after, key: sealKey)
+            try after.updateChanges(db, from: before)
+            return true
+        }
+    }
+
+    /// The tag of `row` for the connection as it is in `after`; nil for a row
+    /// that did not verify with `before`, whose tag stays as it is.
+    private static func renewedTag(
+        of row: MCPProjectProfileRecord, among rows: [MCPProjectProfileRecord], from before: ConnectionProfile,
+        to after: ConnectionProfile, key: SymmetricKey
+    ) -> Data? {
+        guard rows.count(where: { $0.projectID == row.projectID }) == 1,
+              let columns = try? JSONDecoder().decode([String].self, from: Data(row.redactedColumnsJSON.utf8))
+        else { return nil }
+        let access = MCPProfileAccess(
+            profileID: row.profileID, liveRead: row.liveRead, redactedColumns: columns,
+            liveReadUntil: row.liveReadUntil, sharesTexts: row.sharesTexts)
+        guard let verified = try? MCPAccessIntegrity.verifiedProfilePayload(
+            tag: row.integrityTag, projectID: row.projectID, access: access, profile: before, key: key
+        ), let payload = try? MCPAccessIntegrity.profilePayload(
+            projectID: row.projectID, access: access, profile: after, production: verified.production
+        ) else { return nil }
+        return MCPAccessIntegrity.tag(payload, key: key)
     }
 
     // MARK: - MCP projects
@@ -1977,11 +2032,12 @@ public final class BerryStore: Sendable {
             let verified = try Self.verifiedProfileRows(projectID: id, rows: rows, key: key, now: now, db: db)
             return MCPVerifiedProject(
                 project: project,
-                liveReadProfileIDs: project.isEnabled ? verified.live : [],
+                liveReadProfileIDs: project.isEnabled ? Set(verified.live.keys) : [],
                 rejectedLiveReadProfileIDs: verified.rejected,
                 productionSealedProfileIDs: project.isEnabled ? verified.production : [],
                 expiredLiveReadProfileIDs: project.isEnabled ? verified.expired : [],
-                sharedTextProfileIDs: project.isEnabled ? verified.sharingTexts : []
+                sharedTextProfileIDs: project.isEnabled ? verified.sharingTexts : [],
+                checkedProfiles: project.isEnabled ? verified.live : [:]
             )
         }
     }
@@ -2035,7 +2091,7 @@ public final class BerryStore: Sendable {
 
             let rows = try MCPProjectProfileRecord.filter(Column("projectID") == id).fetchAll(db)
             let verified = try Self.verifiedProfileRows(projectID: id, rows: rows, key: key, now: Date(), db: db)
-            let sealed = verified.live.union(verified.expired)
+            let sealed = verified.expired.union(verified.live.keys)
             // The expiry column is writable by any process of the same user,
             // so an expiry on a row that does not verify is dropped with its
             // `liveRead`: a draft built from this copy is sealed on save.
@@ -2051,7 +2107,8 @@ public final class BerryStore: Sendable {
     }
 
     /// Rows whose own decoded fields produce a tag that verifies under
-    /// `key`, split into those with `liveRead` on (`live`) and those that
+    /// `key`, split into those with `liveRead` on (`live`, with the connection
+    /// each was verified with) and those that
     /// claim `liveRead` but fail verification or share a duplicated profile
     /// ID (`rejected`); `production` is the part of `live` sealed under the
     /// production label, or before the label was covered (see
@@ -2070,12 +2127,15 @@ public final class BerryStore: Sendable {
     /// rejected.
     private static func verifiedProfileRows(
         projectID: UUID, rows: [MCPProjectProfileRecord], key: SymmetricKey, now: Date, db: Database
-    ) throws -> (live: Set<UUID>, rejected: Set<UUID>, production: Set<UUID>, expired: Set<UUID>, sharingTexts: Set<UUID>) {
+    ) throws -> (
+        live: [UUID: ConnectionProfile], rejected: Set<UUID>, production: Set<UUID>, expired: Set<UUID>,
+        sharingTexts: Set<UUID>
+    ) {
         var occurrences: [UUID: Int] = [:]
         for row in rows { occurrences[row.profileID, default: 0] += 1 }
 
         let decoder = JSONDecoder()
-        var live = Set<UUID>()
+        var live: [UUID: ConnectionProfile] = [:]
         var rejected = Set<UUID>()
         var production = Set<UUID>()
         var expired = Set<UUID>()
@@ -2095,7 +2155,7 @@ public final class BerryStore: Sendable {
                 expired.insert(row.profileID)
                 continue
             }
-            live.insert(row.profileID)
+            live[row.profileID] = verified.profile
             if verified.production { production.insert(row.profileID) }
         }
         return (live, rejected, production, expired, sharingTexts)
@@ -2130,7 +2190,7 @@ public final class BerryStore: Sendable {
     /// row's own decoded fields with the endpoint of its profile as stored
     /// now, and whether they seal the production label (see
     /// `MCPAccessIntegrity.verifiedProfilePayload`), with the expiry those
-    /// bytes cover; nil when the row does not verify. The expiry is the
+    /// bytes cover and that profile; nil when the row does not verify. The expiry is the
     /// stored one floored to whole seconds, as sealed: comparing the stored
     /// column instead would let a fraction written next to a valid tag
     /// extend the grant. A duplicated profile ID, or a profile that is missing or
@@ -2139,7 +2199,7 @@ public final class BerryStore: Sendable {
     private static func profileRowVerification(
         _ row: MCPProjectProfileRecord, isDuplicated: Bool, projectID: UUID, key: SymmetricKey,
         decoder: JSONDecoder, db: Database
-    ) throws -> (payload: Data, production: Bool, liveReadUntil: Date?)? {
+    ) throws -> (payload: Data, production: Bool, liveReadUntil: Date?, profile: ConnectionProfile)? {
         guard !isDuplicated else { return nil }
         let redactedColumns = try decoder.decode([String].self, from: Data(row.redactedColumnsJSON.utf8))
         guard let profile = try? ConnectionProfile.fetchOne(db, key: row.profileID) else { return nil }
@@ -2150,7 +2210,7 @@ public final class BerryStore: Sendable {
         guard let verified = try MCPAccessIntegrity.verifiedProfilePayload(
             tag: row.integrityTag, projectID: projectID, access: access, profile: profile, key: key
         ) else { return nil }
-        return (verified.payload, verified.production, access.liveReadUntil)
+        return (verified.payload, verified.production, access.liveReadUntil, profile)
     }
 
     private static func makeMCPProject(record: MCPProjectRecord, db: Database) throws -> MCPProject {
@@ -2434,20 +2494,16 @@ public final class BerryStore: Sendable {
         }
     }
 
-    /// Snippets visible from a connection: the profile's own plus all global
-    /// (profileID IS NULL) ones, newest first. Pass nil for global-only.
+    /// Snippets visible from a connection: the profile's own, all global
+    /// (profileID IS NULL) ones and those of connections that are not in the
+    /// store any more, newest first. Pass nil for all but the first.
     public func savedQueries(profileID: UUID?) throws -> [SavedQuery] {
         try read { db in
-            if let profileID {
-                return try SavedQuery
-                    .filter(Column("profileID") == profileID || Column("profileID") == nil)
-                    .order(Column("folder").asc, Column("updatedAt").desc)
-                    .fetchAll(db)
-            }
-            return try SavedQuery
-                .filter(Column("profileID") == nil)
-                .order(Column("folder").asc, Column("updatedAt").desc)
-                .fetchAll(db)
+            try SavedQuery.fetchAll(db, sql: """
+                SELECT * FROM saved_query
+                WHERE profileID IS NULL OR profileID = ? OR profileID NOT IN (SELECT id FROM connection_profile)
+                ORDER BY folder ASC, updatedAt DESC
+                """, arguments: [profileID])
         }
     }
 
@@ -2714,24 +2770,8 @@ public final class BerryStore: Sendable {
         try read { db in try AIThreadRecord.fetchOne(db, key: id) }
     }
 
-    /// Deletes the thread and everything scoped to it — messages and their
-    /// embeddings. No FK cascade (the embeddings live in a vec0 virtual
-    /// table, which doesn't support foreign keys), so this deletes explicitly
-    /// in dependency order, same as the old backend's delete_ai_thread.
     public func deleteAIThread(id: UUID) throws {
-        try write { db in
-            try db.execute(
-                sql: "DELETE FROM ai_pending_interaction WHERE threadID = ?",
-                arguments: [id]
-            )
-            try db.execute(
-                sql: "DELETE FROM ai_pending_report_draft WHERE threadID = ?",
-                arguments: [id]
-            )
-            try db.execute(sql: "DELETE FROM ai_message_embedding WHERE messageKey LIKE ?", arguments: ["\(id.uuidString)#%"])
-            try db.execute(sql: "DELETE FROM ai_message WHERE threadID = ?", arguments: [id])
-            _ = try AIThreadRecord.deleteOne(db, key: id)
-        }
+        try write { db in try Self.deleteAIThreads(db, ids: [id]) }
     }
 
     public func appendAIMessage(_ message: AIMessageRecord) throws {
@@ -2812,6 +2852,16 @@ public final class BerryStore: Sendable {
         }
     }
 
+    /// Drops the rolling summary, so that the next one is made from the
+    /// messages themselves.
+    public func dropAISummaryAsync(threadID: UUID) async throws {
+        _ = try await write { db in
+            try AIThreadRecord.filter(key: threadID).updateAll(
+                db, Column("summary").set(to: nil), Column("summaryThroughSeq").set(to: nil)
+            )
+        }
+    }
+
     public func aiMessagesAsync(threadID: UUID) async throws -> [AIMessageRecord] {
         try await read { db in
             try AIMessageRecord
@@ -2821,7 +2871,7 @@ public final class BerryStore: Sendable {
         }
     }
 
-    /// The most recent `limit` non-interaction messages, oldest first — bounded
+    /// The most recent `limit` messages for the cloud, oldest first — bounded
     /// at the SQL level so a long-lived thread's full history is never fetched
     /// just to read its tail (used by `AISession.buildContext`, which needs
     /// only a fixed-size recent window regardless of thread length). Not a
@@ -2832,7 +2882,7 @@ public final class BerryStore: Sendable {
         try await read { db in
             let rows = try AIMessageRecord
                 .filter(Column("threadID") == threadID)
-                .filter(Column("toolCalls") == nil || Column("toolCalls") != "local:interaction")
+                .filter(AIMessageRecord.forCloud)
                 .order(Column("seq").desc)
                 .limit(limit)
                 .fetchAll(db)
@@ -2840,7 +2890,7 @@ public final class BerryStore: Sendable {
         }
     }
 
-    /// Non-interaction messages strictly after `sinceSeq`, oldest first —
+    /// Messages for the cloud strictly after `sinceSeq`, oldest first —
     /// bounded at the SQL level to just the unsummarized tail instead of the
     /// whole thread (used by `AISession.buildContext` once a rolling-summary
     /// cursor exists, so a long-lived thread's already-folded prefix is never
@@ -2849,7 +2899,7 @@ public final class BerryStore: Sendable {
         try await read { db in
             try AIMessageRecord
                 .filter(Column("threadID") == threadID && Column("seq") > sinceSeq)
-                .filter(Column("toolCalls") == nil || Column("toolCalls") != "local:interaction")
+                .filter(AIMessageRecord.forCloud)
                 .order(Column("seq").asc)
                 .fetchAll(db)
         }
@@ -2904,23 +2954,22 @@ public final class BerryStore: Sendable {
     }
 
     /// Branch-aware replacement for `aiRecentMessagesAsync` — the last
-    /// `limit` non-interaction messages on the ACTIVE path, oldest first.
+    /// `limit` messages for the cloud on the ACTIVE path, oldest first.
     public func activeAIRecentMessagesAsync(threadID: UUID, limit: Int) async throws -> [AIMessageRecord] {
         try await read { db in
             guard let thread = try AIThreadRecord.fetchOne(db, key: threadID) else { return [] }
             let path = try walkActivePath(db: db, threadID: threadID, leafID: thread.activeLeafMessageID)
-            let nonInteraction = path.filter { $0.toolCalls != "local:interaction" }
-            return Array(nonInteraction.suffix(limit))
+            return Array(path.filter(\.isForCloud).suffix(limit))
         }
     }
 
     /// Branch-aware replacement for `aiMessagesAsync(threadID:sinceSeq:)` —
-    /// non-interaction messages strictly after `sinceSeq`, ACTIVE path only.
+    /// messages for the cloud strictly after `sinceSeq`, ACTIVE path only.
     public func activeAIMessagesAsync(threadID: UUID, sinceSeq: Int) async throws -> [AIMessageRecord] {
         try await read { db in
             guard let thread = try AIThreadRecord.fetchOne(db, key: threadID) else { return [] }
             let path = try walkActivePath(db: db, threadID: threadID, leafID: thread.activeLeafMessageID)
-            return path.filter { $0.seq > sinceSeq && $0.toolCalls != "local:interaction" }
+            return path.filter { $0.seq > sinceSeq && $0.isForCloud }
         }
     }
 

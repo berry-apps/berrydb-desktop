@@ -212,7 +212,7 @@ private func accountDeletionOtherErrorMessage(_ error: APIError) -> String {
         }
     case "plan_required", "unauthorized":
         L("Sign in again to delete this account.")
-    case "transport", "badResponse":
+    case "transport", "badResponse", ServiceRequestError.noAddress.rawValue, ServiceRequestError.redirected.rawValue:
         licenseErrorMessage(error.code)
     default:
         L("The request failed. Try again later.")

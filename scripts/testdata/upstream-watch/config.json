@@ -80,7 +80,7 @@
       "cve_records": {
         "repo": "openssl/release-metadata",
         "path": "secjson",
-        "product": "OpenSSL"
+        "products": ["OpenSSL", "OpenSSL Library"]
       },
       "why": "Shipped in the app as the Homebrew bottle FreeTDS links. OpenSSL publishes no GitHub advisories: its CVE records are in openssl/release-metadata, whose secjson changes deploy the vulnerabilities page of openssl-library.org. A Low severity issue is fixed in public and recorded there before the release that carries the fix, per the OpenSSL security policy."
     },

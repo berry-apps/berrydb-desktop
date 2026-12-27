@@ -31,11 +31,16 @@ public struct SSHSecretNeeded: Error, LocalizedError, Sendable, Hashable, Identi
     /// The server as it is looked up. `shownServer` is the one to show.
     public internal(set) var server: String
     var message: String
-    /// Whether the server had refused a key first, which was only tried
-    /// because of its name (`SSHConfig.isUsualKey`).
+    /// Whether the server had refused a key first. Without a wrong password
+    /// that is one only tried because of its name (`SSHConfig.isUsualKey`).
     public internal(set) var followsKey = false
     /// Set where a password is saved, but not for this server.
     public internal(set) var withheldPassword: WithheldPassword?
+
+    static func missingPassword(server: String) -> SSHSecretNeeded {
+        SSHSecretNeeded(
+            kind: .password, wasWrong: false, server: server, message: "SSH: missing password or private key")
+    }
 
     public var id: Self { self }
     public var errorDescription: String? { DriverError.connectionFailed(message).errorDescription }
@@ -83,9 +88,19 @@ public struct SSHSecretNeeded: Error, LocalizedError, Sendable, Hashable, Identi
     public static func address(username: String, host: String, port: Int) -> String { "\(username)@\(host):\(port)" }
 }
 
-/// What the person typed for one sign-in. It does not print the secrets.
+/// What the person gives to one sign-in: the passwords and passphrases they
+/// typed, and the way to put more questions to them. It does not print the
+/// secrets, and never holds an answer to a question of the server, which
+/// counts once.
 public struct SSHTypedSecrets: Sendable, CustomStringConvertible, CustomReflectable {
     private var secrets: [SSHSecretNeeded.Place: String] = [:]
+
+    /// Puts what a server asks during the sign-in to the person. Without it
+    /// nobody is there, and a server that asks cannot be signed in to.
+    public var ask: SSHServerAsker?
+    /// Runs once every server of the route has let the person in, so no
+    /// question follows. What comes then is the database's.
+    public var signedIn: (@Sendable () -> Void)?
 
     public init() {}
 

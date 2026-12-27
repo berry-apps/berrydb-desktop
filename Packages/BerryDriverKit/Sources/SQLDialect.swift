@@ -36,7 +36,7 @@ public protocol SQLDialect: Sendable {
     var limitBlockers: Set<String> { get }
     /// Boolean literal — SQLite/MySQL/SQL Server use 1/0, Postgres TRUE/FALSE.
     func boolLiteral(_ value: Bool) -> String
-    /// Blob literal — X'..' for SQLite/MySQL, '\x..' for Postgres.
+    /// Blob literal — X'..' for SQLite/MySQL, E'\\x..' for Postgres.
     func blobLiteral(_ data: Data) -> String
     /// String literal that the server reads back as `s`, for `literal(_:)`
     /// and the user-management statements. A requirement, not only an

@@ -20,7 +20,10 @@ public final class QdrantQueryTabState: Identifiable {
     public let buffer = DataSourceResultBuffer()
 
     /// Canonical query text (the Qdrant JSON DSL). Source of truth for `run()`.
-    public var rawJSON: String
+    public var rawJSON: String {
+        didSet { textChanged() }
+    }
+    var proposalPlace = ProposalPlace()
     public var mode: Mode = .form
 
     // Form fields (read queries only — writes live in JSON mode).
@@ -79,13 +82,14 @@ public final class QdrantQueryTabState: Identifiable {
         // (a bare scroll), matching how a new SQL/Mongo tab is immediately usable.
         if rawJSON.isEmpty {
             self.rawJSON = collection.isEmpty
-                ? "{\n  \"collection\": \"\"\n}"
+                ? Self.blankText
                 : QdrantQueryScript.json(for: .scroll(collection: collection, filter: nil))
         } else {
             self.rawJSON = rawJSON
         }
         syncJSONToForm()
         markSaved()
+        proposalPlace = ProposalPlace()
     }
 
     // MARK: - Unsaved text
@@ -104,6 +108,16 @@ public final class QdrantQueryTabState: Identifiable {
     }
 
     // MARK: - Form ⇄ JSON sync
+
+    /// What a new tab of no collection starts with.
+    static let blankText = "{\n  \"collection\": \"\"\n}"
+
+    /// The user's choice of a surface, which takes over what the other has.
+    func switchMode(to new: Mode) {
+        guard new != mode else { return }
+        if new == .json { syncFormToJSON() } else { syncJSONToForm() }
+        mode = new
+    }
 
     /// Rebuild `rawJSON` from the form fields (Form → JSON). Called as the user
     /// edits the form so switching to JSON shows the equivalent query.

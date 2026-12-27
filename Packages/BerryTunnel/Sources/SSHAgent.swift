@@ -427,14 +427,11 @@ final class SSHAgentSession {
     }
 
     private func signed(_ data: [UInt8], flags: UInt32, algorithm: String) -> [UInt8]? {
-        switch hop.identity.signer {
-        case .file(let key):
-            return try? SSHAgentSigner.signature(of: data, with: key, flags: flags)
-        case .agent(let key):
-            return hop.outcome.recording {
-                try key.signature(of: data, flags: flags, algorithm: algorithm, interrupt: interrupt)
-            }
+        let sign = { [identity = hop.identity, interrupt] in
+            try identity.signature(of: data, flags: flags, algorithm: algorithm, interrupt: interrupt)
         }
+        guard hop.identity.isInAgent else { return try? sign() }
+        return hop.outcome.recording(sign)
     }
 
     /// The method of `data` when it is the `SSH_MSG_USERAUTH_REQUEST` ssh
@@ -455,14 +452,11 @@ final class SSHAgentSession {
     private func userauthMethod(
         of data: [UInt8], algorithm: String, bound: (hostKey: [UInt8], session: [UInt8])
     ) -> String? {
-        let certificate = hop.identity.certificate
-        let signInAlgorithm = certificate == nil ? algorithm : algorithm + SSHCertificate.suffix
-        let signInKey = certificate?.blob ?? keyBlob
         var reader = AgentReader(data)
         guard reader.string() == bound.session, reader.byte() == 50,
               reader.string() == Array(hop.username.utf8), reader.name() == "ssh-connection",
               let method = reader.name(), reader.byte() == 1,
-              reader.name() == signInAlgorithm, reader.string() == signInKey
+              reader.name() == hop.identity.signInAlgorithm(algorithm), reader.string() == hop.identity.signInKey
         else { return nil }
         switch method {
         case "publickey":
@@ -479,7 +473,9 @@ final class SSHAgentSession {
 // MARK: - Peer check
 
 /// The process at the other end of an agent connection must be Apple's
-/// ssh, in the process group of the ssh processes of this connection.
+/// ssh, in the process group of the ssh processes of this connection. The
+/// same is asked of whoever listens at ssh's control socket and at the
+/// sockets of its forwards, before anything is sent there.
 ///
 /// The peer is identified by its audit token (`LOCAL_PEERTOKEN` at level
 /// `SOL_LOCAL`, <sys/un.h>), the same way `RelayPeerCheck` of
@@ -529,22 +525,42 @@ struct SSHAgentPeerCheck: @unchecked Sendable {
         SSHAgentPeerCheck(requirement: requirement, processGroup: processGroup)
     }
 
-    func admits(_ descriptor: Int32) -> Bool {
+    enum Peer { case admitted, foreign, ended }
+
+    func admits(_ descriptor: Int32) -> Bool { peer(of: descriptor) == .admitted }
+
+    static let ended = DriverError.connectionFailed("SSH: the connection to the server has ended")
+
+    /// Throws where ssh does not answer at `descriptor`, a connection to one
+    /// of its sockets.
+    func requireSSH(at descriptor: Int32) throws {
+        switch peer(of: descriptor) {
+        case .admitted: return
+        case .ended: throw Self.ended
+        case .foreign:
+            throw DriverError.connectionFailed(
+                "SSH: another program answers in place of ssh, so nothing was sent to it. Disconnect and connect again")
+        }
+    }
+
+    /// Who is at the other end. `ended` is a process that is gone, which can
+    /// happen between the connect and the check.
+    func peer(of descriptor: Int32) -> Peer {
         var token = audit_token_t()
         var length = socklen_t(MemoryLayout<audit_token_t>.size)
-        guard processGroup > 1,
-              getsockopt(descriptor, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0,
-              Int(length) == MemoryLayout<audit_token_t>.size
-        else { return false }
+        guard getsockopt(descriptor, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0 else {
+            return errno == ENOTCONN ? .ended : .foreign
+        }
         let pid = audit_token_to_pid(token)
-        guard pid > 0, getpgid(pid) == processGroup else { return false }
+        guard processGroup > 1, Int(length) == MemoryLayout<audit_token_t>.size, pid > 0 else { return .foreign }
+        let group = getpgid(pid)
+        guard group == processGroup else { return group < 0 && errno == ESRCH ? .ended : .foreign }
         let tokenData = withUnsafeBytes(of: &token) { Data($0) }
         let attributes = [kSecGuestAttributeAudit: tokenData] as CFDictionary
         var code: SecCode?
-        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess, let code else {
-            return false
-        }
-        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+        if SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess, let code,
+           SecCodeCheckValidity(code, [], requirement) == errSecSuccess { return .admitted }
+        return getpgid(pid) < 0 && errno == ESRCH ? .ended : .foreign
     }
 }
 

@@ -78,21 +78,21 @@ release:
 # feed whose signature does not verify with SU_PUBLIC_ED_KEY), then check the
 # live feed. prepare and the signing script need only the standard library and
 # run with python3 -I; PYTHON, the venv from deploy/README.md, runs publish
-# only, so boto3 is not on the path while the key is in use. Only the two
-# public values the signing and checking scripts need are read from
-# deploy/.env, render does not load that file and prepare takes only
-# DOWNLOAD_BASE_URL from it, so the R2 credentials stay out of every stage but
-# publish here too; the environment wins over the file, as in
-# upload-release.py.
+# only, so boto3 is not on the path while the key is in use. The public values
+# come from deploy/release-values.txt, and render and prepare read no
+# credential from deploy/.env, so the R2 credentials stay out of every stage
+# but publish here too. SU_PUBLIC_ED_KEY in the environment wins over the file
+# in this target only, and SU_FEED_URL with it: the release that changes the
+# key needs both (deploy/README.md, "Rotate the EdDSA key"), and the key of
+# the file is then the second one the checks accept. REMOVED names releases taken out of the
+# published history on purpose ("The history and the live feed").
 PYTHON ?= python3
-env_value = $(shell sed -n 's/^$(1)=//p' deploy/.env 2>/dev/null | tail -1)
-SU_PUBLIC_ED_KEY ?= $(call env_value,SU_PUBLIC_ED_KEY)
-SU_FEED_URL ?= $(call env_value,SU_FEED_URL)
+with_values = scripts/release-values.sh exec $(if $(SU_PUBLIC_ED_KEY),env SU_PUBLIC_ED_KEY="$(SU_PUBLIC_ED_KEY)" SU_PREVIOUS_PUBLIC_ED_KEY="$$(scripts/release-values.sh get SU_PUBLIC_ED_KEY)" $(if $(SU_FEED_URL),SU_FEED_URL="$(SU_FEED_URL)"))
 upload:
-	python3 -I deploy/upload-release.py prepare
-	SU_PUBLIC_ED_KEY="$(SU_PUBLIC_ED_KEY)" sh scripts/sign-appcast.sh dist/appcast
-	$(PYTHON) deploy/upload-release.py publish
-	SU_PUBLIC_ED_KEY="$(SU_PUBLIC_ED_KEY)" sh scripts/verify-live-appcast.sh "$(SU_FEED_URL)" dist/appcast/appcast.xml
+	$(with_values) python3 -I deploy/upload-release.py prepare $(foreach version,$(REMOVED),--removed $(version))
+	$(with_values) sh scripts/sign-appcast.sh dist/appcast
+	$(with_values) $(PYTHON) deploy/upload-release.py publish
+	$(with_values) sh -c 'scripts/verify-live-appcast.sh "$$SU_FEED_URL" dist/appcast/appcast.xml'
 
 # Guard the app-size + zero-runtime-deps targets: fail if the
 # release .app exceeds 200 MB or links a non-system runtime.

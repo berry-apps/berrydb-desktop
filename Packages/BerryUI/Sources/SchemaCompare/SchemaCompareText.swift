@@ -87,9 +87,9 @@ enum SchemaCompareText {
             return L("The connection to “\(name)” was lost, so the comparison was stopped. \(reason)")
         }
         let text = L("The schema of “\(name)” could not be read. \(reason)")
-        // A comparison asks for no password, and uses the SSH connection that
-        // a window has open.
-        guard failure.error is SSHSecretNeeded else { return text }
+        // A comparison asks for no password or code, and uses the SSH
+        // connection that a window has open.
+        guard failure.error is SSHSecretNeeded || failure.error is SSHQuestionError else { return text }
         return text + "\n" + L("Open this connection in a window and keep it open, then compare again.")
     }
 

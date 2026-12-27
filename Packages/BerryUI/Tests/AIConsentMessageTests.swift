@@ -92,7 +92,7 @@ struct AIConsentMessageTests {
     /// `get_artifact`, `load_skill` and the tools of other servers.
     @Test(arguments: [
         "the conversation so far", "database type and version", "titles of your tabs",
-        "recently did with tabs, sessions and CSV imports, with the file name, the table and the number of rows",
+        "recently did with tabs, sessions and CSV imports, with the file name, the table, the number of rows and how each ended",
         "saved artifacts with their results", "skills you installed", "MCP servers you turned on",
     ])
     func namesWhatTheOtherToolsReturn(_ part: String) {

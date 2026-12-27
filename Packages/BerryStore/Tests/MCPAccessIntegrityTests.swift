@@ -418,9 +418,10 @@ struct MCPAccessIntegrityTests {
         )
     }
 
-    private func sealedLiveEndpointProfile() throws -> (BerryStore, ConnectionProfile, MCPProject) {
+    private func sealedLiveEndpointProfile(tlsMode: String = "require") throws -> (BerryStore, ConnectionProfile, MCPProject) {
         let store = try BerryStore(path: ":memory:")
-        let profile = Self.endpointProfile()
+        var profile = Self.endpointProfile()
+        profile.tlsMode = tlsMode
         try store.save(profile)
         let project = MCPProject(name: "P", isEnabled: true, profiles: [
             MCPProfileAccess(profileID: profile.id, liveRead: true),
@@ -438,6 +439,9 @@ struct MCPAccessIntegrityTests {
         "username = 'admin'",
         "database = 'other'",
         "tlsMode = 'disable'",
+        "tlsIsChosen = 1",
+        "tlsIsAskedFor = 1",
+        "tlsKnownServer = '{\"withoutTLS\":{}}'",
         "tlsCACertPath = '/tmp/ca.pem'",
         "tlsClientCertPath = '/tmp/client.pem'",
         "tlsClientKeyPath = '/tmp/client.key'",
@@ -470,6 +474,38 @@ struct MCPAccessIntegrityTests {
         #expect(verified.rejectedLiveReadProfileIDs == [profile.id])
         let editing = try #require(try store.mcpProjectForEditing(id: project.id, key: key))
         #expect(editing.profiles.first?.liveRead == false)
+    }
+
+    /// The app writes these fields itself after a connection was opened, so
+    /// what the user granted goes on, and nothing else is granted by it.
+    @Test func rememberingTheServerKeepsLiveRead() throws {
+        let (store, profile, project) = try sealedLiveEndpointProfile(tlsMode: "prefer")
+
+        #expect(try store.remember(.verified, for: profile, sealKey: nil, key: { key }))
+
+        #expect(try store.connectionProfile(id: profile.id)?.recognition == .known(.verified))
+        #expect(try store.verifiedMCPProject(id: project.id, key: key)?.liveReadProfileIDs == [profile.id])
+        // The same once more writes nothing and needs no key.
+        #expect(try !store.remember(.verified, for: profile, sealKey: nil, key: { nil }))
+    }
+
+    @Test func withoutTheAnswerOfTheKeychainNothingIsRemembered() throws {
+        struct Refused: Error {}
+        let (store, profile, project) = try sealedLiveEndpointProfile(tlsMode: "prefer")
+
+        #expect(throws: Refused.self) { try store.remember(.verified, for: profile, sealKey: nil, key: { throw Refused() }) }
+
+        #expect(try store.connectionProfile(id: profile.id)?.recognition == .earlier)
+        #expect(try store.verifiedMCPProject(id: project.id, key: key)?.liveReadProfileIDs == [profile.id])
+    }
+
+    @Test func rememberingTheServerSealsNoChangedRow() throws {
+        let (store, profile, project) = try sealedLiveEndpointProfile(tlsMode: "prefer")
+        try store.executeForTesting("UPDATE connection_profile SET username = 'admin' WHERE id = ?", arguments: [profile.id])
+
+        #expect(try store.remember(.verified, for: profile, sealKey: nil, key: { key }))
+
+        #expect(try store.verifiedMCPProject(id: project.id, key: key)?.liveReadProfileIDs.isEmpty == true)
     }
 
     @Test(arguments: [

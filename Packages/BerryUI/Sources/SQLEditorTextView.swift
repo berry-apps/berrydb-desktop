@@ -48,6 +48,8 @@ struct SQLEditorTextView: NSViewRepresentable {
     var onDidFocus: (() -> Void)?
     /// One-shot: an edit made for the user, which one Undo takes back.
     var pendingEdit: Binding<PendingEdit?>?
+    /// What one Undo brings back after `text` was replaced from outside.
+    var textBefore: String?
     var highlight: @MainActor (NSTextStorage) -> Void = { SQLSyntaxHighlighter.highlight($0) }
     var showsLineNumbers = true
     var settings = EditorSettings.shared
@@ -121,6 +123,7 @@ struct SQLEditorTextView: NSViewRepresentable {
             coordinator.highlight(textView)
             // Its steps name places in the text that was replaced.
             coordinator.undoManager.removeAllActions()
+            if let textBefore, !isAnotherDocument { textView.offerUndo(to: textBefore) }
         }
         if isAnotherDocument {
             coordinator.takeOver(self)
@@ -685,6 +688,17 @@ final class RunnableTextView: NSTextView {
         replaceCharacters(in: range, with: new)
         didChangeText()
         setSelectedRange(NSRange(location: caret, length: 0))
+    }
+
+    /// One step of undo from the whole text to `earlier`, which it took the
+    /// place of. There must be no other steps.
+    func offerUndo(to earlier: String) {
+        let shown = NSRange(location: 0, length: (string as NSString).length)
+        let end = (earlier as NSString).length
+        undoManager?.registerUndo(withTarget: self) { view in
+            MainActor.assumeIsolated { view.replace(shown, with: earlier, caret: end) }
+        }
+        undoManager?.setActionName(L("Replace"))
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

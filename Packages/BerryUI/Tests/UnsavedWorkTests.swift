@@ -790,6 +790,86 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
+    private func english() throws -> Bundle {
+        try #require(berryModuleBundle.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:)))
+    }
+
+    /// The question says what goes and what stays, with what is unsaved or
+    /// open in the window, and its default button keeps the connection.
+    @Test func theQuestionBeforeDeletingSaysWhatGoesAndWhatStays() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop"), store = try #require(fixture.workspace.store)
+            try await fixture.connect(shop)
+            let document = try fixture.newEditor(typing: "SELECT 1;")
+            let session = try #require(fixture.workspace.session)
+            #expect(await fixture.workspace.transaction.begin(session: session))
+            try store.record(QueryHistoryEntry(profileID: shop.id, sql: "SELECT 1", startedAt: Date(), durationMS: 1, status: "ok"))
+            try store.saveSavedQuery(SavedQuery(profileID: shop.id, name: "Orders", sql: "SELECT 2"))
+            let asked = listening(to: fixture.workspace)
+
+            fixture.workspace.confirmingDeletion(of: shop)
+
+            let work = try #require(asked.works.first)
+            #expect(work.items.contains(.text(of: document.title)) && work.items.contains(.openTransaction))
+            let contents = try #require(work.contents)
+            #expect(contents.statements > 0 && contents.savedQueries == 1)
+            let alert = UnsavedWorkAlert.make(for: work, bundle: try english())
+            let lines = alert.informativeText.components(separatedBy: "\n")
+            #expect(alert.messageText == "Delete the connection “shop”?")
+            #expect(lines.contains("• Settings, saved passwords and MCP access"))
+            #expect(lines.contains("• Statements in the history: \(contents.statements)"))
+            #expect(!alert.informativeText.contains("Saved plans"), "nothing is said about what there is none of")
+            #expect(lines.contains("Saved queries stay, in folders with the name of the connection, and can be used from every connection: 1"))
+            #expect(lines.contains("• Open transaction, to be rolled back"))
+            #expect(alert.buttons.map(\.title) == ["Delete", "Cancel"])
+            #expect(alert.buttons.map(\.keyEquivalent) == ["", "\r"])
+        }
+    }
+
+    @Test func theQuestionNamesEveryKindWhenNothingCouldBeCounted() throws {
+        let work = UnsavedWork(step: .deletingConnection("shop"), items: [], contents: nil)
+        let text = UnsavedWorkAlert.make(for: work, bundle: try english()).informativeText
+        #expect(text.contains("• Statement history, artifacts, saved plans and diagrams, conversations with the assistant"))
+        #expect(text.contains("Saved queries stay"))
+    }
+
+    /// The text of the open editor is saved while the question is up, and
+    /// nothing writes it back afterwards.
+    @Test func deletingAnOpenConnectionLeavesNothingOfItButItsSavedQueries() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            let shop = try await fixture.profile("shop"), store = try #require(workspace.store)
+            try await fixture.connect(shop)
+            let document = try fixture.newEditor(typing: "SELECT 1;")
+            #expect(workspace.persistEditor(document))
+            try store.saveSavedQuery(SavedQuery(profileID: shop.id, name: "Orders", sql: "SELECT 2"))
+            let asked = listening(to: workspace)
+            asked.answer = .discard
+
+            workspace.confirmingDeletion(of: shop)
+
+            #expect(workspace.session == nil && workspace.profiles.isEmpty)
+            #expect(!workspace.persistEditor(document))
+            #expect(try store.editorSessions(profileID: shop.id).isEmpty)
+            try await fixture.connect(try await fixture.profile("blog"))
+            #expect(workspace.loadSavedQueries().map(\.name) == ["Orders"])
+            #expect(workspace.loadSavedQueries().map(\.folder) == ["shop"])
+        }
+    }
+
+    @Test func theSettingsKeptUnderAConnectionGo() throws {
+        let name = "berry-tests-\(UUID().uuidString)", shop = UUID(), blog = UUID()
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let keys = [shop, blog].map { id in
+            [AIPanelController.consentVersionKey(id), ProductionAutoRun.choiceKey(id), "berry.backup.folders.\(id.uuidString)"]
+        }
+        for key in keys.joined() { defaults.set(1, forKey: key) }
+        WorkspaceViewModel.forgetSettings(of: shop, in: defaults)
+        #expect(keys[0].allSatisfy { defaults.object(forKey: $0) == nil })
+        #expect(keys[1].allSatisfy { defaults.object(forKey: $0) != nil })
+    }
+
     /// Text in a cell that was not left yet is staged nowhere.
     @Test func quittingNamesTheTextOfACell() throws {
         let window = NSWindow(
@@ -987,6 +1067,15 @@ struct UnsavedWorkQuestionTests {
         for step in steps {
             let titles = bundles.map { UnsavedWorkAlert.make(for: UnsavedWork(step: step, items: [.newTable]), bundle: $0).messageText }
             #expect(titles[0] != titles[1])
+        }
+        var contents = ConnectionContents()
+        (contents.statements, contents.results, contents.plans, contents.diagrams) = (1, 2, 3, 4)
+        (contents.conversations, contents.savedQueries) = (5, 6)
+        for contents in [contents, ConnectionContents(), nil] {
+            let work = UnsavedWork(step: .deletingConnection("x"), items: [], contents: contents)
+            let lines = bundles.map { UnsavedWorkAlert.make(for: work, bundle: $0).informativeText.split(separator: "\n") }
+            #expect(lines[0].count == lines[1].count)
+            for (english, vietnamese) in zip(lines[0], lines[1]) { #expect(english != vietnamese) }
         }
         for step in [UnsavedWork.Step.closingTabs, .closingWindow, .disconnecting, .connecting, .quitting] {
             let work = UnsavedWork(step: step, items: [.runningBackup(of: "x")])

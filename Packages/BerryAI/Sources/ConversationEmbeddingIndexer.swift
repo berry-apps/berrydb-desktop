@@ -66,7 +66,7 @@ public struct ConversationEmbeddingIndexer: Sendable {
     }
 
     private static func isIndexable(_ message: AIMessageRecord) -> Bool {
-        message.toolCalls != "local:interaction" && message.toolCalls != AIMessageRecord.onDeviceMarker
+        message.isForCloud
     }
 
     private func index(_ message: AIMessageRecord) async {

@@ -77,7 +77,7 @@ struct ErrorHelpTests {
             )
             controller.useOfflineAccount()
             controller.licenseStatus = { .trial(daysLeft: 5) }
-            controller.onDeviceModelAvailable = { false }
+            controller.prefersOnDeviceModel = { false }
             controller.turnBooked = {}
             controller.bind(session: ErrorHelpTests.session(), catalog: nil, objects: [], profileID: nil)
             if consent { controller.giveConsentAndEnable() }
@@ -282,6 +282,10 @@ struct ErrorHelpTests {
         let artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "Mail of lee@example.com")
         try assistant.store.saveArtifact(artifact)
         try assistant.store.appendArtifactVersion(artifactID: artifact.id, payload: Self.insert)
+        // An artifact is read in a conversation of its connection.
+        defer { UserDefaults.standard.removeObject(forKey: AIPanelController.consentVersionKey(artifact.profileID)) }
+        controller.bind(session: Self.session(), catalog: nil, objects: [], profileID: artifact.profileID)
+        controller.giveConsentAndEnable()
         func tool(_ name: String) async throws -> String {
             let executor = try #require(controller.executor)
             return "\(await executor.execute(AIToolCall(id: "1", name: name, args: ["artifact_id": artifact.id.uuidString])))"
@@ -437,7 +441,12 @@ struct ErrorHelpTests {
         let assistant = try await Assistant(answer: "No.", consent: reason != .needsConsent)
         defer { assistant.server.stop() }
         if reason == .disabledForConnection { assistant.controller.enabledForConnection = false }
-        if reason == .unlicensed { assistant.controller.licenseStatus = { .none } }
+        if reason == .unlicensed {
+            assistant.controller.licenseStatus = { .none }
+            // Access without a license is a setting of the app, which other
+            // tests turn on meanwhile. It counts where the model can run.
+            assistant.controller.onDeviceModelAvailable = { false }
+        }
         var isShown = false
         assistant.workspace.showAssistant = { isShown = true }
         let (_, query) = try await failed(Self.insert)

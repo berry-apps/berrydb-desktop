@@ -56,8 +56,7 @@ public enum MCPRelaySessionComposition {
         )
         let source = MCPSessionProjectSource()
         let liveResolver = MCPProjectResolver(
-            loadProject: { await source.project() },
-            profile: MCPProjectResolver.storeProfileLoader(store: store, credentialResolver: .keychain)
+            loadProject: { await source.project() }, credentialResolver: .keychain
         )
         let coordinator = MCPConnectionCoordinator(resolver: liveResolver)
         // Both services take their slots from the live-read service, so SQL

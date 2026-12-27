@@ -182,6 +182,153 @@ struct MySQLLongPacketTests {
         #expect(next == 2)
     }
 
+    /// The protocol has 64 bits for the number of columns.
+    @Test(arguments: [0, 65_536, 1 << 63, UInt64.max])
+    func aNumberOfColumnsNoResultHasIsAnError(count: UInt64) async throws {
+        let stub = try await MySQLStatementStubServer()
+        try await withConnection(to: stub) { connection in
+            await #expect(throws: DriverError.self) {
+                try await within { try await connection.queryAll(MySQLStatementStubServer.result(announcingColumns: count)) }
+            }
+        }
+    }
+
+    /// The statement is closed, and the next one runs.
+    @Test(arguments: [0, 65_536, 1 << 63, UInt64.max])
+    func aNumberOfColumnsNoResultHasEndsAPreparedStatement(count: UInt64) async throws {
+        let stub = try await MySQLStatementStubServer()
+        try await withConnection(to: stub) { connection in
+            let sql = MySQLStatementStubServer.result(announcingColumns: count)
+            let answer = try await Self.read(connection.execute(sql))
+            #expect(answer.error != nil)
+            #expect(answer.rows.isEmpty && !answer.completed)
+            try await expectNextStatementRuns(on: connection)
+            try await stub.wait { $0.statementsClosed >= 2 }
+        }
+    }
+
+    @Test(arguments: [1, 7, 4096])
+    func aPreparedStatementWithParametersAndColumnsIsRead(count: Int) async throws {
+        let stub = try await MySQLStatementStubServer()
+        try await withConnection(to: stub) { connection in
+            let sql = MySQLStatementStubServer.result(announcingColumns: UInt64(count))
+            for _ in 0..<2 {
+                let answer = try await Self.read(connection.execute(sql))
+                #expect(answer.error == nil)
+                #expect(answer.completed)
+                #expect(answer.rows == [.text("v")])
+            }
+            try await expectNextStatementRuns(on: connection)
+        }
+    }
+
+    /// Lengths that no `Int` holds, and one that the packet does not hold.
+    static let lengths: [UInt64] = [1 << 20, 1 << 63, .max]
+
+    @Test(arguments: lengths)
+    func aColumnNameLongerThanItsPacketEndsAPreparedStatement(length: UInt64) async throws {
+        let stub = try await MySQLStatementStubServer()
+        try await withConnection(to: stub) { connection in
+            let sql = MySQLStatementStubServer.result(announcingLength: length, of: .columnName)
+            let answer = try await Self.read(connection.execute(sql))
+            #expect(answer.error != nil)
+            #expect(answer.rows.isEmpty && !answer.completed)
+            try await expectNextStatementRuns(on: connection)
+        }
+    }
+
+    @Test(arguments: lengths)
+    func aColumnNameLongerThanItsPacketEndsATextStatement(length: UInt64) async throws {
+        let stub = try await MySQLStatementStubServer()
+        try await withConnection(to: stub) { connection in
+            let sql = MySQLStatementStubServer.result(announcingLength: length, of: .columnName)
+            let error = await #expect(throws: DriverError.self) {
+                try await within { try await connection.queryAll(sql) }
+            }
+            #expect(error?.errorDescription == DriverError.unreadableAnswer.errorDescription)
+        }
+    }
+
+    /// The rows before it are shown, those after it are not, and the
+    /// connection stays in step.
+    @Test(arguments: lengths, MySQLStatementStubServer.LengthOwner.values)
+    func aValueLongerThanItsRowEndsAPreparedStatement(
+        length: UInt64, owner: MySQLStatementStubServer.LengthOwner
+    ) async throws {
+        let stub = try await MySQLStatementStubServer()
+        try await withConnection(to: stub) { connection in
+            let sql = MySQLStatementStubServer.result(announcingLength: length, of: owner)
+            let answer = try await Self.read(connection.execute(sql))
+            #expect(answer.error?.errorDescription == DriverError.unreadableAnswer.errorDescription)
+            #expect(answer.rows == [.text("v")])
+            try await expectNextStatementRuns(on: connection)
+            try await stub.wait { $0.statementsClosed >= 2 }
+        }
+    }
+
+    /// `aShortTextRowThatStartsLikeTheEndIsTheEnd(length:)` has the others.
+    static let lengthsInTextRows = lengths.flatMap { length in
+        MySQLStatementStubServer.LengthOwner.values.map { (length, $0) }
+    }.filter { $0.0 < 1 << 24 || $0.1 != .firstValue }
+
+    @Test(arguments: lengthsInTextRows)
+    func aValueLongerThanItsRowEndsATextStatement(
+        length: UInt64, owner: MySQLStatementStubServer.LengthOwner
+    ) async throws {
+        let stub = try await MySQLStatementStubServer()
+        try await withConnection(to: stub) { connection in
+            let sql = MySQLStatementStubServer.result(announcingLength: length, of: owner)
+            let error = await #expect(throws: DriverError.self) {
+                try await within { try await connection.queryAll(sql) }
+            }
+            #expect(error?.errorDescription == DriverError.unreadableAnswer.errorDescription)
+            try await expectNextStatementRuns(on: connection)
+        }
+    }
+
+    /// A text row whose first value has a length of eight bytes starts with
+    /// 0xFE. In a packet shorter than 0xFFFFFF that is the end of the rows
+    /// (https://mariadb.com/kb/en/result-set-packets/), so the result ends
+    /// there. What the server sends after it is no answer to the next
+    /// statement: the connection ends.
+    @Test(arguments: lengths.filter { $0 >= 1 << 24 })
+    func aShortTextRowThatStartsLikeTheEndIsTheEnd(length: UInt64) async throws {
+        let stub = try await MySQLStatementStubServer()
+        try await withConnection(to: stub) { connection in
+            let sql = MySQLStatementStubServer.result(announcingLength: length, of: .firstValue)
+            let rows = try await within { try await connection.queryAll(sql) }
+            #expect(rows == [[.text("v"), .text("v"), .text("v")]])
+            let next = try await Self.read(connection.execute(MySQLStatementStubServer.longRow(payload: 70_000)))
+            #expect(next.error != nil)
+            #expect(next.rows.isEmpty && !next.completed)
+        }
+    }
+
+    @Test func aResultWithTheMostColumnsOfATableIsRead() async throws {
+        let stub = try await MySQLStatementStubServer()
+        try await withConnection(to: stub) { connection in
+            let rows = try await within {
+                try await connection.queryAll(MySQLStatementStubServer.result(announcingColumns: 4096))
+            }
+            #expect(rows.count == 1)
+            #expect(rows.first?.count == 4096)
+            #expect(rows.first?.last == .text("v"))
+            try await expectNextStatementRuns(on: connection)
+        }
+    }
+
+    @Test func aCatalogRowWithTooFewColumnsIsAnError() async throws {
+        let stub = try await MySQLStatementStubServer()
+        try await withConnection(to: stub) { connection in
+            let schema = MySQLStatementStubServer.result(announcingColumns: 1)
+            let error = await #expect(throws: DriverError.self) {
+                try await within { try await connection.introspector.objects(in: schema) }
+            }
+            #expect(error?.errorDescription == DriverError.incompleteCatalogAnswer.errorDescription)
+            try await expectNextStatementRuns(on: connection)
+        }
+    }
+
     // MARK: - Sent
 
     /// `SELECT 'short', '…'`, whose command, a byte and the text, is exactly

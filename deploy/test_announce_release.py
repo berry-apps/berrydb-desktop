@@ -135,7 +135,24 @@ def units(text):
     return len(text.encode("utf-16-le")) // 2
 
 
+def preview_digest(release, channels=announce.CHANNELS):
+    """The digest the preview of this release writes for the post job."""
+    with tempfile.TemporaryDirectory() as tmp:
+        output = pathlib.Path(tmp) / "output"
+        code = announce.main(
+            ["--tag", TAG, "--preview", "--only", ",".join(channels), "--digest-file", str(output)],
+            environ=dict(BASE_ENV), opener=FakeOpener(release=release), stdout=io.StringIO(), stderr=io.StringIO())
+        assert code == 0
+        return output.read_text().removeprefix("digest=").removesuffix("\n")
+
+
 def run_main(argv, env, opener):
+    """A post gets the digest of a preview of the same release, as the workflow
+    passes it, unless the test names one."""
+    if "--preview" not in argv and "--expect-digest" not in argv:
+        release = opener.routes["api.github.com"]
+        only = announce.parse_channels(argv[argv.index("--only") + 1]) if "--only" in argv else announce.CHANNELS
+        argv = [*argv, "--expect-digest", preview_digest(release, only) if isinstance(release, dict) else "0" * 64]
     out, err = io.StringIO(), io.StringIO()
     code = announce.main(argv, environ=env, opener=opener, stdout=out, stderr=err)
     return code, out.getvalue(), err.getvalue()
@@ -197,6 +214,10 @@ class MarkdownToTextTests(unittest.TestCase):
             "\n"
             "Full Changelog: https://github.com/berry-apps/berrydb-desktop/compare/v1.0.7...v1.0.8",
         )
+
+    def test_characters_a_reviewer_cannot_see_are_left_out(self):
+        self.assertEqual(announce.markdown_to_text("a\u202eb\u2066c\x1b[31m\x00d\u200f"), "abc[31md")
+        self.assertEqual(announce.markdown_to_text("tab\there 👩‍💻 Vi\u1ec7t"), "tab\there 👩‍💻 Vi\u1ec7t")
 
     def test_empty_body(self):
         self.assertEqual(announce.markdown_to_text(""), "")
@@ -345,6 +366,13 @@ class BuildMessageTests(unittest.TestCase):
 
     def test_telegram_limit_constant_matches_the_documented_one(self):
         self.assertEqual(announce.TELEGRAM_MAX_CHARS, 4096)
+
+    def test_a_long_body_is_shortened_for_facebook_too(self):
+        text = announce.facebook_message(announce.Release("BerryDB 1.0.8", "word 🚀 " * 3000, RELEASE_URL))
+        self.assertLessEqual(units(text), announce.FACEBOOK_MAX_CHARS)
+        self.assertGreater(units(text), announce.FACEBOOK_MAX_CHARS - 20)
+        self.assertTrue(text.startswith("BerryDB 1.0.8\n\nword"))
+        self.assertTrue(text.endswith("…"))
 
     def test_facebook_message_carries_no_url_because_link_attaches_it(self):
         release = announce.Release("BerryDB 1.0.8", "Notes", RELEASE_URL)
@@ -802,6 +830,44 @@ class MainTests(unittest.TestCase):
             code, out, err = run_main(["--tag", TAG, "--preview"], env, FakeOpener())
             self.assertNotEqual(code, 0)
             self.assertTrue(("GH_TOKEN" in err) or ("GITHUB_REPOSITORY" in err), err)
+
+    def test_notes_edited_after_the_preview_stop_the_post(self):
+        approved = preview_digest(RELEASE_JSON)
+        env = {**BASE_ENV, **TELEGRAM_ENV, **FACEBOOK_ENV}
+        for change in ({"body": RELEASE_JSON["body"] + "\n* one more line"}, {"name": "Another name"},
+                       {"html_url": RELEASE_URL + "x"}):
+            opener = FakeOpener(release={**RELEASE_JSON, **change})
+            code, _, err = run_main(["--tag", TAG, "--expect-digest", approved], env, opener)
+            self.assertEqual(code, 1, change)
+            self.assertEqual(opener.posts(), [], change)
+            self.assertIn("changed after its preview", err)
+
+    def test_an_edit_that_changes_no_message_does_not_stop_the_post(self):
+        opener = FakeOpener(release={**RELEASE_JSON, "body": RELEASE_JSON["body"] + "\n\n"})
+        code, _, err = run_main(
+            ["--tag", TAG, "--expect-digest", preview_digest(RELEASE_JSON)], {**BASE_ENV, **TELEGRAM_ENV}, opener)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(opener.posts()), 1)
+
+    def test_a_preview_of_one_channel_does_not_approve_the_other(self):
+        opener = FakeOpener()
+        code, _, _ = run_main(
+            ["--tag", TAG, "--expect-digest", preview_digest(RELEASE_JSON, ("telegram",))],
+            {**BASE_ENV, **TELEGRAM_ENV, **FACEBOOK_ENV}, opener)
+        self.assertEqual((code, opener.posts()), (1, []))
+
+    def test_posting_without_a_digest_is_a_usage_error(self):
+        for argv in (["--tag", TAG], ["--tag", TAG, "--expect-digest", ""]):
+            opener = FakeOpener()
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                announce.main(argv, environ={**BASE_ENV, **TELEGRAM_ENV}, opener=opener)
+            self.assertEqual((ctx.exception.code, opener.requests), (2, []))
+
+    def test_the_workflow_hands_the_preview_digest_to_the_post(self):
+        workflow = (pathlib.Path(__file__).parent.parent / ".github/workflows/announce-release.yml").read_text()
+        for line in ('digest: ${{ steps.render.outputs.digest }}', 'id: render', '--digest-file "$GITHUB_OUTPUT"',
+                     'DIGEST: ${{ needs.preview.outputs.digest }}', '--expect-digest "$DIGEST"'):
+            self.assertEqual(workflow.count(line), 1, line)
 
     def test_posted_text_matches_what_preview_showed(self):
         preview_opener, post_opener = FakeOpener(), FakeOpener()

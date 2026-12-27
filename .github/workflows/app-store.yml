@@ -42,15 +42,20 @@ jobs:
   app-store:
     name: "Build, Sign, Validate & Upload to App Store Connect"
     if: github.repository == 'berry-apps/berrydb-desktop'
+    # Holds this job's secrets and has a reviewer, so every run waits for one
+    # approval (deploy/README.md, "Environments").
+    environment: app-store
     runs-on: macos-15
     timeout-minutes: 90
 
     steps:
       - name: "Checkout source"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: "Dependency sources"
-        # The same check ci.yml runs, before any brew or swift command: a tag
+        # The same check ci.yml runs, before any swift command: a tag
         # or a manual run can build a commit that no pull request checked.
         # --verify-remote also asks each action's upstream which commit its
         # tag names; the script's header says why a SHA alone is not enough.
@@ -102,18 +107,15 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "App Store build $VERSION ($BUILD), upload=$UPLOAD"
 
-      - name: "Install FreeTDS dependency"
-        # Homebrew's current FreeTDS, which deploy/freetds-version.txt pins;
-        # see the matching step in release.yml for why `brew update` comes
-        # first.
+      - name: "Build the native libraries"
+        # FreeTDS, OpenSSL, LZ4 and Zstd from the sources pinned in deploy/,
+        # whose digests are compared before anything is compiled. Built fresh
+        # and never restored from a cache, like the PostgreSQL tools below. It
+        # takes about three minutes. deploy/app-store.sh finds them built and
+        # compares their digests.
         run: |
-          brew update
-          brew install freetds
-          brew list --versions freetds
-
-      - name: "Install lz4 and zstd for the PostgreSQL tools"
-        # Needed to restore archives made with pg_dump -Z lz4 or -Z zstd.
-        run: brew install lz4 zstd
+          prefix="$(scripts/build-native-libs.sh --ensure)"
+          echo "BERRYDB_NATIVE_LIBS=$prefix" >> "$GITHUB_ENV"
 
       - name: "Build the PostgreSQL client tools"
         # Built fresh and never restored from a cache, so the distribution
@@ -142,32 +144,11 @@ jobs:
           DISTRIBUTION_P12_PASSWORD: ${{ secrets.MACOS_APPSTORE_DISTRIBUTION_P12_PASSWORD }}
           INSTALLER_P12_BASE64: ${{ secrets.MACOS_APPSTORE_INSTALLER_P12_BASE64 }}
           INSTALLER_P12_PASSWORD: ${{ secrets.MACOS_APPSTORE_INSTALLER_P12_PASSWORD }}
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
-          # Never `set -x` in this step: GitHub masks a secret's exact value in
-          # logs, but not the decoded bytes or anything derived from them.
-          set -eu
-          KEYCHAIN=app-store.keychain
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security default-keychain -s "$KEYCHAIN"
+          scripts/signing-keychain.sh create app-store.keychain \
+            DISTRIBUTION_P12_BASE64 DISTRIBUTION_P12_PASSWORD INSTALLER_P12_BASE64 INSTALLER_P12_PASSWORD
           # productbuild finds its identity through the keychain search list.
-          security list-keychains -d user -s "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          # Disable the idle auto-lock, or the keychain re-locks part-way
-          # through a long validation or upload.
-          security set-keychain-settings -lut 3600 "$KEYCHAIN"
-          printf '%s' "$DISTRIBUTION_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/distribution.p12"
-          printf '%s' "$INSTALLER_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/installer.p12"
-          security import "$RUNNER_TEMP/distribution.p12" -k "$KEYCHAIN" \
-            -P "$DISTRIBUTION_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
-          security import "$RUNNER_TEMP/installer.p12" -k "$KEYCHAIN" \
-            -P "$INSTALLER_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
-          rm -f "$RUNNER_TEMP/distribution.p12" "$RUNNER_TEMP/installer.p12"
-          # Without this, codesign and productbuild block on a GUI
-          # authorization prompt nobody can answer, and the job dies on
-          # timeout with no error explaining why.
-          security set-key-partition-list -S apple-tool:,apple: -s \
-            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s app-store.keychain
 
       - name: "Find the identity names"
         # Read from the imported certificates by type, so the names follow
@@ -198,7 +179,8 @@ jobs:
         env:
           MACOS_APPSTORE_PROFILE_BASE64: ${{ secrets.MACOS_APPSTORE_PROFILE_BASE64 }}
         run: |
-          # Never `set -x` in this step: see the identities step above.
+          # Never `set -x` in this step: GitHub masks a secret's exact value in
+          # logs, but not the decoded bytes or anything derived from them.
           set -eu
           [ -n "$MACOS_APPSTORE_PROFILE_BASE64" ] \
             || { echo "the secret MACOS_APPSTORE_PROFILE_BASE64 is empty or missing" >&2; exit 1; }
@@ -213,12 +195,11 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APP_SPEC_PASSWORD: ${{ secrets.APP_SPEC_PASSWORD }}
-          BERRYDB_BACKEND_URL: ${{ vars.BERRYDB_BACKEND_URL }}
-          BERRYDB_LICENSE_PUBLIC_KEY: ${{ vars.BERRYDB_LICENSE_PUBLIC_KEY }}
           VERSION: ${{ steps.version.outputs.version }}
           BUILD: ${{ steps.version.outputs.build }}
         # No SU_* variable: the App Store build has no updater and
-        # deploy/app-store.sh refuses a Sparkle key.
+        # deploy/app-store.sh refuses a Sparkle key. The backend and the
+        # licence key come from deploy/release-values.txt.
         run: bash deploy/app-store.sh "$VERSION" "$BUILD"
 
       - name: "Keep the debug symbols"
@@ -246,5 +227,5 @@ jobs:
       - name: "Remove the keychain and the profile"
         if: always()
         run: |
-          security delete-keychain app-store.keychain 2>/dev/null || true
+          scripts/signing-keychain.sh delete app-store.keychain
           rm -f "$RUNNER_TEMP/BerryDB_Mac_App_Store.provisionprofile"

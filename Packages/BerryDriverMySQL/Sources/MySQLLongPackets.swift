@@ -34,7 +34,7 @@ enum MySQLLongPackets {
     /// the most `max_allowed_packet` can be set to
     /// (https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_allowed_packet).
     /// A row of several such values can be, and a `ByteBuffer` holds less
-    /// than 4 GiB (swift-nio 2.101.3).
+    /// than 4 GiB (swift-nio 2.106.1).
     static let longestPayload = 1 << 30
 
     /// CR_NET_PACKET_TOO_LARGE, from the numbers a client gives its own
@@ -81,7 +81,7 @@ enum MySQLLongPackets {
         throw DriverError.statementTooLong(bytes: length, limit: accepted)
     }
 
-    /// The length of the COM_STMT_EXECUTE that MySQLNIO writes for `binds`:
+    /// The length of `MySQLPacket(executing:binds:)`:
     /// the command, the statement's ID, the flags and the iteration count,
     /// 10 bytes, then a bit for each value that says whether it is NULL, the
     /// flag before the types, and for each value its type, 2 bytes, and the
@@ -94,12 +94,7 @@ enum MySQLLongPackets {
 
     private static func valueLength(_ value: MySQLData) -> Int {
         guard let length = value.buffer?.readableBytes else { return 0 }
-        switch value.type {
-        // The numbers `MySQLDriverConnection.binds(for:)` makes go without
-        // their length.
-        case .tiny, .longlong, .double: return length
-        default: break
-        }
+        if value.type.fixedLength != nil { return length }
         switch length {
         case ..<251: return 1 + length
         case ..<(1 << 16): return 3 + length
@@ -295,68 +290,5 @@ extension MySQLPacket {
     /// No packet that ends rows is that long.
     var endsRows: Bool {
         isEOF && payload.readableBytes < MySQLLongPackets.longestPacket
-    }
-}
-
-extension MySQLConnection {
-    /// Takes the place of MySQLNIO's `simpleQuery(_:)` for every call in this
-    /// module: a method of the class goes before one of a protocol it
-    /// conforms to. MySQLNIO's ends the result, without an error, at a row
-    /// whose first value is 2^24 bytes or longer; see `MySQLPacket.endsRows`.
-    /// It goes with `MySQLLongPackets`, once `isEOF` looks at the length.
-    func simpleQuery(_ sql: String) -> EventLoopFuture<[MySQLRow]> {
-        let command = MySQLTextRowsCommand(sql: sql)
-        return send(command, logger: logger).map { command.rows }
-    }
-}
-
-/// MySQLNIO's `MySQLSimpleQueryCommand` (1.10.0) with another test for the
-/// end of the rows. MySQLNIO calls it on the connection's event loop only,
-/// and its rows are read there too.
-private final class MySQLTextRowsCommand: MySQLCommand, @unchecked Sendable {
-    private enum State {
-        case ready
-        case columns(count: UInt64)
-        case rows
-    }
-
-    private let sql: String
-    private var state = State.ready
-    private var columns: [MySQLProtocol.ColumnDefinition41] = []
-    private(set) var rows: [MySQLRow] = []
-
-    init(sql: String) {
-        self.sql = sql
-    }
-
-    func activate(capabilities: MySQLProtocol.CapabilityFlags) throws -> MySQLCommandState {
-        MySQLCommandState(response: [try .encode(MySQLProtocol.COM_QUERY(query: sql), capabilities: capabilities)])
-    }
-
-    func handle(packet: inout MySQLPacket, capabilities: MySQLProtocol.CapabilityFlags) throws -> MySQLCommandState {
-        guard !packet.isError else {
-            throw Self.error(try packet.decode(MySQLProtocol.ERR_Packet.self, capabilities: capabilities))
-        }
-        switch state {
-        case .ready:
-            if packet.isOK { return MySQLCommandState(done: true) }
-            state = .columns(count: try packet.decode(MySQLProtocol.COM_QUERY_Response.self, capabilities: capabilities).columnCount)
-        case .columns(let count):
-            columns.append(try packet.decode(MySQLProtocol.ColumnDefinition41.self, capabilities: capabilities))
-            if columns.count == Int(count) { state = .rows }
-        case .rows:
-            if packet.endsRows { return MySQLCommandState(done: true) }
-            let row = try MySQLProtocol.TextResultSetRow.decode(from: &packet, columnCount: columns.count)
-            rows.append(MySQLRow(format: .text, columnDefinitions: columns, values: row.values))
-        }
-        return MySQLCommandState()
-    }
-
-    private static func error(_ packet: MySQLProtocol.ERR_Packet) -> MySQLError {
-        switch packet.errorCode {
-        case .DUP_ENTRY: .duplicateEntry(packet.errorMessage)
-        case .PARSE_ERROR: .invalidSyntax(packet.errorMessage)
-        default: .server(packet)
-        }
     }
 }

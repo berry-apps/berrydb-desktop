@@ -229,7 +229,7 @@ struct SessionReopeningTests {
     }
 
     /// The session's value stays the same, and so do its configuration and
-    /// its identity; the driver dials the port it dialed before.
+    /// its identity; the driver dials the socket it dialed before.
     @Test func theSameSessionGoesOnWithANewConnection() async throws {
         let (first, second) = (connection(), connection())
         let dropped = try await DroppableSession(first, second)
@@ -239,9 +239,9 @@ struct SessionReopeningTests {
         #expect(dropped.session.connection.id == second.id)
         #expect(copy.connection.id == second.id)
         #expect(copy.gate === dropped.session.gate)
-        let ports = dropped.server.configs.map(\.port)
-        #expect(ports.count == 2)
-        #expect(Set(ports) == [dropped.tunnel.localPort])
+        let sockets = dropped.server.configs.map(\.tunnelSocketPath)
+        #expect(sockets.count == 2)
+        #expect(Set(sockets) == [dropped.tunnel.localSocketPath])
         #expect(dropped.server.configs.allSatisfy { $0.host == "127.0.0.1" })
         try await dropped.run("SELECT 1")
         #expect(first.statements.isEmpty)

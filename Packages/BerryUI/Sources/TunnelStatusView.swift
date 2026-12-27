@@ -189,11 +189,12 @@ struct TunnelBanner: View {
 
 extension View {
     /// Shows how the SSH connection of `watch` is doing while there is
-    /// something to say about it. One for each window.
-    func tunnelBanner(_ watch: TunnelWatch?) -> some View {
+    /// something to say about it. One for each window, which `tryNow` names
+    /// as the place for the questions.
+    func tunnelBanner(_ watch: TunnelWatch?, tryNow: @escaping @MainActor () -> Void) -> some View {
         safeAreaInset(edge: .top, spacing: 0) {
             if let watch, let notice = TunnelNotice(state: watch.state, loss: watch.loss, question: watch.question) {
-                TunnelBanner(notice: notice, tryNow: watch.tryNow, stop: watch.stop, dismiss: watch.dismissLoss)
+                TunnelBanner(notice: notice, tryNow: tryNow, stop: watch.stop, dismiss: watch.dismissLoss)
             }
         }
     }

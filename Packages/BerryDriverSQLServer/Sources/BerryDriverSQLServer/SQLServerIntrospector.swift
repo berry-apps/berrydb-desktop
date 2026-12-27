@@ -31,7 +31,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             WHERE HAS_DBACCESS(name) = 1 OR CAST(SERVERPROPERTY('EngineEdition') AS int) = 5
             ORDER BY name
             """
-        )
+        ).requiring(columns: 1)
         return rows.compactMap { row in
             guard case .text(let name) = row[0] else { return nil }
             return DatabaseInfo(name: name, isSystem: Self.systemDatabases.contains(name))
@@ -49,7 +49,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             WHERE o.type IN ('U', 'V') AND s.name = \(dialect.stringLiteral(schema))
             ORDER BY o.type, o.name
             """
-        )
+        ).requiring(columns: 3)
         var result: [SchemaObject] = objRows.compactMap { row in
             guard case .text(let schemaName) = row[0],
                   case .text(let name) = row[1],
@@ -67,7 +67,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             WHERE o.type IN ('P', 'FN', 'TF', 'IF') AND s.name = \(dialect.stringLiteral(schema))
             ORDER BY o.name
             """
-        )
+        ).requiring(columns: 3)
         result += routineRows.compactMap { row in
             guard case .text(let schemaName) = row[0],
                   case .text(let name) = row[1],
@@ -86,7 +86,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             WHERE s.name = \(dialect.stringLiteral(schema))
             ORDER BY tr.name
             """
-        )
+        ).requiring(columns: 2)
         result += triggerRows.compactMap { row in
             guard case .text(let schemaName) = row[0], case .text(let name) = row[1] else { return nil }
             return SchemaObject(kind: .trigger, name: name, database: schemaName)
@@ -157,7 +157,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             )
             """
         )
-        limits.filteredTables = Set(filtered.compactMap { row in row.integer(0).map { tables[Int($0)] } })
+        limits.filteredTables = Set(filtered.compactMap { $0.item(0, of: tables) })
         return limits
     }
 
@@ -174,7 +174,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             FROM sys.columns c
             WHERE c.object_id = OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))
             """
-        )
+        ).requiring(columns: 2)
         var types: [String: ColumnValueType] = [:]
         for row in rows {
             guard case .text(let column) = row[0], case .text(let type) = row[1] else { continue }
@@ -203,7 +203,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             WHERE c.object_id = OBJECT_ID(\(qualifiedLiteral))
             ORDER BY c.column_id
             """
-        )
+        ).requiring(columns: 10)
         let hasVectors = columnRows.contains { $0.text(1) == Self.vector }
         let vectors = try await hasVectors ? vectorTypes("c.object_id = OBJECT_ID(\(qualifiedLiteral))") : [:]
         let columns: [ColumnInfo] = columnRows.compactMap { row in
@@ -233,7 +233,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             WHERE i.object_id = OBJECT_ID(\(qualifiedLiteral)) AND i.name IS NOT NULL
             ORDER BY i.name
             """
-        )
+        ).requiring(columns: 3)
         let indexes: [IndexInfo] = indexRows.compactMap { row in
             guard case .text(let name) = row[0] else { return nil }
             let unique: Bool = if case .bool(let b) = row[1] { b } else { false }
@@ -255,7 +255,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             JOIN sys.schemas rs ON rs.schema_id = rt.schema_id
             WHERE fkc.parent_object_id = OBJECT_ID(\(qualifiedLiteral))
             """
-        )
+        ).requiring(columns: 6)
         let foreignKeys: [ForeignKeyInfo] = fkRows.compactMap { row in
             guard case .text(let column) = row[0],
                   case .text(let refSchema) = row[1],
@@ -340,7 +340,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
                 (SELECT CAST(value AS NVARCHAR(MAX)) FROM sys.extended_properties
                  WHERE major_id = OBJECT_ID(\(qualifiedLiteral)) AND minor_id = 0 AND name = 'MS_Description')
             """
-        )
+        ).requiring(columns: 3)
         guard let row = rows.first else {
             return TableStats(estimatedRowCount: nil, sizeBytes: nil, engine: nil, comment: nil)
         }
@@ -424,7 +424,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             JOIN sys.schemas s ON s.schema_id = o.schema_id
             WHERE o.type IN ('U', 'V') AND \(Self.scopeFilter(scope, schemaColumn: "s.name"))
             """
-        )
+        ).requiring(columns: 4)
         guard let row = rows.first,
               case .text(let latest) = row[0],
               case .int(let count) = row[1],
@@ -449,7 +449,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             WHERE o.type IN ('U', 'V') AND \(Self.scopeFilter(scope, schemaColumn: "s.name"))
             ORDER BY s.name, o.name
             """
-        )
+        ).requiring(columns: 4)
         return rows.compactMap { row in
             guard case .text(let schema) = row[0],
                   case .text(let name) = row[1],
@@ -480,7 +480,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             WHERE \(Self.scopeFilter(scope, schemaColumn: "ss.name"))
             ORDER BY ss.name, so.name, fk.name, fkc.constraint_column_id
             """
-        )
+        ).requiring(columns: 7)
         return rows.compactMap { row in
             guard case .text(let sourceSchema) = row[0],
                   case .text(let sourceTable) = row[1],
@@ -595,7 +595,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             WHERE \(condition)
             ORDER BY ss.name, so.name, fk.name, fk.object_id, fkc.constraint_column_id
             """
-        )
+        ).requiring(columns: 13)
         var keys: [ForeignKeyConstraint] = []
         var pairs: [ForeignKeyConstraint.Pair] = []
         for (index, row) in rows.enumerated() {
@@ -656,7 +656,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             JOIN sys.schemas s ON s.schema_id = o.schema_id
             WHERE o.type IN ('U', 'V') AND (\(predicates.joined(separator: " OR ")))
             """
-        )
+        ).requiring(columns: 3)
         var idsByRef: [TableRef: Int64] = [:]
         for row in idRows {
             guard case .text(let schema) = row[0],
@@ -681,7 +681,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             WHERE c.object_id IN (\(ids))
             ORDER BY c.object_id, c.column_id
             """
-        )
+        ).requiring(columns: 11)
         let hasVectors = columnRows.contains { $0.text(2) == Self.vector }
         let vectors = try await hasVectors ? vectorTypes("c.object_id IN (\(ids))") : [:]
         var columnsById: [Int64: [ColumnInfo]] = [:]
@@ -708,7 +708,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             WHERE i.object_id IN (\(ids)) AND i.name IS NOT NULL
             ORDER BY i.object_id, i.name, ic.key_ordinal, ic.index_column_id
             """
-        )
+        ).requiring(columns: 6)
         // One row per index column, so consecutive rows of one index are
         // folded into one `IndexInfo`.
         //

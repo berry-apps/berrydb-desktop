@@ -378,7 +378,7 @@ struct SQLSecretRedactorTests {
             ] {
                 let sql = try #require(sql)
                 let literal = dialect.plainQuotedString(password)
-                let prefix = literal.hasPrefix("N") ? "N" : ""
+                let prefix = literal.hasPrefix("N") ? "N" : literal.hasPrefix("E") ? "E" : ""
                 let head = sql.unicodeScalars.dropLast(literal.unicodeScalars.count)
                 for shown in [redact(sql, driver), redact(sql, nil)] {
                     #expect(shown.hasPrefix(String(head) + "\(prefix)'\(mask)"), "\(sql) shown as \(shown)")

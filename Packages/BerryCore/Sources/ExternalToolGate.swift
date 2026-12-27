@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryTunnel
 import Foundation
 
 /// One run of a client tool over a file, as a sheet asks for it: which tool,
@@ -44,8 +45,17 @@ public struct ExternalToolRun: Equatable, Sendable {
     /// Nil when nothing could be counted, as for an archive that
     /// `pg_restore --list` could not read.
     public let estimate: WriteEstimate?
+    /// What the script does that is asked about at every level, from the
+    /// whole of it (`ClientScript.alwaysAsked`). Nil where nobody has read
+    /// the file to its end.
+    let alwaysAsked: Set<WriteEffect>?
 
     public init(plan: ExternalToolPlan, estimate: WriteEstimate?) {
+        self.init(plan: plan, estimate: estimate, alwaysAsked: nil)
+    }
+
+    init(plan: ExternalToolPlan, estimate: WriteEstimate?, alwaysAsked: Set<WriteEffect>?) {
+        self.alwaysAsked = alwaysAsked
         executable = plan.executable
         flags = SQLCLIImporter.notableFlags(in: SQLCLIImporter.buildArguments(
             for: plan.executable, fileURL: plan.fileURL, host: nil, port: nil, database: nil, user: nil,
@@ -53,7 +63,8 @@ public struct ExternalToolRun: Equatable, Sendable {
             scriptOptions: plan.scriptOptions
         ))
         fileName = plan.fileURL.lastPathComponent
-        byteCount = (try? plan.fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        let file = plan.fileURL.resolvingSymlinksInPath()
+        byteCount = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
         destructive = flags.contains("--clean") || estimate?.isDestructive == true
         self.estimate = estimate
     }
@@ -61,27 +72,41 @@ public struct ExternalToolRun: Equatable, Sendable {
 
 /// One start of a client tool: what the process is given.
 public struct ExternalToolCommand: Equatable, Sendable {
+    /// A script that the tool gets with some parts changed, and the key that
+    /// commands of psql are written for.
+    struct EditedInput: Equatable, Sendable {
+        let script: ClientScript
+        let key: String
+    }
+
     public let executableURL: URL
     public let arguments: [String]
     public let environment: [String: String]
     /// The file the tool reads as its standard input; nil gives it none.
     public let standardInput: URL?
+    /// The same file, where the tool does not get it as it is.
+    let editedInput: EditedInput?
     /// Whether what the tool prints is kept. Left out for a tool that
     /// prints every query result, which can be as large as the script.
     public let capturesStandardOutput: Bool
+    /// The port through the SSH tunnel that the started process may use.
+    let tunnelPort: SSHToolPort?
 
     /// `environment` is kept without `SQLCLIImporter.passwordVariables`,
     /// so no start of a tool, whoever builds it, hands a password over in
     /// the environment.
     init(
         executableURL: URL, arguments: [String], environment: [String: String],
-        standardInput: URL?, capturesStandardOutput: Bool
+        standardInput: URL?, editedInput: EditedInput? = nil, capturesStandardOutput: Bool,
+        tunnelPort: SSHToolPort? = nil
     ) {
         self.executableURL = executableURL
         self.arguments = arguments
         self.environment = SQLCLIImporter.withoutPasswordVariables(environment)
         self.standardInput = standardInput
+        self.editedInput = editedInput
         self.capturesStandardOutput = capturesStandardOutput
+        self.tunnelPort = tunnelPort
     }
 }
 
@@ -117,7 +142,13 @@ struct ProcessToolLauncher: ExternalToolLauncher {
         process.standardError = errorPipe
 
         var input: FileHandle?
-        if let file = command.standardInput {
+        let inputPipe: Pipe? = command.editedInput == nil ? nil : Pipe()
+        if let inputPipe {
+            // Without it, writing to a tool that has ended would end the app
+            // with SIGPIPE; see `ProcessMCPServerConnection`.
+            _ = fcntl(inputPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+            process.standardInput = inputPipe
+        } else if let file = command.standardInput {
             let handle = try FileHandle(forReadingFrom: file)
             input = handle
             process.standardInput = handle
@@ -128,21 +159,58 @@ struct ProcessToolLauncher: ExternalToolLauncher {
 
         // Both pipes are drained while the tool runs: a tool blocks once it
         // has written more than a pipe holds (64 KB) and nothing reads it.
-        let errorRead = Task.detached {
-            errorPipe.fileHandleForReading.readDataToEndOfFile()
+        let errorRead = Task {
+            await Self.blocking { errorPipe.fileHandleForReading.readDataToEndOfFile() }
         }
-        let outputRead = Task.detached {
-            capturesOutput ? outputPipe.fileHandleForReading.readDataToEndOfFile() : Data()
+        let outputRead = Task {
+            await Self.blocking { capturesOutput ? outputPipe.fileHandleForReading.readDataToEndOfFile() : Data() }
         }
 
-        try process.run()
-        process.waitUntilExit()
+        await command.tunnelPort?.prepare()
+        var inputWrite: Task<Result<Void, any Error>, Never>?
+        try await withCheckedThrowingContinuation { (exit: CheckedContinuation<Void, any Error>) in
+            process.terminationHandler = { _ in exit.resume() }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                // Nothing else ends the two reads.
+                try? errorPipe.fileHandleForWriting.close()
+                try? outputPipe.fileHandleForWriting.close()
+                exit.resume(throwing: error)
+                return
+            }
+            command.tunnelPort?.admit(process.processIdentifier)
+            guard let inputPipe, let edited = command.editedInput else { return }
+            // Held open here, it would keep the writer waiting for a tool
+            // that has ended.
+            try? inputPipe.fileHandleForReading.close()
+            inputWrite = Task {
+                await Self.blocking {
+                    defer { try? inputPipe.fileHandleForWriting.close() }
+                    return Result { try edited.script.write(to: inputPipe.fileHandleForWriting, key: edited.key) }
+                }
+            }
+        }
+        // A tool that stops at an error leaves the rest unread and says why
+        // itself. One that ends well was given the whole file, or the file
+        // could not be read to its end and only a part of it ran.
+        if let written = await inputWrite?.value, process.terminationStatus == 0 { try written.get() }
 
         return ExternalToolOutput(
             terminationStatus: process.terminationStatus,
             standardOutput: await outputRead.value,
             standardError: await errorRead.value
         )
+    }
+
+    /// Runs `work`, which waits for the tool, on a thread that may wait. Tasks
+    /// share as many threads as the Mac has cores: with that many tools at
+    /// once, none would be left to read and write their pipes.
+    private static func blocking<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: work()) }
+        }
     }
 }
 
@@ -162,6 +230,23 @@ public enum ExternalToolError: Error, Equatable, LocalizedError {
     /// The arguments built for the mysql program name another database than
     /// the approval did.
     case databaseDiffers
+    /// The script holds a command of the program itself, such as `\!` of
+    /// psql, which is no SQL.
+    case clientCommand(String, of: CLIExecutable, line: Int)
+    /// The script holds a statement that the program refuses with the
+    /// arguments it is given, see `SQLCLIImporter.buildArguments`.
+    case clientStatement(String, of: CLIExecutable, line: Int)
+    /// A `USE` of a script for mysql has no delimiter at its end, so the next
+    /// line would be read as part of it.
+    case unendedUse(line: Int)
+    /// The script was changed after it had been read for such commands.
+    case scriptChanged
+    /// This psql has no `\restrict`, see `SQLCLIImporter.buildArguments`.
+    case psqlTooOld
+    /// The tool failed, and its connections to the SSH tunnel were refused
+    /// because macOS did not show that they were its own. `output` is what
+    /// the tool itself printed.
+    case tunnelRefused(tool: String, isBundled: Bool, output: String)
 
     public var errorDescription: String? {
         switch self {
@@ -175,6 +260,18 @@ public enum ExternalToolError: Error, Equatable, LocalizedError {
             "mysql was not started: the current database of the connection is not known. Choose the database again first."
         case .databaseDiffers:
             "mysql was not started: it would run in another database than the one the run was approved for."
+        case .clientCommand(let command, let executable, let line):
+            "Line \(line): \(command) is a command of the program \(executable.binaryName), not SQL, and is not run from a file. Nothing was run. Remove the line, or run the file with \(executable.binaryName) in Terminal if you trust it."
+        case .clientStatement(let statement, let executable, let line):
+            "Line \(line): \(executable.binaryName) does not run \(statement) here. Nothing was run. Remove the line, or import without the command-line client."
+        case .unendedUse(let line):
+            "Line \(line): this USE has no ; at its end, so mysql would read the next line as part of it. Nothing was run. Add the ; and start the import again."
+        case .scriptChanged:
+            "The file was changed while it was being checked. Nothing was run. Start the import again."
+        case .psqlTooOld:
+            "This psql cannot switch off its own commands. Nothing was run. Install version 18, 17.6, 16.10, 15.14, 14.19, 13.22 or a later one."
+        case .tunnelRefused(let tool, _, let output):
+            "\(tool) could not use the SSH tunnel: macOS did not show that \(tool) itself made the connection, so BerryDB closed it. \(output)"
         }
     }
 }
@@ -195,18 +292,25 @@ public enum ExternalToolGate {
     /// connects to nothing; see `PGRestoreListing.command`.
     ///
     /// `launcher` starts the tool; nil is the app's own, which runs a
-    /// process.
+    /// process. `onChecked` is called once the file has been read and before
+    /// the question. Until then a cancelled task ends the run.
     public static func approve(
         _ plan: ExternalToolPlan,
         on session: Session,
         presenter: (any WritePrompter)?,
         launcher: (any ExternalToolLauncher)? = nil,
-        inheritedEnvironment: [String: String] = ProcessInfo.processInfo.environment
+        inheritedEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+        onChecked: @MainActor @Sendable () -> Void = {}
     ) async throws -> ApprovedToolRun {
         if plan.scriptOptions.singleTransaction {
             // Refused before anything is asked, not after the name is typed.
             try SQLCLIImporter.checkSingleTransaction(for: plan.executable)
         }
+        // Read before the question, so nobody approves a file that is then
+        // refused.
+        let script = try ClientScript(reading: plan.fileURL, for: plan.executable)
+        await onChecked()
+        try Task.checkCancellation()
         // Read once, so that the question and the program are given the same
         // one, also when the connection moves in between.
         let start = try await startingDatabase(of: plan.executable, on: session)
@@ -221,15 +325,17 @@ public enum ExternalToolGate {
         case .psql, .mysql, .sqlite3:
             estimate = .script(await SQLScriptPrescan.estimate(of: plan.fileURL, driver: session.config.driver))
         }
-        let run = ExternalToolRun(plan: plan, estimate: estimate)
-        var script: ScriptEstimate?
-        if case .script(let read)? = estimate { script = read }
+        let run = ExternalToolRun(
+            plan: plan, estimate: estimate, alwaysAsked: plan.executable == .pg_restore ? nil : script.alwaysAsked
+        )
+        var scriptEstimate: ScriptEstimate?
+        if case .script(let read)? = estimate { scriptEstimate = read }
         guard let authorization = await ProtectionGate.authorize(
-            .externalTool(run, target: WriteTarget(session: session, script: script, startingIn: start)),
+            .externalTool(run, target: WriteTarget(session: session, script: scriptEstimate, startingIn: start)),
             policy: QueryService.policy(for: session), presenter: presenter
         ) else { throw DriverError.cancelled }
         return ApprovedToolRun(
-            plan: plan, run: run, database: start, session: session, authorization: authorization,
+            plan: plan, run: run, database: start, script: script, session: session, authorization: authorization,
             launcher: launcher, inheritedEnvironment: inheritedEnvironment
         )
     }
@@ -277,6 +383,7 @@ public struct ApprovedToolRun: Sendable {
     public let run: ExternalToolRun
     /// Where the approved run starts, for the arguments of the mysql program.
     public let database: StatementDatabase
+    let script: ClientScript
     let session: Session
     let authorization: WriteAuthorization
     let launcher: any ExternalToolLauncher
@@ -296,15 +403,15 @@ public struct ApprovedToolRun: Sendable {
     /// built for this session, and returns what it printed once it exits.
     /// Refused when the arguments name another file, for mysql another
     /// database, or carry other flags than the approval showed.
-    /// mysql and sqlite3 read the script from standard input; psql and
-    /// pg_restore are given its path. Only a psql run that continues past
+    /// psql, mysql and sqlite3 read the script from standard input;
+    /// pg_restore is given its path. Only a psql run that continues past
     /// errors prints a line the caller reads, with its query results sent
     /// to /dev/null; every other run prints results nobody reads.
     public func launch(_ invocation: CLIInvocation) async throws -> ExternalToolOutput {
-        let readsFileFromInput = plan.executable == .mysql || plan.executable == .sqlite3
-        // The file is this run's own when it is the standard input. psql
-        // and pg_restore open the path in their arguments, which must be
-        // the approved one.
+        let readsFileFromInput = plan.executable != .pg_restore
+        // The file is this run's own when it is the standard input.
+        // pg_restore opens the path in its arguments, which must be the
+        // approved one.
         if !readsFileFromInput, !invocation.arguments.contains(plan.fileURL.path(percentEncoded: false)) {
             throw ExternalToolError.fileDiffers(approved: run.fileName)
         }
@@ -313,16 +420,37 @@ public struct ApprovedToolRun: Sendable {
             let approved = database.name.map { ["--database=\($0)"] } ?? []
             guard named == approved else { throw ExternalToolError.databaseDiffers }
         }
+        guard script.isUnchanged else { throw ExternalToolError.scriptChanged }
+        // Only psql is given commands of its own, and with them the key.
+        var edited: ExternalToolCommand.EditedInput? = script.edits.isEmpty ? nil : .init(script: script, key: "")
+        if plan.executable == .psql {
+            // Arguments without the key would run the commands in the file.
+            guard let key = SQLCLIImporter.scriptKey(in: invocation.arguments) else {
+                throw ExternalToolError.fileDiffers(approved: run.fileName)
+            }
+            if edited != nil { edited = .init(script: script, key: key) }
+        }
         let command = ExternalToolCommand(
             executableURL: plan.executableURL,
             arguments: invocation.arguments,
             environment: invocation.environment,
             standardInput: readsFileFromInput ? plan.fileURL : nil,
-            capturesStandardOutput: plan.executable == .psql && !plan.scriptOptions.psqlStopsOnError
+            editedInput: edited,
+            capturesStandardOutput: plan.executable == .psql && !plan.scriptOptions.psqlStopsOnError,
+            tunnelPort: invocation.tunnelPort
         )
-        return try await ExternalToolGate.start(
+        defer { invocation.tunnelPort?.close() }
+        let output = try await ExternalToolGate.start(
             command, for: run, on: session, authorization: authorization, launcher: launcher
         )
+        if output.terminationStatus != 0, invocation.tunnelPort?.refusedEveryConnection == true {
+            throw ExternalToolError.tunnelRefused(
+                tool: plan.executable.binaryName, isBundled: SQLCLIImporter.isBundled(plan.executableURL),
+                output: String(decoding: output.standardError, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if plan.executable == .psql, SQLCLIImporter.lacksRestrictedMode(output) { throw ExternalToolError.psqlTooOld }
+        return output
     }
 
     /// Ends the approval: the tool cannot be started against it again.
@@ -334,13 +462,16 @@ public struct ApprovedToolRun: Sendable {
 extension ProtectionGate {
     /// What a client tool run asks for. On production the database name is
     /// typed for every run, whatever the estimate holds: an estimate that is
-    /// empty, partial or missing lowers nothing. Where a chosen level asks
-    /// before scripts, every run takes a click. Elsewhere the run asks what
+    /// empty, partial or missing lowers nothing. Elsewhere the run asks what
     /// its statements would ask one by one in an in-process import, once,
     /// as far as the estimate read them: the soft deletion confirms are not
     /// asked, as for a script, so an UPDATE or DELETE without WHERE asks.
-    /// An account drop or the end of a session in the estimate is asked for
-    /// at every level as it would be by itself.
+    /// A script takes a click when they ask nothing, because another program
+    /// than this app runs it. At the level "never" it takes none once the
+    /// whole file was read, since the program's own commands are switched
+    /// off. pg_restore, which the sheet for archives always uses, takes a
+    /// click where a level asks before scripts. An account drop or the end of
+    /// a session is asked for at every level as it would be by itself.
     static func level(for run: ExternalToolRun, policy: ProtectionPolicy, target: WriteTarget) -> DangerLevel {
         if policy.isProduction {
             return .typedConfirm(
@@ -352,11 +483,14 @@ extension ProtectionGate {
         if case .script(let script)? = run.estimate {
             operations = script.effects.map { ClassifiedOperation(effect: $0.effect, display: "") }
         }
+        operations += (run.alwaysAsked ?? []).map { ClassifiedOperation(effect: $0, display: "") }
         let asking = asks(in: operations, policy: policy).filter {
             policy.asksBeforeScripts ? $0.isAskedByItself : !$0.reason.isSoftDataDeletion
         }
         if let level = combine(asking, target: target)?.level(target: target) { return level }
-        return policy.asksBeforeScripts
+        let runsLikeAScript = run.executable == .pg_restore
+            || (run.alwaysAsked != nil && policy.protection.confirmation == .never)
+        return policy.asksBeforeScripts || !runsLikeAScript
             ? .confirm(.externalTool(tool: run.executable.binaryName, destructive: run.destructive)) : .safe
     }
 }

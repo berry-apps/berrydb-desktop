@@ -39,15 +39,20 @@ struct ClientPasswordFileLiveTests {
         var errors: String { String(decoding: output.standardError, as: UTF8.self) }
     }
 
+    private struct Approves: WritePrompter {
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer { .approved(typed: nil) }
+    }
+
     /// The profile's exported roots are not needed: the runs verify no
     /// certificate.
     private struct UnexpectedTrustRootExport: Error {}
 
     /// Imports `script` with `executable` as `user`, through the gate and
     /// the app's own launcher, and checks that the run's password file is
-    /// gone afterwards.
+    /// gone afterwards. `unchecked` is a script the program gets instead,
+    /// which the app has not read.
     private static func run(
-        _ executable: CLIExecutable, at tool: URL, script: String,
+        _ executable: CLIExecutable, at tool: URL, script: String, unchecked: String? = nil,
         as user: String, password: String, on admin: Session, tlsMode: TLSMode
     ) async throws -> ToolRun {
         let scratch = FileManager.default.temporaryDirectory
@@ -70,7 +75,7 @@ struct ClientPasswordFileLiveTests {
             driverDisplayName: admin.driverDisplayName, tunnel: nil, recordHistory: false
         )
         let approved = try await ExternalToolGate.approve(
-            ExternalToolPlan(executable: executable, executableURL: tool, fileURL: file), on: session, presenter: nil
+            ExternalToolPlan(executable: executable, executableURL: tool, fileURL: file), on: session, presenter: Approves()
         )
         defer { approved.finish() }
         let invocation = try session.cliInvocation(
@@ -84,7 +89,16 @@ struct ClientPasswordFileLiveTests {
         #expect(invocation.environment["PGPASSWORD"] == nil && invocation.environment["MYSQL_PWD"] == nil)
         let output: ExternalToolOutput
         do {
-            output = try await approved.launch(invocation)
+            if let unchecked {
+                let other = scratch.appendingPathComponent("unchecked.sql")
+                try unchecked.write(to: other, atomically: true, encoding: .utf8)
+                output = try await ProcessToolLauncher().run(ExternalToolCommand(
+                    executableURL: tool, arguments: invocation.arguments, environment: invocation.environment,
+                    standardInput: other, capturesStandardOutput: false
+                ))
+            } else {
+                output = try await approved.launch(invocation)
+            }
         } catch {
             invocation.removeTemporaryFiles()
             throw error
@@ -168,6 +182,28 @@ struct ClientPasswordFileLiveTests {
         #expect(reconnecting.status == 0, "\(server.label) \\connect: \(reconnecting.errors)")
         #expect(try await inserted(into: name, by: name, on: admin).last == "100")
 
+        // What pg_dump writes around its text, and rows that look like
+        // commands of psql.
+        let dump = try await run(
+            .psql, at: psql,
+            script: "\\restrict abc\nCOPY \(name) (n, who) FROM stdin;\n101\t\(name) \\\\! x\n102\t\(name)\n\\.\n\\unrestrict abc\n",
+            as: name, password: last, on: admin, tlsMode: .disable
+        )
+        #expect(dump.status == 0, "\(server.label) COPY: \(dump.errors)")
+        #expect(try await inserted(into: name, by: name, on: admin).suffix(2) == ["101", "102"])
+
+        // psql refuses its own commands as well, at the start of a line and
+        // inside one, so a run does not rest on the app finding them.
+        for command in ["\\echo 1", "SELECT 1 \\echo 2", "\\unrestrict abc"] {
+            let stopped = try await run(
+                .psql, at: psql, script: "SELECT 1;\n",
+                unchecked: "\(command)\nINSERT INTO \(name) VALUES (150, current_user);\n",
+                as: name, password: last, on: admin, tlsMode: .disable
+            )
+            #expect(stopped.status == 3, "\(server.label) \(command): \(stopped.errors)")
+        }
+        #expect(try await inserted(into: name, by: name, on: admin).last == "102")
+
         // The server refuses another password, so the runs above signed in
         // with the one in the file. psql is run with -w and never asks.
         let refused = try await run(
@@ -177,7 +213,7 @@ struct ClientPasswordFileLiveTests {
         #expect(refused.status != 0, "\(server.label)")
         #expect(refused.errors.contains("password authentication failed"), "\(server.label): \(refused.errors)")
         #expect(!refused.errors.contains(last), "\(server.label)")
-        #expect(try await inserted(into: name, by: name, on: admin).last == "100")
+        #expect(try await inserted(into: name, by: name, on: admin).last == "102")
     }
 
     // MARK: - MySQL and MariaDB

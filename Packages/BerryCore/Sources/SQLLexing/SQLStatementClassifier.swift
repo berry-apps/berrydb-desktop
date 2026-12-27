@@ -16,13 +16,15 @@ struct SQLStatementClassifier {
     let driver: DriverID?
     /// Tokens visited, for the linear-cost tests.
     private(set) var steps = 0
+    /// The statement behind a `SET STATEMENT … FOR` is being read.
+    private var isBehindSetStatement = false
 
     init(source: String, driver: DriverID?) {
         self.source = source
         self.driver = driver
     }
 
-    struct Token {
+    struct Token: SQLCallToken {
         let kind: SQLToken.Kind
         let range: Range<String.Index>
         let depth: Int
@@ -154,13 +156,14 @@ struct SQLStatementClassifier {
         if driver == .sqlserver, !Self.transactSQLLeads.contains(lead) { return [operation(.unknown)] }
 
         switch lead {
-        case "SELECT", "VALUES", "WITH":
+        // SHOW of MySQL and MariaDB takes an expression after WHERE and calls
+        // the functions in it (https://mariadb.com/kb/en/extended-show/,
+        // observed with `GET_LOCK` on MySQL 8.4.13 and MariaDB 11.8.10).
+        case "SELECT", "VALUES", "WITH", "SHOW":
             return readOrExtras(tokens, from: leadIndex, operation: operation)
         case "TABLE":
             guard driver == .postgres || driver == .mysql else { return [operation(.unknown)] }
             return readOrExtras(tokens, from: leadIndex, operation: operation)
-        case "SHOW":
-            return [operation(.read)]
         case "DESCRIBE", "DESC":
             // MySQL reads both as EXPLAIN, ANALYZE form included
             // (https://dev.mysql.com/doc/refman/8.4/en/explain.html).
@@ -184,6 +187,9 @@ struct SQLStatementClassifier {
             // PostgreSQL and SQLite read END as COMMIT; in T-SQL it closes a block.
             return [operation(driver == .sqlserver ? .procedural : .transactionControl)]
         case "SET":
+            if opensSetStatement(tokens[leadIndex...]) {
+                return setStatement(tokens, leadIndex: leadIndex, display: shown, operation: operation)
+            }
             return [operation(setEffect(tokens, leadIndex: leadIndex))] + extras(tokens, from: leadIndex, readLike: false, operation: operation)
         case "RESET":
             // MySQL's RESET clears binary logs, replicas or persisted
@@ -290,11 +296,15 @@ struct SQLStatementClassifier {
             let candidate = operation(effect, typedName)
             if !found.contains(candidate) { found.append(candidate) }
         }
+        func text(_ index: Int) -> String { tokens[index].text(in: source) }
+        if SQLCallNotation.hasEscapedName(tokens, driver: driver, text: text) { add(.unknown) }
+        let fields = SQLCallNotation.listedFields(tokens, driver: driver, text: text)
         for index in tokens.indices where index > leadIndex {
             steps += 1
             let next = index + 1 < tokens.count ? tokens[index + 1] : nil
             let opensCall = next?.kind == .punctuation("(")
-            if tokens[index].kind == .quotedIdentifier {
+            let isCalled = fields.contains(index) || SQLCallNotation.isCalled(tokens, at: index, driver: driver)
+            if tokens[index].kind == .quotedIdentifier || tokens[index].kind == .string {
                 // A quoted name calls the same function as the bare one,
                 // as in `"pg_terminate_backend"(42)` or `[OPENQUERY](…)`
                 // (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-IDENTIFIERS,
@@ -302,8 +312,8 @@ struct SQLStatementClassifier {
                 // A name that is not called, such as a column-alias list
                 // in `AS "g"(n)`, is matched against nothing and stays a
                 // read.
-                if opensCall, let effect = callEffect(ofQuoted: tokens[index].text(in: source)) {
-                    add(effect, effect == .sessionControl ? sessionArgument(tokens, open: index + 1) : nil)
+                if isCalled, let effect = Self.callEffect(of: Self.unquoted(text(index)).uppercased()) {
+                    add(effect, effect == .sessionControl ? sessionArgument(tokens, ofCallAt: index) : nil)
                 }
                 continue
             }
@@ -316,8 +326,8 @@ struct SQLStatementClassifier {
                     ? hasWhere(tokens, writeAt: index) : true))
                 continue
             }
-            if opensCall, let effect = Self.callEffect(of: word) {
-                add(effect, effect == .sessionControl ? sessionArgument(tokens, open: index + 1) : nil)
+            if isCalled, let effect = Self.callEffect(of: word) {
+                add(effect, effect == .sessionControl ? sessionArgument(tokens, ofCallAt: index) : nil)
                 continue
             }
             // MariaDB also accepts `seq.NEXTVAL` without parentheses, and
@@ -348,24 +358,15 @@ struct SQLStatementClassifier {
     /// function with no side effect on the list.
     private static func callEffect(of name: String) -> WriteEffect? {
         if name == "PG_TERMINATE_BACKEND" || name == "PG_CANCEL_BACKEND" { return .sessionControl }
-        if name == "NEXTVAL" || name == "SETVAL" || SQLReadProof.isSideEffectFunction(name) { return .serverSideEffect }
-        return nil
-    }
-
-    /// `callEffect(of:)` for a quoted name. A PostgreSQL `U&"…"` name can
-    /// spell any function with escapes
-    /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-IDENTIFIERS-UESCAPE),
-    /// so a quoted name with a backslash is not proven harmless.
-    private func callEffect(ofQuoted text: String) -> WriteEffect? {
-        let name = Self.unquoted(text)
-        if name.contains("\\") { return .unknown }
-        return Self.callEffect(of: name.uppercased())
+        return SQLReadProof.actsWhenCalled(name) ? .serverSideEffect : nil
     }
 
     /// `KILL`-style session id inside `pg_terminate_backend(…)`: only a
-    /// literal number names one session.
-    private func sessionArgument(_ tokens: [Token], open: Int) -> String? {
-        guard open + 2 < tokens.count, tokens[open + 1].kind == .number,
+    /// literal number names one session. Nil when the argument stands in
+    /// front of the name.
+    private func sessionArgument(_ tokens: [Token], ofCallAt index: Int) -> String? {
+        let open = index + 1
+        guard open + 2 < tokens.count, tokens[open].kind == .punctuation("("), tokens[open + 1].kind == .number,
               tokens[open + 2].kind == .punctuation(")")
         else { return nil }
         return tokens[open + 1].text(in: source)
@@ -473,11 +474,11 @@ struct SQLStatementClassifier {
 
     private mutating func callsListedFunction(_ tokens: ArraySlice<Token>) -> Bool {
         steps += tokens.count
-        return zip(tokens, tokens.dropFirst()).contains { name, next in
-            guard next.kind == .punctuation("(") else { return false }
-            if let word = name.word { return SQLReadProof.isSideEffectFunction(word) }
-            guard name.kind == .quotedIdentifier else { return false }
-            return SQLReadProof.isSideEffectFunction(Self.unquoted(name.text(in: source)).uppercased())
+        let tokens = Array(tokens)
+        return tokens.indices.contains { index in
+            guard SQLCallNotation.isCalled(tokens, at: index, driver: driver) else { return false }
+            let name = tokens[index].word ?? Self.unquoted(tokens[index].text(in: source)).uppercased()
+            return SQLReadProof.isSideEffectFunction(name)
         }
     }
 
@@ -592,6 +593,36 @@ struct SQLStatementClassifier {
         default:
             return .transactionControl
         }
+    }
+
+    /// Whether `tokens` open MariaDB's `SET STATEMENT … FOR`. An assignment
+    /// to a variable named `statement` does not.
+    private func opensSetStatement(_ tokens: ArraySlice<Token>) -> Bool {
+        guard driver == .mysql || driver == nil else { return false }
+        let opening = Array(tokens.prefix(3))
+        guard opening.count == 3, opening[0].word == "SET", opening[1].word == "STATEMENT" else { return false }
+        return opening[2].kind != .punctuation("=") && opening[2].kind != .punctuation(":")
+    }
+
+    /// MariaDB runs the statement behind FOR while the settings in front of
+    /// it hold, and puts them back afterwards
+    /// (https://mariadb.com/kb/en/set-statement/), so it is that statement
+    /// that counts. A value can be an expression that calls a function. Not
+    /// recognized when nothing follows a FOR, and for one such statement in
+    /// another: MariaDB runs that (observed on 11.8.10), but a long run of
+    /// them would recurse once for each.
+    private mutating func setStatement(
+        _ tokens: [Token], leadIndex: Int, display: String,
+        operation: (WriteEffect, String?) -> ClassifiedOperation
+    ) -> [ClassifiedOperation] {
+        let depth = tokens[leadIndex].depth
+        steps += tokens.count
+        let end = tokens.indices.dropFirst(leadIndex + 2).first { tokens[$0].depth == depth && tokens[$0].word == "FOR" }
+        guard !isBehindSetStatement, let end, end + 1 < tokens.count else { return [operation(.unknown, nil)] }
+        isBehindSetStatement = true
+        defer { isBehindSetStatement = false }
+        let settings = extras(Array(tokens[..<end]), from: leadIndex, readLike: false, operation: operation)
+        return settings + classifyStatement(Array(tokens[(end + 1)...]), display: display)
     }
 
     /// SET changes the session, except MySQL's global and persisted

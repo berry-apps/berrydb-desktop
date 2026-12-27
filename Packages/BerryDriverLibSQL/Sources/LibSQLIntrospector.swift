@@ -24,10 +24,9 @@ struct LibSQLIntrospector: Introspector {
               AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY type, name
             """
-        )
+        ).requiring(columns: 2)
         return rows.compactMap { row in
-            guard row.count >= 2,
-                  let typeStr = row[0].textValue,
+            guard let typeStr = row[0].textValue,
                   let name = row[1].textValue,
                   let kind = SchemaObjectKind(rawValue: typeStr)
             else { return nil }
@@ -49,14 +48,13 @@ struct LibSQLIntrospector: Introspector {
               AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY type, name
             """
-        )
+        ).requiring(columns: 4)
 
         var objects: [(kind: SchemaObjectKind, name: String)] = []
         var ddlPartsByTable: [String: [String]] = [:]
 
         for row in rows {
-            guard row.count >= 4,
-                  let type = row[0].textValue,
+            guard let type = row[0].textValue,
                   let name = row[1].textValue
             else { continue }
             let tableName = row[2].textValue ?? name
@@ -517,10 +515,11 @@ struct LibSQLIntrospector: Introspector {
         .map(\.name)
     }
 
-    private static func int64Value(_ value: BerryValue) -> Int64? {
+    /// Nil for a number that is no whole one in 64 bits.
+    static func int64Value(_ value: BerryValue) -> Int64? {
         switch value {
         case .int(let n): n
-        case .double(let d): Int64(d)
+        case .double(let d): Int64(exactly: d)
         case .text(let s): Int64(s)
         default: nil
         }
@@ -535,11 +534,7 @@ struct LibSQLIntrospector: Introspector {
         var rowCount: Int64?
         if let rows = try? await connection.queryAll("SELECT COUNT(*) FROM \(quoted)"),
            let first = rows.first?.first {
-            if case .int(let n) = first {
-                rowCount = n
-            } else if let dbl = first.numericValue {
-                rowCount = Int64(dbl)
-            }
+            rowCount = Self.int64Value(first)
         }
         return TableStats(
             estimatedRowCount: rowCount,

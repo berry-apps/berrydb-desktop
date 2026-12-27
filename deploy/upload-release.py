@@ -2,15 +2,17 @@
 """Publish a BerryDB release to Cloudflare R2 with a signed Sparkle appcast.
 
 Three subcommands, run in order (`make upload` runs all three with
-scripts/sign-appcast.sh between them; release.yml runs each in a step of its
-own, so the Sparkle private key never shares a step's environment with the R2
-credentials, and boto3 is installed only after the signing step):
+scripts/sign-appcast.sh between them; release.yml runs the first and the
+signing in one job and publish in another, so the Sparkle private key is never
+on the machine that has the R2 credentials and boto3):
 
   prepare   reads deploy/last-release.json (written by deploy/release.sh), and
             the release history and the older DMGs over HTTPS from
             DOWNLOAD_BASE_URL, where publish put them and clients download
-            them; builds binary deltas against older releases and writes
-            dist/appcast/plan.json. Standard library only, and no credential.
+            them; refuses a history the signed live feed does not agree with;
+            builds binary deltas against older releases, opening only DMGs
+            whose signature verifies, and writes dist/appcast/plan.json.
+            Standard library only, and no credential.
             With --local it reads nothing over the network: the history is the
             tracked deploy/releases.json and no delta is built. The release
             workflow never passes it, dry runs included; the signing tests
@@ -19,7 +21,9 @@ credentials, and boto3 is installed only after the signing step):
             Standard library only, and reads nothing from deploy/.env, so the
             signing step runs it with neither boto3 nor a credential.
   publish   refuses an appcast.xml whose signature does not verify with
-            SU_PUBLIC_ED_KEY, or a plan whose history is not the one in R2,
+            SU_PUBLIC_ED_KEY, a plan that says anything else than that feed,
+            a file that does not verify with its signature in the feed, or a
+            plan whose history is not the one in R2,
             then uploads the DMG, the deltas and the history, keeps the live
             feed as appcast.prev.xml, uploads the signed feed and purges the
             CDN cache. Needs boto3 (see requirements.in; install the
@@ -37,6 +41,8 @@ feed are signed by scripts/sign-appcast.sh.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import re
@@ -49,6 +55,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -79,6 +86,9 @@ APPCAST_KEY = "appcast.xml"
 # The feed that was live before this release, for rollback: deploy/README.md
 # says how to restore it.
 PREVIOUS_APPCAST_KEY = "appcast.prev.xml"
+# The app the feed is for (CFBundleIdentifier in scripts/make_app.sh). The app
+# refuses a signed feed that does not name it.
+BUNDLE_ID = "dev.berrydb.app"
 FEED_VERIFIER = SCRIPTS / "sparkle-feed-signature.swift"
 
 # prepare reads over HTTPS what publish wrote to the bucket. The timeout
@@ -91,6 +101,48 @@ USER_AGENT = "berrydb-release-prepare"
 # the file it fetches, and the extracted app and the delta it names after the
 # versions in the history. A delta's name is also its key on R2.
 _BARE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+# The one form of each field of a release, as deploy/release.sh writes them.
+# The values go into the feed, into local paths and into R2 keys. The file and
+# the path follow from the version, and the length is a positive integer.
+_FIELDS = {
+    "version": re.compile(r"[0-9]+(\.[0-9]+){0,2}"),
+    "build": re.compile(r"[0-9]+(\.[0-9]+){0,2}"),
+    "minimumSystemVersion": re.compile(r"[0-9]+(\.[0-9]+){0,2}"),
+    "pubDate": re.compile(r"[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}"),
+}
+
+
+def _is_signature(value) -> bool:
+    """Whether `value` is an Ed25519 signature in base64: 64 bytes."""
+    try:
+        return len(base64.b64decode(value, validate=True)) == 64
+    except (TypeError, ValueError, binascii.Error):
+        return False
+
+
+def check_history(history: list[dict]) -> None:
+    """Exit unless every release has exactly the known fields, each in its one
+    form, and no version is listed twice."""
+    seen = set()
+    for r in history:
+        if not isinstance(r, dict) or set(r) != {*_FIELDS, "file", "path", "length", "edSignature"}:
+            sys.exit(f"✗ A release in the history does not have the known fields: {r!r}")
+        wrong = [name for name, form in _FIELDS.items() if not (isinstance(r[name], str) and form.fullmatch(r[name]))]
+        if r["file"] not in (f"BerryDB-{r['version']}.dmg", f"BerryDB-{r['version']}.zip"):
+            wrong.append("file")
+        if r["path"] != f"dist/{r['file']}":
+            wrong.append("path")
+        if type(r["length"]) is not int or r["length"] <= 0:
+            wrong.append("length")
+        if not _is_signature(r["edSignature"]):
+            wrong.append("edSignature")
+        if wrong:
+            sys.exit(f"✗ The release {r['version']!r} in the history has a malformed {', '.join(wrong)}: {r!r}")
+        if r["version"] in seen:
+            sys.exit(f"✗ The release {r['version']} is in the history twice")
+        seen.add(r["version"])
 
 
 def load_env(only: set[str] | None = None) -> None:
@@ -220,6 +272,54 @@ def merge_history(last: dict, history: list[dict]) -> list[dict]:
     return [last] + [r for r in history if r.get("version") != last["version"]]
 
 
+_SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+
+
+def feed_items(feed: bytes | str) -> list[tuple]:
+    """What a feed says about each release, in its order: the version first,
+    then every value a client reads, the deltas last. Two feeds, or a feed and
+    a plan rendered with build_appcast, are compared through this, because
+    sign_update rewrites the XML without changing what it says."""
+    def enclosure(element) -> tuple:
+        return tuple(element.get(name) for name in ("url", "length", "type", f"{_SPARKLE}deltaFrom", f"{_SPARKLE}edSignature"))
+
+    items = []
+    for item in ElementTree.fromstring(feed).iter("item"):
+        items.append((
+            item.findtext(f"{_SPARKLE}shortVersionString"),
+            *(item.findtext(name) for name in ("title", "pubDate", f"{_SPARKLE}version", f"{_SPARKLE}minimumSystemVersion")),
+            tuple(enclosure(e) for e in item.findall("enclosure")),
+            tuple(enclosure(e) for e in item.findall(f"{_SPARKLE}deltas/enclosure")),
+        ))
+    return items
+
+
+def check_against_live_feed(feed: bytes | None, last: dict, history: list[dict], download_base: str, removed=()) -> None:
+    """Exit unless the published history says what the live feed says about
+    every release but `last`, which may be in either after an earlier attempt.
+
+    The history is a plain file in the bucket; the feed made from it is
+    signed. Comparing them means that nothing enters the next signed feed
+    that was not in the signed one before. A release someone took out of the
+    history on purpose is still in the live feed, so it has to be named in
+    `removed`, and has to be out of the history: the next feed is made from it.
+    """
+    still_listed = sorted({item["version"] for item in history} & set(removed))
+    if still_listed:
+        sys.exit(f"✗ {HISTORY_KEY} still lists {', '.join(still_listed)}, named as removed. Take it out of the file in the bucket first, "
+                 "and purge the cached copy")
+
+    def older(items):
+        return [item[:-1] for item in items if item[0] != last["version"] and item[0] not in removed]
+
+    live = older(feed_items(feed)) if feed is not None else []
+    ours = older(feed_items(build_appcast(history, download_base)))
+    if live != ours:
+        differ = sorted({str(item[0]) for item in set(live) ^ set(ours)}) or ["the order"]
+        sys.exit(f"✗ {HISTORY_KEY} and the live {APPCAST_KEY} do not agree on: {', '.join(differ)}. "
+                 "Find out which of them was changed; deploy/README.md, \"The history and the live feed\", has the cases")
+
+
 def merge_release(downloads: PublicDownloads) -> dict:
     """Merge last-release.json into the published history (newest first, deduped).
 
@@ -230,7 +330,7 @@ def merge_release(downloads: PublicDownloads) -> dict:
     """
     last = json.loads((DEPLOY / "last-release.json").read_text())
     body = downloads.read(HISTORY_KEY)
-    return {"last": last, "history": merge_history(last, _history_or_seed(body, downloads.base))}
+    return {"last": last, "history": merge_history(last, _history_or_seed(body, downloads.base)), "published": body is not None}
 
 
 def _r2_history(s3, bucket: str) -> list[dict]:
@@ -259,7 +359,7 @@ class _BinaryDeltaUnavailable(Exception):
 
 def _build_one_delta(
     downloads: PublicDownloads, scripts_dir: Path, work_dir: Path, deltas_dir: Path, new_app: Path,
-    old: dict, last: dict,
+    old: dict, last: dict, check_file,
 ) -> dict:
     old_file = old["file"]
     app_name = f"old-{old['version']}.app"
@@ -273,6 +373,9 @@ def _build_one_delta(
     # stale or cut short, and a delta from it would not apply on any client.
     if "length" in old and old_dmg.stat().st_size != int(old["length"]):
         raise RuntimeError(f"{old_file} is {old_dmg.stat().st_size} bytes; the history records {old['length']}")
+    # Before the image is opened: mounting one runs the system's disk image
+    # and file system code on whatever the download was.
+    check_file(old_dmg, old.get("edSignature", ""))
 
     old_app = work_dir / app_name
     extract = subprocess.run(
@@ -304,7 +407,7 @@ def _build_one_delta(
 
 def generate_deltas(
     downloads: PublicDownloads, new_app: Path, last: dict, history: list[dict], deltas_dir: Path,
-    scripts_dir: Path = SCRIPTS,
+    scripts_dir: Path = SCRIPTS, check_file=None,
 ) -> list[dict]:
     """Build binary deltas from up to DELTA_WINDOW versions preceding `last` to
     `last` itself, into deltas_dir. Returns their records (deltaFrom, file,
@@ -312,9 +415,8 @@ def generate_deltas(
     uploading them publish's.
 
     Never raises: a delta that can't be built (old DMG missing or failing to
-    download, BinaryDelta unavailable or failing, the source .app
-    unreconstructable) is
-    logged and skipped. Deltas are strictly additive on top of the full-DMG
+    download, one whose signature does not verify, BinaryDelta unavailable or
+    failing, the source .app unreconstructable) is logged and skipped. Deltas are strictly additive on top of the full-DMG
     item, which is what every client without a matching delta falls back to.
     A delta that was built but cannot be signed is a different matter: that
     fails the signing step, because it means the key or sign_update is broken.
@@ -336,7 +438,8 @@ def generate_deltas(
                 print(f"• Skipping delta from {old['version']} (not a .dmg release)")
                 continue
             try:
-                deltas.append(_build_one_delta(downloads, scripts_dir, work_dir, deltas_dir, new_app, old, last))
+                deltas.append(_build_one_delta(downloads, scripts_dir, work_dir, deltas_dir, new_app, old, last,
+                                               check_file or verify_file))
             except _BinaryDeltaUnavailable as exc:
                 print(f"• Skipping all remaining deltas (BinaryDelta unavailable): {exc}")
                 break
@@ -379,7 +482,7 @@ def build_appcast(history: list[dict], download_base: str, deltas_by_version: di
                 delta_url = f"{download_base.rstrip('/')}/{d['file']}"
                 delta_sig = f' sparkle:edSignature="{_quoted(d["edSignature"])}"' if d.get("edSignature") else ""
                 delta_enclosures.append(
-                    f'        <enclosure url="{escape(delta_url)}" '
+                    f'        <enclosure url="{_quoted(delta_url)}" '
                     f'sparkle:deltaFrom="{_quoted(d["deltaFrom"])}" '
                     f'length="{int(d["length"])}" type="application/octet-stream"{delta_sig} />'
                 )
@@ -391,15 +494,16 @@ def build_appcast(history: list[dict], download_base: str, deltas_by_version: di
       <sparkle:version>{escape(str(r.get('build', r['version'])))}</sparkle:version>
       <sparkle:shortVersionString>{escape(r['version'])}</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>{escape(r.get('minimumSystemVersion', '15.0'))}</sparkle:minimumSystemVersion>
-      <enclosure url="{escape(url)}" length="{int(r['length'])}" type="{mime}"{sig} />{deltas_block}
+      <enclosure url="{_quoted(url)}" length="{int(r['length'])}" type="{mime}"{sig} />{deltas_block}
     </item>""")
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
   <channel>
     <title>BerryDB</title>
-    <link>{escape(download_base.rstrip('/'))}/appcast.xml</link>
+    <link>{escape(download_base.rstrip('/'))}/{APPCAST_KEY}</link>
     <description>BerryDB updates</description>
     <language>en</language>
+    <sparkle:bundleIdentifier>{BUNDLE_ID}</sparkle:bundleIdentifier>
 {chr(10).join(items)}
   </channel>
 </rss>
@@ -436,9 +540,10 @@ def _latest_key(last: dict) -> str:
     return f"BerryDB-latest{Path(last['file']).suffix}"
 
 
-def prepare(staging: Path, *, local: bool, downloads: PublicDownloads | None = None) -> dict:
+def prepare(staging: Path, *, local: bool, downloads: PublicDownloads | None = None, removed=(), verify=None) -> dict:
     """Write staging/plan.json and staging/deltas/. Holds no credential and
-    writes nothing but the staging directory."""
+    writes nothing but the staging directory. `removed` names the releases
+    taken out of the published history since the live feed was signed."""
     download_base = require("DOWNLOAD_BASE_URL")
     if staging.exists():
         shutil.rmtree(staging)
@@ -453,11 +558,21 @@ def prepare(staging: Path, *, local: bool, downloads: PublicDownloads | None = N
         tracked = DEPLOY / HISTORY_KEY
         seed = json.loads(tracked.read_text()) if tracked.exists() else []
         history, deltas = merge_history(last, seed), []
+        check_history(history)
     else:
         downloads = downloads or PublicDownloads(download_base)
         merged = merge_release(downloads)
         last, history = merged["last"], merged["history"]
         deltas = []
+        check_history(history)
+        live = downloads.read(APPCAST_KEY)
+        if live is not None:
+            # The feed of the release that changed the update key is still
+            # signed with the previous one.
+            (verify or verify_feed)(live, previous=True)
+        # Before the first release there is neither a history nor a feed.
+        if live is not None or merged["published"]:
+            check_against_live_feed(live, last, history, download_base, removed)
 
     artifact = ROOT / last["path"]
     if not artifact.exists():
@@ -522,17 +637,41 @@ def render(staging: Path, output: Path) -> None:
     output.write_text(build_appcast(plan["history"], plan["downloadBase"], deltas_by_version))
 
 
-def verify_feed(data: bytes) -> None:
+def _verify(arguments: list[str], keys: list[str], data: bytes | None = None) -> str | None:
+    """Run scripts/sparkle-feed-signature.swift with each public key in turn.
+    None when one of them verifies, or else what it said for the first."""
+    said = None
+    for key in filter(None, keys):
+        result = subprocess.run(["swift", str(FEED_VERIFIER), *arguments], input=data, capture_output=True,
+                                env={**os.environ, "SU_PUBLIC_ED_KEY": key})
+        if result.returncode == 0:
+            print(f"• {result.stdout.decode(errors='replace').strip()}")
+            return None
+        said = said or result.stderr.decode(errors="replace").strip() or f"exit status {result.returncode}"
+    return said
+
+
+def verify_feed(data: bytes, previous: bool = False) -> None:
     """Exit unless `data` is a feed signed with SU_PUBLIC_ED_KEY whose every
-    enclosure carries an edSignature (scripts/sparkle-feed-signature.swift)."""
-    require("SU_PUBLIC_ED_KEY")
-    result = subprocess.run(["swift", str(FEED_VERIFIER), "verify-feed", "-"], input=data, capture_output=True)
-    if result.returncode != 0:
-        sys.exit(f"✗ Refusing to publish appcast.xml: {result.stderr.decode(errors='replace').strip()}")
-    print(f"• {result.stdout.decode(errors='replace').strip()}")
+    enclosure carries an edSignature and which names the app. The feed of the
+    release before, `previous`, may be signed with SU_PREVIOUS_PUBLIC_ED_KEY,
+    and need not name the app: feeds up to that of 1.3.0 do not."""
+    keys = [require("SU_PUBLIC_ED_KEY"), os.environ.get("SU_PREVIOUS_PUBLIC_ED_KEY", "") if previous else ""]
+    said = _verify(["verify-feed", "-", *([] if previous else [BUNDLE_ID])], keys, data)
+    if said:
+        sys.exit(f"✗ Refusing this appcast.xml: {said}")
 
 
-def publish(s3, bucket: str, staging: Path, verify=verify_feed) -> None:
+def verify_file(path: Path, signature: str) -> None:
+    """Raise ValueError unless the signature of the file at `path` verifies
+    with SU_PUBLIC_ED_KEY or SU_PREVIOUS_PUBLIC_ED_KEY."""
+    said = _verify(["verify-file", str(path), signature],
+                   [require("SU_PUBLIC_ED_KEY"), os.environ.get("SU_PREVIOUS_PUBLIC_ED_KEY", "")])
+    if said:
+        raise ValueError(f"{path.name} does not verify with its signature: {said}")
+
+
+def publish(s3, bucket: str, staging: Path, verify=verify_feed, check_file=verify_file) -> None:
     """Upload what prepare planned and the signing step signed.
 
     The feed and the history are checked before anything is written, and the
@@ -542,7 +681,12 @@ def publish(s3, bucket: str, staging: Path, verify=verify_feed) -> None:
     """
     plan = json.loads((staging / PLAN_NAME).read_text())
     last, history, download_base = plan["last"], plan["history"], plan["downloadBase"].rstrip("/")
-    latest_key = plan["latestKey"]
+    check_history(history)
+    if last != history[0]:
+        sys.exit("✗ Refusing to publish: the plan's last release is not the first of its history")
+    if download_base != require("DOWNLOAD_BASE_URL").rstrip("/"):
+        sys.exit(f"✗ Refusing to publish: the plan is for {download_base}, not for DOWNLOAD_BASE_URL")
+    latest_key = _latest_key(last)
 
     signed = staging / APPCAST_NAME
     if not signed.exists():
@@ -550,8 +694,17 @@ def publish(s3, bucket: str, staging: Path, verify=verify_feed) -> None:
     # The bytes uploaded below are these bytes, read back from the signed file.
     appcast = signed.read_bytes()
     verify(appcast)
-    if f"{download_base}/{last['file']}".encode() not in appcast:
-        sys.exit(f"✗ Refusing to publish appcast.xml: it does not list {last['file']}")
+    # Everything below works from the plan; clients work from the feed. The
+    # feed is the signed one of the two, so the plan has to say the same.
+    signed_items = feed_items(appcast)
+    signed_deltas = [e for item in signed_items[:1] for e in item[-1]]
+    signatures = {url.rpartition("/")[2]: signature for url, *_, signature in signed_deltas}
+    planned = [{**d, "edSignature": signatures.get(d["file"], "")} for d in plan["deltas"]]
+    if signed_items != feed_items(build_appcast(history, download_base, {last["version"]: planned})):
+        sys.exit("✗ Refusing to publish: the plan and the signed appcast.xml do not say the same")
+    names = {f"BerryDB-{r['version']}-{last['version']}.delta" for r in history[1:]}
+    if not all(d["file"] in names for d in planned):
+        sys.exit("✗ Refusing to publish: a delta in the plan is not named after two releases of the history")
     # prepare read the history over HTTPS, through the CDN, and treated a 404
     # as no history. R2 is the source of truth: a stale cached copy, or a 404
     # from a wrong DOWNLOAD_BASE_URL, would otherwise write a history missing
@@ -566,6 +719,12 @@ def publish(s3, bucket: str, staging: Path, verify=verify_feed) -> None:
     for d in plan["deltas"]:
         if not (staging / DELTAS_DIR_NAME / d["file"]).exists():
             sys.exit(f"✗ Delta {d['file']} is in the appcast but missing from {staging / DELTAS_DIR_NAME}")
+    try:
+        check_file(artifact, last["edSignature"])
+        for d in planned:
+            check_file(staging / DELTAS_DIR_NAME / d["file"], d["edSignature"])
+    except ValueError as exc:
+        sys.exit(f"✗ Refusing to publish: {exc}")
 
     print(f"▸ Uploading {last['file']} → r2://{bucket}/")
     s3.upload_file(str(artifact), bucket, last["file"], ExtraArgs={"ContentType": "application/octet-stream"})
@@ -610,14 +769,14 @@ def publish(s3, bucket: str, staging: Path, verify=verify_feed) -> None:
         s3.put_object(Bucket=bucket, Key=PREVIOUS_APPCAST_KEY, Body=live,
                       ContentType="application/xml", CacheControl="no-cache")
 
-    print("▸ Uploading appcast.xml")
+    print(f"▸ Uploading {APPCAST_KEY}")
     s3.put_object(Bucket=bucket, Key=APPCAST_KEY, Body=appcast,
                   ContentType="application/xml", CacheControl="max-age=300")
 
     # releases.json too: the next prepare reads it through the CDN, and the
     # history check above refuses a plan built from a stale cached copy.
     purge_cache([
-        f"{download_base}/appcast.xml",
+        f"{download_base}/{APPCAST_KEY}",
         f"{download_base}/{last['file']}",
         f"{download_base}/{latest_key}",
         f"{download_base}/{HISTORY_KEY}",
@@ -632,6 +791,8 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     prep = sub.add_parser("prepare", help="build deltas and the plan; reads over HTTPS, no credential")
     prep.add_argument("--local", action="store_true", help="no network at all: tracked history, no deltas")
+    prep.add_argument("--removed", action="append", default=[], metavar="VERSION",
+                      help="a release taken out of the published history on purpose; may be repeated")
     rend = sub.add_parser("render", help="write the unsigned appcast (standard library only)")
     rend.add_argument("output", type=Path)
     sub.add_parser("publish", help="verify the signed appcast and upload everything")
@@ -645,7 +806,7 @@ def main() -> None:
         # Locally deploy/.env holds the R2 credentials; prepare needs none, and
         # the extraction and delta scripts it runs inherit its environment.
         load_env(only={"DOWNLOAD_BASE_URL"})
-        prepare(args.staging, local=args.local)
+        prepare(args.staging, local=args.local, removed=args.removed)
     else:
         load_env()
         publish(r2_client(), require("R2_BUCKET"), args.staging)

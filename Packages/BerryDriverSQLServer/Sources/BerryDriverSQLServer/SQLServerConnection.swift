@@ -157,13 +157,11 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     init(
         config: ConnectionConfig, textSize: SQLServerTextSize = .whole, sessionSettings: [String] = SQLServerConnection.sessionSettings
     ) async throws {
-        guard let host = config.host, !host.isEmpty else {
-            throw DriverError.connectionFailed("Missing host")
-        }
+        let target = try SQLServerTarget(config)
         self.config = config
         self.textSize = textSize
         let handle = try await SQLServerRuntime.shared.open(
-            host: host, port: config.port ?? 1433,
+            target,
             username: config.username ?? "sa", password: config.password ?? "",
             appName: config.applicationName ?? "BerryDB"
         )
@@ -230,8 +228,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     private static func readSession(_ dbproc: OpaquePointer) throws -> (id: Int32?, mayAbortTransaction: Bool) {
         do {
             let row = try queryAll(dbproc, "SELECT CAST(@@SPID AS int), @@OPTIONS & 16384").first
-            guard let row, case .int(let id) = row[0] else { return (nil, true) }
-            return (Int32(id), row[1] != .int(0))
+            guard let row, row.count == 2, case .int(let id) = row[0] else { return (nil, true) }
+            return (Int32(exactly: id), row[1] != .int(0))
         } catch let unread as UnreadResults {
             throw unread
         } catch {
@@ -329,7 +327,14 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         // leaves the later statements' results pending when the server marks
         // more to come (FreeTDS 1.6.5 `src/dblib/dblib.c`), so a failed
         // `dbsqlexec` is drained too.
-        var isStopped = SQLServerCall.send(sql, binding: binding, on: dbproc) != SUCCEED
+        let sent: RETCODE
+        do {
+            sent = try SQLServerCall.send(sql, binding: binding, on: dbproc)
+        } catch {
+            continuation.finish(throwing: error)
+            return
+        }
+        var isStopped = sent != SUCCEED
         guard !isStopped || stop.isDue else {
             continuation.finish(throwing: reported(Self.failure(dbproc)))
             return
@@ -521,13 +526,15 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         case SYBDATETIME4:
             return .timestamp(Self.decodeSmallDateTime(data), hasTimezone: false)
         case SYBMSDATE, SYBMSTIME, SYBMSDATETIME2, SYBMSDATETIMEOFFSET:
-            return decodeDateTimeAll(data, type: Int(type))
+            var value = DBDATETIMEALL()
+            memcpy(&value, data, MemoryLayout<DBDATETIMEALL>.size)
+            if let decoded = decodeDateTimeAll(value, type: Int(type)) { return decoded }
         case Self.uniqueType where len == 16:
             return .uuid(decodeUnique(data))
         default:
-            let bytes = Data(bytes: data, count: Int(len))
-            return .unknown(raw: bytes, typeName: typeName(type))
+            break
         }
+        return .unknown(raw: Data(bytes: data, count: Int(len)), typeName: typeName(type))
     }
 
     /// Converts a raw column value to text using DB-Library's own
@@ -606,14 +613,20 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// A `Date` cannot hold 100 ns, so all but a day are texts in ISO 8601,
     /// which the server reads back whatever its language is. A fraction has
     /// no zeros at its end, as in a value that was typed.
-    private static func decodeDateTimeAll(_ data: UnsafeMutablePointer<UInt8>, type: Int) -> BerryValue {
-        var value = DBDATETIMEALL()
-        memcpy(&value, data, MemoryLayout<DBDATETIMEALL>.size)
+    ///
+    /// Nil for a time of a day or more, and for a day outside the years 1 to
+    /// 9999 that these types hold
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetime2-transact-sql).
+    /// The day of UTC can lie one before or after them.
+    static func decodeDateTimeAll(_ value: DBDATETIMEALL, type: Int) -> BerryValue? {
         let second: Int64 = 10_000_000, dayLength = 86_400 * second
+        let firstDay: Int64 = -693_595, lastDay: Int64 = 2_958_463
+        guard value.time < UInt64(dayLength), (firstDay - 1...lastDay + 1).contains(Int64(value.date)) else { return nil }
         let offset = type == SYBMSDATETIMEOFFSET ? Int64(value.offset) : 0
         // The offset can put the time on the day before or after.
         let local = Int64(value.date) * dayLength + Int64(value.time) + offset * 60 * second
         let days = local / dayLength - (local % dayLength < 0 ? 1 : 0), rest = local - days * dayLength
+        guard (firstDay...lastDay).contains(days) else { return nil }
 
         let (year, month, day) = BerryValue.day(since1970: Int(days) - 25_567)
         if type == SYBMSDATE { return .date(DateComponents(year: year, month: month, day: day)) }
@@ -1141,8 +1154,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// that worked sends none.
     private static func switchOption(_ dbproc: OpaquePointer, _ sql: String) throws {
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
-        dbcmd(dbproc, sql)
-        guard dbsqlexec(dbproc) == SUCCEED else { throw failure(dbproc) }
+        guard try SQLServerCall.send(sql, on: dbproc) == SUCCEED else { throw failure(dbproc) }
         let complaint = SQLServerErrorBox.shared.take(dbproc: dbproc)
         guard drainResults(dbproc) else { throw unreadResults(dbproc) }
         if let complaint { throw complaint.error }
@@ -1184,7 +1196,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         cutsValues: Bool = false
     ) throws -> (columns: [ColumnMeta], rows: [[BerryValue]]) {
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
-        guard SQLServerCall.send(sql, binding: binding, on: dbproc) == SUCCEED else { throw failure(dbproc) }
+        guard try SQLServerCall.send(sql, binding: binding, on: dbproc) == SUCCEED else { throw failure(dbproc) }
         switch dbresults(dbproc) {
         case SUCCEED: break
         case NO_MORE_RESULTS: throw currentError(dbproc)
@@ -1224,8 +1236,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// starts clean.
     private static func runCommand(_ dbproc: OpaquePointer, _ sql: String) throws {
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
-        dbcmd(dbproc, sql)
-        guard dbsqlexec(dbproc) == SUCCEED else { throw failure(dbproc) }
+        guard try SQLServerCall.send(sql, on: dbproc) == SUCCEED else { throw failure(dbproc) }
         guard drainResults(dbproc) else { throw unreadResults(dbproc) }
     }
 
@@ -1259,9 +1270,9 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     private static func queryScalarInt(_ dbproc: OpaquePointer, _ sql: String) throws -> Int32 {
         let rows = try queryAll(dbproc, sql)
-        guard case .int(let value)? = rows.first?.first else {
+        guard case .int(let value)? = rows.first?.first, let number = Int32(exactly: value) else {
             throw DriverError.queryFailed(message: "Expected a scalar integer result from: \(sql)", code: nil)
         }
-        return Int32(value)
+        return number
     }
 }

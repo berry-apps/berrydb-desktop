@@ -66,7 +66,7 @@ struct SessionCLIInvocationTests {
         #expect(!FileManager.default.fileExists(atPath: exported.path))
     }
 
-    @Test("psql dials the local port of the session's SSH tunnel, not the profile's port")
+    @Test("psql dials a port of its own through the session's SSH tunnel, not the profile's port")
     func psqlDialsTunnelPort() async throws {
         let knownHostsFile = FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: knownHostsFile) }
@@ -87,7 +87,7 @@ struct SessionCLIInvocationTests {
         do {
             tunnel = try await SSHTunnel.open(
                 sshConfig, targetHost: "db.internal.example", targetPort: 5432,
-                knownHosts: KnownHostsStore(fileURL: knownHostsFile)
+                knownHosts: KnownHostsStore(fileURL: knownHostsFile), needsPort: false
             )
         } catch {
             await ssh.close()
@@ -107,8 +107,10 @@ struct SessionCLIInvocationTests {
         await connection.close()
 
         let invocation = try result.get()
-        #expect(tunnel.localPort != 5432)
-        #expect(value(after: "-p", in: invocation.arguments) == String(tunnel.localPort))
+        let port = try #require(invocation.tunnelPort?.port)
+        #expect(tunnel.localPort == 0)
+        #expect(port != 5432 && port != 0)
+        #expect(value(after: "-p", in: invocation.arguments) == String(port))
         #expect(value(after: "-h", in: invocation.arguments) == "db.internal.example")
         #expect(invocation.environment["PGHOSTADDR"] == "127.0.0.1")
     }
@@ -128,7 +130,7 @@ struct SessionCLIInvocationTests {
             )
         #expect(invocation.arguments.contains("--single-transaction"))
         #expect(invocation.arguments.contains("ON_ERROR_STOP=1"))
-        #expect(!invocation.arguments.contains("-c"))
+        #expect(invocation.arguments.last == "-")
         #expect(invocation.temporaryFiles.isEmpty)
     }
 
@@ -136,7 +138,7 @@ struct SessionCLIInvocationTests {
     /// The profile's host is the docker-network name, reachable only from
     /// the bastion, so psql connecting proves it went through the tunnel.
     @Test(
-        "Through a real SSH tunnel psql dials the tunnel's local port and reaches the server",
+        "Through a real SSH tunnel psql dials the port opened for it and reaches the server",
         .enabled(if: TestServer.ssh != nil && TestServer.postgres != nil)
     )
     func tunneledPsqlReachesServer() async throws {
@@ -156,7 +158,8 @@ struct SessionCLIInvocationTests {
             tlsMode: .disable,
             ssh: SSHConfig(host: ssh.host, port: ssh.port, username: ssh.username, password: ssh.password, acceptsNewHostKeys: true)
         )
-        let connection = try await PostgresDriverConnection(config: config.throughTunnel(localPort: tunnel.localPort))
+        let connection = try await PostgresDriverConnection(
+            config: config.throughTunnel(localPort: tunnel.localPort, socketPath: tunnel.localSocketPath))
         defer { Task { await connection.close() } }
 
         let script = FileManager.default.temporaryDirectory.appendingPathComponent("berry-select-\(UUID().uuidString).sql")
@@ -171,7 +174,9 @@ struct SessionCLIInvocationTests {
         // The password file: libpq finds its line by the profile's host and
         // the tunnel's port, although it dials 127.0.0.1.
         defer { invocation.removeTemporaryFiles() }
-        #expect(value(after: "-p", in: invocation.arguments) == String(tunnel.localPort))
+        let port = try #require(invocation.tunnelPort)
+        defer { port.close() }
+        #expect(value(after: "-p", in: invocation.arguments) == String(port.port))
         #expect(value(after: "-h", in: invocation.arguments) == "postgres16")
         #expect(invocation.environment["PGHOSTADDR"] == "127.0.0.1")
         #expect(invocation.environment["PGPASSWORD"] == nil)
@@ -183,10 +188,14 @@ struct SessionCLIInvocationTests {
         process.executableURL = psql
         process.arguments = invocation.arguments + ["-At"]
         process.environment = invocation.environment
+        let input = try FileHandle(forReadingFrom: script)
+        defer { try? input.close() }
+        process.standardInput = input
         let output = Pipe()
         process.standardOutput = output
         process.standardError = output
         try process.run()
+        port.admit(process.processIdentifier)
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         let text = String(decoding: data, as: UTF8.self)

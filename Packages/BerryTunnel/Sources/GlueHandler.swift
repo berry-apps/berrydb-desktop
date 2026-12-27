@@ -27,7 +27,7 @@ private struct CrossLoopTransfer<Value>: @unchecked Sendable {
 /// `ClientBootstrap` initializer before the socket connects, and NIO shuts
 /// a socket that is still connecting down for writing at once without
 /// sending anything (`BaseStreamSocketChannel.close0` in swift-nio
-/// 2.101.3), so an end of output asked for then would be lost.
+/// 2.106.1), so an end of output asked for then would be lost.
 ///
 /// The SSH side's glue reports itself not writable from its creation until
 /// its channel is active, so the local side reads nothing from the accept
@@ -35,7 +35,7 @@ private struct CrossLoopTransfer<Value>: @unchecked Sendable {
 /// arrives without a read: where NIO delivers a socket's end of input
 /// early, `BaseSocketChannel.readEOF0` reads the bytes before it and the
 /// end of input whether a read is pending or not. On Darwin it does not
-/// (`isEarlyEOFDeliveryWorkingOnThisOS` is false in swift-nio 2.101.3).
+/// (`isEarlyEOFDeliveryWorkingOnThisOS` is false in swift-nio 2.106.1).
 ///
 /// The channels usually live on DIFFERENT event loops: all cross-channel
 /// state lives in lock-protected boxes and every channel operation hops onto
@@ -228,7 +228,7 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     ///
     /// The end of output goes out behind the writes queued before it on both
     /// sides: NIO shuts a socket down for writing only once they have gone
-    /// (`PendingStreamWritesManager.closeOutbound` in swift-nio 2.101.3), and
+    /// (`PendingStreamWritesManager.closeOutbound` in swift-nio 2.106.1), and
     /// swift-nio-ssh queues the CHANNEL_EOF behind them
     /// (`SSHChildChannel._actuallyClose0`). The output ends at most once: a
     /// second CHANNEL_EOF is out of sequence for swift-nio-ssh
@@ -255,7 +255,7 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     /// Closes this side completely once what was written to it has gone
     /// out. A full close drops writes not sent yet: NIO fails them
     /// (`BaseStreamSocketChannel.cancelWritesOnClose` in swift-nio
-    /// 2.101.3), and also escalates an output close after the end of input
+    /// 2.106.1), and also escalates an output close after the end of input
     /// to a full close (`BaseStreamSocketChannel.close0`); swift-nio-ssh
     /// sends CHANNEL_CLOSE ahead of data still waiting for window and fails
     /// that data (`SSHChildChannel.closedWhileOpen` and

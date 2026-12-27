@@ -219,7 +219,8 @@ struct EditorTabView: View {
                 pendingFocus: document.pendingFocus,
                 pendingSelection: document.pendingSelection,
                 onDidFocus: { document.pendingFocus = false },
-                pendingEdit: $document.pendingEdit
+                pendingEdit: $document.pendingEdit,
+                textBefore: document.proposalPlace.textBefore
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background { CaretStatementReader(document: document, driver: session?.config.driver) }

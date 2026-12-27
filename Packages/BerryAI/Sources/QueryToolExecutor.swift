@@ -221,7 +221,7 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// Max characters of DDL per get_schema mode="ddl" call. A table's text
     /// holds every constraint, index and comment, and one with hundreds of
     /// columns would otherwise fill the model's context by itself.
-    static let ddlCharacterLimit = 60_000
+    nonisolated static let ddlCharacterLimit = 60_000
 
     private let session: Session?
     private let catalog: SchemaCatalog?
@@ -232,6 +232,7 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// create one, and that tab was always landing as "Untitled". The derived
     /// name is the only one available on that path.
     private let onPropose: (String, String?) -> Void
+    private let onProposalPart: ((String) -> Void)?
  /// Tab-aware closures. BerryUI supplies the
     /// real ones; defaults keep the DB-only tools working without a UI.
     private let readActiveTab: () -> ActiveTabSnapshot?
@@ -363,13 +364,17 @@ public final class QueryToolExecutor: AIToolExecutor {
         /// 90s wait isn't practical in a test.
         queryTimeoutSeconds: TimeInterval = 90,
         executionDeadlineSeconds: TimeInterval? = 110,
-        now: @escaping @Sendable () -> Date = Date.init
+        now: @escaping @Sendable () -> Date = Date.init,
+        /// Gets a statement while it is still being written. Without one the
+        /// parts go to `onPropose`.
+        onProposalPart: ((String) -> Void)? = nil
     ) {
         self.session = session
         self.catalog = catalog
         self.gate = gate
         self.options = options
         self.onPropose = onPropose
+        self.onProposalPart = onProposalPart
         self.readActiveTab = readActiveTab
         self.readAnyTab = readAnyTab
         self.readOpenTabs = readOpenTabs
@@ -780,7 +785,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         // Streaming fragments carry no title: the tab already exists by the time
         // the first fragment lands, and a half-written statement would derive a
         // misleading name from an incomplete FROM clause.
-        onPropose(partialSQL, nil)
+        if let onProposalPart { onProposalPart(partialSQL) } else { onPropose(partialSQL, nil) }
     }
 
     /// The person approves a statement for the connection of the moment its
@@ -902,6 +907,7 @@ public final class QueryToolExecutor: AIToolExecutor {
  /// disambiguate a split before acting.
     private func openTabsList() -> ToolOutcome {
         let panes = readOpenTabs()?.panes ?? []
+        var remaining = Self.ddlCharacterLimit
         let serialized = panes.map { pane -> [String: Any] in
             var object: [String: Any] = [
                 "tab_id": pane.id,
@@ -910,7 +916,10 @@ public final class QueryToolExecutor: AIToolExecutor {
                 "kind": pane.kind,
                 "title": pane.title,
             ]
-            if let sql = pane.sql { object["sql"] = sql }
+            if let sql = pane.sql {
+                object["sql"] = TabTool.cut(sql, to: remaining)
+                remaining = max(0, remaining - sql.count)
+            }
             return object
         }
         return .ok(Self.json([
@@ -1447,11 +1456,11 @@ public final class QueryToolExecutor: AIToolExecutor {
     ) -> (artifactID: UUID, versionNumber: Int)? {
         guard let store, let profileID else { return nil }
         let artifactID: UUID
-        if let existing = resolveArtifactID(tabID) {
+        if let linked = resolveArtifactID(tabID), let existing = ownArtifact(linked) {
             // Only a newer build knows what an artifact of an unknown kind
             // holds, and it may not be able to read a SQL version of it.
-            if let artifact = try? store.artifact(id: existing), !artifact.kind.isKnown { return nil }
-            artifactID = existing
+            guard existing.kind.isKnown else { return nil }
+            artifactID = existing.id
         } else {
             let artifact = Artifact(profileID: profileID, kind: kind, title: title)
             guard (try? store.saveArtifact(artifact)) != nil else { return nil }
@@ -1525,6 +1534,14 @@ public final class QueryToolExecutor: AIToolExecutor {
         outcome["artifact_version"] = recorded.versionNumber
     }
 
+    /// The artifact with `id` where it belongs to the connection of this
+    /// conversation. One of another connection is answered like an ID that
+    /// does not exist.
+    private func ownArtifact(_ id: UUID) -> Artifact? {
+        guard let store, let profileID, let artifact = try? store.artifact(id: id) else { return nil }
+        return artifact.profileID == profileID ? artifact : nil
+    }
+
     /// Looks up an artifact by id — its metadata plus the latest version, or
     /// a specific `versionNumber` if requested (the "agent can recall what it
  /// wrote" half). Read-only, local metadata only.
@@ -1533,7 +1550,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("get_artifact requires a valid 'artifact_id'")
         }
         guard let store else { return .failed("Artifact storage unavailable") }
-        guard let artifact = try? store.artifact(id: uuid) else {
+        guard let artifact = ownArtifact(uuid) else {
             return .failed("No artifact found for id \(artifactID)")
         }
         var object: [String: Any] = [
@@ -1568,7 +1585,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("get_artifact_overview requires a valid 'artifact_id'")
         }
         guard let store else { return .failed("Artifact storage unavailable") }
-        guard let artifact = try? store.artifact(id: uuid) else {
+        guard let artifact = ownArtifact(uuid) else {
             return .failed("No artifact found for id \(artifactID)")
         }
         var object: [String: Any] = [
@@ -1602,7 +1619,8 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("read_artifact_chunk requires a valid non-negative 'chunk_index'")
         }
         guard let store else { return .failed("Artifact storage unavailable") }
-        guard let version = Self.resolveVersion(store: store, artifactID: uuid, versionNumber: versionNumber) else {
+        guard ownArtifact(uuid) != nil,
+              let version = Self.resolveVersion(store: store, artifactID: uuid, versionNumber: versionNumber) else {
             return .failed("No artifact version found for id \(artifactID)")
         }
         guard withoutValues(version.payload) == nil else {

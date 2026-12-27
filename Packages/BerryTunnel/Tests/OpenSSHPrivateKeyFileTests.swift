@@ -111,27 +111,32 @@ struct OpenSSHPrivateKeyFileTests {
 
     // MARK: KDF rounds
 
-    /// OpenSSH refuses more than 2^20 rounds (`MAX_KDF_ROUNDS` in sshkey.c),
-    /// and the check runs before any key derivation.
-    @Test(arguments: [UInt32(1 << 20) + 1, UInt32.max])
-    func roundsAboveTheOpenSSHLimitAreRejected(rounds: UInt32) throws {
+    /// The file is refused as it is read, before any key derivation: without
+    /// a passphrase none could begin.
+    @Test(arguments: [UInt32(1 << 12) + 1, 1 << 20, UInt32.max])
+    func roundsAboveTheLimitAreRejected(rounds: UInt32) throws {
         var parts = try OpenSSHKeyFileParts(armored: try Fixtures.encrypted(.init(type: "ed25519", cipher: "aes256-ctr", rounds: 16)))
         parts.bcryptRounds = rounds
         #expect(throws: SSHKeyError.kdfRoundsAboveLimit(rounds)) {
             _ = try decode(parts.armored(), passphrase: Fixtures.passphrase)
         }
+        #expect(throws: SSHKeyError.kdfRoundsAboveLimit(rounds)) {
+            _ = try OpenSSHPrivateKeyFile.parseEnvelope(parts.armored())
+        }
     }
 
-    @Test func roundsAtTheOpenSSHLimitAreAccepted() throws {
+    /// The default of `ssh-keygen` 10.6 is 32.
+    @Test(arguments: [UInt32(32), 320, 1 << 12])
+    func roundsUpToTheLimitAreAccepted(accepted: UInt32) throws {
         var parts = try OpenSSHKeyFileParts(armored: try Fixtures.encrypted(.init(type: "ed25519", cipher: "aes256-ctr", rounds: 16)))
-        parts.bcryptRounds = 1 << 20
+        parts.bcryptRounds = accepted
         let envelope = try OpenSSHPrivateKeyFile.parseEnvelope(parts.armored())
         guard case .bcrypt(_, let rounds) = envelope.kdf else {
             Issue.record("expected the bcrypt KDF")
             return
         }
-        #expect(rounds == 1 << 20)
-        #expect(BcryptPBKDF.maximumRounds == 1 << 20)
+        #expect(rounds == accepted)
+        #expect(BcryptPBKDF.maximumRounds == 1 << 12)
     }
 
     @Test func zeroRoundsIsMalformed() throws {

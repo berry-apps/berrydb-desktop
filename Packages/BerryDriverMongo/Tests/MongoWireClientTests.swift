@@ -173,6 +173,35 @@ struct MongoWireClientTests {
         }
     }
 
+    // MARK: - Length of a reply
+
+    /// Refused after the header. The stub has no more bytes than the reply,
+    /// so reading as many as announced ends with "stub underflow", and that
+    /// is how a length within the limit shows.
+    @Test(arguments: [
+        (nil, 48_000_000, false), (nil, 48_000_001, true), (nil, Int32.max, true), (1_000, 48_000_000, false),
+        (50_000_000, 50_000_000, false), (50_000_000, 50_000_001, true), (Int64.max, 67_108_864, false), (Int64.max, 67_108_865, true),
+    ] as [(Int64?, Int32, Bool)])
+    func aReplyLongerThanAMessageCanBeIsRefused(stated: Int64?, announced: Int32, isRefused: Bool) async throws {
+        var hello: [(String, BerryDocument)] = []
+        if let stated { hello.append(("maxMessageSizeBytes", .int(stated))) }
+        let transport = MongoStubTransport(handlers: [{ [hello] _ in okReply(hello) }, { _ in okReply() }])
+        transport.announcedLength = announced
+        let client = try MongoWireClient(config: makeConfig(), transport: transport)
+        try await client.connect()
+
+        let error = await #expect(throws: DataSourceError.self) {
+            try await client.runCommand(.object([("ping", .int(1))]), database: "admin")
+        }
+
+        guard case .connectionLost(let reason)? = error else {
+            Issue.record("expected a lost connection, got \(String(describing: error))")
+            return
+        }
+        #expect(reason.contains("\(announced) bytes") == isRefused, "\(reason)")
+        #expect(transport.closeCount == (isRefused ? 1 : 0))
+    }
+
     // MARK: - Command failures
 
     @Test func runCommandThrowsOnNonOKReply() async throws {

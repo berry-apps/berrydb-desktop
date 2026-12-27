@@ -324,7 +324,7 @@ struct GraphExplorerView: View {
             Label(L("Quantified impact (recent workload)"), systemImage: "chart.bar.xaxis")
                 .font(.subheadline.weight(.semibold))
             if let report, !report.affectedQueries.isEmpty {
-                Text("\(report.affectedQueries.count) \(L("affected queries")) · \(report.totalCallCount) \(L("total calls"))")
+                Text(verbatim: "\(report.affectedQueries.count.formatted()) \(L("affected queries")) · \(report.totalCallCount.formatted()) \(L("total calls"))")
                     .font(.callout).foregroundStyle(.secondary)
                 ForEach(Array(report.affectedQueries.prefix(10).enumerated()), id: \.offset) { _, query in
                     HStack(alignment: .top, spacing: 8) {
@@ -333,7 +333,7 @@ struct GraphExplorerView: View {
                             .lineLimit(2)
                             .truncationMode(.tail)
                         Spacer(minLength: 8)
-                        Text("×\(query.frequency)").font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: "×\(query.frequency.formatted())").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             } else {

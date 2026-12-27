@@ -108,6 +108,10 @@ public struct MCPVerifiedProject: Equatable, Sendable {
     /// Profiles whose tag-verified row shares the texts of the stored schema,
     /// in an enabled, verified project, whatever their live reads are.
     public let sharedTextProfileIDs: Set<UUID>
+    /// The connections of `liveReadProfileIDs` as they were when their tags
+    /// were checked. A live read opens these, so it reaches the address that
+    /// was checked.
+    public let checkedProfiles: [UUID: ConnectionProfile]
 
     public init(
         project: MCPProject,
@@ -116,7 +120,8 @@ public struct MCPVerifiedProject: Equatable, Sendable {
         rejectedLiveReadProfileIDs: Set<UUID> = [],
         productionSealedProfileIDs: Set<UUID> = [],
         expiredLiveReadProfileIDs: Set<UUID> = [],
-        sharedTextProfileIDs: Set<UUID> = []
+        sharedTextProfileIDs: Set<UUID> = [],
+        checkedProfiles: [UUID: ConnectionProfile] = [:]
     ) {
         self.project = project
         self.liveReadProfileIDs = liveReadProfileIDs
@@ -125,6 +130,7 @@ public struct MCPVerifiedProject: Equatable, Sendable {
         self.productionSealedProfileIDs = productionSealedProfileIDs
         self.expiredLiveReadProfileIDs = expiredLiveReadProfileIDs
         self.sharedTextProfileIDs = sharedTextProfileIDs
+        self.checkedProfiles = checkedProfiles
     }
 }
 

@@ -32,6 +32,19 @@ struct PostgresConformanceTests {
         return counts
     }
 
+    /// The protocol ends a statement at its first null character.
+    @Test func aStatementWithANullCharacterIsRefused() async throws {
+        let connection = try await harness.makeConnection()
+        try await rows("CREATE TEMP TABLE berry_whole (id int, v int)", on: connection)
+        try await rows("INSERT INTO berry_whole VALUES (1, 0), (2, 0)", on: connection)
+        let update = "UPDATE berry_whole SET v = 1\u{0} WHERE id = 1"
+        await #expect(throws: DriverError.self) { try await rows(update, on: connection) }
+        let counting = try #require(connection as? any AffectedRowCounting)
+        await #expect(throws: DriverError.self) { _ = try await rowsAffected(counting.executeCountingRows(update, in: nil)) }
+        #expect(try await rows("SELECT sum(v)::int FROM berry_whole", on: connection) == [[.int(0)]])
+        await connection.close()
+    }
+
     /// `execute` leaves the count out; asked for it, the connection takes it
     /// from the command tag, and an error comes as it does from `execute`.
     @Test func executeCountingRowsReportsCommandTag() async throws {

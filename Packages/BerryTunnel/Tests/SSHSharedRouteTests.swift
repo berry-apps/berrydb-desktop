@@ -10,11 +10,17 @@ import Testing
 /// A connection that forwards nothing and ends when the test says so.
 private final class StubTransport: SSHTransport {
     private let state = NIOLockedValueBox((connected: true, closes: 0, probes: 0))
+    private let ways = NIOLockedValueBox<(prepared: [SSHForwardTarget], kept: [Set<SSHForwardTarget>])>(([], []))
+    /// The target it opens no way to.
+    let refused: SSHForwardTarget?
     private let disconnect = DisconnectSignal()
     let onlyTarget: SSHForwardTarget?
     let outdatedAlgorithms: [[String]]
 
-    init(onlyTarget: SSHForwardTarget? = nil, outdatedAlgorithms: [[String]] = []) {
+    init(
+        onlyTarget: SSHForwardTarget? = nil, outdatedAlgorithms: [[String]] = [], refused: SSHForwardTarget? = nil
+    ) {
+        self.refused = refused
         self.onlyTarget = onlyTarget
         self.outdatedAlgorithms = outdatedAlgorithms
     }
@@ -22,6 +28,19 @@ private final class StubTransport: SSHTransport {
     var isConnected: Bool { state.withLockedValue { $0.connected } }
     var closes: Int { state.withLockedValue { $0.closes } }
     var probes: Int { state.withLockedValue { $0.probes } }
+    var prepared: [SSHForwardTarget] { ways.withLockedValue { $0.prepared } }
+    /// The prepared targets that the last call to close the others left.
+    var kept: Set<SSHForwardTarget>? { ways.withLockedValue { $0.kept.last } }
+
+    func prepare(for target: SSHForwardTarget) async throws {
+        if target == refused { throw DriverError.connectionFailed("refused") }
+        ways.withLockedValue { $0.prepared.append(target) }
+    }
+
+    func closeWays(unless isUsed: @Sendable (SSHForwardTarget) -> Bool) async {
+        let kept = Set(prepared).filter(isUsed)
+        ways.withLockedValue { $0.kept.append(kept) }
+    }
     var endReason: SSHTunnelEnd { .connectionClosed }
     func probe() { state.withLockedValue { $0.probes += 1 } }
     func onDisconnect(_ handler: @escaping @Sendable () -> Void) { disconnect.observe(handler) }
@@ -426,6 +445,66 @@ struct SSHSharedRouteTests {
         let again = try await registry.lease(key(), to: two) { self.makeRoute(StubTransport(onlyTarget: two), signIns) }
         #expect(again.route === toTwo.route)
         for lease in [toOne, toTwo, again] { await lease.release() }
+    }
+
+    /// A way stays open for the tunnels to its target only, whichever of them
+    /// opened the route, and a tunnel that was left opens none.
+    @Test func theWayToATargetClosesWithItsLastTunnel() async throws {
+        let registry = SSHRouteRegistry()
+        let transport = StubTransport()
+        let signIns = SignIns(.success(StubTransport()))
+        let first = try await registry.lease(key(), to: one) { self.makeRoute(transport, signIns) }
+        let second = try await registry.lease(key(), to: two) { throw CancellationError() }
+        let third = try await registry.lease(key(), to: two) { throw CancellationError() }
+        #expect(transport.prepared == [one, two, two])
+        #expect(transport.kept == [one, two])
+        await third.release()
+        #expect(transport.kept == [one, two])
+        await first.release()
+        #expect(transport.kept == [two])
+        await #expect(throws: SSHTunnel.SSHConnectionEnded.self) {
+            try await second.route.openChannel(to: self.one) { $0.eventLoop.makeSucceededVoidFuture() }
+        }
+        await second.release()
+        #expect(transport.closes == 1)
+    }
+
+    /// The database that opened the route can be closed by the time it signs
+    /// in again. The new connection is made for one that is open.
+    @Test func signingInAgainIsForATargetInUse() async throws {
+        let registry = SSHRouteRegistry()
+        let transport = StubTransport()
+        let again = StubTransport()
+        let signIns = SignIns(.success(again))
+        let first = try await registry.lease(key(), to: one) { self.makeRoute(transport, signIns) }
+        let second = try await registry.lease(key(), to: two) { throw CancellationError() }
+        await first.release()
+        transport.drop()
+        try await second.route.waitUntilConnected()
+        #expect(signIns.requests.map(\.target) == [two])
+        await second.release()
+    }
+
+    /// Where the open connection cannot take another database, that one signs
+    /// in by itself and the others go on.
+    @Test func aTargetTheConnectionRefusesSignsInByItself() async throws {
+        let registry = SSHRouteRegistry()
+        let transport = StubTransport(refused: two)
+        let signIns = SignIns(.success(StubTransport()))
+        let first = try await registry.lease(key(), to: one) { self.makeRoute(transport, signIns) }
+        let own = StubTransport()
+        let second = try await registry.lease(key(), to: two) { self.makeRoute(own, signIns) }
+        #expect(second.route.transport === own)
+        #expect(first.route.isConnected)
+        #expect(transport.kept == [one])
+        // One that fails there too is an error, not another try.
+        await second.release()
+        await #expect(throws: DriverError.self) {
+            _ = try await registry.lease(self.key(), to: self.two) {
+                self.makeRoute(StubTransport(refused: self.two), signIns)
+            }
+        }
+        await first.release()
     }
 
     /// One server that never answers keeps nobody else waiting, and giving

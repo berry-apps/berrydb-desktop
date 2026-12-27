@@ -24,7 +24,8 @@ public struct MySQLDriver: DatabaseDriver {
     public init() {}
 
     public func connect(_ config: ConnectionConfig) async throws -> any DriverConnection {
-        try await MySQLDriverConnection(config: config)
+        try config.checkTLSChoice()
+        return try await MySQLDriverConnection(config: config)
     }
 }
 

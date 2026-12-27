@@ -33,6 +33,8 @@ import NIOSSH
 /// (`server_input_channel_open` in serverloop.c and
 /// `channel_post_connecting` in channels.c of OpenSSH 10.0p1).
 ///
+/// With `questions` it asks those instead (`LoopbackQuestions`).
+///
 /// The connections and the relays run on `group`, by default the event
 /// loops every other test of the process shares. A test that depends on
 /// the server answering within a set time, such as a keepalive test,
@@ -68,6 +70,7 @@ public final class LoopbackSSHServer: Sendable {
         unansweredRoutes: [String: TimeAmount] = [:],
         targetPayload: Int = 0,
         port: Int = 0,
+        questions: LoopbackQuestions? = nil,
         group: any EventLoopGroup = MultiThreadedEventLoopGroup.singleton
     ) async throws -> LoopbackSSHServer {
         let state = State(authorizedKeys: authorizedKeys)
@@ -76,9 +79,11 @@ public final class LoopbackSSHServer: Sendable {
             .childChannelInitializer { child in
                 child.eventLoop.makeCompletedFuture {
                     state.accepted(child)
+                    let authentication: any NIOSSHServerUserAuthenticationDelegate =
+                        if let questions { LoopbackQuestioner(questions) } else { Authentication(state: state) }
                     let configuration = SSHServerConfiguration(
                         hostKeys: [hostKey],
-                        userAuthDelegate: Authentication(state: state),
+                        userAuthDelegate: authentication,
                         globalRequestDelegate: GlobalRequests(state: state))
                     try child.pipeline.syncOperations.addHandler(NIOSSHHandler(
                         role: .server(configuration),
@@ -137,7 +142,7 @@ public final class LoopbackSSHServer: Sendable {
         state.box.withLockedValue { $0.connections.last(where: \.isActive) }
     }
 
-    /// The sign-in requests received so far, refused ones too.
+    /// The keys and passwords received so far, refused ones too.
     public var signInRequests: Int { state.box.withLockedValue { $0.signInRequests } }
 
     /// The cancel-tcpip-forward requests answered so far.
@@ -366,6 +371,8 @@ public final class LoopbackSSHServer: Sendable {
             request: NIOSSHUserAuthenticationRequest,
             responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>
         ) {
+            // It carries no credential and only asks for the methods.
+            if case .none = request.request { return responsePromise.succeed(.failure) }
             state.box.withLockedValue { $0.signInRequests += 1 }
             guard request.username == LoopbackSSHServer.username else {
                 responsePromise.succeed(.failure)

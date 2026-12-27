@@ -7,6 +7,11 @@ import Foundation
 /// one line for each:
 ///
 /// - `open=<port>` connects to 127.0.0.1;
+/// - `tls=<mode>` and `ca=<path>` set the TLS mode and the CA file of the
+///   connections after it;
+/// - `host=<name>` makes them ones to that host whose SSH tunnel ends at
+///   127.0.0.1;
+/// - `known=<path>` holds them to the certificate in that file;
 /// - `run=<sql>` runs a statement on the connection opened last;
 /// - `login-seconds=<n>` bounds the logins after it, which the driver does
 ///   itself, with a longer time, at the first one;
@@ -38,6 +43,10 @@ enum SQLServerProbe {
 
     private static func runSteps() async {
         var connection: SQLServerConnection?
+        var tlsMode = TLSMode.prefer
+        var caCertPath: String?
+        var tunneledHost: String?
+        var known: Data?
         for argument in CommandLine.arguments.dropFirst() {
             let parts = argument.split(separator: "=", maxSplits: 1).map(String.init)
             guard let step = parts.first, let value = parts.last, parts.count == 2 else {
@@ -46,10 +55,25 @@ enum SQLServerProbe {
             do {
                 switch step {
                 case "open":
-                    connection = try await SQLServerConnection(config: ConnectionConfig(
-                        driver: .sqlserver, name: "probe", host: "127.0.0.1", port: Int(value),
-                        username: "sa", password: "not-a-password"
-                    ))
+                    var config = ConnectionConfig(
+                        driver: .sqlserver, name: "probe", host: tunneledHost ?? "127.0.0.1", port: Int(value),
+                        username: "sa", password: "not-a-password", tlsMode: tlsMode, caCertPath: caCertPath
+                    )
+                    if tunneledHost != nil { config = config.replacingEndpoint(host: "127.0.0.1", port: Int(value) ?? 0) }
+                    if let known {
+                        let trusted = TrustedCertificate(certificate: known, authority: known, name: nil)
+                        config = config.recognised(as: .trusted([trusted]))
+                    }
+                    connection = try await SQLServerConnection(config: config)
+                case "tls":
+                    guard let mode = TLSMode(rawValue: value) else { fatalError("not a TLS mode: \(value)") }
+                    tlsMode = mode
+                case "ca":
+                    caCertPath = value
+                case "known":
+                    known = try ServerTrust.certificates(inPEMFile: value).first
+                case "host":
+                    tunneledHost = value
                 case "run":
                     guard let connection else { throw DriverError.notConnected }
                     for try await _ in connection.execute(value) {}

@@ -64,6 +64,13 @@ struct MCPReadPolicyTests {
         }
     }
 
+    /// The width alone decides how long the text of `printf` gets.
+    @Test func printfIsNotOnTheListOfFunctions() {
+        for sql in ["SELECT printf('%d', 1)", "SELECT PRINTF('%.9d', id) FROM users"] {
+            #expect(throws: (any Error).self, "\(sql)") { try policy.validate(sql, dialect: .sqlite) }
+        }
+    }
+
     @Test func validatedExecutableSQLPreservesDialectSyntaxExactly() {
         let fixtures: [(MCPSQLDialect, String, String)] = [
             (.postgresql, "  SELECT $1::text || 'x'  ; \n", "SELECT $1::text || 'x'"),
@@ -89,6 +96,61 @@ struct MCPReadPolicyTests {
         for sql in fixtures {
             #expect(throws: (any Error).self, "\(sql)") { try policy.validate(sql, dialect: .postgresql) }
         }
+    }
+
+    /// PostgreSQL calls a function behind a value and a dot too, and the
+    /// text does not tell it from a field of a composite value.
+    @Test(arguments: [
+        "SELECT 1, (0.01).pg_sleep", "SELECT 1, (0.01).\"pg_sleep\"", "SELECT $1.pg_sleep", "SELECT $12.pg_sleep",
+        "SELECT 1, ($1) . /* c */ pg_terminate_backend", "SELECT id, (ids)[1].pg_cancel_backend FROM t",
+        "SELECT ids[1].pg_cancel_backend FROM t", "SELECT 1, (t.id).pg_advisory_lock FROM t",
+        #"SELECT 1, (0.01).U&"pg_\0073leep""#, #"SELECT 1, (0.01).U&"pg_!0073leep" UESCAPE '!'"#,
+        #"SELECT id AS U&"plain" FROM t"#, "SELECT 1, (a).lower.pg_rotate_logfile FROM t",
+        "SELECT 1, (id).own_function FROM t", "SELECT id FROM t WHERE 1 = (id).own_function",
+        "EXPLAIN SELECT 1, (id).pg_sleep FROM t", "WITH a AS (SELECT 1, (id).pg_sleep FROM t) SELECT * FROM a",
+    ])
+    func aFunctionBehindAValueIsNotCalledInPostgreSQL(sql: String) {
+        #expect(throws: (any Error).self) { try policy.validate(sql, dialect: .postgresql) }
+    }
+
+    /// The row of a function that returns one value is that value.
+    @Test(arguments: [
+        "SELECT s.pg_sleep FROM abs(5) AS s", "SELECT s.\"pg_sleep\" FROM abs(5) AS s", "SELECT s.pg_sleep FROM abs(5) s",
+        "SELECT s.pg_terminate_backend FROM abs(123) AS s", "SELECT s.pg_advisory_lock FROM abs(5) AS s",
+        "SELECT s.pg_read_file FROM lower('/etc/passwd') AS s", "SELECT lower.pg_read_file FROM lower('/etc/passwd')",
+        "WITH a AS (SELECT s.pg_sleep FROM abs(5) AS s) SELECT * FROM a",
+    ])
+    func aFunctionBehindAFunctionInFromIsNotCalledInPostgreSQL(sql: String) {
+        #expect(throws: (any Error).self) { try policy.validate(sql, dialect: .postgresql) }
+    }
+
+    @Test(arguments: [
+        "SELECT id, (name).upper FROM t", "SELECT s.value FROM abs(5) AS s",
+        "SELECT o.lo_date FROM orders o WHERE o.id IN (1, 2)", "SELECT id, (address).* FROM t", "SELECT t.sp_id, \"t\".\"sp_id\" FROM t",
+        "SELECT shop.t.city FROM shop.t", "SELECT id, (tags)[1] FROM t", "SELECT id, tags[1] FROM t WHERE total > 1.5",
+        "SELECT name FROM t WHERE total > $1",
+    ])
+    func columnsAndWholeValuesAreReadInPostgreSQL(sql: String) {
+        #expect(throws: Never.self) { try policy.validate(sql, dialect: .postgresql) }
+    }
+
+    /// With the SQL mode ANSI_QUOTES, text in double quotes is a name.
+    @Test(arguments: [
+        #"SELECT "sleep"(5)"#, #"SELECT "get_lock" ('a', 5)"#, "SELECT \"load_file\"\n('/etc/hosts')",
+        #"SELECT "own_function"/* c */(1)"#, "SELECT \"loaded_function\" -- c\n (1)", #"SELECT "lower"(name) FROM t"#,
+        #"SELECT id FROM t WHERE "benchmark"(5, 1)"#,
+    ])
+    func aNameInDoubleQuotesIsNotCalledInMySQL(sql: String) {
+        #expect(throws: (any Error).self) { try policy.validate(sql, dialect: .mysql) }
+    }
+
+    @Test(arguments: [
+        #"SELECT "sleep" FROM t"#, #"SELECT id FROM t WHERE name IN ("sleep", "get_lock")"#,
+        #"SELECT id FROM t WHERE name = "sleep" AND id = 1"#, #"SELECT coalesce(name, "sleep(5)") FROM t"#,
+        #"SELECT count(*) AS "total" FROM t"#,
+    ])
+    func stringsInDoubleQuotesAreAcceptedInMySQL(sql: String) {
+        #expect(throws: Never.self) { try policy.validate(sql, dialect: .mysql) }
     }
 
     @Test func mySQLRejectsBrackets() {

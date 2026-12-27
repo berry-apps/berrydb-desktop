@@ -26,8 +26,7 @@ struct SQLCLIImporterTests {
         #expect(args.contains("-w"))
         #expect(args.contains("-d"))
         #expect(args.contains("dbname='testdb'"))
-        #expect(args.contains("-f"))
-        #expect(args.contains("/tmp/dump.sql"))
+        #expect(args.suffix(2) == ["-f", "-"])
     }
 
     @Test("Builds correct sqlite3 arguments")
@@ -42,7 +41,7 @@ struct SQLCLIImporterTests {
             user: nil
         )
         
-        #expect(args == ["-bail", "/tmp/target.db"])
+        #expect(args == ["-bail", "-safe", "/tmp/target.db"])
     }
 
     @Test("Builds correct pg_restore arguments")

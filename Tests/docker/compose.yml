@@ -39,6 +39,10 @@
 #
 #   BERRYDB_TEST_SSH_OLD_OPENSSH=127.0.0.1:22289:berry:
 #
+# and, for the server that wants a key and then an answer (profile `ssh`):
+#
+#   BERRYDB_TEST_SSH_CODES=127.0.0.1:22299:berry:berrypass
+#
 # and, for the newest release of each engine (profile `latest`):
 #
 #   BERRYDB_TEST_POSTGRES19=127.0.0.1:54339:berry:berrypass:berrydb_test
@@ -110,6 +114,10 @@ services:
     # the driver's caching_sha2_password authentication.
     image: mysql:8.4.13@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
     ports: ["33069:3306"]
+    # A run of the suite leaves more than 8,000 statements in the record, and
+    # a server that has 10,000, its own limit, takes no new one
+    # (https://dev.mysql.com/doc/refman/8.4/en/performance-schema-statement-digests.html).
+    command: ["--performance-schema-digests-size=40000"]
     environment:
       MYSQL_ROOT_PASSWORD: berrypass
       MYSQL_DATABASE: berrydb_test
@@ -627,6 +635,27 @@ services:
     networks:
       - berry-test-net
 
+  # An sshd that wants a key and then asks a question, as one with one-time
+  # codes does (see ssh-codes/start.sh).
+  ssh-codes:
+    image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
+    profiles: [ssh]
+    ports: ["127.0.0.1:22299:2222"]
+    entrypoint: ["sh", "/ssh-codes/start.sh"]
+    volumes:
+      - ./ssh-keys:/fixtures:ro
+      - ../../Packages/BerryTunnel/Tests/Fixtures:/client-keys:ro
+      - ./ssh-codes:/ssh-codes:ro
+    tmpfs:
+      - /config
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "2222"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - berry-test-net
+
   # The newest release of each engine. Same settings as the service of the
   # baseline release above it unless a comment says otherwise; every port is
   # published on loopback only.
@@ -665,6 +694,8 @@ services:
     image: mysql:9.7.4@sha256:2649e23cc0ddb47550b1d4159662390e43a2326a190ae40365479ef94bded9c0
     profiles: [latest]
     ports: ["127.0.0.1:33089:3306"]
+    # As on mysql84.
+    command: ["--performance-schema-digests-size=40000"]
     environment:
       MYSQL_ROOT_PASSWORD: berrypass
       MYSQL_DATABASE: berrydb_test
@@ -684,6 +715,8 @@ services:
     image: mysql:26.10.0@sha256:b2d806b60b499a55279a781a292f057263190c4a769e81cd18af013b31ebee92
     profiles: [latest]
     ports: ["127.0.0.1:33099:3306"]
+    # As on mysql84.
+    command: ["--performance-schema-digests-size=40000"]
     environment:
       MYSQL_ROOT_PASSWORD: berrypass
       MYSQL_DATABASE: berrydb_test

@@ -1,10 +1,11 @@
 import BerryCredentials
 import BerryDriverKit
 import BerryDriverSQLite
-import BerryMCP
 import BerryStore
 import Foundation
 import Testing
+
+@testable import BerryMCP
 
 @Suite("MCP connection coordinator")
 struct MCPConnectionCoordinatorTests {
@@ -173,6 +174,12 @@ struct MCPConnectionCoordinatorTests {
             } catch {
                 #expect(String(describing: error).lowercased().contains("readonly"))
             }
+            // A value is made in the memory of this process.
+            let tooLarge = MCPConnectionFactories.largestValue + 1
+            let error = await #expect(throws: DriverError.self) {
+                for try await _ in session.connection.execute("SELECT zeroblob(\(tooLarge))") {}
+            }
+            #expect(error?.localizedDescription.contains("too big") == true)
         }
     }
 
@@ -349,9 +356,7 @@ struct MCPConnectionCoordinatorTests {
     /// Keychain prompt appears, and no connection or tunnel is attempted.
     @Test(arguments: [DriverID.redis, .sqlserver, .mongodb, .qdrant, .elasticsearch])
     func aDriverWithoutLiveReadsIsRefusedBeforeItsSecretsAreRead(driver: DriverID) async throws {
-        let store = try BerryStore(path: ":memory:")
         let profile = ConnectionProfile(driverID: driver.rawValue, name: "Other", host: "db.internal.example")
-        try store.save(profile)
         let reads = CredentialReads()
         let resolver = MCPProjectResolver(
             loadProject: {
@@ -360,16 +365,14 @@ struct MCPConnectionCoordinatorTests {
                         name: "P", isEnabled: true,
                         profiles: [MCPProfileAccess(profileID: profile.id, liveRead: true)]
                     ),
-                    liveReadProfileIDs: [profile.id]
+                    liveReadProfileIDs: [profile.id],
+                    checkedProfiles: [profile.id: profile]
                 )
             },
-            profile: MCPProjectResolver.storeProfileLoader(
-                store: store,
-                credentialResolver: MCPCredentialResolver { _ in
-                    await reads.record()
-                    return ConnectionSecrets()
-                }
-            )
+            credentialResolver: MCPCredentialResolver { _ in
+                await reads.record()
+                return ConnectionSecrets()
+            }
         )
         let tracker = Tracker()
         let coordinator = MCPConnectionCoordinator(

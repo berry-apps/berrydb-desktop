@@ -85,8 +85,12 @@ public final class EditorDocument: Identifiable {
     public let id: UUID
     public var title: String
     public var text: String = "" {
-        didSet { if let mark { self.mark = mark.moved(from: oldValue, to: text) } }
+        didSet {
+            if let mark { self.mark = mark.moved(from: oldValue, to: text) }
+            textChanged()
+        }
     }
+    var proposalPlace = ProposalPlace()
     public private(set) var results: [EditorResult] = []
     public private(set) var isRunning = false
     /// How many statements the last run came to, each round of a repeated
@@ -248,6 +252,7 @@ public final class EditorDocument: Identifiable {
         self.title = title
         self.text = text
         self.initialText = text
+        proposalPlace = ProposalPlace()
     }
 
     public enum RunMode {

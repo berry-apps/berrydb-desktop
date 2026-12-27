@@ -86,6 +86,7 @@ struct ElasticsearchSearchBodyTests {
             ("logs/_doc", .indexHasSlash("logs/_doc")), ("logs/_create", .indexHasSlash("logs/_create")),
             ("_index_template", .noIndexName("_index_template")), ("_scripts", .noIndexName("_scripts")),
             ("_snapshot,logs", .noIndexName("_snapshot,logs")), ("..", .noIndexName("..")),
+            ("logs\\_doc", .noIndexName("logs\\_doc")), ("logs\n", .noIndexName("logs\n")), ("", .noIndexName("")),
         ]
         for (index, refusal) in refusals {
             let reads: [DataSourceQuery] = [

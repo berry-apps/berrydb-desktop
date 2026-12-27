@@ -30,9 +30,13 @@ SSH_SUPERVISOR="$APP/Contents/Helpers/berrydb-ssh-supervisor"
 # Release identity — overridable from .env / the environment.
 VERSION="${BERRYDB_VERSION:-0.1.0}"
 BUILD="${BERRYDB_BUILD:-1}"
+# Written into Info.plist as they are, so nothing but digits and periods.
+case "$VERSION$BUILD" in
+    *[!0-9.]*) echo "error: the version '$VERSION' and the build number '$BUILD' may hold only digits and periods" >&2; exit 1 ;;
+esac
 # Sparkle appcast feed. The public EdDSA key is
 # embedded only when set, so dev/unsigned bundles don't advertise a feed.
-SU_FEED_URL="${SU_FEED_URL:-https://download-db.berryhub.app/appcast.xml}"
+SU_FEED_URL="${SU_FEED_URL:-$(sh "$(dirname "$0")/release-values.sh" get SU_FEED_URL)}"
 SU_PUBLIC_ED_KEY="${SU_PUBLIC_ED_KEY:-}"
 
 [ -x "$BIN" ] || { echo "Not built yet: run 'swift build -c ${CONFIG}' first" >&2; exit 1; }
@@ -41,7 +45,7 @@ SU_PUBLIC_ED_KEY="${SU_PUBLIC_ED_KEY:-}"
 # earlier build is packaged without complaint, even when a later
 # `swift build --product BerryApp` rebuilt only the app. Release packaging is
 # not exposed to that: deploy/release.sh builds every product, and the
-# release workflow runs `swift package clean` before it.
+# release workflow builds on a machine that has built nothing before.
 [ -x "$HELPER_BIN" ] || {
     echo "berrydb-mcp not built yet: run 'swift build -c ${CONFIG}' without --product, or add 'swift build -c ${CONFIG} --product berrydb-mcp'" >&2
     exit 1
@@ -94,7 +98,8 @@ quiet_install_name_tool() {
 
 # ---- Embed non-system dylib deps (FreeTDS/SQL Server) -------------------------
 # The FreeTDS DB-Library driver (LGPL — dynamically linked) pulls in libsybdb +
-# OpenSSL from Homebrew via absolute /opt/homebrew paths. Those don't exist on an
+# OpenSSL via absolute paths: of BERRYDB_NATIVE_LIBS, the libraries a release
+# builds from the pinned sources, or else of Homebrew. Those don't exist on an
 # end user's Mac, and even if they did, hardened runtime's library validation
 # (on by default without entitlement exceptions) refuses to load a dylib not
 # signed by our Developer ID. Embed a real copy into Contents/Frameworks and
@@ -106,7 +111,16 @@ quiet_install_name_tool() {
 # it recurses into a NESTED dep (libsybdb -> libssl/libcrypto), several
 # calls deep. A subshelled loop would silently lose those assignments the
 # moment control returns to the parent shell. Paths here never contain
-# spaces (Homebrew Cellar layout), so plain word-splitting is safe.
+# spaces (Homebrew's Cellar, and scripts/build-native-libs.sh refuses a prefix
+# with one), so plain word-splitting is safe.
+#
+# Whether a library path is one to embed.
+to_embed() {
+    case "$1" in
+        /opt/homebrew/*|/usr/local/*|"$PG_TOOLS_PREFIX"/*|"${BERRYDB_NATIVE_LIBS:-/opt/homebrew}"/*) ;;
+        *) return 1 ;;
+    esac
+}
 embed_nonsystem_dep() {
     # `local` on every one of these — this function recurses (libsybdb ->
     # libssl -> libcrypto), and without `local` a nested call clobbers the
@@ -118,11 +132,11 @@ embed_nonsystem_dep() {
     local dep_name dep_dest nested_deps nested
     dep_name="$(basename "$dep_path")"
     dep_dest="$APP/Contents/Frameworks/$dep_name"
-    # Fails when a different file of the same name is already embedded, or
-    # when libssl and libcrypto would come from different OpenSSL
-    # directories. Runs before the check below, which keeps the first file
-    # of each name.
-    sh "$(dirname "$0")/check-embed-source.sh" "$EMBED_LEDGER" "$dep_path"
+    # Fails when a different file of the same name is already embedded, when
+    # libssl and libcrypto would come from different OpenSSL directories, or
+    # when a release would embed a library it did not build. Runs before the
+    # check below, which keeps the first file of each name.
+    PG_TOOLS_PREFIX="$PG_TOOLS_PREFIX" sh "$(dirname "$0")/check-embed-source.sh" "$EMBED_LEDGER" "$dep_path"
     if [ -f "$dep_dest" ]; then return; fi   # already embedded (shared dep, e.g. libcrypto)
     cp "$dep_path" "$dep_dest"
     chmod u+w "$dep_dest"
@@ -132,17 +146,14 @@ embed_nonsystem_dep() {
     # Recurse into this dylib's own non-system deps, then fix up ITS references.
     nested_deps="$(otool -L "$dep_dest" | tail -n +2 | awk '{print $1}')"
     for nested in $nested_deps; do
-        case "$nested" in
-            /opt/homebrew/*|/usr/local/*|"$PG_TOOLS_PREFIX"/*)
-                embed_nonsystem_dep "$nested"
-                quiet_install_name_tool -change "$nested" "@rpath/$(basename "$nested")" "$dep_dest"
-                ;;
-        esac
+        to_embed "$nested" || continue
+        embed_nonsystem_dep "$nested"
+        quiet_install_name_tool -change "$nested" "@rpath/$(basename "$nested")" "$dep_dest"
     done
 }
 
-# Embeds every Homebrew dylib the executable $1 links and repoints $1's own
-# references at @rpath. Only the app needs it: the berrydb-mcp helper relays
+# Embeds the libraries to_embed names that the executable $1 links and repoints
+# $1's own references at @rpath. Only the app needs it: the berrydb-mcp helper relays
 # bytes to the app and links system libraries only, which check-size.sh
 # enforces.
 embed_deps_of() {
@@ -150,12 +161,9 @@ embed_deps_of() {
     local dep deps
     deps="$(otool -L "$bin" | tail -n +2 | awk '{print $1}')"
     for dep in $deps; do
-        case "$dep" in
-            /opt/homebrew/*|/usr/local/*|"$PG_TOOLS_PREFIX"/*)
-                embed_nonsystem_dep "$dep"
-                quiet_install_name_tool -change "$dep" "@rpath/$(basename "$dep")" "$bin"
-                ;;
-        esac
+        to_embed "$dep" || continue
+        embed_nonsystem_dep "$dep"
+        quiet_install_name_tool -change "$dep" "@rpath/$(basename "$dep")" "$bin"
     done
 }
 
@@ -163,7 +171,7 @@ embed_deps_of() {
 # makes, not from Homebrew: Homebrew's psql links GNU readline (GPL-3.0). The
 # restore flow runs them from Contents/Helpers because a sandboxed app cannot
 # run anything outside its bundle. libpq's install name is an absolute path
-# inside that prefix, so the embed helpers treat the prefix like Homebrew's.
+# inside that prefix, which to_embed accepts.
 PG_TOOLS_VERSION="$(grep -v '^#' deploy/postgresql-version.txt | awk 'NF {print $1; exit}')"
 PG_TOOLS_PREFIX="${BERRYDB_PG_TOOLS_DIR:-.build-pg-tools}/$PG_TOOLS_VERSION"
 # Idempotent: builds only when the prefix for the pinned version is absent.
@@ -343,7 +351,7 @@ fi
 # runs as root with no downgrade check, only an EdDSA check over the file
 # bytes (GHSA-gcjm-h3jh-p2vc,
 # https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-gcjm-h3jh-p2vc).
-# With the key false, Sparkle 2.11.0 rejects a package item in the feed and its
+# With the key false, Sparkle 2.11.1 rejects a package item in the feed and its
 # installer refuses one (SUAppcastDriver.m and AppInstaller.m at that tag;
 # https://sparkle-project.org/documentation/customization/).
 # SUVerifyUpdateBeforeExtraction makes Sparkle check the download's EdDSA
@@ -351,12 +359,23 @@ fi
 # refused before its contents are unpacked. A full update whose EdDSA check
 # fails is still accepted when the DMG's Developer ID team matches the
 # installed app's, which is how the EdDSA key can be rotated; a delta never
-# is (Autoupdate/AppInstaller.m and Sparkle/SUUpdateValidator.m at 2.11.0).
+# is (Autoupdate/AppInstaller.m and Sparkle/SUUpdateValidator.m at 2.11.1).
 # Every DMG is signed with the EdDSA key after stapling (deploy/release.sh),
 # and every delta in the feed is too (scripts/sign-appcast.sh). It is set only beside
-# SUPublicEDKey: with no EdDSA public key, Sparkle 2.11.0 refuses to start
+# SUPublicEDKey: with no EdDSA public key, Sparkle 2.11.1 refuses to start
 # the updater when the key is set (SPUUpdater.m,
 # checkIfConfiguredProperlyAndRequireFeedURL:, at that tag).
+# SURequireSignedFeed makes Sparkle read the feed only when its signature
+# verifies with SUPublicEDKey, so what the update window shows was signed with
+# the same key as the DMG. It needs SUVerifyUpdateBeforeExtraction.
+# SURequireFeedBundleIdentifier makes it also look for this app's identifier
+# in the signed feed (build_appcast in deploy/upload-release.py writes it), so
+# the feed of another app signed with the same key is refused.
+# SUSignedFeedFailureExpirationInterval is left out on purpose. Its default,
+# 20 days, lets an app that could not verify the feed for that long take an
+# app update from it, without notes, links or a critical mark, and only when
+# the DMG itself is validly signed (Sparkle/SUAppcastDriver.m at 2.11.1).
+# That is the only way to reach installed copies after the key is lost.
 # scripts/test-make-app-sparkle-keys.sh checks this block.
 SPARKLE_KEYS=""
 if [ -n "$SU_PUBLIC_ED_KEY" ]; then
@@ -364,7 +383,9 @@ if [ -n "$SU_PUBLIC_ED_KEY" ]; then
     <key>SUPublicEDKey</key><string>${SU_PUBLIC_ED_KEY}</string>
     <key>SUEnableInstallerLauncherService</key><true/>
     <key>SUAllowsPackageUpdates</key><false/>
-    <key>SUVerifyUpdateBeforeExtraction</key><true/>"
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SURequireFeedBundleIdentifier</key><true/>"
 fi
 
 # Load local dev env if available (.env.prod as a base, .env wins for

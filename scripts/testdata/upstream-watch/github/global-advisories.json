@@ -51,5 +51,31 @@
    }
   ]
  },
- "GHSA-998x-vgvp-xwpc": null
+ "GHSA-998x-vgvp-xwpc": null,
+ "GHSA-9m44-rr2w-ppp7": {
+  "ghsa_id": "GHSA-9m44-rr2w-ppp7",
+  "type": "reviewed",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "swift",
+     "name": "github.com/apple/swift-crypto"
+    },
+    "vulnerable_version_range": ">= 4.0.0, <= 4.3.0",
+    "first_patched_version": "4.3.1"
+   }
+  ]
+ },
+ "GHSA-9556-94c5-c3j8": null,
+ "GHSA-7rr3-96cx-226h": null,
+ "GHSA-cxf3-5pv6-pc9f": null,
+ "GHSA-gvg8-w3pf-5gwp": null,
+ "GHSA-mg2j-3hc7-4jcx": null,
+ "GHSA-rm75-mh42-v7pr": null,
+ "GHSA-j7pc-p2g2-3xgm": null,
+ "GHSA-4vw3-cvgq-j885": null,
+ "GHSA-8qxg-cjjj-x2r2": null,
+ "GHSA-6qc3-w694-frp6": null,
+ "GHSA-g2jr-qq65-fxxv": null
 }

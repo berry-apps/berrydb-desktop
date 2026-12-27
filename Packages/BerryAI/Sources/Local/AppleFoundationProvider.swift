@@ -22,6 +22,31 @@ public struct AppleFoundationProvider: LocalCompletionProvider {
         return false
     }
 
+    /// What keeps the model from running, for a message that says what to do.
+    public enum Readiness: Sendable {
+        case ready
+        /// Apple Intelligence is off in System Settings.
+        case turnedOff
+        /// Such as while macOS still downloads the model.
+        case notReady
+        /// Not on this Mac or this version of macOS.
+        case unsupported
+    }
+
+    public static func readiness() -> Readiness {
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, iOS 26.0, *) {
+            switch SystemLanguageModel.default.availability {
+            case .available: return .ready
+            case .unavailable(.appleIntelligenceNotEnabled): return .turnedOff
+            case .unavailable(.deviceNotEligible): return .unsupported
+            default: return .notReady
+            }
+        }
+        #endif
+        return .unsupported
+    }
+
     /// Human-readable availability for diagnostics — distinguishes "not enabled",
     /// "model still downloading", and "device not eligible" from plain false.
     public static func availabilityDescription() -> String {

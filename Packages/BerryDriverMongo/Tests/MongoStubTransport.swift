@@ -25,6 +25,8 @@ final class MongoStubTransport: MongoTransport, @unchecked Sendable {
     private var _sentCommands: [BerryDocument] = []
     private var _closeCount = 0
     var connectError: Error?
+    /// Written over the length in the header of every reply but the first.
+    var announcedLength: Int32?
 
     /// One handler per expected round trip, consumed in order; the last
     /// handler repeats for any further calls (handy for a trailing `ping`).
@@ -57,7 +59,7 @@ final class MongoStubTransport: MongoTransport, @unchecked Sendable {
         let handler = recordSent(requestBody)
         let replyBody = try handler(requestBody)
         let replyBytes = [UInt8](MongoOpMsg.encodeRequest(requestID: 1, body: replyBody))
-        appendReply(replyBytes)
+        appendReply(announced(replyBytes))
     }
 
     func receive(exactly count: Int) async throws -> Data {
@@ -84,6 +86,11 @@ final class MongoStubTransport: MongoTransport, @unchecked Sendable {
     private func recordClose() {
         lock.lock(); defer { lock.unlock() }
         _closeCount += 1
+    }
+
+    private func announced(_ reply: [UInt8]) -> [UInt8] {
+        guard let announcedLength, sentCommands.count > 1 else { return reply }
+        return [UInt8](BSON.int32LE(announcedLength)) + reply.dropFirst(4)
     }
 
     private func appendReply(_ bytes: [UInt8]) {

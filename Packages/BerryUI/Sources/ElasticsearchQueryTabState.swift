@@ -23,7 +23,10 @@ public final class ElasticsearchQueryTabState: Identifiable {
 
     /// Canonical query text (the Elasticsearch query script format or ES|QL).
     /// Source of truth for `run()`.
-    public var rawJSON: String
+    public var rawJSON: String {
+        didSet { textChanged() }
+    }
+    var proposalPlace = ProposalPlace()
 
     enum ResultPart: Hashable { case documents, aggregations }
     /// Nil until the user chooses one.
@@ -63,13 +66,17 @@ public final class ElasticsearchQueryTabState: Identifiable {
         // bare scroll), matching how a new SQL/Mongo/Qdrant tab is immediately usable.
         if rawJSON.isEmpty {
             self.rawJSON = index.isEmpty
-                ? "{\n  \"index\": \"\"\n}"
+                ? Self.blankText
                 : ElasticsearchQueryScript.json(for: .scroll(index: index, query: .null))
         } else {
             self.rawJSON = rawJSON
         }
         initialText = self.rawJSON
+        proposalPlace = ProposalPlace()
     }
+
+    /// What a new tab of no index starts with.
+    static let blankText = "{\n  \"index\": \"\"\n}"
 
     /// The text as a saved query or an artifact holds it, or as the tab was
     /// opened with.

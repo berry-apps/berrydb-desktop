@@ -130,7 +130,8 @@ public final class StatementRun: Sendable {
         guard let driver, [.postgres, .sqlite, .sqlserver].contains(driver) else { return .unknown }
         let reading = SQLLexer.lex(sql, driver: driver)
         var steps = 0
-        guard !SQLStatementClassifier.isAmbiguous(reading, driver: driver, steps: &steps), !SQLReadProof.mayActOutside(reading)
+        guard !SQLStatementClassifier.isAmbiguous(reading, driver: driver, steps: &steps),
+              !SQLReadProof.mayActOutside(reading, driver: driver)
         else { return .unknown }
         // Such as a read of a column that is named like a statement.
         if let query = SingleQuery(sql, driver: driver), !query.mayLeadOn, !query.words.contains("INTO") {

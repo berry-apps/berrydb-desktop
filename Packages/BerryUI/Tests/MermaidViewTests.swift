@@ -106,9 +106,13 @@ struct MermaidViewTests {
     @Test func blockDrawsAgainAfterItsDrawingLeavesTheCache() async throws {
         let source = Self.sample()
         // A transcript passes new closures on each update, which is what
-        // makes SwiftUI run the block's body again.
+        // makes SwiftUI run the block's body again. The closure uses what it
+        // captures: an optimized build drops an unused capture, and the
+        // closures of both updates are then the same.
+        final class Widths { var seen: [CGFloat] = [] }
+        let widths = Widths()
         func block(width: CGFloat) -> AnyView {
-            AnyView(MermaidBlock(source: source, onHeightChange: { _ = width })
+            AnyView(MermaidBlock(source: source, onHeightChange: { widths.seen.append(width) })
                 .environment(\.colorScheme, .light).frame(width: width))
         }
         let hosting = NSHostingView(rootView: block(width: 500))

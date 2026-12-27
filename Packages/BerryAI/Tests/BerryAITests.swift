@@ -6047,6 +6047,134 @@ private func makeSessionWithConfirmedReport(
     #expect(saved.allSatisfy { $0.toolCalls == AIMessageRecord.onDeviceMarker })
 }
 
+/// The next cloud turn is about its own message and what the cloud model was
+/// told before, also when the conversation is opened again.
+@MainActor
+@Test func aCloudTurnGetsNothingOfTheTurnsOnThisMac() async throws {
+    let transport = MockTransport(before: [.delta("ok"), .complete(totalTokens: 1)], after: [])
+    let store = makeStore()
+    func makeSession() -> AISession {
+        AISession(
+            transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
+            dialect: "postgres", schemaDigest: "d", store: store
+        )
+    }
+    let session = makeSession()
+    await session.send("first")
+    #expect(!session.holdsOnDeviceMessages)
+    await session.sendLocal("which customers churned?", provider: SessionScriptedLocal(["Three of them."]))
+    #expect(session.holdsOnDeviceMessages)
+    #expect(session.transcript.count == 4)
+
+    await session.send("second")
+    #expect(transport.receivedContext?.recentMessages.map(\.content) == ["first", "ok"])
+
+    let reopened = makeSession()
+    await reopened.openThread(try #require(session.currentThreadID))
+    #expect(reopened.holdsOnDeviceMessages)
+    #expect(reopened.transcript.count == 6)
+    await reopened.send("third")
+    #expect(transport.receivedContext?.recentMessages.map(\.content) == ["first", "ok", "second", "ok"])
+
+    reopened.startNewThread()
+    #expect(!reopened.holdsOnDeviceMessages)
+}
+
+/// In a long conversation the older messages go to be summarized, and those of
+/// this Mac are not among them either.
+@MainActor
+@Test func aSummaryIsMadeWithoutTheTurnsOnThisMac() async throws {
+    let transport = MockTransport(before: [.delta("ok"), .complete(totalTokens: 1)], after: [])
+    let store = makeStore()
+    let threadID = UUID()
+    try store.saveAIThread(AIThreadRecord(id: threadID, dialect: "postgres", createdAt: Date(), updatedAt: Date()))
+    var parent: UUID?
+    for seq in 0..<60 {
+        let isLocal = seq % 4 < 2
+        let message = AIMessageRecord(
+            threadID: threadID, seq: seq, role: seq.isMultiple(of: 2) ? "user" : "assistant",
+            content: isLocal ? "local \(seq)" : "cloud \(seq)",
+            toolCalls: isLocal ? AIMessageRecord.onDeviceMarker : nil, createdAt: Date(), parentID: parent
+        )
+        try store.appendAIMessage(message)
+        parent = message.id
+    }
+    var thread = try #require(try store.aiThread(id: threadID))
+    thread.activeLeafMessageID = parent
+    // Nothing tells which messages it covers.
+    thread.summary = "earlier summary"
+    try store.saveAIThread(thread)
+    let session = AISession(
+        transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
+        dialect: "postgres", schemaDigest: "d", store: store
+    )
+    await session.openThread(threadID.uuidString)
+    await session.send("next")
+    #expect(transport.receivedContext?.summary.contains("earlier summary") == false)
+    for _ in 0..<1_000 where transport.summarizeCalls.isEmpty { await Task.yield() }
+
+    let sent = (transport.receivedContext?.recentMessages ?? []).map(\.content)
+    #expect(sent.contains("cloud 59"))
+    #expect(!sent.contains { $0.hasPrefix("local") })
+    let folded = transport.summarizeCalls.flatMap(\.messages).map(\.content)
+    #expect(!folded.isEmpty)
+    #expect(!folded.contains { $0.hasPrefix("local") })
+}
+
+/// A stored summary does not tell what it was made from. With messages of this
+/// Mac in the conversation it is made anew, once.
+@MainActor
+@Test func aStoredSummaryIsMadeAnewWhenTurnsRanOnThisMac() async throws {
+    let store = makeStore()
+    func thread(withLocalTurns hasLocalTurns: Bool) throws -> UUID {
+        let id = UUID()
+        try store.saveAIThread(AIThreadRecord(id: id, dialect: "postgres", createdAt: Date(), updatedAt: Date()))
+        var parent: UUID?
+        for seq in 0..<60 {
+            let isLocal = hasLocalTurns && seq % 4 < 2
+            let message = AIMessageRecord(
+                threadID: id, seq: seq, role: seq.isMultiple(of: 2) ? "user" : "assistant",
+                content: isLocal ? "local \(seq)" : "cloud \(seq)",
+                toolCalls: isLocal ? AIMessageRecord.onDeviceMarker : nil, createdAt: Date(), parentID: parent
+            )
+            try store.appendAIMessage(message)
+            parent = message.id
+        }
+        var thread = try #require(try store.aiThread(id: id))
+        thread.activeLeafMessageID = parent
+        (thread.summary, thread.summaryThroughSeq) = ("stored summary", 9)
+        try store.saveAIThread(thread)
+        return id
+    }
+    func context(ofNextTurnIn id: UUID) async throws -> (summary: String, folded: [String]) {
+        let transport = MockTransport(before: [.delta("ok"), .complete(totalTokens: 1)], after: [])
+        let session = AISession(
+            transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
+            dialect: "postgres", schemaDigest: "d", store: store
+        )
+        await session.openThread(id.uuidString)
+        await session.send("next")
+        for _ in 0..<1_000 where transport.summarizeCalls.isEmpty { await Task.yield() }
+        let folded = transport.summarizeCalls.flatMap(\.messages).map(\.content)
+        return (summary: transport.receivedContext?.summary ?? "", folded: folded)
+    }
+
+    let cloud = try await context(ofNextTurnIn: thread(withLocalTurns: false))
+    #expect(cloud.summary.contains("stored summary"))
+
+    let id = try thread(withLocalTurns: true)
+    let mixed = try await context(ofNextTurnIn: id)
+    #expect(!mixed.summary.contains("stored summary"))
+    #expect(mixed.folded.contains("cloud 2"), "from the first message on")
+    #expect(!mixed.folded.contains { $0.hasPrefix("local") })
+
+    // One made since then is used.
+    var later = try #require(try store.aiThread(id: id))
+    (later.summary, later.summaryThroughSeq) = ("new summary", 1_000)
+    try store.saveAIThread(later)
+    #expect(try await context(ofNextTurnIn: id).summary.contains("new summary"))
+}
+
 /// A clarifying question ends an on-device turn early. The prompt that led
 /// to it is still on-device text and must be kept from a later backfill.
 @MainActor

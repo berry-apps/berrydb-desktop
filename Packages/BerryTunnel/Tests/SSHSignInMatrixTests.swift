@@ -16,9 +16,9 @@ import Testing
 ///
 /// Ed25519 and ECDSA keys run on both engines: in process by default, and
 /// on the system ssh when a server shares no algorithm with SwiftNIO SSH
-/// (`NIOSSHEngine.fallback`). An RSA key runs on the system ssh only, a
-/// password in process only; the refusals of the other engine are covered
-/// without a server by `SSHTransportTests` and `SystemSSHEngineTests`.
+/// (`NIOSSHEngine.fallback`). So does an RSA key, which starts on the system
+/// ssh and goes on in process where a server wants more than the key
+/// (`SSHEngineChoiceTests`). A password runs in process only.
 ///
 /// The bastions run OpenSSH 10.3p1, whose sshd accepts no SHA-1 `ssh-rsa`
 /// signature: `sshd -T` in the image pinned in compose.yml lists only
@@ -124,6 +124,17 @@ struct SSHSignInMatrixInProcessTests {
         #expect(SSHSignInMatrix.chosenEngine(for: hop) is NIOSSHEngine)
         // No fallback, so a sign-in that fails in process is not hidden by
         // the system ssh.
+        let engine = AgreeingEngine(NIOSSHEngine(fallback: nil))
+        let rows = try await SSHSignInMatrix.selectOne(hop: hop, engine: engine)
+        #expect(rows == [[.int(1)]])
+    }
+
+    /// The key without a passphrase and with one: which container it comes
+    /// in is decided before either engine sees it.
+    @Test(arguments: SSHSignInMatrix.rsaKeys.prefix(2))
+    func anRSAKeyQueriesInProcess(key: SSHKeyFixtures.ClientKey) async throws {
+        let hop = try await SSHTunnel.hop(
+            for: SSHKeyFixtures.config(TestServer.sshKeys!, key: key), knownHosts: makeIsolatedKnownHosts())
         let engine = AgreeingEngine(NIOSSHEngine(fallback: nil))
         let rows = try await SSHSignInMatrix.selectOne(hop: hop, engine: engine)
         #expect(rows == [[.int(1)]])

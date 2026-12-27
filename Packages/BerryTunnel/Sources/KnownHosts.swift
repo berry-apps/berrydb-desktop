@@ -1,4 +1,5 @@
 import BerryAppGroup
+import BerryDriverKit
 import Crypto
 import Foundation
 import NIOConcurrencyHelpers
@@ -226,7 +227,8 @@ public struct KnownHostsStore: Sendable {
             if stored.key == nil, Self.canWriteKeyLine(host: host) {
                 stored.key = key
                 entries[id] = stored
-                writeEntries(entries)
+                // The pin counts without it, and the next connect tries again.
+                _ = writeEntries(entries)
             }
             return .trusted
         }
@@ -235,8 +237,9 @@ public struct KnownHostsStore: Sendable {
 
     /// Pins `fingerprint` for a server without a pin, or in place of
     /// `replaced`: the person agreed to a new or a changed key, or a setting
-    /// or file of theirs did. False, with nothing changed, when another key
-    /// has been pinned meanwhile, which is not the one they were asked about.
+    /// or file of theirs did. Nothing changes when another key has been
+    /// pinned meanwhile, which is not the one they were asked about: the next
+    /// connect reports that one. Returns why the key could not be saved.
     ///
     /// A stored full key is kept only if it is the key this fingerprint
     /// names; otherwise the export would still pin the replaced key. The next
@@ -244,19 +247,19 @@ public struct KnownHostsStore: Sendable {
     @discardableResult
     public func trust(
         host: String, port: Int, fingerprint: String, replacing replaced: String? = nil, on date: Date = .now
-    ) -> Bool {
+    ) -> DriverError? {
+        guard ServerAddressRule.allows(host) else { return .sshHostNotAllowed }
         Self.lock.lock()
         defer { Self.lock.unlock() }
         let file = readFile()
         var entries = file.entries
         let id = Self.key(host: host, port: port)
-        if let pinned = entries[id]?.fingerprint, pinned != fingerprint, pinned != replaced { return false }
+        if let pinned = entries[id]?.fingerprint, pinned != fingerprint, pinned != replaced { return nil }
         let kept = entries[id].flatMap { $0.fingerprint == fingerprint ? $0.key : nil }
         entries[id] = Entry(
             host: host, port: port, fingerprint: fingerprint, key: kept,
             added: Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down)))
-        writeEntries(entries, removed: file.removed.subtracting([Server(host: host, port: port)]))
-        return true
+        return writeEntries(entries, removed: file.removed.subtracting([Server(host: host, port: port)]))
     }
 
     /// A server of the list, for a person to look through.
@@ -290,13 +293,14 @@ public struct KnownHostsStore: Sendable {
 
     /// Forgets the server: the next connection to it asks about its key, and
     /// about an outdated algorithm it needs. That it was removed is kept until
-    /// its key is trusted again (`wasRemoved`).
-    public func remove(host: String, port: Int) {
+    /// its key is trusted again (`wasRemoved`). Returns why it is still there.
+    @discardableResult
+    public func remove(host: String, port: Int) -> DriverError? {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         let file = readFile()
         let id = Self.key(host: host, port: port)
-        writeEntries(
+        return writeEntries(
             file.entries.filter { $0.key != id }, legacy: file.legacy.filter { $0.key != id },
             removed: file.removed.union([Server(host: host, port: port)]))
     }
@@ -308,6 +312,21 @@ public struct KnownHostsStore: Sendable {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         return readFile().removed.contains(Server(host: host, port: port))
+    }
+
+    /// Throws when the file is there and cannot be read, and for a host that
+    /// it cannot hold. The other readers here find no server in such a file,
+    /// so every sign-in asks this first.
+    func requireReadable(for hosts: [String]) throws {
+        guard hosts.allSatisfy(ServerAddressRule.allows) else { throw DriverError.sshHostNotAllowed }
+        if let problem = readProblem() { throw problem }
+    }
+
+    /// Why the file cannot be read, nil when it can or is not there yet.
+    public func readProblem() -> DriverError? {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        return contents() == nil ? .trustedServersUnreadable(path: path) : nil
     }
 
     /// The person's own `known_hosts` as it is now.
@@ -338,27 +357,31 @@ public struct KnownHostsStore: Sendable {
 
     /// Allows `algorithms` for `host:port`, each replacing an earlier one of
     /// its family. Names outside `SSHLegacyAlgorithm`'s list are ignored.
-    public func allowLegacyAlgorithms(_ algorithms: [String], host: String, port: Int) {
+    /// Returns why they could not be saved.
+    @discardableResult
+    public func allowLegacyAlgorithms(_ algorithms: [String], host: String, port: Int) -> DriverError? {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         let file = readFile()
         var legacy = file.legacy
         let id = Self.key(host: host, port: port)
         let record = LegacyRecord(host: host, port: port, algorithms: (legacy[id]?.algorithms ?? []) + algorithms)
-        guard !record.algorithms.isEmpty, Self.canWriteKeyLine(host: host) else { return }
+        guard !record.algorithms.isEmpty, Self.canWriteKeyLine(host: host) else { return nil }
         legacy[id] = record
-        writeEntries(file.entries, legacy: legacy)
+        return writeEntries(file.entries, legacy: legacy)
     }
 
     /// Forgets the outdated algorithms allowed for `host:port`; the host key
-    /// pin is kept.
-    public func revokeLegacyAlgorithms(host: String, port: Int) {
+    /// pin is kept. Returns why they are still allowed.
+    @discardableResult
+    public func revokeLegacyAlgorithms(host: String, port: Int) -> DriverError? {
         Self.lock.lock()
         defer { Self.lock.unlock() }
+        guard contents() != nil else { return .trustedServersUnreadable(path: path) }
         let file = readFile()
         var legacy = file.legacy
-        guard legacy.removeValue(forKey: Self.key(host: host, port: port)) != nil else { return }
-        writeEntries(file.entries, legacy: legacy)
+        guard legacy.removeValue(forKey: Self.key(host: host, port: port)) != nil else { return nil }
+        return writeEntries(file.entries, legacy: legacy)
     }
 
     /// The pinned hosts as OpenSSH `known_hosts` lines, `<host pattern>
@@ -509,10 +532,22 @@ public struct KnownHostsStore: Sendable {
 
     private static func key(host: String, port: Int) -> String { "\(host):\(port)" }
 
+    /// The file as it is, empty while there is none; nil when it cannot be
+    /// read or is not UTF-8.
+    private func contents() -> String? {
+        do {
+            return String(data: try Data(contentsOf: fileURL), encoding: .utf8)
+        } catch CocoaError.fileReadNoSuchFile {
+            return ""
+        } catch {
+            return nil
+        }
+    }
+
     private func readEntries() -> [String: Entry] { readFile().entries }
 
     private func readFile() -> (entries: [String: Entry], legacy: [String: LegacyRecord], removed: Set<Server>) {
-        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return ([:], [:], []) }
+        guard let text = contents() else { return ([:], [:], []) }
         var out: [String: Entry] = [:]
         var keys: [String: SSHHostPublicKey] = [:]
         var legacy: [String: LegacyRecord] = [:]
@@ -599,10 +634,12 @@ public struct KnownHostsStore: Sendable {
 
     /// Writes `entries`, keeping the outdated-algorithm records and the
     /// removed servers the file holds unless `legacy` and `removed` replace
-    /// them.
+    /// them. A file that cannot be read is left as it is, since what it holds
+    /// would be lost. Returns why nothing was written.
     private func writeEntries(
         _ entries: [String: Entry], legacy: [String: LegacyRecord]? = nil, removed: Set<Server>? = nil
-    ) {
+    ) -> DriverError? {
+        guard contents() != nil else { return .trustedServersUnreadable(path: path) }
         let file = readFile()
         let legacy = legacy ?? file.legacy
         let removed = removed ?? file.removed
@@ -628,7 +665,12 @@ public struct KnownHostsStore: Sendable {
         where Self.canWriteKeyLine(host: server.host) {
             lines.append([server.host, Self.removedLineMarker, String(server.port)].joined(separator: "\t"))
         }
-        try? (lines.joined(separator: "\n") + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
+        do {
+            try (lines.joined(separator: "\n") + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
+            return nil
+        } catch {
+            return .trustedServersNotSaved(path: path, reason: error.localizedDescription)
+        }
     }
 }
 

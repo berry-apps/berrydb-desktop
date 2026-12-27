@@ -2,48 +2,131 @@
   "acknowledged": [
     {
       "id": "GHSA-p7hq-f8v8-57jp",
-      "pin": "freetds@1.6.6",
-      "reason": "In the v1.6.6 source, tds_process_compute_result in src/tds/token.c returns TDS_FAIL when the server's column count differs from the number of names in COMPUTE_NAMES, and allocates the columns itself from that count. The advisory says the check was missing."
+      "pin": "freetds@1.6.7",
+      "reason": "In the v1.6.7 source, tds_process_compute_result in src/tds/token.c returns TDS_FAIL when the server's column count differs from the number of names in COMPUTE_NAMES, and allocates the columns itself from that count. The advisory says the check was missing."
     },
     {
       "id": "GHSA-ggxg-8qfh-jq86",
-      "pin": "freetds@1.6.6",
-      "reason": "In the v1.6.6 source, the zeroing loop of tds_numeric_change_prec_scale in src/tds/numeric.c starts at (bytes + 3) / 4 and decrements before writing, so precision 75 to 77 writes packet[7] at most, inside the 8-word array."
+      "pin": "freetds@1.6.7",
+      "reason": "In the v1.6.7 source, the zeroing loop of tds_numeric_change_prec_scale in src/tds/numeric.c starts at (bytes + 3) / 4 and decrements before writing, so precision 75 to 77 writes packet[7] at most, inside the 8-word array."
     },
     {
       "id": "GHSA-vw5f-647m-rgx5",
-      "pin": "freetds@1.6.6",
-      "reason": "Fixed by commit b90e181b (tds: Avoid row size overflow with many large columns), which limits a result to 16000 columns and rejects 2-byte column sizes above 8000. It is the commit tagged v1.6.3, one commit after v1.6.2. The v1.6.6 source has both checks: MAX_COLUMNS in src/tds/mem.c and the column_size > 8000 test in src/tds/data.c. The advisory states <= 1.6 and names no patched version."
+      "pin": "freetds@1.6.7",
+      "reason": "Fixed by commit b90e181b (tds: Avoid row size overflow with many large columns), which limits a result to 16000 columns and rejects 2-byte column sizes above 8000. It is the commit tagged v1.6.3, one commit after v1.6.2. The v1.6.7 source has both checks: MAX_COLUMNS in src/tds/mem.c and the column_size > 8000 test in src/tds/data.c. The advisory states <= 1.6 and names no patched version."
     },
     {
       "id": "GHSA-xf33-qhj9-w2pc",
-      "pin": "freetds@1.6.6",
-      "reason": "The advisory names a 1.7 development snapshot. In the v1.6.6 source, src/odbc/bcp.c reserves the destination with tds_reserve_bcp_column_data, which grows the buffer to the copy size, before every BCP write."
+      "pin": "freetds@1.6.7",
+      "reason": "The advisory names a 1.7 development snapshot. In the v1.6.7 source, src/odbc/bcp.c reserves the destination with tds_reserve_bcp_column_data, which grows the buffer to the copy size, before every BCP write."
+    },
+    {
+      "id": "GHSA-mg2j-3hc7-4jcx",
+      "pin": "freetds@1.6.7",
+      "reason": "Fixed by commit 29fa0a2c (tds: Require all encrypted traffic if \"encryption = require\" specified), which names this advisory. It is one of the nine commits between the tags v1.6.5 and v1.6.6, and an ancestor of the tag v1.6.7. With it, a login whose setting requires encryption fails when the server answers that it encrypts the login only. The advisory states <= 1.6.5 and names no patched version.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-cxf3-5pv6-pc9f",
+      "pin": "freetds@1.6.7",
+      "reason": "Fixed by commit ac872906 (tds: Fix stack buffer overflow), which names this advisory. It is one of the nine commits between the tags v1.6.5 and v1.6.6, and an ancestor of the tag v1.6.7. It changes how src/tds/convert.c formats a FLOAT for a NUMERIC or DECIMAL. The advisory states <= 1.6.5 and names no patched version.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-7rr3-96cx-226h",
+      "pin": "freetds@1.6.7",
+      "reason": "Fixed by commit 8e5cd1ce (tds: Make sure column is not freed while setting it), which names this advisory. It is one of the nine commits between the tags v1.6.5 and v1.6.6, and an ancestor of the tag v1.6.7. With it, src/tds/token.c keeps the result information while it reads the columns. The advisory states <= 1.6.5 and names no patched version.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-gvg8-w3pf-5gwp",
+      "pin": "freetds@1.6.7",
+      "reason": "Fixed by commit ed3e19ee (dblib: Check column id from dbaltcolid to avoid overflow), which names this advisory. It is one of the nine commits between the tags v1.6.5 and v1.6.6, and an ancestor of the tag v1.6.7. With it, src/dblib/dblib.c checks the range of the column number. The advisory states <= 1.6.5 and names no patched version.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-rm75-mh42-v7pr",
+      "pin": "freetds@1.6.7",
+      "reason": "Fixed by commit 80813164 (tds: Fix stack buffer overflow sending rows with many variable columns), which names this advisory and is between the tags v1.6.6 and v1.6.7. In the v1.6.7 source, tds5_bcp_add_variable_columns in src/tds/bulk.c stops with an error before a column that has no place left in its table of 256 offsets. The notes of the release v1.6.7 say the same. The advisory states <= 1.6.6 and names no patched version.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-j7pc-p2g2-3xgm",
+      "pin": "freetds@1.6.7",
+      "reason": "Fixed by commit d5d2c0f6 (tds: Avoid infinite loop in tds_bcp_init if server sends rows), which names this advisory and is between the tags v1.6.6 and v1.6.7. In the v1.6.7 source, both loops of tds_bcp_init in src/tds/bulk.c end with an error at a row. The notes of the release v1.6.7 say the same. The advisory states <= 1.6.6 and names no patched version.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-4vw3-cvgq-j885",
+      "pin": "freetds@1.6.7",
+      "reason": "Fixed by commit 446e855c (tds: Stop processing login tokens if connection is closed), which names this advisory and is between the tags v1.6.6 and v1.6.7. In the v1.6.7 source, the FEATUREEXTACK and CAPABILITY loops in src/tds/token.c return an error on a closed connection, and the remaining CAPABILITY length cannot go below 0. The notes of the release v1.6.7 say the same. The advisory states <= 1.6.6 and names no patched version.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-8qxg-cjjj-x2r2",
+      "pin": "freetds@1.6.7",
+      "reason": "Fixed by commit bc318f9a (tds: Check size of nullable types received from the server), which names this advisory and is between the tags v1.6.6 and v1.6.7. In the v1.6.7 source, src/tds/data.c refuses a size tds_is_valid_size does not allow for the type, in column descriptions, rows and variants, and src/tds/token.c takes a statement or cursor id only from a 4 byte integer. The notes of the release v1.6.7 say the same. The advisory states <= 1.6.6 and names no patched version.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-6qc3-w694-frp6",
+      "pin": "freetds@1.6.7",
+      "reason": "Fixed by commit 6d3fcd70 (tds: Fix use after free processing hidden output parameters), which names this advisory and is between the tags v1.6.6 and v1.6.7. In the v1.6.7 source, tds_process_tokens in src/tds/token.c keeps the parameter list for one group of parameters only. The notes of the release v1.6.7 say the same. The advisory states <= 1.6.6 and names no patched version.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-g2jr-qq65-fxxv",
+      "pin": "freetds@1.6.7",
+      "reason": "Fixed by commit a39514a9 (pool: Fix stack buffer overflow if database name is too long), which names this advisory and is between the tags v1.6.6 and v1.6.7. In the v1.6.7 source, src/pool/user.c formats the message with snprintf. The code belongs to tdspool, which scripts/build-native-libs.sh does not build (--disable-pool). The notes of the release v1.6.7 say the same. The advisory states <= 1.6.6 and names no patched version.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "CVE-2026-95690",
+      "pin": "openssl@4.1.1",
+      "reason": "The record concerns the reassembly of DTLS handshake messages. FreeTDS 1.6.7 (TLS_client_method, src/tds/tls.c line 973) and libpq 19.0 (SSLv23_method, fe-secure-openssl.c line 803), the two users of this library, make TLS connections over TCP only. The record names 4.1.2 as the fix, which was not released on 2026-12-26.",
+      "expires": "2027-01-31"
+    },
+    {
+      "id": "CVE-2026-120664",
+      "pin": "openssl@4.1.1",
+      "reason": "The record needs a verify callback that accepts certificate errors. FreeTDS 1.6.7 sets none (SSL_CTX_set_verify with NULL, src/tds/tls.c line 1219), and the callback of libpq 19.0 returns OpenSSL's own result (verify_cb, fe-secure-openssl.c lines 460 to 464). The record names 4.1.2 as the fix, which was not released on 2026-12-26.",
+      "expires": "2027-01-31"
+    },
+    {
+      "id": "CVE-2026-121481",
+      "pin": "openssl@4.1.1",
+      "reason": "The record needs one input of about 2 GB to EVP_EncodeBlock. Neither src/tds/tls.c of FreeTDS 1.6.7 nor fe-secure-openssl.c of libpq 19.0, the files that use this library for TLS, calls the function. The rest of both projects was not searched. The record names 4.1.2 as the fix, which was not released on 2026-12-26.",
+      "expires": "2027-01-31"
+    },
+    {
+      "id": "GHSA-9556-94c5-c3j8",
+      "pin": "apple/swift-nio-ssl@2.37.2",
+      "reason": "The advisory concerns Linux only, and states the range as \"2.0.0<=2.4.0\", which cannot be read. Its fix, 2.4.1, is an ancestor of the 2.37.2 tag (GitHub's comparison 2.4.1...2.37.2 answers ahead by 329 commits, behind by none)."
     },
     {
       "id": "GHSA-3x7w-j75x-ppq5",
-      "pin": "sparkle-project/Sparkle@2.11.0",
-      "reason": "Fixed in 2.9.6 by f6bc73a (Harden safety of installer moving the download archive). Its change on the main branch, 8b73733 (#2898), has the same patch ID and is an ancestor of the 2.11.0 tag. In the 2.11.0 source, the SPUInstallationData handling in Autoupdate/AppInstaller.m validates resolvedDownloadURL (realpath through -[SUFileManager resolveSymlinksInURL:isDirectory:error:]) and moves that same URL with -renameItemAtResolvedSymlinkURL:toResolvedSymlinkURL:error:, which in Sparkle/SUFileManager.m renames with RENAME_NOFOLLOW_ANY on macOS 13 and later, or with renameat() from parent directories opened with O_NOFOLLOW_ANY; a failed rename falls back to copying, not to a path-based move. Between 2.9.6 and 2.11.0 that download validation and move code changed only by a removed macOS 11 availability check (the deployment target is macOS 12), and Sparkle/SUFileManager.m did not change."
+      "pin": "sparkle-project/Sparkle@2.11.1",
+      "reason": "Fixed in 2.9.6 by f6bc73a (Harden safety of installer moving the download archive). Its change on the main branch, 8b73733 (#2898), has the same patch ID and is an ancestor of the 2.11.1 tag. In the 2.11.1 source, the SPUInstallationData handling in Autoupdate/AppInstaller.m validates resolvedDownloadURL (realpath through -[SUFileManager resolveSymlinksInURL:isDirectory:error:]) and moves that same URL with -renameItemAtResolvedSymlinkURL:toResolvedSymlinkURL:error:, which in Sparkle/SUFileManager.m renames with RENAME_NOFOLLOW_ANY on macOS 13 and later, or with renameat() from parent directories opened with O_NOFOLLOW_ANY; a failed rename falls back to copying, not to a path-based move. Between 2.9.6 and 2.11.1 that download validation and move code changed only by a removed macOS 11 availability check (the deployment target is macOS 12), and Sparkle/SUFileManager.m did not change."
     },
     {
       "id": "GHSA-4v99-qgq9-6pxp",
-      "pin": "sparkle-project/Sparkle@2.11.0",
-      "reason": "Fixed in 2.9.6 by c34faae (Don't copy progress tool for root user), which removed the root path that built the launcher cache under the console user's home. Its change on the main branch, dcfe48d (#2897), has the same patch ID and is an ancestor of the 2.11.0 tag, and 14d644c (#2900) then stopped copying the progress tool for any user. In the 2.11.0 source, InstallerLauncher/SUInstallerLauncher.m submits the bundled progress tool from its resource path and calls no SPULocalCacheDirectory method, and Sparkle/SPULocalCacheDirectory.m has no cache path variant for another user's home."
+      "pin": "sparkle-project/Sparkle@2.11.1",
+      "reason": "Fixed in 2.9.6 by c34faae (Don't copy progress tool for root user), which removed the root path that built the launcher cache under the console user's home. Its change on the main branch, dcfe48d (#2897), has the same patch ID and is an ancestor of the 2.11.1 tag, and 14d644c (#2900) then stopped copying the progress tool for any user. In the 2.11.1 source, InstallerLauncher/SUInstallerLauncher.m submits the bundled progress tool from its resource path and calls no SPULocalCacheDirectory method, and Sparkle/SPULocalCacheDirectory.m has no cache path variant for another user's home."
     },
     {
       "id": "GHSA-gmj2-gq3j-vqmj",
-      "pin": "sparkle-project/Sparkle@2.11.0",
-      "reason": "Fixed in 2.9.5 by 77669ea (Harden patching delta file against symbolic link at destination path). Its change on the main branch, 4a84bf2 (#2891), has the same patch ID and is an ancestor of the 2.11.0 tag. In the 2.11.0 source, Autoupdate/SUBinaryDeltaApply.m decides writability with lstat, rejecting a symbolic link, before access(W_OK), so the destination is removed first; Vendor/bsdiff/bspatch.c opens the output with O_NOFOLLOW and is unchanged since 2.9.6; and Autoupdate/SPUSparkleDeltaArchive.m rejects an item index past the path table (SPARKLE_DELTA_ARCHIVE_ERROR_CODE_BAD_ITEM_INDEX)."
+      "pin": "sparkle-project/Sparkle@2.11.1",
+      "reason": "Fixed in 2.9.5 by 77669ea (Harden patching delta file against symbolic link at destination path). Its change on the main branch, 4a84bf2 (#2891), has the same patch ID and is an ancestor of the 2.11.1 tag. In the 2.11.1 source, Autoupdate/SUBinaryDeltaApply.m decides writability with lstat, rejecting a symbolic link, before access(W_OK), so the destination is removed first; Vendor/bsdiff/bspatch.c opens the output with O_NOFOLLOW; and Autoupdate/SPUSparkleDeltaArchive.m rejects an item index past the path table (SPARKLE_DELTA_ARCHIVE_ERROR_CODE_BAD_ITEM_INDEX)."
     },
     {
       "id": "GHSA-gcjm-h3jh-p2vc",
-      "pin": "sparkle-project/Sparkle@2.11.0",
-      "reason": "The flaw is in Sparkle's package (.pkg) installer, which has no downgrade check. Releases ship only a DMG holding the .app (deploy/release.sh signs and publishes the DMG as the update), and scripts/make_app.sh sets SUAllowsPackageUpdates to false in every build that carries the updater key. With the key false, Sparkle 2.11.0 rejects a feed item that is not an application update (Sparkle/SUAppcastDriver.m lines 270 to 279) and its installer refuses to install one (Autoupdate/AppInstaller.m lines 478 to 481). The advisory states the range \"All\"."
+      "pin": "sparkle-project/Sparkle@2.11.1",
+      "reason": "The flaw is in Sparkle's package (.pkg) installer, which has no downgrade check. Releases ship only a DMG holding the .app (deploy/release.sh signs and publishes the DMG as the update), and scripts/make_app.sh sets SUAllowsPackageUpdates to false in every build that carries the updater key. With the key false, Sparkle 2.11.1 rejects a feed item that is not an application update (Sparkle/SUAppcastDriver.m lines 270 to 279) and its installer refuses to install one (Autoupdate/AppInstaller.m lines 478 to 481). The advisory states the range \"All\"."
     },
     {
       "id": "GHSA-998x-vgvp-xwpc",
-      "pin": "quangtaned/swift-nio-ssh@6bfeaf375b1a",
-      "reason": "The pin is a fork of apple/swift-nio-ssh 0.15.5. The advisory names <= 0.14.0 and the fix 0.14.1, and the 0.14.1 tag of apple/swift-nio-ssh is an ancestor of 6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5 (git merge-base --is-ancestor 0.14.1 6bfeaf3). The fork changes only Sources/NIOSSH/Child Channels, Sources/NIOSSH/Connection State Machine/SSHConnectionStateMachine.swift, Sources/NIOSSH/Constants.swift and Sources/NIOSSH/NIOSSHHandler.swift over 0.15.5, none of the ECDSA signature parsing the advisory concerns."
+      "pin": "quangtaned/swift-nio-ssh@b1ed3a86ef1c",
+      "reason": "The pin is a fork of apple/swift-nio-ssh 0.15.5. The advisory names <= 0.14.0 and the fix 0.14.1, and the 0.14.1 tag of apple/swift-nio-ssh is an ancestor of b1ed3a86ef1cd3ad6d3ae8e3f9e100f6ccfba1be (git merge-base --is-ancestor 0.14.1 1fcbe1f). Over 0.15.5 the fork changes child channels, the connection state machine, user authentication and the messages of keyboard-interactive authentication in Sources/NIOSSH, and no file in Sources/NIOSSH/Keys And Signatures, where the ECDSA signatures the advisory concerns are parsed."
     }
   ]
 }

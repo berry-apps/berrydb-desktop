@@ -1,6 +1,7 @@
 import AppKit
 import BerryAppGroup
 import BerryCore
+import BerryCredentials
 import BerryStore
 import Foundation
 import os
@@ -37,7 +38,12 @@ enum DataDirectoryLaunch {
             // `LegacyDataImport.folder()` answers there.
             if AppGroup.isSandboxed() {
                 if outcome == .nothingToMigrate { LegacyDataImport.recordOffer(in: group) }
-                if LegacyDataImport.hasPendingWork(in: group) { importRequestedFolder(into: group) }
+                if LegacyDataImport.hasPendingWork(in: group) {
+                    // Before the import, so that one cut short after its last
+                    // step does not leave the passwords behind.
+                    KeychainService.forgetMoveFromLoginKeychain()
+                    importRequestedFolder(into: group)
+                }
             }
         } catch {
             // `DataDirectory.current()` answers the legacy folder until the

@@ -1,4 +1,5 @@
 import BerryCore
+import BerryLicense
 import CryptoKit
 import CoreFoundation
 import Foundation
@@ -460,11 +461,14 @@ public enum AICapabilityCompatibilityPolicy: Sendable, Equatable {
 
 /// HTTP/SSE client for berrydb-backend's AI gateway.
 public struct AIClient: AITransport {
-    let baseURL: URL
+    /// Nil in a copy built without the service's address (`BerryService`).
+    let baseURL: URL?
     /// Read fresh on every request (rather than a value frozen at init) so a
     /// token minted by `reauthenticate` after a 401 is picked up on retry
     /// without having to rebuild this whole client/its owning `AISession`.
-    let tokenProvider: @Sendable () -> String
+    /// Nil, before anybody has signed in, sends no `Authorization` header;
+    /// the service answers 401 as for a token it does not know.
+    let tokenProvider: @Sendable () -> String?
     /// Called once when a request comes back 401 ("no valid session token at
     /// all") before retrying it once — typically re-syncs the license/device
     /// session against the backend so a token lost to a Keychain reset or a
@@ -489,6 +493,7 @@ public struct AIClient: AITransport {
     /// turns to stop when it quits, for three seconds in all.
     var stopLimit: TimeInterval = 2
     private let session: URLSession
+    private var service: ServiceSession { ServiceSession(session) }
     private let openTurns = AITurnStreams()
     private let capabilityCompatibility: AICapabilityCompatibilityPolicy
 
@@ -502,8 +507,8 @@ public struct AIClient: AITransport {
     }
 
     public init(
-        baseURL: URL,
-        token: @escaping @Sendable () -> String,
+        baseURL: URL?,
+        token: @escaping @Sendable () -> String?,
         reauthenticate: @escaping @Sendable () async -> Void = {},
         detailLevel: @escaping @Sendable () -> String? = { nil },
         model: @escaping @Sendable () -> String? = { nil },
@@ -532,11 +537,18 @@ public struct AIClient: AITransport {
         // them as a query string (it's for path segments, not URI references),
         // which broke listThreads' `?limit=&offset=&dialect=` — every call 404'd
         // and was swallowed by the `try?` below, leaving history silently empty.
-        var request = URLRequest(url: URL(string: path, relativeTo: baseURL) ?? baseURL)
+        // Without a service the address has no host, and `ServiceSession`
+        // refuses it.
+        let url = URL(string: path, relativeTo: baseURL) ?? baseURL ?? URL(fileURLWithPath: "/")
+        var request = URLRequest(url: url)
         request.httpMethod = method
-        request.setValue("Bearer \(tokenProvider())", forHTTPHeaderField: "Authorization")
+        authorize(&request)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         return request
+    }
+
+    private func authorize(_ request: inout URLRequest) {
+        request.setValue(tokenProvider().map { "Bearer \($0)" }, forHTTPHeaderField: "Authorization")
     }
 
     /// The message a person can read from an error response, or nil when the
@@ -586,11 +598,11 @@ public struct AIClient: AITransport {
         retryStaleConnection: Bool = true
     ) async throws -> (Data, URLResponse) {
         do {
-            return try await session.data(for: req)
+            return try await service.data(for: req)
         } catch let urlErr as URLError where urlErr.code == .networkConnectionLost {
             guard retryStaleConnection else { throw urlErr }
             // Safe read/non-control requests may retry once over a fresh connection.
-            return try await session.data(for: req)
+            return try await service.data(for: req)
         }
     }
 
@@ -599,11 +611,11 @@ public struct AIClient: AITransport {
         retryStaleConnection: Bool = true
     ) async throws -> (URLSession.AsyncBytes, URLResponse) {
         do {
-            return try await session.bytes(for: req)
+            return try await service.bytes(for: req)
         } catch let urlErr as URLError where urlErr.code == .networkConnectionLost {
             guard retryStaleConnection else { throw urlErr }
             // Safe read/non-control requests may retry once over a fresh connection.
-            return try await session.bytes(for: req)
+            return try await service.bytes(for: req)
         }
     }
 
@@ -621,7 +633,7 @@ public struct AIClient: AITransport {
         }
         guard http.statusCode == 401 else { return (data, http) }
         await reauthenticate()
-        req.setValue("Bearer \(tokenProvider())", forHTTPHeaderField: "Authorization")
+        authorize(&req)
         let (retryData, retryResponse) = try await fetchData(for: req, retryStaleConnection: retryStaleConnection)
         guard let retryHTTP = retryResponse as? HTTPURLResponse else {
             throw AITransportError.badResponse(statusCode: 0, message: "No HTTP response")
@@ -642,7 +654,7 @@ public struct AIClient: AITransport {
         }
         guard http.statusCode == 401 else { return (bytes, http) }
         await reauthenticate()
-        req.setValue("Bearer \(tokenProvider())", forHTTPHeaderField: "Authorization")
+        authorize(&req)
         let (retryBytes, retryResponse) = try await fetchBytes(for: req, retryStaleConnection: retryStaleConnection)
         guard let retryHTTP = retryResponse as? HTTPURLResponse else {
             throw AITransportError.badResponse(statusCode: 0, message: "No HTTP response")
@@ -935,8 +947,8 @@ public struct AIClient: AITransport {
     private func cancelTurn(threadID: String, turnID: String, authorization: String) async {
         var req = request("v1/agent/threads/\(threadID)/turns/\(turnID)/cancel")
         req.setValue(authorization, forHTTPHeaderField: "Authorization")
-        let asking = Task { [req, session] in
-            let (_, response) = try await session.data(for: req, delegate: RedirectRefusingDelegate())
+        let asking = Task { [req, service] in
+            let (_, response) = try await service.data(for: req)
             return (response as? HTTPURLResponse)?.statusCode ?? 0
         }
         let limit = Task { [stopLimit] in
@@ -1113,19 +1125,5 @@ public struct AIClient: AITransport {
                 code: "invalid_tool_result_receipt"
             )
         }
-    }
-}
-
-/// Hands a redirect back as the response instead of following it, so a token
-/// only ever goes to the server it was meant for.
-private final class RedirectRefusingDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
     }
 }

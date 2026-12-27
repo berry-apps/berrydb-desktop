@@ -43,6 +43,17 @@ struct MCPRelayFilesTests {
         #expect(written?["launchAppInBackground"] as? Bool == true)
     }
 
+    /// A file of a version that did not write the key says nothing about it.
+    @Test func anEnabledProjectIsKnownOnceTheAppWroteIt() throws {
+        let folder = try Folder()
+        let url = MCPRelayFiles(folder: folder.url).settings
+        try MCPRelaySettings(launchAppInBackground: true).save(to: url)
+        #expect(MCPRelaySettings.load(from: url).hasEnabledProject == nil)
+
+        try MCPRelaySettings(hasEnabledProject: false).save(to: url)
+        #expect(MCPRelaySettings.load(from: url).hasEnabledProject == false)
+    }
+
     @Test func missingOrUnreadableSettingsMeanNoBackgroundLaunch() throws {
         let folder = try Folder()
         let url = MCPRelayFiles(folder: folder.url).settings

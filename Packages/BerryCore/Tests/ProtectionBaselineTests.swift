@@ -191,8 +191,9 @@ struct ProtectionBaselineTests {
         }
         #expect(await Self.levels(asked: request(nil), policy: Self.production) == [onProduction(destructive: false)])
         #expect(await Self.levels(asked: request(wipes), policy: Self.production) == [onProduction(destructive: true)])
-        #expect(await Self.levels(asked: request(nil), policy: Self.unlabelled) == [])
-        #expect(await Self.levels(asked: request(drops), policy: Self.unlabelled) == [])
+        func offProduction(destructive: Bool) -> DangerLevel { .confirm(.externalTool(tool: "psql", destructive: destructive)) }
+        #expect(await Self.levels(asked: request(nil), policy: Self.unlabelled) == [offProduction(destructive: false)])
+        #expect(await Self.levels(asked: request(drops), policy: Self.unlabelled) == [offProduction(destructive: true)])
         #expect(await Self.levels(asked: request(wipes), policy: Self.unlabelled) == [.confirm(.deleteWithoutWhere)])
     }
 

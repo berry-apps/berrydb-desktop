@@ -107,10 +107,12 @@ public struct MCPConnectionFactories: Sendable {
         _ profile: MCPConnectionProfile, at endpoint: MCPTunnelEndpoint, with driver: any DatabaseDriver.Type
     ) async throws -> any DriverConnection {
         do {
-            return try await OwnConnection.open(
-                endpoint.config, named: OwnServerSessions.mcpApplicationName, role: .mcpRelay,
-                sessionID: nil, profileID: profile.id, driver: driver
-            )
+            return try await endpoint.config.meetingServer(isAttended: false) { server in
+                try await OwnConnection.open(
+                    server, named: OwnServerSessions.mcpApplicationName, role: .mcpRelay,
+                    sessionID: nil, profileID: profile.id, driver: driver
+                )
+            }.0
         } catch {
             await endpoint.close()
             throw error
@@ -132,7 +134,12 @@ public struct MCPConnectionFactories: Sendable {
             throw MCPConnectionCoordinatorError.sqlReadOnlyEnforcementUnavailable(profile.driverID)
         }
         try await readOnly.prepareReadOnly()
+        await (connection as? any ValueSizeLimiting)?.limitValues(toBytes: largestValue)
     }
+
+    /// Far above what an answer holds of a cell
+    /// (`MCPResultLimits.maximumCellBytes`), and little for the app.
+    static let largestValue = 4 << 20
 
     /// Opens an SSH tunnel when the profile has one and returns the local
     /// endpoint to connect to; otherwise returns the profile's own endpoint.

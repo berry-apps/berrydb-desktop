@@ -7,13 +7,13 @@ import Foundation
 ///
 /// Its cost grows linearly with `rounds` and the C loop cannot be
 /// interrupted. OpenSSH 10.6 writes 32 rounds by default; `ssh-keygen -y`
-/// took 0.23 s to open such a key (aes256-ctr) on an Apple silicon Mac, so
-/// the accepted maximum of 2^20 rounds takes hours. Callers run it off the
-/// main actor.
+/// took 0.23 s to open such a key (aes256-ctr) on an Apple silicon Mac.
+/// Callers run it off the main actor.
 enum BcryptPBKDF {
-    /// The most rounds OpenSSH reads or writes (`MAX_KDF_ROUNDS`, 1 << 20, in
-    /// sshkey.c of OpenSSH 10.6).
-    static let maximumRounds: UInt32 = 1 << 20
+    /// The most rounds a key may ask for, 128 times the default of OpenSSH:
+    /// about half a minute for an aes256-ctr key. OpenSSH itself goes up to
+    /// 1 << 20 (`MAX_KDF_ROUNDS` in sshkey.c of 10.6), which takes hours.
+    static let maximumRounds: UInt32 = 1 << 12
 
     static func deriveKey(
         passphrase: [UInt8], salt: UnsafeRawBufferPointer, length: Int, rounds: UInt32

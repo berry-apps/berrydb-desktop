@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "Where every third-party input of BerryDB comes from. scripts/check-dependency-sources.sh fails when Package.resolved, a Package.swift dependency or binary target, a workflow, deploy/requirements.in or its lock deploy/requirements.txt, or a vendored file names a source this file does not allow, or when this file lists something no longer used. An entry whose location is not its canonical upstream must carry an exception with the condition that removes it. The website's files are recorded in webapp/deploy/third-party-assets.tsv, webapp/deploy/package-lock.json and webapp/deploy/requirements-fonts.txt instead, and checked by .github/workflows/webapp-assets.yml.",
+  "description": "Where every third-party input of BerryDB comes from. scripts/check-dependency-sources.sh fails when Package.resolved, a Package.swift dependency or binary target, a workflow's actions or install commands, deploy/requirements.in or its lock deploy/requirements.txt, or a vendored file names a source this file does not allow, or when this file lists something no longer used. scripts/check-package-artifacts.sh compares package_binaries and package_plugins with what the resolved packages bring, and scripts/check-resolved-pins.sh reads old_swift_packages, the packages that only toolchains older than Swift 6.2 add. An entry whose location is not its canonical upstream must carry an exception with the condition that removes it. The website's files are recorded in webapp/deploy/third-party-assets.tsv, webapp/deploy/package-lock.json and webapp/deploy/requirements-fonts.txt instead, and checked by .github/workflows/webapp-assets.yml.",
   "fork_owners": ["quangtaned", "berry-apps"],
   "swift_packages": [
     {
@@ -120,11 +120,11 @@
       "location": "https://github.com/quangtaned/swift-nio-ssh.git",
       "upstream": "https://github.com/apple/swift-nio-ssh",
       "owner": "quangtaned",
-      "pin": "Package.swift revision:, and the same Package.resolved revision, on the branch berrydb/0.15.5-own.",
+      "pin": "Package.swift revision:, and the same Package.resolved revision, on the branch berrydb/0.15.5-own-signer.",
       "exception": {
-        "reason": "apple/swift-nio-ssh 0.15.5 (e5c5ca7) plus fixes that the in-process tunnel needs and that no release includes yet, and tests of them. Every change was written for this project: channel messages held during a key exchange, CHANNEL_EOF after the peer's, a maximum packet size above 0, and the project's own pull requests 277 and 278.",
+        "reason": "apple/swift-nio-ssh 0.15.5 (e5c5ca7) plus fixes that the in-process tunnel needs and that no release includes yet, and tests of them. Every change was written for this project: channel messages held during a key exchange, CHANNEL_EOF after the peer's, a maximum packet size above 0, keyboard-interactive authentication, public keys that something else signs with, and the project's own pull requests 277 and 278.",
         "tracking": "https://github.com/apple/swift-nio-ssh/pull/277 https://github.com/apple/swift-nio-ssh/pull/278",
-        "revision": "6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5",
+        "revision": "b1ed3a86ef1cd3ad6d3ae8e3f9e100f6ccfba1be",
         "removal_condition": "Switch back to apple/swift-nio-ssh once a release fixes all of this. deploy/upstream-watch.json reports every apple/swift-nio-ssh release newer than 0.15.5."
       }
     },
@@ -186,6 +186,68 @@
     }
   ],
   "binary_targets": [],
+  "package_binaries": [
+    {
+      "package": "sparkle",
+      "name": "Sparkle",
+      "url": "https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/Sparkle-for-Swift-Package-Manager.zip",
+      "checksum": "a2117a9371eae8058cee212525e16c0613b553ab068e66e70642e3b0a3ef9628",
+      "pin": "The address and SHA-256 in Sparkle's own Package.swift at the pinned revision. SwiftPM verifies the download, and scripts/check-package-artifacts.sh compares both with this entry. A Sparkle update changes them here too."
+    }
+  ],
+  "package_plugins": [
+    {
+      "package": "valkey-swift",
+      "name": "BenchmarkPlugin",
+      "reason": "A plugin of package-benchmark that valkey-swift's own benchmark target uses. BerryDB depends on no product that needs the target, so package-benchmark is not resolved."
+    }
+  ],
+  "old_swift_packages": [
+    {
+      "identity": "async-http-client",
+      "location": "https://github.com/swift-server/async-http-client.git",
+      "owner": "swift-server"
+    },
+    {
+      "identity": "swift-certificates",
+      "location": "https://github.com/apple/swift-certificates.git",
+      "owner": "apple"
+    },
+    {
+      "identity": "swift-http-structured-headers",
+      "location": "https://github.com/apple/swift-http-structured-headers.git",
+      "owner": "apple"
+    },
+    {
+      "identity": "swift-http-types",
+      "location": "https://github.com/apple/swift-http-types.git",
+      "owner": "apple"
+    },
+    {
+      "identity": "swift-nio-extras",
+      "location": "https://github.com/apple/swift-nio-extras.git",
+      "owner": "apple"
+    },
+    {
+      "identity": "swift-nio-http2",
+      "location": "https://github.com/apple/swift-nio-http2.git",
+      "owner": "apple"
+    }
+  ],
+  "install_commands": [
+    {
+      "command": "\"$RUNNER_TEMP/venv/bin/pip\" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt",
+      "source": "The python_packages entries."
+    },
+    {
+      "command": "npm ci",
+      "source": "webapp/deploy/package-lock.json, checked by webapp/deploy/test-third-party-assets.sh."
+    },
+    {
+      "command": "\"$RUNNER_TEMP/fonts-venv/bin/pip\" install --require-hashes --no-deps -r webapp/deploy/requirements-fonts.txt",
+      "source": "webapp/deploy/requirements-fonts.txt, which holds the hashes PyPI publishes."
+    }
+  ],
   "github_actions": [
     {
       "repository": "actions/cache",
@@ -274,8 +336,8 @@
       "name": "FreeTDS (libsybdb)",
       "upstream": "https://github.com/FreeTDS/freetds",
       "owner": "FreeTDS",
-      "source": "Homebrew formula freetds, built from https://www.freetds.org/files/stable/freetds-<version>.tar.bz2. The same tarball is published with each release.",
-      "pin": "deploy/freetds-version.txt, compared with the embedded libsybdb by scripts/check-size.sh. deploy/freetds-source.sha256, compared with the downloaded tarball and with Homebrew's formula by scripts/fetch-freetds-source.sh. scripts/build-native-libs.sh, which only the native libraries pilot workflow runs, builds from the tarball whose SHA-256 deploy/freetds-source.sha256 pins.",
+      "source": "https://www.freetds.org/files/stable/freetds-<version>.tar.bz2, built by scripts/build-native-libs.sh. The same tarball is published with each release.",
+      "pin": "deploy/freetds-version.txt, compared with the embedded libsybdb by scripts/check-size.sh. deploy/freetds-source.sha256, the SHA-256 of the tarball, compared before it is unpacked. The SHA-256 of each built library is compared again when it is copied into the app (scripts/check-embed-source.sh).",
       "pin_files": [
         "deploy/freetds-version.txt",
         "deploy/freetds-source.sha256"
@@ -285,8 +347,8 @@
       "name": "OpenSSL (libssl, libcrypto)",
       "upstream": "https://github.com/openssl/openssl",
       "owner": "openssl",
-      "source": "Homebrew formula openssl@4: the copy FreeTDS's libsybdb links, which scripts/build-pg-tools.sh also builds libpq against.",
-      "pin": "deploy/openssl-version.txt, compared with the version string in the embedded libcrypto by scripts/check-bundled-library-versions.sh, which also logs the SHA-256 and LC_UUID of libssl and libcrypto. libssl has no version string; scripts/make_app.sh fails unless it is copied from the same OpenSSL directory as libcrypto (scripts/check-embed-source.sh). scripts/build-native-libs.sh, which only the native libraries pilot workflow runs, builds from the tarball whose SHA-256 deploy/openssl-source.sha256 pins.",
+      "source": "https://github.com/openssl/openssl/releases/download/openssl-<version>/openssl-<version>.tar.gz, built by scripts/build-native-libs.sh. libsybdb and libpq link it.",
+      "pin": "deploy/openssl-version.txt, compared with the version string in the embedded libcrypto by scripts/check-bundled-library-versions.sh. libssl has no version string; scripts/make_app.sh fails unless it is copied from the same OpenSSL directory as libcrypto (scripts/check-embed-source.sh). deploy/openssl-source.sha256, the SHA-256 of the tarball, compared before it is unpacked. The SHA-256 of each built library is compared again when it is copied into the app (scripts/check-embed-source.sh).",
       "pin_files": [
         "deploy/openssl-version.txt",
         "deploy/openssl-source.sha256"
@@ -296,8 +358,8 @@
       "name": "LZ4 (liblz4)",
       "upstream": "https://github.com/lz4/lz4",
       "owner": "lz4",
-      "source": "Homebrew formula lz4, linked by pg_restore.",
-      "pin": "deploy/lz4-version.txt, compared with the embedded library's version by scripts/check-bundled-library-versions.sh. scripts/build-native-libs.sh, which only the native libraries pilot workflow runs, builds from the tarball whose SHA-256 deploy/lz4-source.sha256 pins.",
+      "source": "https://github.com/lz4/lz4/releases/download/v<version>/lz4-<version>.tar.gz, built by scripts/build-native-libs.sh. pg_restore links it.",
+      "pin": "deploy/lz4-version.txt, compared with the embedded library's version by scripts/check-bundled-library-versions.sh. deploy/lz4-source.sha256, the SHA-256 of the tarball, compared before it is unpacked. The SHA-256 of each built library is compared again when it is copied into the app (scripts/check-embed-source.sh).",
       "pin_files": [
         "deploy/lz4-version.txt",
         "deploy/lz4-source.sha256"
@@ -307,8 +369,8 @@
       "name": "Zstandard (libzstd)",
       "upstream": "https://github.com/meta/zstd",
       "owner": "meta",
-      "source": "Homebrew formula zstd, linked by pg_restore.",
-      "pin": "deploy/zstd-version.txt, compared with the embedded library's version by scripts/check-bundled-library-versions.sh. scripts/build-native-libs.sh, which only the native libraries pilot workflow runs, builds from the tarball whose SHA-256 deploy/zstd-source.sha256 pins.",
+      "source": "https://github.com/meta/zstd/releases/download/v<version>/zstd-<version>.tar.gz, built by scripts/build-native-libs.sh. pg_restore links it.",
+      "pin": "deploy/zstd-version.txt, compared with the embedded library's version by scripts/check-bundled-library-versions.sh. deploy/zstd-source.sha256, the SHA-256 of the tarball, compared before it is unpacked. The SHA-256 of each built library is compared again when it is copied into the app (scripts/check-embed-source.sh).",
       "pin_files": [
         "deploy/zstd-version.txt",
         "deploy/zstd-source.sha256"

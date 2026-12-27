@@ -34,6 +34,19 @@ struct AIPanelSendRouteTests {
         }
     }
 
+    @Test func thePreferredModelThatCannotRunSendsNothingElsewhere() {
+        for license in [LicenseStatus.none] + Self.installed {
+            let route = Controller.sendRoute(
+                availability: .ready, license: license, onDevicePreferred: true, onDeviceAvailable: false
+            )
+            #expect(route == .onDeviceUnavailable)
+        }
+        let cloud = Controller.sendRoute(
+            availability: .ready, license: .trial(daysLeft: 3), onDevicePreferred: false, onDeviceAvailable: false
+        )
+        #expect(cloud == .backend)
+    }
+
     @Test func withoutALicenseOrTrialNothingGoesToTheBackend() {
         #expect(Controller.sendRoute(availability: .ready, license: .none, onDevicePreferred: false) == .noCloudAccess)
     }

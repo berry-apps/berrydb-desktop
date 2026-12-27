@@ -203,7 +203,7 @@ extension WorkspaceViewModel {
         throw DriverError.connectionFailed(Self.connectionIsGone)
     }
 
-    private static var connectionIsGone: String { L("The saved connection for this database is unavailable.") }
+    static var connectionIsGone: String { L("The saved connection for this database is unavailable.") }
 
     // MARK: A database that is gone
 

@@ -6,10 +6,11 @@
 #   scripts/sandbox-gate.sh build
 #       Builds BerryDBSandboxGate and berrydb-ssh-supervisor in release,
 #       bundles them as .build/sandbox-gate/BerryDBSandboxGate.app with the
-#       supervisor in Contents/Helpers, where the app ships it, and signs both
+#       supervisor in Contents/Helpers, where the app ships it, and signs them
 #       as deploy/sign.sh signs a release: hardened runtime, secure
 #       timestamp, the supervisor with deploy/pg-tool.entitlements and the
-#       gate with the sandbox entitlements of deploy/BerryDB.entitlements.
+#       gate with the sandbox entitlements of deploy/BerryDB.entitlements. A
+#       copy of the gate, signed as psql is, stands for a client tool.
 #       Needs SIGNING_IDENTITY, a codesigning identity in the keychain.
 #
 #   scripts/sandbox-gate.sh run
@@ -40,6 +41,7 @@ BUNDLE_ID=dev.berrydb.sandbox-gate
 APP="$ROOT/.build/sandbox-gate/BerryDBSandboxGate.app"
 GATE="$APP/Contents/MacOS/BerryDBSandboxGate"
 SUPERVISOR="$APP/Contents/Helpers/berrydb-ssh-supervisor"
+TOOL="$APP/Contents/Helpers/sandbox-gate-tool"
 CONTAINER="$HOME/Library/Containers/$BUNDLE_ID"
 DATA="$CONTAINER/Data"
 FIXTURES="$ROOT/Packages/BerryTunnel/Tests/Fixtures"
@@ -77,6 +79,7 @@ build() {
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers"
     cp "$bin/BerryDBSandboxGate" "$GATE"
     cp "$bin/berrydb-ssh-supervisor" "$SUPERVISOR"
+    cp "$bin/BerryDBSandboxGate" "$TOOL"
     cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -110,9 +113,10 @@ with open(target, "wb") as file:
 PY
 
     # Inner code first, as deploy/sign.sh signs a release: the app's seal
-    # covers the helper's signature.
+    # covers the helpers' signatures.
     local sign=(codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY")
     "${sign[@]}" --entitlements deploy/pg-tool.entitlements "$SUPERVISOR" || exit 1
+    "${sign[@]}" --entitlements deploy/pg-tool.entitlements "$TOOL" || exit 1
     "${sign[@]}" --entitlements "$entitlements" "$APP" || exit 1
     verify_build "$entitlements"
 }
@@ -122,13 +126,14 @@ verify_build() {
     . "$ROOT/deploy/sign.sh"
     local tool_expected='{"com.apple.security.app-sandbox": true, "com.apple.security.inherit": true}'
     local actual expected file signature team=""
-    actual="$(entitlements_json "$SUPERVISOR")"
-    [ "$actual" = "$tool_expected" ] \
-        || die "the supervisor's entitlements are $actual, expected $tool_expected"
+    for file in "$SUPERVISOR" "$TOOL"; do
+        actual="$(entitlements_json "$file")"
+        [ "$actual" = "$tool_expected" ] || die "the entitlements of $file are $actual, expected $tool_expected"
+    done
     expected="$(plutil -convert json -o - "$1" | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin), sort_keys=True))')"
     actual="$(entitlements_json "$GATE")"
     [ "$actual" = "$expected" ] || die "the gate's entitlements are $actual, expected $expected"
-    for file in "$SUPERVISOR" "$GATE"; do
+    for file in "$SUPERVISOR" "$TOOL" "$GATE"; do
         signature="$(codesign -dvv "$file" 2>&1)" || die "cannot read the signature of $file"
         grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$signature" \
             || die "$file is not signed with the hardened runtime"
@@ -136,7 +141,7 @@ verify_build() {
         local this_team
         this_team="$(sed -n 's/^TeamIdentifier=//p' <<<"$signature")"
         [ -n "$this_team" ] && [ "$this_team" != "not set" ] || die "$file is not signed by a team"
-        [ -z "$team" ] || [ "$team" = "$this_team" ] || die "the gate and the supervisor are signed by different teams"
+        [ -z "$team" ] || [ "$team" = "$this_team" ] || die "the gate and its helpers are signed by different teams"
         team="$this_team"
     done
     codesign --verify --strict --deep --verbose=2 "$APP" || die "the bundle's signature does not verify"
@@ -471,7 +476,7 @@ await_gate() {
 # in-process; $2 the number of servers of the route; $3 the name of its
 # known hosts store.
 inspect_open_tunnel() {
-    local engine="$1" servers="$2" store="$3" tree tree_processes table supervisor ssh_pids sleep_line sentinel_group
+    local engine="$1" servers="$2" store="$3" tree tree_processes table supervisor ssh_pids sleep_line sentinel_group signatures
     tree="$(tree_of "$GATE_PID")"
     # shellcheck disable=SC2086
     tree_processes="$(identify $tree)"
@@ -502,8 +507,10 @@ inspect_open_tunnel() {
             -a "$(awk '{ print $1 }' <<<"$sleep_line")" = "$sentinel_group"
         expect "every ssh is in the sleep's process group" \
             test -z "$(awk -v g="$sentinel_group" '$5 ~ /(^|\/)ssh$/ && $3 != g' "$table")"
-        expect "the ssh agent made one signature per server" \
-            test "$(grep -c "ssh agent: signed a" "$ERR")" -eq "$servers"
+        # Counted in the sign-in that opened the tunnel: one that ends at an
+        # unknown host key has signed in to the jump hosts before it.
+        signatures="$(awk '/Host key verification failed/ { n = 0 } /ssh agent: signed a/ { n++ } END { print n + 0 }' "$ERR")"
+        expect "the ssh agent made one signature per server ($signatures)" test "$signatures" -eq "$servers"
     else
         expect "no supervisor, ssh or other process under the gate" test "$(wc -w <<<"$tree")" -eq 1
     fi
@@ -558,7 +565,7 @@ inspect_open_tunnel() {
         # program's and jump hosts' marks.
         expect "one connection folder, holding only the expected entries" \
             test "$(grep -c . <<<"$folders")" -eq 1 -a -z "$(sed 's/.* entries=//' <<<"$folders" | tr ',' '\n' \
-                | grep -v -E '^(config|s:f|id[0-9]+\.pub|known_hosts|presented-hop[0-9]+|signed-in-hop[0-9]+)$')"
+                | grep -v -E '^(config|s:f|s:m|id[0-9]+\.pub|known_hosts|presented-hop[0-9]+|signed-in-hop[0-9]+)$')"
         expect "the container scan read the connection folder (id0.pub)" \
             grep -Eq '^scanned path=/tmp/bs-[^/]+/id0\.pub ' "$OUT"
     else
@@ -636,6 +643,11 @@ tunnel() {
     local greeting
     greeting="$(grep '^connected' "$OUT" | sed 's/.* greeting=//')"
     expect "read the target's greeting through the tunnel ($greeting)" grep -Eq '^SSH-2\.0-' <<<"$greeting"
+    # A child of the gate reads it too, as psql does in the app. "only=false"
+    # means that macOS does not show the app its child's connections, so a
+    # tool works but its port takes those of any program meanwhile.
+    expect "a program the gate starts reads it through a port of its own ($(grep '^tool ' "$OUT"))" \
+        grep -Eq '^tool only=true greeting=SSH-2\.0-' "$OUT"
     inspect_open_tunnel "$engine" "$servers" "$store"
     end_tunnel "$how"
 }
@@ -800,8 +812,8 @@ run() {
     keys "$rsa" "$PASSPHRASE"
     tunnel rsa-new-bastion system 1 close rsa "${to_keys[@]}" "${secret[@]}"
     tunnel rsa-same-bastion system 1 kill-gate rsa "${to_keys[@]}" "${secret[@]}"
-    expect "the first connect asked about the host key, the second checked the key pinned since" \
-        eval "grep -q -e --askpass-hosts '$WORK/rsa-new-bastion.ps' && ! grep -q -e --askpass-hosts '$WORK/rsa-same-bastion.ps'"
+    expect "ssh refused the unknown host key at the first connect, and the second had it pinned" \
+        eval "grep -q 'Host key verification failed' '$WORK/rsa-new-bastion.err' && ! grep -q 'Host key verification failed' '$WORK/rsa-same-bastion.err'"
     tunnel rsa-host-key-only system 1 close rsa-only "${to_rsa_only[@]}" "${secret[@]}"
     keys "$FIXTURES/OpenSSHKeys/pem/rsa-pkcs1-encrypted" "$PASSPHRASE"
     tunnel rsa-pem-key system 1 kill-both rsa-pem "${to_rsa_only[@]}" "${secret[@]}"

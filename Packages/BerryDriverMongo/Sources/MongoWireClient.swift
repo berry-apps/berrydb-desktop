@@ -58,6 +58,14 @@ actor MongoWireClient {
     private var isConnected = false
     /// What the server said of itself when the connection was made.
     private(set) var server: MongoHelloResponse?
+    /// The longest reply read from the server on the socket, in bytes.
+    private var longestReply = defaultLongestMessage
+
+    /// `maxMessageSizeBytes` of every server so far
+    /// (https://www.mongodb.com/docs/manual/reference/command/hello/).
+    private static let defaultLongestMessage: Int64 = 48_000_000
+    /// The most a server can raise it to.
+    private static let mostLongestMessage: Int64 = 64 << 20
 
     init(
         config: ConnectionConfig, transport: MongoTransport? = nil,
@@ -125,6 +133,7 @@ actor MongoWireClient {
                 let reason: String
                 switch error {
                 case DataSourceError.queryFailed(let message), DataSourceError.notAllowed(let message): reason = message
+                case is CancellationError: throw DataSourceError.cancelled
                 default: throw error
                 }
                 throw DataSourceError.connectionFailed(
@@ -139,10 +148,17 @@ actor MongoWireClient {
 
     /// The first command on a socket. The reply is that of the server the
     /// socket reaches, `saslSupportedMechs` included.
+    ///
+    /// The size it gives is that of the messages it takes, so a smaller one
+    /// than usual says nothing about its replies.
     private func handshake() async throws -> MongoHelloResponse {
-        MongoHelloResponse(try await runCommand(
+        longestReply = Self.defaultLongestMessage
+        let hello = MongoHelloResponse(try await runCommand(
             MongoHandshake.initialCommand(credentials: credentials, appName: appName), database: "admin"
         ))
+        let stated = min(hello.maxMessageSizeBytes ?? 0, Self.mostLongestMessage)
+        longestReply = max(stated, Self.defaultLongestMessage)
+        return hello
     }
 
  // MARK: - Seeds -> primary (replica-set v1)
@@ -249,14 +265,20 @@ actor MongoWireClient {
         // or with a tunnel that may not have reached the server, the advice
         // would give up encryption for a host that is not reachable.
         if seedsWithoutTLS == seeds.count {
+            if throughSSHTunnel {
+                throw DataSourceError.connectionFailed(TLSMode.closedHandshakeThroughTunnelMessage)
+            }
             throw DataSourceError.connectionFailed(
-                throughSSHTunnel ? TLSMode.closedHandshakeThroughTunnelMessage : TLSMode.serverWithoutTLSMessage
+                fallsBackToPlaintext ? TLSMode.noSignInWithoutTLSMessage : TLSMode.serverWithoutTLSMessage
             )
         }
-        throw DataSourceError.connectionFailed(
-            "Could not find a primary among seed hosts (\(seeds.map { "\($0.host):\($0.port)" }.joined(separator: ", "))): "
-                + (lastError?.localizedDescription ?? "unknown error")
-        )
+        let hosts = seeds.map { "\($0.host):\($0.port)" }.joined(separator: ", ")
+        var message = "Could not find a primary among seed hosts (\(hosts)): " + (lastError?.localizedDescription ?? "unknown error")
+        // Under "prefer" a host without TLS was reached and not signed in to.
+        if seedsWithoutTLS > 0, fallsBackToPlaintext, !throughSSHTunnel {
+            message += " " + TLSMode.noSignInWithoutTLSMessage
+        }
+        throw DataSourceError.connectionFailed(message)
     }
 
     /// `candidate` once it is connected. Under "prefer", a server that does
@@ -264,6 +286,16 @@ actor MongoWireClient {
     /// dial fails as soon as the server has closed the handshake, so the
     /// second follows without a wait. A certificate that is refused, a
     /// timeout and a failed login are other errors and never lead here.
+    ///
+    /// Anyone on the way can close the handshake, so an account is not used
+    /// after that: the first command can name it, and what SCRAM sends lets a
+    /// weak password be found by trying
+    /// (https://www.rfc-editor.org/rfc/rfc5802#section-9). Nothing is sent
+    /// then, not even that command. There is no network on the way to this Mac, and through an
+    /// SSH tunnel the way to the SSH server is encrypted and its key
+    /// checked, so there the sign-in goes on. It also goes on for a connection
+    /// that was saved before servers were remembered and that nobody has
+    /// opened since (`ServerRecognition.earlier`).
     ///
     /// A transport whose connect failed is closed here: nothing else refers
     /// to it afterwards, and an `NWConnection` that failed stays alive
@@ -275,6 +307,8 @@ actor MongoWireClient {
         } catch {
             await candidate.close()
             guard error is ServerWithoutTLS, useTLS, fallsBackToPlaintext else { throw error }
+            let isSavedBefore = tlsConfig.recognition == .earlier
+            guard credentials == nil || throughSSHTunnel || isSavedBefore || ConnectionConfig.isThisMac(host) else { throw error }
             useTLS = false
             let plain = try makeTransport(host: host, port: port)
             do {
@@ -522,6 +556,15 @@ actor MongoWireClient {
             let header = try MongoOpMsg.decodeHeader(headerBytes)
             guard header.messageLength >= 16 else {
                 throw DataSourceError.connectionLost("Malformed message length")
+            }
+            guard Int64(header.messageLength) <= longestReply else {
+                // The rest of the reply is still to come, and the next one
+                // would be read from the middle of it.
+                await transport.close()
+                throw DataSourceError.connectionLost(
+                    "The server announced a reply of \(header.messageLength) bytes, more than the \(longestReply) a message can have. "
+                        + "Connect again."
+                )
             }
             let rest = try await transport.receive(exactly: Int(header.messageLength) - 16)
             return try MongoOpMsg.decodeReply(headerBytes + [UInt8](rest))

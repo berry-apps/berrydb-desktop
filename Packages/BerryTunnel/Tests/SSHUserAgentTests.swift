@@ -271,7 +271,6 @@ struct SSHUserAgentTests {
         #expect(key("SHA256:a") != key(nil))
     }
 
-    /// Only the system ssh can sign in with a key it does not hold.
     @Test func aRouteWithAnAgentKeyRunsOnTheSystemSSH() throws {
         let fake = try FakeSSHAgent.holding([try FakeSSHAgent.fixture("ed25519")])
         let hop = SSHHop(
@@ -280,7 +279,6 @@ struct SSHUserAgentTests {
         let target = SSHForwardTarget(host: "db", port: 1)
         let supervisor = URL(fileURLWithPath: "/usr/bin/true")
         #expect(SSHTransportPolicy.engine(for: hop, target: target, supervisor: supervisor) is SystemSSHEngine)
-        #expect(throws: DriverError.self) { try NIOSSHEngine.offer(for: hop.credential) }
     }
 }
 

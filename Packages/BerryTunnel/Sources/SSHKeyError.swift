@@ -11,7 +11,7 @@ enum SSHKeyError: Error, Equatable, Sendable {
     case unsupportedCipher(String)
     case unsupportedKDF(String)
     case unsupportedKeyType(String)
-    /// More bcrypt rounds than OpenSSH itself accepts.
+    /// More bcrypt rounds than `BcryptPBKDF.maximumRounds`.
     case kdfRoundsAboveLimit(UInt32)
     /// A key the classic PEM reader recognises but cannot use; the text is
     /// the complete sentence shown to the user.
@@ -51,8 +51,9 @@ enum SSHKeyError: Error, Equatable, Sendable {
             }
             return "\(name) keys are not supported. Use an Ed25519, ECDSA or RSA key."
         case .kdfRoundsAboveLimit(let rounds):
-            return "The private key asks for \(rounds) bcrypt rounds; OpenSSH accepts at most "
-                + "\(BcryptPBKDF.maximumRounds). The file is damaged or was not written by OpenSSH."
+            return "Unlocking the private key takes \(rounds) bcrypt rounds, and BerryDB runs at most "
+                + "\(BcryptPBKDF.maximumRounds), which take about half a minute. Write the key again with fewer: "
+                + "ssh-keygen -p -a 100 -f <key file>."
         case .unsupported(let sentence):
             return sentence
         case .keyDerivationsBusy:

@@ -21,6 +21,12 @@ public struct SystemOwnerCheck: OwnerCheck {
         return false
     }
 
+    public var isPossible: Bool {
+        var error: NSError?
+        guard !LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else { return true }
+        return OwnerRefusal(error) != .noPassword
+    }
+
     /// The completion handler and `invalidate()` may be called on any thread.
     private struct Context: @unchecked Sendable {
         let value = LAContext()
@@ -99,6 +105,8 @@ enum OwnerQuestionText {
         case .cancelStatement: L("cancel a statement of another session on the connection “\(name)”")
         case .endSession: L("end another session on the connection “\(name)”")
         case .turnOff: L("write without Touch ID or a password on the connection “\(name)” from now on")
+        case .useSaved(others: 0): L("use the saved passwords and settings of the connection “\(name)”")
+        case .useSaved(let others): L("use the saved passwords and settings of the connection “\(name)” and \(others) more")
         }
     }
 

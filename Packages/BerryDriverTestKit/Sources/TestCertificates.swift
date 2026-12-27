@@ -21,6 +21,22 @@ public struct TestCertificateAuthority: Sendable {
                           "-keyout", directory + "/ca.key", "-out", caPath])
     }
 
+    /// This CA as a server that issued its certificate itself.
+    public var asSelfSignedServer: (certPath: String, keyPath: String) { (caPath, directory + "/ca.key") }
+
+    /// `leaf` with the CA certificate behind it, as a server shows both.
+    public func withAuthority(_ leaf: (certPath: String, keyPath: String)) throws -> (certPath: String, keyPath: String) {
+        let path = leaf.certPath + ".chain"
+        let both = try String(contentsOfFile: leaf.certPath, encoding: .utf8) + String(contentsOfFile: caPath, encoding: .utf8)
+        try both.write(toFile: path, atomically: true, encoding: .utf8)
+        return (path, leaf.keyPath)
+    }
+
+    /// The certificates in PEM files, in DER.
+    public static func chain(_ paths: String...) throws -> [Data] {
+        try paths.map { SecCertificateCopyData(try certificate(pemFile: $0)) as Data }
+    }
+
     /// A server certificate signed by this CA. `subjectAltName` is the
     /// OpenSSL form, for example `DNS:db.example.test` or `IP:127.0.0.1`.
     public func issue(_ name: String, subjectAltName: String) throws -> (certPath: String, keyPath: String) {

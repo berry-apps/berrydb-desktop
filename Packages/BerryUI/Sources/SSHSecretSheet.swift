@@ -41,7 +41,11 @@ struct SSHSecretSheet: View {
         }
 
         private static func reason(forPassword question: SSHSecretNeeded) -> String {
-            if question.wasWrong { return L("The server did not accept the password. BerryDB tried it once.") }
+            if question.wasWrong {
+                return question.followsKey
+                    ? L("The server accepted neither the private key nor the password. BerryDB tried each once.")
+                    : L("The server did not accept the password. BerryDB tried it once.")
+            }
             switch question.withheldPassword {
             case .savedFor(let server):
                 let shown = SSHSecretNeeded.shown(server)
@@ -60,16 +64,11 @@ struct SSHSecretSheet: View {
     var body: some View {
         let words = Words(question)
         VStack(alignment: .leading, spacing: 12) {
-            Label {
-                Text(verbatim: words.title).font(.headline)
-            } icon: {
-                Image(systemName: question.wasWrong ? "exclamationmark.triangle.fill" : "key.fill")
-                    .foregroundStyle(question.wasWrong ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-            }
+            SSHSheetLabel(text: words.title, symbol: question.wasWrong ? nil : "key.fill", font: .headline)
             Text(verbatim: words.explanation)
                 .fixedSize(horizontal: false, vertical: true)
-            row(L("Server:"), question.shownServer)
-            if let path = words.keyPath { row(L("Private key"), path) }
+            SSHSheetRow(title: L("Server:"), value: question.shownServer)
+            if let path = words.keyPath { SSHSheetRow(title: L("Private key"), value: path) }
             SecureField(words.field, text: $secret)
                 .textFieldStyle(.roundedBorder)
                 .focused($isFocused)
@@ -91,8 +90,14 @@ struct SSHSecretSheet: View {
         .frame(width: 440)
         .onAppear { isFocused = true }
     }
+}
 
-    private func row(_ title: String, _ value: String) -> some View {
+/// A name or text to compare or to copy, under what it is.
+struct SSHSheetRow: View {
+    let title: String
+    let value: String
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(verbatim: title).font(.caption).foregroundStyle(.secondary)
             Text(verbatim: value)
@@ -101,5 +106,23 @@ struct SSHSecretSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A title or a warning of a sheet about SSH.
+struct SSHSheetLabel: View {
+    let text: String
+    /// Nil for the sign of a warning.
+    var symbol: String?
+    var font: Font?
+
+    var body: some View {
+        Label {
+            Text(verbatim: text).font(font).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: symbol ?? "exclamationmark.triangle.fill")
+                .foregroundStyle(symbol == nil ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                .accessibilityHidden(true)
+        }
     }
 }

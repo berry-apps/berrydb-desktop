@@ -210,6 +210,10 @@ public actor LibSQLConnection: TransactionStateReporting, ParameterBinding {
             continuation.finish(throwing: DriverError.notConnected)
             return
         }
+        // The server compiles the text with SQLite, which reads up to the
+        // first null character whatever length it is given
+        // (https://www.sqlite.org/c3ref/prepare.html).
+        do { try StatementText.requireWhole(sql) } catch { return continuation.finish(throwing: error) }
 
         let statements = LibSQLSQLLexer.splitStatements(sql)
         guard !statements.isEmpty else {
@@ -704,7 +708,7 @@ public actor LibSQLConnection: TransactionStateReporting, ParameterBinding {
             case .unsupported(let detail):
                 return .unsupported("\(detail) \(notice)")
             case .notConnected, .passwordMasked, .sshHostKeyChanged, .sshHostKeyUnknown, .sshHostKeyRevoked,
-                 .sshLegacyAlgorithmsRequired, .readOnlyUnavailable,
+                 .sshPasswordExpired, .sshLegacyAlgorithmsRequired, .readOnlyUnavailable,
                  .databaseChanged, .commitRolledBack, .changeRunning, .transactionUndone, .notSent, .refusedReadOnly:
                 return .queryFailed(message: "\(driverError.detail) \(notice)", code: nil)
             }

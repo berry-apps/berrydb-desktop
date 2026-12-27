@@ -27,7 +27,16 @@
 #                        local action or workflow, wherever it is in the
 #                        repository, is read the same way. Each file is also
 #                        parsed as YAML (with Ruby's Psych), and a `uses` key
-#                        in any other form fails.
+#                        in any other form fails. `container:` and
+#                        `services:` keys and an action that runs in Docker
+#                        fail, because no image is listed. A package manager's
+#                        install command in a `run:` block fails unless
+#                        install_commands lists it, and so does a download
+#                        piped into an interpreter. A plain download to a file
+#                        passes, and what a script does that a `run:` block
+#                        starts is not read here.
+#   .gitmodules          must not exist: a submodule would add source that no
+#                        entry records.
 #   deploy/requirements.in, deploy/requirements.txt
 #                        every requirement and every locked package is a listed
 #                        PyPI package; the lock pins each to one version with
@@ -135,7 +144,10 @@ if upstreams is None or resolved is None:
 
 if upstreams.get("schema") != 1:
     fail(f"deploy/upstreams.json: unsupported schema {upstreams.get('schema')!r}; this check reads schema 1")
-SECTIONS = ("swift_packages", "binary_targets", "github_actions", "python_packages", "native")
+SECTIONS = (
+    "swift_packages", "binary_targets", "package_binaries", "package_plugins", "old_swift_packages",
+    "github_actions", "install_commands", "python_packages", "native",
+)
 for section in SECTIONS:
     if not isinstance(upstreams.get(section), list):
         fail(f"deploy/upstreams.json: '{section}' must be a list")
@@ -241,6 +253,33 @@ for pin in resolved["pins"]:
 for identity in allowed:
     if identity not in seen:
         fail(f"deploy/upstreams.json lists swift package '{identity}', which Package.resolved no longer resolves; remove the entry")
+
+# What other packages bring, and the packages only older toolchains add. The
+# resolved packages are not on disk here, so scripts/check-package-artifacts.sh
+# and scripts/check-resolved-pins.sh compare these entries with them; this part
+# makes sure that each one is complete and names a package that is still used.
+for section, fields in (("package_binaries", ("package", "name", "url", "checksum", "pin")), ("package_plugins", ("package", "name", "reason"))):
+    for entry in upstreams[section]:
+        label = f"{text(entry, 'package') or '?'}/{text(entry, 'name') or '?'}"
+        require_fields(section, label, entry, fields)
+        if text(entry, "package") not in seen:
+            fail(f"deploy/upstreams.json {section} '{label}': Package.resolved does not resolve this package; remove the entry")
+        if section == "package_binaries":
+            if not text(entry, "url").startswith("https://"):
+                fail(f"deploy/upstreams.json {section} '{label}': url must be an https URL")
+            if not re.fullmatch(r"[0-9a-f]{64}", text(entry, "checksum")):
+                fail(f"deploy/upstreams.json {section} '{label}': checksum must be the 64-character SHA-256 SwiftPM verifies")
+for entry in upstreams["old_swift_packages"]:
+    identity = text(entry, "identity")
+    require_fields("old_swift_packages", identity or "?", entry, ("identity", "location", "owner"))
+    location = github_repo(entry.get("location"))
+    if location is None or location != (text(entry, "owner").lower(), identity.lower()):
+        fail(f"deploy/upstreams.json old_swift_packages '{identity}': location must be https://github.com/<owner>/{identity} of the listed owner")
+    if identity in allowed:
+        fail(f"deploy/upstreams.json old_swift_packages '{identity}': the package is also listed under swift_packages; keep one entry")
+
+if os.path.lexists(os.path.join(root, ".gitmodules")):
+    fail(".gitmodules: a submodule adds source that deploy/upstreams.json does not record; vendor the files under a native entry or use a Swift package")
 
 # Package.swift is where a new source is introduced; Package.resolved follows
 # it, but never records a root package's binary targets. Comments are blanked
@@ -514,19 +553,24 @@ for entry in upstreams["github_actions"]:
 YAML_USES = r"""
 require "yaml"
 require "json"
-def walk(node, found)
+def walk(node, found, runs, images)
   case node
   when Psych::Nodes::Mapping
     node.children.each_slice(2) do |key, value|
-      if key.is_a?(Psych::Nodes::Scalar) && key.value.downcase == "uses"
-        found << (value.is_a?(Psych::Nodes::Scalar) ? value.value : nil)
-      end
-      walk(key, found)
-      walk(value, found)
+      name = key.is_a?(Psych::Nodes::Scalar) ? key.value.downcase : nil
+      found << (value.is_a?(Psych::Nodes::Scalar) ? value.value : nil) if name == "uses"
+      # `defaults: run:` holds a mapping of settings, not commands.
+      runs << (value.is_a?(Psych::Nodes::Scalar) ? value.value : nil) if name == "run" && !value.is_a?(Psych::Nodes::Mapping)
+      images << name if %w[container services].include?(name)
+      # A local action names its image under `runs:`; `image:` alone is also a
+      # common name for a runner in a matrix.
+      images << "using: docker" if name == "using" && value.is_a?(Psych::Nodes::Scalar) && value.value.downcase == "docker"
+      walk(key, found, runs, images)
+      walk(value, found, runs, images)
     end
   when Psych::Nodes::Alias
   else
-    (node.children || []).each { |child| walk(child, found) }
+    (node.children || []).each { |child| walk(child, found, runs, images) }
   end
 end
 result = {}
@@ -536,9 +580,9 @@ ARGV.each do |path|
     if stream.children.size > 1
       result[path] = { "error" => "holds #{stream.children.size} YAML documents; a workflow is one" }
     else
-      found = []
-      walk(stream, found)
-      result[path] = { "uses" => found }
+      found, runs, images = [], [], []
+      walk(stream, found, runs, images)
+      result[path] = { "uses" => found, "runs" => runs, "images" => images }
     end
   rescue Psych::Exception => error
     result[path] = { "error" => "is not valid YAML (#{error.message})" }
@@ -549,7 +593,9 @@ puts JSON.generate(result)
 
 
 def yaml_uses(paths):
-    """{path: (list of uses values, None for a value that is not a string) or an error string}"""
+    """{path: {"uses", "runs": lists of values, None for one that is not a
+    string; "images": the container keys found} or {"error": text}}, or an
+    error string"""
     environment = {key: value for key, value in os.environ.items() if key not in ("RUBYOPT", "RUBYLIB")}
     try:
         completed = subprocess.run(
@@ -564,6 +610,59 @@ def yaml_uses(paths):
         return json.loads(completed.stdout)
     except ValueError:
         return "ruby printed no readable result for the workflows"
+
+
+install_commands = {}  # command -> whether a workflow runs it
+for entry in upstreams["install_commands"]:
+    command = " ".join(text(entry, "command").split())
+    require_fields("install_commands", command or "?", entry, ("command", "source"))
+    install_commands[command] = False
+
+# A package manager where a command starts, with the path it is called by, and
+# the rest of its command. The same word inside a message is no command. A
+# command starts on a line of its own, after an operator, in a substitution or
+# a `sh -c` string, after a shell keyword or an assignment, and anywhere behind
+# a program that runs another one, such as sudo or `python3 -m`.
+COMMAND_START = (
+    r"(?:^|[;|&(){}!`]|\s-c\s+[\"'])\s*"
+    r"(?:(?:then|do|else|elif|if|while|until|time|!|\w+=(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"';|&()]*))\s+)*"
+    r"(?:(?:sudo|env|command|exec|eval|nice|nohup|timeout|xargs|arch|caffeinate|[^\s;|&()]*python[0-9.]*\"?)\s[^\n;|&]*?(?<![\w./-]))?"
+)
+INSTALLER = re.compile(
+    COMMAND_START + r"(?P<tool>(?:\"[^\"\n]*/|[^\s\"';|&()]*/)?"
+    r"(?:brew|port|pip[0-9.]*|pipx|uvx?|npm|npx|pnpm|yarn|bunx?|gem|bundle|cargo|go|mint|conda|apt|apt-get|dnf|yum|apk|snap|nix-env|docker|podman)"
+    r"(?![\w./-])\"?)(?P<rest>[^\n;|&]*)",
+    re.MULTILINE,
+)
+INSTALLS = re.compile(r"(?<![\w./=-])(?:install|i|ci|add|update|upgrade|reinstall|tap|bundle|dlx|get|pull|download|sync)(?![\w./-])")
+# Words that fetch software with these tools only. With the others they run what
+# is there already: a script of package.json, a target, a running container.
+FETCHES_TO_RUN = re.compile(
+    r"(?<![\w.-])(?:(?:docker|podman|pipx|uv|go|mint)\"?\s(?:.*\s)?run"
+    r"|(?:npm|brew|gem)\"?\s(?:.*\s)?exec|(?:npm|bun)\"?\s(?:.*\s)?x)(?![\w./-])"
+)
+ALWAYS_INSTALLS = re.compile(r"(?:npx|uvx|bunx)\"?$")
+# A download handed straight to an interpreter.
+PIPED_DOWNLOAD = re.compile(
+    r"\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:(?:ba|z|da)?sh|python[0-9.]*|ruby|perl|node)\b"
+    r"|\b(?:(?:ba|z|da)?sh|source|eval)\b[^\n]*(?:<\(|\$\(|`)\s*(?:curl|wget)\b"
+)
+
+
+def check_run_block(relative, script):
+    script = re.sub(r"\\\n\s*", " ", script)
+    script = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    for match in PIPED_DOWNLOAD.finditer(script):
+        fail(f"{relative}: a run block runs a download without a check: {' '.join(match.group(0).split())[:160]}")
+    for match in INSTALLER.finditer(script):
+        command = match.group("tool") + match.group("rest")
+        if not (ALWAYS_INSTALLS.search(match.group("tool")) or INSTALLS.search(match.group("rest")) or FETCHES_TO_RUN.search(command)):
+            continue
+        command = " ".join(command.split())
+        if command in install_commands:
+            install_commands[command] = True
+        else:
+            fail(f"{relative}: a run block installs software with `{command[:200]}`, which install_commands in deploy/upstreams.json does not list. If it is intended, add the exact command there, with its source")
 
 
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(.*)$")
@@ -649,6 +748,13 @@ def scan_workflow(path, parsed_uses):
     if "error" in result:
         fail(f"{relative} {result['error']}")
         return
+    for key in result["images"]:
+        fail(f"{relative}: '{key}' runs a container image, which deploy/upstreams.json has no section for; run the step on the runner itself")
+    for script in result["runs"]:
+        if script is None:
+            fail(f"{relative}: a run key whose value is not a plain string (an alias or list); write the commands in place")
+        else:
+            check_run_block(relative, script)
     for value in result["uses"]:
         if value is None:
             fail(f"{relative}: a uses key whose value is not a plain string (an alias, list or mapping); write `uses: <owner>/<repo>@<commit SHA> # <tag>` on one line")
@@ -680,6 +786,10 @@ while pending:
 for name in actions:
     if name not in used_actions:
         fail(f"deploy/upstreams.json lists action '{name}', which no workflow uses; remove the entry")
+
+for command, used in install_commands.items():
+    if not used:
+        fail(f"deploy/upstreams.json lists the install command '{command}', which no workflow runs; remove the entry")
 
 TAG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 

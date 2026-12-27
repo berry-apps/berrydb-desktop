@@ -189,14 +189,17 @@ private func exchange(
 ) async throws -> String {
     let loop = MultiThreadedEventLoopGroup.singleton.next()
     let done = loop.makePromise(of: String.self)
-    let client = try await ClientBootstrap(group: loop)
+    let connecting = ClientBootstrap(group: loop)
         .channelInitializer { channel in
             channel.eventLoop.makeCompletedFuture {
                 try channel.pipeline.syncOperations.addHandler(
                     Collector(expected: expected, done: done, lifetime: lifetime))
             }
         }
-        .connect(to: address).get()
+        .connect(to: address)
+    // A promise that is never completed ends the test process.
+    connecting.whenFailure { done.fail($0) }
+    let client = try await connecting.get()
     if !message.isEmpty {
         // The tunnel may already have closed a connection it cannot forward.
         try? await client.writeAndFlush(client.allocator.buffer(string: message)).get()
@@ -469,7 +472,7 @@ struct SSHTransportTests {
         #expect(!tunnel.transport.isConnected)
         #expect(disconnects.value == 1)
         #expect(!FileManager.default.fileExists(atPath: tunnel.localSocketPath))
-        #expect(!FileManager.default.fileExists(atPath: (tunnel.localSocketPath as NSString).deletingLastPathComponent))
+        #expect(!FileManager.default.fileExists(atPath: tunnel.socketDirectory))
     }
 
     @Test func theConfigurationBecomesTheHop() async throws {
@@ -614,18 +617,10 @@ struct SSHTransportTests {
         #expect((engine as? SystemSSHEngine)?.supervisor == supervisor)
     }
 
-    /// Without the supervisor nothing can sign in with an RSA key; the
-    /// in-process engine refuses it before connecting, with an error naming
-    /// what is missing.
-    @Test func anRSAKeyWithoutTheSupervisorFailsSayingSo() async throws {
+    @Test func anRSAKeyWithoutTheSupervisorRunsInProcess() throws {
         let engine = SSHTransportPolicy.engine(for: hop(credential: try fixtureKey("rsa")), target: target, supervisor: nil)
+        #expect((engine as? NIOSSHEngine)?.fallback == nil)
         #expect(engine is NIOSSHEngine)
-        do {
-            _ = try await engine.connect(to: hop(credential: try fixtureKey("rsa")), forwardingTo: target)
-            Issue.record("connected with an RSA key and no system ssh")
-        } catch DriverError.connectionFailed(let message) {
-            #expect(message == "SSH: RSA keys sign in through the system ssh, and this build does not include berrydb-ssh-supervisor")
-        }
     }
 
     /// A value the system ssh cannot take is reported by the system engine
@@ -653,19 +648,6 @@ struct SSHTransportTests {
         #expect((native.fallback as? SystemSSHEngine)?.supervisor == supervisor)
         let alone = SSHTransportPolicy.engine(for: hop(credential: try fixtureKey(type)), target: target, supervisor: nil)
         #expect((alone as? NIOSSHEngine)?.fallback == nil)
-    }
-
-    /// The system ssh carries the whole route or none of it, so an RSA key
-    /// on any jump host sends the route there.
-    @Test func anRSAKeyOnAJumpHostSendsTheRouteToTheSystemSSH() throws {
-        let supervisor = URL(fileURLWithPath: "/Applications/BerryDB.app/Contents/Helpers/berrydb-ssh-supervisor")
-        let engine = SSHTransportPolicy.engine(
-            for: hop(credential: try fixtureKey("ed25519")), jumps: [hop(), hop(credential: try fixtureKey("rsa"))],
-            target: target, supervisor: supervisor)
-        #expect((engine as? SystemSSHEngine)?.supervisor == supervisor)
-        let inProcess = SSHTransportPolicy.engine(
-            for: hop(credential: try fixtureKey("rsa")), jumps: [], target: target, supervisor: nil)
-        #expect(inProcess is NIOSSHEngine)
     }
 
     @Test func aRouteWithoutAnRSAKeyRunsInProcess() throws {
@@ -753,5 +735,219 @@ struct SSHTransportTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: supervisor.path)
         #expect(SystemSSHEngine.bundledSupervisor(in: bundle)?.standardizedFileURL.path
             == supervisor.standardizedFileURL.path)
+    }
+}
+
+/// Runs /usr/bin/nc, which sends "ping" and prints what comes back.
+/// `started` is called with its process number as soon as it runs.
+private func netcat(_ arguments: [String], started: (pid_t) -> Void = { _ in }) async throws -> String {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+    process.arguments = ["-w", "5"] + arguments
+    let (input, output) = (Pipe(), Pipe())
+    process.standardInput = input
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    try input.fileHandleForWriting.write(contentsOf: Data("ping".utf8))
+    try process.run()
+    started(process.processIdentifier)
+    // The input stays open: at its end nc would stop reading.
+    let read = Task.detached { output.fileHandleForReading.availableData }
+    let answer = await read.value
+    try input.fileHandleForWriting.close()
+    process.waitUntilExit()
+    return String(decoding: answer, as: UTF8.self)
+}
+
+/// Who may use the local ends of a tunnel. nc stands for a program that the
+/// app did not start, and for a client tool that it did.
+@Suite("SSH tunnel local ends", .timeLimit(.minutes(5)))
+struct SSHTunnelLocalEndTests {
+    private func withTunnel(
+        needsPort: Bool = true, _ body: (SSHTunnel, LocalEndpointTransport) async throws -> Void
+    ) async throws {
+        let target = try await startTarget()
+        let targetPort = try #require(target.localAddress?.port)
+        let transport = LocalEndpointTransport(endpointPort: targetPort)
+        let tunnel = try await SSHTunnel.open(
+            jumps: [], hop: hop(), targetHost: "db.internal", targetPort: 5432, needsPort: needsPort,
+            engine: FakeEngine(transport: transport))
+        do {
+            try await body(tunnel, transport)
+        } catch {
+            await tunnel.close()
+            try? await target.close()
+            throw error
+        }
+        await tunnel.close()
+        try await target.close()
+    }
+
+    private func ownExchange(port: Int, expected: Int = 4) async throws -> String {
+        let address = try SocketAddress(ipAddress: "127.0.0.1", port: port)
+        return try await exchange(with: address, send: "ping", expected: expected)
+    }
+
+    /// No SSH channel is opened for a connection that is refused.
+    @Test func thePortIsForThisProcess() async throws {
+        try await withTunnel { tunnel, transport in
+            let refused = try await netcat(["127.0.0.1", "\(tunnel.localPort)"])
+            #expect(refused.isEmpty)
+            #expect(transport.openCount == 0)
+            let answer = try await ownExchange(port: tunnel.localPort)
+            #expect(answer == "ping")
+            #expect(transport.openCount == 1)
+        }
+    }
+
+    @Test func theSocketIsForThisProcess() async throws {
+        try await withTunnel { tunnel, transport in
+            #expect(try await netcat(["-U", tunnel.localSocketPath]).isEmpty)
+            #expect(transport.openCount == 0)
+            let address = try SocketAddress(unixDomainSocketPath: tunnel.localSocketPath)
+            #expect(try await exchange(with: address, send: "ping", expected: 4) == "ping")
+        }
+    }
+
+    /// Checking the socket when it is made opens no SSH channel either.
+    @Test func aSocketPutInTheTunnelsPlaceIsNotDialed() async throws {
+        try await withTunnel(needsPort: false) { tunnel, transport in
+            let path = SSHTunnel.socketPath(in: tunnel.socketDirectory)
+            #expect(transport.openCount == 0)
+            #expect(unlink(path) == 0)
+            let other = try SSHLocalSocket.listen(at: path)
+            defer { Darwin.close(other) }
+            let address = try SocketAddress(unixDomainSocketPath: tunnel.localSocketPath)
+            await #expect(throws: (any Error).self) { try await exchange(with: address, send: "ping", expected: 4) }
+            // Nobody has connected there.
+            _ = fcntl(other, F_SETFL, O_NONBLOCK)
+            #expect(Darwin.accept(other, nil, nil) == -1)
+        }
+    }
+
+    @Test(arguments: [(252, true), (253, false)])
+    func aSocketPathMayBeLongerThanSunPath(length: Int, fits: Bool) throws {
+        let base = try SSHTunnel.makeSocketDirectory()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let folder = base + "/" + String(repeating: "d", count: 100)
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+        let path = folder + "/" + String(repeating: "s", count: length - folder.utf8.count - 1)
+        guard fits else {
+            #expect(throws: SSHLocalSocket.Failure.self) { try SSHLocalSocket.listen(at: path) }
+            return
+        }
+        let listener = try SSHLocalSocket.listen(at: path)
+        defer { Darwin.close(listener) }
+        let connection = try SSHLocalSocket.connect(to: path)
+        defer { Darwin.close(connection) }
+        #expect(SSHLocalSocket.peer(of: connection) == getpid())
+    }
+
+    @Test func aTunnelForADriverOnTheSocketHasNoPort() async throws {
+        try await withTunnel(needsPort: false) { tunnel, _ in
+            #expect(tunnel.localPort == 0)
+            let address = try SocketAddress(unixDomainSocketPath: tunnel.localSocketPath)
+            #expect(try await exchange(with: address, send: "ping", expected: 4) == "ping")
+        }
+    }
+
+    /// The tool can connect before the app has learned its process number.
+    @Test func theToolPortIsForTheTool() async throws {
+        try await withTunnel(needsPort: false) { tunnel, transport in
+            let port = try tunnel.openToolPort()
+            defer { port.close() }
+            let answer = try await netcat(["127.0.0.1", "\(port.port)"]) { tool in
+                usleep(200_000)
+                #expect(transport.openCount == 0)
+                port.admit(tool)
+            }
+            #expect(answer == "ping")
+            #expect(!port.refusedEveryConnection)
+            #expect(try await ownExchange(port: port.port).isEmpty)
+            #expect(transport.openCount == 1)
+        }
+    }
+
+    @Test func theToolPortRefusesEveryOtherProcess() async throws {
+        try await withTunnel(needsPort: false) { tunnel, transport in
+            let port = try tunnel.openToolPort()
+            defer { port.close() }
+            port.admit(getpid())
+            #expect(try await netcat(["127.0.0.1", "\(port.port)"]).isEmpty)
+            #expect(port.refusedEveryConnection)
+            #expect(transport.openCount == 0)
+        }
+    }
+
+    /// The run of a tool works also where macOS does not tell whose a
+    /// connection is, and the port still ends with the run.
+    @Test func theToolPortTakesAnyProgramWhereToolsAreNotRecognized() async throws {
+        try await withTunnel(needsPort: false) { tunnel, transport in
+            let port = try tunnel.openToolPort()
+            #expect(await !port.prepare(recognizesTools: { false }))
+            let answer = try await netcat(["127.0.0.1", "\(port.port)"]) { _ in
+                usleep(200_000)
+                #expect(transport.openCount == 0)
+                port.admit(getpid())
+            }
+            #expect(answer == "ping")
+            #expect(!port.refusedEveryConnection)
+            port.close()
+            await #expect(throws: (any Error).self) { try await ownExchange(port: port.port) }
+        }
+    }
+
+    @Test func whereToolsAreRecognizedThePortStaysForTheTool() async throws {
+        try await withTunnel(needsPort: false) { tunnel, _ in
+            let port = try tunnel.openToolPort()
+            defer { port.close() }
+            #expect(await port.prepare(recognizesTools: { true }))
+            port.admit(getpid())
+            #expect(try await netcat(["127.0.0.1", "\(port.port)"]).isEmpty)
+        }
+    }
+
+    /// No result is not the same as the result that tools are not recognized.
+    @Test func theTrialTellsAToolThatIsNotRecognizedFromNoResult() {
+        #expect(SSHToolRecognition.trial() == true)
+        #expect(SSHToolRecognition.trial(isHeld: { _, _ in false }) == false)
+        #expect(SSHToolRecognition.trial(program: "/usr/bin/true", within: .milliseconds(300)) == nil)
+        #expect(SSHToolRecognition.trial(program: "/nonexistent") == nil)
+    }
+
+    @Test func aClosedToolPortTakesNoConnection() async throws {
+        try await withTunnel(needsPort: false) { tunnel, _ in
+            let port = try tunnel.openToolPort()
+            port.close()
+            await #expect(throws: (any Error).self) { try await ownExchange(port: port.port) }
+        }
+    }
+
+    /// The records as macOS 27.3 writes them: a head, then for each connection
+    /// its ends and its socket, whose process number is at byte 68.
+    @Test func theKernelsListNamesTheProcessOfAConnection() {
+        func record(kind: UInt32, _ fields: [(offset: Int, bytes: [UInt8])]) -> [UInt8] {
+            var record = [UInt8](repeating: 0, count: 104)
+            record.replaceSubrange(0..<8, with: words(104, kind))
+            for field in fields {
+                record.replaceSubrange(field.offset..<field.offset + field.bytes.count, with: field.bytes)
+            }
+            return record
+        }
+        func words(_ values: UInt32...) -> [UInt8] {
+            values.flatMap { value in withUnsafeBytes(of: value) { Array($0) } }
+        }
+        let head = words(24, 0) + [UInt8](repeating: 0, count: 16)
+        let loopback: [UInt8] = [127, 0, 0, 1]
+        // From port 0xC001 to port 0xC000.
+        let ends = record(kind: 0x10, [(16, [0xC0, 0x00]), (18, [0xC0, 0x01]), (60, loopback), (76, loopback)])
+        let away = record(kind: 0x10, [(16, [0xC0, 0x00]), (18, [0xC0, 0x02]), (60, [10, 0, 0, 1]), (76, loopback)])
+        let socket = record(kind: 0x01, [(68, words(4242))])
+        #expect(SSHPortPeer.holders(in: head + ends + socket + away + socket + head) == [0xC001_C000: 4242])
+        #expect(SSHPortPeer.holders(in: []).isEmpty)
+        #expect(SSHPortPeer.holders(in: head).isEmpty)
+        // A shorter record is a layout this code does not know.
+        let short = words(40, 0x10) + [UInt8](repeating: 0, count: 32)
+        #expect(SSHPortPeer.holders(in: head + ends + socket + short).isEmpty)
     }
 }

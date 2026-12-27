@@ -87,6 +87,20 @@ public enum KeychainService {
         }
     }
 
+    /// Moves the secrets saved for `profileIDs`, and the license token, out of
+    /// the login keychain, where earlier versions stored them. Does nothing
+    /// once it is done.
+    public static func moveFromLoginKeychain(profileIDs: [UUID]) {
+        let secrets = profileIDs.flatMap { id in
+            SecretKind.allCases.map { KeychainItem(service: service($0, id)) }
+        }
+        MigratingKeychain.standard.moveOnce(secrets + [.licenseToken])
+    }
+
+    /// Has the next `moveFromLoginKeychain` look again, before connections of
+    /// an earlier version are imported: their secrets are still there.
+    public static func forgetMoveFromLoginKeychain() { MigratingKeychain.standard.forgetMove() }
+
     /// Deleting a profile must also delete its secrets — no orphaned entries.
     /// False when one of `kinds` could not be removed.
     @discardableResult

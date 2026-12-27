@@ -675,6 +675,16 @@ struct SSHAgentPeerCheckTests {
         #expect(!check.admits(a))
     }
 
+    /// A peer that is gone is not taken for another program.
+    @Test func aPeerThatHasEndedIsToldFromAnotherProgram() throws {
+        let check = try SSHAgentPeerCheck(requirement: SSHAgentPeerCheck.systemSSH, processGroup: getpgrp())
+        let (a, b) = try Self.socketPair()
+        defer { close(a) }
+        #expect(check.peer(of: a) == .foreign)
+        close(b)
+        #expect(check.peer(of: a) == .ended)
+    }
+
     @Test func aDescriptorThatIsNotAUnixSocketIsRefused() throws {
         let check = try SSHAgentPeerCheck(requirement: Self.ownRequirement(), processGroup: getpgrp())
         var ends: [Int32] = [0, 0]

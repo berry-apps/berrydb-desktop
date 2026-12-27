@@ -90,6 +90,10 @@ extension ChangeSetTests {
         ("text", .text("one"), SQLServerDriver.dialect),
         ("datetime2", .unknown(raw: Data([1]), typeName: "x"), SQLServerDriver.dialect),
         ("code_type", .text("one"), SQLServerDriver.dialect),
+        // No text the driver writes for the type, so its end is not an offset.
+        ("datetimeoffset", .text("2024-02-29T10:00:00+7:00"), SQLServerDriver.dialect),
+        ("datetimeoffset", .text("2024-02-29T10:00:00' OR '"), SQLServerDriver.dialect),
+        ("datetimeoffset", .text("Ấn"), SQLServerDriver.dialect),
         ("REAL", .double(0.1), SQLiteDriver.dialect), ("BLOB", .bytes(Data([1])), SQLiteDriver.dialect),
         ("TEXT", .text("a\u{FFFD}"), SQLiteDriver.dialect), ("TEXT", .text("a\0b"), SQLiteDriver.dialect),
     ] as [(String, BerryValue, any SQLDialect)])

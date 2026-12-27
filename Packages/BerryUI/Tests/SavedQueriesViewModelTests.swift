@@ -163,6 +163,45 @@ struct SavedQueriesViewModelTests {
         #expect(document.savedQueryID != nil)
     }
 
+    // MARK: - Queries of other stores
+
+    @Test(arguments: [
+        ("db.users.find({ a: 1 });", DataSourceKind.document),
+        ("// admins\ndb.users.find({})", .document),
+        (#"{ "collection": "docs", "filter": { "lang": "vi" } }"#, .vector),
+        (#"{ "index": "logs", "size": 5 }"#, .search),
+        (#"{ "TableName": "orders" }"#, nil),
+        (#"{ "collection": "docs", "#, nil),
+        ("SELECT * FROM db.users", nil),
+        ("SELECT 1; db.users.find({})", nil),
+        ("", nil),
+    ] as [(String, DataSourceKind?)])
+    func theTextTellsWhichStoreItIsFor(text: String, kind: DataSourceKind?) {
+        #expect(ScriptKind.of(text) == kind)
+    }
+
+    /// A query of a deleted connection opens as what it is, whatever is open.
+    @Test(arguments: [false, true])
+    func aQueryOfAnotherStoreOpensInATabOfItsKind(isMongoOpen: Bool) async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("saved-queries"))
+        if isMongoOpen { await connectFakeMongo(vm) }
+        let gone = UUID()
+        vm.openSavedQuery(SavedQuery(profileID: gone, name: "a", sql: "db.users.find({})"))
+        vm.openSavedQuery(SavedQuery(profileID: gone, name: "b", sql: #"{ "collection": "docs" }"#))
+        vm.openSavedQuery(SavedQuery(profileID: gone, name: "c", sql: #"{ "index": "logs" }"#))
+        vm.openSavedQuery(SavedQuery(profileID: gone, name: "d", sql: "SELECT 1"))
+        let kinds = vm.tabs.map { tab in
+            switch tab {
+            case .mongoShell: "document"
+            case .qdrantQuery: "vector"
+            case .elasticsearchQuery: "search"
+            case .editor: "sql"
+            default: "other"
+            }
+        }
+        #expect(kinds == ["document", "vector", "search", "sql"])
+    }
+
     // MARK: - .mongoShell — new coverage (Task 13)
 
     @Test func openingASavedMongoShellQueryLinksTheNewTab() async throws {
@@ -251,5 +290,23 @@ struct SavedQueriesViewModelTests {
         }
         #expect(state.title == "my mongo query")
         #expect(state.savedQueryID != nil)
+    }
+
+    /// Such a query may be the one of a deleted connection. A tab that only
+    /// has its name does not write over it.
+    @Test func savingATabLeavesAQueryForAllConnectionsWithItsNameAlone() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("saved-queries"))
+        await connectFakeMongo(vm)
+        try #require(vm.activeProfileID != nil)
+        vm.saveSavedQuery(name: "scroll", sql: "kept", folder: nil, global: true)
+        vm.newQdrantQueryTab(title: "scroll")
+        guard case .qdrantQuery(let state) = vm.activeTab else {
+            Issue.record("expected the active tab to be .qdrantQuery")
+            return
+        }
+        state.collection = "users"
+        vm.saveActiveQdrantQuery()
+        let saved = vm.loadSavedQueries().filter { $0.name == "scroll" }
+        #expect(saved.count == 2 && saved.contains { $0.sql == "kept" && $0.profileID == nil })
     }
 }

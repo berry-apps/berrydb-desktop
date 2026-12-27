@@ -10,6 +10,8 @@ public enum QueryRefusal: Sendable, Equatable {
     case indexHasSlash(String)
     /// A name that only a part of the server's own can have.
     case noIndexName(String)
+    /// As `isOnePathPart` says.
+    case noCollectionName(String)
     /// The id of a document that a server in between can take for a part of
     /// the path.
     case idReadsAsPath(String)
@@ -55,6 +57,11 @@ public enum QueryRefusal: Sendable, Equatable {
         case .noIndexName(let index):
             return String(
                 localized: "No index can have the name \(index). Nothing was sent.",
+                bundle: dataSourceKitModuleBundle
+            )
+        case .noCollectionName(let name):
+            return String(
+                localized: "BerryDB cannot ask for a collection named “\(name)”. An empty name, “.”, “..” and a name with a slash, a backslash or a control character would change the address of the request. Nothing was sent.",
                 bundle: dataSourceKitModuleBundle
             )
         case .idReadsAsPath(let id):
@@ -134,6 +141,20 @@ public enum QueryRefusal: Sendable, Equatable {
                 localized: "A search by a named, sparse or multiple vector or by a similar point needs Qdrant 1.10 or later, and this server has \(version). Nothing was sent.",
                 bundle: dataSourceKitModuleBundle
             )
+        }
+    }
+}
+
+extension QueryRefusal {
+    /// Whether `name` is one part of the path of a request, and stays one
+    /// when a server on the way resolves the dots and joins the slashes of a
+    /// path (https://www.rfc-editor.org/rfc/rfc3986#section-6.2.2.3). With
+    /// another name the request would be one for something else. The rule for
+    /// every name that a driver puts into a path.
+    public static func isOnePathPart(_ name: String) -> Bool {
+        guard !name.isEmpty, name != ".", name != ".." else { return false }
+        return !name.unicodeScalars.contains { scalar in
+            scalar == "/" || scalar == "\\" || scalar.properties.generalCategory == .control
         }
     }
 }

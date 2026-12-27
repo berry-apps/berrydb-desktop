@@ -1,6 +1,7 @@
 import BerryCredentials
 import BerryDriverKit
 import BerryStore
+import CryptoKit
 import Foundation
 import Testing
 
@@ -24,47 +25,73 @@ struct MCPProjectResolverTests {
     /// A DynamoDB profile over an SSH tunnel is refused from the stored
     /// profile alone, so its secrets are never read.
     @Test func aDynamoDBProfileOverAnSSHTunnelIsRefusedBeforeItsSecretsAreRead() async throws {
-        let store = try BerryStore(path: ":memory:")
         let profile = ConnectionProfile(
             driverID: "dynamodb", name: "Tunnelled", host: "127.0.0.1", port: 8000, username: "key",
             database: "us-east-1", sshEnabled: true, sshHost: "bastion.example"
         )
-        try store.save(profile)
         let reads = ResolverCredentialReads()
-        let loader = MCPProjectResolver.storeProfileLoader(
-            store: store,
-            credentialResolver: MCPCredentialResolver { _ in
-                await reads.record()
-                return ConnectionSecrets()
-            }
-        )
+        let credentials = MCPCredentialResolver { _ in
+            await reads.record()
+            return ConnectionSecrets()
+        }
         await #expect(throws: MCPProjectResolutionError.tunnelUnsupported(profile.id)) {
-            _ = try await loader(profile.id)
+            _ = try await MCPProjectResolver.connection(to: profile, credentialResolver: credentials)
         }
         #expect(await reads.count == 0)
     }
 
-    @Test func theStoreLoaderAdmitsADynamoDBProfile() async throws {
-        let store = try BerryStore(path: ":memory:")
+    @Test func aDynamoDBProfileIsAdmitted() async throws {
         let profile = ConnectionProfile(
             driverID: "dynamodb", name: "Local", host: "127.0.0.1", port: 8000, username: "key",
             database: "us-east-1"
         )
-        try store.save(profile)
-        let loader = MCPProjectResolver.storeProfileLoader(
-            store: store, credentialResolver: MCPCredentialResolver { _ in ConnectionSecrets() }
-        )
-        #expect(try await loader(profile.id)?.driverID == .dynamodb)
+        let credentials = MCPCredentialResolver { _ in ConnectionSecrets() }
+        let connection = try await MCPProjectResolver.connection(to: profile, credentialResolver: credentials)
+        #expect(connection.driverID == .dynamodb)
     }
 
-    @Test func theStoreLoaderMarksAProductionProfile() async throws {
-        let store = try BerryStore(path: ":memory:")
+    @Test func aProductionProfileIsMarked() async throws {
         let profile = ConnectionProfile(driverID: "sqlite", name: "Prod", envColor: "production", filePath: "/tmp/x.db")
-        try store.save(profile)
-        let loader = MCPProjectResolver.storeProfileLoader(
-            store: store, credentialResolver: MCPCredentialResolver { _ in ConnectionSecrets() }
+        let credentials = MCPCredentialResolver { _ in ConnectionSecrets() }
+        let connection = try await MCPProjectResolver.connection(to: profile, credentialResolver: credentials)
+        #expect(connection.isProduction)
+    }
+
+    /// The address changes in the store right after the check. The live read
+    /// uses the one that was checked, and the next request, whose check sees
+    /// the new one, is refused without reading a secret.
+    @Test func aLiveReadUsesTheConnectionThatWasChecked() async throws {
+        let store = try BerryStore(path: ":memory:")
+        let saved = ConnectionProfile(driverID: "postgres", name: "Shop", host: "db.example", port: 5432)
+        try store.save(saved)
+        let project = MCPProject(
+            name: "P", isEnabled: true, profiles: [MCPProfileAccess(profileID: saved.id, liveRead: true)])
+        let key = SymmetricKey(size: .bits256)
+        try store.saveMCPProject(project, sealingKey: key, previousKey: nil)
+        var moved = saved
+        moved.host = "elsewhere.example"
+        let changed = moved
+        let reads = ResolverCredentialReads()
+        let resolver = MCPProjectResolver(
+            loadProject: {
+                let verified = try store.verifiedMCPProject(id: project.id, key: key)
+                try store.save(changed)
+                return verified
+            },
+            credentialResolver: MCPCredentialResolver { _ in
+                await reads.record()
+                return ConnectionSecrets(dbPassword: "s3cret")
+            }
         )
-        #expect(try await loader(profile.id)?.isProduction == true)
+        let connection = try await resolver.resolve(profileID: saved.id, access: .liveRead)
+        #expect(connection.config.host == "db.example")
+        #expect(connection.config.password == "s3cret")
+        #expect(await reads.count == 1)
+
+        await #expect(throws: MCPProjectResolutionError.liveReadNotEnabled(saved.id)) {
+            try await resolver.resolve(profileID: saved.id, access: .liveRead)
+        }
+        #expect(await reads.count == 1)
     }
 
     /// The limits follow the stricter of the sealed label and the current

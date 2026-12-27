@@ -16,7 +16,7 @@ BerryDB incorporates or links to open-source software packages under various lic
 ## Libraries, tools and vendored code in the app
 
 ### 1. FreeTDS (libsybdb)
-- **Version:** {{freetds.version}}, the release pinned in [`deploy/freetds-version.txt`](deploy/freetds-version.txt). `scripts/check-size.sh` fails the build if the library actually embedded is not that version, so what ships always matches the source offered. The source tarball's SHA-256 is pinned in [`deploy/freetds-source.sha256`](deploy/freetds-source.sha256), and the release refuses a download or a Homebrew formula that does not match it.
+- **Version:** {{freetds.version}}, the release pinned in [`deploy/freetds-version.txt`](deploy/freetds-version.txt). `scripts/check-size.sh` fails the build if the library actually embedded is not that version, so what ships always matches the source offered. The source tarball's SHA-256 is pinned in [`deploy/freetds-source.sha256`](deploy/freetds-source.sha256), `scripts/build-native-libs.sh` builds the library, unmodified, from that tarball, and the release refuses a download that does not match it.
 - **License:** GNU Library General Public License, version 2 or, at the recipient's option, any later version, as the headers of the FreeTDS library sources and its `COPYING_LIB.txt` state. BerryDB uses and distributes the library under version 2.1 of that license, the GNU Lesser General Public License (LGPL-2.1). The library also contains a UTF-8 decoder under the MIT License (`src/utils/bjoern-utf8.c` and its header in the FreeTDS sources), whose notice is reproduced in `NOTICE-FreeTDS.txt`.
 - **Copyright:** (C) 1998-2005 Brian Bruns, (C) 2006-2015 Frediano Ziglio (header of `src/dblib/dblib.c`); other source files name further authors, listed in the project's `AUTHORS.md`; (c) 2008-2010 Bjoern Hoehrmann (the UTF-8 decoder)
 - **Project URL:** [https://www.freetds.org/](https://www.freetds.org/), sources at [https://github.com/FreeTDS/freetds](https://github.com/FreeTDS/freetds)
@@ -90,13 +90,15 @@ Compiled into the application binary, except Sparkle, which is embedded as `Spar
 
 **SwiftNIO SSH** comes from the project owner's fork, pinned to commit
 `{{swift-nio-ssh.revision}}` on its branch
-`berrydb/0.15.5-own`. It is apple/swift-nio-ssh release 0.15.5
+`berrydb/0.15.5-own-signer`. It is apple/swift-nio-ssh release 0.15.5
 (`e5c5ca7f3a57d8a5361e8c773c9ef98d8db3ca7e`) with changes written for this
 project, and tests of them:
 
 - Channel messages and replies to global requests made during a key exchange are held back and sent after it, instead of dropped (RFC 4253, section 7.1).
 - A channel's CHANNEL_EOF may follow the peer's, and needs no window space (RFC 4254, section 5.3).
 - A channel needs a maximum packet size above 0 (RFC 4254, section 5.1).
+- A client and a server can use keyboard-interactive authentication (RFC 4256), and a client learns of a partial success (RFC 4252, section 5.1) and of a password that has to be changed (section 8).
+- A client can offer a public key that something else signs with, such as an RSA key (RFC 8332), a key in an agent or a certificate, and sends nothing that is provided after the end.
 - [#277](https://github.com/apple/swift-nio-ssh/pull/277): `NIOSSHHandler` passes `channelInactive` on.
 - [#278](https://github.com/apple/swift-nio-ssh/pull/278): closing a child channel fails the writes still queued on it.
 
@@ -119,7 +121,7 @@ The lock implementation, `_TinyArray.swift` and combine-latest rows are files th
 
 ## Website (db.berryhub.app)
 
-These files ship only with the website in `webapp/`, not with the BerryDB app. Each one is served from the site itself; nothing is loaded from another origin. [`webapp/deploy/third-party-assets.tsv`](webapp/deploy/third-party-assets.tsv) records the version, official source, sha256 and upstream integrity check of every one of them, and `webapp/deploy/test-third-party-assets.sh` fails the deploy if a served file differs from that record. Every entry below except GSAP is also committed to this repository.
+These files ship only with the website in `webapp/`, not with the BerryDB app. Each one is served from the site itself; none is loaded from another origin. [`webapp/deploy/third-party-assets.tsv`](webapp/deploy/third-party-assets.tsv) records the version, official source, sha256 and upstream integrity check of every one of them, and `webapp/deploy/test-third-party-assets.sh` fails the deploy if a served file differs from that record. Every entry below except GSAP is also committed to this repository.
 
 ### 11. Tailwind CSS
 - **Version:** 3.4.17

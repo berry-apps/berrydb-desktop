@@ -29,7 +29,8 @@ struct MongoShellTabView: View {
                     },
                     pendingFocus: state.pendingFocus,
                     onDidFocus: { state.pendingFocus = false },
-                    pendingEdit: $state.pendingEdit
+                    pendingEdit: $state.pendingEdit,
+                    textBefore: state.proposalPlace.textBefore
                 )
                 .frame(minHeight: 80, maxHeight: .infinity)
                 resultsPane

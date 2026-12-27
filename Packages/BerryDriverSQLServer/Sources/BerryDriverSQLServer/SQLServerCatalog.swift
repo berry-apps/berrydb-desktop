@@ -350,7 +350,7 @@ struct SQLServerCatalogReader: Sendable {
               \(isWritten)
             ORDER BY SCHEMA_NAME(o.schema_id), o.name
             """
-        ).compactMap { row in
+        ).requiring(columns: 11).compactMap { row in
             guard let id = row.integer(0), let schema = row.text(1), let name = row.text(2), let type = row.text(3) else { return nil }
             return SQLServerCatalog.Object(
                 id: id, schema: schema, name: name, type: type, parent: row.integer(4) ?? 0, definition: texts["m\(id)"],
@@ -446,7 +446,7 @@ struct SQLServerCatalogReader: Sendable {
               AND (c.key_ordinal > 0 OR c.is_included_column = 1 OR i.type IN (5, 6))
             ORDER BY i.object_id, i.index_id, c.is_included_column, c.key_ordinal, c.index_column_id
             """
-        )
+        ).requiring(columns: 17)
         var indexes: [SQLServerCatalog.Index] = []
         var last: [Int64?] = []
         for row in rows {

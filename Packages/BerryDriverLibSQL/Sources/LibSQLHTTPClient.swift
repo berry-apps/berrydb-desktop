@@ -510,6 +510,31 @@ final class LibSQLHTTPClient: Sendable {
                 )
             }
         }
+        guard isOwnServer(target) else {
+            throw DriverError.otherServerNamed(targetHost, instead: baseURL.host ?? "")
+        }
+    }
+
+    /// Providers whose databases are all hosts under one domain, where a
+    /// stream can go on at another host of the same provider. Turso:
+    /// https://docs.turso.tech/sdk/http/reference.
+    private static let providerDomains = [".turso.io"]
+
+    /// Whether the statements and the access token of this connection may go
+    /// to `target`, which the server names for the rest of a stream
+    /// (`base_url` in
+    /// https://github.com/tursodatabase/libsql/blob/main/docs/HRANA_3_SPEC.md).
+    /// It is the host the connection names, or one of the same provider. On
+    /// this Mac each port can be another program, so there it is the same
+    /// port too.
+    private func isOwnServer(_ target: URL) -> Bool {
+        guard let own = baseURL.host?.lowercased(), let named = target.host?.lowercased() else { return false }
+        if Self.isLoopbackHost(own) { return named == own && Self.port(of: target) == Self.port(of: baseURL) }
+        return named == own || Self.providerDomains.contains { own.hasSuffix($0) && named.hasSuffix($0) }
+    }
+
+    private static func port(of url: URL) -> Int {
+        url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
     }
 
     static func isLoopbackHost(_ rawHost: String) -> Bool {

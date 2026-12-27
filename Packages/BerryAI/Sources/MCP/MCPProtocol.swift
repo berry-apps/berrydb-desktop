@@ -145,9 +145,13 @@ public enum JSONRPC {
 /// newline has arrived.
 public final class LineFramer {
     private var buffer = Data()
-    public init() {}
+    private let limit: Int
+    public init() { limit = StreamLimitError.event }
+    init(limit: Int) { self.limit = limit }
 
-    public func feed(_ chunk: Data) -> [String] {
+    /// Throws once a line that has not ended is longer than the limit. What
+    /// comes after that belongs to no line, so the caller reads no further.
+    public func feed(_ chunk: Data) throws -> [String] {
         // Bytes kept from earlier feeds contain no newline, so only the new
         // bytes are searched; a long line arriving in many reads stays linear.
         var searchFrom = buffer.endIndex
@@ -164,6 +168,10 @@ public final class LineFramer {
         }
         if lineStart > buffer.startIndex {
             buffer.removeSubrange(buffer.startIndex..<lineStart)
+        }
+        guard buffer.count <= limit else {
+            buffer = Data()
+            throw StreamLimitError(sender: "The MCP server", limit: limit)
         }
         return lines
     }

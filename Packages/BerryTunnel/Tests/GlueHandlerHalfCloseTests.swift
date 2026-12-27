@@ -377,7 +377,7 @@ struct GlueHandlerHalfCloseTests {
 
     /// NIO shuts a socket that is still connecting down for writing at
     /// once, sending nothing (`BaseStreamSocketChannel.close0` in swift-nio
-    /// 2.101.3). An end of input that reaches the local glue while the
+    /// 2.106.1). An end of input that reaches the local glue while the
     /// forwarded glue is added but its channel is not active yet waits for
     /// the channel, behind the bytes before it.
     @Test func anEndOfInputBeforeTheForwardedChannelIsActiveWaitsForIt() throws {

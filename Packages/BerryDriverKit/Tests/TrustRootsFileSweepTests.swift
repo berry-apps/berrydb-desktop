@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import BerryCore
+@testable import BerryDriverKit
 
 @Suite("Stale trust root files are swept from the directory they are written to")
 struct TrustRootsFileSweepTests {

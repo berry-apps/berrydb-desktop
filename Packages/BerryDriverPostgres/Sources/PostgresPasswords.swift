@@ -19,16 +19,17 @@ extension PostgresDialect: PasswordChanging {
         let row = try await rows(sql, server).first
         guard row?.text("encryption") == "scram-sha-256" else { return PasswordMethod(.md5) }
         let count = row?.text("iterations").flatMap { Int($0) } ?? PostgresPassword.defaultIterations
+        try SCRAMKeys.requireAccepted(iterations: count)
         return PasswordMethod(.scramSHA256(iterations: count))
     }
 
     public func passwordStatement(
         for account: AccountInfo, password: String, current: String?, method: PasswordMethod, scope: AccessScope
-    ) -> String? {
+    ) throws -> String? {
         guard account.kind == .password else { return nil }
         let value: String
         switch method.value {
-        case .scramSHA256(let iterations): value = PostgresPassword.verifier(for: password, iterations: iterations)
+        case .scramSHA256(let iterations): value = try PostgresPassword.verifier(for: password, iterations: iterations)
         case .md5: value = PostgresPassword.md5(password, username: account.name.name)
         case .nativeHash, .plain: return nil
         }
@@ -47,9 +48,9 @@ enum PostgresPassword {
     /// https://github.com/postgres/postgres/blob/REL_17_STABLE/src/common/scram-common.c).
     /// A password that SASLprep refuses, or of which it leaves nothing, is
     /// taken as it was typed, as libpq and the server do.
-    static func verifier(for password: String, iterations: Int, salt: Data = newSalt()) -> String {
+    static func verifier(for password: String, iterations: Int, salt: Data = newSalt()) throws -> String {
         let prepared = (try? SASLprep.prepare(password)) ?? ""
-        let keys = SCRAMKeys(
+        let keys = try SCRAMKeys(
             password: prepared.isEmpty ? password : prepared, salt: salt, iterations: iterations, hash: SHA256.self
         )
         let stored = keys.storedKey.base64EncodedString(), server = keys.serverKey.base64EncodedString()

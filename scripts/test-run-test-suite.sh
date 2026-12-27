@@ -152,6 +152,20 @@ else
     fail "each test runs in one of the calls" "$(echo "$division" | tail -n 20), calls: $(cat "$TMP/swift.calls")"
 fi
 
+# The first call builds, unless a step before has built everything.
+if head -n 1 "$TMP/swift.calls" | grep -q '^test --skip ' && [ "$(grep -cv '^test --skip-build ' "$TMP/swift.calls")" -eq 1 ]; then
+    pass "only the first call builds"
+else
+    fail "only the first call builds" "calls: $(cat "$TMP/swift.calls")"
+fi
+TEST_SUITE_IS_BUILT=1 run -c release; status=$?
+if [ "$status" -eq 0 ] && [ -s "$TMP/swift.calls" ] && ! grep -qv '^test --skip-build .* -c release$' "$TMP/swift.calls" \
+    && python3 -I "$(dirname "$SCRIPT")/check-test-division.py" "$TMP/swift.calls" > /dev/null 2>&1; then
+    pass "no call builds after a build of all tests"
+else
+    fail "no call builds after a build of all tests" "status $status, calls: $(cat "$TMP/swift.calls")"
+fi
+
 # The suites after the failed one still run, and do not hide its status.
 stand_in later
 run; status=$?

@@ -142,7 +142,7 @@ struct MCPPartitionQueryServiceTests {
         #expect(result.keySchema.index == nil)
         let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as? [String: Any]
         #expect(Set(encoded?.keys.map { $0 } ?? []) == [
-            "consumed_capacity_units", "elapsed_ms", "item_count", "key_schema", "omitted_attributes",
+            "consumed_capacity_units", "content_notice", "elapsed_ms", "item_count", "key_schema", "omitted_attributes",
             "redacted_attributes", "skipped_items", "truncated",
         ])
         let snake = JSONEncoder()

@@ -1,4 +1,5 @@
 @testable import BerryAI
+import BerryLicense
 import Foundation
 import Testing
 
@@ -35,6 +36,16 @@ struct AIServerStatusMessageTests {
         #expect(!text.contains(AISession.unexpectedStatusCodePrefix))
     }
 
+    @Test(arguments: [ServiceRequestError.redirected, .noAddress])
+    func aRequestThatWasNotSentHasASentenceInEveryLanguage(error: ServiceRequestError) throws {
+        let code = AISession.describe(error)
+        let english = AIPanelView.displayError(for: code, bundle: try languageBundle("en"))
+        let vietnamese = AIPanelView.displayError(for: code, bundle: try languageBundle("vi"))
+        #expect(code == error.rawValue)
+        #expect(english != code)
+        #expect(vietnamese != english)
+    }
+
     private func languageBundle(_ language: String) throws -> Bundle {
         let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
         return try #require(Bundle(path: path))
@@ -61,6 +72,12 @@ struct AIServerStatusMessageTests {
         let unexpected = AISession.describe(AITransportError.badResponse(statusCode: 403, message: nil))
         #expect(AIPanelView.displayError(for: unexpected, bundle: en)
             == "AI Server returned an unexpected status (HTTP 403).")
+    }
+
+    @Test func anAnswerThatIsTooLargeIsExplainedInBothLanguages() throws {
+        let code = AISession.streamLimitCode
+        #expect(AIPanelView.displayError(for: code, bundle: try languageBundle("en")).hasPrefix("The AI service sent more"))
+        #expect(AIPanelView.displayError(for: code, bundle: try languageBundle("vi")).hasPrefix("Dịch vụ AI gửi quá nhiều"))
     }
 
     @Test func otherErrorsAreShownAsBefore() {

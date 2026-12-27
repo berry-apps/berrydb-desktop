@@ -80,7 +80,7 @@ struct KnownHostsTests {
     @Test func trustOverwritesChangedKey() {
         let store = makeIsolatedKnownHosts()
         store.record(host: "h", port: 22, key: key)
-        #expect(store.trust(host: "h", port: 22, fingerprint: other.fingerprint, replacing: key.fingerprint))
+        #expect(store.trust(host: "h", port: 22, fingerprint: other.fingerprint, replacing: key.fingerprint) == nil)
         #expect(store.evaluate(host: "h", port: 22, key: other) == .trusted)
     }
 
@@ -90,7 +90,7 @@ struct KnownHostsTests {
     func aKeyPinnedAfterTheQuestionStays(replaced: String?) {
         let store = makeIsolatedKnownHosts()
         store.record(host: "h", port: 22, key: key)
-        #expect(!store.trust(host: "h", port: 22, fingerprint: other.fingerprint, replacing: replaced))
+        #expect(store.trust(host: "h", port: 22, fingerprint: other.fingerprint, replacing: replaced) == nil)
         #expect(store.storedFingerprint(host: "h", port: 22) == key.fingerprint)
     }
 
@@ -160,5 +160,60 @@ struct KnownHostsTests {
         later.trust(host: "h", port: 22, fingerprint: key.fingerprint)
         #expect(!store.wasRemoved(host: "h", port: 22))
         #expect(store.evaluate(host: "h", port: 22, key: key) == .trusted)
+    }
+
+    /// Nothing is written over a file that cannot be read, whatever changes.
+    @Test(arguments: [true, false])
+    func aFileThatCannotBeReadIsLeftAsItIs(isText: Bool) throws {
+        let store = makeIsolatedKnownHosts()
+        let file = URL(fileURLWithPath: store.path)
+        let bytes = isText ? Data("h\t22\t\(key.fingerprint)\n".utf8) : Data([0xFF, 0xFE, 0x00, 0x80])
+        try bytes.write(to: file)
+        if isText { try FileManager.default.setAttributes([.posixPermissions: 0o200], ofItemAtPath: store.path) }
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        #expect(store.readProblem()?.localizedDescription.contains(store.path) == true)
+        #expect(throws: DriverError.self) { try store.requireReadable(for: ["h"]) }
+        let trusted = store.trust(host: "h", port: 22, fingerprint: other.fingerprint)
+        #expect(trusted?.localizedDescription.contains(store.path) == true)
+        #expect(store.remove(host: "h", port: 22) != nil)
+        #expect(store.allowLegacyAlgorithms(["ssh-rsa"], host: "h", port: 22) != nil)
+        #expect(store.revokeLegacyAlgorithms(host: "h", port: 22) != nil)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: store.path)
+        #expect(try Data(contentsOf: file) == bytes)
+    }
+
+    @Test func aMissingFileIsAnEmptyList() throws {
+        let store = makeIsolatedKnownHosts()
+        #expect(store.readProblem() == nil)
+        try store.requireReadable(for: ["h"])
+        #expect(store.trustedServers().isEmpty)
+    }
+
+    @Test func aKeyThatCannotBeSavedIsReported() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-kh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let store = KnownHostsStore(fileURL: folder.appendingPathComponent("known_hosts"))
+        let failure = store.trust(host: "h", port: 22, fingerprint: key.fingerprint)
+        #expect(failure?.localizedDescription.contains(store.path) == true)
+        #expect(store.storedFingerprint(host: "h", port: 22) == nil)
+    }
+
+    /// Each server is one line of the file.
+    @Test(arguments: ["a\nh", "a\th", "a\r\nh", "a\u{0}", "", "ann@h"])
+    func aHostThatIsNoNameIsNeverWritten(host: String) throws {
+        let store = makeIsolatedKnownHosts()
+        store.record(host: "h", port: 22, key: key)
+        let before = try String(contentsOfFile: store.path, encoding: .utf8)
+        #expect(store.trust(host: host, port: 22, fingerprint: other.fingerprint) != nil)
+        #expect(throws: DriverError.self) { try store.requireReadable(for: ["h", host]) }
+        #expect(try String(contentsOfFile: store.path, encoding: .utf8) == before)
+        for good in ["h", "10.0.0.7", "::1", "fe80::1%en0"] { try store.requireReadable(for: [good]) }
     }
 }

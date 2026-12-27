@@ -64,10 +64,10 @@ struct PasswordChangeTests {
     @Test(arguments: cases)
     func noPasswordIsSeenAnywhere(of one: Case) throws {
         let account = AccountInfo(one.account), scope = AccessScope(reader: AccountName("me"), product: one.product)
-        let sql = try #require(one.dialect.passwordStatement(
+        let sql = try #require(try one.dialect.passwordStatement(
             for: account, password: Self.new, current: Self.current, method: one.method, scope: scope
         ))
-        let change = try #require(PasswordChange(account: account, scope: scope, method: one.method, dialect: one.dialect))
+        let change = try #require(try PasswordChange(account: account, scope: scope, method: one.method, dialect: one.dialect))
         let isHashed = one.method.value != .plain
         #expect(sql.contains(Self.new) != isHashed)
         #expect(sql.contains(Self.current) == one.method.needsCurrent)
@@ -96,7 +96,7 @@ struct PasswordChangeTests {
     @Test func aVerifierHoldsTheKeysOfThePublishedExample() throws {
         let salt = try #require(Data(base64Encoded: "W22ZaJ0SNY7soEsUEjb6gQ=="))
         #expect(
-            PostgresPassword.verifier(for: "pencil", iterations: 4096, salt: salt)
+            try PostgresPassword.verifier(for: "pencil", iterations: 4096, salt: salt)
                 == "SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$"
                 + "WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU="
         )
@@ -106,11 +106,23 @@ struct PasswordChangeTests {
 
     /// U+2163 is `IV` once it is prepared, and a password of which nothing
     /// is left is taken as it was typed.
-    @Test func aVerifierIsMadeFromThePreparedPassword() {
+    @Test func aVerifierIsMadeFromThePreparedPassword() throws {
         let salt = Data(repeating: 7, count: 16)
-        func verifier(_ password: String) -> String { PostgresPassword.verifier(for: password, iterations: 2, salt: salt) }
-        #expect(verifier("\u{2163}") == verifier("IV"))
-        #expect(verifier("\u{00AD}") != verifier(""))
+        func verifier(_ password: String) throws -> String {
+            try PostgresPassword.verifier(for: password, iterations: 2, salt: salt)
+        }
+        #expect(try verifier("\u{2163}") == verifier("IV"))
+        #expect(try verifier("\u{00AD}") != verifier(""))
+    }
+
+    /// Of a task that is cancelled already, so that no clock decides.
+    @Test func aCancelledTaskEndsTheCalculationOfAVerifier() async {
+        await #expect(throws: CancellationError.self) {
+            try await Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                _ = try PostgresPassword.verifier(for: "pencil", iterations: 4096)
+            }.value
+        }
     }
 
     @Test func hashesAreThoseTheServersStore() {
@@ -136,6 +148,15 @@ struct PasswordChangeTests {
         #expect(old == PasswordMethod(.scramSHA256(iterations: 4096)))
         #expect(!askedOld.contains { $0.contains("scram_iterations") })
         #expect(try await method(140_000, "md5", .null).0 == PasswordMethod(.md5))
+        let most = SCRAMKeys.maximumIterations
+        #expect(try await method(170_000, "scram-sha-256", .text("\(most)")).0 == PasswordMethod(.scramSHA256(iterations: most)))
+        // The setting goes up to the largest 32-bit number.
+        for count in [most + 1, Int(Int32.max)] {
+            let error = await #expect(throws: DriverError.self) {
+                try await method(170_000, "scram-sha-256", .text("\(count)"))
+            }
+            #expect(error?.errorDescription?.contains(count.formatted()) == true)
+        }
         #expect(try await method(90_600, "on", .null).0 == PasswordMethod(.md5))
     }
 
@@ -218,12 +239,12 @@ struct PasswordChangeTests {
     /// Accounts that sign in without a password of the server have nothing
     /// to change, and get no sheet.
     @Test(arguments: cases)
-    func anAccountWithoutAPasswordGetsNoStatement(of one: Case) {
+    func anAccountWithoutAPasswordGetsNoStatement(of one: Case) throws {
         let scope = AccessScope(reader: AccountName("me"), product: one.product)
         let kinds: [AccountInfo.Kind] = [.role, .databaseUser(orphaned: true)]
         for kind in kinds {
             let account = AccountInfo(one.account, kind: kind)
-            #expect(PasswordChange(account: account, scope: scope, method: one.method, dialect: one.dialect) == nil)
+            #expect(try PasswordChange(account: account, scope: scope, method: one.method, dialect: one.dialect) == nil)
         }
     }
 
@@ -245,7 +266,7 @@ struct PasswordChangeTests {
     private static func change(of name: String = "app", reader: String = "admin") throws -> PasswordChange {
         let scope = AccessScope(reader: AccountName(reader), database: "shop", product: .postgres(version: 170_000))
         let method = PasswordMethod(.scramSHA256(iterations: 2))
-        return try #require(PasswordChange(account: AccountInfo(AccountName(name)), scope: scope, method: method, dialect: PostgresDialect()))
+        return try #require(try PasswordChange(account: AccountInfo(AccountName(name)), scope: scope, method: method, dialect: PostgresDialect()))
     }
 
     /// The password is that of the account that signed in, whichever role
@@ -259,7 +280,7 @@ struct PasswordChangeTests {
         let method = PasswordMethod(.scramSHA256(iterations: 2))
         func change(_ name: String) throws -> PasswordChange {
             let account = AccountInfo(AccountName(name))
-            return try #require(PasswordChange(account: account, scope: scope, method: method, dialect: PostgresDialect()))
+            return try #require(try PasswordChange(account: account, scope: scope, method: method, dialect: PostgresDialect()))
         }
         #expect(try change("app").isOwn)
         let (session, _) = Self.session([])

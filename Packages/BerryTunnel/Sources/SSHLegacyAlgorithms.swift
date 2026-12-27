@@ -128,16 +128,23 @@ struct SSHAlgorithmSupport: Sendable, Equatable {
         }
     }
 
-    /// The standard output of `path`, waited for with `waitpid`.
-    /// `Foundation.Process` is not used: its wait runs the calling thread's
-    /// run loop.
-    private static func run(_ path: String, _ arguments: [String]) throws -> String {
+    /// What `ssh -V` prints, on its standard error, such as "OpenSSH_10.6p1,
+    /// LibreSSL 3.3.6". Empty when it cannot be asked.
+    static func version(ssh: String = "/usr/bin/ssh") -> String {
+        (try? run(ssh, ["ssh", "-V"], readsErrors: true)) ?? ""
+    }
+
+    /// The standard output of `path`, or its standard error, waited for with
+    /// `waitpid`. `Foundation.Process` is not used: its wait runs the calling
+    /// thread's run loop.
+    private static func run(_ path: String, _ arguments: [String], readsErrors: Bool = false) throws -> String {
         let output = try Spawn.pipe()
         let pid: pid_t
         do {
             pid = try Spawn.start(
-                path, arguments: arguments, environment: [:], stdin: .devNull, stdout: .descriptor(output.write),
-                stderr: .devNull, newSession: false)
+                path, arguments: arguments, environment: [:], stdin: .devNull,
+                stdout: readsErrors ? .devNull : .descriptor(output.write),
+                stderr: readsErrors ? .descriptor(output.write) : .devNull, newSession: false)
         } catch {
             close(output.read)
             close(output.write)
@@ -180,6 +187,12 @@ struct SSHNegotiationFailure: Equatable {
 
     private static let nameCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@.-_+")
 
+    /// Whether `text` can be the name of an algorithm or a method (RFC 4251,
+    /// section 6).
+    static func isName(_ text: Substring) -> Bool {
+        !text.isEmpty && text.count <= 64 && text.allSatisfy(nameCharacters.contains)
+    }
+
     init?(line: Substring) {
         let prefix = "Unable to negotiate with "
         guard line.hasPrefix(prefix) else { return nil }
@@ -199,8 +212,7 @@ struct SSHNegotiationFailure: Equatable {
               })
         else { return nil }
         let names = reason[found.upperBound...].split(separator: ",", omittingEmptySubsequences: false)
-        guard !names.isEmpty, names.allSatisfy({ !$0.isEmpty && $0.count <= 64 && $0.allSatisfy(Self.nameCharacters.contains) })
-        else { return nil }
+        guard !names.isEmpty, names.allSatisfy(Self.isName) else { return nil }
         self.family = family
         self.remoteHost = String(host)
         self.remotePort = port

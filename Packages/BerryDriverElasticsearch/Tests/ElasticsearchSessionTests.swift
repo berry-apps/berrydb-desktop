@@ -27,8 +27,6 @@ struct ElasticsearchSessionTests {
         let tunneled = try ElasticsearchConnection(config: profile.replacingEndpoint(host: "127.0.0.1", port: 6000))
         let delegate = try #require(await tunneled.client.session.urlSession.delegate as? ServerTrustDelegate)
         #expect(delegate.trust.serverName == "search.example.test")
-        #expect(delegate.host == "127.0.0.1")
-        #expect(delegate.port == 6000)
         let direct = try ElasticsearchConnection(config: profile)
         #expect(await direct.client.session.urlSession.delegate == nil)
     }
@@ -43,12 +41,12 @@ struct ElasticsearchSessionTests {
         )
         let connection = try ElasticsearchConnection(config: throughTunnel ? profile.replacingEndpoint(host: "127.0.0.1", port: 6000) : profile)
         let delegate = try #require(await connection.client.session.urlSession.delegate as? ServerTrustDelegate)
-        #expect(delegate.host == (throughTunnel ? "127.0.0.1" : "search.example.test"))
+        let dialed = throughTunnel ? "127.0.0.1" : "search.example.test"
         let leaf = try ca.issue("leaf", subjectAltName: "DNS:search.example.test")
         let foreign = try other.issue("leaf", subjectAltName: "DNS:search.example.test")
         let loopback = try ca.issue("loopback", subjectAltName: "IP:127.0.0.1")
         func accepts(_ path: String) throws -> Bool {
-            delegate.trust.evaluate(try TestCertificateAuthority.serverTrust(leafPath: path, dialedHost: delegate.host))
+            delegate.trust.evaluate(try TestCertificateAuthority.serverTrust(leafPath: path, dialedHost: dialed))
         }
         #expect(try accepts(leaf.certPath))
         #expect(try !accepts(foreign.certPath))

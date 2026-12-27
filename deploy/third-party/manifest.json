@@ -224,6 +224,7 @@
         "Mark Rowe",
         "Sparkle Project",
         "Yuta Mori",
+        "github.com/freebsd/freebsd-src",
         "zgcoder"
       ]
     },
@@ -866,7 +867,7 @@
         "file": "deploy/freetds-version.txt",
         "pattern": "^(\\d+(?:\\.\\d+)+)\\b"
       },
-      "reviewed": "1.6.6",
+      "reviewed": "1.6.7",
       "spdx": "LGPL-2.0-or-later AND MIT",
       "url": "https://www.freetds.org/",
       "copyright": [
@@ -952,7 +953,7 @@
         "file": "deploy/lz4-version.txt",
         "pattern": "^(\\d+(?:\\.\\d+)+)\\b"
       },
-      "reviewed": "1.11.1",
+      "reviewed": "1.12.0",
       "spdx": "BSD-2-Clause",
       "url": "https://github.com/lz4/lz4",
       "copyright": [

@@ -8,6 +8,9 @@ public struct SQLStreamStatement: Sendable, Equatable {
     /// Where the comments before the statement start, for the text of an
     /// editor in a syntax whose reader leaves them out of `sql`.
     var commentOffset: Int?
+    /// Set for `\g` and `\G` of mysql, which end a statement: the delimiter
+    /// in force there, which ends it as well.
+    var delimiter: String?
     /// How often its batch runs, by the count after `GO`. The reader hands
     /// the statements of the batch out that often.
     public internal(set) var repeats = 1
@@ -282,6 +285,11 @@ struct SQLScriptSplitter {
         /// To find the statement being typed in an editor. A body is cut
         /// into its statements as well.
         case completion
+        /// To find the commands of psql, mysql or sqlite3 in a file that one
+        /// of them is to run. Each command is handed out like a statement,
+        /// also from the middle of one, which psql and mysql allow. Text that
+        /// is not UTF-8 ends nothing here: the program converts it.
+        case client
     }
 
     let syntax: SQLStreamReader.Syntax
@@ -291,7 +299,7 @@ struct SQLScriptSplitter {
     /// split: the rows after `COPY … FROM stdin` are skipped up to the line
     /// that ends them, and a psql meta-command is handed out as a statement
     /// of its own.
-    private var skipsClientInput: Bool { purpose == .count || purpose == .completion }
+    private var skipsClientInput: Bool { purpose == .count || purpose == .completion || purpose == .client }
     private var isEditorText: Bool { purpose == .editor || purpose == .completion }
     /// Whether the statements before a `GO 5` are handed out five times.
     private let listsRounds: Bool
@@ -299,7 +307,14 @@ struct SQLScriptSplitter {
     /// `\.` ends them
     /// (https://www.postgresql.org/docs/current/sql-copy.html).
     private var inCopyRows = false
+    /// The bytes from here on belong to a row whose start was passed over.
+    private var isInsideCopyRow = false
+    /// No line ends between the start of the line being read and this offset
+    /// in the file, so a long line is not searched again with every part.
+    private var lineSearchedTo = 0
     private var pending: [UInt8] = []
+    /// What waits for the next part, for the tests.
+    var heldBytes: Int { pending.count }
     /// Absolute offset of `pending[0]` in the file.
     private var pendingOffset = 0
     private var statement: [UInt8] = []
@@ -358,10 +373,13 @@ struct SQLScriptSplitter {
     /// `isFormat1Backup` is for a file that starts as `BackupFileHeader.format1`
     /// does. Those of MySQL and SQL Server do not mark where a body ends other
     /// than by the heading of the next object.
-    init(syntax: SQLStreamReader.Syntax, skipsClientInput: Bool = false, isFormat1Backup: Bool = false) {
+    init(
+        syntax: SQLStreamReader.Syntax, skipsClientInput: Bool = false, isFormat1Backup: Bool = false,
+        findsClientCommands: Bool = false
+    ) {
         self.syntax = syntax
         self.isFormat1Backup = isFormat1Backup && (syntax == .mysql || syntax == .sqlserver)
-        purpose = skipsClientInput ? .count : .file
+        purpose = findsClientCommands ? .client : skipsClientInput ? .count : .file
         links = nil
         standardStringsTakeEscapes = true
         listsRounds = true
@@ -509,13 +527,18 @@ struct SQLScriptSplitter {
 
             if inCopyRows {
                 guard let lineEnd = bytes[index...].firstIndex(of: Byte.newline) else {
-                    // Rows the file ends in the middle of.
-                    if isFinal { index = count }
+                    // `\.` and a carriage return can still become the end of
+                    // the rows. A longer row cannot, and is not kept.
+                    if isFinal || isInsideCopyRow || count - index > 3 {
+                        index = count
+                        isInsideCopyRow = true
+                    }
                     break scanning
                 }
                 var line = bytes[index..<lineEnd]
                 if line.last == Byte.carriageReturn { line = line.dropLast() }
-                if line.elementsEqual([Byte.backslash, Byte.period]) { inCopyRows = false }
+                if !isInsideCopyRow, line.elementsEqual([Byte.backslash, Byte.period]) { inCopyRows = false }
+                isInsideCopyRow = false
                 lineNumber += 1
                 index = lineEnd + 1
                 continue
@@ -585,7 +608,7 @@ struct SQLScriptSplitter {
                         continue
                     }
                 }
-                if syntax == .mysql || syntax == .postgres {
+                if syntax == .mysql || syntax == .postgres || purpose == .client {
                     switch leadingComment(in: bytes, at: index, isFinal: isFinal) {
                     case .undecided:
                         break scanning
@@ -599,12 +622,21 @@ struct SQLScriptSplitter {
                         break
                     }
                 }
-                if syntax == .postgres && byte == Byte.backslash {
-                    guard let lineEnd = bytes[index...].firstIndex(of: Byte.newline) ?? (isFinal ? count : nil) else {
+                let isSQLiteCommand = purpose == .client && syntax == .sqlite && byte == Byte.period
+                // sqlite3 passes over a line that starts with `#`
+                // (`process_input` in its shell.c).
+                if purpose == .client, syntax == .sqlite, byte == Byte.hash {
+                    inLeadingComment = true
+                    state = .lineComment
+                    index += 1
+                    continue
+                }
+                if isSQLiteCommand || (syntax == .postgres && byte == Byte.backslash) {
+                    guard let lineEnd = endOfLine(in: bytes, from: index, isFinal: isFinal) else {
                         break scanning
                     }
                     let name = String(decoding: bytes[(index + 1)..<lineEnd].prefix(while: { !Byte.isWhitespace($0) }), as: UTF8.self)
-                    if !Self.pgDumpBrackets.contains(name) {
+                    if purpose == .client || !Self.pgDumpBrackets.contains(name) {
                         guard skipsClientInput else {
                             throw SQLStreamError.psqlCommand(name, lineNumber: lineNumber)
                         }
@@ -647,6 +679,34 @@ struct SQLScriptSplitter {
                         index += length
                         continue
                     }
+                }
+                if byte == Byte.backslash, purpose == .client, syntax != .sqlite {
+                    guard let lineEnd = endOfLine(in: bytes, from: index, isFinal: isFinal) else {
+                        break scanning
+                    }
+                    if syntax == .mysql, index + 1 < lineEnd, bytes[index + 1] | 0x20 == UInt8(ascii: "g") {
+                        var end = SQLStreamStatement(
+                            sql: String(decoding: bytes[index...(index + 1)], as: UTF8.self),
+                            lineNumber: lineNumber, byteOffset: pendingOffset + index
+                        )
+                        end.delimiter = String(decoding: delimiter, as: UTF8.self)
+                        output.append(end)
+                        index += 2
+                        try flush(into: &output)
+                        continue
+                    }
+                    guard index + 1 < lineEnd, isWrittenWithBackslash(bytes[index + 1]) else {
+                        output.append(SQLStreamStatement(
+                            sql: String(decoding: bytes[index..<lineEnd], as: UTF8.self),
+                            lineNumber: lineNumber, byteOffset: pendingOffset + index
+                        ))
+                        index = lineEnd
+                        continue
+                    }
+                    append(byte)
+                    append(bytes[index + 1])
+                    index += 2
+                    continue
                 }
                 if purpose == .editor, syntax == .mysql, !lineHasText, byte | 0x20 == UInt8(ascii: "d") {
                     guard let isCommand = isDelimiterLine(in: bytes, at: index, isFinal: isFinal) else { break scanning }
@@ -849,6 +909,15 @@ struct SQLScriptSplitter {
         pending.removeFirst(index)
     }
 
+    /// Where the line that `index` is in ends, nil when that part of the file
+    /// has not arrived yet.
+    private mutating func endOfLine(in bytes: [UInt8], from index: Int, isFinal: Bool) -> Int? {
+        let start = min(bytes.count, max(index, lineSearchedTo - pendingOffset))
+        if let end = bytes[start...].firstIndex(of: Byte.newline) { return end }
+        lineSearchedTo = pendingOffset + bytes.count
+        return isFinal ? bytes.count : nil
+    }
+
     /// Whether a backslash escapes in the single-quoted string whose opening
     /// quote is being read, which in PostgreSQL syntax depends on an `E`
     /// prefix already in `statement`.
@@ -866,6 +935,18 @@ struct SQLScriptSplitter {
             guard count >= 1, statement[count - 1] | 0x20 == UInt8(ascii: "e") else { return false }
             return count == 1 || !Byte.isTagCharacter(statement[count - 2])
         }
+    }
+
+    /// Whether a backslash outside strings and `byte` after it are part of
+    /// the SQL. In psql `\;` and `\:` stand for the character itself
+    /// (https://www.postgresql.org/docs/current/app-psql.html), and `\N`
+    /// is NULL to MariaDB (verified with 11.8.10). `\-` stands in the first
+    /// line of a mariadb-dump file, and only takes commands away from the
+    /// client (https://mariadb.com/kb/en/mariadb-command-line-client/).
+    private func isWrittenWithBackslash(_ byte: UInt8) -> Bool {
+        syntax == .mysql
+            ? byte == UInt8(ascii: "N") || byte == Byte.dash
+            : byte == Byte.semicolon || byte == UInt8(ascii: ":")
     }
 
     @inline(__always)
@@ -956,7 +1037,7 @@ struct SQLScriptSplitter {
         switch purpose {
         case .editor: return
         case .completion: break
-        case .file, .count:
+        case .file, .count, .client:
             guard batch.words.isIndependent, batch.isStreamed || statement.count > TransactSQLBatch.heldBytes else { return }
         }
         try handOutPieces(into: &output)
@@ -1218,7 +1299,9 @@ struct SQLScriptSplitter {
         guard end > 0 else { return }
         let bytes = statement[..<end]
         let sql: String
-        if let decoded = String(validating: bytes, as: UTF8.self) {
+        let text: String? = purpose == .client
+            ? String(decoding: bytes, as: UTF8.self) : String(validating: bytes, as: UTF8.self)
+        if let decoded = text {
             sql = decoded
             // Looking for a setting in every statement took most of the time
             // of a script of short ones.

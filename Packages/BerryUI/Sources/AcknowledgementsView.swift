@@ -114,7 +114,7 @@ private struct AcknowledgementRow: View {
                 .lineLimit(1)
         }
         .padding(.vertical, 2)
-        .help("\(item.component.name)\n\(summary)")
+        .help(Text(verbatim: "\(item.component.name)\n\(summary)"))
         .accessibilityElement(children: .combine)
     }
 }

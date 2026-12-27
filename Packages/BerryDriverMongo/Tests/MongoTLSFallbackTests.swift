@@ -13,10 +13,11 @@ import Testing
 @Suite("MongoDB TLS prefer")
 struct MongoTLSFallbackTests {
     private func config(
-        _ mode: TLSMode, username: String? = nil, moreSeeds: [String]? = nil, throughSSHTunnel: Bool = false
+        _ mode: TLSMode, host: String = "seed0", username: String? = nil, moreSeeds: [String]? = nil,
+        throughSSHTunnel: Bool = false
     ) -> ConnectionConfig {
         ConnectionConfig(
-            driver: .mongodb, name: "test", host: "seed0", port: 27017, username: username, password: "secret",
+            driver: .mongodb, name: "test", host: host, port: 27017, username: username, password: "secret",
             tlsMode: mode, additionalHosts: moreSeeds, throughSSHTunnel: throughSSHTunnel
         )
     }
@@ -115,6 +116,81 @@ struct MongoTLSFallbackTests {
         #expect(dials.all.isEmpty)
     }
 
+    // MARK: - With an account
+
+    @Test("With an account, nothing is sent to a server on the network that does not speak TLS")
+    func noSignInWithoutTLS() async throws {
+        let refused = failing(ServerWithoutTLS())
+        let dials = Dials()
+        let client = try MongoWireClient(
+            config: config(.prefer, username: "app"), transport: refused,
+            transportFactory: { host, port, useTLS in
+                dials.record(host, port, useTLS)
+                return MongoStubTransport(handlers: [helloHandler])
+            }
+        )
+
+        let message = try #require(await failure(of: client))
+
+        #expect(dials.all.isEmpty)
+        #expect(refused.sentCommands.isEmpty)
+        #expect(message.contains("did not sign in"), "\(message)")
+        #expect(message.contains("“Off”"), "\(message)")
+    }
+
+    @Test("A connection saved before servers were remembered still signs in without TLS")
+    func savedBefore() async throws {
+        let plain = MongoStubTransport(handlers: [
+            helloHandler, { _ in throw DataSourceError.queryFailed("Authentication failed.") },
+        ])
+        var config = config(.prefer, username: "app")
+        config.recognition = .earlier
+        let client = try MongoWireClient(
+            config: config, transport: failing(ServerWithoutTLS()), transportFactory: { _, _, _ in plain })
+
+        let message = try #require(await failure(of: client))
+
+        #expect(message.contains("Authentication failed."), "\(message)")
+    }
+
+    /// The seed speaks TLS and names a primary that does not.
+    @Test("With an account, nothing is sent to a named primary that does not speak TLS")
+    func noSignInAtAPrimaryWithoutTLS() async throws {
+        let seed = MongoStubTransport(handlers: [{ _ in
+            okReply([("isWritablePrimary", .bool(false)), ("primary", .string("primary0:27018"))])
+        }])
+        let dials = Dials()
+        let client = try MongoWireClient(
+            config: config(.prefer, username: "app"), transport: seed,
+            transportFactory: { host, port, useTLS in
+                dials.record(host, port, useTLS)
+                return self.failing(ServerWithoutTLS())
+            }
+        )
+
+        #expect(await failure(of: client) != nil)
+        #expect(dials.all == ["primary0:27018 tls"])
+    }
+
+    /// The second command is the first of the sign-in; the stub ends it.
+    @Test("On this Mac and through an SSH tunnel the sign-in goes on without TLS", arguments: [
+        ("localhost", false), ("127.0.0.1", false), ("::1", false), ("127.0.0.1", true),
+    ])
+    func signInWithoutANetwork(host: String, throughSSHTunnel: Bool) async throws {
+        let plain = MongoStubTransport(handlers: [
+            helloHandler, { _ in throw DataSourceError.queryFailed("Authentication failed.") },
+        ])
+        let client = try MongoWireClient(
+            config: config(.prefer, host: host, username: "app", throughSSHTunnel: throughSSHTunnel),
+            transport: failing(ServerWithoutTLS()), transportFactory: { _, _, _ in plain }
+        )
+
+        let message = try #require(await failure(of: client))
+
+        #expect(message.contains("Authentication failed."), "\(message)")
+        #expect(plain.sentCommands.count == 2)
+    }
+
     @Test("When the try without TLS fails too, both failures are named")
     func bothFailuresAreNamed() async throws {
         let refused = MongoStubTransport(handlers: [helloHandler])
@@ -188,6 +264,21 @@ struct MongoTLSFallbackTests {
         #expect(!message.contains("change the TLS mode"), "\(message)")
         #expect(message.contains("primary among seed hosts"), "\(message)")
         #expect(message.contains(withoutTLSFirst ? "certificate refused" : "seed1:27017 closed the TLS handshake"), "\(message)")
+    }
+
+    @Test("A host that is down does not hide that another one has no TLS", arguments: [true, false])
+    func theRefusedSignInIsNamed(withoutTLSFirst: Bool) async throws {
+        let withoutTLS = failing(ServerWithoutTLS())
+        let down = failing(DataSourceError.connectionFailed("timed out"))
+        let client = try MongoWireClient(
+            config: config(.prefer, username: "app", moreSeeds: ["seed1:27017"]),
+            transport: withoutTLSFirst ? withoutTLS : down,
+            transportFactory: { _, _, _ in withoutTLSFirst ? down : withoutTLS }
+        )
+
+        let message = try #require(await failure(of: client))
+
+        #expect(message.contains("“Off”"), "\(message)")
     }
 
     /// The local end of an SSH tunnel accepts before the tunnel has reached

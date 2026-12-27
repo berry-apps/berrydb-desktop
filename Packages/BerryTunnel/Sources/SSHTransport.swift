@@ -7,28 +7,32 @@ import NIOCore
 /// process before any engine sees it, so its passphrase never reaches an
 /// engine at all.
 enum SSHCredential: Sendable {
+    /// Nothing is saved, and somebody is there to answer what the server asks.
+    case nothing
     case password(String)
     case privateKey(SSHPrivateKey)
-    /// A sign-in SwiftNIO SSH does not support: its keys sign by themselves
-    /// (https://github.com/apple/swift-nio-ssh/pull/220 would add keys that
-    /// sign elsewhere), and it keeps the options of a certificate in a
-    /// dictionary (NIOSSHCertifiedPublicKey.swift of 0.15.5), so it can send
-    /// them in another order than the authority signed.
+    /// A key of an agent, or one with a certificate.
     case identity(SSHIdentity)
 
-    /// What the system ssh signs in with, nil for a password.
+    /// The key to sign in with, nil for a password. The system ssh takes
+    /// nothing else.
     var systemIdentity: SSHIdentity? {
         switch self {
-        case .password: nil
+        case .nothing, .password: nil
         case .privateKey(let key): SSHIdentity(signer: .file(key))
         case .identity(let identity): identity
         }
     }
 
-    /// Whether only the system ssh signs in with it.
-    var needsSystemSSH: Bool {
+    /// Whether it is a key, which the system ssh can sign in with too. A
+    /// password never goes to another process.
+    var isKey: Bool { systemIdentity != nil }
+
+    /// Whether a route with it starts on the system ssh
+    /// (`SSHTransportPolicy`).
+    var prefersSystemSSH: Bool {
         switch self {
-        case .password: false
+        case .nothing, .password: false
         case .privateKey(let key): if case .rsa = key.material { true } else { false }
         case .identity: true
         }
@@ -49,6 +53,10 @@ struct SSHKeepAlive: Sendable, Equatable {
     /// seconds after a wake, and a connection dropped too early takes the
     /// open transaction with it.
     var probeLimit = Duration.seconds(15)
+    /// By when ssh has ended a connection whose server is gone:
+    /// `server_alive_check()` in clientloop.c of OpenSSH 10.6p1 gives up at
+    /// the first interval after `maxMissed` requests without an answer.
+    var answerLimit: Duration { interval * (maxMissed + 1) }
 }
 
 /// Why a tunnel's SSH connection ended other than through
@@ -82,13 +90,31 @@ struct SSHHop: Sendable {
     let host: String
     let port: Int
     let username: String
-    let credential: SSHCredential
+    var credential: SSHCredential
     let knownHosts: KnownHostsStore
     /// nil leaves liveness to TCP and the server. Tunnels ask for
     /// `SSHKeepAlive.standard`.
     var keepAlive: SSHKeepAlive? = nil
     /// `SSHConfig.isUsualKey`.
     var isUsualKey = false
+    /// The password for a server that does not accept the key, or wants both.
+    var password: String? = nil
+    /// Puts the server's questions to the person, nil when nobody is there.
+    var ask: SSHServerAsker? = nil
+    /// Set once the in-process engine found no algorithm in common.
+    var sharesNoAlgorithm = false
+
+    /// "user@host:port"
+    var address: String { SSHSecretNeeded.address(username: username, host: host, port: port) }
+
+    /// Whether the pinned host key is an RSA key. SwiftNIO SSH 0.15.5 asks a
+    /// server for no such key, so it can only be shown another one.
+    var isKnownByRSAKey: Bool { knownHosts.storedKey(host: host, port: port)?.algorithm == "ssh-rsa" }
+
+    var passwordToSend: String? {
+        if case .password(let password) = credential { return password }
+        return password
+    }
 
     /// The same server for a try nobody asked for: an agent that does not
     /// sign at once may be asking the person, and is not waited for.
@@ -96,9 +122,9 @@ struct SSHHop: Sendable {
         guard case .identity(var identity) = credential, case .agent(var key) = identity.signer else { return self }
         key.limit = SSHAgentKey.limitWithoutThePerson
         identity.signer = .agent(key)
-        return SSHHop(
-            host: host, port: port, username: username, credential: .identity(identity), knownHosts: knownHosts,
-            keepAlive: keepAlive, isUsualKey: isUsualKey)
+        var hop = self
+        hop.credential = .identity(identity)
+        return hop
     }
 }
 
@@ -141,6 +167,16 @@ protocol SSHTransport: AnyObject, Sendable {
     /// The one target the transport reaches, nil when it reaches any.
     var onlyTarget: SSHForwardTarget? { get }
 
+    /// Opens the way to `target` before its first channel, for an engine
+    /// that needs one. Where it throws, another connection can still reach
+    /// the target.
+    func prepare(for target: SSHForwardTarget) async throws
+
+    /// Closes the ways to the targets that are not in use. `isUsed` is asked
+    /// at the moment a way is taken off, so one that a tunnel has just come
+    /// for stays.
+    func closeWays(unless isUsed: @Sendable (SSHForwardTarget) -> Bool) async
+
     /// Whether the SSH connection is still up. Reading it sends nothing to
     /// the server.
     var isConnected: Bool { get }
@@ -179,6 +215,8 @@ extension SSHTransport {
     var algorithms: [SSHServerAlgorithms] { [] }
     var certificates: [SSHCertificateInUse] { [] }
     var outdatedAlgorithms: [[String]] { [] }
+    func prepare(for target: SSHForwardTarget) async throws {}
+    func closeWays(unless isUsed: @Sendable (SSHForwardTarget) -> Bool) async {}
 }
 
 /// Connects transports of one kind.
@@ -218,6 +256,29 @@ enum SSHRoute {
         guard count > 1 else { return nil }
         let address = "\(host):\(port)"
         return index == count - 1 ? "SSH host (\(address))" : "jump host \(index + 1) (\(address))"
+    }
+
+    /// Why `route` can run on the system ssh only, with the server it does
+    /// so for.
+    static func reasonForSystemSSH(_ route: [SSHHop]) -> String? {
+        let index = route.firstIndex(where: \.sharesNoAlgorithm) ?? route.firstIndex(where: \.isKnownByRSAKey)
+        guard let index else { return nil }
+        let hop = route[index]
+        let server = label(index: index, count: route.count, hop: hop) ?? "\(hop.host):\(hop.port)"
+        let start = "this route needs the ssh of this Mac because \(server)"
+        guard !hop.sharesNoAlgorithm else { return "\(start) offers no algorithm the built-in SSH supports" }
+        return "\(start) is trusted with its RSA host key, which the built-in SSH cannot check. If the server also has "
+            + "an Ed25519 or ECDSA host key, remove it from the trusted servers in Settings → SSH, connect again and "
+            + "compare the fingerprint of the key it then shows"
+    }
+
+    /// The certificates `route` is signed in to with.
+    static func certificates(of route: [SSHHop]) -> [SSHCertificateInUse] {
+        route.compactMap { hop in
+            hop.credential.systemIdentity?.certificate.map {
+                SSHCertificateInUse(server: "\(hop.host):\(hop.port)", certificate: $0)
+            }
+        }
     }
 
     /// Refuses an IPv6 interface zone (`fe80::1%en0`) on any server after
@@ -287,24 +348,35 @@ final class DisconnectSignal: Sendable {
 }
 
 /// Chooses the engine for a route. SwiftNIO SSH, in this process, is the
-/// default. A route where any server signs in with an RSA key, a key of the
-/// person's ssh-agent or a certificate, which SwiftNIO SSH cannot sign in
-/// with, runs on the system ssh as a whole; so
-/// does a route that signs in with keys only when one of its servers turns
-/// out to share no algorithm with SwiftNIO SSH (`NIOSSHEngine.fallback`).
-/// Without the supervisor, the case of a build that does not bundle it,
-/// both fail with an error saying so. The system ssh signs in with keys
-/// only, so a route that mixes one of these with a password fails there,
-/// naming the server with the password.
+/// default, and the only one that sends a password or puts a question to the
+/// person.
+///
+/// A route that signs in with keys only, one of them an RSA key, a key of the
+/// person's ssh-agent or one with a certificate, starts on the system ssh.
+/// It has RSA host keys and, where the person allowed it, SHA-1. When a
+/// server wants more than the key, the route goes on in this process
+/// (`SystemSSHEngine.goOn`), and starts there from then on. A server pinned
+/// by its RSA host key keeps the route on the system ssh, since this process
+/// would find another key and report a changed one.
+///
+/// A route with keys only also goes to the system ssh when one of its servers
+/// shares no algorithm with SwiftNIO SSH (`NIOSSHEngine.fallback`). A build
+/// without the supervisor has no system ssh and does everything in this
+/// process.
 enum SSHTransportPolicy {
     static func engine(
         for hop: SSHHop, jumps: [SSHHop] = [], target: SSHForwardTarget,
-        supervisor: URL? = SystemSSHEngine.bundledSupervisor()
+        supervisor: URL? = SystemSSHEngine.bundledSupervisor(), diagnoses: SSHSignInDiagnoses = .shared
     ) -> any SSHTransportEngine {
-        let system = supervisor.map { SystemSSHEngine(supervisor: $0) }
-        if (jumps + [hop]).contains(where: \.credential.needsSystemSSH), let system {
-            return system
-        }
-        return NIOSSHEngine(fallback: system)
+        guard let supervisor else { return NIOSSHEngine() }
+        var system = SystemSSHEngine(supervisor: supervisor)
+        system.signInDiagnoses = diagnoses
+        let route = jumps + [hop]
+        let startsOnSystem = route.allSatisfy(\.credential.isKey)
+            && route.contains(where: \.credential.prefersSystemSSH)
+            && (!diagnoses.wantsMoreThanKeys(route) || route.contains(where: \.isKnownByRSAKey))
+        guard startsOnSystem else { return NIOSSHEngine(fallback: system) }
+        system.inProcess = NIOSSHEngine(fallback: SystemSSHWasTried())
+        return system
     }
 }

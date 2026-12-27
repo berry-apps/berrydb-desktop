@@ -83,7 +83,13 @@ extension WorkspaceViewModel {
     /// when a bookmark was renewed: the next connect does that.
     func reading(_ side: SchemaCompareModel.Side, as place: SchemaComparison.Side) async throws -> SchemaSidesReader.Side {
         // A past state and a file have nothing to connect to.
-        guard let profile = side.writable else { throw CancellationError() }
+        guard let chosen = side.writable else { throw CancellationError() }
+        let profile: ConnectionProfile
+        do {
+            profile = try await verified(chosen)
+        } catch {
+            throw SchemaSidesReader.SideFailure(side: place, error: error)
+        }
         let secrets = await storedSecrets(of: profile)
         try Task.checkCancellation()
         switch ProfileFileAccess.open(profile) {

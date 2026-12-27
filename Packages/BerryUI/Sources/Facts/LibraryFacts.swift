@@ -27,13 +27,14 @@ extension TabFacts {
     }
 
     /// - Parameter driver: That of the connection a query was saved for, nil
-    ///   when it was saved for any.
+    ///   when it was saved for any or for one that was deleted.
     init(savedQueries: [SavedQuery], driver: (SavedQuery) -> DriverID?, _ reader: TabReader) {
         self.init(["The saved queries: \(savedQueries.count). Those without a connection of their own can be used on any."], savedQueries.map { query in
             let writtenFor = driver(query)
             return Entry(.query, nil) {
                 let folder = query.folder.map { " in the folder \(reader.words($0))" } ?? ""
-                return "Saved query \(reader.words(query.name))\(folder)" + (query.profileID == nil ? ", for any connection" : "")
+                let origin = query.profileID == nil ? ", for any connection" : writtenFor == nil ? ", from a deleted connection" : ""
+                return "Saved query \(reader.words(query.name))\(folder)" + origin
                     + "\n  " + Self.text(of: query, for: writtenFor, reader)
             }
         })

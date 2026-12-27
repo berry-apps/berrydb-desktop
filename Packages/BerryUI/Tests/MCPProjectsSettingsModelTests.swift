@@ -113,6 +113,24 @@ struct MCPProjectsSettingsModelTests {
         #expect(audit.data == created)
     }
 
+    /// The app starts and stops listening on this notification.
+    @Test func savingAndDeletingAProjectIsAnnounced() throws {
+        let (store, _, _) = try makeStore()
+        let model = makeModel(store, KeyBox())
+        let count = Mutex(0)
+        let observer = NotificationCenter.default.addObserver(
+            forName: MCPProjectsSettingsModel.projectsChanged, object: model, queue: nil
+        ) { _ in count.withLock { $0 += 1 } }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var draft = model.draftForNewProject()
+        draft.name = "Billing"
+        #expect(model.save(draft))
+        #expect(count.withLock { $0 } == 1)
+        #expect(model.delete(id: draft.id))
+        #expect(count.withLock { $0 } == 2)
+    }
+
     @Test func aFailedAuditKeyWriteDoesNotFailThePane() throws {
         let (store, _, _) = try makeStore()
         let audit = AuditKeyBox()

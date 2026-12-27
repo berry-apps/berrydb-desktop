@@ -45,6 +45,14 @@ public protocol StatementBoundingConnection: DriverConnection {
     func boundEachStatement(by timeout: Duration) async -> Bool
 }
 
+/// A connection to a database that runs inside this process, where a value
+/// is made in the memory of the app. Found with `as? any ValueSizeLimiting`.
+public protocol ValueSizeLimiting: DriverConnection {
+    /// From now on a statement fails that makes or reads a text or a blob of
+    /// more than `bytes`, or a row that holds more.
+    func limitValues(toBytes bytes: Int) async
+}
+
 /// A connection that runs a statement under a read-only mode the server
 /// enforces, so a write the statement attempts fails at the server whatever
 /// its text looks like: a function with side effects, a user-defined

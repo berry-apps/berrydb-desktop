@@ -171,12 +171,13 @@ extension LicenseClientError: LocalizedError {
 /// Thin client for berrydb-backend's licensing + pricing endpoints. Networking
 /// is isolated here so the rest of the app depends only on the results.
 public struct LicenseClient: Sendable {
-    public let baseURL: URL
-    private let session: URLSession
+    /// Nil in a copy built without the service's address (`BerryService`).
+    public let baseURL: URL?
+    private let session: ServiceSession
 
-    public init(baseURL: URL, session: URLSession = .shared) {
+    public init(baseURL: URL?, session: URLSession = .shared) {
         self.baseURL = baseURL
-        self.session = session
+        self.session = ServiceSession(session)
     }
 
     public func activate(key: String, deviceHash: String, appVersion: String) async throws -> ActivationResponse {
@@ -280,8 +281,13 @@ public struct LicenseClient: Sendable {
         try await post("/v1/ai/topup/appstore", body: ["signed_transaction": signedTransaction], bearer: token)
     }
 
+    private func makeRequest(_ path: String) throws -> URLRequest {
+        guard let baseURL else { throw ServiceRequestError.noAddress }
+        return URLRequest(url: baseURL.appendingPathComponent(String(path.dropFirst())))
+    }
+
     private func get<T: Decodable>(_ path: String, bearer: String? = nil) async throws -> T {
-        var request = URLRequest(url: baseURL.appendingPathComponent(String(path.dropFirst())))
+        var request = try makeRequest(path)
         request.httpMethod = "GET"
         if let bearer {
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
@@ -290,7 +296,7 @@ public struct LicenseClient: Sendable {
     }
 
     private func post<T: Decodable>(_ path: String, body: [String: Any], bearer: String? = nil) async throws -> T {
-        var request = URLRequest(url: baseURL.appendingPathComponent(String(path.dropFirst())))
+        var request = try makeRequest(path)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let bearer {
@@ -304,6 +310,8 @@ public struct LicenseClient: Sendable {
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: request)
+        } catch let error as ServiceRequestError {
+            throw error
         } catch {
             throw LicenseClientError.transport
         }

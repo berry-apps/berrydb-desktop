@@ -18,6 +18,9 @@ public struct ServerTrust: Sendable {
     /// DER of every certificate in the profile's CA file, nil for the
     /// system roots.
     let anchors: [Data]?
+    /// The certificates the connection is held to; they then decide alone.
+    var known: [TrustedCertificate] = []
+    var takesAnyCertificate = false
 
     /// The check for a connection that dials `dialedHost`, or nil when the
     /// default evaluation already is that check. Throws when the CA file
@@ -27,6 +30,11 @@ public struct ServerTrust: Sendable {
     /// dialed 127.0.0.1 would be checked instead.
     public static func custom(for config: ConnectionConfig, dialedHost: String) throws -> ServerTrust? {
         guard config.tlsMode != .disable else { return nil }
+        if !config.trustedCertificates.isEmpty || config.takesAnyCertificate {
+            return ServerTrust(
+                serverName: config.tlsServerName ?? dialedHost, anchors: nil,
+                known: config.trustedCertificates, takesAnyCertificate: config.takesAnyCertificate)
+        }
         let caCertPath = config.tlsMode.verifiesCertificate ? config.caCertPath : nil
         guard config.throughSSHTunnel || caCertPath != nil || config.tlsMode == .verifyCA else { return nil }
         if config.throughSSHTunnel && config.tlsMode != .verifyCA && config.tlsServerName == nil {
@@ -45,6 +53,8 @@ public struct ServerTrust: Sendable {
     /// address (observed on macOS 27.2 with SecTrust and a certificate for
     /// IP address 10.0.0.5), so a tunnel's 127.0.0.1 plays no part.
     public func evaluate(_ trust: SecTrust) -> Bool {
+        if takesAnyCertificate { return true }
+        if !known.isEmpty { return known.accepts(trust, host: serverName) }
         guard SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, serverName as CFString?)) == errSecSuccess else {
             return false
         }
@@ -57,7 +67,7 @@ public struct ServerTrust: Sendable {
         return SecTrustEvaluateWithError(trust, nil)
     }
 
-    static func certificates(inPEMFile path: String) throws -> [Data] {
+    package static func certificates(inPEMFile path: String) throws -> [Data] {
         guard let pem = try? String(contentsOfFile: path, encoding: .utf8) else {
             throw DriverError.connectionFailed("Could not read the CA certificate file \(path)")
         }

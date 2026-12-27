@@ -44,6 +44,18 @@ struct SSHTrustedServersTests {
         #expect(hosts("nothing").isEmpty)
     }
 
+    /// What the person reads names the file.
+    @Test func aKeyThatCannotBeSavedIsReported() throws {
+        let store = store()
+        try Data([0xFF, 0xFE]).write(to: folder.appendingPathComponent("store"))
+        let error = DriverError.sshHostKeyUnknown(
+            host: "bastion.example.com", port: 22, keyType: "ED25519", fingerprint: Self.fingerprint, listed: nil)
+        let question = try #require(SSHHostKeyQuestion(error: error))
+        let failure = try #require(SSHTrust.trust(question, in: store))
+        #expect(failure.localizedDescription.contains(folder.path))
+        #expect(store.trustedServers().isEmpty)
+    }
+
     /// The file is followed when `ssh-keygen` replaces it, and never written.
     @Test func thePersonsFileIsReadAsItIsNow() throws {
         let file = folder.appendingPathComponent("known_hosts")

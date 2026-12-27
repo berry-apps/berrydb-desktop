@@ -48,6 +48,9 @@ public struct ImportSQLSheet: View {
     @State private var failureCount = 0
     @State private var errorMessage: String?
     @State private var progressMessage: String?
+    /// The import while its file is read for a command-line client, which
+    /// can take a while and has changed nothing. Cancel ends it then.
+    @State private var checking: RunningWorkList.Work?
     @State private var isFinished = false
     /// The client found on this machine for the session's database, if any.
     /// A sandboxed build cannot run the clients Homebrew installs, so it
@@ -132,8 +135,8 @@ public struct ImportSQLSheet: View {
             Divider()
             HStack {
                 Spacer()
-                Button(L("Cancel"), action: onDismiss)
-                    .disabled(isRunning)
+                Button(L("Cancel")) { if let checking { checking.stop() } else { onDismiss() } }
+                    .disabled(isRunning && checking == nil)
                 Button(isFinished ? L("Done") : L("Import"), action: isFinished ? onDismiss : startImport)
                     .buttonStyle(.borderedProminent)
                     .disabled(selectedFileURL == nil || isRunning)
@@ -209,7 +212,58 @@ public struct ImportSQLSheet: View {
                 bundle: bundle
             )
         }
-        return cappedCLIError(error.localizedDescription, bundle: bundle)
+        switch error as? ExternalToolError {
+        case .clientCommand(let command, let executable, let line):
+            let name = executable.binaryName
+            return String(
+                localized: "Line \(line): \(command) is a command of the program \(name), not SQL, and is not run from a file. Nothing was run. Remove the line, or run the file with \(name) in Terminal if you trust it.",
+                bundle: bundle
+            )
+        case .clientStatement(let statement, let executable, let line):
+            let name = executable.binaryName
+            let useCLI = String(format: String(localized: "Import with %@", bundle: bundle), name)
+            return String(
+                localized: "Line \(line): \(name) does not run \(statement) here. Nothing was run. Remove the line, or turn off \"\(useCLI)\" to import without the command-line client.",
+                bundle: bundle
+            )
+        case .unendedUse(let line):
+            return String(
+                localized: "Line \(line): this USE has no ; at its end, so mysql would read the next line as part of it. Nothing was run. Add the ; and start the import again.",
+                bundle: bundle
+            )
+        case .scriptChanged:
+            return String(
+                localized: "The file was changed while it was being checked. Nothing was run. Start the import again.",
+                bundle: bundle
+            )
+        case .psqlTooOld:
+            return String(
+                localized: "This psql cannot switch off its own commands. Nothing was run. Install version 18, 17.6, 16.10, 15.14, 14.19, 13.22 or a later one.",
+                bundle: bundle
+            )
+        case .tunnelRefused(let name, let isBundled, let output):
+            let useCLI = String(format: String(localized: "Import with %@", bundle: bundle), name)
+            let wayOut = String(
+                localized: "Turn off \"\(useCLI)\" to import without the command-line client.", bundle: bundle)
+            let message = tunnelRefusal(tool: name, isBundled: isBundled, wayOut: wayOut, bundle: bundle)
+            return output.isEmpty ? message : message + "\n" + cappedCLIError(output, bundle: bundle)
+        default:
+            return cappedCLIError(error.localizedDescription, bundle: bundle)
+        }
+    }
+
+    /// Why a tool could not use the tunnel, and what the person can do. Only a
+    /// tool of their own can be a script.
+    nonisolated static func tunnelRefusal(
+        tool name: String, isBundled: Bool, wayOut: String, bundle: Bundle
+    ) -> String {
+        let reason = String(
+            localized: "\(name) could not use the SSH tunnel: macOS did not show that \(name) itself made the connection, so BerryDB closed it.",
+            bundle: bundle
+        )
+        let script = String(
+            localized: "If \(name) is a script that starts another program, install the program itself.", bundle: bundle)
+        return (isBundled ? [reason, wayOut] : [reason, script, wayOut]).joined(separator: " ")
     }
 
     /// Why a client tool could not be handed the connection's password, in
@@ -461,9 +515,12 @@ public struct ImportSQLSheet: View {
         on session: Session,
         presenter: (any WritePrompter)? = QueryService.writePrompter,
         launcher: (any ExternalToolLauncher)? = nil,
+        onChecked: @MainActor @Sendable () -> Void = {},
         invocation: @Sendable (MySQLClientFlavor?, StatementDatabase) throws -> CLIInvocation
     ) async throws -> ExternalToolOutput {
-        let approved = try await ExternalToolGate.approve(client, on: session, presenter: presenter, launcher: launcher)
+        let approved = try await ExternalToolGate.approve(
+            client, on: session, presenter: presenter, launcher: launcher, onChecked: onChecked
+        )
         defer { approved.finish() }
         let built = try invocation(try await approved.mysqlClient(), approved.database)
         defer { built.removeTemporaryFiles() }
@@ -498,7 +555,8 @@ public struct ImportSQLSheet: View {
     /// client at `exeURL`, and throws what the client reported when the
     /// script failed. `options` are the sheet's as resolved for the
     /// session, so the flags the approval shows are the ones the client
-    /// gets.
+    /// gets. `onChecked` is called once the whole file has been read; the
+    /// import cannot be cancelled after that.
     nonisolated static func runCLIImport(
         fileURL: URL,
         into session: Session,
@@ -506,7 +564,8 @@ public struct ImportSQLSheet: View {
         exeURL: URL,
         options: ImportSQLOptions,
         presenter: (any WritePrompter)? = QueryService.writePrompter,
-        launcher: (any ExternalToolLauncher)? = nil
+        launcher: (any ExternalToolLauncher)? = nil,
+        onChecked: @MainActor @Sendable () -> Void = {}
     ) async throws {
         do {
             try BackupFileHeader.check(fileURL, for: session.config.driver)
@@ -516,14 +575,16 @@ public struct ImportSQLSheet: View {
         } catch let refusal as BackupFileError {
             throw refusal
         } catch {
-            // The question says that the file cannot be read, and the client
-            // reports why.
+            // Reading the whole file for the client's own commands reports
+            // why it cannot be read.
         }
         let scriptOptions = options.cliScriptOptions
         let plan = ExternalToolPlan(
             executable: executable, executableURL: exeURL, fileURL: fileURL, scriptOptions: scriptOptions
         )
-        let output = try await runApprovedClient(plan, on: session, presenter: presenter, launcher: launcher) { mysqlClient, database in
+        let output = try await runApprovedClient(
+            plan, on: session, presenter: presenter, launcher: launcher, onChecked: onChecked
+        ) { mysqlClient, database in
             try cliImport(
                 of: fileURL,
                 into: session,
@@ -563,14 +624,16 @@ public struct ImportSQLSheet: View {
         running.start(.runningImport(of: file, isUndone: importOptions.wrapInTransaction && session.undoesAll)) { work in
             if importOptions.useCLIIfAvailable, let (cliExe, exeURL) = cliClient,
                !BackupFileHeader.isUnsafeForClient(fileURL, of: session.config.driver) {
-                work.item = .runningClient(cliExe.binaryName, file: file)
-                await MainActor.run {
-                    progressMessage = String(format: L("Importing via %@…"), cliExe.binaryName)
-                }
+                checking = work
+                progressMessage = L("Checking the file…")
                 do {
                     try await Self.runCLIImport(
                         fileURL: fileURL, into: session, executable: cliExe, exeURL: exeURL, options: importOptions
-                    )
+                    ) {
+                        checking = nil
+                        work.item = .runningClient(cliExe.binaryName, file: file)
+                        progressMessage = String(format: L("Importing via %@…"), cliExe.binaryName)
+                    }
                     await MainActor.run {
                         executedCount = 1
                         progressMessage = nil
@@ -578,8 +641,15 @@ public struct ImportSQLSheet: View {
                         isFinished = true
                         onSuccess?()
                     }
+                } catch is CancellationError {
+                    // Thrown only before the question, also when Cancel was
+                    // pressed as the check ended.
+                    checking = nil
+                    progressMessage = nil
+                    isRunning = false
                 } catch {
                     await MainActor.run {
+                        checking = nil
                         failureCount = 1
                         errorMessage = Self.cliFailureMessage(error)
                         progressMessage = nil

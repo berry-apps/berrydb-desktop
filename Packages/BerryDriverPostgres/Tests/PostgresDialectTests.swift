@@ -108,18 +108,24 @@ struct PostgresDialectTests {
         #expect(dialect.stringLiteral("it's") == "'it''s'")
     }
 
-    /// With `standard_conforming_strings` on, the default since PostgreSQL
-    /// 9.1, a backslash in `'…'` is an ordinary character
-    /// (https://www.postgresql.org/docs/current/runtime-config-compatible.html#GUC-STANDARD-CONFORMING-STRINGS),
-    /// so only the quote is doubled, in a value and in a password.
-    @Test func stringLiteralDoublesQuotesOnly() {
+    /// A backslash is written in the one form that reads the same whatever
+    /// `standard_conforming_strings` says
+    /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS-ESCAPE),
+    /// in a value, a password, a pattern and binary data. Text without one
+    /// stays in the standard form.
+    @Test func aBackslashIsWrittenAsAnEscape() {
         let dialect: any SQLDialect = PostgresDriver.dialect
-        #expect(dialect.stringLiteral(#"C:\new\it's"#) == #"'C:\new\it''s'"#)
-        #expect(dialect.plainQuotedString(#"a\'b"#) == #"'a\''b'"#)
+        #expect(dialect.stringLiteral(#"C:\new\it's"#) == #"E'C:\\new\\it''s'"#)
+        #expect(dialect.stringLiteral("it's \u{0301}'\u{0301}") == "'it''s \u{0301}''\u{0301}'")
+        #expect(dialect.literal(.json(#"{"a": "x\ny"}"#)) == #"E'{"a": "x\\ny"}'"#)
+        #expect(dialect.plainQuotedString(#"a\'b"#) == #"E'a\\''b'"#)
+        #expect(dialect.likePattern(#"a\%"#, match: .prefix) == #"E'a\\!%%' ESCAPE '!'"#)
+        #expect(dialect.blobLiteral(Data([0x00, 0xFF])) == #"E'\\x00ff'"#)
+        #expect(dialect.blobLiteral(Data()) == #"E'\\x'"#)
         #expect(dialect.createUserSQL(username: "app", password: #"p\w'd"#, host: nil)
-            == #"CREATE ROLE "app" WITH LOGIN PASSWORD 'p\w''d'"#)
+            == #"CREATE ROLE "app" WITH LOGIN PASSWORD E'p\\w''d'"#)
         #expect(dialect.alterUserPasswordSQL(username: "app", password: #"p\w'd"#, host: nil)
-            == #"ALTER ROLE "app" WITH PASSWORD 'p\w''d'"#)
+            == #"ALTER ROLE "app" WITH PASSWORD E'p\\w''d'"#)
     }
 
     /// A `timestamptz` literal without an offset is read in the session's

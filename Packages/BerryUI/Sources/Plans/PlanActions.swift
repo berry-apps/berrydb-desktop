@@ -43,13 +43,18 @@ struct PlanActions: View {
         // to somebody else.
         if plan.reading != nil, buffer.rowCount > 0 {
             action(
-                L("Save Original…"), systemImage: "square.and.arrow.down",
-                help: leavesOutValues
-                    ? L("Save the plan of the server with “?” in place of values.")
-                    : L("Save the plan as the server sent it. It contains the values from the statement's conditions.")
+                L("Save Original…"), systemImage: "square.and.arrow.down", help: saveHelp
             ) { save() }
             Divider().frame(height: 14)
         }
+    }
+
+    private var saveHelp: String {
+        let content = leavesOutValues
+            ? L("Save the plan of the server with “?” in place of values.")
+            : L("Save the plan as the server sent it. It contains the values from the statement's conditions.")
+        guard buffer.planDocument == nil else { return content }
+        return content + " " + L("In the CSV file, text starting with =, +, - or @ gets a leading apostrophe, so that a spreadsheet does not run it as a formula.")
     }
 
     private func action(_ title: String, systemImage: String, help: String? = nil, _ perform: @escaping () -> Void) -> some View {
@@ -88,7 +93,7 @@ extension ResultBuffer {
     var originalPlan: (text: String, fileExtension: String) {
         // SQL Server's own tools open the file by this name.
         if let planDocument { return (planDocument, planDocument.first == "<" ? "sqlplan" : "json") }
-        return (ClipboardFormatter.csv(columns: columns, rows: rows, formulaProtection: false), "csv")
+        return (ClipboardFormatter.csv(columns: columns, rows: rows), "csv")
     }
 }
 

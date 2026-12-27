@@ -2097,6 +2097,51 @@ struct QueryToolExecutorTests {
         #expect(tool != "get_artifact" || decode(outcome)["payload"] as? String == "SELECT 'VALUE_1'")
     }
 
+    /// One store holds the saved queries of every connection. A conversation
+    /// reads those of its own, and an ID of another is answered as one that
+    /// does not exist.
+    @Test(arguments: ["get_artifact", "get_artifact_overview", "read_artifact_chunk"])
+    func anArtifactIsReadByItsOwnConnectionOnly(tool: String) async throws {
+        let store = try BerryStore(path: ":memory:")
+        let own = Artifact(profileID: UUID(), kind: .editorTab, title: "Own")
+        let other = Artifact(profileID: UUID(), kind: .editorTab, title: "Other")
+        for artifact in [own, other] {
+            try store.saveArtifact(artifact)
+            try store.appendArtifactVersion(
+                artifactID: artifact.id, payload: "SELECT 1", resultSnapshotJSON: #"{"columns":["x"],"rows":[["1"]]}"#
+            )
+        }
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(false), store: store, profileID: own.profileID,
+            host: FakeTabHost(tabID: "editor:unused", tabTitle: "One")
+        )
+        func answer(_ id: UUID) async -> String {
+            let args = ["artifact_id": id.uuidString, "chunk_index": "0"]
+            let outcome = await executor.execute(AIToolCall(id: "c", name: tool, args: args))
+            return "\(outcome)".replacingOccurrences(of: id.uuidString, with: "ID")
+        }
+        let unknown = await answer(UUID())
+        #expect(unknown.contains("found for id ID"))
+        #expect(await answer(other.id) == unknown)
+        #expect(await answer(own.id) != unknown)
+    }
+
+    /// A run in a tab linked to an artifact of another connection starts one
+    /// of its own.
+    @Test func aRunAddsNoVersionToAnotherConnectionsArtifact() async throws {
+        let store = try BerryStore(path: ":memory:"), profileID = UUID()
+        let other = Artifact(profileID: UUID(), kind: .editorTab, title: "Other")
+        try store.saveArtifact(other)
+        let host = FakeTabHost(tabID: "editor:linked", tabTitle: "One")
+        host.artifactID = other.id
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(true), store: store, profileID: profileID, host: host
+        )
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "run_sql", args: ["sql": "SELECT 1"]))
+        #expect(try store.artifactVersions(artifactID: other.id).isEmpty)
+        #expect(try store.artifacts(profileID: profileID).map(\.id.uuidString) == [decode(outcome)["artifact_id"] as? String])
+    }
+
     @Test func getArtifactOverviewReportsSingleChunkForAFlatResult() async throws {
         let store = try BerryStore(path: ":memory:")
         let profileID = UUID()
