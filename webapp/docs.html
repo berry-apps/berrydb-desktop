@@ -556,7 +556,7 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
               </div>
               <ul class="space-y-2 text-xs t-secondary leading-relaxed">
                 <li><strong>Apple Intelligence (macOS 26+):</strong> Runs locally on Apple Silicon Foundation Models — <strong>its turns send nothing to BerryDB's service</strong> or external model hosts.</li>
-                <li><strong>Cloud Mode:</strong> Sends your questions, the database type, table and column names, and up to 100 rows of each query the assistant runs over TLS to BerryDB's AI service. Table sample rows are sent only when <em>Allow sending sample rows</em> is on.</li>
+                <li><strong>Cloud Mode:</strong> Sends your questions, the database type, the names and definitions of tables, views and columns, what your open tabs show, recent queries, and up to 100 rows of each query the assistant runs over TLS to BerryDB's AI service. The <a href="privacy" class="underline">privacy policy</a> lists all of it. Table sample rows and the rows open in a tab are sent only when <em>Allow sending sample rows</em> is on.</li>
                 <li><strong>Switching Back to Cloud:</strong> When an on-device conversation switches to Cloud mode, its earlier messages go with the next question as context.</li>
               </ul>
             </div>
@@ -662,6 +662,11 @@ make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
                       <td class="py-3 px-4 font-mono font-semibold t-primary">berrydb_get_schema_changes</td>
                       <td class="py-3 px-4 font-mono"><span class="px-2 py-0.5 rounded badge-emerald">Cache</span></td>
                       <td class="py-3 px-4">Chronologically lists recorded schema diffs (tables and views added, modified, or removed, plus foreign-key changes) cursor-paged via <code class="font-mono">since</code> / <code class="font-mono">next_since</code>.</td>
+                    </tr>
+                    <tr>
+                      <td class="py-3 px-4 font-mono font-semibold t-primary">berrydb_get_er_diagram</td>
+                      <td class="py-3 px-4 font-mono"><span class="px-2 py-0.5 rounded badge-emerald">Cache</span></td>
+                      <td class="py-3 px-4">Draws one schema, a list of tables, or one table and its neighbors as <code class="font-mono">mermaid</code>, <code class="font-mono">dbml</code> or plain <code class="font-mono">text</code>. A scope too large for one answer is refused, never cut.</td>
                     </tr>
                     <tr style="background-color: var(--accent-soft);">
                       <td class="py-3 px-4 font-mono font-semibold t-accent">berrydb_execute_read_query</td>
@@ -1062,6 +1067,7 @@ args = ["--project", "Shop API"]</code></pre>
                   <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘Y</td><td class="py-2.5 px-4 t-primary font-medium">History</td><td class="py-2.5 px-4">Workspace</td></tr>
                   <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘B</td><td class="py-2.5 px-4 t-primary font-medium">Saved Queries</td><td class="py-2.5 px-4">Workspace</td></tr>
                   <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘J</td><td class="py-2.5 px-4 t-primary font-medium">Show / Hide the AI Assistant</td><td class="py-2.5 px-4">Workspace</td></tr>
+                  <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⇧⌘J</td><td class="py-2.5 px-4 t-primary font-medium">Ask About This Screen</td><td class="py-2.5 px-4">Plan, Insights, Graph Explorer, Time Machine, Processes</td></tr>
                   <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⇧⌘R</td><td class="py-2.5 px-4 t-primary font-medium">Refresh Schema</td><td class="py-2.5 px-4">Workspace</td></tr>
                   <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⇧⌘N</td><td class="py-2.5 px-4 t-primary font-medium">New Connection</td><td class="py-2.5 px-4">Global</td></tr>
                   <tr><td class="py-2.5 px-4 font-mono font-bold t-accent">⌘O</td><td class="py-2.5 px-4 t-primary font-medium">Open Database or SQL File</td><td class="py-2.5 px-4">Global</td></tr>

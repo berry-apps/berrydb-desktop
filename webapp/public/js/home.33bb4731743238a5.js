@@ -311,7 +311,7 @@ function toggleAiOnDevice() {
   } else {
     pill.className = 'px-2 py-0.5 rounded font-mono text-[10px] badge-accent cursor-pointer';
     pill.textContent = 'Cloud AI (Encrypted)';
-    note.textContent = "Transmits question, engine type, cached schema names, and up to 100 result rows per tool run.";
+    note.textContent = "Sends your question, the database type, your schema, what your open tabs show, recent queries, and up to 100 result rows per query.";
   }
 }
 
@@ -385,7 +385,7 @@ function setMcpTab(mode) {
   "active_tools": [
     "berrydb_status", "berrydb_list_connections", "berrydb_get_schema",
     "berrydb_search_schema", "berrydb_graph_query", "berrydb_get_graph_stats",
-    "berrydb_get_schema_changes"
+    "berrydb_get_schema_changes", "berrydb_get_er_diagram"
   ],
   "note": "Schema tools open BerryDB's local store read-only and never touch live databases."
 }`;
