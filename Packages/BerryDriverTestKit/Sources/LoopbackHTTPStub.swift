@@ -29,7 +29,8 @@ public final class LoopbackHTTPStub: @unchecked Sendable {
     }
 
     public let port: Int
-    private let listener: Int32
+    private let listening: any DispatchSourceRead
+    private let closed = DispatchGroup()
     private let reply: @Sendable (Request) -> Reply
     private let lock = NSLock()
     /// All protected by `lock`.
@@ -85,22 +86,42 @@ public final class LoopbackHTTPStub: @unchecked Sendable {
             close(listener)
             throw POSIXError(.EADDRNOTAVAIL)
         }
-        self.listener = listener
+        guard fcntl(listener, F_SETFL, O_NONBLOCK) == 0 else {
+            close(listener)
+            throw POSIXError(.EINVAL)
+        }
         port = Int(UInt16(bigEndian: address.sin_port))
-        Thread.detachNewThread { [self] in
-            while true {
-                let socket = accept(listener, nil, nil)
-                guard socket >= 0 else { return }
-                let number = lock.withLock { connections += 1; return connections }
-                Thread.detachNewThread { [self] in
-                    serve(socket, connection: number)
-                    close(socket)
-                }
+        listening = DispatchSource.makeReadSource(
+            fileDescriptor: listener, queue: DispatchQueue(label: "loopback-http-stub.accept")
+        )
+        listening.setEventHandler { [self] in
+            let socket = accept(listener, nil, nil)
+            guard socket >= 0 else { return }
+            // The accepted socket inherits O_NONBLOCK as well, and is read
+            // with blocking calls.
+            _ = fcntl(socket, F_SETFL, 0)
+            let number = lock.withLock { connections += 1; return connections }
+            Thread.detachNewThread { [self] in
+                serve(socket, connection: number)
+                close(socket)
             }
         }
+        // The cancel handler runs after the last event handler. Closed while
+        // the server could still accept, the descriptor went to the next
+        // server of another test, and this one answered its first request.
+        closed.enter()
+        listening.setCancelHandler { [closed] in
+            close(listener)
+            closed.leave()
+        }
+        listening.resume()
     }
 
-    public func stop() { close(listener) }
+    /// Returns once the port is closed.
+    public func stop() {
+        listening.cancel()
+        closed.wait()
+    }
 
     /// Returns once `count` requests to `path` have been read.
     public func waitForRequests(_ count: Int, to path: String) async throws {
