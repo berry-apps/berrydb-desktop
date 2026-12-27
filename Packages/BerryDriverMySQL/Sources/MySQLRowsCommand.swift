@@ -28,8 +28,9 @@ extension MySQLConnection {
     /// Sends `command` from the event loop, where the connection cannot end
     /// in between. `send` of MySQLNIO 1.10.0 looks whether it is open and then
     /// hands the command over: from another thread the end can come in
-    /// between, and the command is kept and never answered. Its repository has
-    /// no issue about it. Send it directly once MySQLNIO fails such a command.
+    /// between, and the command is kept and never answered:
+    /// https://github.com/vapor/mysql-nio/issues/141. Send it directly once
+    /// a release of MySQLNIO fixes that.
     private func run(_ command: MySQLRowsCommand) -> EventLoopFuture<Void> {
         eventLoop.flatSubmit { self.send(command, logger: self.logger) }
     }
