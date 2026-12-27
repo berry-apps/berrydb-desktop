@@ -1,5 +1,5 @@
 {
-  "originHash" : "5aa599d155b52197f4f6ab0d7cc707fb58154f29646dbd84bd5ae18eb2718045",
+  "originHash" : "df4ebb2b4e5c7fa68f22f7cd85d415773e42787779c5f4d0cd18445251a5a133",
   "pins" : [
     {
       "identity" : "eventsource",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/groue/GRDB.swift.git",
       "state" : {
-        "revision" : "b83108d10f42680d78f23fe4d4d80fc88dab3212",
-        "version" : "7.11.1"
+        "revision" : "ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d",
+        "version" : "7.12.1"
       }
     },
     {
@@ -32,8 +32,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/vapor/postgres-nio.git",
       "state" : {
-        "revision" : "f2188e05ba3546a76e61a5193c071b82c4d69a45",
-        "version" : "1.33.0"
+        "revision" : "c7320acff7ba4034d8eb7acac2daf200855996d3",
+        "version" : "1.33.3"
       }
     },
     {
@@ -157,8 +157,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-nio-ssl.git",
       "state" : {
-        "revision" : "d930168b86f46ca51a4bc09c5ca45c1833db8067",
-        "version" : "2.37.2"
+        "revision" : "9a4d939cb1e6870fcf16a0d447e243b0aaf9aa60",
+        "version" : "2.39.1"
       }
     },
     {
@@ -220,8 +220,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/valkey-io/valkey-swift.git",
       "state" : {
-        "revision" : "e93f72554e0961e056243dae0b204d5c7d843f49",
-        "version" : "1.4.0"
+        "revision" : "541f50f8cb89fe8e15dbb50331be45f60a1d2f98",
+        "version" : "1.6.0"
       }
     }
   ],
