@@ -19,6 +19,7 @@ stand_in() {
 #!/bin/bash
 echo "\$*" >> "$TMP/swift.calls"
 if [ "$1 \$4" = 'windows BerryUITests\.WindowFitTests' ]; then /bin/sleep 5; exit 0; fi
+[ "$1 \$4" = 'windows BerryCoreTests\.' ] && /bin/sleep 1.5
 if [ "\$2" = "--skip-build" ]; then echo "later suite: \$4"; [ "$1" = crash ] && exit 1; [ "$1 \$4" = 'later BerryCoreTests\.' ] && exit 4; exit 0; fi
 # swift test prints the signal line right after the last output, without a
 # line break of its own, and exits 1.
@@ -176,7 +177,7 @@ else
 fi
 
 # The tests of whole windows print nothing for longer than the limit of the
-# other calls.
+# other calls, and the call after them may take its time to print.
 stand_in windows
 run; status=$?
 if [ "$status" -eq 0 ] && grep -q "later suite: BerryMCPStdioTests" "$TMP/test-output.log" && ! grep -q "No test output" "$TMP/stdout"; then

@@ -22,13 +22,26 @@ updates:
     # release is more likely to have been withdrawn upstream first.
     cooldown:
       default-days: 7
+    # Package.swift says why swift-crypto stays at its version. With the
+    # update types named, a security update is still proposed.
+    ignore:
+      - dependency-name: "github.com/apple/swift-crypto"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
     commit-message:
       prefix: "build(deps)"
+    # A major version gets a pull request of its own, so that it does not hold
+    # back the others.
     groups:
       swift-packages:
         applies-to: version-updates
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
 
   # "/" covers .github/workflows only; the actions this repository keeps for
   # itself are named beside it.
