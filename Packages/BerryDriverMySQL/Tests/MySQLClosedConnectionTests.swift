@@ -104,10 +104,15 @@ struct MySQLClosedConnectionTests {
     /// reaches the event loop right after the end.
     @Test func aStatementGivenAsTheConnectionEndsIsAnswered() async throws {
         let stub = try await MySQLStatementStubServer()
-        let connection = try await MySQLConnection.connect(
-            to: .init(ipAddress: "127.0.0.1", port: stub.port), username: "berry", database: "berry",
-            password: "secret", tlsConfiguration: nil, on: MultiThreadedEventLoopGroup.singleton.next()
-        ).get()
+        let address = try SocketAddress(ipAddress: "127.0.0.1", port: stub.port)
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        // From another thread the connect can miss the server's greeting and
+        // never end; `MySQLDriverConnection.makeRawConnection` says how.
+        let connection = try await loop.flatSubmit {
+            MySQLConnection.connect(
+                to: address, username: "berry", database: "berry",
+                password: "secret", tlsConfiguration: nil, on: loop)
+        }.get()
         let answer = Self.statement(givenAsItEnds: connection)
         let error = await #expect(throws: (any Error).self) { try await within { _ = try await answer.get() } }
         try await stub.stop()
