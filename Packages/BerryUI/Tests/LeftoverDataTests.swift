@@ -20,19 +20,24 @@ struct LeftoverDataTests {
         let workspace = try WorkspaceViewModel(storePath: file.path)
         let store = try #require(workspace.store)
         try store.save(shop)
-        for id in [shop.id, gone, nil] { try record("SELECT 1", for: id, in: store) }
+        // `QueryService.historySink` is process-wide, so a statement of a test
+        // that runs beside this one can end up in this store, also under a
+        // connection that the store does not have.
+        let sql = "SELECT '\(gone)'"
+        for id in [shop.id, gone, nil] { try record(sql, for: id, in: store) }
 
         let leftover = LeftoverData(), url = URL(fileURLWithPath: file.path)
         await leftover.find { url }
-        #expect(leftover.rows?.connections == [gone])
-        #expect(leftover.rows?.contents.statements == 1)
+        let found = try #require(leftover.rows)
+        #expect(found.connections.contains(gone) && !found.connections.contains(shop.id))
+        #expect(found.contents.statements >= 1)
         #expect(try store.contents(ofConnection: gone).statements == 1)
 
         await leftover.delete()
         #expect(leftover.rows == nil && leftover.failure == nil && !leftover.isDeleting)
         #expect(try store.contents(ofConnection: gone).statements == 0)
         #expect(try store.contents(ofConnection: shop.id).statements == 1)
-        #expect(try store.history(for: .all).count == 2)
+        #expect(try store.history(for: .all, search: sql).count == 2)
     }
 
     @Test func aStoreThatIsNotThereIsNotMade() async {

@@ -566,7 +566,12 @@ struct DatabaseWindowTests {
                     durationMS: 1, status: "success", databaseName: database
                 ))
             }
-            func kept() throws -> [String] { try fixture.store.history(for: .all).map(\.sql) }
+            // `QueryService.historySink` is process-wide, so a statement of a
+            // test that runs beside this one can end up in this store.
+            func kept() throws -> [String] {
+                try fixture.store.history(for: .all)
+                    .filter { $0.profileID == fixture.profile.id || $0.profileID == elsewhere.id }.map(\.sql)
+            }
 
             #expect(other.historyClearing.question.contains("“archive”"))
             #expect(other.historyClearing.detail(isSearching: false).contains("not recorded are kept"))
