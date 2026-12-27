@@ -11,7 +11,7 @@ public struct AIToolCall: Equatable, Sendable, Identifiable {
     /// Opaque one-shot dispatch grant minted by the backend. It is control
     /// state only and must never enter logs, chat, embeddings, or search.
     public let dispatchNonce: String?
-    /// Shallow scalar arguments, stringified (e.g. run_sql → ["sql": "..."]).
+    /// See `text(of:)`, e.g. run_sql → ["sql": "..."].
     public let args: [String: String]
     public let registryVersion: String?
     public let toolVersion: String?
@@ -42,6 +42,17 @@ public struct AIToolCall: Equatable, Sendable, Identifiable {
         self.risk = risk
         self.approval = approval
         self.capabilitySetDigest = capabilitySetDigest
+    }
+
+    /// An argument as `args` holds it: a text as it is, everything else as
+    /// JSON. The executors compare a flag with "true", and an MCP server gets
+    /// its lists and objects back from this.
+    static func text(of value: Any) -> String {
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { return number.stringValue }
+        let options: JSONSerialization.WritingOptions = [.fragmentsAllowed, .withoutEscapingSlashes, .sortedKeys]
+        let json = try? JSONSerialization.data(withJSONObject: value, options: options)
+        return json.map { String(decoding: $0, as: UTF8.self) } ?? "\(value)"
     }
 }
 
@@ -455,7 +466,7 @@ public enum AIEvent: Equatable, Sendable {
                 guard !key.isEmpty, key.utf8.count <= 128 else {
                     return invalid
                 }
-                args[key] = stringify(value)
+                args[key] = AIToolCall.text(of: value)
             }
             return .toolCall(AIToolCall(
                 id: id,
@@ -918,13 +929,5 @@ public enum AIEvent: Equatable, Sendable {
 
     private static func isJSONBoolean(_ value: Any) -> Bool {
         CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID()
-    }
-
-    private static func stringify(_ value: Any) -> String {
-        switch value {
-        case let s as String: s
-        case let n as NSNumber: n.stringValue
-        default: "\(value)"
-        }
     }
 }

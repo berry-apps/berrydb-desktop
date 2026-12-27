@@ -708,10 +708,10 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// convention (see `execute`'s dispatch) — matches the pre-Task-6.1
     /// `tables` parsing exactly.
     private static func parseTableFilter(_ filter: String?) -> Set<String> {
-        Set((filter ?? "")
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-            .filter { !$0.isEmpty })
+        let filter = filter ?? ""
+        // The assistant sends a list; names separated by commas are read too.
+        let names = (try? JSONDecoder().decode([String].self, from: Data(filter.utf8))) ?? filter.components(separatedBy: ",")
+        return Set(names.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty })
     }
 
     public static func parseTableRef(_ input: String, in objects: [SchemaObject]) -> Result<TableRef, String> {

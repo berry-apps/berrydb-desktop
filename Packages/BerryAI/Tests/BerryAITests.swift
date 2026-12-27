@@ -226,6 +226,19 @@ private func normalizedMockInteractionEvent(
     )))
 }
 
+/// The executors compare a flag with "true", and read a list as JSON.
+@Test func argumentsThatAreNoTextAreDecodedAsJSON() throws {
+    let data = Data(#"{"call_id":"c1","dispatch_nonce":"AbCdEf0123456789AbCdEf0123456789","capability_set_digest":"digest","name":"get_schema","args":{"mode":"ddl","tables":["orders","đơn hàng"],"analyze":true,"nullable":false,"limit":100,"path":{"a/b":1.5}},"registry_version":"r1","tool_version":"1.0.0","schema_version":"1","risk":"read","approval":"never","thread_id":"thread-a"}"#.utf8)
+    guard case let .toolCall(call) = AIEvent.decode(event: "tool.call", data: data) else {
+        Issue.record("not a tool call")
+        return
+    }
+    #expect(call.args == [
+        "mode": "ddl", "tables": #"["orders","đơn hàng"]"#, "analyze": "true", "nullable": "false", "limit": "100",
+        "path": #"{"a/b":1.5}"#,
+    ])
+}
+
 @Test func rejectsToolCallWithoutOneShotDispatchBinding() {
     let missingNonce = Data(
         #"{"call_id":"c1","name":"run_sql","capability_set_digest":"digest","args":{}}"#.utf8

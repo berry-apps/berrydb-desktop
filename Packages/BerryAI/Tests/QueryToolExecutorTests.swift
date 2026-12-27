@@ -347,7 +347,7 @@ struct QueryToolExecutorTests {
         try await drain("CREATE TABLE a_wide (\n\(columns.joined(separator: ",\n"))\n)", on: session)
         let executor = makeExecutor(session: session, gate: ScriptedGate(false))
         let outcome = await executor.execute(
-            AIToolCall(id: "c", name: "get_schema", args: ["mode": "ddl", "tables": "a_wide,t"])
+            AIToolCall(id: "c", name: "get_schema", args: ["mode": "ddl", "tables": #"["a_wide","t"]"#])
         )
         let payload = decode(outcome)
         let entry = try #require((payload["objects"] as? [[String: Any]])?.first)
