@@ -99,6 +99,42 @@
       "expires": "2027-01-31"
     },
     {
+      "id": "GHSA-rch3-xxjq-365j",
+      "pin": "apple/swift-crypto@4.5.1",
+      "reason": "The advisory concerns X25519 key agreement in swift-crypto's BoringSSL code, on other platforms than Apple's. The swift-crypto 4.5.1 manifest defines CRYPTO_IN_SWIFTPM_FORCE_BUILD_API for Linux, Android, Windows, WASI and OpenBSD (and FreeBSD) only, so on macOS its Curve25519 is CryptoKit's. The one caller of sharedSecretFromKeyAgreement for X25519 in the pinned packages and the app is the SSH key exchange of the pinned swift-nio-ssh, and it checks the result itself: generatedSharedSecret in Sources/NIOSSH/Key Exchange/ECDHCompatibleKey.swift throws weakSharedSecret when every byte is zero. The advisory names 5.1.2 as the fix. Package.swift says why the pin stays at 4.5.1.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-jwv7-rv4f-rff2",
+      "pin": "apple/swift-crypto@4.5.1",
+      "reason": "The advisory concerns P384._VOPRF in CryptoExtras (blind, finalize and evaluate). No Swift source of the app, its helpers or the packages in Package.resolved names _VOPRF, except swift-crypto's own definition, tests and benchmark. The advisory names 5.0.3 as the fix. Package.swift says why the pin stays at 4.5.1.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-c24m-vphm-p22w",
+      "pin": "apple/swift-crypto@4.5.1",
+      "reason": "The advisory concerns the maxMemory argument of KDF.Scrypt.deriveKey in CryptoExtras. No Swift source of the app, its helpers or the packages in Package.resolved calls KDF.Scrypt, except swift-crypto's own tests. The advisory names 5.1.2 as the fix. Package.swift says why the pin stays at 4.5.1.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-9m44-rr2w-ppp7",
+      "pin": "apple/swift-crypto@4.5.1",
+      "reason": "Fixed in 4.3.1, whose tag is an ancestor of the 4.5.1 tag. In the 4.5.1 source, decapsulate in Sources/Crypto/KEM/BoringSSL/XWing_boring.swift throws incorrectParameterSize for a ciphertext of another length. The advisory states the range as \"4.0.0 - 4.3.0\", which cannot be read, and its reviewed record names the package by another name.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-f9ww-2gg7-g965",
+      "pin": "apple/swift-nio@2.106.1",
+      "reason": "Fixed in 2.106.0 by commit 415d7479, an ancestor of the 2.106.1 tag. In the 2.106.1 source, readInteger in Sources/NIOCore/ByteBuffer-quicBinaryEncodingStrategy.swift converts with IntegerType(exactly:) and returns nil for a value that does not fit. The advisory states the range as \">= 2.74.0\", without an upper end.",
+      "expires": "2027-03-31"
+    },
+    {
+      "id": "GHSA-jxv2-8c92-h44j",
+      "pin": "apple/swift-nio@2.106.1",
+      "reason": "Fixed in 2.106.0 by commit 374fc5a5, an ancestor of the 2.106.1 tag. In the 2.106.1 source, both server upgrade handlers in Sources/NIOHTTP1 (HTTPServerUpgradeHandler.swift and NIOTypedHTTPServerUpgraderStateMachine.swift) take the protocols from upgradeProtocols() in HTTPTypes.swift, which needs \"upgrade\" in the Connection header. The advisory states the range as \">= 2.0.0\", without an upper end.",
+      "expires": "2027-03-31"
+    },
+    {
       "id": "GHSA-9556-94c5-c3j8",
       "pin": "apple/swift-nio-ssl@2.37.2",
       "reason": "The advisory concerns Linux only, and states the range as \"2.0.0<=2.4.0\", which cannot be read. Its fix, 2.4.1, is an ancestor of the 2.37.2 tag (GitHub's comparison 2.4.1...2.37.2 answers ahead by 329 commits, behind by none)."

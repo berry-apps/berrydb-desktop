@@ -14,6 +14,10 @@
 #                          "<sha256>  <file>" line per version, as shasum
 #                          prints it. A download with another digest is
 #                          deleted and the script fails.
+#   freetds-routing.patch  this project's one change to FreeTDS, applied to
+#                          the verified source. Its header says why it is
+#                          there and when it goes. The script fails where it
+#                          does not apply exactly.
 # Every pin is validated before anything is downloaded.
 #
 # The build:
@@ -48,6 +52,7 @@
 #   - libsybdb exports _dbopen, which the app imports and FreeTDS compiles only
 #     with --enable-sybase-compat (src/dblib/Makefile.am), and imports
 #     gss_init_sec_context, which it does only when Kerberos is enabled;
+#   - libsybdb exports _tds_refuses_routing, which freetds-routing.patch adds;
 #   - the version strings equal the pins, read as
 #     scripts/check-bundled-library-versions.sh and scripts/check-size.sh read
 #     them from the bundle.
@@ -63,8 +68,8 @@
 # make, which splits words on spaces.
 #
 # --ensure uses .build-native-libs/<key> in the repository, where <key> is a
-# digest of this script and of every pinned version and SHA-256, so another
-# pin is another prefix. After its checks a build writes the SHA-256 of each
+# digest of this script, of the patch and of every pinned version and SHA-256,
+# so another pin is another prefix. After its checks a build writes the SHA-256 of each
 # library to <prefix>/libraries.sha256. A prefix is used again only while the
 # libraries match that list, and scripts/check-embed-source.sh compares each
 # one with it again when it is copied into the app. The key leaves out the
@@ -83,6 +88,7 @@ MIN_MACOS=15.0
 AVAILABILITY_FLAG=-Werror=unguarded-availability-new
 OPENSSLDIR=/var/empty/berrydb-openssl
 FREETDS_SYSCONFDIR=/var/empty/berrydb-freetds
+FREETDS_PATCH=deploy/freetds-routing.patch
 CLEAN_PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -126,6 +132,7 @@ resolve() {
 
 check_pins() {
     for lib in $LIBS; do resolve "$lib"; done
+    [ -s "$ROOT/$FREETDS_PATCH" ] || fail "$FREETDS_PATCH is missing or empty"
 }
 
 pinned_version() { resolve "$1"; echo "$R_VERSION"; }
@@ -270,6 +277,8 @@ check_prefix() {
         || problem "lib/$sybdb does not export _dbopen; FreeTDS was configured without --enable-sybase-compat"
     nm -u "$prefix/lib/$sybdb" | grep -x '_gss_init_sec_context' >/dev/null \
         || problem "lib/$sybdb does not import gss_init_sec_context; FreeTDS was built without Kerberos (ENABLE_KRB5)"
+    nm -gU "$prefix/lib/$sybdb" | awk '$NF == "_tds_refuses_routing" { found = 1 } END { exit !found }' \
+        || problem "lib/$sybdb does not export _tds_refuses_routing; FreeTDS was built without $FREETDS_PATCH"
     # With HAVE_ICONV, FreeTDS's tds_sys_iconv_open is a macro for iconv_open
     # (include/freetds/tds/iconv.h); without it, src/replacements/iconv.c
     # defines its own and logs "Using trivial iconv" on first use.
@@ -341,6 +350,11 @@ build() {
         resolve "$lib"
         tar -xf "$WORK/tarballs/$R_TARBALL" -C "$WORK/src"
     done
+    # Before the first compile, so that a patch which no longer fits fails at
+    # once. -F 0 takes no hunk whose surrounding lines differ, and -N none
+    # that is in the source already.
+    cd "$(source_dir freetds)"
+    run_logged freetds-patch.log /usr/bin/patch -p1 -F 0 -N -i "$ROOT/$FREETDS_PATCH"
 
     # OpenSSL. /usr/bin/perl, not a Homebrew perl, runs Configure; the flags
     # go to Configure as arguments because a CFLAGS variable would replace the
@@ -447,7 +461,7 @@ build() {
 
 prefix_key() {
     {
-        cat "$ROOT/scripts/build-native-libs.sh"
+        cat "$ROOT/scripts/build-native-libs.sh" "$ROOT/$FREETDS_PATCH"
         for lib in $LIBS; do
             resolve "$lib"
             echo "$R_TARBALL $R_DIGEST"

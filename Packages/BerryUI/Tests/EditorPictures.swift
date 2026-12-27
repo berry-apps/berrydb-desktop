@@ -82,6 +82,21 @@ struct EditorPictures {
         }
     }
 
+    @Test func theNoticesOfEncryptedTexts() async throws {
+        let tabs = [UnopenedTexts.Tab(id: UUID(), title: "SQL 1"), UnopenedTexts.Tab(id: UUID(), title: "Create the reporting role")]
+        try await UnsavedWorkFixture.with { fixture in
+            for isFinal in [false, true] {
+                fixture.workspace.unopenedTexts = UnopenedTexts(tabs: tabs, isFinal: isFinal)
+                for width in [720.0, 340.0] {
+                    try await ViewSnapshot.write(
+                        "unopened-texts-\(isFinal ? "final" : "locked")-\(Int(width))", size: CGSize(width: width, height: 130),
+                        UnopenedTextsNotice(viewModel: fixture.workspace)
+                    )
+                }
+            }
+        }
+    }
+
     @Test func theNoticeOfFormat() async throws {
         for width in [720.0, 340.0] {
             let notice = FormatRefusalNotice(notice: FormatNotice(reason: .routine, othersFormatted: true), driver: .mysql) {}

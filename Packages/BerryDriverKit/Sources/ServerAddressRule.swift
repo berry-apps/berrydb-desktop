@@ -18,6 +18,42 @@ public enum ServerAddressRule {
         }
     }
 
+    /// `text`, a host as it was saved, with a mark in place of what can be a
+    /// password. One that `allows` takes stays as it is. With an `@` in it
+    /// everything from the first colon behind the scheme to the last `@` goes,
+    /// because a password can hold any other character too.
+    public static func withoutPassword(_ text: String) -> String {
+        guard !allows(text) else { return text }
+        // The word is looked for ahead and the name is then taken whole, once
+        // each, so the time grows with the length of the text alone.
+        var shown = text.replacingOccurrences(
+            of: "([?&;](?=[^=?&;]*?(?:pass|pwd|secret|token|jwt|key))[^=?&;]*+=)[^&;]+", with: "$1\(passwordMark)",
+            options: [.regularExpression, .caseInsensitive])
+        guard let at = shown.lastIndex(of: "@") else { return shown }
+        // Text before a scheme can be a user name, as in `ann@postgres://…`,
+        // or the words of a name. A colon in the words has white space behind
+        // it: `x://` behind any other colon can be part of a password.
+        let words = "(?:[^:]*(?::(?=\\s)[^:]*)*\\s)?"
+        let scheme = shown.range(
+            of: "^\(words)(?:[^\\s@/:]+@)?(?:jdbc:)?[a-z][a-z0-9+.-]*://", options: [.regularExpression, .caseInsensitive])
+        let start = scheme.map(\.upperBound).flatMap { $0 <= at ? $0 : nil } ?? shown.startIndex
+        guard let colon = shown[start..<at].firstIndex(of: ":") else { return shown }
+        let password = shown.index(after: colon)..<at
+        if !password.isEmpty { shown.replaceSubrange(password, with: passwordMark) }
+        return shown
+    }
+
+    /// `name`, the name of a connection, with a mark in place of what can be a
+    /// password. Without a URL in it that is what stands between a colon and an
+    /// `@` in one word, as in `ann:password@db.example`; other words stay.
+    public static func nameWithoutPassword(_ name: String) -> String {
+        guard !name.contains("://") else { return withoutPassword(name) }
+        return name.replacingOccurrences(
+            of: "(?<!\\S)([^\\s:]*:)\\S+(@[^\\s@]+)", with: "$1\(passwordMark)$2", options: .regularExpression)
+    }
+
+    private static let passwordMark = "••••••"
+
     /// Does not repeat what was written, which can hold a password.
     public static var refusal: String {
         String(

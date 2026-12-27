@@ -5,6 +5,9 @@
     "swift-nio-ssh": {
       "resolved": "swift-nio-ssh"
     },
+    "mysql-nio": {
+      "resolved": "mysql-nio"
+    },
     "sparkle": {
       "resolved": "sparkle"
     },
@@ -45,6 +48,12 @@
       "pin": "swift-nio-ssh",
       "tag_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
       "why": "SSH transport of the in-process tunnel engine. Its advisory GHSA-998x-vgvp-xwpc never reached the global GitHub Advisory Database."
+    },
+    {
+      "repo": "vapor/mysql-nio",
+      "pin": "mysql-nio",
+      "tag_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$",
+      "why": "MySQL and MariaDB protocol."
     },
     {
       "repo": "sparkle-project/Sparkle",

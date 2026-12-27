@@ -84,6 +84,15 @@ struct KeyServerTests {
         #expect(figures(info(), .init())["Hit rate"]?.hasPrefix("—") == true)
     }
 
+    @Test func aFigureOutOfRangeIsLeftOut() {
+        #expect(figures(info(["uptime_in_seconds": "nan", "used_memory": "inf"]))["Running for"] == nil)
+        let large = figures(info(["uptime_in_seconds": "1e300", "used_memory": "1e300", "connected_slaves": "1e300"]))
+        #expect(large["Version"] == "Valkey 9.2.2" && large["Role"] == "Primary")
+        #expect(large["Running for"] == nil && large["Memory"] == nil)
+        #expect(figures(info(["maxmemory": "1e300"]))["Memory"]?.contains("|") == false)
+        #expect(KeyServerFigure.time(Double(Int.max)) == nil)
+    }
+
     @Test func ratesAreOfTheTimeBetweenTwoReadings() throws {
         let start = Date(timeIntervalSince1970: 0)
         let first = KeyServerReading(info(), readAt: start)

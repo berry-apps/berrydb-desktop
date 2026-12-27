@@ -367,6 +367,7 @@ struct DynamoDBQueryTabTests {
         #expect(DynamoDBQueryText.mostUnits(limit: 1, isConsistent: true) == 100)
         #expect(DynamoDBQueryText.mostUnits(limit: 2, isConsistent: false) == 100)
         #expect(DynamoDBQueryText.units(forReading: 1, isConsistent: false) == 1)
+        #expect(DynamoDBQueryText.units(forReading: .max, isConsistent: true) == 1 << 51)
     }
 
     @Test func everyComposedTextIsTranslated() throws {

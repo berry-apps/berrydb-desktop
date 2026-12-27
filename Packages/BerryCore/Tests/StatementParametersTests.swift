@@ -200,6 +200,7 @@ struct StatementParametersTests {
         let scalars = bound.sql.unicodeScalars.count - "missing".count + 1
         #expect(bound.place(.scalar(scalars)) == .scalar(sql.unicodeScalars.count - "missing".count + 1))
         #expect(bound.place(.rest("missing", line: 1)) == .utf8(offset(of: "missing", in: sql)))
+        for outside in [-1, bound.sql.utf8.count + 1, .max] { #expect(bound.place(.utf8(outside)) == .utf8(outside)) }
     }
 
     @Test func theValuesAreLeftOutOfAMessage() throws {

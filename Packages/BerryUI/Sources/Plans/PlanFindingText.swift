@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import Foundation
 
 /// A finding in words: the step it is about, what was seen there with the
@@ -76,7 +77,7 @@ struct PlanFindingText: Equatable {
 
     private static func observation(_ spill: PlanFinding.Spill, _ text: PlanSummaryText.Lookup) -> String {
         func size(_ kilobytes: Double) -> String {
-            ByteCountFormatter.string(fromByteCount: Int64(kilobytes) * 1_024, countStyle: .memory)
+            ByteCountFormatter.string(fromByteCount: Int64(wholePartOf: kilobytes * 1_024) ?? .max, countStyle: .memory)
         }
         switch spill {
         case .sort(let kilobytes?): return text("Did not fit in memory and sorted \(size(kilobytes)) on disk.")

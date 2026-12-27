@@ -200,8 +200,12 @@ struct MCPLiveReadServiceTests {
     }
 
     /// 18 is SQLITE_TOOBIG (https://www.sqlite.org/rescode.html#toobig).
-    @Test func aRowThatIsTooLargeNamesTheWayOn() async throws {
-        let failing = ScriptedReadConnection(events: [], ending: .fail(.queryFailed(message: "string or blob too big", code: 18)))
+    @Test(arguments: [
+        DriverError.queryFailed(message: "string or blob too big", code: 18),
+        .rowTooLong(limit: MCPConnectionFactories.largestValue),
+    ])
+    func aRowThatIsTooLargeNamesTheWayOn(refusal: DriverError) async throws {
+        let failing = ScriptedReadConnection(events: [], ending: .fail(refusal))
         let error = await Harness(connection: failing).failure("SELECT * FROM files")
         #expect(error == .rowTooLarge)
         let text = error?.description ?? ""

@@ -260,20 +260,23 @@ package struct CatalogToken: Sendable {
         guard kind == .quotedName || kind == .string, let open = source.first, source.count >= 2 else { return text }
         let close: Character = open == "[" ? "]" : open
         let inner = String(source.dropFirst().dropLast())
-        return inner.replacingOccurrences(of: "\(close)\(close)", with: String(close))
+        return inner.replacingOccurrences(of: "\(close)\(close)", with: String(close), options: .literal)
     }
 
     /// `readsBackslashes` is for text of MySQL and MariaDB, where a backslash
-    /// in a string belongs to the character behind it.
+    /// in a string belongs to the character behind it. A quote counts by its
+    /// first scalar: with a combining mark behind it, it is another
+    /// `Character` and still a quote for the server.
     package static func all(in sql: String, readsBackslashes: Bool = false) -> [CatalogToken] {
         var tokens: [CatalogToken] = []
         var index = sql.startIndex
-        func end(after open: String.Index, closing close: Character) -> String.Index {
+        func end(after open: String.Index, closing close: Unicode.Scalar) -> String.Index {
             var index = sql.index(after: open)
             while index < sql.endIndex {
                 let next = sql.index(after: index)
-                if sql[index] == close {
-                    guard next < sql.endIndex, sql[next] == close else { return next }
+                let scalars = sql[index].unicodeScalars
+                if scalars.first == close {
+                    guard scalars.count == 1, next < sql.endIndex, sql.unicodeScalars[next] == close else { return next }
                     index = sql.index(after: next)
                 } else if readsBackslashes, close == "'", sql[index] == "\\", next < sql.endIndex {
                     index = sql.index(after: next)
@@ -293,7 +296,8 @@ package struct CatalogToken: Sendable {
                 index = stop
                 continue
             case "'": (kind, stop) = (.string, end(after: index, closing: "'"))
-            case "\"", "`": (kind, stop) = (.quotedName, end(after: index, closing: character))
+            case "\"": (kind, stop) = (.quotedName, end(after: index, closing: "\""))
+            case "`": (kind, stop) = (.quotedName, end(after: index, closing: "`"))
             case "[": (kind, stop) = (.quotedName, end(after: index, closing: "]"))
             case "-" where rest.hasPrefix("--"):
                 (kind, stop) = (.comment, rest.firstIndex(where: \.isNewline) ?? sql.endIndex)

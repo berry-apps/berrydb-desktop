@@ -79,7 +79,7 @@ extension ConnectionProfile {
             lines.append(shownServer)
             add(L("File path"), shownFile(.file))
             add(L("Username"), username)
-            for host in (mongoAdditionalHosts ?? "").split(separator: ",") { add("+", String(host)) }
+            for host in (mongoAdditionalHosts ?? "").split(separator: ",") { add("+", ServerAddressRule.withoutPassword(String(host))) }
             add("replicaSet", mongoReplicaSet)
             add("authSource", mongoAuthDatabase)
             add("authMechanism", mongoAuthMechanism)
@@ -92,13 +92,13 @@ extension ConnectionProfile {
         add("TLS key", shownFile(.clientKey))
         if sshEnabled {
             for host in sshJumpHosts {
-                add("SSH", "\(host.host):\(host.port) (\(host.username))")
+                add("SSH", "\(ServerAddressRule.withoutPassword(host.host)):\(host.port) (\(host.username))")
                 add("SSH key", shownFile(.jumpHostKey(host.id)))
                 add("SSH key", host.agentKey)
                 add("SSH certificate", shownFile(.jumpHostCertificate(host.id)))
             }
             let user = sshUsername.map { " (\($0))" } ?? ""
-            let server = sshHost ?? sshConfigHost ?? ""
+            let server = sshHost.map(ServerAddressRule.withoutPassword) ?? sshConfigHost ?? ""
             let serverPort = sshPort.map { ":\($0)" } ?? ""
             add("SSH", "\(server)\(serverPort)\(user)")
             if sshHost != nil { add("SSH config", sshConfigHost) }
@@ -157,7 +157,7 @@ extension ConnectionProfile {
     private var shownServer: String {
         let shownPort = port.map { ":\($0)" } ?? ""
         let shownDatabase = database.map { "/\($0)" } ?? ""
-        return "\(driverID)://\(host ?? "")\(shownPort)\(shownDatabase)"
+        return "\(driverID)://\(shownHost ?? "")\(shownPort)\(shownDatabase)"
     }
 }
 
@@ -219,6 +219,10 @@ extension WorkspaceViewModel {
         switch await check(profile) {
         case .passed(let saved, let unconfirmed):
             if unconfirmed != nil { reloadProfiles() }
+            // The saved passwords are used again. The person agreed to the
+            // server while none was, by a way that nothing could check.
+            if connectsWithoutSecrets?.id == saved.id { connectsWithoutSecrets = nil }
+            if serverAnswers[saved.id]?.isWithoutSecrets == true { serverAnswers[saved.id] = nil }
             return CheckedConnection(profile: withServerAnswer(saved))
         case .locked:
             // What is remembered of the server cannot be checked either.
@@ -259,13 +263,17 @@ extension WorkspaceViewModel {
         let asked: ConnectionProfile
         let before: ServerRecognition?
         let server: KnownServer
+        /// Given for a connection without the saved passwords. It counts until
+        /// the Keychain answers.
+        let isWithoutSecrets: Bool
     }
 
     func keepServerAnswer(_ server: KnownServer, for asked: ConnectionProfile) {
         let earlier = serverAnswers[asked.id]
         let isFollowUp = earlier.map { asked.recognition == .known($0.server) } ?? false
         let before = isFollowUp ? earlier?.before : asked.recognition
-        serverAnswers[asked.id] = ServerAnswer(asked: asked, before: before, server: server)
+        serverAnswers[asked.id] = ServerAnswer(
+            asked: asked, before: before, server: server, isWithoutSecrets: connectsWithoutSecrets?.id == asked.id)
     }
 
     private func withServerAnswer(_ profile: ConnectionProfile) -> ConnectionProfile {

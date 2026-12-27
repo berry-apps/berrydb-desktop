@@ -1888,12 +1888,13 @@ struct QueryToolExecutorTests {
 
     private func makeArtifactExecutor(
         session: Session, gate: ScriptedGate, store: BerryStore, profileID: UUID, host: FakeTabHost,
-        withoutValues: @escaping (String) -> String? = { _ in nil }
+        statements: [String] = [], withoutValues: @escaping (String) -> String? = { _ in nil }
     ) -> QueryToolExecutor {
         QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: gate,
             onPropose: { text, _ in host.text = text },
             readActiveTab: { host.snapshot() },
+            activeTabStatements: { _ in statements },
             createDebugTab: { sql, title in
                 host.text = sql
                 if let title { host.tabTitle = title }
@@ -1942,6 +1943,92 @@ struct QueryToolExecutorTests {
         _ = await executor.execute(AIToolCall(id: "c", name: tool, args: ["sql": "SELECT 1"]))
         let artifactID = try #require(host.artifactID)
         #expect(try store.artifactVersions(artifactID: artifactID).map(\.payload) == ["SELECT 1"])
+    }
+
+    /// The tab gets the statement as it is, the version has the mask.
+    @Test(arguments: ["create_debug_tab", "propose_sql", "run_sql"], [true, false])
+    func aVersionKeepsNoPassword(tool: String, hasTab: Bool) async throws {
+        let store = try BerryStore(path: ":memory:"), profileID = UUID()
+        let host = FakeTabHost(tabID: "editor:tab-1", tabTitle: "One")
+        host.hasActiveTab = hasTab
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(true), store: store, profileID: profileID, host: host
+        )
+        let sql = "SELECT 'host=db password=hunter2' AS a"
+        let outcome = await executor.execute(AIToolCall(id: "c", name: tool, args: ["sql": sql]))
+        #expect(outcome.status == "ok")
+        #expect(tool == "run_sql" || host.text == sql)
+        let payloads = try store.artifacts(profileID: profileID).flatMap { try store.artifactVersions(artifactID: $0.id) }.map(\.payload)
+        let kept = ["SELECT 'host=db password=\(SQLSecretRedactor.mask)' AS a"]
+        #expect(payloads == (hasTab || tool == "run_sql" ? kept : []))
+    }
+
+    /// The statements are those the user typed, so the model gets them as it
+    /// gets the text of the tab.
+    @Test func aRunOfATabRepeatsNoPassword() async throws {
+        let store = try BerryStore(path: ":memory:"), host = FakeTabHost(tabID: "editor:tab-1", tabTitle: "One")
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(true), store: store, profileID: UUID(), host: host,
+            statements: ["SELECT 1 AS a", "ALTER ROLE a PASSWORD 'hunter2'"]
+        )
+        let outcome = await executor.execute(AIToolCall(id: "c", name: "run_tab_statements", args: ["which": "all"]))
+        let shown = ["SELECT 1 AS a", "ALTER ROLE a PASSWORD '\(SQLSecretRedactor.mask)'"]
+        let answered = decode(outcome)["statements"] as? [[String: Any]] ?? []
+        #expect(answered.map { $0["sql"] as? String } == shown)
+        #expect(answered.last?["error"] != nil)
+        #expect(outcome.resultJSON?.contains("hunter2") == false)
+        let artifactID = try #require(host.artifactID)
+        let version = try #require(try store.latestArtifactVersion(artifactID: artifactID))
+        #expect(version.payload == shown.joined(separator: ";\n"))
+        #expect(version.resultSnapshotJSON?.contains("hunter2") == false)
+    }
+
+    @Test func aStatementAfterAPasswordIsKeptAsItIs() async throws {
+        let store = try BerryStore(path: ":memory:"), host = FakeTabHost(tabID: "editor:tab-1", tabTitle: "One")
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(true), store: store, profileID: UUID(), host: host,
+            statements: ["CREATE USER a IDENTIFIED BY 'hunter2'", "SELECT count(*) AS 'total' FROM t"]
+        )
+        _ = await executor.execute(AIToolCall(id: "c", name: "run_tab_statements", args: ["which": "all"]))
+        let artifactID = try #require(host.artifactID)
+        let version = try #require(try store.latestArtifactVersion(artifactID: artifactID))
+        #expect(version.payload == "CREATE USER a IDENTIFIED BY '\(SQLSecretRedactor.mask)';\nSELECT count(*) AS 'total' FROM t")
+    }
+
+    /// SQLite names an expression by its text. The value itself is data.
+    @Test func aColumnNamedByItsExpressionShowsNoPassword() async throws {
+        let store = try BerryStore(path: ":memory:"), host = FakeTabHost(tabID: "editor:tab-1", tabTitle: "One")
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(true), store: store, profileID: UUID(), host: host
+        )
+        let sql = "SELECT 'host=db password=hunter2', id FROM t"
+        let outcome = decode(await executor.execute(AIToolCall(id: "c", name: "run_sql", args: ["sql": sql])))
+        #expect(outcome["columns"] as? [String] == ["'host=db password=\(SQLSecretRedactor.mask)'", "id"])
+        let artifactID = try #require(host.artifactID)
+        let stored = try #require(try store.latestArtifactVersion(artifactID: artifactID)?.resultSnapshotJSON)
+        #expect(stored.contains("'host=db password=\(SQLSecretRedactor.mask)'"))
+        #expect(!stored.contains("password=hunter2'"))
+    }
+
+    /// A version can be older than the masking.
+    @Test(arguments: ["get_artifact", "read_artifact_chunk"])
+    func aSavedVersionIsReadWithoutItsPasswords(tool: String) async throws {
+        let store = try BerryStore(path: ":memory:"), artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "Roles")
+        try store.saveArtifact(artifact)
+        try store.appendArtifactVersion(
+            artifactID: artifact.id, payload: "ALTER ROLE a PASSWORD 'hunter2'",
+            resultSnapshotJSON: #"{"statements":[{"sql":"ALTER ROLE a PASSWORD 'hunter2'","error":"syntax error at or near 'hunter2'"},"#
+                + #"{"sql":"SELECT 'password=hunter2'","columns":["'password=hunter2'"]}]}"#
+        )
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(false), store: store, profileID: artifact.profileID,
+            host: FakeTabHost(tabID: "editor:unused", tabTitle: "One")
+        )
+        let outcome = await executor.execute(AIToolCall(id: "c", name: tool, args: ["artifact_id": artifact.id.uuidString, "chunk_index": "0"]))
+        #expect(outcome.status == "ok")
+        let json = try #require(outcome.resultJSON)
+        #expect(!json.contains("hunter2"))
+        #expect(json.contains("ALTER ROLE a PASSWORD '\(SQLSecretRedactor.mask)'") && json.contains("syntax error at or near '\(SQLSecretRedactor.mask)'"))
     }
 
     /// The title is kept back from the model alone: the user finds the

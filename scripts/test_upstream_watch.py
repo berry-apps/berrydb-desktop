@@ -148,7 +148,16 @@ MERMAID_REVIEWED_RECORDS = {"GHSA-x3vm-38hw-55wf", "GHSA-p3rp-vmj9-gv6v"}
 # The same for Mermaid 11.17.2, the release the repository pinned by the end
 # of 2026-12-20: it includes a fix of every Mermaid advisory.
 MERMAID_11_17_2_REVIEW = {gid: pin for gid, pin in DAY_ONE_REVIEW.items() if not pin.startswith("mermaid@")}
+# The versions the acknowledgments of these packages name, with OSV's answer of
+# 2026-12-27 for them, which is empty. They are not read from the repository's
+# Package.resolved: an update of a package then passes, and the acknowledgment
+# it leaves behind has no effect.
+ACKNOWLEDGED_PACKAGES = {"swift-crypto": "4.5.1", "swift-nio": "2.106.1"}
 MERMAID_11_17_2_OSV = ({"package": {"ecosystem": "npm", "name": "mermaid"}, "version": "11.17.2"}, {})
+PACKAGE_OSV = [
+    ({"package": {"ecosystem": "SwiftURL", "name": f"github.com/apple/{identity}"}, "version": version}, {})
+    for identity, version in ACKNOWLEDGED_PACKAGES.items()
+]
 SPARKLE_2_11_1_OSV = ({"package": {"ecosystem": "SwiftURL", "name": "github.com/sparkle-project/Sparkle"}, "version": "2.11.1"}, {})
 
 
@@ -359,6 +368,12 @@ class Sandbox:
         self.write("deploy/upstream-watch.json", json.dumps(config))
         for name in ("freetds", *HOMEBREW_PINS):
             self.write(f"deploy/{name}-version.txt", (REPO_ROOT / f"deploy/{name}-version.txt").read_text(encoding="utf-8"))
+
+    def pin_version(self, identity, version):
+        """Gives a package of the recorded Package.resolved another version."""
+        resolved = json.loads((self.root / "Package.resolved").read_text(encoding="utf-8"))
+        next(p for p in resolved["pins"] if p["identity"] == identity)["state"]["version"] = version
+        self.write("Package.resolved", json.dumps(resolved, indent=2))
 
     def use_the_repositorys_swift_nio_ssh_pin(self):
         """Pins swift-nio-ssh as the repository's Package.resolved does, and
@@ -683,7 +698,13 @@ class RecordedStateTests(TempCase):
         pinned = watch._record_fields(REPO_ROOT, MERMAID_RECORD, ("version",))["version"]
         self.assertEqual(pinned, "11.17.2", "record the new release's comparisons and OSV answer for these tests")
         self.sandbox.set_mermaid(pinned)
-        opener = FakeOpener(overrides=published_by_2026_12_26(), osv_results=[MERMAID_11_17_2_OSV, SPARKLE_2_11_1_OSV], packages=["apple/swift-nio-ssl"])
+        for identity, version in ACKNOWLEDGED_PACKAGES.items():
+            self.sandbox.pin_version(identity, version)
+        opener = FakeOpener(
+            overrides=published_by_2026_12_26(),
+            osv_results=[MERMAID_11_17_2_OSV, SPARKLE_2_11_1_OSV, *PACKAGE_OSV],
+            packages=load_fixture("github/packages.json"),
+        )
         report, items = review_items(self.sandbox, opener)
         self.assertEqual(report.errors, [])
         self.assertEqual(opener.unexpected, [])

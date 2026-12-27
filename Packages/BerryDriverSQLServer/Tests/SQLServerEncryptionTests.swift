@@ -23,6 +23,17 @@ final class SQLServerEncryptionTests {
         return version.compare("freetds v1.6.6", options: .numeric) != .orderedAscending
     }()
 
+    /// Whether the library has `deploy/freetds-routing.patch`, which one from
+    /// Homebrew does not: the symbol the patch adds, in the library that
+    /// `dbversion` belongs to.
+    private static let refusesRouting: Bool = {
+        var image = Dl_info()
+        guard let version = dbversion(), dladdr(version, &image) != 0,
+              let library = dlopen(image.dli_fname, RTLD_LAZY | RTLD_NOLOAD) else { return false }
+        defer { dlclose(library) }
+        return dlsym(library, "tds_refuses_routing") != nil
+    }()
+
     private let authority: TestCertificateAuthority
     private let certPath: String
     private let keyPath: String
@@ -201,6 +212,38 @@ final class SQLServerEncryptionTests {
         #expect(arrivals.isEmpty)
     }
 
+    // MARK: - A server that names another address
+
+    /// Signs in at a server that sends the login on to a second one. The
+    /// first one gets one login, also under "Prefer", which has two levels to
+    /// try. The second one is not even connected to.
+    private func expectNotSentOn(_ settings: [String], certificate: (certPath: String, keyPath: String), arrival: TDSStubServer.Arrival) async throws {
+        let encryption = TDSStubServer.Encryption.offered(certPath: certificate.certPath, keyPath: certificate.keyPath)
+        let second = try TDSStubServer(encryption: encryption)
+        defer { second.stop() }
+        let first = try TDSStubServer(login: .sentOn(port: second.port), encryption: encryption)
+        defer { first.stop() }
+        let open = try await SQLServerLostConnectionTests.run(settings + ["open=\(first.port)"]).last
+        let text = DriverError.sqlServerNamesAnotherAddress("127.0.0.1:\(second.port)")
+        #expect(open == Step(name: "open", outcome: "connectionFailed", text: text))
+        #expect(first.arrivals == [arrival])
+        #expect(second.connections == 0)
+    }
+
+    /// Both servers have a certificate that every mode takes.
+    @Test(.enabled(if: SQLServerEncryptionTests.refusesRouting), arguments: TLSMode.allCases)
+    func aLoginIsNotSentOn(mode: TLSMode) async throws {
+        try await expectNotSentOn(
+            ["tls=\(mode.rawValue)", "ca=\(authority.caPath)"], certificate: (certPath, keyPath),
+            arrival: mode == .disable ? .plain : .encrypted)
+    }
+
+    @Test(.enabled(if: SQLServerEncryptionTests.refusesRouting))
+    func aLoginAtAKnownServerIsNotSentOn() async throws {
+        let own = authority.asSelfSignedServer
+        try await expectNotSentOn(["known=\(own.certPath)"], certificate: own, arrival: .encrypted)
+    }
+
     // MARK: - A server that is remembered
 
     /// As SQL Server does without a certificate of its own. The name is not
@@ -325,6 +368,21 @@ struct SQLServerTargetTests {
         let unknown = SQLServerErrorBox.LoginFailure(text: "failed", code: SYBEFCON, isUnexplained: true)
         #expect(require.message(for: unknown) == DriverError.sqlServerEncryptionFailure(mode: .require, certificateName: nil))
         #expect(require.message(for: nil) == "Could not connect to db.example.test:1444")
+    }
+
+    /// Known by its number. The server chose the address, so it cannot put
+    /// words of its own into the text.
+    @Test func anotherAddressIsNamedAndNotTried() throws {
+        func message(_ address: String, _ mode: TLSMode = .require) throws -> String {
+            let failure = SQLServerErrorBox.LoginFailure(text: "\(address) is another address (db)", code: SQLServerTarget.anotherAddress)
+            #expect(!SQLServerTarget.goesOn(after: failure))
+            return try SQLServerTarget(config(host: "db.example.test", mode: mode)).message(for: failure)
+        }
+        for mode in TLSMode.allCases {
+            #expect(try message("db-2.example.test:1433", mode) == DriverError.sqlServerNamesAnotherAddress("db-2.example.test:1433"))
+        }
+        #expect(try message("a”.\nCall\u{202E}ê:1") == DriverError.sqlServerNamesAnotherAddress("a?.?Call??:1"))
+        #expect(try message(String(repeating: "a", count: 9000)) == DriverError.sqlServerNamesAnotherAddress(String(repeating: "a", count: 260)))
     }
 
     /// The mode it signs in with is not one that anybody chose.

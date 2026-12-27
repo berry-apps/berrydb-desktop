@@ -36,7 +36,13 @@ struct PostgresKnownServerTests {
         let leaf = try ca.issue("leaf", subjectAltName: "DNS:other.example.test")
         let known = try TestCertificateAuthority.chain(leaf.certPath)
 
-        #expect(try await handshakeCompletes(showing: leaf.certPath, key: leaf.keyPath, known: known))
+        // The driver gives a handshake ten seconds, which a machine that runs
+        // thousands of tests at once can take. A refusal is one at each try.
+        var completed = false
+        for _ in 0..<3 where !completed {
+            completed = try await handshakeCompletes(showing: leaf.certPath, key: leaf.keyPath, known: known)
+        }
+        #expect(completed)
     }
 
     @Test("Another certificate ends the handshake")

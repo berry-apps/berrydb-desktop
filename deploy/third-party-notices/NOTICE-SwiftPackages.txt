@@ -49,8 +49,8 @@ eventsource 1.5.1 (MIT)
 grdb.swift 7.11.1 (MIT)
     https://github.com/groue/GRDB.swift at b83108d10f42680d78f23fe4d4d80fc88dab3212
     Copyright (C) 2015-2025 Gwendal Roué
-mysql-nio 1.10.0 (MIT)
-    https://github.com/vapor/mysql-nio at ebd173639b3dd0483166b2f5011f234f4fd00314
+mysql-nio 57697742d2a4e127791274bd1a25a51b5affc4bb (MIT)
+    https://github.com/quangtaned/mysql-nio
     Copyright (c) 2023 Qutheory, LLC
 postgres-nio 1.33.0 (MIT)
     https://github.com/vapor/postgres-nio at f2188e05ba3546a76e61a5193c071b82c4d69a45
@@ -992,7 +992,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: mysql-nio 1.10.0 (LICENSE)
+Applies to: mysql-nio 57697742d2a4e127791274bd1a25a51b5affc4bb (LICENSE)
 ------------------------------------------------------------------------------
 MIT License
 

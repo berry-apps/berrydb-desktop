@@ -74,6 +74,19 @@ struct CostlyStatementsTests {
         #expect(list.contains("ORDER BY seconds DESC, id") && list.contains("LIMIT 100"))
     }
 
+    @Test(arguments: [BerryValue.double(1e300), .double(.nan), .text("-inf")])
+    func aNumberOfEntriesOutOfRangeIsLeftOut(entries: BerryValue) async throws {
+        let script = ScriptedRecord(
+            .success([["state": .text("recording")]]),
+            .success([["id": .text("1"), "statement": .text("SELECT 1"), "runs": .int(1), "seconds": .double(1), "average": .double(1), "entries": entries]])
+        )
+        guard case .listing(let listing) = try await Self.read(.postgres, script) else {
+            Issue.record("no list")
+            return
+        }
+        #expect(listing.statements.count == 1 && listing.available == 0)
+    }
+
     /// The first ones by another column can be ones that were not read.
     @Test(arguments: [DriverID.postgres, .mysql, .sqlserver])
     func theServerSorts(driver: DriverID) throws {

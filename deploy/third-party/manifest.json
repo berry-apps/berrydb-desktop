@@ -159,7 +159,8 @@
     },
     "mysql-nio": {
       "name": "MySQLNIO",
-      "location": "https://github.com/vapor/mysql-nio",
+      "location": "https://github.com/quangtaned/mysql-nio",
+      "upstream": "https://github.com/vapor/mysql-nio",
       "reviewed": []
     },
     "postgres-nio": {
@@ -885,6 +886,11 @@
           "role": "notice",
           "file": "deploy/third-party-notices/NOTICE-FreeTDS.txt",
           "resourceName": "NOTICE-FreeTDS.txt"
+        },
+        {
+          "role": "notice",
+          "file": "deploy/freetds-routing.patch",
+          "bundleName": "NOTICE-FreeTDS-changes.txt"
         }
       ],
       "sourceOffer": "https://www.freetds.org/files/stable/freetds-{version}.tar.bz2"

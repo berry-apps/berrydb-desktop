@@ -3,10 +3,10 @@ description: "OpenSSL, FreeTDS, LZ4 and Zstd from the sources pinned in deploy/,
 
 # Builds the libraries the release embeds, or restores them from the cache,
 # and sets BERRYDB_NATIVE_LIBS for the steps after it. A build takes about
-# three minutes on macos-15. The key names every pinned version and SHA-256
-# and the build script, so a changed pin builds again. The script compares a
-# restored library with the digest its build wrote and builds again when one
-# differs.
+# three minutes on macos-15. The key names every pinned version and SHA-256,
+# the patch of FreeTDS and the build script, so a changed one builds again. The
+# script compares a restored library with the digest its build wrote and builds
+# again when one differs.
 #
 # release.yml's build job and app-store.yml do not use this action: what they
 # sign is built in the same run and never restored from a cache.

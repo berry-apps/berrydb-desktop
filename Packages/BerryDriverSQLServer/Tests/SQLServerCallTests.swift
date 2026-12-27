@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import Testing
 
 @testable import BerryDriverSQLServer
@@ -19,6 +20,26 @@ struct SQLServerCallTests {
         ])
         let long = TypedParameter(name: "@long", type: .text, value: .text(String(repeating: "a", count: 4001)))
         #expect(SQLServerCall.declaration(of: long) == "@long nvarchar(max)")
+    }
+
+    /// The server answers every batch with success, so only the driver can
+    /// refuse this one. The connection is as good as before.
+    @Test func aStatementWithANullCharacterIsNotSent() async throws {
+        let stub = try TDSStubServer()
+        defer { stub.stop() }
+        let port = stub.port
+        try await within {
+            let connection = try await SQLServerConnection(config: ConnectionConfig(
+                driver: .sqlserver, name: "stub", host: "127.0.0.1", port: port, username: "sa", password: "not-a-password",
+                tlsMode: .disable
+            ))
+            let refused = await #expect(throws: DriverError.self) {
+                for try await _ in connection.execute("DELETE FROM t\u{0} WHERE id = 1") {}
+            }
+            #expect(refused?.localizedDescription.contains("U+0000") == true)
+            for try await _ in connection.execute("DELETE FROM t WHERE id = 1") {}
+            await connection.close()
+        }
     }
 
     @Test func aPlannedStatementHasNoValue() {

@@ -741,7 +741,7 @@ private struct MCPConnectionPicker: View {
                                             ProductionBadge()
                                         }
                                     }
-                                    Text([detail.text, profile.host].compactMap { $0 }.joined(separator: " · "))
+                                    Text([detail.text, profile.shownHost].compactMap { $0 }.joined(separator: " · "))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }

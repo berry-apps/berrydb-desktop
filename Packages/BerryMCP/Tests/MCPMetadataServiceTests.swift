@@ -244,6 +244,16 @@ struct MCPMetadataServiceTests {
         #expect(descriptors.map(\.liveReadUntil) == [nil, expired])
     }
 
+    @Test func listConnectionsHidesAPasswordInAName() throws {
+        var named = staging
+        named.name = "Shop postgres://ann:s3cret@db.example/shop"
+        let store = try makeStore()
+        try store.save(named)
+        let names = try makeService(store: store).listConnections(in: project).map(\.name)
+        #expect(names.contains { $0.contains("db.example") })
+        #expect(!names.contains { $0.contains("s3cret") })
+    }
+
     @Test func listConnectionsHidesEndpointDetails() throws {
         let descriptors = try makeService().listConnections(in: project)
         #expect(descriptors.map(\.id) == [production.id, staging.id])

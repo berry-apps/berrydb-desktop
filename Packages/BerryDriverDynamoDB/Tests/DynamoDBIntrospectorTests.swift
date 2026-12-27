@@ -67,6 +67,23 @@ struct DynamoDBIntrospectorTests {
         #expect(detail.columns.map(\.declaredType) == ["String (S)", "String (S)"])
     }
 
+    @Test func anAttributeThatIsDefinedTwiceKeepsItsFirstType() async throws {
+        let host = "dynamo-\(UUID().uuidString)".lowercased()
+        let introspector = try makeIntrospector(host: host) { request, _ in
+            let table: [String: Any] = [
+                "TableName": "Music",
+                "KeySchema": [["AttributeName": "Artist", "KeyType": "HASH"]],
+                "AttributeDefinitions": [
+                    ["AttributeName": "Artist", "AttributeType": "S"],
+                    ["AttributeName": "Artist", "AttributeType": "N"],
+                ],
+            ]
+            return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["Table": table]))
+        }
+        let detail = try await introspector.tableDetail(TableRef(name: "Music"))
+        #expect(detail.columns.map(\.declaredType) == ["String (S)"])
+    }
+
     @Test func tableDetailMapsGSIsAndLSIsToIndexInfo() async throws {
         let host = "dynamo-\(UUID().uuidString)".lowercased()
         let introspector = try makeIntrospector(host: host) { request, _ in

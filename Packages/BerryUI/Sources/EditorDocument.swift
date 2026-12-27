@@ -186,6 +186,9 @@ public final class EditorDocument: Identifiable {
     /// Why the last Format left the text as it was. Shown above the editor
     /// until the text changes, another Format works or it is closed.
     var formatNotice: FormatNotice?
+    /// The text holds a password and was not stored, because there is no key
+    /// to encrypt it with. Shown above the editor until it is stored again.
+    var lacksTextKey = false
  /// One-shot ⌘/ trigger: the editor view toggles line comments on
     /// the current selection when this changes.
     public var commentToggleRequestID: Int = 0

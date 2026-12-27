@@ -24,7 +24,7 @@ struct KeyServerReading: Equatable {
         self.values = values
     }
 
-    func number(_ name: String) -> Double? { values[name].flatMap(Double.init) }
+    func number(_ name: String) -> Double? { values[name].flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil } }
 
     /// Valkey 9.0 reports the mode as `server_mode` unless it is set to pass
     /// for Redis; Valkey 7.2 and Redis report it as `redis_mode` (`server.c`

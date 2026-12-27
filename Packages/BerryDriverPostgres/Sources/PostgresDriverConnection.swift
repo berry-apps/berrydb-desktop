@@ -1,6 +1,7 @@
 import BerryDriverKit
 import Foundation
 import Logging
+import NIOCore
 import NIOSSL
 import PostgresNIO
 
@@ -259,6 +260,12 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         tls.privateKey = .privateKey(key)
     }
 
+    /// What the configuration of the connection adds to every TLS mode.
+    static func applySettings(_ tls: inout TLSConfiguration, config: ConnectionConfig) throws {
+        try applyClientIdentity(&tls, config: config)
+        if let limit = config.longestTLSClose { tls.shutdownTimeout = TimeAmount(limit) }
+    }
+
     /// What PostgresNIO dials and how it secures the connection. It dials
     /// `host`, or on an SSH profile the tunnel's Unix domain socket
     /// (`ConnectionConfig.tunnelSocketPath` says why not its TCP port), and
@@ -278,18 +285,18 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         case .prefer:
             var tls = TLSConfiguration.makeClientConfiguration()
             tls.certificateVerification = .none
-            try Self.applyClientIdentity(&tls, config: config)
+            try Self.applySettings(&tls, config: config)
             tlsMode = .prefer(try NIOSSLContext(configuration: tls))
         case .require:
             var tls = TLSConfiguration.makeClientConfiguration()
             tls.certificateVerification = .none
-            try Self.applyClientIdentity(&tls, config: config)
+            try Self.applySettings(&tls, config: config)
             tlsMode = .require(try NIOSSLContext(configuration: tls))
         case .verifyCA, .verifyFull:
             // Verify the chain against the system trust store or a custom CA;
             // verifyCA additionally skips the hostname check.
             var tls = Self.verifyingTLS(mode: config.tlsMode, caCertPath: config.caCertPath)
-            try Self.applyClientIdentity(&tls, config: config)
+            try Self.applySettings(&tls, config: config)
             tlsMode = .require(try NIOSSLContext(configuration: tls))
         }
 
@@ -323,7 +330,15 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         for (index, password) in forms.enumerated() {
             pgConfig.password = password
             do {
-                return try await PostgresConnection.connect(configuration: pgConfig, id: 1, logger: logger)
+                guard config.longestMessage != nil else {
+                    return try await PostgresConnection.connect(configuration: pgConfig, id: 1, logger: logger)
+                }
+                // PostgresNIO lets no handler onto a channel it opens.
+                var onChannel = try await PostgresConnection.Configuration(
+                    establishedChannel: PostgresKnownServer.dial(config), tls: pgConfig.tls, username: pgConfig.username,
+                    password: password, database: pgConfig.database)
+                onChannel.options = pgConfig.options
+                return try await signIn(onChannel, config)
             } catch {
                 guard index < forms.count - 1, isRefusedSignIn(error) else {
                     throw DriverError.connectionFailed(Self.describe(error))
@@ -346,13 +361,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
                     establishedChannel: channel, tls: .disable, username: config.username ?? "postgres",
                     password: password, database: config.database)
                 pgConfig.options.additionalStartupParameters = startupParameters(for: config)
-                do {
-                    return try await PostgresConnection.connect(
-                        on: channel.eventLoop, configuration: pgConfig, id: 1, logger: logger)
-                } catch {
-                    channel.close(promise: nil)
-                    throw error
-                }
+                return try await signIn(pgConfig, config)
             } catch let error as DriverError {
                 throw error
             } catch {
@@ -362,6 +371,22 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             }
         }
         throw DriverError.connectionFailed("Missing password")
+    }
+
+    /// Signs in on the channel of `pgConfig`, and closes it where that fails.
+    private static func signIn(
+        _ pgConfig: PostgresConnection.Configuration, _ config: ConnectionConfig
+    ) async throws -> PostgresConnection {
+        guard let channel = pgConfig.establishedChannel else { throw DriverError.notConnected }
+        do {
+            if let limit = config.longestMessage {
+                try await PostgresMessageLimit.install(on: channel, limit, asksForTLS: pgConfig.tls.isAllowed)
+            }
+            return try await PostgresConnection.connect(on: channel.eventLoop, configuration: pgConfig, id: 1, logger: logger)
+        } catch {
+            channel.close(promise: nil)
+            throw error
+        }
     }
 
     /// The password in the forms to try, in order. SCRAM-SHA-256 takes it
@@ -986,6 +1011,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     static func mapError(_ error: Error, isOwnStop: Bool = true) -> DriverError {
         if let driverError = error as? DriverError { return driverError }
         if let psql = error as? PSQLError {
+            // Of `PostgresMessageLimit`.
+            if let refusal = psql.underlying as? DriverError { return refusal }
             guard let serverInfo = psql.serverInfo else { return clientError(psql.code) }
             return serverError(isOwnStop: isOwnStop) { serverInfo[$0] }
         }

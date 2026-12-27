@@ -15,6 +15,7 @@ on:
       # `uses:` lines.
       - ".github/workflows/**"
       - ".github/actions/**"
+      - ".github/dependabot.yml"
       - "deploy/upstreams.json"
       - "deploy/requirements.in"
       - "deploy/requirements.txt"
@@ -35,6 +36,7 @@ on:
       - "deploy/postgresql-version.txt"
       - "deploy/freetds-version.txt"
       - "deploy/freetds-source.sha256"
+      - "deploy/freetds-routing.patch"
       - "scripts/fetch-freetds-source.sh"
       - "scripts/test-fetch-freetds-source.sh"
       - "scripts/build-native-libs.sh"
@@ -102,6 +104,7 @@ on:
       - "Package.swift"
       - ".github/workflows/**"
       - ".github/actions/**"
+      - ".github/dependabot.yml"
       - "deploy/upstreams.json"
       - "deploy/requirements.in"
       - "deploy/requirements.txt"
@@ -122,6 +125,7 @@ on:
       - "deploy/postgresql-version.txt"
       - "deploy/freetds-version.txt"
       - "deploy/freetds-source.sha256"
+      - "deploy/freetds-routing.patch"
       - "scripts/fetch-freetds-source.sh"
       - "scripts/test-fetch-freetds-source.sh"
       - "scripts/build-native-libs.sh"
@@ -202,6 +206,10 @@ on:
       - "scripts/check-test-division.py"
       - "scripts/list-warnings.py"
       - "scripts/test_list_warnings.py"
+
+# No job writes to the repository, a release or a pull request.
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

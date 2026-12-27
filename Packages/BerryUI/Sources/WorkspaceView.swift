@@ -1641,17 +1641,17 @@ public struct WorkspaceView: View {
                 .help(L("More than 20,000 tables — pick the schemas to index"))
                 .accessibilityLabel(L("More than 20,000 tables — pick the schemas to index"))
             }
-            if let driver = profile.driver, ConnectionSheet.refusesHost(profile.host ?? "", driver: driver) {
+            if let exposed = ConnectionSheet.exposed(in: profile) {
                 Button {
-                    connectionSheetTarget = .address(profile)
+                    connectionSheetTarget = exposed == .host ? .address(profile) : .edit(profile, .general)
                 } label: {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
                 .buttonStyle(.plain)
-                .help(L("The host of this connection holds more than the name of a server, possibly a password. Click to take it apart and check it before you save."))
-                .accessibilityLabel(L("Take the address of \(profile.name) apart"))
+                .help(exposed.help)
+                .accessibilityLabel(exposed.label(of: profile))
             }
             if let label = profile.environment {
                 EnvironmentBadge(label: label).accessibilityHidden(true)
@@ -2069,6 +2069,7 @@ public struct WorkspaceView: View {
             .tunnelBanner(viewModel.isConnecting ? nil : viewModel.tunnelWatch) { viewModel.reconnectTunnel(from: nil) }
             .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }
             .safeAreaInset(edge: .top, spacing: 0) { ChangedProtectionNotice(viewModel: viewModel) }
+            .safeAreaInset(edge: .top, spacing: 0) { UnopenedTextsNotice(viewModel: viewModel) }
             .safeAreaInset(edge: .top, spacing: 0) { LostDatabaseNotice(viewModel: viewModel, onChoose: showDatabaseList) }
             .connectionWaitBanner(viewModel.session)
     }

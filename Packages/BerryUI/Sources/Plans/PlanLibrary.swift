@@ -62,7 +62,7 @@ struct PlanLibrary {
         guard let store else { return .notSaved(.noStore) }
         let statement = plan.statement ?? ""
         // A plan repeats the values of its statement.
-        guard SQLSecretRedactor.redact(statement, driver: plan.engine.driver) == statement else { return .notSaved(.password) }
+        guard !SQLSecretRedactor.holdsPassword(statement, driver: plan.engine.driver) else { return .notSaved(.password) }
         guard let text = plan.stored else { return .notSaved(.tooLarge) }
         // On the other engines the plan names its file.
         let hasDatabases = plan.engine.driver.hasDatabases

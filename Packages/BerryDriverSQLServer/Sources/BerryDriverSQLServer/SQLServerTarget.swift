@@ -21,6 +21,11 @@ struct SQLServerTarget: Equatable {
 
     static let fileKind = ToolRunFile.Kind(namePrefix: "berrydb-sqlserver-", nameSuffix: ".conf", staleAge: 0)
 
+    /// `TDSEROUTING`, the error of `deploy/freetds-routing.patch` for a server
+    /// that names another address for the sign-in. The headers of an
+    /// installed FreeTDS do not have it.
+    static let anotherAddress: Int32 = 2501
+
     let host: String
     let port: Int
     let mode: TLSMode
@@ -151,6 +156,15 @@ struct SQLServerTarget: Equatable {
         return line
     }
 
+    /// The address that `anotherAddress` begins with. It is the word of a
+    /// server that may not be the right one, so nothing but the characters of
+    /// a host and a port is shown, and no more than those of a DNS name.
+    private static func address(in text: String) -> String {
+        String(text.prefix { $0 != " " }.prefix(260).map { character in
+            character.isASCII && (character.isLetter || character.isNumber || ".-_:\\".contains(character)) ? character : "?"
+        })
+    }
+
     /// What to show for a sign-in that failed. DB-Library gives no reason
     /// where the two sides did not agree on encryption or the certificate was
     /// refused, only that the connection failed. SQL Server ends the
@@ -158,6 +172,9 @@ struct SQLServerTarget: Equatable {
     /// (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/60f56408-0188-4cd5-8b90-25c6f2423868).
     func message(for failure: SQLServerErrorBox.LoginFailure?) -> String {
         guard let failure else { return "Could not connect to \(host):\(port)" }
+        guard failure.code != Self.anotherAddress else {
+            return DriverError.sqlServerNamesAnotherAddress(Self.address(in: failure.text))
+        }
         guard failure.isUnexplained || (mode == .disable && Self.isHangUp(failure)) else { return failure.text }
         guard known == nil else { return ServerQuestion.anotherCertificate }
         return DriverError.sqlServerEncryptionFailure(mode: mode, certificateName: certificateName)

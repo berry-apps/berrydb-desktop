@@ -168,7 +168,9 @@ extension DriverError {
     }
 
     /// Ends a MySQL or MariaDB result with a row longer than the driver
-    /// joins. The rows before it may have been shown already.
+    /// joins, and one of these or of PostgreSQL with a row longer than the
+    /// connection takes (`ConnectionConfig.longestMessage`).
+    /// The rows before it may have been shown already.
     public static func rowTooLong(limit: Int) -> DriverError {
         .queryFailed(message: String(
             localized: "A row of this result is longer than \(limit.formatted()) bytes, the most that can be read at once, so the result is not complete. Leave a long column out, or read it in parts with SUBSTRING.",

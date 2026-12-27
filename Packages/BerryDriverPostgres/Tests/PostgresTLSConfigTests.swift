@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
+import NIOCore
 import NIOSSL
 import Testing
 
@@ -55,6 +56,22 @@ struct PostgresTLSConfigTests {
         try PostgresDriverConnection.applyClientIdentity(&tls, config: config)
         #expect(!tls.certificateChain.isEmpty)
         #expect(tls.privateKey != nil)
+    }
+
+    /// A server that is still sending a row does not answer a close.
+    @Test("A connection that takes no long message does not wait long for the end of TLS", arguments: [TLSMode.prefer, .require, .verifyCA, .verifyFull])
+    func closeOfALimitedConnectionIsShort(mode: TLSMode) throws {
+        func timeouts(_ config: ConnectionConfig) throws -> [TimeAmount] {
+            let opened = try PostgresDriverConnection.connectionConfiguration(for: config).tls.sslContext
+            return [try #require(opened).configuration.shutdownTimeout, try PostgresKnownServer.tlsConfiguration(for: config).shutdownTimeout]
+        }
+        var config = ConnectionConfig(driver: .postgres, name: "pg", host: "db.example.test", port: 5432, tlsMode: mode)
+        let usual = TLSConfiguration.makeClientConfiguration().shutdownTimeout
+        #expect(try timeouts(config) == [usual, usual])
+
+        config.longestMessage = 1_000
+
+        #expect(try timeouts(config).allSatisfy { $0 > .zero && $0 <= .milliseconds(100) })
     }
 }
 

@@ -19,26 +19,22 @@ enum PostgresKnownServer {
     /// loop serves other connections too.
     private static let checks = DispatchQueue(label: "berrydb.postgres.certificates", attributes: .concurrent)
 
-    static func channel(to certificates: [TrustedCertificate], _ config: ConnectionConfig) async throws -> any Channel {
-        guard let host = config.host else { throw DriverError.connectionFailed("Missing host") }
+    static func tlsConfiguration(for config: ConnectionConfig) throws -> TLSConfiguration {
         var tls = TLSConfiguration.makeClientConfiguration()
-        // SwiftNIO SSL asks the callback below only where it would check a
-        // certificate itself (`setCustomVerificationCallback` in 2.37.2).
+        // SwiftNIO SSL asks the callback in `channel` only where it would
+        // check a certificate itself (`setCustomVerificationCallback` in
+        // 2.37.2).
         tls.certificateVerification = .noHostnameVerification
-        try PostgresDriverConnection.applyClientIdentity(&tls, config: config)
-        let context = try NIOSSLContext(configuration: tls)
+        try PostgresDriverConnection.applySettings(&tls, config: config)
+        return tls
+    }
+
+    static func channel(to certificates: [TrustedCertificate], _ config: ConnectionConfig) async throws -> any Channel {
+        let context = try NIOSSLContext(configuration: tlsConfiguration(for: config))
         let sentName = try config.sniServerName(checksHostName: false)
         let checkedName = config.certificateHostName
 
-        let bootstrap = ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .channelOption(.socketOption(.so_keepalive), value: 1)
-            .connectTimeout(limit)
-        let channel: any Channel
-        if let socketPath = config.tunnelSocketPath {
-            channel = try await bootstrap.connect(unixDomainSocketPath: socketPath).get()
-        } else {
-            channel = try await bootstrap.connect(host: host, port: config.port ?? 5432).get()
-        }
+        let channel = try await dial(config)
         do {
             // The server says nothing before it is asked, so nothing is
             // missed while the channel has no handler.
@@ -64,6 +60,18 @@ enum PostgresKnownServer {
             channel.close(promise: nil)
             throw error
         }
+    }
+
+    /// A channel to the server with nothing sent on it yet.
+    static func dial(_ config: ConnectionConfig) async throws -> any Channel {
+        guard let host = config.host else { throw DriverError.connectionFailed("Missing host") }
+        let bootstrap = ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelOption(.socketOption(.so_keepalive), value: 1)
+            .connectTimeout(limit)
+        if let socketPath = config.tunnelSocketPath {
+            return try await bootstrap.connect(unixDomainSocketPath: socketPath).get()
+        }
+        return try await bootstrap.connect(host: host, port: config.port ?? 5432).get()
     }
 }
 

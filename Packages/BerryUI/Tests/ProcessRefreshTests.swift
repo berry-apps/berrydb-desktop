@@ -689,6 +689,23 @@ struct SessionOutlineRefreshTests {
         #expect(place > 0 && shown.scroll.contentView.bounds.minY == place)
     }
 
+    /// Other users choose the name of their application and their statement.
+    /// Pasted into a spreadsheet, each is one cell and none is a formula.
+    @Test func aCopiedRowIsCellsOfText() throws {
+        let shown = Shown()
+        let session = ProcessListPictures.session(
+            7, .active, user: "@etl", app: "\n=HYPERLINK(\"http://x.example\")\t+1\r\nend", query: "-- a\n\tSELECT 1")
+        shown.show(.list(Self.arranged([SessionEntry(session)])))
+        let text = try #require(shown.coordinator?.text(ofRows: [0]))
+        #expect(!text.contains { $0.isNewline })
+        let cells = text.components(separatedBy: "\t")
+        #expect(cells.count == SessionColumn.ofList.count)
+        #expect(cells[2] == "'@etl")
+        #expect(cells[3] == "'=HYPERLINK(\"http://x.example\") +1 end")
+        #expect(cells.last == "'-- a SELECT 1")
+        #expect(shown.coordinator?.text(ofRows: []) == nil)
+    }
+
     /// What the person closed stays closed, in the groups and in the tree.
     @Test func whatIsClosedStaysClosed() throws {
         let groups = Shown()

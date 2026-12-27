@@ -128,10 +128,12 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
         // Finds a damaged page when it is read, before anything follows its
         // contents (https://www.sqlite.org/security.html). Reading a table of
         // 2,000,000 rows took about 3% longer with SQLite 3.54.0. Two other
-        // settings listed there would keep files from being used: without
+        // settings listed there are left as the library has them. Without
         // trusted_schema a view over FTS5 or over pragma_table_info() cannot
-        // be read, and the defensive mode refuses PRAGMA writable_schema,
-        // which a dump with virtual tables needs.
+        // be read. The defensive mode is on already in the SQLite of macOS
+        // 27.3 (sqlite3_db_config with SQLITE_DBCONFIG_DEFENSIVE gives 1),
+        // and where it is not, query_only refuses the same writes on a
+        // read-only connection.
         sqlite3_exec(db, "PRAGMA cell_size_check = ON", nil, nil, nil)
         self.handle = SQLiteHandle(db: db)
         self.relatedItems = relatedItems

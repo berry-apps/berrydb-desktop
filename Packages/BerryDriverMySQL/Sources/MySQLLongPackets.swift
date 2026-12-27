@@ -46,8 +46,9 @@ enum MySQLLongPackets {
     /// fails: a long value could read wrong. One the server has closed
     /// already has no pipeline left, and says so at its first statement. The
     /// limit is a parameter so a test needs no payload of a gigabyte.
+    /// `longestMessage` is that of the configuration, shorter than one packet.
     static func install(
-        on connection: MySQLConnection, longestPayload limit: Int = longestPayload
+        on connection: MySQLConnection, longestPayload limit: Int = longestPayload, longestMessage: Int? = nil
     ) -> EventLoopFuture<MySQLConnection> {
         connection.eventLoop.submit {
             guard connection.channel.isActive else { return connection }
@@ -55,7 +56,7 @@ enum MySQLLongPackets {
             let decoder = try pipeline.handler(type: ByteToMessageHandler<MySQLPacketDecoder>.self)
             let encoder = try pipeline.handler(type: MessageToByteHandler<MySQLPacketEncoder>.self)
             try pipeline.addHandler(MySQLPacketSplitter(), position: .after(encoder))
-            try pipeline.addHandler(MySQLLongPacketWatch(decoder: decoder, limit: limit), position: .before(decoder))
+            try pipeline.addHandler(MySQLLongPacketWatch(decoder: decoder, limit: limit, longestMessage: longestMessage), position: .before(decoder))
             return connection
         }.flatMapError { error in
             // MySQLConnection asserts on deinit that its channel is closed.
@@ -112,10 +113,12 @@ struct MySQLPacketHeaders {
     private var header: UInt32 = 0
     private var headerBytes: UInt32 = 0
 
-    /// Whether a packet of `MySQLLongPackets.longestPacket` bytes begins in
-    /// `bytes`, which go on where those of the last call ended. After true
-    /// the headers are not followed any further.
-    mutating func beginsLongPacket(in bytes: UnsafeRawBufferPointer) -> Bool {
+    /// Whether a packet of `length` bytes or more begins in `bytes`, which go
+    /// on where those of the last call ended. After true the headers are not
+    /// followed any further.
+    mutating func beginsLongPacket(
+        in bytes: UnsafeRawBufferPointer, from length: Int = MySQLLongPackets.longestPacket
+    ) -> Bool {
         var index = 0
         while index < bytes.count {
             if rest > 0 {
@@ -136,7 +139,7 @@ struct MySQLPacketHeaders {
             rest = Int(header & 0xFF_FFFF)
             header = 0
             headerBytes = 0
-            if rest == MySQLLongPackets.longestPacket { return true }
+            if rest >= length { return true }
         }
         return false
     }
@@ -149,6 +152,9 @@ struct MySQLPacketHeaders {
 /// handler, which only looks at each header (release build, MySQL 8.4.13 on
 /// the same machine).
 ///
+/// With a `longestMessage` it ends the connection instead at the first packet
+/// that is longer.
+///
 /// Its first byte must be the first of a packet. It is added when the login
 /// has just been accepted, and from then on the server only answers
 /// commands, of which none is sent yet.
@@ -157,16 +163,32 @@ private final class MySQLLongPacketWatch: ChannelInboundHandler {
 
     private let decoder: ByteToMessageHandler<MySQLPacketDecoder>
     private let limit: Int
+    private let longestMessage: Int?
+    /// The length from which a packet is not left to the decoder alone.
+    private let watched: Int
     private var headers = MySQLPacketHeaders()
     private var joins = false
+    private var hasEnded = false
 
-    init(decoder: ByteToMessageHandler<MySQLPacketDecoder>, limit: Int) {
+    init(decoder: ByteToMessageHandler<MySQLPacketDecoder>, limit: Int, longestMessage: Int?) {
         self.decoder = decoder
         self.limit = limit
+        self.longestMessage = longestMessage
+        watched = min(longestMessage.map { $0 + 1 } ?? MySQLLongPackets.longestPacket, MySQLLongPackets.longestPacket)
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        if !joins, unwrapInboundIn(data).withUnsafeReadableBytes({ headers.beginsLongPacket(in: $0) }) {
+        // Over TLS the channel stays open until the server has answered.
+        guard !hasEnded else { return }
+        if !joins, unwrapInboundIn(data).withUnsafeReadableBytes({ headers.beginsLongPacket(in: $0, from: watched) }) {
+            if let longestMessage {
+                hasEnded = true
+                // The statement fails with what reaches MySQLNIO's handler
+                // first, and closing would be a lost connection to it.
+                context.fireErrorCaught(DriverError.rowTooLong(limit: longestMessage))
+                context.close(promise: nil)
+                return
+            }
             joins = true
             do {
                 try context.pipeline.syncOperations.addHandler(MySQLPacketJoiner(limit: limit), position: .after(decoder))

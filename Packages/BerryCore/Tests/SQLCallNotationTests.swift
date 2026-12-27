@@ -106,6 +106,42 @@ struct SQLCallNotationTests {
         #expect(ReadOnlyMode.refusal(of: sql, driver: .postgres) == nil)
     }
 
+    private static func undeclared(_ sql: String, driver: DriverID = .postgres) -> [String] {
+        let tokens = SQLLexer.lex(sql, driver: driver).statements[0].tokens
+        func text(_ index: Int) -> String { tokens[index].text(in: sql) }
+        return SQLCallNotation.undeclaredFields(tokens, driver: driver, text: text).map(text)
+    }
+
+    /// The row has no such column that the text shows, so the name can be a
+    /// function. An unquoted name is folded to lower case, a quoted one not.
+    @Test(arguments: [
+        "SELECT s.own FROM abs(5) AS s", "SELECT s.own FROM abs(5) s", "SELECT lower.own FROM lower('a')",
+        "SELECT s.own FROM t, abs(5) AS s", "SELECT s.own FROM t JOIN LATERAL abs(t.a) AS s ON true",
+        "SELECT s.own FROM (abs(5) AS s CROSS JOIN t)", "SELECT s.own FROM ROWS FROM (abs(5)) AS s",
+        "SELECT s.own FROM t JOIN u ON t.where = u.id, abs(5) AS s", "SELECT s.own FROM CAST(5 AS int) AS s",
+        "SELECT s.own FROM current_date AS s", "SELECT s.own FROM abs(5) AS s(value)",
+        "SELECT s.own FROM abs(5) AS s(own numeric((8)))", "SELECT s.own FROM abs(5) AS s(\"OWN\")", "SELECT s.own FROM abs(5) AS s(v own)",
+        "SELECT s.own, (SELECT 1 FROM abs(6) AS s(own)) FROM abs(5) AS s",
+        "SELECT \(String(repeating: "a", count: 63))b.own FROM abs(5) AS \(String(repeating: "a", count: 63))c",
+    ])
+    func aNameBehindAFunctionInFromIsNoDeclaredColumn(sql: String) {
+        #expect(Self.undeclared(sql) == ["own"])
+        #expect(Self.undeclared(sql, driver: .sqlite).isEmpty)
+    }
+
+    @Test(arguments: [
+        "SELECT s.own FROM abs(5) AS s(own)", "SELECT S.OWN FROM abs(5) s(own)", "SELECT s.\"own\" FROM abs(5) AS s(OWN)",
+        "SELECT r.b FROM coalesce(NULL::record) AS r(a numeric(8, 2), b int)", "SELECT s.* FROM abs(5) AS s",
+        "SELECT o.id, count(*) AS n FROM orders o GROUP BY o.id ORDER BY o.id, lower(o.name)",
+        "SELECT users.id, count(orders.id) AS orders FROM users JOIN orders ON orders.user_id = users.id GROUP BY users.id",
+        "SELECT name, rows FROM (SELECT 1) AS x WHERE x.rows IN (1, 2)", "SELECT x.n FROM (SELECT count(*) AS n FROM t) AS x",
+        "SELECT extract(year FROM o.made) AS o, o.id FROM orders AS o", "WITH o(id) AS (SELECT 1) SELECT o.id FROM o",
+        "SELECT s.ordinality FROM lower('a') WITH ORDINALITY AS s",
+    ])
+    func declaredColumnsAndThoseOfTablesAreNoCalls(sql: String) {
+        #expect(Self.undeclared(sql).isEmpty)
+    }
+
     /// `U&"…"` can spell any name, with a sign of the statement's choice.
     @Test(arguments: [
         #"SELECT (5).U&"!0070g_sleep" UESCAPE '!'"#, #"SELECT U&"!0070g_sleep" UESCAPE '!'(5)"#,
@@ -258,5 +294,29 @@ struct SQLCallNotationTests {
         let last = tokens.count - 1
         #expect(SQLCallNotation.followsValue(tokens, at: last, driver: .postgres))
         #expect(!SQLCallNotation.followsValue(tokens, at: last, driver: .mysql))
+    }
+
+    private final class Reads { var count = 0 }
+
+    private struct CountedToken: SQLCallToken {
+        let token: SQLToken
+        let reads: Reads
+        var kind: SQLToken.Kind {
+            reads.count += 1
+            return token.kind
+        }
+    }
+
+    /// Each list of columns begins inside the one before it and none ends.
+    @Test func listsOfColumnsInsideEachOtherStayLinear() {
+        let sql = "SELECT x " + String(repeating: "FROM f()s(x ", count: 1_000)
+        let reads = Reads()
+        let tokens = SQLLexer.lex(sql, driver: .postgres).statements[0].tokens.map { CountedToken(token: $0, reads: reads) }
+
+        let fields = SQLCallNotation.undeclaredFields(tokens, driver: .postgres) { tokens[$0].token.text(in: sql) }
+
+        #expect(fields.isEmpty)
+        #expect(tokens.count >= 7_000)
+        #expect(reads.count <= 60 * tokens.count)
     }
 }

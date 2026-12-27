@@ -237,6 +237,25 @@ private final class ReadsHeldUntilOutputEnds: ChannelOutboundHandler {
     }
 }
 
+/// Reports the close of a channel as done only once `meanwhile` has
+/// returned. The channel itself closes at once.
+private final class CloseReportedLate: ChannelOutboundHandler {
+    typealias OutboundIn = Any
+
+    private let meanwhile: @Sendable () async -> Void
+
+    init(_ meanwhile: @escaping @Sendable () async -> Void) { self.meanwhile = meanwhile }
+
+    func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
+        context.close(mode: mode, promise: nil)
+        let meanwhile = meanwhile
+        Task {
+            await meanwhile()
+            promise?.succeed(())
+        }
+    }
+}
+
 /// The in-process engine with `ReadsHeldUntilOutputEnds` ahead of the
 /// tunnel's glue on every forwarded channel.
 private struct ReadsHeldUntilOutputEndsEngine: SSHTransportEngine {
@@ -690,6 +709,34 @@ struct NIOSSHEngineTests {
         #expect(last.phase == .stopped(.refused))
         #expect(impostor.signInRequests == 0)
         #expect(knownHosts.storedFingerprint(host: "127.0.0.1", port: server.port) == pinned)
+        await tunnel.close()
+    }
+
+    /// A tunnel that signs in again while the server is still closing its
+    /// connections finds the port closed. Otherwise it would stay connected
+    /// to a server that has closed.
+    @Test func aServerThatClosesKeepsNoConnectionMadeMeanwhile() async throws {
+        let server = try await LoopbackSSHServer.start()
+        let ssh = SSHConfig(
+            host: "127.0.0.1", port: server.port, username: LoopbackSSHServer.username,
+            password: LoopbackSSHServer.password, acceptsNewHostKeys: true)
+        let tunnel = try await SSHTunnel.open(
+            ssh, targetHost: target.host, targetPort: target.port, knownHosts: makeIsolatedKnownHosts())
+        let triedAgain = NIOLockedValueBox(false)
+        try await server.withSSHHandler { _, connection in
+            try connection.pipeline.syncOperations.addHandler(CloseReportedLate {
+                try? await waitUntil { !tunnel.status.isConnected }
+                tunnel.tryNow()
+                try? await waitUntil { tunnel.status.phase != .connecting }
+                triedAgain.withLockedValue { $0 = true }
+            })
+            return connection.eventLoop.makeSucceededVoidFuture()
+        }
+
+        await server.close()
+        #expect(triedAgain.withLockedValue { $0 })
+        #expect(!tunnel.isConnected)
+        #expect(server.openConnections == 0)
         await tunnel.close()
     }
 

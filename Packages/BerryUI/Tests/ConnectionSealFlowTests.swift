@@ -139,6 +139,20 @@ struct ConnectionSealFlowTests {
         #expect(profile.shownAddress.contains("TLS: \(L("Automatic (the address asks for encryption)"))\n"))
     }
 
+    /// The server of a libSQL address is the one that its driver dials.
+    @Test(arguments: [
+        ("https://one.example:443/x@two.example", "one.example", "https://one.example:443/x@two.example"),
+        ("https://two.example:x@one.example", "one.example", "https://one.example"),
+        ("two.example:x@one.example:8080", "one.example", "https://one.example:8080"),
+        ("libsql://one.example?authToken=abc", "one.example", "libsql://one.example"),
+        ("one.example:8080", "one.example", "one.example:8080"),
+    ])
+    func theServerOfALibSQLAddressIsShown(host: String, dialed: String, shown: String) {
+        let profile = ConnectionProfile(driverID: "libsql", name: "Edge", host: host)
+        #expect(ConnectionConfig.parseLibSQLEndpoint(host: profile.makeConfig(password: nil).host)?.host == dialed)
+        #expect(profile.shownAddress.hasPrefix("libsql://\(shown)\n"))
+    }
+
     /// What is confirmed is what a connect does with the row.
     @Test func theAddressLeavesNothingOut() throws {
         var profile = shop()
@@ -760,6 +774,31 @@ struct ConnectionSealFlowTests {
         #expect(answered.recognition == .known(.encryptedOnly(subject: nil)))
 
         box.isLocked = false
+        #expect(await vm.checked(profile, target: nil)?.profile.recognition == .known(.withoutTLS))
+    }
+
+    /// It was given while no saved password was sent.
+    @Test func anAnswerForAConnectionWithoutPasswordsEndsWithIt() async throws {
+        defer { file.remove() }
+        var profile = shop()
+        profile.remember(nil)
+        _ = try workspace(with: profile)
+        box.isLocked = true
+        let vm = try workspace()
+        #expect(await vm.checked(profile, target: nil) == nil)
+        vm.connectsWithoutSecrets = vm.connectionQuestion?.profile
+        let asked = try #require(await vm.checked(profile, target: nil)).profile
+        vm.keepServerAnswer(.withoutTLS, for: asked)
+        #expect(await vm.checked(profile, target: nil)?.profile.recognition == .known(.withoutTLS))
+        // Another connection was opened that way since.
+        vm.connectsWithoutSecrets = nil
+
+        box.isLocked = false
+        let unlocked = try #require(await vm.checked(profile, target: nil))
+        #expect(unlocked.usesSavedSecrets)
+        #expect(unlocked.profile.recognition == .new)
+        // One that could not be stored counts from now on.
+        vm.keepServerAnswer(.withoutTLS, for: unlocked.profile)
         #expect(await vm.checked(profile, target: nil)?.profile.recognition == .known(.withoutTLS))
     }
 

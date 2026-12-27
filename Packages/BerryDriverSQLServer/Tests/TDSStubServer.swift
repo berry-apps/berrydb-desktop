@@ -17,6 +17,9 @@ final class TDSStubServer: @unchecked Sendable {
         case dropped
         /// No answer at all.
         case silent
+        /// Accepted, with the request to sign in at 127.0.0.1 and this port
+        /// instead.
+        case sentOn(port: Int)
     }
 
     /// What the server says about encryption, and does.
@@ -79,6 +82,7 @@ final class TDSStubServer: @unchecked Sendable {
     private let answersSessionShort: Bool
     private let lock = NSLock()
     private var isStopped = false
+    private var connected = 0
     private let encryption: Encryption
     private var arrived: [Arrival] = []
     private var named: [String?] = []
@@ -112,6 +116,9 @@ final class TDSStubServer: @unchecked Sendable {
 
     func stop() { lock.withLock { isStopped = true } }
 
+    /// How often a client connected, with or without a login.
+    var connections: Int { lock.withLock { connected } }
+
     /// Every login the server was sent, in order.
     var arrivals: [Arrival] { lock.withLock { arrived } }
 
@@ -124,6 +131,7 @@ final class TDSStubServer: @unchecked Sendable {
             guard poll(&waiting, 1, 50) > 0 else { continue }
             let client = accept(listener, nil, nil)
             guard client >= 0 else { continue }
+            lock.withLock { connected += 1 }
             var on: Int32 = 1
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
             Thread.detachNewThread { [self] in
@@ -144,7 +152,7 @@ final class TDSStubServer: @unchecked Sendable {
         case .silent:
             while readMessage(client) != nil {}
             return
-        case .accepted, .refused:
+        case .accepted, .refused, .sentOn:
             break
         }
         guard let hello = readMessage(client) else { return }
@@ -175,7 +183,9 @@ final class TDSStubServer: @unchecked Sendable {
         var accepted: [UInt8] = [1, 0x73, 0x0B, 0, 3, 4]
         accepted += Self.text("stub")
         accepted += [16, 0, 0x10, 0]
-        send(client, Self.token(0xAD, accepted) + Self.done())
+        var welcome = Self.token(0xAD, accepted)
+        if case .sentOn(let port) = login { welcome += Self.routing(to: port) }
+        send(client, welcome + Self.done())
 
         while let batch = readMessage(client) {
             if answersSessionShort, batch.firstRange(of: Self.text("@@SPID")) != nil {
@@ -385,6 +395,22 @@ final class TDSStubServer: @unchecked Sendable {
         token += bytes(body.count, 2)
         token += body
         return token
+    }
+
+    /// ENVCHANGE of the type 20: the protocol TCP, the port and the host, and
+    /// an old value that is empty
+    /// (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/2b3eb7e5-d43d-4d1b-bf4d-76b9e3afc791).
+    private static func routing(to port: Int) -> [UInt8] {
+        let host = "127.0.0.1"
+        var place: [UInt8] = [0]
+        place += bytes(port, 2)
+        place += bytes(host.utf16.count, 2)
+        place += text(host)
+        var change: [UInt8] = [20]
+        change += bytes(place.count, 2)
+        change += place
+        change += [0, 0]
+        return token(0xE3, change)
     }
 
     /// `more` says that the answer to another statement of the batch follows.

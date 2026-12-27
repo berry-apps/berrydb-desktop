@@ -119,12 +119,14 @@ struct SQLiteConformanceTests {
     }
 
     /// A value, one that a function makes, and a row of values that each fit.
+    /// The function is `hex`: `printf` gives a short result instead of an
+    /// error in the SQLite of macOS 15.
     @Test func aLimitedConnectionRefusesLargeValues() async throws {
         let (conn, _) = try makeTempConnection()
         _ = try await drain(conn.execute("SELECT zeroblob(3000)"))
         await conn.limitValues(toBytes: 2_000)
         _ = try await drain(conn.execute("SELECT zeroblob(1500), 1"))
-        for sql in ["SELECT zeroblob(3000)", "SELECT printf('%.3000d', 1)", "SELECT zeroblob(1500), zeroblob(1500)"] {
+        for sql in ["SELECT zeroblob(3000)", "SELECT hex(zeroblob(1500))", "SELECT zeroblob(1500), zeroblob(1500)"] {
             let error = await #expect(throws: DriverError.self) { _ = try await drain(conn.execute(sql)) }
             #expect(error?.localizedDescription.contains("too big") == true, "\(sql): \(String(describing: error))")
         }

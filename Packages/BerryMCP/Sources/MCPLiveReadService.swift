@@ -361,6 +361,8 @@ public struct MCPLiveReadService: Sendable {
         }
     }
 
+    private static let refusalOfALongRow = DriverError.rowTooLong(limit: MCPConnectionFactories.largestValue).errorDescription
+
     /// The agent-facing error for `error`. An unrecognized error raised while
     /// resolving or opening becomes `connectionFailed`, because a driver's or
     /// a tunnel's connect error can name the host, the user or a file path;
@@ -419,8 +421,11 @@ public struct MCPLiveReadService: Sendable {
             case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged, .sshHostKeyRevoked,
                  .sshPasswordExpired, .sshLegacyAlgorithmsRequired:
                 return MCPLiveReadError.connectionFailed
-            // What SQLite says of its limit names no way on.
-            case .queryFailed(_, let code, _) where wasRead && code == SQLITE_TOOBIG:
+            // What SQLite says of its limit names no way on. On PostgreSQL
+            // and MySQL the driver refuses the row, not the database, and in
+            // the language of the app.
+            case .queryFailed(_, let code, _)
+                where wasRead && (code == SQLITE_TOOBIG || error.errorDescription == refusalOfALongRow):
                 return MCPLiveReadError.rowTooLarge
             case .queryFailed(let message, _, _) where wasRead:
                 return MCPLiveReadError.queryFailed(sanitized(message))

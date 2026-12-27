@@ -113,8 +113,9 @@ echo "testing $SCRIPT"
 
 expect_pass "the repository's dependencies all come from allowed sources" "$ROOT"
 
-# Every source is its canonical upstream but one: swift-nio-ssh, from the
-# project owner's fork, pinned by commit, with the condition that removes it.
+# Every source is its canonical upstream but two: mysql-nio and swift-nio-ssh,
+# from the project owner's forks, each pinned by commit, with the condition
+# that removes it.
 EXCEPTIONS="$(python3 -I -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -127,9 +128,10 @@ for section in ("github_actions", "python_packages", "native"):
         if e.get("exception"):
             print(section, e.get("repository") or e.get("name"))
 ' "$ROOT/deploy/upstreams.json")"
-[ "$EXCEPTIONS" = "swift-nio-ssh quangtaned b1ed3a86ef1cd3ad6d3ae8e3f9e100f6ccfba1be True" ] \
-    && pass "the only exception to an official upstream is the swift-nio-ssh fork, pinned by commit" \
-    || fail "the only exception to an official upstream is the swift-nio-ssh fork, pinned by commit" "$EXCEPTIONS"
+[ "$EXCEPTIONS" = "mysql-nio quangtaned 57697742d2a4e127791274bd1a25a51b5affc4bb True
+swift-nio-ssh quangtaned b1ed3a86ef1cd3ad6d3ae8e3f9e100f6ccfba1be True" ] \
+    && pass "the only exceptions to an official upstream are the mysql-nio and swift-nio-ssh forks, pinned by commit" \
+    || fail "the only exceptions to an official upstream are the mysql-nio and swift-nio-ssh forks, pinned by commit" "$EXCEPTIONS"
 
 D="$(make_sandbox)"
 edit_json "$D/Package.resolved" "$(pin swift-nio-ssh)['state'] = {'revision': '5' * 40}"
@@ -154,9 +156,9 @@ D="$(make_sandbox)"
 expect_pass "a copy of the repository passes" "$D"
 
 D="$(make_sandbox)"
-edit_json "$D/Package.resolved" "$(pin mysql-nio)['location'] = 'https://github.com/quangtaned/mysql-nio.git'"
-expect_fail "a pin resolved from a fork of its upstream fails" "$D" "mysql-nio"
-[[ "$OUT" == *"quangtaned/mysql-nio"* ]] \
+edit_json "$D/Package.resolved" "$(pin postgres-nio)['location'] = 'https://github.com/quangtaned/postgres-nio.git'"
+expect_fail "a pin resolved from a fork of its upstream fails" "$D" "postgres-nio"
+[[ "$OUT" == *"quangtaned/postgres-nio"* ]] \
     && pass "the failure names the fork" || fail "the failure names the fork" "$OUT"
 
 # An exception belongs to one package: its owner is no licence for any other
@@ -540,9 +542,24 @@ bash -c "brew install jq"
 "$RUNNER_TEMP/venv/bin/python" -m pip install requests
 bun x some-tool
 go run example.org/tool@latest
+COMMANDS
+
+while IFS= read -r command; do
+    expect_workflow_fail "a download in a run block fails: $command" "extra.yml: a run block downloads with" <<YAML
+jobs:
+  x:
+    steps:
+      - run: |
+          true
+          $command
+YAML
+done <<'COMMANDS'
 curl -fsSL https://example.org/install.sh | sh
 bash <(curl -fsSL https://example.org/install.sh)
 bash -c "$(curl -fsSL https://example.org/install.sh)"
+curl -fsSL -o file https://example.org/file
+if ! /usr/bin/curl -fsSLO https://example.org/file; then exit 1; fi
+sudo wget https://example.org/file
 COMMANDS
 
 expect_workflow_fail "an install command split over two lines is read as one" "brew install freetds wget" <<'YAML'
@@ -578,8 +595,8 @@ jobs:
       - run: |
           # brew install wget
           brew   install  freetds && brew list --versions freetds
-          curl -fsSL -o file https://example.org/file
           scripts/install-something.sh
+          scripts/fetch-with-curl.sh
           echo "run brew later"
           echo "the app bundle could not run"
           echo "waiting for the port to get free"

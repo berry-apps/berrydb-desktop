@@ -3214,6 +3214,7 @@
 "Together with: %@" = "Together with: %@";
 "One review for the edits of these tables too, in the order in which they can run" = "One review for the edits of these tables too, in the order in which they can run";
 "The index does not keep the fields of its documents (_source is off)." = "The index does not keep the fields of its documents (_source is off).";
+"Some documents have an infinite number. JSON has none, so it is kept as text." = "Some documents have an infinite number. JSON has none, so it is kept as text.";
 "The backup does not say how long the vectors of this collection are." = "The backup does not say how long the vectors of this collection are.";
 "Indexes and settings of %@" = "Indexes and settings of %@";
 "Documents of %@" = "Documents of %@";
@@ -5257,6 +5258,8 @@
 "The address is taken apart into the fields of this form, and its password into the password field. Nothing changes until you press Update." = "The address is taken apart into the fields of this form, and its password into the password field. Nothing changes until you press Update.";
 "The host of this connection holds more than the name of a server, possibly a password. Click to take it apart and check it before you save." = "The host of this connection holds more than the name of a server, possibly a password. Click to take it apart and check it before you save.";
 "Take the address of %@ apart" = "Take the address of %@ apart";
+"The name of this connection holds a password. Click to change the name." = "The name of this connection holds a password. Click to change the name.";
+"Change the name of %@" = "Change the name of %@";
 "Deleted connections whose data is still on this Mac: %lld" = "Deleted connections whose data is still on this Mac: %lld";
 "Delete the data of connections deleted earlier?" = "Delete the data of connections deleted earlier?";
 "This goes from this Mac:" = "This goes from this Mac:";
@@ -5331,3 +5334,9 @@
 "Always encrypted. BerryDB cannot recognize this server by its certificate, and checks it as soon as the server has one that can be verified." = "Always encrypted. BerryDB cannot recognize this server by its certificate, and checks it as soon as the server has one that can be verified.";
 "BerryDB accepts every certificate of the authority that issued the ones you trusted, because those have no name in common. It asks when one from elsewhere appears." = "BerryDB accepts every certificate of the authority that issued the ones you trusted, because those have no name in common. It asks when one from elsewhere appears.";
 "Automatic (the address asks for encryption)" = "Automatic (the address asks for encryption)";
+"Not opened: %@. The text of these SQL tabs is encrypted, and BerryDB could not get the key for it from the Keychain. The text stays stored." = "Not opened: %@. The text of these SQL tabs is encrypted, and BerryDB could not get the key for it from the Keychain. The text stays stored.";
+"Not opened: %@. The key in the Keychain does not fit the encrypted text of these SQL tabs, so BerryDB can no longer open it. It stays stored until you delete it." = "Not opened: %@. The key in the Keychain does not fit the encrypted text of these SQL tabs, so BerryDB can no longer open it. It stays stored until you delete it.";
+"Delete These Texts…" = "Delete These Texts…";
+"Delete the text of these SQL tabs?" = "Delete the text of these SQL tabs?";
+"%@ cannot be brought back, even if the earlier key is found." = "%@ cannot be brought back, even if the earlier key is found.";
+"Not saved automatically: this text holds a password, and BerryDB could not get a key from the Keychain to encrypt it. If BerryDB ends unexpectedly, the latest changes are lost." = "Not saved automatically: this text holds a password, and BerryDB could not get a key from the Keychain to encrypt it. If BerryDB ends unexpectedly, the latest changes are lost.";

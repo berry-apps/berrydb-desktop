@@ -120,6 +120,26 @@ struct SQLiteReadOnlyTests {
         }
     }
 
+    /// The writes the defensive mode of SQLite refuses
+    /// (https://www.sqlite.org/c3ref/c_dbconfig_defensive.html).
+    @Test(arguments: [
+        "UPDATE words_data SET block = x'00'", "PRAGMA schema_version = 99",
+        "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = 'x' WHERE name = 't'",
+    ])
+    func aWriteToWhatHoldsTheDatabaseTogetherIsRefused(sql: String) async throws {
+        try await withOpened { main, readOnly in
+            try await drain(main.execute("CREATE VIRTUAL TABLE words USING fts5(word)"))
+            let error = await #expect(throws: DriverError.self) { try await drain(readOnly.execute(sql)) }
+
+            guard case let .queryFailed(_, code, _)? = error else {
+                Issue.record("expected queryFailed, got \(String(describing: error))")
+                return
+            }
+            // SQLITE_ERROR where the library has the mode on already.
+            #expect(code == SQLITE_READONLY || code == SQLITE_ERROR)
+        }
+    }
+
     private static func write(_ id: Int) -> String {
         "WITH new(id) AS (SELECT \(id)) INSERT INTO t (id) SELECT id FROM new"
     }

@@ -330,6 +330,8 @@ struct PlanOutlineView: NSViewRepresentable {
 /// An outline that copies its selected rows as text with Command-C.
 final class CopyingOutlineView: NSOutlineView, NSMenuItemValidation {
     var copiedText: ((IndexSet) -> String?)?
+    /// Whether the cells of the text carry `CSVFormulaProtection`.
+    var isFormulaProtected = false
 
     /// The selection, or the row under the menu when that is another one.
     private var rowsToCopy: IndexSet {
@@ -338,7 +340,7 @@ final class CopyingOutlineView: NSOutlineView, NSMenuItemValidation {
 
     @objc func copy(_ sender: Any?) {
         guard let text = copiedText?(rowsToCopy) else { return }
-        GridCopy.write(text, formulaProtected: false)
+        GridCopy.write(text, formulaProtected: isFormulaProtected)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {

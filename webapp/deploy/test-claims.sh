@@ -33,7 +33,10 @@ INDEX="$ROOT/webapp/index.html"
 DOCS="$ROOT/webapp/docs.html"
 README="$ROOT/README.md"
 PACKAGE="$ROOT/Package.swift"
-FILES=("$INDEX" "$DOCS" "$README")
+# The pages' own scripts, named after their content by build-assets.mjs.
+SCRIPTS=("$ROOT"/webapp/public/js/*.js)
+HOME_JS="$(printf '%s\n' "${SCRIPTS[@]}" | grep '/home\.[0-9a-f]*\.js$' | head -n 1)"
+FILES=("$INDEX" "$DOCS" "$README" "${SCRIPTS[@]}")
 for f in "${FILES[@]}" "$PACKAGE"; do
     [ -f "$f" ] || { echo "no such file: $f" >&2; exit 1; }
 done
@@ -96,7 +99,7 @@ index_rows() { # [category]
         my $body = $1; my $cat = $ENV{CAT}; my $n = 0;
         while ($body =~ /\{\s*cat:\s*\x27([a-z]+)\x27/g) { $n++ if $cat eq "" || $1 eq $cat }
         print $n;
-    ' "$INDEX"
+    ' "$HOME_JS"
 }
 
 # Rows of the engine table in the docs page's #drivers section.
@@ -138,7 +141,7 @@ CLAIMS="$(perl -ne '
         print "$ARGV:$.:$n\n";
     }
     close ARGV if eof;
-' "$INDEX" "$DOCS" "$README")"
+' "${FILES[@]}")"
 check "the pages state an engine count" "yes" "$([ -n "$CLAIMS" ] && echo yes || echo no)"
 WRONG="$(printf '%s\n' "$CLAIMS" | awk -F: -v want="$ROWS" 'NF && $NF != want' | sed "s|^$ROOT/||" | tr '\n' ' ')"
 check "every engine count equals the $ROWS rows of the matrix" "" "$WRONG"
@@ -147,7 +150,7 @@ check "every engine count equals the $ROWS rows of the matrix" "" "$WRONG"
 button_count() { # category
     CAT="$1" perl -ne '
         my $cat = $ENV{CAT};
-        print "$1\n" if /filterEngineCat\(\x27\Q$cat\E\x27[^>]*>[^<]*\(([0-9]+)\)</;
+        print "$1\n" if /data-click="filterEngineCat" data-arg="\Q$cat\E"[^>]*>[^<]*\(([0-9]+)\)</;
     ' "$INDEX" | head -n 1
 }
 check "the All filter counts every engine" "$ROWS" "$(button_count all)"

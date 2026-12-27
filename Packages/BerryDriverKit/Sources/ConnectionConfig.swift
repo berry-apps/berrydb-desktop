@@ -210,6 +210,18 @@ public struct ConnectionConfig: Sendable {
     /// The address of the connection asks for encryption, so a server without
     /// it is a question wherever it is.
     public var asksForTLS = false
+    /// The longest message taken from a PostgreSQL, MySQL or MariaDB server,
+    /// in bytes; nil takes any the driver can hold. A longer one, which is a
+    /// row with a very long value, fails its statement and ends the connection
+    /// once the length is read, before the rest is.
+    public var longestMessage: Int?
+    /// How long a close over TLS waits for the server's own close_notify; nil
+    /// leaves the time to the library. A server that is still sending the row
+    /// `longestMessage` refused does not answer, and what comes behind the
+    /// statement waits for the close. The close_notify of the app is sent
+    /// before the wait begins (`NIOSSLHandler.closeAll`, swift-nio-ssl
+    /// 2.37.2), so the time is only for the answer to an ordinary close.
+    public var longestTLSClose: Duration? { longestMessage == nil ? nil : .milliseconds(100) }
     /// Custom CA certificate (PEM) used to verify the server when `tlsMode`
  /// verifies the certificate — for self-signed or private-CA servers.
     public private(set) var caCertPath: String?
@@ -524,10 +536,11 @@ public struct ConnectionConfig: Sendable {
     /// connection protects.
     public var isNearServer: Bool { throughSSHTunnel || ssh != nil || host.map(Self.isThisMac) == true }
 
-    /// This configuration held to `server`.
+    /// This configuration held to `server`, and to no CA file.
     public func recognised(as server: KnownServer) -> ConnectionConfig {
         var copy = self
         copy.recognition = .known(server)
+        copy.caCertPath = nil
         copy.tlsMode = switch server {
         case .verified, .trusted: .verifyFull
         case .withoutTLS: .disable
@@ -600,14 +613,15 @@ public struct ConnectionConfig: Sendable {
     }
 
     /// What the initializer does not take: the live password, whether the
-    /// stored TLS mode is known, what is known of the server, and whether the
-    /// address asks for encryption.
+    /// stored TLS mode is known, what is known of the server, whether the
+    /// address asks for encryption, and the longest message.
     private func sharingState(of other: ConnectionConfig) -> ConnectionConfig {
         var copy = self
         copy.livePassword = other.livePassword
         copy.hasUnknownTLSMode = other.hasUnknownTLSMode
         copy.recognition = other.recognition
         copy.asksForTLS = other.asksForTLS
+        copy.longestMessage = other.longestMessage
         return copy
     }
 

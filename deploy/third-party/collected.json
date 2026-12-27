@@ -62,8 +62,7 @@
       ]
     },
     "mysql-nio": {
-      "version": "1.10.0",
-      "revision": "ebd173639b3dd0483166b2f5011f234f4fd00314",
+      "revision": "57697742d2a4e127791274bd1a25a51b5affc4bb",
       "spdx": "MIT",
       "copyright": [
         "Copyright (c) 2023 Qutheory, LLC"

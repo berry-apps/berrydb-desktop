@@ -75,7 +75,7 @@ final class TabReader {
 
         func masked(_ text: String) -> String {
             guard text.utf8.count <= FailedQuery.statementLimit else { return "(not given: it has \(text.count) characters)" }
-            guard !ValueMask.isAboutSecrets(text) else { return TabReader.secret }
+            guard !ValueMask.isAboutSecrets(text) else { return ValueMask.withheld }
             guard let sent = mask.mask(statement: text) else { return "(not given: nothing tells where a quote or comment in it ends)" }
             if sent != text { reader.hasMasked = true }
             return sent.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -103,7 +103,7 @@ final class TabReader {
     ///   - own: The statement as it ran.
     ///   - given: What the reader gets of it.
     func label(_ text: String, knowing others: [String], _ statements: Statements, of own: String, given: String) -> String {
-        guard !keepsOwnText else { return Self.withoutSecrets(text, language) }
+        guard !keepsOwnText else { return ValueMask.withoutSecrets(text, language) }
         guard !names.contains(text), !others.contains(text) else { return text }
         let hidden = "(an expression)", sent = statements.masked(text)
         guard given.contains(sent) else { return hidden }
@@ -118,25 +118,14 @@ final class TabReader {
     /// What the user wrote, without the passwords in it.
     func own(_ text: String, knowing others: [String] = [], limit: Int = 4_000) -> String {
         guard keepsOwnText else { return TabFacts.cut(statement(text, knowing: others), to: limit) }
-        return TabFacts.cut(Self.withoutSecrets(text, language), to: limit)
+        return TabFacts.cut(ValueMask.withoutSecrets(text, language), to: limit)
     }
-
-    /// In SQL the passwords are found and covered. Nothing finds them in a
-    /// script of another store, so one that could have some is not given.
-    static func withoutSecrets(_ text: String, _ language: ValueMask.Language) -> String {
-        switch language {
-        case .sql(let driver): SQLSecretRedactor.redact(text, driver: driver)
-        case .script: ValueMask.isAboutSecrets(text) ? secret : text
-        }
-    }
-
-    private static let secret = "(not given: it is about accounts, passwords, keys or tokens)"
 
     /// What a person wrote in plain words: a note, a title. Nothing tells a
     /// value in it from any other word, so it is given whole or not at all.
     func words(_ text: String, limit: Int = 4_000) -> String {
         guard keepsOwnText else { return "(kept back: a text of \(text.count) characters)" }
-        guard !ValueMask.isAboutSecrets(text) else { return Self.secret }
+        guard !ValueMask.isAboutSecrets(text) else { return ValueMask.withheld }
         return TabFacts.cut(text, to: limit)
     }
 
@@ -150,7 +139,7 @@ final class TabReader {
     ) -> String {
         let codes = code.map { " (code \($0))" } ?? ""
         guard !ValueMask.isAboutSecrets(message, isMessage: true), !ValueMask.isAboutSecrets(statement ?? "") else {
-            return Self.secret + codes
+            return ValueMask.withheld + codes
         }
         var mask = newMask(knowing: others)
         if let statement, statement.utf8.count > FailedQuery.statementLimit || mask.mask(statement: statement) == nil {

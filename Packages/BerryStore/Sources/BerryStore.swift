@@ -124,12 +124,20 @@ public final class BerryStore: Sendable {
         }
         // What is left when this fails is deleted at the next opening.
         try? writer.writeWithoutTransaction { try Self.deleteOrphanedSchemaRows($0) }
-        Self.eraseMaskedPasswords(in: writer, isNew: isNew)
+        let isFirst = Self.openedPaths.withLock { $0.insert(path).inserted }
+        // A file created by this open never held a password.
+        if isNew || isFirst { Self.eraseMaskedPasswords(in: writer, rewrites: !isNew) }
     }
 
-    /// Rewrites the store file once after `v40-mask-history-passwords`, so
-    /// that the file and its WAL keep no copy of a password the migration
-    /// masked, or of one in a row deleted earlier: SQLite leaves the old
+    /// The store files that this process opened. A test takes one out to open
+    /// it as the next start of the app does.
+    static let openedPaths = Mutex<Set<String>>([])
+
+    /// Rewrites the store file once after `v40-mask-history-passwords`, and
+    /// after `v245-mask-artifact-passwords`, `replaceEditorText(with:)` and
+    /// `v247-connection-names` where they changed something, so that the file
+    /// and its WAL keep no copy of a password that was masked, encrypted or
+    /// taken out, or of one in a row deleted earlier: SQLite leaves the old
     /// content in free pages and in the WAL
     /// (https://www.sqlite.org/pragma.html#pragma_secure_delete). `VACUUM`
     /// cannot run inside a transaction
@@ -137,7 +145,9 @@ public final class BerryStore: Sendable {
     /// it and leaves a row in `store_maintenance` instead. The row goes only
     /// once both steps worked. A failure, such as a full disk or the MCP
     /// helper reading the WAL past the busy timeout, never fails the open:
-    /// the store is usable, and the next open tries again.
+    /// the store is usable, and the next start tries again. Only the first
+    /// store that a process opens on a file does this: a window or a panel
+    /// opened later would wait for the whole file to be written.
     ///
     /// `VACUUM` may renumber the rows of a table without an `INTEGER PRIMARY
     /// KEY`, and sqlite-vec finds a vector chunk by such a number. SQLite
@@ -145,15 +155,14 @@ public final class BerryStore: Sendable {
     /// has for its `rowid PRIMARY KEY` column (`xferOptimization` in
     /// https://sqlite.org/src/file/src/insert.c); a test reads the vectors
     /// back after the rewrite.
-    private static func eraseMaskedPasswords(in writer: any DatabaseWriter, isNew: Bool) {
+    private static func eraseMaskedPasswords(in writer: any DatabaseWriter, rewrites: Bool) {
         let task = "erase-masked-passwords"
         do {
             try writer.writeWithoutTransaction { db in
                 guard try Bool.fetchOne(
                     db, sql: "SELECT EXISTS (SELECT 1 FROM store_maintenance WHERE task = ?)", arguments: [task]
                 ) == true else { return }
-                // A file created by this open never held a password.
-                if !isNew {
+                if rewrites {
                     try db.execute(sql: "VACUUM")
                     // The first column is 1 when a reader kept the
                     // checkpoint from finishing
@@ -1153,7 +1162,7 @@ public final class BerryStore: Sendable {
             // clear, in the statement and in a syntax error quoting it.
             try HistoryPasswordMigration.maskPasswords(db)
             // Work an open store still has to do outside any transaction;
-            // `eraseMaskedPasswords(in:isNew:)` does this one.
+            // `eraseMaskedPasswords(in:rewrites:)` does this one.
             try db.create(table: "store_maintenance") { t in
                 t.primaryKey("task", .text)
             }
@@ -1442,6 +1451,24 @@ public final class BerryStore: Sendable {
                 t.add(column: "tlsKnownServer", .text)
                 t.add(column: "tlsIsAskedFor", .boolean)
             }
+        }
+        migrator.registerMigration("v245-mask-artifact-passwords", migrate: ArtifactPasswordMigration.maskPasswords)
+        migrator.registerMigration("v246-editor-session-sealed-text") { db in
+            // Texts that are there are encrypted when their connection is
+            // opened next: the key is in the Keychain, which no migration
+            // reads.
+            try db.alter(table: "editor_session") { t in
+                t.add(column: "sealedText", .blob)
+            }
+        }
+        migrator.registerMigration("v247-connection-names") { db in
+            // A name is part of what is sealed, and the key is not at hand
+            // here. A store of a release before the seals is sealed only
+            // after this, with the new names. Where a changed name was
+            // sealed, the connection has the strictest protection until the
+            // person confirms it.
+            guard try ConnectionNameMigration.removePasswords(db) else { return }
+            try db.execute(sql: "INSERT OR IGNORE INTO store_maintenance (task) VALUES ('erase-masked-passwords')")
         }
         return migrator
     }
@@ -2543,9 +2570,16 @@ public final class BerryStore: Sendable {
         }
     }
 
+    /// How many versions of one artifact are kept. Each holds up to 100 rows,
+    /// and every run of the assistant without a tab adds one to the same
+    /// artifact.
+    public static let artifactVersionCap = 200
+
     /// Appends the next version for `artifactID` (version numbers start at 1
     /// and increase monotonically) in one transaction, so concurrent runs on
-    /// the same artifact can't race onto the same version number.
+    /// the same artifact can't race onto the same version number. The oldest
+    /// versions past `artifactVersionCap` are deleted. The store keeps what it
+    /// is given, so the caller masks the passwords in it.
     @discardableResult
     public func appendArtifactVersion(
         artifactID: UUID, payload: String, resultSnapshotJSON: String? = nil
@@ -2560,6 +2594,10 @@ public final class BerryStore: Sendable {
                 payload: payload, resultSnapshotJSON: resultSnapshotJSON
             )
             try version.save(db)
+            let newestToDelete = nextNumber - Self.artifactVersionCap
+            try ArtifactVersion
+                .filter(Column("artifactID") == artifactID && Column("versionNumber") <= newestToDelete)
+                .deleteAll(db)
             return version
         }
     }

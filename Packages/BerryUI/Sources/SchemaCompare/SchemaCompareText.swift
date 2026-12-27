@@ -40,10 +40,10 @@ enum SchemaCompareText {
         if let path = profile.filePath, !path.isEmpty {
             return [URL(fileURLWithPath: path).lastPathComponent, path, path, path, path]
         }
-        let host = profile.host ?? ""
+        let host = profile.shownHost ?? ""
         let server = profile.port.map { "\(host):\($0)" } ?? host
         let database = "\(server)/\(profile.database ?? "")"
-        let tunnel = profile.sshEnabled ? "\(database), SSH \(profile.sshHost ?? "")" : database
+        let tunnel = profile.sshEnabled ? "\(database), SSH \(ServerAddressRule.withoutPassword(profile.sshHost ?? ""))" : database
         return [host, server, database, tunnel, "\(profile.username ?? "")@\(tunnel)"]
     }
 
@@ -51,7 +51,7 @@ enum SchemaCompareText {
     /// MySQL and MariaDB that is the chosen schema.
     private static func databaseName(of profile: ConnectionProfile, schema: String?) -> String? {
         let name: String? = switch profile.driver {
-        case .sqlite, .libsql: profile.filePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? profile.host
+        case .sqlite, .libsql: profile.filePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? profile.shownHost
         case .mysql: schema ?? profile.database
         default: profile.database
         }

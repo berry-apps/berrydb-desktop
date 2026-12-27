@@ -23,7 +23,11 @@ extension ConnectionConfig {
         let held: ConnectionConfig
         switch recognition {
         case .new:
-            held = try await recognised(as: whoIsThere(checks, before: nil))
+            if let vouched = try await heldToSavedFile(checks) {
+                held = vouched
+            } else {
+                held = try await recognised(as: whoIsThere(checks, before: nil))
+            }
         case .earlier:
             held = isAttended ? try await rememberingWhatWorked(shortChecks) : self
         case .known(.unchecked) where !isNearServer:
@@ -54,8 +58,25 @@ extension ConnectionConfig {
     /// This configuration, which connects to the same server as `dialed` but
     /// not through its tunnel, with what is known of the server since.
     package func recognising(as dialed: ConnectionConfig) -> ConnectionConfig {
-        guard let known = dialed.recognition?.known else { return self }
-        return recognised(as: known)
+        if let known = dialed.recognition?.known { return recognised(as: known) }
+        var copy = self
+        copy.recognition = dialed.recognition
+        return copy
+    }
+
+    /// This configuration in the TLS mode and with the CA file it was saved
+    /// with, where that file vouches for the server: then there is nothing to
+    /// ask or to remember, and the saved connection stays as it is. Nil where
+    /// it does not, or none is saved.
+    private func heldToSavedFile(_ checks: [ServerProbe]) async throws -> ConnectionConfig? {
+        guard let caCertPath, let check = checks.first, case .certificate(let chain) = try await check.offer(),
+              let shown = ServerCertificate(chain: chain, host: check.checkedName),
+              case .mode(let mode)? = try? ServerQuestion(self, at: check, finding: .certificate(shown)).check(withCAFile: caCertPath),
+              mode == .verifyFull || tlsMode == .verifyCA
+        else { return nil }
+        var copy = self
+        copy.recognition = nil
+        return copy
     }
 
     /// What the server is to be held to. Throws a `ServerQuestion` where only

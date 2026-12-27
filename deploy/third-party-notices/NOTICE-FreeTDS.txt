@@ -11,7 +11,12 @@ distinct from the license covering FreeTDS's bundled command-line utilities
 Copyright (C) 1998-2005 Brian Bruns, Copyright (C) 2006-2015 Frediano Ziglio
 and the other authors named in the FreeTDS source files.
 
-FreeTDS is used unmodified, exactly as published upstream.
+FreeTDS is used with one change by the BerryDB project, made on 2026-12-27: it
+does not sign in at another address that a server names. The change is under
+the same license as the library.
+NOTICE-FreeTDS-changes.txt in this app's Acknowledgements holds all of it, as
+does deploy/freetds-routing.patch in the BerryDB repository. Everything else
+is exactly as published upstream.
 
 HOW THIS SATISFIES LGPL-2.1 SECTION 6
 
@@ -28,7 +33,8 @@ instead:
 
   - The complete source of the exact FreeTDS version shipped with this build
     is offered from the same place as the application download. See
-    VERSION below for which one that is.
+    VERSION below for which one that is. The change named above comes with
+    the app.
 
 CODE IN LIBSYBDB UNDER ANOTHER LICENSE
 

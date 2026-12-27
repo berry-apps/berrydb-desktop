@@ -7,6 +7,8 @@
 # Subresource Integrity, so whoever controlled those hosts controlled the code
 # and styles of db.berryhub.app, and every visit sent the visitor's address to
 # them. Everything is now served from the site itself; this test keeps it so.
+# The one script from another host, Cloudflare Web Analytics, is not in these
+# files: the proxy adds it to the pages, and check 5 pins its host.
 #
 # The pages are every *.html file in webapp/, so a new page is checked too.
 # The site scripts are every *.js and *.mjs file the deploy publishes that
@@ -21,17 +23,21 @@
 #   2. every file listed in third-party-assets.tsv has its recorded sha256, and
 #      every file under public/vendor/ and public/fonts/ is listed. Files that
 #      are not committed (GSAP) must have been fetched first;
-#   3. the compiled stylesheet's and every font file's name carries the start
-#      of its own sha256, which is what makes nginx's 30-day "immutable" cache
+#   3. the compiled stylesheet's, every site script's and every font file's
+#      name carries the start of its own sha256, which is what makes nginx's 30-day "immutable" cache
 #      safe for them; every page links that stylesheet, and loads it, its
 #      scripts, icons and images from the site root, because nginx answers an
 #      unknown path such as /docs/ with index.html and a relative reference
-#      would then resolve under that path and 404;
+#      would then resolve under that path and 404. No page or markup built by a
+#      script holds JavaScript, in a script element or an on... attribute: the
+#      policy in nginx.conf lets a browser run scripts from files only;
 #   4. package-lock.json resolves every package from registry.npmjs.org with a
 #      sha512 integrity hash;
 #   5. nginx.conf makes browsers revalidate every page, so a cached page never
-#      asks for a stylesheet or font that a later deploy removed, and sends a
-#      Content-Security-Policy whose sources are only the site itself;
+#      asks for a stylesheet, script or font that a later deploy removed, sends
+#      an enforced Content-Security-Policy whose sources are only the site
+#      itself and, for scripts, the host of the visitor statistics, with
+#      scripts from files only, and keeps browsers on HTTPS;
 #   6. after the real deploy.sh runs against a copy of webapp/, every local file
 #      a page or stylesheet references exists in the deployed slot, and none of
 #      the build tooling was published. The check reads the deployed slot, not
@@ -115,7 +121,7 @@ site_scripts() {
     local recorded; recorded="$(recorded_paths)"
     find -H "$1" -path "$1/deploy" -prune -o -type f \( -name '*.js' -o -name '*.mjs' \) -print 2>/dev/null \
         | sort | while IFS= read -r f; do
-            printf '%s\n' "$recorded" | grep -qxF "${f#"$1"/}" || printf '%s\n' "$f"
+            grep -qxF "${f#"$1"/}" <<<"$recorded" || printf '%s\n' "$f"
         done
 }
 
@@ -161,7 +167,9 @@ $path"
     UNLISTED=""
     while IFS= read -r f; do
         rel="${f#"$WEBAPP"/}"
-        printf '%s\n' "$LISTED" | grep -qxF "$rel" || UNLISTED="$UNLISTED${UNLISTED:+
+        # Not a pipe: grep -q stops at the first match, and with pipefail a
+        # printf that is still writing then fails the whole pipeline.
+        grep -qxF "$rel" <<<"$LISTED" || UNLISTED="$UNLISTED${UNLISTED:+
 }$rel"
     done < <(find "$WEBAPP/public/vendor" "$WEBAPP/public/fonts" -type f ! -name '.DS_Store' 2>/dev/null | sort)
     check "every file under public/vendor and public/fonts is recorded" "" "$UNLISTED"
@@ -193,12 +201,54 @@ while IFS=$'\t' read -r kind ref file; do
     case "$ref" in /*) ;; *) RELATIVE="$RELATIVE${RELATIVE:+
 }${file#"$WEBAPP"/}: $kind $ref" ;; esac
 done < <(resource_refs $(page_paths "$WEBAPP"))
-for p in $PAGES; do
-    HITS="$(grep -nE "[\"'\`(]public/" "$WEBAPP/$p" | cut -c1-120 || true)"
+while IFS= read -r f; do
+    HITS="$(grep -nE "[\"'\`(]public/" "$f" | cut -c1-120 || true)"
     [ -n "$HITS" ] && RELATIVE="$RELATIVE${RELATIVE:+
-}$(printf '%s\n' "$HITS" | sed "s|^|$p:|")"
-done
+}$(printf '%s\n' "$HITS" | sed "s|^|${f#"$WEBAPP"/}:|")"
+done < <(page_paths "$WEBAPP"; site_scripts "$WEBAPP")
 check "every page loads its assets from the site root" "" "$RELATIVE"
+
+# A browser under the site's policy ignores inline scripts, on... attributes,
+# javascript: URLs and code made from text, so any of them would be a control
+# that silently does nothing. A property set by a script (row.ondblclick = ...)
+# is allowed and not reported.
+INLINE="$(perl -0777 -ne '
+    s/<!--.*?-->//gs if $ARGV =~ /\.html$/;
+    my @hits;
+    if ($ARGV =~ /\.html$/) {
+        while (/<script\b([^>]*)>/gi) {
+            my $attrs = $1;
+            push @hits, "<script$attrs>" unless $attrs =~ /\bsrc=/i || $attrs =~ m{type="application/ld\+json"}i;
+        }
+    }
+    push @hits, $1 while /<[a-z][^<>]*?\s(on[a-z]+\s*=\s*[^\s>]{0,40})/gi;
+    push @hits, $1 while /(["\x27`]\s*javascript:[^\s>]{0,40})/gi;
+    push @hits, $1 while /\b(eval\s*\(|new\s+Function\b)/g;
+    print "$ARGV: $_\n" for @hits;
+' $(page_paths "$WEBAPP") $(site_scripts "$WEBAPP") 2>&1 | sed "s|^$WEBAPP/||")"
+check "no page or generated markup holds inline JavaScript" "" "$INLINE"
+
+# The names data-click attributes use are the keys of home.js's CLICK_ACTIONS.
+UNBOUND="$(perl -0777 -ne '
+    $names{$1} = 1 while /\bdata-click="([^"]*)"/g;
+    if (/const CLICK_ACTIONS = \{\n(.*?)\n\};/s) { my $b = $1; $known{$1} = 1 while $b =~ /^  (\w+)[,:]/mg }
+    END { print "$_\n" for grep { !$known{$_} } sort keys %names }
+' $(page_paths "$WEBAPP") $(site_scripts "$WEBAPP"))"
+check "every data-click names an action the page's script has" "" "$UNBOUND"
+
+BAD_SCRIPTS=""
+while IFS= read -r f; do
+    rel="${f#"$WEBAPP"/}"
+    want="$(sha256_of "$f" | cut -c1-16)"
+    case "$rel" in public/js/*".$want.js") ;; *) BAD_SCRIPTS="$BAD_SCRIPTS${BAD_SCRIPTS:+
+}$rel: expected public/js/<name>.$want.js (run build-assets.mjs)" ;; esac
+    grep -qF "\"/$rel\"" $(page_paths "$WEBAPP") || BAD_SCRIPTS="$BAD_SCRIPTS${BAD_SCRIPTS:+
+}$rel: no page loads it"
+    # deploy.sh fills placeholders in the pages only.
+    grep -qF '{{' "$f" && BAD_SCRIPTS="$BAD_SCRIPTS${BAD_SCRIPTS:+
+}$rel: holds a placeholder that no deploy fills"
+done < <(site_scripts "$WEBAPP")
+check "every site script is named after its content, loaded and complete" "" "$BAD_SCRIPTS"
 
 # The font files change with the subsetting tools, not only with the font
 # version in their directory name, so they carry their own hash too.
@@ -222,63 +272,63 @@ else
     check "package-lock.json exists" "present" "missing"
 fi
 
-# ── 5. nginx keeps the pages and their assets consistent ──────────────────────
-# Reads the server block that serves the pages (the one with a root). A page
-# location is any location whose try_files names an .html file, or "/".
-# "expires -1" sends Cache-Control: no-cache; an add_header in a location
-# would drop every server-level security header for it, the policy included.
+# ── 5. nginx sends one set of headers with every answer ───────────────────────
+# Reads the server block that serves the pages (the one with a root). An
+# add_header or expires in a location would replace every server-level header
+# for it, the policy included, so no location may have one: the values that
+# depend on the path come from maps. test-site-headers.sh checks the headers
+# nginx then sends; this part needs no Docker, so it also runs before a deploy.
 NGINX_REPORT="$(perl -ne '
     BEGIN { $depth = 0 }
-    $server_line = $depth == 0 && /^\s*server\s*\{/;
+    s/^\s*#.*//;
+    if ($depth == 0 && /^\s*map\s+\S+\s+(\S+)\s*\{/) { $map = $1 }
+    if ($depth == 1 && $map && /^\s*default\s+"([^"]*)"/) { $default{$map} = $1 }
     if ($depth == 1 && /^\s*root\s/) { $main = 1 }
-    if ($depth == 1 && /^\s*location\s+(.*?)\s*\{/) { $loc = $1; $body = "" }
-    $body .= $_ if defined $loc;
-    if ($depth == 1 && /^\s*add_header\s+(Content-Security-Policy(?:-Report-Only)?)\s+"([^"]*)"/i) { $csp{$.} = $2 }
-    $depth += () = /\{/g; $depth -= () = /\}/g;
-    if (defined $loc && $depth == 1) {
-        if ($loc =~ m{^/\s*$} || $body =~ /try_files[^;]*\.html/) {
-            print "page-location\t$loc\t", ($body =~ /^\s*expires\s+-1\s*;/m ? 1 : 0), "\t", ($body =~ /^\s*add_header\b/m ? 1 : 0), "\n";
-        }
-        undef $loc;
+    if ($depth == 1 && /^\s*location\s+(.*?)\s*\{/) { $loc = $1 }
+    if (defined $loc && /(?:^|[{;])\s*(add_header|expires)\b/) { push @found, "own-header\t$loc: $1" }
+    if ($depth == 1 && /^\s*add_header\s+(\S+)\s+(?:"([^"]*)"|(\S+?))(\s+always)?\s*;/) {
+        push @found, "header\t" . lc($1) . "\t" . (defined $2 ? $2 : $default{$3} // $3);
     }
-    if ($depth == 0 && $main) { print "csp\t$_\n" for values %csp; $main = 0; %csp = () }
-    if ($depth == 0) { %csp = () }
+    $depth += () = /\{/g; $depth -= () = /\}/g;
+    undef $loc if $depth == 1;
+    if ($depth == 0) { print map { "$_\n" } @found if $main; $main = 0; @found = (); undef $map }
 ' "$NGINX_CONF" 2>/dev/null)"
+nginx_header() { printf '%s\n' "$NGINX_REPORT" | awk -F'\t' -v name="$1" '$1 == "header" && $2 == name { print $3 }'; }
 
-STALE=""
-while IFS=$'\t' read -r what loc expires header; do
-    [ "$what" = page-location ] || continue
-    [ "$expires" = 1 ] || STALE="$STALE${STALE:+
-}location $loc: no \"expires -1;\""
-    [ "$header" = 0 ] || STALE="$STALE${STALE:+
-}location $loc: add_header drops the server-level headers"
-done <<< "$NGINX_REPORT"
-printf '%s\n' "$NGINX_REPORT" | grep -q '^page-location' || STALE="no page location found in nginx.conf"
-check "nginx makes browsers revalidate every page" "" "$STALE"
+check "no nginx location replaces the server's headers" "" \
+    "$(printf '%s\n' "$NGINX_REPORT" | sed -n 's/^own-header\t//p')"
+# With no-transform the proxy in front of the site could not add the script of
+# the visitor statistics.
+check "nginx makes browsers revalidate every page" "no-cache" "$(nginx_header cache-control)"
 
 # Every source in the policy must be the site itself or inline content; a
 # host name, scheme or wildcard would let a page load from another origin.
-CSP="$(printf '%s\n' "$NGINX_REPORT" | sed -n 's/^csp\t//p')"
+# script-src also names a host, so it is compared as a whole below.
+CSP="$(nginx_header content-security-policy)"
 CSP_BAD=""
-if [ -z "$CSP" ]; then
-    CSP_BAD="no Content-Security-Policy header at server level"
+if [ "$(printf '%s' "$CSP" | grep -c .)" != 1 ]; then
+    CSP_BAD="not exactly one enforced Content-Security-Policy header at server level"
 else
-    while IFS= read -r policy; do
-        BAD_SOURCES="$(printf '%s\n' "$policy" | tr ';' '\n' | awk '{ for (i = 2; i <= NF; i++) print $i }' \
-            | grep -vxE "'self'|'none'|'unsafe-inline'|data:" || true)"
-        [ -z "$BAD_SOURCES" ] || CSP_BAD="$CSP_BAD${CSP_BAD:+
-}sources other than the site: $(printf '%s' "$BAD_SOURCES" | tr '\n' ' ')"
-        printf '%s\n' "$policy" | grep -qE "(^|;)[[:space:]]*default-src 'self'" \
-            || CSP_BAD="$CSP_BAD${CSP_BAD:+
-}no default-src 'self'"
-    done <<< "$CSP"
+    BAD_SOURCES="$(printf '%s\n' "$CSP" | tr ';' '\n' | awk '$1 != "script-src" { for (i = 2; i <= NF; i++) print $i }' \
+        | grep -vxE "'self'|'none'|'unsafe-inline'|data:" || true)"
+    [ -z "$BAD_SOURCES" ] || CSP_BAD="sources other than the site: $(printf '%s' "$BAD_SOURCES" | tr '\n' ' ')"
+    printf '%s\n' "$CSP" | grep -qE "(^|;)[[:space:]]*default-src 'self'[[:space:]]*(;|$)" \
+        || CSP_BAD="$CSP_BAD${CSP_BAD:+
+}default-src is not only 'self'"
 fi
-check "nginx sends a Content-Security-Policy that allows only the site itself" "" "$CSP_BAD"
+check "nginx sends a Content-Security-Policy that allows only the site itself outside script-src" "" "$CSP_BAD"
+check "the policy runs scripts from files of the site and the statistics host only" \
+    "script-src 'self' https://static.cloudflareinsights.com" \
+    "$(printf '%s\n' "$CSP" | tr ';' '\n' | sed 's/^ *//; s/ *$//' | grep '^script-src')"
+# This host is one of several under its domain and must not decide for them.
+check "nginx keeps browsers on HTTPS, for this host only" "yes" \
+    "$(nginx_header strict-transport-security | grep -qxE 'max-age=[1-9][0-9]+' && echo yes)"
 
 # ── 6. After a real deploy, every local reference resolves ────────────────────
 mkdir -p "$SANDBOX/root/deploy" "$SANDBOX/live"
 rsync -a --exclude node_modules "$WEBAPP/" "$SANDBOX/root/webapp/"
-DEPLOY_OUT="$(cd "$SANDBOX/root/webapp/deploy" && BERRYDB_VERSION=9.9.9 DEPLOY_PATH="$SANDBOX/live" \
+DEPLOY_OUT="$(cd "$SANDBOX/root/webapp/deploy" && BERRYDB_VERSION=9.9.9 \
+    BERRYDB_DMG_SHA256="$(printf '0%.0s' {1..64})" DEPLOY_PATH="$SANDBOX/live" \
     SUDO_CMD=true NGINX_CONF_DST="$SANDBOX/nginx.conf" NGINX_CONF_LINK="$SANDBOX/nginx-link.conf" \
     bash ./deploy.sh 2>&1)"
 DEPLOY_STATUS=$?

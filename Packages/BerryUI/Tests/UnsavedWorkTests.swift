@@ -19,12 +19,12 @@ struct UnsavedWorkFixture {
     let folder: URL
     let workspace: WorkspaceViewModel
 
-    static func with(_ body: (UnsavedWorkFixture) async throws -> Void) async throws {
+    static func with(sealKeys: MCPAccessKeyStore? = nil, _ body: (UnsavedWorkFixture) async throws -> Void) async throws {
         DriverRegistry.register(SQLiteDriver.self)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-unsaved-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let workspace = try WorkspaceViewModel(storePath: folder.appendingPathComponent("store.sqlite").path)
+        let workspace = try WorkspaceViewModel(storePath: folder.appendingPathComponent("store.sqlite").path, sealKeys: sealKeys)
         workspace.secretReader = { _, _ in nil }
         try await body(UnsavedWorkFixture(folder: folder, workspace: workspace))
         workspace.disconnect()
@@ -194,6 +194,34 @@ struct UnsavedTabsTests {
             _ = try #require(fixture.workspace.saveArtifact(title: "one"))
             try await fixture.connect(shop)
             #expect(!fixture.workspace.hasUnsavedChanges(try #require(fixture.workspace.tabs.first)))
+        }
+    }
+
+    /// The artifact has the mask in place of the password, so the tab holds
+    /// what nothing else does. Opened again, the statement is refused before
+    /// it is sent, like one from the history.
+    @Test func anArtifactKeepsNoPassword() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let typed = "ALTER ROLE a PASSWORD 'hunter2'"
+            let document = try fixture.newEditor(typing: typed)
+            let artifact = try #require(workspace.saveArtifact(title: "role"))
+            let kept = "ALTER ROLE a PASSWORD '\(SQLSecretRedactor.mask)'"
+            #expect(try workspace.store?.artifactVersions(artifactID: artifact.id).map(\.payload) == [kept])
+            #expect(document.text == typed && workspace.hasUnsavedChanges(.editor(document)))
+
+            workspace.closeTab(id: try #require(workspace.activeTabID))
+            workspace.openArtifact(id: artifact.id)
+            guard case .editor(let opened) = workspace.activeTab else {
+                Issue.record("the artifact did not open")
+                return
+            }
+            #expect(opened.text == kept)
+            opened.run(.all, on: try #require(workspace.session))
+            while opened.isRunning { try await Task.sleep(nanoseconds: 10_000_000) }
+            let refusal = QueryFailure(DriverError.passwordMasked).message
+            #expect(opened.results.last?.failure?.message == refusal)
         }
     }
 

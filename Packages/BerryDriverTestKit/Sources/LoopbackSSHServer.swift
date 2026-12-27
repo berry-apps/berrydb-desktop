@@ -236,9 +236,13 @@ public final class LoopbackSSHServer: Sendable {
         }
     }
 
+    /// Stops listening before it closes the connections: a tunnel whose
+    /// connection ends signs in again by itself, and while the port still
+    /// accepts, it can get a connection that `dropConnections()` has not
+    /// seen and that nothing closes any more.
     public func close() async {
-        await dropConnections()
         try? await channel.close()
+        await dropConnections()
     }
 
     /// Fails the open of `channel` after `delay` on its event loop, or once

@@ -141,6 +141,34 @@ struct PastedServerURLTests {
         #expect(ConnectionSheet.refusesHost(url, driver: driver) == (driver != .libsql && driver != .sqlite))
     }
 
+    /// What the mark in the sidebar is about.
+    @Test func aHostOrANameWithAPasswordIsMarked() {
+        let url = "postgres://ann:s3cret@db.example/shop"
+        func exposed(host: String, name: String, driverID: String = "postgres") -> ConnectionSheet.Exposed? {
+            ConnectionSheet.exposed(in: ConnectionProfile(driverID: driverID, name: name, host: host))
+        }
+        #expect(exposed(host: url, name: "Shop") == .host)
+        #expect(exposed(host: url, name: url) == .host)
+        #expect(exposed(host: "db.example", name: "Shop \(url)") == .name)
+        #expect(exposed(host: "libsql://db.example", name: url, driverID: "libsql") == .name)
+        #expect(exposed(host: "db.example", name: "ann:s3cret@db.example") == .name)
+        #expect(exposed(host: "db.example", name: "ann@db.example") == nil)
+        #expect(exposed(host: "db.example", name: "postgres://ann@db.example") == nil)
+        #expect(exposed(host: "db.example", name: "Shop postgres://ann@db.example/shop") == nil)
+    }
+
+    @Test func thePasswordInASavedHostIsNotShown() {
+        let url = "postgres://ann:s3cret@db.example/shop"
+        var profile = ConnectionProfile(
+            driverID: "mongodb", name: "Shop", host: url, port: 27017, mongoAdditionalHosts: "ann:s3cret@b.example:27017",
+            sshEnabled: true, sshHost: "ops:s3cret@bastion.example", sshUsername: "ops")
+        profile.sshJumpHosts = [SSHJumpHostProfile(host: "ops:s3cret@jump.example", username: "ops")]
+        let other = ConnectionProfile(driverID: "mongodb", name: "Shop", host: url + "2", port: 27017)
+        let texts = [profile.shownAddress, SchemaCompareText.label(of: profile, among: [other])]
+        for text in texts { #expect(text.contains("db.example") && !text.contains("s3cret"), "\(text)") }
+        #expect(profile.shownAddress.contains("bastion.example") && profile.shownAddress.contains("jump.example"))
+    }
+
     @Test func aPortIsSplitFromTheHostButNotFromAnIPv6Address() {
         let name = ConnectionSheet.splitHostPort(" db.example:5432\n")
         #expect(name.host == "db.example")

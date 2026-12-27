@@ -1068,13 +1068,35 @@ struct SSHReconnectConnectPathTests {
     @Test(.enabled(if: RedisTestServer.redis != nil))
     func aKeyValueStoreComesBackInTheChosenDatabase() async throws {
         KeyValueRegistry.register(RedisDriver.self)
-        let server = try #require(RedisTestServer.redis)
-        let profile = ConnectionProfile(
+        try await exerciseKeyValueStore(ConnectionProfile(
             driverID: DriverID.redis.rawValue, name: "tunneled-redis", host: Self.target, port: 6379,
-            tlsMode: TLSMode.disable.rawValue)
+            tlsMode: TLSMode.disable.rawValue))
+    }
+
+    /// The check of the server goes through the socket of the tunnel and finds
+    /// no TLS, and the driver dials the port. The tunnel protects the way, so
+    /// nobody is asked.
+    @Test(.enabled(if: RedisTestServer.redis != nil))
+    func anAutomaticKeyValueStoreWithoutTLSComesBack() async throws {
+        KeyValueRegistry.register(RedisDriver.self)
+        var profile = ConnectionProfile(
+            driverID: DriverID.redis.rawValue, name: "tunneled-automatic-redis", host: Self.target, port: 6379)
+        profile.remember(nil)
+        try #require(profile.recognition == .new)
+        try await exerciseKeyValueStore(profile) { vm in
+            #expect(vm.serverQuestion == nil)
+            #expect(vm.savedProfile(id: profile.id)?.recognition == .known(.withoutTLS))
+        }
+    }
+
+    private func exerciseKeyValueStore(
+        _ profile: ConnectionProfile, whenOpen check: (WorkspaceViewModel) -> Void = { _ in }
+    ) async throws {
+        let server = try #require(RedisTestServer.redis)
         let name = "berry_reconnect_\(UUID().uuidString.prefix(8))"
         let key = KeyValueBytes(name)
         try await exercise(profile, targetPort: 6379, databasePort: server.port, databasePassword: nil) { vm in
+            check(vm)
             #expect(await vm.selectKeyValueDatabase(3) == nil)
             #expect(await vm.writeKeyValue(.create(key: key, value: "three", ttl: 600)) == nil)
         } whileDown: { vm in

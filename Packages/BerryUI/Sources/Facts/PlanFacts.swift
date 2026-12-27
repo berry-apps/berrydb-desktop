@@ -138,7 +138,7 @@ extension TabFacts {
                 let time = measured.time.map { ", \(milliseconds($0))" } ?? ""
                 numbers.append("measured \(number(measured.rows)) rows in \(number(measured.runs)) runs\(time)")
             }
-            if let share = item.numbers?.share { numbers.append("\(Int((share * 100).rounded()))% of the plan") }
+            if let percent = item.numbers?.share.flatMap({ Int(wholePartOf: ($0 * 100).rounded()) }) { numbers.append("\(percent)% of the plan") }
             if item.numbers?.isHeaviest == true { numbers.append("the heaviest step") }
             if item.numbers?.isFarOff == true { numbers.append("far from what the server expected") }
             if !numbers.isEmpty { lines.append("  " + numbers.joined(separator: "; ")) }

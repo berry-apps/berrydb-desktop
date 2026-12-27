@@ -604,6 +604,23 @@ webapp = YAML.safe_load(File.read(File.join(root, ".github/workflows/deploy-weba
 check("deploy-webapp only reads, in every job",
       webapp["permissions"] == { "contents" => "read" } && webapp["jobs"].values.none? { |job| job.key?("permissions") },
       webapp["permissions"].inspect)
+workflows = Dir[File.join(root, ".github/workflows/*.y*ml")].sort.to_h { |path| [File.basename(path), YAML.safe_load(File.read(path), aliases: true)] }
+silent = workflows.reject { |_, w| w.key?("permissions") || w["jobs"].values.all? { |job| job.key?("permissions") } }.keys
+check("every workflow, or each of its jobs, states what its token may do", !workflows.empty? && silent.empty?, silent.inspect)
+ci = workflows.fetch("ci.yml")
+check("ci only reads, in every job",
+      ci["permissions"] == { "contents" => "read" } && ci["jobs"].values.none? { |job| job.key?("permissions") }, ci["permissions"].inspect)
+
+# A folder with a lock that no entry names gets no update, and an entry
+# without a group for everything opens one pull request per package.
+updates = YAML.load_file(File.join(root, ".github/dependabot.yml")).fetch("updates")
+covered = updates.flat_map { |u| (u["directories"] || [u["directory"]]).map { |dir| [u["package-ecosystem"], dir] } }.sort
+check("Dependabot reads every lock file and the actions",
+      covered == [["github-actions", "/"], ["github-actions", "/.github/actions/*"], ["npm", "/webapp/deploy"],
+                  ["pip", "/deploy"], ["pip", "/webapp/deploy"], ["swift", "/"]], covered.inspect)
+check("Dependabot opens one pull request per ecosystem and folder",
+      updates.all? { |u| u.fetch("groups", {}).values.map { |g| [g["applies-to"], g["patterns"]] } == [["version-updates", ["*"]]] },
+      updates.map { |u| u["groups"] }.inspect)
 check("appcast-watch only reads", watch["permissions"] == { "contents" => "read" }, watch["permissions"].inspect)
 check("appcast-watch uses no secret", !watch_text.include?("secrets."), "")
 uses = watch_text.scan(/uses:\s*(\S+)/).flatten

@@ -17,10 +17,13 @@ struct KnownServerStoreTests {
     }
 
     /// The columns are empty after the update. "Prefer" was the default then,
-    /// and the driver for SQL Server used no mode at all.
+    /// and the driver for SQL Server used no mode at all. One that names a
+    /// check of the certificate has that server met before a sign-in.
     @Test(arguments: [
         ("postgres", "prefer", ServerRecognition.earlier), ("mongodb", "prefer", .earlier), ("postgres", "require", nil),
-        ("postgres", "disable", nil), ("sqlserver", "disable", .earlier), ("sqlserver", "verifyFull", .earlier),
+        ("postgres", "disable", nil), ("sqlserver", "disable", .earlier), ("sqlserver", "prefer", .earlier),
+        ("sqlserver", "require", .earlier), ("sqlserver", "verifyCA", .new), ("sqlserver", "verifyFull", .new),
+        ("postgres", "verifyFull", nil),
         ("sqlserver", "no-such-mode", nil), ("sqlite", "prefer", nil), ("libsql", "prefer", nil),
     ] as [(String, String, ServerRecognition?)])
     func aRowFromBefore(driver: String, mode: String, expected: ServerRecognition?) throws {
@@ -46,6 +49,18 @@ struct KnownServerStoreTests {
         let config = loaded.makeConfig(password: nil)
         #expect(config.recognition == expected)
         if expected == .earlier { #expect(config.tlsMode == .prefer) }
+    }
+
+    /// The file goes along until the server is known in another way.
+    @Test(arguments: [TLSMode.verifyCA, .verifyFull])
+    func aCAFileFromBeforeIsTriedAtTheMeeting(mode: TLSMode) {
+        var profile = ConnectionProfile(driverID: "sqlserver", name: "s", host: "db.example", tlsMode: mode.rawValue)
+        profile.tlsCACertPath = "/ca.pem"
+        let config = profile.makeConfig(password: nil)
+        #expect(config.recognition == .new && config.tlsMode == mode && config.caCertPath == "/ca.pem")
+        #expect(config.recognised(as: .verified).caCertPath == nil)
+        profile.remember(nil)
+        #expect(profile.makeConfig(password: nil).caCertPath == nil)
     }
 
     @Test func aModePickedAfterTheUpdateIsAChoice() {

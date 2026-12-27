@@ -96,8 +96,9 @@ extension PlanRouter {
             for table in asked { facts.tables[table, default: .init()].use = SchemaFacts.Use(sessions: 0) }
             for record in rows.records {
                 guard let table = queries.table(of: record), let count = record.number("sessions") else { continue }
-                let oldest = record.number("oldest").map { Duration.seconds(max(0, $0)) }
-                facts.tables[table]?.use = SchemaFacts.Use(sessions: Int(count), oldest: oldest)
+                let oldest = record.number("oldest").flatMap { Duration(serverSeconds: max(0, $0)) }
+                // Left out, it would read as a table that nobody holds.
+                facts.tables[table]?.use = SchemaFacts.Use(sessions: Int(wholePartOf: count) ?? .max, oldest: oldest)
             }
         }
         if let query = queries.replicas, let rows = await reviewRows(query, on: session) { facts.replicas = rows.rows.count }
@@ -178,11 +179,11 @@ extension PlanRouter {
 extension SchemaFacts.Table {
     fileprivate mutating func take(_ record: ActivityRecord, isCounted: Bool) {
         // SQLite answers in two rows.
-        if let count = record.number("table_rows") {
-            rows = Int64(count)
+        if let count = record.number("table_rows").flatMap({ Int64(wholePartOf: $0) }) {
+            rows = count
             self.isCounted = isCounted
         }
-        if let size = record.number("bytes") { bytes = Int64(size) }
+        if let size = record.number("bytes").flatMap({ Int64(wholePartOf: $0) }) { bytes = size }
         if let name = record.text("storage") { storage = name }
     }
 }

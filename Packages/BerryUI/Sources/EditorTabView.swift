@@ -168,6 +168,11 @@ struct EditorTabView: View {
                 }
             )
             Divider()
+            if document.lacksTextKey {
+                WindowNotice(text: L("Not saved automatically: this text holds a password, and BerryDB could not get a key from the Keychain to encrypt it. If BerryDB ends unexpectedly, the latest changes are lost.")) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
+                } action: {}
+            }
             if let notice = document.formatNotice {
                 FormatRefusalNotice(notice: notice, driver: session?.config.driver) { document.formatNotice = nil }
                 Divider()

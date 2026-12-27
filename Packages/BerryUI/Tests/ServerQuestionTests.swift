@@ -116,6 +116,31 @@ struct ServerQuestionTests {
         #expect(ConnectionTLSText.openNotice(for: .sqlite(path: "/x")) == nil)
     }
 
+    // MARK: - A saved SQL Server connection
+
+    /// The server answers the pre-login with ENCRYPT_NOT_SUP, so nothing about
+    /// it can be verified.
+    @Test(arguments: [TLSMode.verifyCA, .verifyFull, .require], [true, false])
+    func aSavedCheckOfTheCertificateAsksBeforeTheSignIn(mode: TLSMode, isAttended: Bool) async throws {
+        let server = try await PlainStubServer(greeting: "") { _ in
+            [4, 1, 0, 15, 0, 0, 1, 0, 1, 0, 6, 0, 1, 0xFF, 2]
+        }
+        defer { server.stop() }
+        var saved = profile(driverID: "sqlserver")
+        (saved.host, saved.port, saved.tlsMode) = (Self.network, server.port, mode.rawValue)
+        let config = saved.makeConfig(password: "secret")
+
+        func signIn() async throws -> ServerRecognition? {
+            try await config.meetingServer(isAttended: isAttended) { try $0.checkTLSChoice() }.1.recognition
+        }
+        if mode == .require {
+            #expect(try await signIn() == (isAttended ? .known(.withoutTLS) : .earlier))
+        } else {
+            let question = await #expect(throws: ServerQuestion.self) { try await signIn() }
+            #expect(question?.finding == .withoutTLS)
+        }
+    }
+
     // MARK: - A window
 
     /// Saves and connects in a window that seals its connections, as the app
@@ -231,6 +256,37 @@ struct ServerQuestionTests {
 
         await window.connect(profile: profile)
         #expect(window.serverQuestion == nil && window.connectionQuestion == nil && window.session != nil)
+        window.disconnect()
+    }
+
+    /// The Keychain is unlocked while the question is open.
+    @Test func aQuestionFromALockedKeychainIsAskedAgainForThePasswords() async throws {
+        let server = try await PlainStubServer(answer: "N")
+        defer { server.stop() }
+        let path = NSTemporaryDirectory() + "berry-server-\(UUID().uuidString).sqlite"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let stub = StubDatabaseServer(), box = ConnectionSealFlowTests.KeyBox()
+        var profile = stub.profile
+        (profile.host, profile.port) = (Self.network, server.port)
+        profile.remember(nil)
+        let first = try stub.window(on: path, sealKeys: box.store)
+        first.save(profile: profile, secrets: ConnectionSecrets())
+        try #require(first.savedProfile(id: profile.id)?.recognition == .new)
+        box.isLocked = true
+        let window = try stub.window(on: path, sealKeys: box.store)
+        await window.connect(profile: profile)
+        window.connect(after: try #require(window.connectionQuestion), withoutSecrets: true)
+        try await wait { window.serverQuestion != nil && !window.isConnecting }
+
+        box.isLocked = false
+        window.answer(try #require(window.serverQuestion), with: .trust(.withoutTLS))
+        try await wait { window.serverQuestion != nil && !window.isConnecting }
+        #expect(window.session == nil)
+        #expect(window.savedProfile(id: profile.id)?.recognition == .new)
+
+        window.answer(try #require(window.serverQuestion), with: .trust(.withoutTLS))
+        try await wait { window.session != nil && !window.isConnecting }
+        #expect(window.savedProfile(id: profile.id)?.recognition == .known(.withoutTLS))
         window.disconnect()
     }
 

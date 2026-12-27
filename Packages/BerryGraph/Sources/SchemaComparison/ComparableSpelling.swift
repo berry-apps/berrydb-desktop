@@ -362,7 +362,9 @@ struct ComparableSpelling: Sendable, Equatable {
             )
         case .string:
             // `nextval('app.orders_id_seq'::regclass)`
-            let quoted = ownSchema.replacingOccurrences(of: "\"", with: "\"\"").replacingOccurrences(of: "'", with: "''")
+            // Literal, so that a quote that a combining mark follows is found.
+            let quoted = ownSchema.replacingOccurrences(of: "\"", with: "\"\"", options: .literal)
+                .replacingOccurrences(of: "'", with: "''", options: .literal)
             guard let prefix = ["'\(quoted).", "'\"\(quoted)\"."].first(where: { token.text.hasPrefix($0) }) else { return nil }
             let rest = token.text.dropFirst(prefix.count)
             let isCast = place + 3 < tokens.count && tokens[place + 1].text == ":" && tokens[place + 2].text == ":"

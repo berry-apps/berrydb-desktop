@@ -155,7 +155,7 @@ public struct CostlyStatementReader: Sendable {
                     let records = Self.sorted(try await querying.rows(list).records, by: request)
                     return .listing(StatementListing(
                         statements: records.enumerated().compactMap { statement($1, at: $0, driver: driver) },
-                        available: records.first?.number("entries").map { Int($0) } ?? 0,
+                        available: records.first?.number("entries").flatMap { Int(wholePartOf: $0) } ?? 0,
                         since: records.first?.number("since").map { Date(timeIntervalSince1970: $0) },
                         isPaused: state == .paused, isFull: isFull, missingPrivilege: privilege, login: login, request: request,
                         readAt: Date()

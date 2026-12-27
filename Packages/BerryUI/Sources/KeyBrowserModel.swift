@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryKeyValueKit
 import Foundation
 import Observation
@@ -350,7 +351,7 @@ final class KeyBrowserModel {
                 let part = Array(keys[start..<min(start + Self.keysPerMeasurement, keys.count)])
                 let sizes = try await access.memory(part)
                 guard run == measurement else { return }
-                sum.bytes += sizes.compactMap { $0 }.reduce(0, +)
+                sum.bytes = sizes.compactMap { $0 }.reduce(sum.bytes) { $0.addingWithinRange($1) }
                 sum.measured += part.count
                 memory[id] = sum
             } catch {

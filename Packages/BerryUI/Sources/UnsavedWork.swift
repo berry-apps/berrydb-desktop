@@ -334,7 +334,7 @@ extension WorkspaceViewModel {
         let open = Set(workspaces.flatMap(\.tabs).map(\.id))
         let kept = (try? store?.editorSessions(profileID: profile.id)) ?? []
         return kept.filter { text in
-            !text.text.allSatisfy(\.isWhitespace) && !open.contains("editor:\(text.id.uuidString)")
+            (text.sealedText != nil || !text.text.allSatisfy(\.isWhitespace)) && !open.contains("editor:\(text.id.uuidString)")
         }.map(\.title)
     }
 

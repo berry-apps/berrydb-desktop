@@ -81,7 +81,7 @@ package enum SQLCallNotation {
             isName(tokens[index]) && tokens[index - 1].kind == .punctuation(".") && SQLReadProof.actsWhenCalled(name(index))
         }
         guard !listed.isEmpty else { return [] }
-        let sources = functionSources(tokens, name: name)
+        let sources = Set(functionSources(tokens, name: name).map { name($0.name) })
         return Set(listed.filter { index in
             if followsValue(tokens, at: index, driver: driver) { return true }
             guard isName(tokens[index - 2]), sources.contains(name(index - 2)) else { return false }
@@ -89,6 +89,88 @@ package enum SQLCallNotation {
             let called = name(index)
             return !called.hasPrefix("SP_") && !called.hasPrefix("XP_")
         })
+    }
+
+    /// The names behind the alias of a function in FROM, or behind its own
+    /// name, that no column list there declares: `total` in
+    /// `SELECT s.total FROM abs(5) AS s`, and not in `… AS s(total)`.
+    /// PostgreSQL calls a function of that name where the row of `s` has no
+    /// such column, see `listedFields`, so without the list the text does not
+    /// tell a column from a call. With `WITH ORDINALITY` the row is a record,
+    /// as that of a table is, and its names are not among them.
+    ///
+    /// An alias that stands for several functions counts as declaring only
+    /// what each of them declares.
+    package static func undeclaredFields<Token: SQLCallToken>(
+        _ tokens: [Token], driver: DriverID?, text: (Int) -> String
+    ) -> [Int] {
+        guard driver == .postgres || driver == nil else { return [] }
+        // The server cuts a name to 63 bytes, and earlier where a character
+        // would be cut
+        // (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-IDENTIFIERS).
+        func source(_ index: Int) -> [UInt8] { Array(folded(text(index)).prefix(60)) }
+        let sources = functionSources(tokens) { SQLStatementClassifier.unquoted(text($0)).uppercased() }
+        var declared: [[UInt8]: Set<[UInt8]>] = [:]
+        for function in sources where function.isInFrom {
+            let columns = Set(columnList(after: function.end, tokens).map { folded(text($0)) })
+            declared[source(function.name), default: columns].formIntersection(columns)
+        }
+        guard !declared.isEmpty else { return [] }
+        return tokens.indices.dropFirst(2).filter { index in
+            guard isName(tokens[index]), tokens[index - 1].kind == .punctuation("."), isName(tokens[index - 2]),
+                  let columns = declared[source(index - 2)]
+            else { return false }
+            return !columns.contains(folded(text(index)))
+        }
+    }
+
+    /// The aliases that a list of columns follows, as `s` in
+    /// `FROM abs(5) AS s(total)`. They look like a call and are none. Only
+    /// those behind a written AS count, where no grammar has an expression.
+    package static func aliasesWithColumns<Token: SQLCallToken>(
+        _ tokens: [Token], driver: DriverID?, text: (Int) -> String
+    ) -> Set<Int> {
+        guard driver == .postgres else { return [] }
+        func name(_ index: Int) -> String { SQLStatementClassifier.unquoted(text(index)).uppercased() }
+        return Set(functionSources(tokens, name: name).filter { source in
+            source.isInFrom && source.name == source.end && source.name > 0
+                && tokens[source.name - 1].kind == .word && name(source.name - 1) == "AS"
+        }.map(\.name))
+    }
+
+    /// The names in the list of columns that begins behind the token at
+    /// `end`: the first of each entry, as an entry can have a type, as in
+    /// `(id int, price numeric(8, 2))`. A type needs no deeper parentheses. A
+    /// list that has them counts as declaring nothing, so that lists inside
+    /// lists are not each read to their end.
+    private static func columnList<Token: SQLCallToken>(after end: Int, _ tokens: [Token]) -> [Int] {
+        var index = end + 1
+        guard index < tokens.count, tokens[index].kind == .punctuation("(") else { return [] }
+        var columns: [Int] = []
+        var depth = 0
+        while index < tokens.count {
+            switch tokens[index].kind {
+            case .punctuation("("):
+                depth += 1
+                guard depth <= 2 else { return [] }
+            case .punctuation(")"): depth -= 1
+            case .word, .quotedIdentifier:
+                let isFirst = tokens[index - 1].kind == .punctuation("(") || tokens[index - 1].kind == .punctuation(",")
+                if depth == 1, isFirst { columns.append(index) }
+            default: break
+            }
+            if depth == 0 { break }
+            index += 1
+        }
+        return columns
+    }
+
+    /// The bytes of a name as PostgreSQL compares them: only an unquoted one
+    /// is folded, and in UTF-8 only its ASCII letters (`downcase_identifier`
+    /// in PostgreSQL's `src/backend/parser/scansup.c`).
+    private static func folded(_ text: String) -> [UInt8] {
+        guard !text.hasPrefix("\"") else { return Array(SQLStatementClassifier.unquoted(text).utf8) }
+        return text.utf8.map { (0x41...0x5A).contains($0) ? $0 | 0x20 : $0 }
     }
 
     /// Whether a name is written as `U&"…"`, which can spell any other name
@@ -105,32 +187,68 @@ package enum SQLCallNotation {
         }
     }
 
+    /// A name that stands for a function: its alias, or its own name.
+    private struct FunctionSource {
+        let name: Int
+        /// The token of the alias, or the last one of a call without one.
+        let end: Int
+        /// Whether the call is an entry of a FROM list.
+        let isInFrom: Bool
+    }
+
     /// The names that stand for a function in FROM: its alias, and its own
     /// name where it has none. The names around every other call are among
-    /// them, which matters only where one is also written before a dot.
-    private static func functionSources<Token: SQLCallToken>(_ tokens: [Token], name: (Int) -> String) -> Set<String> {
-        var sources: Set<String> = []
+    /// them with `isInFrom` false, which matters only where one is also
+    /// written before a dot.
+    private static func functionSources<Token: SQLCallToken>(_ tokens: [Token], name: (Int) -> String) -> [FunctionSource] {
+        var sources: [FunctionSource] = []
         /// The call of the function named at `called` ends at `end`.
-        func add(_ called: Int, endingAt end: Int) {
+        func add(_ called: Int, endingAt end: Int, isInFrom: Bool) {
             let next = end + 1
             let hasAlias = next < tokens.count && tokens[next].kind == .word && name(next) == "AS"
             // An alias hides the name of the function. `a(id) AS (…)` in a
             // WITH is no call and has a parenthesis there.
-            if !hasAlias { sources.insert(name(called)) }
+            if !hasAlias { sources.append(FunctionSource(name: called, end: end, isInFrom: isInFrom)) }
             let alias = hasAlias ? next + 1 : next
-            if alias < tokens.count, isName(tokens[alias]) { sources.insert(name(alias)) }
+            if alias < tokens.count, isName(tokens[alias]) {
+                sources.append(FunctionSource(name: alias, end: alias, isInFrom: isInFrom))
+            }
         }
-        /// The name before each open parenthesis, nil where it is no call.
-        var open: [Int?] = []
+        /// Where the FROM list began that the current token is in. It counts
+        /// as going on up to the next SELECT, since no later clause gives a
+        /// call an alias.
+        var list: Int?
+        /// Each open parenthesis: the name it calls, nil where it is no call,
+        /// whether that is an entry of a FROM list, and the list around it.
+        var open: [(called: Int?, isEntry: Bool, list: Int?)] = []
+        /// Whether an entry of the FROM list begins at `index`.
+        func isEntry(_ index: Int) -> Bool {
+            guard let list, list < index else { return false }
+            switch tokens[index - 1].kind {
+            case .punctuation(let scalar): return scalar == "," || scalar == "("
+            case .word: return ["FROM", "JOIN", "LATERAL"].contains(name(index - 1))
+            default: return false
+            }
+        }
         for index in tokens.indices {
             switch tokens[index].kind {
             case .punctuation("("):
                 let isCall = index > 0 && isName(tokens[index - 1]) && !takesRows(before: index, tokens, name: name)
-                open.append(isCall ? index - 1 : nil)
+                // The entry ROWS FROM (…) begins one word earlier, and more
+                // entries stand in its parentheses.
+                let isRowsFrom = isCall && tokens[index - 1].kind == .word && name(index - 1) == "FROM"
+                open.append((isCall ? index - 1 : nil, isCall && isEntry(isRowsFrom ? index - 2 : index - 1), list))
+                list = isRowsFrom || (!isCall && isEntry(index)) ? index : nil
             case .punctuation(")"):
-                if let called = open.popLast() ?? nil { add(called, endingAt: index) }
-            case .word where functionsWithoutParentheses.contains(name(index)):
-                add(index, endingAt: index)
+                guard let last = open.popLast() else { break }
+                list = last.list
+                if let called = last.called { add(called, endingAt: index, isInFrom: last.isEntry) }
+            case .word:
+                let word = name(index)
+                if functionsWithoutParentheses.contains(word) { add(index, endingAt: index, isInFrom: isEntry(index)) }
+                // Behind a dot any word is a column.
+                guard index == 0 || tokens[index - 1].kind != .punctuation(".") else { break }
+                if word == "FROM" { list = list ?? index } else if word == "SELECT" { list = nil }
             default: break
             }
         }

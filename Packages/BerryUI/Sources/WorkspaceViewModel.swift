@@ -279,6 +279,8 @@ public final class WorkspaceViewModel {
     var windowTarget: DatabaseWorkspaceTarget?
     /// The database of the open session, once the server no longer has it.
     var lostDatabase: String?
+    /// What the last connect could not open, until it is closed or deleted.
+    var unopenedTexts: UnopenedTexts?
     /// The list of databases is open in the sidebar.
     var showsDatabaseList = false
     public private(set) var activeProfileID: UUID? {
@@ -2256,8 +2258,10 @@ public final class WorkspaceViewModel {
             opened = newSession
             try requireSaved(databaseTarget)
             if let profile { await remember(newSession.config.recognition?.known, for: profile) }
+            // macOS may ask for the Keychain. "Cancel" pressed meanwhile counts.
+            let key = try await waiting { await self.textKey() } closing: { _ in }
             openedNotice = ConnectionTLSText.openNotice(for: newSession.config)
-            session = newSession
+            changeSession(to: newSession)
             graphSession = databaseTarget == nil ? newSession : nil
             watchTunnel(of: newSession)
             useServer = { [newSession] in newSession.recognise($0) }
@@ -2271,7 +2275,7 @@ public final class WorkspaceViewModel {
             Task { [planRouter, newSession] in await planRouter.openEarly(for: newSession) }
             editorCounter = 0
             selectedObjectID = nil
-            restoreEditorSessions(profileID: profileID)
+            restoreEditorSessions(profileID: profileID, key: key)
             await beforeReadingNewSchema()
             await beginSchemaCheck(for: newSession)
             try await refreshObjects()
@@ -2279,7 +2283,7 @@ public final class WorkspaceViewModel {
         } catch {
             // A session that failed after its tunnel was watched is gone.
             forgetTunnel()
-            session = nil
+            changeSession(to: nil)
             dropTabs()
             activeProfileID = nil
             catalog = nil
@@ -2382,10 +2386,16 @@ public final class WorkspaceViewModel {
     /// Remembers what the server of `profile` was recognised as. The keys are
     /// read off the main actor, as in `storedSecrets(of:)`. Without them
     /// nothing is written, since the connection would read as changed. An
-    /// answer the person gave then counts in this window, and they are told,
-    /// unless they know already that the Keychain is locked.
+    /// answer the person gave then counts in this window, and they are told.
+    /// They know it already where they chose to go without the saved
+    /// passwords; nothing about such a connection is written, also when the
+    /// Keychain answers by then.
     private func remember(_ server: KnownServer?, for profile: ConnectionProfile, isAnswer: Bool = false) async {
         guard let server, let store, profile.recognition != .known(server) else { return }
+        guard connectsWithoutSecrets?.id != profile.id else {
+            if isAnswer { keepServerAnswer(server, for: profile) }
+            return
+        }
         let (keys, keeper) = (accessKeys, seals)
         do {
             let isWritten = try await Task.detached { () -> Bool in
@@ -2398,8 +2408,7 @@ public final class WorkspaceViewModel {
         } catch {
             guard isAnswer else { return }
             keepServerAnswer(server, for: profile)
-            let isKnownToThem = error is ConnectionSeals.Refusal && connectsWithoutSecrets?.id == profile.id
-            if !isKnownToThem { storeError = error.localizedDescription }
+            storeError = error.localizedDescription
         }
     }
 
@@ -2836,7 +2845,7 @@ public final class WorkspaceViewModel {
                 withExtendedLifetime(tokens) {}
             }
         }
-        session = nil
+        changeSession(to: nil)
         dataSourceSession = nil
         keyValueSession = nil
         sshConversation.cancel()
@@ -3178,7 +3187,7 @@ public final class WorkspaceViewModel {
             await old.connection.close()
             await old.tunnel?.close()
         }
-        session = nil
+        changeSession(to: nil)
         dataSourceSession = nil
         keyValueSession = nil
         dropTabs()
@@ -5405,16 +5414,23 @@ public final class WorkspaceViewModel {
         if case .diagram(let state) = closed { releasePlannedSchema(in: state.subject.catalog) }
     }
 
-    /// Closes every tab for a change of connection. The editors' texts are
-    /// saved first, so it has to run while `activeProfileID` is still the
-    /// connection they belong to.
-    private func dropTabs() {
+    /// Saves the editors' texts and then goes on with `next`. The engine of the
+    /// connection they belong to decides which of them hold a password, so
+    /// this runs while `session` and `activeProfileID` are still of it.
+    private func changeSession(to next: Session?) {
         saveEditorTexts()
+        session = next
+    }
+
+    /// Closes every tab for a change of connection, after `changeSession(to:)`
+    /// saved their texts.
+    private func dropTabs() {
         keepPlannedSchemas()
         // Not left to the last reference: a view can hold one for a while.
         for case .chart(let state) in tabs { state.close() }
         for case .object(let state) in tabs { state.close() }
         tabs = []
+        unopenedTexts = nil
         savedDiagrams = []
         groups = []
         layoutRows = []
@@ -5519,12 +5535,15 @@ public final class WorkspaceViewModel {
     /// Whether the store holds the text now. A document whose tab is gone is
     /// not saved: its view leaves the screen later and saves once more then,
     /// which would bring a closed tab back, or put the text under the
-    /// connection opened next.
+    /// connection opened next. A text with a password is stored encrypted,
+    /// and not at all without a key, which the editor then says.
     @discardableResult
     public func persistEditor(_ document: EditorDocument) -> Bool {
         let isOpen = tabs.contains { $0.id == WorkspaceTab.editor(document).id }
+        var lacksKey = false
+        defer { if document.lacksTextKey != lacksKey { document.lacksTextKey = lacksKey } }
         guard isOpen, Self.storeKeepsText(of: document), let store else { return false }
-        return (try? store.saveEditorSession(EditorSessionRecord(
+        var record = EditorSessionRecord(
             id: document.id,
             profileID: activeProfileID,
             title: document.title,
@@ -5533,23 +5552,52 @@ public final class WorkspaceViewModel {
             artifactID: document.artifactID,
             rowLimit: document.autoLimit ?? 0,
             databaseName: databaseWorkspaceTarget?.database
-        ))) != nil
+        )
+        guard sealPassword(in: &record) else {
+            lacksKey = true
+            return false
+        }
+        return (try? store.saveEditorSession(record)) != nil
+    }
+
+    /// Encrypts the text of `record` if it holds a password. False when that
+    /// cannot be done. An editor saves while a person types, so the Keychain
+    /// is not asked here: the key is at hand since the connection was opened.
+    private func sealPassword(in record: inout EditorSessionRecord) -> Bool {
+        guard SQLSecretRedactor.holdsPassword(record.text, driver: session?.config.driver) else { return true }
+        guard let key = seals.keyAtHand else { return false }
+        return (try? record.sealText(key: key)) != nil
+    }
+
+    /// Encrypts a text with a password that an earlier version stored as it
+    /// was typed.
+    private func sealEarlierText(_ record: EditorSessionRecord, in store: BerryStore) {
+        var sealed = record
+        guard !record.text.isEmpty, sealPassword(in: &sealed), sealed.text.isEmpty else { return }
+        try? store.replaceEditorText(with: sealed)
     }
 
     /// Two windows can be on one database, as after a `USE`. A text that is
     /// open in one of them stays there: both would save it over each other.
-    private func restoreEditorSessions(profileID: UUID?) {
+    private func restoreEditorSessions(profileID: UUID?, key: SymmetricKey?) {
         guard let store, let records = try? store.editorSessions(profileID: profileID).filter(isOfThisDatabase),
               !records.isEmpty else { return }
         let savedTexts = Dictionary(loadSavedQueries().map { ($0.id, $0.sql) }) { first, _ in first }
         let openElsewhere = Set(Self.openWorkspaces.allObjects.filter { $0 !== self }.flatMap(\.openTabIDs))
+        var notOpened: [UnopenedTexts.Tab] = []
         for record in records where !openElsewhere.contains("editor:\(record.id.uuidString)") {
             // Guard against oversized sessions from past versions that freeze the UI
             if record.text.utf8.count > 512 * 1024 {
                 try? store.deleteEditorSession(id: record.id)
                 continue
             }
-            let document = EditorDocument(id: record.id, title: record.title, text: record.text)
+            // The row stays, since the key can be there again another time.
+            guard let text = record.openedText(key: key) else {
+                notOpened.append(.init(id: record.id, title: record.title))
+                continue
+            }
+            sealEarlierText(record, in: store)
+            let document = EditorDocument(id: record.id, title: record.title, text: text)
             document.savedQueryID = record.savedQueryID
             document.artifactID = record.artifactID
             if let limit = record.rowLimit { document.autoLimit = limit == 0 ? nil : limit }
@@ -5560,6 +5608,7 @@ public final class WorkspaceViewModel {
                 ?? ""
             tabs.append(.editor(document))
         }
+        if !notOpened.isEmpty { unopenedTexts = UnopenedTexts(tabs: notOpened, isFinal: key != nil) }
         // Keep "SQL n" numbering monotonic after restore.
         editorCounter = records.count
         guard !tabs.isEmpty else { return }
@@ -6218,16 +6267,20 @@ public final class WorkspaceViewModel {
 
     /// Saves the active query/tab as a brand-new artifact — the manual entry
  /// point into the same model will wire the agent's own tools into.
-    /// Links the active tab the same way `saveSavedQuery` does.
+    /// Links the active tab the same way `saveSavedQuery` does. The passwords
+    /// of a statement are masked. The tab then has what no artifact holds, so
+    /// it does not count as saved.
     @discardableResult
     public func saveArtifact(title: String) -> Artifact? {
         guard let store, let profileID = activeProfileID else { return nil }
         let kind: Artifact.Kind
         let payload: String
+        var holdsWholeText = true
         switch activeTab {
         case .editor(let document):
             kind = .editorTab
-            payload = document.text
+            payload = SQLSecretRedactor.redact(document.text, driver: session?.config.driver)
+            holdsWholeText = payload == document.text
         case .mongoShell(let state):
             kind = .mongoShell
             payload = state.text
@@ -6242,7 +6295,7 @@ public final class WorkspaceViewModel {
         }
         let artifact = Artifact(profileID: profileID, kind: kind, title: title)
         guard (try? store.saveArtifact(artifact)) != nil else { return nil }
-        if (try? store.appendArtifactVersion(artifactID: artifact.id, payload: payload)) != nil, let activeTab {
+        if (try? store.appendArtifactVersion(artifactID: artifact.id, payload: payload)) != nil, holdsWholeText, let activeTab {
             markSaved(activeTab)
         }
         switch activeTab {

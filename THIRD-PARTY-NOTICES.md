@@ -16,12 +16,12 @@ BerryDB incorporates or links to open-source software packages under various lic
 ## Libraries, tools and vendored code in the app
 
 ### 1. FreeTDS (libsybdb)
-- **Version:** 1.6.7, the release pinned in [`deploy/freetds-version.txt`](deploy/freetds-version.txt). `scripts/check-size.sh` fails the build if the library actually embedded is not that version, so what ships always matches the source offered. The source tarball's SHA-256 is pinned in [`deploy/freetds-source.sha256`](deploy/freetds-source.sha256), `scripts/build-native-libs.sh` builds the library, unmodified, from that tarball, and the release refuses a download that does not match it.
+- **Version:** 1.6.7, the release pinned in [`deploy/freetds-version.txt`](deploy/freetds-version.txt). `scripts/check-size.sh` fails the build if the library actually embedded is not that version, so what ships always matches the source offered. The source tarball's SHA-256 is pinned in [`deploy/freetds-source.sha256`](deploy/freetds-source.sha256), `scripts/build-native-libs.sh` builds the library from that tarball with one change, [`deploy/freetds-routing.patch`](deploy/freetds-routing.patch), and the release refuses a download that does not match it.
 - **License:** GNU Library General Public License, version 2 or, at the recipient's option, any later version, as the headers of the FreeTDS library sources and its `COPYING_LIB.txt` state. BerryDB uses and distributes the library under version 2.1 of that license, the GNU Lesser General Public License (LGPL-2.1). The library also contains a UTF-8 decoder under the MIT License (`src/utils/bjoern-utf8.c` and its header in the FreeTDS sources), whose notice is reproduced in `NOTICE-FreeTDS.txt`.
 - **Copyright:** (C) 1998-2005 Brian Bruns, (C) 2006-2015 Frediano Ziglio (header of `src/dblib/dblib.c`); other source files name further authors, listed in the project's `AUTHORS.md`; (c) 2008-2010 Bjoern Hoehrmann (the UTF-8 decoder)
 - **Project URL:** [https://www.freetds.org/](https://www.freetds.org/), sources at [https://github.com/FreeTDS/freetds](https://github.com/FreeTDS/freetds)
-- **Notice:** BerryDB dynamically links `libsybdb` (FreeTDS DB-Library) at runtime to connect to Microsoft SQL Server. The library is used unmodified. See [`deploy/third-party-notices/LGPL-2.1.txt`](deploy/third-party-notices/LGPL-2.1.txt) and [`deploy/third-party-notices/NOTICE-FreeTDS.txt`](deploy/third-party-notices/NOTICE-FreeTDS.txt). The command-line tools FreeTDS also contains are under the GPL and are not shipped.
-- **How LGPL-2.1 section 6 is satisfied:** BerryDB embeds its own copy of `libsybdb` rather than loading one already present on the user's system, and is signed with the macOS hardened runtime, whose library validation refuses a library signed by anyone else. Section 6(b) therefore does not apply. BerryDB relies on **6(a) and 6(d)**: the complete source of the work that uses the library is this repository, published under Apache-2.0, so anyone can modify `libsybdb`, rebuild, and run the result; and the complete source of the exact FreeTDS version shipped is published alongside every release, from the same place as the application download.
+- **Notice:** BerryDB dynamically links `libsybdb` (FreeTDS DB-Library) at runtime to connect to Microsoft SQL Server. The library is modified: it does not sign in at another address that a server names. [`deploy/freetds-routing.patch`](deploy/freetds-routing.patch) is the whole change, dated and under the library's own license; every bundle carries it as `NOTICE-FreeTDS-changes.txt`. See [`deploy/third-party-notices/LGPL-2.1.txt`](deploy/third-party-notices/LGPL-2.1.txt) and [`deploy/third-party-notices/NOTICE-FreeTDS.txt`](deploy/third-party-notices/NOTICE-FreeTDS.txt). The command-line tools FreeTDS also contains are under the GPL and are not shipped.
+- **How LGPL-2.1 section 6 is satisfied:** BerryDB embeds its own copy of `libsybdb` rather than loading one already present on the user's system, and is signed with the macOS hardened runtime, whose library validation refuses a library signed by anyone else. Section 6(b) therefore does not apply. BerryDB relies on **6(a) and 6(d)**: the complete source of the work that uses the library is this repository, published under Apache-2.0, so anyone can modify `libsybdb`, rebuild, and run the result; and the complete source of the exact FreeTDS version shipped is published alongside every release, from the same place as the application download, and the change to it comes with the application.
 
 ### 2. OpenSSL (libssl, libcrypto)
 - **Version:** 4.1.1, the release pinned in [`deploy/openssl-version.txt`](deploy/openssl-version.txt). `scripts/check-size.sh` fails the release build if the embedded `libcrypto` is another release.
@@ -92,7 +92,7 @@ Compiled into the application binary, except Sparkle, which is embedded as `Spar
 | :--- | :--- | :--- | :--- |
 | [EventSource](https://github.com/mattt/eventsource) | 1.5.1 | MIT | 2025 Mattt (https://mat.tt) |
 | [GRDB.swift](https://github.com/groue/GRDB.swift) | 7.11.1 | MIT; contains other code, see section 10 | (C) 2015-2025 Gwendal Roué |
-| [MySQLNIO](https://github.com/vapor/mysql-nio) | 1.10.0 | MIT | (c) 2023 Qutheory, LLC |
+| [MySQLNIO](https://github.com/quangtaned/mysql-nio), a fork of [vapor/mysql-nio](https://github.com/vapor/mysql-nio); see the note below | `57697742d2a4e127791274bd1a25a51b5affc4bb` | MIT | (c) 2023 Qutheory, LLC |
 | [PostgresNIO](https://github.com/vapor/postgres-nio) | 1.33.0 | MIT; contains other code, see section 10 | (c) 2019 Tanner Nelson; (c) 2017-2023 Vapor project authors |
 | [Sparkle](https://github.com/sparkle-project/Sparkle), direct download build only | 2.11.1 | MIT AND BSD-2-Clause AND Zlib; its LICENSE includes the licenses of the bsdiff, sais-lite, Ed25519 and SUSignatureVerifier.m code it bundles | (c) 2006-2013 Andy Matuschak; (c) 2009-2013 Elgato Systems GmbH; (c) 2011-2014 Kornel Lesiński; (c) 2015-2017 Mayur Pawashe; (c) 2014 C.W. Betts; (c) 2014 Petroules Corporation; (c) 2014 Big Nerd Ranch; 2003-2005 Colin Percival (bsdiff); (c) 2008-2010 Yuta Mori (sais-lite); (c) 2015 Orson Peters <orsonpeters@gmail.com> (portable Ed25519); (c) 2011 Mark Hamlin. (SUSignatureVerifier.m) |
 | [Swift Algorithms](https://github.com/apple/swift-algorithms) | 1.2.1 | Apache-2.0 WITH Swift-exception | (c) 2020-2021 Apple Inc. and the Swift project authors |
@@ -117,6 +117,14 @@ Compiled into the application binary, except Sparkle, which is embedded as `Spar
 | [Valkey-Swift](https://github.com/valkey-io/valkey-swift) | 1.4.0 | Apache-2.0; contains other code, see section 10 | 2025 The valkey-swift Project |
 
 **Sparkle** installs updates for the direct download build. The Mac App Store build is compiled without the package and its bundle holds no `Sparkle.framework`; `scripts/check-app-store-bundle.sh` fails an App Store bundle that does.
+
+**MySQLNIO** comes from the project owner's fork, pinned to commit
+`57697742d2a4e127791274bd1a25a51b5affc4bb` on its branch `1.10.0-lengths`.
+It is vapor/mysql-nio release 1.10.0
+(`ebd173639b3dd0483166b2f5011f234f4fd00314`) with one change written for
+this project, and tests of it: lengths and counts from the server are read
+within the range of their type. The change keeps the upstream licence, MIT.
+The build returns to vapor/mysql-nio once a release has the same.
 
 **SwiftNIO SSH** comes from the project owner's fork, pinned to commit
 `b1ed3a86ef1cd3ad6d3ae8e3f9e100f6ccfba1be` on its branch

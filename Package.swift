@@ -58,7 +58,16 @@ let package = Package(
         // before the login is written
         // (https://github.com/vapor/mysql-nio/pull/140). Earlier releases
         // answer such a greeting with a plaintext login.
-        .package(url: "https://github.com/vapor/mysql-nio.git", from: "1.10.0"),
+        //
+        // From a fork in the project owner's account: vapor/mysql-nio 1.10.0
+        // plus one change written for this project, which
+        // THIRD-PARTY-NOTICES.md describes and which was reported to the
+        // upstream project. Switch back to vapor/mysql-nio once a release
+        // has the same.
+        .package(
+            url: "https://github.com/quangtaned/mysql-nio.git",
+            revision: "57697742d2a4e127791274bd1a25a51b5affc4bb"
+        ),
         // Redis/Valkey driver. RediStack (the original pick) is deprecated by
         // the Swift Server Workgroup in favor of this: https://forums.swift.org/t/deprecating-redistack-
         // transitioning-to-valkey-swift/86172. Valkey is the Linux Foundation's

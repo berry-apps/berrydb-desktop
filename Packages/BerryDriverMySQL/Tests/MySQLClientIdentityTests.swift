@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
+import NIOCore
 import NIOSSL
 import Testing
 
@@ -114,6 +115,18 @@ struct MySQLClientIdentityTests {
         let tls = try #require(try MySQLDriverConnection.tlsConfiguration(for: config(mode, cert: nil, key: nil)))
         #expect(tls.certificateChain.isEmpty)
         #expect(tls.privateKey == nil)
+    }
+
+    /// A server that is still sending a row does not answer a close.
+    @Test("A connection that takes no long message does not wait long for the end of TLS", arguments: tlsModes)
+    func closeOfALimitedConnectionIsShort(mode: TLSMode) throws {
+        var limited = config(mode, cert: nil, key: nil)
+        let ordinary = try #require(try MySQLDriverConnection.tlsConfiguration(for: limited))
+        limited.longestMessage = 1_000
+        let short = try #require(try MySQLDriverConnection.tlsConfiguration(for: limited))
+
+        #expect(ordinary.shutdownTimeout == TLSConfiguration.makeClientConfiguration().shutdownTimeout)
+        #expect(short.shutdownTimeout > .zero && short.shutdownTimeout <= .milliseconds(100))
     }
 
     @Test("With TLS off the client identity files are not read")

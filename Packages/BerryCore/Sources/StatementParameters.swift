@@ -526,6 +526,7 @@ extension StatementParameters.Bound {
     func place(_ place: ErrorPlace) -> ErrorPlace {
         switch place {
         case .utf8(let offset):
+            guard (0...sql.utf8.count).contains(offset) else { return place }
             return .utf8(written(offset))
         case .scalar(let number):
             let scalars = sql.unicodeScalars

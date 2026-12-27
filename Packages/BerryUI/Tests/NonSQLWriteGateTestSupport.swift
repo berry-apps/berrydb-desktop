@@ -72,9 +72,14 @@ actor GateTestDataSourceConnection: DataSourceConnection {
     private let passwordFailure: (any Error)?
     /// What every query answers.
     private nonisolated let documents: [BerryDocument]
+    /// What every write answers.
+    private let affectedCount: Int
 
-    init(documents: [BerryDocument] = [.object([("name", .string("ann"))])], passwordFailure: (any Error)? = nil) {
+    init(
+        documents: [BerryDocument] = [.object([("name", .string("ann"))])], passwordFailure: (any Error)? = nil, affectedCount: Int = 1
+    ) {
         self.documents = documents
+        self.affectedCount = affectedCount
         self.passwordFailure = passwordFailure
     }
 
@@ -100,7 +105,7 @@ actor GateTestDataSourceConnection: DataSourceConnection {
     func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
         if case .insert(_, let document) = change, document["reject"] != nil { throw Rejected() }
         writes.append(change)
-        return DataSourceWriteResult(affectedCount: 1)
+        return DataSourceWriteResult(affectedCount: affectedCount)
     }
 
     func createUser(username: String, password: String, roles: [String]) async throws {

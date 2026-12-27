@@ -788,6 +788,17 @@ struct SSHTunnelLocalEndTests {
         return try await exchange(with: address, send: "ping", expected: expected)
     }
 
+    /// The event loop closes a socket a moment after it is told to, and until
+    /// then the system takes connections that nothing answers.
+    private func expectClosed(port: Int) async throws {
+        let end = ContinuousClock.now + .seconds(150)
+        while .now < end, let answer = try? await ownExchange(port: port) {
+            #expect(answer.isEmpty)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        await #expect(throws: (any Error).self) { try await ownExchange(port: port) }
+    }
+
     /// No SSH channel is opened for a connection that is refused.
     @Test func thePortIsForThisProcess() async throws {
         try await withTunnel { tunnel, transport in
@@ -893,7 +904,7 @@ struct SSHTunnelLocalEndTests {
             #expect(answer == "ping")
             #expect(!port.refusedEveryConnection)
             port.close()
-            await #expect(throws: (any Error).self) { try await ownExchange(port: port.port) }
+            try await expectClosed(port: port.port)
         }
     }
 
@@ -919,7 +930,7 @@ struct SSHTunnelLocalEndTests {
         try await withTunnel(needsPort: false) { tunnel, _ in
             let port = try tunnel.openToolPort()
             port.close()
-            await #expect(throws: (any Error).self) { try await ownExchange(port: port.port) }
+            try await expectClosed(port: port.port)
         }
     }
 

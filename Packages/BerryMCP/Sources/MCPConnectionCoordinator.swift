@@ -106,8 +106,10 @@ public struct MCPConnectionFactories: Sendable {
     private static func open(
         _ profile: MCPConnectionProfile, at endpoint: MCPTunnelEndpoint, with driver: any DatabaseDriver.Type
     ) async throws -> any DriverConnection {
+        var config = endpoint.config
+        config.longestMessage = largestValue
         do {
-            return try await endpoint.config.meetingServer(isAttended: false) { server in
+            return try await config.meetingServer(isAttended: false) { server in
                 try await OwnConnection.open(
                     server, named: OwnServerSessions.mcpApplicationName, role: .mcpRelay,
                     sessionID: nil, profileID: profile.id, driver: driver
@@ -138,7 +140,8 @@ public struct MCPConnectionFactories: Sendable {
     }
 
     /// Far above what an answer holds of a cell
-    /// (`MCPResultLimits.maximumCellBytes`), and little for the app.
+    /// (`MCPResultLimits.maximumCellBytes`), and little for the app. A row
+    /// that holds more is refused as well.
     static let largestValue = 4 << 20
 
     /// Opens an SSH tunnel when the profile has one and returns the local

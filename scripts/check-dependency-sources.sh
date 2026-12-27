@@ -31,10 +31,10 @@
 #                        `services:` keys and an action that runs in Docker
 #                        fail, because no image is listed. A package manager's
 #                        install command in a `run:` block fails unless
-#                        install_commands lists it, and so does a download
-#                        piped into an interpreter. A plain download to a file
-#                        passes, and what a script does that a `run:` block
-#                        starts is not read here.
+#                        install_commands lists it, and so does the word
+#                        curl or wget, a message included. A download by
+#                        another program passes, and what a script does that a
+#                        `run:` block starts is not read here.
 #   .gitmodules          must not exist: a submodule would add source that no
 #                        entry records.
 #   deploy/requirements.in, deploy/requirements.txt
@@ -642,18 +642,16 @@ FETCHES_TO_RUN = re.compile(
     r"|(?:npm|brew|gem)\"?\s(?:.*\s)?exec|(?:npm|bun)\"?\s(?:.*\s)?x)(?![\w./-])"
 )
 ALWAYS_INSTALLS = re.compile(r"(?:npx|uvx|bunx)\"?$")
-# A download handed straight to an interpreter.
-PIPED_DOWNLOAD = re.compile(
-    r"\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:(?:ba|z|da)?sh|python[0-9.]*|ruby|perl|node)\b"
-    r"|\b(?:(?:ba|z|da)?sh|source|eval)\b[^\n]*(?:<\(|\$\(|`)\s*(?:curl|wget)\b"
-)
+# A download, wherever it stands in a run block: the scripts that download a
+# source compare it with a recorded digest, and a run block has no such record.
+DOWNLOAD = re.compile(r"(?<![\w.-])(?:curl|wget)(?![\w./-])[^\n]*")
 
 
 def check_run_block(relative, script):
     script = re.sub(r"\\\n\s*", " ", script)
     script = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
-    for match in PIPED_DOWNLOAD.finditer(script):
-        fail(f"{relative}: a run block runs a download without a check: {' '.join(match.group(0).split())[:160]}")
+    for match in DOWNLOAD.finditer(script):
+        fail(f"{relative}: a run block downloads with `{' '.join(match.group(0).split())[:160]}`; do it in a script that compares the file with a recorded digest")
     for match in INSTALLER.finditer(script):
         command = match.group("tool") + match.group("rest")
         if not (ALWAYS_INSTALLS.search(match.group("tool")) or INSTALLS.search(match.group("rest")) or FETCHES_TO_RUN.search(command)):

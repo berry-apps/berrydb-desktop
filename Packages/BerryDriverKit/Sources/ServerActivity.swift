@@ -578,7 +578,7 @@ public struct DialectActivityProvider: ActivityProvider {
             let id = ServerSessionID(text: identifier)
             let rawState = row.text("state") ?? ""
             let applicationName = row.text("application")
-            let transactionAge = row.number("transaction_seconds").map { Duration.seconds($0) }
+            let transactionAge = row.number("transaction_seconds").flatMap { Duration(serverSeconds: $0) }
             var state = SessionActivityState(rawState: row.text("phase") ?? rawState)
             // MySQL and SQL Server list such a session as sleeping.
             if state == .idle, transactionAge != nil { state = .idleInTransaction }
@@ -591,7 +591,7 @@ public struct DialectActivityProvider: ActivityProvider {
                 state: state,
                 rawState: rawState,
                 query: row.text("query") ?? "",
-                statementAge: row.number("seconds").map { .seconds($0) },
+                statementAge: row.number("seconds").flatMap { Duration(serverSeconds: $0) },
                 transactionAge: transactionAge,
                 statementStartedAt: row.number("statement_start").map { Date(timeIntervalSince1970: $0) },
                 wait: row.text("wait"),
@@ -617,14 +617,16 @@ package struct ActivityRecord {
 
     package func text(_ column: String) -> String? { value(column)?.displayString }
 
+    /// Finite, which the text of a server need not be.
     package func number(_ column: String) -> Double? {
-        switch value(column) {
+        let number: Double? = switch value(column) {
         case .bool(let value)?: value ? 1 : 0
         case .int(let value)?: Double(value)
         case .double(let value)?: value
         case .decimal(let value)?, .text(let value)?: Double(value)
         default: nil
         }
+        return number.flatMap { $0.isFinite ? $0 : nil }
     }
 }
 

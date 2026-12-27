@@ -3214,6 +3214,7 @@
 "Together with: %@" = "Cùng với: %@";
 "One review for the edits of these tables too, in the order in which they can run" = "Xem lại chung cả thay đổi của các bảng này, theo thứ tự có thể chạy";
 "The index does not keep the fields of its documents (_source is off)." = "Chỉ mục không giữ các trường của tài liệu (_source đang tắt).";
+"Some documents have an infinite number. JSON has none, so it is kept as text." = "Một số tài liệu có số vô hạn. JSON không có số này nên backup giữ nó dưới dạng văn bản.";
 "The backup does not say how long the vectors of this collection are." = "Backup không ghi độ dài vector của collection này.";
 "Indexes and settings of %@" = "Chỉ mục và thiết lập của %@";
 "Documents of %@" = "Tài liệu của %@";
@@ -5257,6 +5258,8 @@
 "The address is taken apart into the fields of this form, and its password into the password field. Nothing changes until you press Update." = "Địa chỉ được tách vào các ô của biểu mẫu này, mật khẩu trong đó vào ô mật khẩu. Chưa có gì thay đổi cho đến khi bấm Cập nhật.";
 "The host of this connection holds more than the name of a server, possibly a password. Click to take it apart and check it before you save." = "Ô Host của kết nối này chứa nhiều hơn tên máy chủ, có thể có cả mật khẩu. Bấm để tách ra và kiểm tra trước khi lưu.";
 "Take the address of %@ apart" = "Tách địa chỉ của %@";
+"The name of this connection holds a password. Click to change the name." = "Tên của kết nối này chứa mật khẩu. Bấm để đổi tên.";
+"Change the name of %@" = "Đổi tên của %@";
 "Deleted connections whose data is still on this Mac: %lld" = "Kết nối đã xóa còn dữ liệu trên máy Mac này: %lld";
 "Delete the data of connections deleted earlier?" = "Xóa dữ liệu của các kết nối đã xóa trước đây?";
 "This goes from this Mac:" = "Những dữ liệu sau sẽ bị xóa khỏi máy Mac này:";
@@ -5331,3 +5334,9 @@
 "Always encrypted. BerryDB cannot recognize this server by its certificate, and checks it as soon as the server has one that can be verified." = "Luôn được mã hóa. BerryDB không thể nhận ra server này qua chứng chỉ, và sẽ kiểm tra ngay khi server có chứng chỉ xác minh được.";
 "BerryDB accepts every certificate of the authority that issued the ones you trusted, because those have no name in common. It asks when one from elsewhere appears." = "BerryDB chấp nhận mọi chứng chỉ của CA đã cấp các chứng chỉ được tin cậy, vì chúng không có tên chung. BerryDB hỏi khi có chứng chỉ từ nơi khác.";
 "Automatic (the address asks for encryption)" = "Tự động (địa chỉ yêu cầu mã hóa)";
+"Not opened: %@. The text of these SQL tabs is encrypted, and BerryDB could not get the key for it from the Keychain. The text stays stored." = "Chưa mở: %@. Nội dung của các tab SQL này được mã hóa và BerryDB không lấy được khóa giải mã từ Keychain. Nội dung vẫn được lưu.";
+"Not opened: %@. The key in the Keychain does not fit the encrypted text of these SQL tabs, so BerryDB can no longer open it. It stays stored until you delete it." = "Chưa mở: %@. Khóa trong Keychain không khớp với nội dung đã mã hóa của các tab SQL này nên BerryDB không còn mở được. Nội dung vẫn được lưu cho đến khi bị xóa.";
+"Delete These Texts…" = "Xóa các nội dung này…";
+"Delete the text of these SQL tabs?" = "Xóa nội dung của các tab SQL này?";
+"%@ cannot be brought back, even if the earlier key is found." = "Không thể khôi phục %@, kể cả khi tìm lại được khóa cũ.";
+"Not saved automatically: this text holds a password, and BerryDB could not get a key from the Keychain to encrypt it. If BerryDB ends unexpectedly, the latest changes are lost." = "Không tự động lưu: nội dung này chứa mật khẩu và BerryDB không lấy được khóa từ Keychain để mã hóa. Nếu BerryDB dừng đột ngột, các thay đổi mới nhất sẽ mất.";

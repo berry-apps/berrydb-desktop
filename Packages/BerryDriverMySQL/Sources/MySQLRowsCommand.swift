@@ -7,13 +7,13 @@ extension MySQLConnection {
     /// one of a protocol it conforms to.
     func simpleQuery(_ sql: String) -> EventLoopFuture<[MySQLRow]> {
         let command = MySQLRowsCommand(sql)
-        return send(command, logger: logger).map { command.rows }
+        return run(command).map { command.rows }
     }
 
     /// Prepares `sql` and runs it with `binds`.
     func query(_ sql: String, _ binds: [MySQLData] = []) -> EventLoopFuture<[MySQLRow]> {
         let command = MySQLRowsCommand(sql, binds: binds)
-        return send(command, logger: logger).map { command.rows }
+        return run(command).map { command.rows }
     }
 
     /// The same, with each row as it comes. `onOK` has the affected rows and
@@ -22,7 +22,16 @@ extension MySQLConnection {
         _ sql: String, _ binds: [MySQLData] = [], onRow: @escaping @Sendable (MySQLRow) -> Void,
         onOK: @escaping @Sendable (MySQLProtocol.OK_Packet) -> Void
     ) -> EventLoopFuture<Void> {
-        send(MySQLRowsCommand(sql, binds: binds, onRow: onRow, onOK: onOK), logger: logger)
+        run(MySQLRowsCommand(sql, binds: binds, onRow: onRow, onOK: onOK))
+    }
+
+    /// Sends `command` from the event loop, where the connection cannot end
+    /// in between. `send` of MySQLNIO 1.10.0 looks whether it is open and then
+    /// hands the command over: from another thread the end can come in
+    /// between, and the command is kept and never answered. Its repository has
+    /// no issue about it. Send it directly once MySQLNIO fails such a command.
+    private func run(_ command: MySQLRowsCommand) -> EventLoopFuture<Void> {
+        eventLoop.flatSubmit { self.send(command, logger: self.logger) }
     }
 }
 

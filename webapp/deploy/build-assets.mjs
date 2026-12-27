@@ -1,5 +1,6 @@
-// Builds the website's stylesheet and copies its vendored scripts out of the
-// packages pinned in package-lock.json.
+// Builds the website's stylesheet, names the site's own scripts after their
+// content, and copies the vendored scripts out of the packages pinned in
+// package-lock.json.
 //
 // The pages used to compile Tailwind in the browser from cdn.tailwindcss.com
 // and load GSAP from cdn.jsdelivr.net: third-party code with no integrity
@@ -10,8 +11,10 @@
 // The stylesheet is written as public/css/site.<first 16 hex of sha256>.css and
 // every page in webapp/ is pointed at it: nginx serves css with a 30-day
 // "immutable" cache, so a changed stylesheet must change its URL or returning
-// visitors keep the old one. The vendored files sit in a directory named
-// after their version for the same reason. The pages reference both from the
+// visitors keep the old one. The scripts in public/js/ are written by hand and
+// carry their hash for the same reason: edit one in place, then run this
+// script, which renames it and updates the pages. The vendored files sit in a
+// directory named after their version. The pages reference them all from the
 // site root, because nginx answers any unknown path, such as /docs/ or an old
 // link, with index.html, and a relative reference would then resolve under
 // that path and 404.
@@ -24,7 +27,7 @@
 // Usage:  cd webapp/deploy && npm ci && node build-assets.mjs
 // Then run test-third-party-assets.sh --rebuild and commit the result.
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -109,6 +112,18 @@ for (const { pkg, component, licence, files } of vendored) {
 }
 for (const page of pages) {
   await replaceInPage(page, /"\/public\/vendor\/gsap\/[^/"]+\//, `"/public/vendor/gsap/${gsap.version}/`, null);
+}
+
+// ── Site scripts ────────────────────────────────────────────────────────────
+const jsDir = path.join(webappDir, 'public', 'js');
+for (const old of await readdir(jsDir)) {
+  const [, base] = old.match(/^([a-z]+)\.[0-9a-f]{16}\.js$/) ?? [];
+  if (!base) continue; // test-third-party-assets.sh reports a script named otherwise
+  const renamed = `${base}.${sha256(await readFile(path.join(jsDir, old))).slice(0, 16)}.js`;
+  await rename(path.join(jsDir, old), path.join(jsDir, renamed));
+  for (const page of pages) {
+    await replaceInPage(page, new RegExp(`"/public/js/${base}\\.[0-9a-f]{16}\\.js"`), `"/public/js/${renamed}"`, null);
+  }
 }
 
 // ── Stylesheet ──────────────────────────────────────────────────────────────

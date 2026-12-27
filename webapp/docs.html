@@ -13,17 +13,8 @@
   <link rel="apple-touch-icon" href="/public/images/berrydb-logo.png" />
   <link rel="canonical" href="https://db.berryhub.app/docs.html" />
 
-  <!-- Restore saved Light/Dark theme before first paint (matches index.html) -->
-  <script>
-    (function() {
-      const theme = localStorage.getItem('berry_theme');
-      if (theme === 'light') {
-        document.documentElement.classList.remove('dark');
-      } else {
-        document.documentElement.classList.add('dark');
-      }
-    })();
-  </script>
+  <!-- Restore saved Light/Dark theme before first paint: no defer or async -->
+  <script src="/public/js/theme.72e71e3e96836956.js"></script>
 
   <!-- OpenGraph -->
   <meta property="og:type" content="article" />
@@ -199,7 +190,7 @@
       background: var(--accent-soft);
     }
 
-    section[id] { scroll-margin-top: 5.5rem; }
+    section[id], #check-download { scroll-margin-top: 5.5rem; }
 
     /* Custom scrollbar for sidebar TOC and code blocks */
     ::-webkit-scrollbar { width: 7px; height: 7px; }
@@ -210,7 +201,7 @@
        webapp/deploy/build-assets.mjs. Linked after the inline style so that
        utilities win ties with it, as they did when Tailwind's in-browser
        compiler appended its style element to the end of the head. -->
-  <link rel="stylesheet" href="/public/css/site.01d76bfdcb1cdcb0.css" />
+  <link rel="stylesheet" href="/public/css/site.0aaaabde8d92cdef.css" />
 </head>
 <body class="antialiased selection:bg-blue-600 selection:text-white">
 
@@ -250,7 +241,7 @@
           <a href="#drivers" class="hover:t-primary transition">Drivers</a>
         </nav>
 
-        <button type="button" onclick="toggleTheme()" id="themeToggleBtn" aria-label="Toggle Dark and Light Mode"
+        <button type="button" id="themeToggleBtn" aria-label="Toggle Dark and Light Mode"
           class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-mono s-card t-primary hover:b-strong transition cursor-pointer">
           <span id="themeIcon">◐</span>
           <span id="themeLabel">Dark</span>
@@ -467,7 +458,7 @@
               <p class="text-xs t-secondary">Installs both <code class="font-mono">BerryDB.app</code> into <code class="font-mono">/Applications</code> and registers the bundled <code class="font-mono">berrydb-mcp</code> binary.</p>
               <div class="relative">
                 <pre class="s-code rounded-lg p-3.5 font-mono text-xs overflow-x-auto leading-relaxed"><code>brew install --cask berry-apps/tap/berrydb</code></pre>
-                <button type="button" onclick="copyCode(this)" data-copy="brew install --cask berry-apps/tap/berrydb"
+                <button type="button" data-copy="brew install --cask berry-apps/tap/berrydb"
                   class="absolute top-2.5 right-2.5 px-2 py-1 rounded text-[10px] font-mono s-elevated t-muted hover:t-primary transition cursor-pointer">Copy</button>
               </div>
               <p class="text-[11px] t-muted">Or tap explicitly first:</p>
@@ -491,6 +482,19 @@
             </div>
           </div>
 
+          <div id="check-download" class="s-card rounded-xl p-5 space-y-3">
+            <h3 class="font-display font-bold text-base t-primary">Check the Download</h3>
+            <p class="text-xs t-secondary leading-relaxed">
+              Optional: this command prints the SHA-256 of the downloaded disk image. It must equal the checksum GitHub lists for <code class="font-mono">BerryDB-{{BERRYDB_VERSION}}.dmg</code> on the <a class="underline" href="https://github.com/berry-apps/berrydb-desktop/releases/tag/v{{BERRYDB_VERSION}}" target="_blank" rel="noopener">release page</a>.
+            </p>
+            <div class="relative">
+              <pre class="s-code rounded-lg p-3.5 font-mono text-xs overflow-x-auto leading-relaxed"><code>shasum -a 256 ~/Downloads/BerryDB-latest.dmg</code></pre>
+              <button type="button" data-copy="shasum -a 256 ~/Downloads/BerryDB-latest.dmg"
+                class="absolute top-2.5 right-2.5 px-2 py-1 rounded text-[10px] font-mono s-elevated t-muted hover:t-primary transition cursor-pointer">Copy</button>
+            </div>
+            <p class="text-xs t-secondary">Version {{BERRYDB_VERSION}}: <code class="font-mono break-all t-primary">{{BERRYDB_DMG_SHA256}}</code></p>
+          </div>
+
           <div class="s-card rounded-xl p-5 space-y-3">
             <h3 class="font-display font-bold text-base t-primary">Option 3 — Build from Source (Swift 6 + Xcode 16+)</h3>
             <p class="text-xs t-secondary leading-relaxed">
@@ -503,7 +507,7 @@ brew install freetds
 cp .env.example .env
 make run    # Compile &amp; launch debug executable
 make app    # Assemble BerryDB.app bundle + berrydb-mcp helper</code></pre>
-              <button type="button" onclick="copyCode(this)" data-copy="git clone https://github.com/berry-apps/berrydb-desktop.git&#10;cd berrydb-desktop&#10;brew install freetds&#10;cp .env.example .env&#10;make run"
+              <button type="button" data-copy="git clone https://github.com/berry-apps/berrydb-desktop.git&#10;cd berrydb-desktop&#10;brew install freetds&#10;cp .env.example .env&#10;make run"
                 class="absolute top-2.5 right-2.5 px-2 py-1 rounded text-[10px] font-mono s-elevated t-muted hover:t-primary transition cursor-pointer">Copy</button>
             </div>
             <p class="text-[11px] t-muted">
@@ -806,7 +810,7 @@ codex mcp add berrydb -- '/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp
 
 # Antigravity
 agy mcp add berrydb -- '/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp'</code></pre>
-                  <button type="button" onclick="copyCode(this)" data-copy="claude mcp add --scope user berrydb -- '/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp'"
+                  <button type="button" data-copy="claude mcp add --scope user berrydb -- '/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp'"
                     class="absolute top-2 right-2 px-2 py-1 rounded text-[10px] font-mono s-elevated t-muted hover:t-primary transition cursor-pointer">Copy</button>
                 </div>
               </div>
@@ -820,7 +824,7 @@ claude mcp add --scope project berrydb -- '/Applications/BerryDB.app/Contents/He
 [mcp_servers.berrydb]
 command = "/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp"
 args = ["--project", "Shop API"]</code></pre>
-                  <button type="button" onclick="copyCode(this)" data-copy="claude mcp add --scope project berrydb -- '/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp' --project 'Shop API'"
+                  <button type="button" data-copy="claude mcp add --scope project berrydb -- '/Applications/BerryDB.app/Contents/Helpers/berrydb-mcp' --project 'Shop API'"
                     class="absolute top-2 right-2 px-2 py-1 rounded text-[10px] font-mono s-elevated t-muted hover:t-primary transition cursor-pointer">Copy</button>
                 </div>
               </div>
@@ -1152,130 +1156,6 @@ args = ["--project", "Shop API"]</code></pre>
   </footer>
 
   <!-- ==================== DOCS INTERACTIVITY & THEME SYNC ==================== -->
-  <script>
-    function syncThemeUI() {
-      const isDark = document.documentElement.classList.contains('dark');
-      const icon = document.getElementById('themeIcon');
-      const label = document.getElementById('themeLabel');
-      const meta = document.querySelector('meta[name="theme-color"]');
-      if (icon) icon.textContent = isDark ? '☀︎' : '☾';
-      if (label) label.textContent = isDark ? 'Light' : 'Dark';
-      if (meta) meta.setAttribute('content', isDark ? '#05070B' : '#F4F6FA');
-    }
-
-    function applyTheme(theme) {
-      if (theme === 'light') {
-        document.documentElement.classList.remove('dark');
-        localStorage.setItem('berry_theme', 'light');
-      } else {
-        document.documentElement.classList.add('dark');
-        localStorage.setItem('berry_theme', 'dark');
-      }
-      syncThemeUI();
-    }
-
-    function toggleTheme() {
-      const next = document.documentElement.classList.contains('dark') ? 'light' : 'dark';
-      applyTheme(next);
-    }
-
-    function copyCode(btn) {
-      const text = btn.getAttribute('data-copy') || '';
-      if (!text) return;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function() {
-          const prev = btn.textContent;
-          btn.textContent = 'Copied';
-          setTimeout(function() { btn.textContent = prev; }, 1600);
-        });
-      }
-    }
-
-    document.addEventListener('DOMContentLoaded', function() {
-      syncThemeUI();
-
-      // Mobile TOC drawer
-      const mobileBtn = document.getElementById('mobileTocBtn');
-      const mobileDrawer = document.getElementById('mobileTocDrawer');
-      if (mobileBtn && mobileDrawer) {
-        mobileBtn.addEventListener('click', function() {
-          mobileDrawer.classList.toggle('hidden');
-        });
-        mobileDrawer.querySelectorAll('.mobile-doc-link').forEach(function(link) {
-          link.addEventListener('click', function() {
-            mobileDrawer.classList.add('hidden');
-          });
-        });
-      }
-
-      // Filter documentation sections via desktop or mobile input
-      const desktopSearch = document.getElementById('docSearch');
-      const mobileSearch = document.getElementById('mobileDocSearch');
-      const sections = Array.from(document.querySelectorAll('.doc-section'));
-
-      function filterSections(query) {
-        const q = (query || '').trim().toLowerCase();
-        sections.forEach(function(sec) {
-          if (!q) {
-            sec.style.display = '';
-            return;
-          }
-          const matched = sec.textContent.toLowerCase().includes(q);
-          sec.style.display = matched ? '' : 'none';
-        });
-      }
-
-      if (desktopSearch) {
-        desktopSearch.addEventListener('input', function(e) {
-          if (mobileSearch) mobileSearch.value = e.target.value;
-          filterSections(e.target.value);
-        });
-      }
-      if (mobileSearch) {
-        mobileSearch.addEventListener('input', function(e) {
-          if (desktopSearch) desktopSearch.value = e.target.value;
-          filterSections(e.target.value);
-        });
-      }
-
-      // Keyboard shortcut: Cmd+K focuses search
-      document.addEventListener('keydown', function(e) {
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-          e.preventDefault();
-          if (desktopSearch && desktopSearch.offsetParent !== null) {
-            desktopSearch.focus();
-            desktopSearch.select();
-          } else if (mobileDrawer && mobileSearch) {
-            mobileDrawer.classList.remove('hidden');
-            mobileSearch.focus();
-          }
-        }
-      });
-
-      // ScrollSpy active TOC highlight
-      const tocLinks = Array.from(document.querySelectorAll('aside .doc-link'));
-      const linkMap = new Map();
-      tocLinks.forEach(function(link) {
-        const href = link.getAttribute('href');
-        if (href && href.startsWith('#')) {
-          linkMap.set(href.slice(1), link);
-        }
-      });
-
-      if ('IntersectionObserver' in window && sections.length > 0) {
-        const observer = new IntersectionObserver(function(entries) {
-          entries.forEach(function(entry) {
-            if (entry.isIntersecting) {
-              tocLinks.forEach(function(l) { l.classList.remove('active-doc-link'); });
-              const active = linkMap.get(entry.target.id);
-              if (active) active.classList.add('active-doc-link');
-            }
-          });
-        }, { rootMargin: '-18% 0px -68% 0px', threshold: 0.01 });
-
-        sections.forEach(function(sec) { observer.observe(sec); });
-      }
-    });
-  </script>
+  <script src="/public/js/docs.8c8502897e681c94.js"></script>
 </body>
 </html>

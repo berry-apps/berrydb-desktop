@@ -168,6 +168,26 @@ struct MySQLRowsCommandTests {
         #expect(MySQLDriverConnection.berryValues(from: row) == [.text("plan")])
     }
 
+    /// The text protocol sends a moment as text. What is none stays that text.
+    @Test func aMomentSentAsTextIsReadOnlyWhenEveryPartIsInRange() throws {
+        var packet = Self.column(0x0C)
+        let definition = try MySQLProtocol.ColumnDefinition41.decode(from: &packet, capabilities: .clientDefault)
+        func read(_ text: String) -> BerryValue? {
+            let row = MySQLRow(format: .text, columnDefinitions: [definition], values: [ByteBuffer(string: text)])
+            return MySQLDriverConnection.berryValues(from: row).first
+        }
+        let day = Date(timeIntervalSince1970: 1_706_659_200)
+        #expect(read("2024-01-31 00:00:00") == .timestamp(day, hasTimezone: false))
+        #expect(read("2024-01-31 23:59:59.5") == .timestamp(day.addingTimeInterval(86_399.5), hasTimezone: false))
+        for text in [
+            "2024-01-31 00:00:60", "2024-01-31 00:00:99999", "2024-01-31 00:00:nan", "2024-01-31 00:00:1e9", "2024-01-31 00:00:-1",
+            "2024-01-31 00:60:00", "2024-01-31 24:00:00", "2024-02-30 00:00:00", "2024-13-01 00:00:00", "2024-00-10 00:00:00",
+            "0000-00-00 00:00:00", "2024-01-31 00:00:00.", "2024-01-31 00:00:00.1234567", "2024-01-31", "",
+        ] {
+            #expect(read(text) == .text(text), "\(text)")
+        }
+    }
+
     /// 300 rows changed, the insert ID 7 and one warning, with the text that
     /// a server adds.
     @Test func aStatementWithoutAResultNamesItsRowsAndItsInsertID() {

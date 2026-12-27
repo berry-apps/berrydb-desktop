@@ -156,7 +156,7 @@ build_template() {
     # lines of make_app.sh write them into the bundle, and the two FreeTDS
     # texts check-size.sh requires into Contents/Resources.
     for path in THIRD-PARTY-NOTICES.md deploy/third-party deploy/third-party-notices deploy/upstreams.json \
-        scripts/third-party/generate-notices.py deploy/freetds-version.txt deploy/postgresql-version.txt \
+        scripts/third-party/generate-notices.py deploy/freetds-version.txt deploy/freetds-routing.patch deploy/postgresql-version.txt \
         Packages/BerryStore/Sources/CSQLiteVec/LICENSE Packages/BerryTunnel/Sources/CBcryptPBKDF/README.md \
         Packages/BerryUI/Sources/Resources/mermaid-version.txt; do
         mkdir -p "$(dirname "$root/$path")"

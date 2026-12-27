@@ -38,6 +38,13 @@ struct MongoOperationsTests {
         #expect(!snapshot.query.contains("lsid") && !snapshot.query.contains("$db"))
     }
 
+    @Test(arguments: [Double.nan, .infinity, 1e300])
+    func aTimeOutOfRangeIsLeftOut(time: Double) throws {
+        let fields = try Self.operation(Self.find).fields.map { name, value in (name, name == "microsecs_running" ? BerryDocument.double(time) : value) }
+        let snapshot = try #require(MongoConnection.snapshot(.object(fields), isRouter: false))
+        #expect(snapshot.id.text == "4242" && snapshot.statementAge == nil)
+    }
+
     @Test func anIndexAndALockAreRecognised() throws {
         let indexed = try Self.snapshot(Self.find.replacingOccurrences(of: "COLLSCAN", with: "IXSCAN { note: 1 }"))
         #expect(indexed.operation?.readsWholeCollection == false && indexed.operation?.planSummary == "IXSCAN { note: 1 }")

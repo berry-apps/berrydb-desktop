@@ -19,10 +19,16 @@
     },
     {
       "identity": "mysql-nio",
-      "location": "https://github.com/vapor/mysql-nio.git",
+      "location": "https://github.com/quangtaned/mysql-nio.git",
       "upstream": "https://github.com/vapor/mysql-nio",
-      "owner": "vapor",
-      "pin": "Package.resolved revision."
+      "owner": "quangtaned",
+      "pin": "Package.swift revision:, and the same Package.resolved revision, on the branch 1.10.0-lengths.",
+      "exception": {
+        "reason": "vapor/mysql-nio 1.10.0 (ebd1736) plus one commit written for this project, with tests: lengths and counts from the server are read within the range of their type. No release includes it yet.",
+        "tracking": "https://github.com/quangtaned/mysql-nio/tree/1.10.0-lengths",
+        "revision": "57697742d2a4e127791274bd1a25a51b5affc4bb",
+        "removal_condition": "Switch back to vapor/mysql-nio once a release reads these lengths and counts the same way. deploy/upstream-watch.json reports every vapor/mysql-nio release newer than 1.10.0."
+      }
     },
     {
       "identity": "postgres-nio",
@@ -336,11 +342,12 @@
       "name": "FreeTDS (libsybdb)",
       "upstream": "https://github.com/FreeTDS/freetds",
       "owner": "FreeTDS",
-      "source": "https://www.freetds.org/files/stable/freetds-<version>.tar.bz2, built by scripts/build-native-libs.sh. The same tarball is published with each release.",
+      "source": "https://www.freetds.org/files/stable/freetds-<version>.tar.bz2, built by scripts/build-native-libs.sh with one change of this project, deploy/freetds-routing.patch. The same tarball is published with each release, and the app carries the change.",
       "pin": "deploy/freetds-version.txt, compared with the embedded libsybdb by scripts/check-size.sh. deploy/freetds-source.sha256, the SHA-256 of the tarball, compared before it is unpacked. The SHA-256 of each built library is compared again when it is copied into the app (scripts/check-embed-source.sh).",
       "pin_files": [
         "deploy/freetds-version.txt",
-        "deploy/freetds-source.sha256"
+        "deploy/freetds-source.sha256",
+        "deploy/freetds-routing.patch"
       ]
     },
     {

@@ -19,6 +19,14 @@ extension DriverError {
         )
     }
 
+    /// `address` is what the server said, with its port.
+    package static func sqlServerNamesAnotherAddress(_ address: String) -> String {
+        String(
+            localized: "The server asks BerryDB to sign in at another address, “\(address)”. BerryDB does not do that. Ask whoever runs the server whether the address is right, and then enter it as the host.",
+            bundle: driverKitModuleBundle
+        )
+    }
+
     /// Why a sign-in to SQL Server under `mode` ended without a reason of the
     /// server, and what to choose.
     package static func sqlServerEncryptionFailure(mode: TLSMode, certificateName: String?) -> String {

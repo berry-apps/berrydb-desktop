@@ -48,17 +48,21 @@ struct MySQLLongPacketTests {
         }
     }
 
-    private static func open(_ stub: MySQLStatementStubServer) async throws -> MySQLDriverConnection {
-        try await MySQLDriverConnection(config: ConnectionConfig(
+    private static func open(
+        _ stub: MySQLStatementStubServer, longestMessage: Int? = nil
+    ) async throws -> MySQLDriverConnection {
+        var config = ConnectionConfig(
             driver: .mysql, name: "long-packets", host: "127.0.0.1", port: stub.port,
             username: "berry", password: "secret", database: "berry", tlsMode: .disable
-        ))
+        )
+        config.longestMessage = longestMessage
+        return try await MySQLDriverConnection(config: config)
     }
 
     private func withConnection(
-        to stub: MySQLStatementStubServer, _ body: (MySQLDriverConnection) async throws -> Void
+        to stub: MySQLStatementStubServer, longestMessage: Int? = nil, _ body: (MySQLDriverConnection) async throws -> Void
     ) async throws {
-        let connection = try await Self.open(stub)
+        let connection = try await Self.open(stub, longestMessage: longestMessage)
         var failure: Error?
         do { try await body(connection) } catch { failure = error }
         try await stub.stop()
@@ -111,6 +115,23 @@ struct MySQLLongPacketTests {
         #expect(!isSeen(in: before + packet(Self.longest - 1, sending: 100)))
         #expect(isSeen(in: before + packet(Self.longest, sending: 0)))
         #expect(isSeen(in: packet(Self.longest, sending: 0)))
+    }
+
+    /// The length alone decides: the row is not read to its end first.
+    @Test(arguments: [70_000, longest + 1], [false, true])
+    func aMessageLongerThanTheConnectionTakesEndsIt(payload: Int, asText: Bool) async throws {
+        let stub = try await MySQLStatementStubServer(refusesPrepare: asText)
+        try await withConnection(to: stub, longestMessage: 69_999) { connection in
+            let taken = try await Self.read(connection.execute(MySQLStatementStubServer.longRow(payload: 69_999)))
+            #expect(taken.error == nil && taken.completed && taken.rows.count == 2)
+
+            let refused = try await Self.read(connection.execute(MySQLStatementStubServer.longRow(payload: payload)))
+
+            #expect(refused.error?.errorDescription == DriverError.rowTooLong(limit: 69_999).errorDescription)
+            #expect(refused.rows.isEmpty && !refused.completed)
+            let next = try await Self.read(connection.execute(MySQLStatementStubServer.longRow(payload: 69_999)))
+            #expect(next.error != nil && next.rows.isEmpty)
+        }
     }
 
     /// A statement the server will not prepare is sent again as text, and

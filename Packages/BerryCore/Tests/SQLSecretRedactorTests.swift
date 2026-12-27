@@ -12,8 +12,22 @@ import Testing
 struct SQLSecretRedactorTests {
     private let mask = SQLSecretRedactor.mask
 
+    /// Each sample also goes through `holdsPassword`, which has to say whether
+    /// the text was changed.
     private func redact(_ sql: String, _ driver: DriverID?) -> String {
-        SQLSecretRedactor.redact(sql, driver: driver)
+        let redacted = SQLSecretRedactor.redact(sql, driver: driver)
+        #expect(SQLSecretRedactor.holdsPassword(sql, driver: driver) == (redacted != sql), "\(sql)")
+        return redacted
+    }
+
+    @Test func aTextWithOnlyTheMaskHoldsNoPassword() {
+        for (sql, holds) in [
+            ("ALTER ROLE a PASSWORD 'hunter2'", true), ("ALTER ROLE a PASSWORD '\(mask)'", false),
+            ("ALTER ROLE a PASSWORD '\(mask)'; ALTER ROLE b PASSWORD 'hunter2'", true), ("ALTER ROLE a PASSWORD ''", false),
+            ("SELECT password FROM users", false),
+        ] {
+            #expect(SQLSecretRedactor.holdsPassword(sql, driver: .postgres) == holds, "\(sql)")
+        }
     }
 
     @Test func redactsPostgresCreateRolePassword() {
@@ -346,7 +360,7 @@ struct SQLSecretRedactorTests {
         let clock = ContinuousClock()
         func time(_ count: Int) -> Duration {
             let sql = text(count)
-            return (0..<3).map { _ in clock.measure { _ = redact(sql, .mysql) } }.min() ?? .zero
+            return (0..<3).map { _ in clock.measure { _ = SQLSecretRedactor.redact(sql, driver: .mysql) } }.min() ?? .zero
         }
         let short = time(2_000), long = time(16_000)
         #expect(long < short * 32, "\(short), then \(long)")

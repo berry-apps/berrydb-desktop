@@ -194,6 +194,22 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
 
     public var driver: DriverID? { DriverID(rawValue: driverID) }
 
+    /// `host` for a text. One saved as a whole URL can hold a password. libSQL
+    /// connects to a URL, so there it is what the driver reads as the address:
+    /// in `https://one.example:443/x@two.example` that is `one.example`. One
+    /// without a scheme is shown as the URL that is dialed, because
+    /// `sanitizedHost` leaves out its port.
+    public var shownHost: String? {
+        guard driver == .libsql, let host, !ServerAddressRule.allows(host),
+              let endpoint = ConnectionConfig.parseLibSQLEndpoint(host: host, tlsMode: knownTLSMode ?? .verifyFull)
+        else { return host.map(ServerAddressRule.withoutPassword) }
+        return host.contains("://") ? endpoint.sanitizedHost : endpoint.baseURL.absoluteString
+    }
+
+    /// `name` for a program. A person can have written an address with its
+    /// password into it.
+    public var shownName: String { ServerAddressRule.nameWithoutPassword(name) }
+
     /// Nil for a stored value that is none of the known ones, as a newer
     /// version can write. It is never replaced by a guess.
     public var knownTLSMode: TLSMode? { TLSMode(rawValue: tlsMode) }
@@ -210,7 +226,9 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     /// nil with a TLS mode chosen by hand.
     ///
     /// "Prefer" was the default before v244, so in a row from then nobody
-    /// chose it. For SQL Server that goes for every mode.
+    /// chose it. For SQL Server that goes for every mode, but one that names a
+    /// check of the certificate is met like a new connection: whoever saved it
+    /// expects no sign-in at a server that cannot be verified.
     public var recognition: ServerRecognition? {
         guard let driver, driver.recognisesServers, tlsIsChosen != true else { return nil }
         if tlsMode == Self.automaticTLS {
@@ -219,8 +237,12 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
             let known = data.flatMap { try? JSONDecoder().decode(KnownServer.self, from: $0) }
             return known.map(ServerRecognition.known) ?? .new
         }
-        let wasNoChoice = driver == .sqlserver ? knownTLSMode != nil : knownTLSMode == .prefer
-        return wasNoChoice ? .earlier : nil
+        return switch knownTLSMode {
+        case .prefer: .earlier
+        case .disable, .require: driver == .sqlserver ? .earlier : nil
+        case .verifyCA, .verifyFull: driver == .sqlserver ? .new : nil
+        case nil: nil
+        }
     }
 
     /// Puts the connection into the "Automatic" setting with what is known of
@@ -391,9 +413,16 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         // steady state every non-Mongo driver already expects.
         let parsedAdditionalHosts: [String]? = mongoAdditionalHosts.flatMap { raw in
             let hosts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            return hosts.isEmpty ? nil : hosts
+            return hosts.isEmpty ? nil : hosts.map(ServerAddressRule.withoutPassword)
         }
+        // A host that is a URL reaches no server, so its password would go
+        // only to a name server and into the message about it. libSQL takes a
+        // URL and reads its token from it.
+        let host = driver == .libsql ? host : shownHost
         let recognition = recognition
+        // A server that is met first can be vouched for by the file saved
+        // with the mode: `ConnectionConfig.meetingServer`.
+        let usesSavedMode = recognition == nil || (recognition == .new && tlsCACertPath?.isEmpty == false)
         var config = ConnectionConfig(
             driver: driver ?? .sqlite,
             name: name,
@@ -403,8 +432,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
             username: isDynamoDB ? nil : username,
             password: isDynamoDB ? nil : password,
             database: isDynamoDB ? nil : database,
-            tlsMode: recognition == nil ? knownTLSMode ?? .verifyFull : .prefer,
-            caCertPath: recognition == nil ? tlsCACertPath : nil,
+            tlsMode: usesSavedMode ? knownTLSMode ?? .verifyFull : .prefer,
+            caCertPath: usesSavedMode ? tlsCACertPath : nil,
             clientCertPath: tlsClientCertPath,
             clientKeyPath: tlsClientKeyPath,
             ssh: ssh,

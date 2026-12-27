@@ -68,6 +68,25 @@ struct ArtifactTests {
         #expect(try store.artifactVersion(artifactID: artifact.id, versionNumber: 99) == nil)
     }
 
+    /// The numbers go on, so a link to a version never means another one.
+    @Test func theOldestVersionsGoPastTheCap() throws {
+        let store = try makeStore()
+        let artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "Many runs")
+        let other = Artifact(profileID: UUID(), kind: .editorTab, title: "One run")
+        for each in [artifact, other] {
+            try store.saveArtifact(each)
+            try store.appendArtifactVersion(artifactID: each.id, payload: "SELECT 1")
+        }
+        for number in 2...(BerryStore.artifactVersionCap + 2) {
+            try store.appendArtifactVersion(artifactID: artifact.id, payload: "SELECT \(number)")
+        }
+
+        let kept = try store.artifactVersions(artifactID: artifact.id)
+        #expect(kept.map(\.versionNumber) == Array(3...(BerryStore.artifactVersionCap + 2)))
+        #expect(kept.first?.payload == "SELECT 3")
+        #expect(try store.artifactVersions(artifactID: other.id).map(\.versionNumber) == [1])
+    }
+
     @Test func deletingArtifactRemovesItsVersionsToo() throws {
         let store = try makeStore()
         let artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "Scratch")

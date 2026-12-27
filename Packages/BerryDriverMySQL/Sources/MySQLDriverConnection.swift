@@ -346,6 +346,12 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         tls.privateKey = .privateKey(key)
     }
 
+    /// What the configuration of the connection adds to every TLS mode.
+    static func applySettings(_ tls: inout TLSConfiguration, config: ConnectionConfig) throws {
+        try applyClientIdentity(&tls, config: config)
+        if let limit = config.longestTLSClose { tls.shutdownTimeout = TimeAmount(limit) }
+    }
+
     /// What holds the sign-in to the remembered certificates; nil without one.
     static func knownServerTLS(for config: ConnectionConfig) throws -> (configuration: TLSConfiguration, serverName: String?)? {
         guard !config.trustedCertificates.isEmpty else { return nil }
@@ -393,7 +399,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// `MySQLConnection.connect`, which stops the plaintext fallback.
     static func tlsConfiguration(for config: ConnectionConfig) throws -> TLSConfiguration? {
         if var known = try knownServerTLS(for: config)?.configuration {
-            try Self.applyClientIdentity(&known, config: config)
+            try Self.applySettings(&known, config: config)
             return known
         }
         switch config.tlsMode {
@@ -402,13 +408,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         case .prefer, .require:
             var configTLS = TLSConfiguration.makeClientConfiguration()
             configTLS.certificateVerification = .none
-            try Self.applyClientIdentity(&configTLS, config: config)
+            try Self.applySettings(&configTLS, config: config)
             return configTLS
         case .verifyCA, .verifyFull:
             // Verify the chain against the system trust store or a custom CA;
             // verifyCA additionally skips the hostname check.
             var verifying = Self.verifyingTLS(mode: config.tlsMode, caCertPath: config.caCertPath)
-            try Self.applyClientIdentity(&verifying, config: config)
+            try Self.applySettings(&verifying, config: config)
             return verifying
         }
     }
@@ -512,7 +518,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                     }
                 }
                 .flatMap { connection in Self.requireTLS(on: connection, config: config) }
-                .flatMap { connection in MySQLLongPackets.install(on: connection) }
+                .flatMap { connection in MySQLLongPackets.install(on: connection, longestMessage: config.longestMessage) }
                 .whenComplete { result in
                     if !answer.give(result), case .success(let late) = result {
                         // MySQLConnection asserts on deinit that its channel
@@ -1347,8 +1353,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         let isTimestamp = data.type == .timestamp || data.type == .timestamp2
         func isKept(_ year: Int) -> Bool { isTimestamp || (1835...2105).contains(year) }
         if let text = plainText(from: data) {
-            let hasZero = text.hasPrefix("0000") || text.contains("-00")
-            return hasZero || !isKept(Int(text.prefix(4)) ?? 0) ? text : nil
+            return yearOfMoment(text).map(isKept) == true ? nil : text
         }
         guard let time = data.time else { return nil }
         let (year, month, day) = (time.year ?? 0, time.month ?? 0, time.day ?? 0)
@@ -1356,6 +1361,33 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         let clock = String(format: "%02d:%02d:%02d", time.hour ?? 0, time.minute ?? 0, time.second ?? 0)
         let fraction = time.microsecond.map { $0 > 0 ? String(format: ".%06d", $0) : "" } ?? ""
         return String(format: "%04d-%02d-%02d ", year, month, day) + clock + fraction
+    }
+
+    /// The year of `2024-01-31 23:59:59`, with up to six digits of a fraction,
+    /// when every part is in its range, or nil. MySQLNIO 1.10.0 splits such a
+    /// text and calculates with the seconds as they are (`MySQLTime.init(_:)`).
+    private static func yearOfMoment(_ text: String) -> Int? {
+        var text = text
+        return text.withUTF8 { bytes in
+            func number(_ range: Range<Int>) -> Int? {
+                var number = 0
+                for byte in bytes[range] {
+                    guard (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) else { return nil }
+                    number = number * 10 + Int(byte - UInt8(ascii: "0"))
+                }
+                return number
+            }
+            guard bytes.count == 19 || (21...26).contains(bytes.count),
+                  bytes[4] == UInt8(ascii: "-"), bytes[7] == UInt8(ascii: "-"), bytes[10] == UInt8(ascii: " "),
+                  bytes[13] == UInt8(ascii: ":"), bytes[16] == UInt8(ascii: ":"),
+                  bytes.count == 19 || (bytes[19] == UInt8(ascii: ".") && number(20..<bytes.count) != nil),
+                  let year = number(0..<4), let month = number(5..<7), let day = number(8..<10),
+                  let hour = number(11..<13), let minute = number(14..<16), let second = number(17..<19),
+                  year > 0, BerryValue.daysSince1970(year: year, month: month, day: day) != nil,
+                  hour < 24, minute < 60, second < 60
+            else { return nil }
+            return year
+        }
     }
 
     /// Server errors that end a statement because it was stopped: 1317 ER_QUERY_INTERRUPTED, raised by KILL QUERY on

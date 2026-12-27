@@ -94,3 +94,26 @@ struct ForeignKeyConstraintTests {
         #expect(connection.calls.map(\.entryPoint) == [.foreignKeyConstraints(.from([Self.orders]))])
     }
 }
+
+@Suite("Foreign keys of SQLite")
+struct SQLiteKeysTests {
+    /// A server answers with these rows, so the position can be any number.
+    @Test func aKeyWithoutColumnsMeansThePrimaryKeyAsFarAsItGoes() async throws {
+        let keys = SQLiteKeys(dialect: SQLiteDialect()) { sql in
+            guard sql.contains("pragma_foreign_key_list") else {
+                return [
+                    [.text("customers"), .text("id"), .int(2)], [.text("customers"), .text("region"), .int(1)],
+                    [.text("customers"), .text("name"), .int(0)],
+                ]
+            }
+            return [("region", Int64(0)), ("customer", 1), ("other", .max)].map { column, position -> [BerryValue] in
+                [.text("orders"), .int(0), .int(position), .text("customers"), .text(column), .null, .text("NO ACTION"), .text("NO ACTION")]
+            }
+        }
+        let key = try #require(try await keys.foreignKeys(.inScope(.allUserSchemas)).first)
+        #expect(key.pairs == [
+            .init(column: "region", referencedColumn: "region"), .init(column: "customer", referencedColumn: "id"),
+            .init(column: "other", referencedColumn: nil),
+        ])
+    }
+}

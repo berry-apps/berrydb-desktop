@@ -119,19 +119,33 @@ struct MCPReadPolicyTests {
         "SELECT s.pg_terminate_backend FROM abs(123) AS s", "SELECT s.pg_advisory_lock FROM abs(5) AS s",
         "SELECT s.pg_read_file FROM lower('/etc/passwd') AS s", "SELECT lower.pg_read_file FROM lower('/etc/passwd')",
         "WITH a AS (SELECT s.pg_sleep FROM abs(5) AS s) SELECT * FROM a",
+        "SELECT s.own_function FROM abs(5) AS s", "SELECT s.value FROM abs(5) AS s", "SELECT 1 FROM abs(5) s WHERE s.own_function = 1",
+        "SELECT * FROM abs(5) AS s(value), own_function(1)", "SELECT * FROM abs(5) AS s(value) WHERE own_function(1) = 1",
+        "SELECT * FROM abs(5) own_function(1)", "SELECT abs(5) AS own_function(1)", "SELECT * FROM own_function(1) AS s(value)",
+        "SELECT * FROM abs(5) AS s(value) WHERE abs(5) = own_function(1)", "SELECT DISTINCT ON (id) own_function(1) FROM t",
+        "SELECT abs.own_function FROM abs(5)", "SELECT s.\"ABS\" FROM abs(5) AS s", "EXPLAIN SELECT s.own_function FROM abs(5) AS s",
     ])
     func aFunctionBehindAFunctionInFromIsNotCalledInPostgreSQL(sql: String) {
         #expect(throws: (any Error).self) { try policy.validate(sql, dialect: .postgresql) }
     }
 
     @Test(arguments: [
-        "SELECT id, (name).upper FROM t", "SELECT s.value FROM abs(5) AS s",
+        "SELECT id, (name).upper FROM t", "SELECT s.value FROM abs(5) AS s(value)",
+        "SELECT s.\"Value\" FROM t, LATERAL abs(t.id) AS \"s\"(\"Value\")", "SELECT s, s.*, s.round FROM abs(5) AS s",
+        "SELECT users.id, count(orders.id) AS orders FROM users JOIN orders ON orders.user_id = users.id GROUP BY users.id",
         "SELECT o.lo_date FROM orders o WHERE o.id IN (1, 2)", "SELECT id, (address).* FROM t", "SELECT t.sp_id, \"t\".\"sp_id\" FROM t",
         "SELECT shop.t.city FROM shop.t", "SELECT id, (tags)[1] FROM t", "SELECT id, tags[1] FROM t WHERE total > 1.5",
         "SELECT name FROM t WHERE total > $1",
     ])
     func columnsAndWholeValuesAreReadInPostgreSQL(sql: String) {
         #expect(throws: Never.self) { try policy.validate(sql, dialect: .postgresql) }
+    }
+
+    @Test func theRefusalOfAColumnBehindAFunctionSaysHowToWriteIt() {
+        let error = #expect(throws: MCPReadPolicyError.self) {
+            try policy.validate("SELECT s.value FROM abs(5) AS s", dialect: .postgresql)
+        }
+        #expect(error?.description.hasSuffix("name it in the alias, as in AS s(value)") == true)
     }
 
     /// With the SQL mode ANSI_QUOTES, text in double quotes is a name.

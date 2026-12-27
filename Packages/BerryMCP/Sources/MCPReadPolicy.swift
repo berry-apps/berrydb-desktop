@@ -224,16 +224,23 @@ public struct MCPReadPolicy: Sendable {
 
     /// Rejects any call whose name is not on the per-dialect allowlist
     /// below, a CTE name declared in this statement's own `WITH`-clause
-    /// column list (`cteExemptions`), or one of the small set of keywords
+    /// column list (`cteExemptions`), the alias of a function in FROM with
+    /// its columns (`SQLCallNotation.aliasesWithColumns`), or one of the small set of keywords
     /// that share call syntax without being a function (`IN (...)`,
     /// `EXISTS (...)`, and similar). `SQLCallNotation` says where a name is
     /// called: before a `(`, and in PostgreSQL also behind a value and a
-    /// dot, as in `(price).round`, or behind the alias of a function.
+    /// dot, as in `(price).round`, or behind the alias of a function in FROM,
+    /// as in `SELECT s.round FROM abs(5) AS s`.
     ///
-    /// PostgreSQL writes a field of a composite value the same way, and the
-    /// text does not tell the two apart. A field whose name is not on the
-    /// allowlist is therefore rejected too; the whole value can be read
-    /// instead.
+    /// PostgreSQL writes a field of a composite value and a column of such a
+    /// function the same way, and the text does not tell them from a call. A
+    /// field whose name is not on the allowlist is therefore rejected too;
+    /// the whole value can be read instead. So is a column behind the alias,
+    /// unless the alias lists it, as in `abs(5) AS s(total)`.
+    ///
+    /// Behind a table, a subquery or a WITH, a name that no column has calls
+    /// a function that takes the whole row. It is read as a column here: only
+    /// the catalog could tell the two apart.
     ///
     /// This check is purely lexical. It does **not** see, and cannot reject
     /// on its own:
@@ -274,7 +281,16 @@ public struct MCPReadPolicy: Sendable {
                 "function or field \(tokens[field].text) behind a function or a value; select the whole value instead"
             )
         }
+        for field in SQLCallNotation.undeclaredFields(tokens, driver: dialect.driverID, text: { tokens[$0].text })
+        where !(tokens[field].isWord && safe.contains(tokens[field].text.uppercased())) {
+            let (alias, name) = (tokens[field - 2].text, tokens[field].text)
+            throw MCPReadPolicyError.prohibitedOperation(
+                "function or field \(name) behind a function in FROM; for a column, name it in the alias, as in AS \(alias)(\(name))"
+            )
+        }
+        let aliases = SQLCallNotation.aliasesWithColumns(tokens, driver: dialect.driverID) { tokens[$0].text }
         for index in tokens.indices where SQLCallNotation.isCalled(tokens, at: index, driver: dialect.driverID) {
+            if aliases.contains(index) { continue }
             guard tokens[index].isWord else {
                 throw MCPReadPolicyError.prohibitedOperation("unapproved quoted function")
             }

@@ -153,19 +153,23 @@ extension BerryDocument {
     }
 
     /// Inverse of `init(jsonObject:)` — `Foundation.JSONSerialization`-compatible.
+    ///
+    /// JSON has no number for an infinity or NaN, and `JSONSerialization`
+    /// raises an exception that Swift cannot catch. They are given as text.
     public var jsonObject: Any {
         switch self {
         case .null: return NSNull()
         case .bool(let v): return v
         case .int(let v): return v
-        case .double(let v): return v
+        case .double(let v): return v.isFinite ? v : DocumentValueType.text(of: self)
         case .string(let v): return v
         case .binary(let v): return v.base64EncodedString()
         case .objectID(let v): return v
         case .date(let v): return ISO8601DateFormatter().string(from: v)
         case .bson(.int64(let v)): return v
         case .bson(let v): return v.displayText
-        case .vector(let v): return v.map { Double($0) }
+        case .vector(let v):
+            return v.allSatisfy(\.isFinite) ? v.map { Double($0) } : v.map { BerryDocument.double(Double($0)).jsonObject }
         case .array(let v): return v.map(\.jsonObject)
         // Not uniqueKeysWithValues: `.object` deliberately tolerates
         // duplicate keys (ordered pairs, not a Dictionary) since BSON

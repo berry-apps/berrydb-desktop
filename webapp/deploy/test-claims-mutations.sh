@@ -18,8 +18,10 @@ trap 'rm -rf "$SANDBOX"' EXIT
 fresh_copy() {
     MISSED=0
     rm -rf "$SANDBOX/repo"
-    mkdir -p "$SANDBOX/repo/webapp"
+    mkdir -p "$SANDBOX/repo/webapp/public"
     cp "$REPO/webapp/index.html" "$REPO/webapp/docs.html" "$SANDBOX/repo/webapp/"
+    cp -R "$REPO/webapp/public/js" "$SANDBOX/repo/webapp/public/"
+    HOME_JS="$(cd "$SANDBOX/repo" && ls webapp/public/js/home.*.js)"
     cp "$REPO/README.md" "$REPO/Package.swift" "$SANDBOX/repo/"
 }
 
@@ -49,7 +51,7 @@ expect "the committed pages pass" pass
 
 # Every count is one too low: the state of the site while libSQL was missing.
 fresh_copy
-TOTAL="$(perl -0777 -ne '/const ENGINES = \[(.*?)\];/s; my $n = () = $1 =~ /\{\s*cat:/g; print $n' "$SANDBOX/repo/webapp/index.html")"
+TOTAL="$(perl -0777 -ne '/const ENGINES = \[(.*?)\];/s; my $n = () = $1 =~ /\{\s*cat:/g; print $n' "$SANDBOX/repo/$HOME_JS")"
 mutate README.md "s/<b>$TOTAL database engines<\\/b>/<b>$((TOTAL - 1)) database engines<\\/b>/"
 expect "a stale count in the README" fail
 
@@ -74,7 +76,7 @@ mutate webapp/index.html 's/>All \(([0-9]+)\)</">All (" . ($1 + 1) . ")<"/e'
 expect "a wrong count on the All filter" fail
 
 fresh_copy
-mutate webapp/index.html "s/(\\{ cat: )'sql'(, name: 'libSQL')/\${1}'doc'\$2/"
+mutate "$HOME_JS" "s/(\\{ cat: )'sql'(, name: 'libSQL')/\${1}'doc'\$2/"
 expect "an engine filed under another category than its filter count" fail
 
 # A removed feature named again, in another case than the banned phrase.

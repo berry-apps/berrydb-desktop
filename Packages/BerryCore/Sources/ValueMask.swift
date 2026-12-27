@@ -985,6 +985,17 @@ extension ValueMask {
         return hasSecret(text, isMessage) || parts.count > 1 && hasSecret(bare, isMessage)
     }
 
+    /// In SQL the passwords are found and covered. Nothing finds them in a
+    /// script of another store, so one that could have some is not given.
+    package static func withoutSecrets(_ text: String, _ language: Language) -> String {
+        switch language {
+        case .sql(let driver): SQLSecretRedactor.redact(text, driver: driver)
+        case .script: isAboutSecrets(text) ? withheld : text
+        }
+    }
+
+    package static let withheld = "(not given: it is about accounts, passwords, keys or tokens)"
+
     private static func hasSecret(_ text: String, _ isMessage: Bool) -> Bool {
         if hasAccountInAddress(text) || isMessage && text.localizedCaseInsensitiveContains("unable to open database") { return true }
         let source = Array(text.folding(options: .diacriticInsensitive, locale: nil).unicodeScalars)

@@ -6,8 +6,9 @@
 # The version comes from deploy/freetds-version.txt, which scripts/check-size.sh
 # compares with the embedded library, and the tarball's SHA-256 from
 # deploy/freetds-source.sha256. scripts/build-native-libs.sh builds the shipped
-# libsybdb, unpatched, from the tarball with the same two pins, so the
-# published file is the complete source of the shipped library.
+# libsybdb from the tarball with the same two pins and one change,
+# deploy/freetds-routing.patch, which every bundle carries. The published file
+# and that change are the complete source of the shipped library.
 # The file is written under a temporary name and renamed only after its digest
 # matches and it reads as a bzip2 tar, so a refused download never sits in the
 # release directory.

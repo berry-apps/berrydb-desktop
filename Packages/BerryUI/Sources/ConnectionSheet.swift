@@ -1243,6 +1243,31 @@ public struct ConnectionSheet: View {
         return !ServerAddressRule.allows(splitHostPort(host).host)
     }
 
+    /// The part of a saved connection that a person has to put right, because
+    /// it can hold a password that everybody who sees the list can read.
+    enum Exposed {
+        case host, name
+
+        var help: String {
+            switch self {
+            case .host: L("The host of this connection holds more than the name of a server, possibly a password. Click to take it apart and check it before you save.")
+            case .name: L("The name of this connection holds a password. Click to change the name.")
+            }
+        }
+
+        func label(of profile: ConnectionProfile) -> String {
+            switch self {
+            case .host: L("Take the address of \(profile.shownName) apart")
+            case .name: L("Change the name of \(profile.shownName)")
+            }
+        }
+    }
+
+    nonisolated static func exposed(in profile: ConnectionProfile) -> Exposed? {
+        if let driver = profile.driver, refusesHost(profile.host ?? "", driver: driver) { return .host }
+        return profile.shownName == profile.name ? nil : .name
+    }
+
     /// A saved host that is refused stays while the person changes something
     /// else, and their connection goes on as it is.
     private var isHostChanged: Bool { host != existing?.host }

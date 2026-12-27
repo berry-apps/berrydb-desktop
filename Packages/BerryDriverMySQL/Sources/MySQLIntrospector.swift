@@ -508,8 +508,11 @@ public struct MySQLIntrospector: TableTriggerReading {
         if extra?.uppercased().contains("DEFAULT_GENERATED") == true { return "(\(unescapedExpression(value)))" }
         // `b'101'`
         if kind.hasPrefix("bit") { return value }
-        let escaped = value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''")
-        return "'\(escaped)'"
+        // `0x6162` for `'ab'` (observed on MySQL 8.4.13). Zero bytes at the
+        // end are missing there, and an empty text stays empty.
+        if kind.hasPrefix("binary") || kind.hasPrefix("varbinary"), value.hasPrefix("0x") { return value }
+        let escaped = value.replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
+        return SQLQuoting.quoted(escaped, open: "'", close: "'")
     }
 
     /// The rows of `tables`, and on MariaDB also those of a table whose name

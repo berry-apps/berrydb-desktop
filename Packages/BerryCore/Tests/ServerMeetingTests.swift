@@ -131,6 +131,48 @@ struct ServerMeetingTests {
         }
     }
 
+    // MARK: - A CA file saved with the connection
+
+    /// "Verify CA" takes the certificate whatever its name is. "Verify
+    /// certificate" does so where it has the name of the host.
+    @Test("A saved CA file is used before anybody is asked, and stays", arguments: [TLSMode.verifyCA, .verifyFull], [true, false])
+    func savedFile(mode: TLSMode, isAttended: Bool) async throws {
+        let ca = try TestCertificateAuthority()
+        defer { ca.remove() }
+        let other = try TestCertificateAuthority()
+        defer { other.remove() }
+        let leaf = try ca.issue("db", subjectAltName: "DNS:db.example.test")
+        let server = try await TLSStubServer(certPath: leaf.certPath, keyPath: leaf.keyPath, prelude: .postgres)
+        func saved(_ path: String, name: String = Self.network) -> ConnectionConfig {
+            var config = ConnectionConfig(
+                driver: .postgres, name: "db", host: name == Self.network ? name : "127.0.0.1", port: server.port, username: "berry",
+                password: "secret", tlsMode: mode, caCertPath: path, throughSSHTunnel: name != Self.network,
+                tlsServerName: name == Self.network ? nil : name)
+            config.recognition = .new
+            return config
+        }
+
+        var vouched = [saved(ca.caPath, name: "db.example.test")]
+        if mode == .verifyCA { vouched.append(saved(ca.caPath)) }
+        for config in vouched {
+            let signIns = SignIns()
+            guard case .met(nil) = try await meet(config, signIns, isAttended: isAttended) else {
+                Issue.record("asked, failed or remembered")
+                continue
+            }
+            let used = try #require(signIns.configs.first)
+            #expect(used.tlsMode == mode && used.caCertPath == ca.caPath && signIns.configs.count == 1)
+            let open = config.recognising(as: used)
+            #expect(open.recognition == nil && open.tlsMode == mode && open.caCertPath == ca.caPath)
+        }
+        for config in [saved(other.caPath), saved("/no-such-file")] + (mode == .verifyFull ? [saved(ca.caPath)] : []) {
+            let signIns = SignIns()
+            #expect(try await meet(config, signIns, isAttended: isAttended).question != nil)
+            #expect(signIns.configs.isEmpty)
+        }
+        await server.stop()
+    }
+
     // MARK: - An address that asks for encryption
 
     /// The same servers as in `newNearby`, which asks nothing.

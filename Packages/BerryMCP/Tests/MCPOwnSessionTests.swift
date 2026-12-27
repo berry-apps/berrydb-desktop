@@ -24,6 +24,17 @@ struct MCPOwnSessionTests {
         #expect(await OwnServerSessions.shared.roles(sessionID: UUID(), profileID: UUID()).isEmpty)
         try await session.lifecycle.close()
     }
+
+    @Test func aSQLSessionTakesNoLongMessageOfTheServer() async throws {
+        let factories = MCPConnectionFactories(registries: MCPDriverRegistries(sql: { _ in RelayDriver.self }))
+        let config = ConnectionConfig(driver: .postgres, name: "relay", host: "127.0.0.1", tlsMode: .disable)
+
+        let session = try await factories.sql(MCPConnectionProfile(id: UUID(), driverID: .postgres, config: config))
+
+        #expect((session.connection as? RelayConnection)?.longestMessage == 4 << 20)
+        #expect(config.longestMessage == nil)
+        try await session.lifecycle.close()
+    }
 }
 
 private struct RelayDriver: DatabaseDriver {
@@ -33,13 +44,17 @@ private struct RelayDriver: DatabaseDriver {
     static let dialect: any SQLDialect = SQLiteDialect()
     init() {}
 
-    func connect(_ config: ConnectionConfig) async throws -> any DriverConnection { RelayConnection() }
+    func connect(_ config: ConnectionConfig) async throws -> any DriverConnection {
+        RelayConnection(longestMessage: config.longestMessage)
+    }
 }
 
 private actor RelayConnection: ReadOnlyExecuting, ServerSessionIdentifying {
     static let sessionID = ServerSessionID(3131)
 
     nonisolated let id = UUID()
+    nonisolated let longestMessage: Int?
+    init(longestMessage: Int?) { self.longestMessage = longestMessage }
     nonisolated var serverSessionID: ServerSessionID? { Self.sessionID }
 
     func prepareReadOnly() async throws {}
