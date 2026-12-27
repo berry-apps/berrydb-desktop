@@ -262,7 +262,7 @@ public final class LocalCapabilityHost: AIToolExecutor {
         try validateTurnClosure()
     }
 
-    /// A backend/local model interaction ended the current request while
+    /// A backend interaction ended the current request while
     /// retaining only its opaque continuation state outside this host. The
     /// capability lease itself never spans the user think-time.
     public func suspendTurn() throws {

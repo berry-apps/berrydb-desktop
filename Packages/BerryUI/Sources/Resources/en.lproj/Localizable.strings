@@ -803,6 +803,11 @@
 "Preparing response…" = "Preparing response…";
 "Running %@…" = "Running %@…";
 "The assistant reached its tool-step limit. Try a more specific request." = "The assistant reached its tool-step limit. Try a more specific request.";
+"This is more than the on-device model can hold at once. Ask about fewer tables, or start a new chat." = "This is more than the on-device model can hold at once. Ask about fewer tables, or start a new chat.";
+"The on-device model declined to answer this. Try other words." = "The on-device model declined to answer this. Try other words.";
+"The on-device model does not know this language yet." = "The on-device model does not know this language yet.";
+"The on-device model didn't return an answer." = "The on-device model didn't return an answer.";
+"This Mac cannot run the on-device model." = "This Mac cannot run the on-device model.";
 "The assistant wants to run this SQL" = "The assistant wants to run this SQL";
 "The assistant wants the query plan of this SQL" = "The assistant wants the query plan of this SQL";
 "Only gets the plan. The statement is not run." = "Only gets the plan. The statement is not run.";

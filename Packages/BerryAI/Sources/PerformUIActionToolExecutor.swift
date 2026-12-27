@@ -42,10 +42,12 @@ public final class PerformUIActionToolExecutor: AIToolExecutor {
     }
 
     public var toolSpecs: [AIToolSpec] {
-        [AIToolSpec(
+        // The ids are named, since the model has no other way to know them.
+        let ids = currentEntries().filter(\.isEnabled).map { "\"\($0.action)\"" }.joined(separator: ",")
+        return [AIToolSpec(
             name: "perform_ui_action",
             description: "Navigate the BerryDB UI by intent instead of an exact menu item name — opens a panel/view or runs a quick action already reachable from the command palette (Cmd+K) or menu bar. Never reads or changes database data.",
-            parametersJSON: #"{"type":"object","properties":{"action":{"type":"string","description":"The action id to perform, from the list of currently available actions."}},"required":["action"]}"#
+            parametersJSON: #"{"type":"object","properties":{"action":{"type":"string","enum":[\#(ids)],"description":"The action id to perform."}},"required":["action"]}"#
         )]
     }
 

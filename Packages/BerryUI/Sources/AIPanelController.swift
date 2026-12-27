@@ -1629,7 +1629,8 @@ public final class AIPanelController {
     /// narrow-system-prompt backend mode ("cheapest implementation" per the
     /// doc). This is what lets "impact of dropping X"/"optimize this
  /// table"/"show slow queries" actually investigate
-    /// instead of only opening a blank panel.
+    /// instead of only opening a blank panel. The on-device model gets
+    /// navigation and the slow queries only.
     /// Cancelling the task that awaits this stops the turn.
     /// Runs as its own `AISession`/thread rather than the panel's main one,
     /// so it costs the same as one ordinary chat turn (per the doc) without
@@ -1703,7 +1704,13 @@ public final class AIPanelController {
             await routingSession.send(text)
         }
         if entryExecutor.didPerform { return .performed }
-        return .reply(routingSession.transcript.last(where: { $0.role == .assistant })?.text)
+        let answer = routingSession.transcript.last(where: { $0.role == .assistant })?.text
+        // A failed on-device turn keeps what was written before, or nothing.
+        if route == .onDevice, let error = routingSession.lastError {
+            let parts = [answer ?? "", AIPanelView.displayError(for: error)]
+            return .reply(parts.filter { !$0.isEmpty }.joined(separator: "\n\n"))
+        }
+        return .reply(answer)
     }
 
     /// What became of a command palette query. Sendable because the palette

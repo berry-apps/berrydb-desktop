@@ -288,7 +288,9 @@ struct ApprovalCardKeyTests {
 
     private struct OnDeviceModel: LocalCompletionProvider {
         static func isAvailable() -> Bool { true }
-        func complete(prompt: String) async throws -> String { "Three customers left in November." }
+        func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<String, Error> {
+            AsyncThrowingStream { $0.yield("Three customers left in November."); $0.finish() }
+        }
     }
 
     /// Closed for this conversation, and there again in the next.

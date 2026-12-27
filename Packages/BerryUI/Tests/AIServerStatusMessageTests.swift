@@ -80,6 +80,17 @@ struct AIServerStatusMessageTests {
         #expect(AIPanelView.displayError(for: code, bundle: try languageBundle("vi")).hasPrefix("Dịch vụ AI gửi quá nhiều"))
     }
 
+    @Test func whyTheModelOfThisMacGaveNoAnswerIsExplainedInBothLanguages() throws {
+        let en = try languageBundle("en"), vi = try languageBundle("vi")
+        let failures: [LocalModelFailure] = [.tooLong, .declined, .language, .tooManySteps, .noAnswer, .unavailable]
+        for code in failures.map(\.code) {
+            let english = AIPanelView.displayError(for: code, bundle: en)
+            #expect(english != code)
+            #expect(![code, english].contains(AIPanelView.displayError(for: code, bundle: vi)))
+        }
+        #expect(AIPanelView.displayError(for: LocalModelFailure.other("The model is loading.").code, bundle: vi) == "The model is loading.")
+    }
+
     @Test func otherErrorsAreShownAsBefore() {
         #expect(AIPanelView.displayError(for: "AI Server error (HTTP 503): provider unavailable")
             == "AI Server error (HTTP 503): provider unavailable")

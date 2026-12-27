@@ -433,8 +433,11 @@ struct AppleIntelligenceAccessTests {
 
     private struct ScriptedOnDeviceModel: LocalCompletionProvider {
         let reply: String
+        var failure: LocalModelFailure?
         static func isAvailable() -> Bool { true }
-        func complete(prompt: String) async throws -> String { reply }
+        func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<String, Error> {
+            AsyncThrowingStream { $0.yield(reply); $0.finish(throwing: failure) }
+        }
     }
 
     @Test(.timeLimit(.minutes(5))) func paletteWithNoConnectionOpensThePanelInsteadOfSending() async throws {
@@ -463,6 +466,20 @@ struct AppleIntelligenceAccessTests {
             let controller = try await makeBoundController()
             controller.enabledForConnection = false
             #expect(await controller.routeCommandPaletteQuery("show slow queries") == .gateClosed(.disabledForConnection))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(5)), arguments: ["", "The slowest"])
+    func paletteSaysWhyTheOnDeviceModelStopped(after written: String) async throws {
+        try await withCleanGrant {
+            AppleIntelligenceAccess.grant(email: "dev@example.com")
+            try await withOnDeviceToggle(true) {
+                let controller = try await makeBoundController()
+                controller.makeOnDeviceProvider = { ScriptedOnDeviceModel(reply: written, failure: .declined) }
+                let reason = AIPanelView.displayError(for: LocalModelFailure.declined.code)
+                let expected = written.isEmpty ? reason : written + "\n\n" + reason
+                #expect(await controller.routeCommandPaletteQuery("show slow queries") == .reply(expected))
+            }
         }
     }
 
