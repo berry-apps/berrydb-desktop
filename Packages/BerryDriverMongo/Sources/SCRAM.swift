@@ -79,6 +79,7 @@ enum SCRAM {
             throw SCRAMError.malformedServerMessage("missing/invalid i=")
         }
         guard iterations >= minimumIterations else { throw SCRAMError.iterationCountTooLow(iterations) }
+        try SCRAMKeys.requireAccepted(iterations: iterations)
         return ServerFirst(nonce: nonce, salt: salt, iterations: iterations, raw: message)
     }
 
@@ -131,7 +132,9 @@ enum SCRAM {
         // a combining mark after the client's part would change.
         guard serverFirst.nonce.utf8.starts(with: clientFirst.nonce.utf8) else { throw SCRAMError.nonceMismatch }
 
-        let keys = SCRAMKeys(password: password, salt: serverFirst.salt, iterations: serverFirst.iterations, hash: hash)
+        let keys = try SCRAMKeys(
+            password: password, salt: serverFirst.salt, iterations: serverFirst.iterations, hash: hash
+        )
 
         let channelBindingB64 = "biws" // base64("n,,") — no channel binding
         let finalWithoutProof = "c=\(channelBindingB64),r=\(serverFirst.nonce)"

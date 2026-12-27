@@ -1,3 +1,5 @@
+import BerryCore
+import BerryDriverKit
 import Foundation
 
 /// SQL dialect a statement is validated against. Grammar, the function
@@ -7,6 +9,15 @@ public enum MCPSQLDialect: String, Sendable, CaseIterable {
     case postgresql
     case mysql
     case sqlite
+
+    /// The engine whose rules a statement of this dialect follows.
+    var driverID: DriverID {
+        switch self {
+        case .postgresql: .postgres
+        case .mysql: .mysql
+        case .sqlite: .sqlite
+        }
+    }
 }
 
 /// Why `MCPReadPolicy.validate(_:dialect:)` rejected a statement. Every case
@@ -211,18 +222,31 @@ public struct MCPReadPolicy: Sendable {
         guard tokens.indices.contains(index + 1) else { throw MCPReadPolicyError.malformed("VALUES requires at least one row") }
     }
 
-    /// Rejects any `name(` call-syntax token pair whose name is not on the
-    /// per-dialect allowlist below, a CTE name declared in this statement's
-    /// own `WITH`-clause column list (`cteExemptions`), or one of the small
-    /// set of keywords that share call syntax without being a function
-    /// (`IN (...)`, `EXISTS (...)`, and similar).
+    /// Rejects any call whose name is not on the per-dialect allowlist
+    /// below, a CTE name declared in this statement's own `WITH`-clause
+    /// column list (`cteExemptions`), the alias of a function in FROM with
+    /// its columns (`SQLCallNotation.aliasesWithColumns`), or one of the small set of keywords
+    /// that share call syntax without being a function (`IN (...)`,
+    /// `EXISTS (...)`, and similar). `SQLCallNotation` says where a name is
+    /// called: before a `(`, and in PostgreSQL also behind a value and a
+    /// dot, as in `(price).round`, or behind the alias of a function in FROM,
+    /// as in `SELECT s.round FROM abs(5) AS s`.
     ///
-    /// This check is purely lexical and purely about `name(` call syntax.
-    /// It does **not** see, and cannot reject on its own:
-    /// - attribute/operator notation that invokes a function without `(`
-    ///   immediately following a name (for example PostgreSQL's `@>`, `->`
-    ///   operators, or a cast written as `value::type` rather than
-    ///   `CAST(value AS type)`);
+    /// PostgreSQL writes a field of a composite value and a column of such a
+    /// function the same way, and the text does not tell them from a call. A
+    /// field whose name is not on the allowlist is therefore rejected too;
+    /// the whole value can be read instead. So is a column behind the alias,
+    /// unless the alias lists it, as in `abs(5) AS s(total)`.
+    ///
+    /// Behind a table, a subquery or a WITH, a name that no column has calls
+    /// a function that takes the whole row. It is read as a column here: only
+    /// the catalog could tell the two apart.
+    ///
+    /// This check is purely lexical. It does **not** see, and cannot reject
+    /// on its own:
+    /// - an operator or a cast that runs a function (for example
+    ///   PostgreSQL's `@>` and `->`, or a cast written as `value::type`
+    ///   rather than `CAST(value AS type)`);
     /// - a function reachable only indirectly — inside a view definition, a
     ///   column default, a domain check constraint, or a trigger — that the
     ///   validated statement merely references by name;
@@ -240,7 +264,7 @@ public struct MCPReadPolicy: Sendable {
     private func validateFunctionCalls(_ tokens: [SQLToken], dialect: MCPSQLDialect, cteExemptions: Set<Int>) throws {
         var safe = Set([
             "ABS", "AVG", "CAST", "CHAR_LENGTH", "COALESCE", "COUNT", "DATE", "DATETIME",
-            "HEX", "LENGTH", "LOWER", "LTRIM", "MAX", "MIN", "NULLIF", "PRINTF", "REPLACE",
+            "HEX", "LENGTH", "LOWER", "LTRIM", "MAX", "MIN", "NULLIF", "REPLACE",
             "ROUND", "RTRIM", "SUBSTR", "SUBSTRING", "SUM", "TRIM", "TYPEOF", "UNHEX", "UPPER"
         ])
         switch dialect {
@@ -249,9 +273,33 @@ public struct MCPReadPolicy: Sendable {
         case .sqlite: safe.formUnion(["JULIANDAY", "JSON_EXTRACT", "JSON_TYPE", "STRFTIME"])
         }
         let syntax = Set(["AS", "IN", "EXISTS", "OVER", "FILTER", "VALUES"])
-        for index in tokens.indices where (tokens[index].isWord || tokens[index].isQuotedIdentifier) && tokens.indices.contains(index + 1) && tokens[index + 1].text == "(" {
-            if tokens[index].isQuotedIdentifier {
+        if SQLCallNotation.hasEscapedName(tokens, driver: dialect.driverID, text: { tokens[$0].text }) {
+            throw MCPReadPolicyError.prohibitedOperation("a name written with U&; write it without escapes")
+        }
+        if let field = SQLCallNotation.listedFields(tokens, driver: dialect.driverID, text: { tokens[$0].text }).min() {
+            throw MCPReadPolicyError.prohibitedOperation(
+                "function or field \(tokens[field].text) behind a function or a value; select the whole value instead"
+            )
+        }
+        for field in SQLCallNotation.undeclaredFields(tokens, driver: dialect.driverID, text: { tokens[$0].text })
+        where !(tokens[field].isWord && safe.contains(tokens[field].text.uppercased())) {
+            let (alias, name) = (tokens[field - 2].text, tokens[field].text)
+            throw MCPReadPolicyError.prohibitedOperation(
+                "function or field \(name) behind a function in FROM; for a column, name it in the alias, as in AS \(alias)(\(name))"
+            )
+        }
+        let aliases = SQLCallNotation.aliasesWithColumns(tokens, driver: dialect.driverID) { tokens[$0].text }
+        for index in tokens.indices where SQLCallNotation.isCalled(tokens, at: index, driver: dialect.driverID) {
+            if aliases.contains(index) { continue }
+            guard tokens[index].isWord else {
                 throw MCPReadPolicyError.prohibitedOperation("unapproved quoted function")
+            }
+            if SQLCallNotation.followsValue(tokens, at: index, driver: dialect.driverID) {
+                let name = tokens[index].text
+                if safe.contains(name.uppercased()) { continue }
+                throw MCPReadPolicyError.prohibitedOperation(
+                    "function or field \(name) behind a value; select the whole value instead"
+                )
             }
             if index > tokens.startIndex, tokens[tokens.index(before: index)].text == "." {
                 throw MCPReadPolicyError.prohibitedOperation("unapproved qualified function")
@@ -422,10 +470,23 @@ public struct MCPReadPolicy: Sendable {
     }
 }
 
-private struct SQLToken: Sendable {
+private struct SQLToken: Sendable, SQLCallToken {
     let text: String
     let isWord: Bool
     var isQuotedIdentifier: Bool = false
+
+    var kind: BerryCore.SQLToken.Kind {
+        if isWord { return .word }
+        if isQuotedIdentifier { return .quotedIdentifier }
+        guard let first = text.unicodeScalars.first else { return .string }
+        switch first {
+        case "'", "\"": return .string
+        case "0"..."9": return .number
+        // Text between dollar signs is a string, a single one is not.
+        case "$" where text.unicodeScalars.count > 1: return .string
+        default: return .punctuation(first)
+        }
+    }
 }
 
 /// Tokenizes over Unicode scalars (code points), never `Character`
@@ -479,7 +540,8 @@ private struct SQLTokenizer {
                 // `"..."`. MySQL (outside ANSI_QUOTES mode, which this
                 // policy does not attempt to detect) treats it as a string
                 // literal instead, with exactly the same session-dependent
-                // backslash-escape ambiguity as `'...'`.
+                // backslash-escape ambiguity as `'...'`. Under ANSI_QUOTES it
+                // can name a function, which `SQLCallNotation` accounts for.
                 if dialect == .mysql {
                     output.append(SQLToken(text: try consumeQuoted("\"", doubledEscape: true, rejectBackslash: true), isWord: false))
                 } else {

@@ -1,0 +1,423 @@
+{
+ "freetds_advisories": [
+  {
+   "cve_id": null,
+   "ghsa_id": "GHSA-rm75-mh42-v7pr",
+   "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-rm75-mh42-v7pr",
+   "published_at": "2026-12-26T15:42:44Z",
+   "severity": "medium",
+   "state": "published",
+   "summary": "Stack buffer overflow in tds5_bcp_add_variable_columns when the server declares more than 255 variable columns",
+   "updated_at": "2026-12-26T15:42:44Z",
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "other",
+      "name": "freetds"
+     },
+     "patched_versions": "",
+     "vulnerable_version_range": "<= 1.6.6"
+    }
+   ],
+   "withdrawn_at": null
+  },
+  {
+   "cve_id": null,
+   "ghsa_id": "GHSA-j7pc-p2g2-3xgm",
+   "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-j7pc-p2g2-3xgm",
+   "published_at": "2026-12-26T15:42:52Z",
+   "severity": "medium",
+   "state": "published",
+   "summary": "Client loops at 100% CPU forever when the server returns a data row to the bulk-copy column query",
+   "updated_at": "2026-12-26T15:42:52Z",
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "other",
+      "name": "freetds"
+     },
+     "patched_versions": "",
+     "vulnerable_version_range": "<= 1.6.6"
+    }
+   ],
+   "withdrawn_at": null
+  },
+  {
+   "cve_id": null,
+   "ghsa_id": "GHSA-4vw3-cvgq-j885",
+   "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-4vw3-cvgq-j885",
+   "published_at": "2026-12-26T15:43:00Z",
+   "severity": "medium",
+   "state": "published",
+   "summary": "Client loops at 100% CPU, without end for FEATUREEXTACK, when the server closes the connection inside a login token",
+   "updated_at": "2026-12-26T15:43:00Z",
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "other",
+      "name": "freetds"
+     },
+     "patched_versions": "",
+     "vulnerable_version_range": "<= 1.6.6"
+    }
+   ],
+   "withdrawn_at": null
+  },
+  {
+   "cve_id": null,
+   "ghsa_id": "GHSA-8qxg-cjjj-x2r2",
+   "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-8qxg-cjjj-x2r2",
+   "published_at": "2026-12-26T15:43:08Z",
+   "severity": "medium",
+   "state": "published",
+   "summary": "Size of integer and GUID values from the server is not checked: client memory sent to the server, out-of-bounds read, and abort in the ODBC driver",
+   "updated_at": "2026-12-26T15:43:08Z",
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "other",
+      "name": "freetds"
+     },
+     "patched_versions": "",
+     "vulnerable_version_range": "<= 1.6.6"
+    }
+   ],
+   "withdrawn_at": null
+  },
+  {
+   "cve_id": null,
+   "ghsa_id": "GHSA-6qc3-w694-frp6",
+   "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-6qc3-w694-frp6",
+   "published_at": "2026-12-26T15:43:15Z",
+   "severity": "medium",
+   "state": "published",
+   "summary": "Use after free in tds_process_tokens when output parameters arrive in two groups",
+   "updated_at": "2026-12-26T15:43:15Z",
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "other",
+      "name": "freetds"
+     },
+     "patched_versions": "",
+     "vulnerable_version_range": "<= 1.6.6"
+    }
+   ],
+   "withdrawn_at": null
+  },
+  {
+   "cve_id": null,
+   "ghsa_id": "GHSA-g2jr-qq65-fxxv",
+   "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-g2jr-qq65-fxxv",
+   "published_at": "2026-12-26T15:43:22Z",
+   "severity": "medium",
+   "state": "published",
+   "summary": "Stack buffer overflow in tdspool when the database name from the server is longer than 224 characters",
+   "updated_at": "2026-12-26T15:43:22Z",
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "other",
+      "name": "freetds"
+     },
+     "patched_versions": "",
+     "vulnerable_version_range": ">= 1.6, <= 1.6.6"
+    }
+   ],
+   "withdrawn_at": null
+  },
+  {
+   "ghsa_id": "GHSA-gvg8-w3pf-5gwp",
+   "cve_id": null,
+   "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-gvg8-w3pf-5gwp",
+   "summary": "Out-of-bounds heap read in dbprrow: compute column number from the server is not checked",
+   "severity": "medium",
+   "state": "published",
+   "published_at": "2026-12-23T22:07:33Z",
+   "updated_at": "2026-12-23T22:07:33Z",
+   "withdrawn_at": null,
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "other",
+      "name": "freetds"
+     },
+     "vulnerable_version_range": ">= 1.6, <= 1.6.5",
+     "patched_versions": ""
+    }
+   ]
+  },
+  {
+   "ghsa_id": "GHSA-cxf3-5pv6-pc9f",
+   "cve_id": null,
+   "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-cxf3-5pv6-pc9f",
+   "summary": "Stack buffer overflow in tds_convert_flt8 when a FLOAT value is converted to NUMERIC or DECIMAL",
+   "severity": "high",
+   "state": "published",
+   "published_at": "2026-12-23T22:07:25Z",
+   "updated_at": "2026-12-23T22:07:25Z",
+   "withdrawn_at": null,
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "other",
+      "name": "freetds"
+     },
+     "vulnerable_version_range": ">= 1.6, <= 1.6.5",
+     "patched_versions": ""
+    }
+   ]
+  },
+  {
+   "ghsa_id": "GHSA-7rr3-96cx-226h",
+   "cve_id": null,
+   "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-7rr3-96cx-226h",
+   "summary": "Use after free in the TDS 5.0 login: a malicious server crashes the client before authentication",
+   "severity": "high",
+   "state": "published",
+   "published_at": "2026-12-23T22:07:13Z",
+   "updated_at": "2026-12-23T22:07:13Z",
+   "withdrawn_at": null,
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "other",
+      "name": "freetds"
+     },
+     "vulnerable_version_range": ">= 1.6, <= 1.6.5",
+     "patched_versions": ""
+    }
+   ]
+  },
+  {
+   "ghsa_id": "GHSA-mg2j-3hc7-4jcx",
+   "cve_id": null,
+   "html_url": "https://github.com/FreeTDS/freetds/security/advisories/GHSA-mg2j-3hc7-4jcx",
+   "summary": "With `encryption = require`, FreeTDS accepts ENCRYPT_OFF in the server's PRELOGIN reply and drops TLS after the login packet",
+   "severity": "high",
+   "state": "published",
+   "published_at": "2026-12-23T22:07:06Z",
+   "updated_at": "2026-12-23T22:07:06Z",
+   "withdrawn_at": null,
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "other",
+      "name": "freetds"
+     },
+     "vulnerable_version_range": ">= 1.4.9, <= 1.6.5",
+     "patched_versions": null
+    },
+    {
+     "package": {
+      "ecosystem": "pip",
+      "name": "pymssql"
+     },
+     "vulnerable_version_range": ">= 2.2.11, <= 2.4.8",
+     "patched_versions": null
+    }
+   ]
+  }
+ ],
+ "freetds_tags": [
+  {
+   "ref": "refs/tags/v1.6.7"
+  }
+ ],
+ "lz4_tags": [
+  {
+   "ref": "refs/tags/v1.12.0"
+  }
+ ],
+ "openssl_listing": [
+  {
+   "name": "CVE-2026-120664.json",
+   "type": "file",
+   "sha": "df5f0b3624c8e15a070f4cee8920e77db8d2ebfb"
+  },
+  {
+   "name": "CVE-2026-121481.json",
+   "type": "file",
+   "sha": "e0c39df17404ae1c9c0cf834de03cc630ae23226"
+  },
+  {
+   "name": "CVE-2026-95690.json",
+   "type": "file",
+   "sha": "76fac70884d96d02ed3556061da38bc51ba23d4e"
+  }
+ ],
+ "openssl_blobs": {
+  "df5f0b3624c8e15a070f4cee8920e77db8d2ebfb": {
+   "cveMetadata": {
+    "cveId": "CVE-2026-120664",
+    "state": "PUBLISHED"
+   },
+   "containers": {
+    "cna": {
+     "title": "Quadratic RFC 3779 Path Validation Cost on Non-Canonical IPAddrBlocks Extensions",
+     "affected": [
+      {
+       "defaultStatus": "unaffected",
+       "product": "OpenSSL Library",
+       "vendor": "OpenSSL Projects",
+       "versions": [
+        {
+         "lessThan": "4.1.2",
+         "status": "affected",
+         "version": "4.1.0",
+         "versionType": "semver"
+        },
+        {
+         "lessThan": "4.0.5",
+         "status": "affected",
+         "version": "4.0.0",
+         "versionType": "semver"
+        },
+        {
+         "lessThan": "3.5.11",
+         "status": "affected",
+         "version": "3.5.0",
+         "versionType": "semver"
+        },
+        {
+         "lessThan": "3.0.25",
+         "status": "affected",
+         "version": "3.0.0",
+         "versionType": "semver"
+        },
+        {
+         "lessThan": "1.1.1zl",
+         "status": "affected",
+         "version": "1.1.1",
+         "versionType": "custom"
+        },
+        {
+         "lessThan": "1.0.2zu",
+         "status": "affected",
+         "version": "1.0.2",
+         "versionType": "custom"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "e0c39df17404ae1c9c0cf834de03cc630ae23226": {
+   "cveMetadata": {
+    "cveId": "CVE-2026-121481",
+    "state": "PUBLISHED"
+   },
+   "containers": {
+    "cna": {
+     "title": "Integer Overflow in EVP_EncodeBlock() with Very Large Input Lengths",
+     "affected": [
+      {
+       "defaultStatus": "unaffected",
+       "product": "OpenSSL Library",
+       "vendor": "OpenSSL Projects",
+       "versions": [
+        {
+         "lessThan": "4.1.2",
+         "status": "affected",
+         "version": "4.1.0",
+         "versionType": "semver"
+        },
+        {
+         "lessThan": "4.0.5",
+         "status": "affected",
+         "version": "4.0.0",
+         "versionType": "semver"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "76fac70884d96d02ed3556061da38bc51ba23d4e": {
+   "cveMetadata": {
+    "cveId": "CVE-2026-95690",
+    "state": "PUBLISHED"
+   },
+   "containers": {
+    "cna": {
+     "title": "Excessive Memory Allocation in DTLS Handshake Message Reassembly",
+     "affected": [
+      {
+       "defaultStatus": "unaffected",
+       "product": "OpenSSL Library",
+       "vendor": "OpenSSL Projects",
+       "versions": [
+        {
+         "lessThan": "4.1.2",
+         "status": "affected",
+         "version": "4.1.0",
+         "versionType": "semver"
+        },
+        {
+         "lessThan": "4.0.5",
+         "status": "affected",
+         "version": "4.0.0",
+         "versionType": "semver"
+        },
+        {
+         "lessThan": "3.5.11",
+         "status": "affected",
+         "version": "3.5.0",
+         "versionType": "semver"
+        },
+        {
+         "lessThan": "3.0.25",
+         "status": "affected",
+         "version": "3.0.0",
+         "versionType": "semver"
+        },
+        {
+         "lessThan": "1.1.1zl",
+         "status": "affected",
+         "version": "1.1.1",
+         "versionType": "custom"
+        },
+        {
+         "lessThan": "1.0.2zu",
+         "status": "affected",
+         "version": "1.0.2",
+         "versionType": "custom"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  }
+ },
+ "sparkle_advisories": [
+  {
+   "ghsa_id": "GHSA-gp69-q8j4-86h7",
+   "cve_id": null,
+   "html_url": "https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-gp69-q8j4-86h7",
+   "summary": "Negative bspatch control lengths cause heap buffer underflow/overflow write in binary delta apply",
+   "severity": "medium",
+   "state": "published",
+   "published_at": "2026-12-23T03:53:43Z",
+   "updated_at": "2026-12-23T03:53:43Z",
+   "withdrawn_at": null,
+   "vulnerabilities": [
+    {
+     "package": {
+      "ecosystem": "other",
+      "name": "Sparkle"
+     },
+     "vulnerable_version_range": "<= 2.11.0",
+     "patched_versions": "2.11.1"
+    }
+   ]
+  }
+ ],
+ "sparkle_tags": [
+  {
+   "ref": "refs/tags/2.11.1"
+  }
+ ]
+}

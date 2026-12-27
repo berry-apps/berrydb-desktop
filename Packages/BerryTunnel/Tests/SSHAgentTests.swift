@@ -652,6 +652,8 @@ struct SSHAgentPeerCheckTests {
     private static func socketPair() throws -> (Int32, Int32) {
         var fds: [Int32] = [0, 0]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        // A program that another test starts would hold the end open.
+        for fd in fds { try #require(fcntl(fd, F_SETFD, FD_CLOEXEC) == 0) }
         return (fds[0], fds[1])
     }
 
@@ -673,6 +675,19 @@ struct SSHAgentPeerCheckTests {
         defer { close(a); close(b) }
         let check = try SSHAgentPeerCheck(requirement: Self.ownRequirement(), processGroup: getpgrp() + 1)
         #expect(!check.admits(a))
+    }
+
+    /// A peer that is gone is not taken for another program.
+    @Test func aPeerThatHasEndedIsToldFromAnotherProgram() async throws {
+        let check = try SSHAgentPeerCheck(requirement: SSHAgentPeerCheck.systemSSH, processGroup: getpgrp())
+        let (a, b) = try Self.socketPair()
+        defer { close(a) }
+        #expect(check.peer(of: a) == .foreign)
+        close(b)
+        // A program that was started before the flag was set has a copy.
+        let end = ContinuousClock.now + .seconds(150)
+        while check.peer(of: a) != .ended, .now < end { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(check.peer(of: a) == .ended)
     }
 
     @Test func aDescriptorThatIsNotAUnixSocketIsRefused() throws {

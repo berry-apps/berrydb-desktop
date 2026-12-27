@@ -14,18 +14,20 @@ URL, through an urlopen stand-in (FakeHTTP), the way FakeS3 stands in for the
 boto3 client publish writes with. The generate_deltas tests stub
 scripts/extract-app-from-dmg.sh and scripts/build-delta.sh (via a temp
 scripts_dir) the same way scripts/test-sign-update.sh stubs sign_update — no
-real DMG mounting, no real BinaryDelta. publish gets a stand-in for the feed
-verifier; the real one, scripts/sparkle-feed-signature.swift, and the signing
+real DMG mounting, no real BinaryDelta. prepare and publish get stand-ins for
+the signature checks; the real one, scripts/sparkle-feed-signature.swift, and the signing
 step are covered by scripts/test-appcast-signing.sh against real signatures.
 This file checks the order of writes to R2: nothing before the feed and the
 history are checked, the feed last.
 """
+import base64
 import email.message
 import importlib.util
 import io
 import json
 import os
 import pathlib
+import shutil
 import stat
 import sys
 import tempfile
@@ -327,6 +329,25 @@ check("only the version with deltas gets a <sparkle:deltas> block",
 
 # ---- generate_deltas --------------------------------------------------------
 
+def sig(name):
+    """A signature of the right form, different for each name."""
+    return base64.b64encode(name.encode().ljust(64, b".")).decode()
+
+
+class Checker:
+    """Stands in for verify_file: records what it was asked, and refuses a
+    file whose name is in `refused`."""
+
+    def __init__(self, refused=()):
+        self.refused = set(refused)
+        self.seen = []
+
+    def __call__(self, path, signature):
+        self.seen.append((pathlib.Path(path).name, signature))
+        if pathlib.Path(path).name in self.refused:
+            raise ValueError("stand-in: the signature does not verify")
+
+
 def make_stub_scripts(tmp, *, extract_fails_for=(), build_delta_rc=0):
     """A throwaway scripts/ dir with stand-ins for the two shell helpers
     generate_deltas shells out to. Mirrors how scripts/test-sign-update.sh
@@ -338,6 +359,7 @@ def make_stub_scripts(tmp, *, extract_fails_for=(), build_delta_rc=0):
     fail_cases = "\n".join(f'  *{needle}*) echo "stub: forced failure" >&2; exit 1 ;;' for needle in extract_fails_for)
     (d / "extract-app-from-dmg.sh").write_text(
         "#!/bin/sh\n"
+        "echo \"$1\" >> \"$(dirname \"$0\")/extracted\"\n"
         "case \"$1\" in\n"
         f"{fail_cases}\n"
         "esac\n"
@@ -389,7 +411,7 @@ scripts_dir = make_stub_scripts(tmp)
 http = FakeHTTP()
 result = upload_release.generate_deltas(
     http.downloads(), pathlib.Path(tmp) / "does-not-exist.app", LAST, FULL_HISTORY,
-    pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir)
+    pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir, check_file=Checker())
 check("missing new .app: no deltas, no crash", result == [], f"got {result}")
 check("missing new .app: downloads nothing", http.requested == [], f"requested: {http.requested}")
 
@@ -407,7 +429,7 @@ scripts_dir = make_stub_scripts(tmp)
 new_app = make_new_app(tmp)
 http = FakeHTTP(dmgs("1.0.5", "1.0.3", "1.0.2", "1.0.1", "1.0.0"))
 result = upload_release.generate_deltas(http.downloads(), new_app, LAST, FULL_HISTORY,
-                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir)
+                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir, check_file=Checker())
 result_versions = sorted(d["deltaFrom"] for d in result)
 check("builds a delta from every eligible .dmg version inside the window",
       result_versions == ["1.0.1", "1.0.2", "1.0.3", "1.0.5"], f"got {result_versions}")
@@ -431,7 +453,7 @@ scripts_dir = make_stub_scripts(tmp, extract_fails_for=["1.0.2"])
 new_app = make_new_app(tmp)
 http = FakeHTTP(dmgs("1.0.5", "1.0.3", "1.0.2", "1.0.1", "1.0.0"))
 result = upload_release.generate_deltas(http.downloads(), new_app, LAST, FULL_HISTORY,
-                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir)
+                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir, check_file=Checker())
 result_versions = sorted(d["deltaFrom"] for d in result)
 check("a single failed extraction is skipped, others still succeed",
       result_versions == ["1.0.1", "1.0.3", "1.0.5"], f"got {result_versions}")
@@ -443,7 +465,7 @@ scripts_dir = make_stub_scripts(tmp)
 new_app = make_new_app(tmp)
 http = FakeHTTP(dmgs("1.0.5", "1.0.2", "1.0.1"))
 result = upload_release.generate_deltas(http.downloads(), new_app, LAST, FULL_HISTORY,
-                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir)
+                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir, check_file=Checker())
 result_versions = sorted(d["deltaFrom"] for d in result)
 check("a DMG missing from the download URL is skipped, others still succeed",
       result_versions == ["1.0.1", "1.0.2", "1.0.5"] and f"{BASE}/BerryDB-1.0.3.dmg" in http.requested,
@@ -460,7 +482,7 @@ http = FakeHTTP(dmgs("1.0.5", "1.0.1"),
                         f"{BASE}/BerryDB-1.0.2.dmg": urllib.error.URLError("stub: timed out")},
                 broken={f"{BASE}/BerryDB-1.0.1.dmg"})
 result = upload_release.generate_deltas(http.downloads(), new_app, LAST, FULL_HISTORY,
-                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir)
+                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir, check_file=Checker())
 check("failed downloads are skipped, the delta from a good download is still built",
       [d["deltaFrom"] for d in result] == ["1.0.5"], f"got {result}")
 
@@ -479,7 +501,7 @@ new_app = make_new_app(tmp)
 sized = [LAST, dict(FULL_HISTORY_AFTER_LAST[0], length=3), dict(FULL_HISTORY_AFTER_LAST[2], length=1)]
 http = FakeHTTP(dmgs("1.0.5", "1.0.3", body=b"x"))
 result = upload_release.generate_deltas(http.downloads(), new_app, LAST, sized,
-                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir)
+                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir, check_file=Checker())
 check("a DMG whose size differs from the history's length is skipped",
       [d["deltaFrom"] for d in result] == ["1.0.3"], f"got {result}")
 
@@ -490,7 +512,7 @@ new_app = make_new_app(tmp)
 http = FakeHTTP(dmgs("1.0.5"))
 odd = [LAST, {"version": "1.0.5", "file": "../BerryDB-1.0.5.dmg", "path": "x"}]
 result = upload_release.generate_deltas(http.downloads(), new_app, LAST, odd,
-                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir)
+                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir, check_file=Checker())
 check("a history file name with a path is skipped without a request",
       result == [] and http.requested == [], f"got {result}, requested {http.requested}")
 
@@ -511,13 +533,29 @@ for label, old_version, new_version in [("an old", "1.0.5/../../escaped", "1.0.6
     saved_tempdir, tempfile.tempdir = tempfile.tempdir, tmp
     try:
         result = upload_release.generate_deltas(http.downloads(), new_app, new, odd,
-                                               pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir)
+                                               pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir, check_file=Checker())
     finally:
         tempfile.tempdir = saved_tempdir
     escaped = sorted(p.name for p in pathlib.Path(tmp).iterdir() if p.name.startswith("escaped"))
     check(f"{label} version with a path is skipped without a request",
           result == [] and http.requested == [] and escaped == [],
           f"got {result}, requested {http.requested}, created {escaped}")
+
+# 10h. An old DMG is a disk image from the network. It is opened only when the
+#      signature its release was published with verifies.
+tmp = tempfile.mkdtemp()
+scripts_dir = make_stub_scripts(tmp)
+new_app = make_new_app(tmp)
+http = FakeHTTP(dmgs("1.0.5", "1.0.3"))
+signed = [LAST, dict(FULL_HISTORY_AFTER_LAST[0], edSignature="sig105"), dict(FULL_HISTORY_AFTER_LAST[2], edSignature="sig103")]
+checker = Checker(refused=["BerryDB-1.0.5.dmg"])
+result = upload_release.generate_deltas(http.downloads(), new_app, LAST, signed,
+                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir, check_file=checker)
+opened = [pathlib.Path(line).name for line in (scripts_dir / "extracted").read_text().splitlines()]
+check("each old DMG is checked with the signature of its history entry",
+      checker.seen == [("BerryDB-1.0.5.dmg", "sig105"), ("BerryDB-1.0.3.dmg", "sig103")], f"checked: {checker.seen}")
+check("a DMG whose signature does not verify is never opened",
+      opened == ["BerryDB-1.0.3.dmg"] and [d["deltaFrom"] for d in result] == ["1.0.3"], f"opened {opened}, built {result}")
 
 # 11. BinaryDelta itself is unavailable (exit code 2, per build-delta.sh):
 #     every remaining candidate is abandoned rather than retried one-by-one --
@@ -527,7 +565,7 @@ scripts_dir = make_stub_scripts(tmp, build_delta_rc=2)
 new_app = make_new_app(tmp)
 http = FakeHTTP(dmgs("1.0.5", "1.0.3"))
 result = upload_release.generate_deltas(http.downloads(), new_app, LAST, FULL_HISTORY,
-                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir)
+                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir, check_file=Checker())
 check("BinaryDelta unavailable: no deltas produced", result == [], f"got {result}")
 check("BinaryDelta unavailable: abandons the whole run after the first failure, doesn't retry every candidate",
       len(http.requested) <= 1, f"requested: {http.requested}")
@@ -546,7 +584,7 @@ built_last = dict(LAST, build="202612010000", length=11)
 built_history = [built_last, {"version": "1.0.5", "build": "202611010000",
                               "file": "BerryDB-1.0.5.dmg", "path": "dist/BerryDB-1.0.5.dmg", "length": 13}]
 result = upload_release.generate_deltas(http.downloads(), new_app, built_last, built_history,
-                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir)
+                                       pathlib.Path(tmp) / "deltas", scripts_dir=scripts_dir, check_file=Checker())
 check("deltaFrom is the old release's build (its CFBundleVersion)",
       [d["deltaFrom"] for d in result] == ["202611010000"], f"got {result}")
 check("the delta file is still named after the short versions",
@@ -561,12 +599,33 @@ check("the rendered delta enclosure's deltaFrom equals the old item's sparkle:ve
 
 # ---- prepare, render, publish ------------------------------------------------
 
-SIGNED_HISTORY = [
-    {"version": "1.0.6", "build": "6", "file": "BerryDB-1.0.6.dmg", "path": "dist/BerryDB-1.0.6.dmg",
-     "length": 11, "edSignature": "sigDMG106", "pubDate": "Tue, 01 Dec 2026 00:00:00 +0000"},
-    {"version": "1.0.5", "build": "5", "file": "BerryDB-1.0.5.dmg", "path": "dist/BerryDB-1.0.5.dmg",
-     "length": 10, "edSignature": "sigDMG105", "pubDate": "Mon, 30 Nov 2026 00:00:00 +0000"},
-]
+def entry(version, build, length, day):
+    return {"version": version, "build": build, "file": f"BerryDB-{version}.dmg", "path": f"dist/BerryDB-{version}.dmg",
+            "length": length, "edSignature": sig(f"DMG{version}"), "minimumSystemVersion": "15.0",
+            "pubDate": f"Tue, {day} Dec 2026 00:00:00 +0000"}
+
+
+SIGNED_HISTORY = [entry("1.0.6", "6", 11, "08"), entry("1.0.5", "5", 10, "01")]
+
+
+def feed(history, deltas=None):
+    return upload_release.build_appcast(history, BASE, deltas).encode()
+
+
+def published(history):
+    """What the download address serves once `history` is published."""
+    return {f"{BASE}/releases.json": json.dumps(history).encode(), f"{BASE}/appcast.xml": feed(history)}
+
+
+def stand_in_verifier(valid):
+    seen = []
+
+    def verify(data, previous=False):
+        seen.append(data)
+        if not valid:
+            raise SystemExit("stand-in verifier: invalid signature")
+    verify.seen = seen
+    return verify
 
 
 def release_tree():
@@ -601,12 +660,88 @@ check("prepare writes plan.json", (staging / "plan.json").exists(), "no plan.jso
 #     no credential.
 root = release_tree()
 staging = root / "dist" / "appcast"
-http = FakeHTTP({f"{BASE}/releases.json": json.dumps(SIGNED_HISTORY[1:]).encode()})
-plan = upload_release.prepare(staging, local=False, downloads=http.downloads())
+http = FakeHTTP(published(SIGNED_HISTORY[1:]))
+verifier = stand_in_verifier(True)
+plan = upload_release.prepare(staging, local=False, downloads=http.downloads(), verify=verifier)
 check("prepare reads only under the download base URL",
       http.requested and all(u.startswith(BASE + "/") for u in http.requested), f"requested: {http.requested}")
 check("prepare records the merged history in the plan",
       [r["version"] for r in plan["history"]] == ["1.0.6", "1.0.5"], f"got {plan['history']}")
+
+check("prepare verifies the feed that is live", verifier.seen == [feed(SIGNED_HISTORY[1:])], f"got {verifier.seen}")
+
+
+# 14a. The history is a file anyone who can write to the bucket can change; the
+#      feed beside it is signed. prepare goes on only when both say the same
+#      about every release, so a changed history is not signed into a new feed.
+def refused_by_prepare(history, live=None, last=None, **options):
+    """(refused, whether a plan was left) for a published history and feed."""
+    tree = release_tree()
+    if last:
+        (tree / "deploy" / "last-release.json").write_text(json.dumps(last))
+    files = published(history)
+    if live is not None:
+        files[f"{BASE}/appcast.xml"] = live
+    options.setdefault("verify", stand_in_verifier(True))
+    target = tree / "dist" / "appcast"
+    refused = raises(lambda: upload_release.prepare(target, local=False, downloads=FakeHTTP(files).downloads(), **options),
+                     SystemExit)
+    return refused, (target / "plan.json").exists()
+
+
+OLD = SIGNED_HISTORY[1]
+OLDER = entry("1.0.4", "4", 9, "01")
+check("a history the live feed agrees with is accepted",
+      refused_by_prepare([OLD, OLDER], live=feed([OLD, OLDER])) == (False, True), "refused")
+check("a live feed that does not verify stops prepare",
+      refused_by_prepare([OLD], verify=stand_in_verifier(False)) == (True, False), "accepted")
+for label, history in [
+    ("another signature", [dict(OLD, edSignature=sig("another"))]),
+    ("another length", [dict(OLD, length=12)]),
+    ("another build", [dict(OLD, build="7")]),
+    ("another minimum system", [dict(OLD, minimumSystemVersion="11.0")]),
+    ("a release more", [OLD, OLDER]),
+    ("a release less", []),
+]:
+    check(f"a history with {label} than the live feed stops prepare",
+          refused_by_prepare(history, live=feed([OLD])) == (True, False), "accepted")
+missing = {f"{BASE}/releases.json": json.dumps([OLD]).encode()}
+check("a history without a live feed stops prepare",
+      raises(lambda: upload_release.prepare(release_tree() / "dist" / "appcast", local=False,
+                                            downloads=FakeHTTP(missing).downloads(), verify=stand_in_verifier(True)), SystemExit),
+      "accepted")
+check("before the first release there is neither, and prepare goes on",
+      not raises(lambda: upload_release.prepare(release_tree() / "dist" / "appcast", local=False,
+                                                downloads=FakeHTTP().downloads(), verify=stand_in_verifier(True)), SystemExit),
+      "refused")
+check("a release taken out of the history on purpose has to be named",
+      refused_by_prepare([OLD], live=feed([OLD, OLDER]), removed=["1.0.4"]) == (False, True)
+      and refused_by_prepare([OLD], live=feed([OLD, OLDER]), removed=["1.0.3"]) == (True, False), "")
+check("a release named as removed and still in the history stops prepare, in the live feed or not",
+      refused_by_prepare([OLD, OLDER], live=feed([OLD, OLDER]), removed=["1.0.4"]) == (True, False)
+      and refused_by_prepare([OLD, OLDER], live=feed([OLD]), removed=["1.0.4"]) == (True, False), "accepted")
+check("a rerun, with this release in the live feed already, goes on",
+      refused_by_prepare([dict(SIGNED_HISTORY[0], edSignature=sig("first attempt")), OLD]) == (False, True), "refused")
+
+# 14c. Every field of a release has one form. What does not have it goes into
+#      no feed, whichever file it came from.
+for field, value in [("version", "1.0.5\""), ("version", "../1.0.5"), ("build", "5<"), ("file", "BerryDB-1.0.5\".dmg"),
+                     ("file", "BerryDB-9.9.9.dmg"), ("path", "../BerryDB-1.0.5.dmg"), ("length", "10"), ("length", 0),
+                     ("length", True), ("edSignature", "sig"), ("edSignature", sig("x")[:-4] + '"==='),
+                     ("minimumSystemVersion", "15.0\n"), ("pubDate", "yesterday"), ("extra", "value")]:
+    check(f"a published release whose {field} is {value!r} stops prepare",
+          refused_by_prepare([dict(OLD, **{field: value})]) == (True, False), "accepted")
+for missing_field in ("build", "edSignature", "minimumSystemVersion"):
+    check(f"a published release without {missing_field} stops prepare",
+          refused_by_prepare([{k: v for k, v in OLD.items() if k != missing_field}]) == (True, False), "accepted")
+check("a release listed twice stops prepare", refused_by_prepare([OLD, OLD]) == (True, False), "accepted")
+check("a new release with a malformed field stops prepare",
+      refused_by_prepare([OLD], last=dict(SIGNED_HISTORY[0], build="6\"")) == (True, False), "accepted")
+quoted = upload_release.build_appcast([dict(OLD, file='a" b="c.dmg')], BASE)
+check("a quotation mark in a file name stays inside its attribute", 'url="https://dl.example.com/a&quot; b=&quot;c.dmg"' in quoted, quoted)
+root = release_tree()
+staging = root / "dist" / "appcast"
+plan = upload_release.prepare(staging, local=False, downloads=http.downloads(), verify=stand_in_verifier(True))
 
 # 14b. A history that cannot be read stops prepare without a plan, so the
 #      signing step has nothing to sign and publish nothing to upload.
@@ -615,21 +750,21 @@ failing_staging = failing_root / "dist" / "appcast"
 http = FakeHTTP(errors={f"{BASE}/releases.json": urllib.error.HTTPError(
     f"{BASE}/releases.json", 502, "Bad Gateway", {}, None)})
 check("prepare fails when the history cannot be read",
-      raises(lambda: upload_release.prepare(failing_staging, local=False, downloads=http.downloads()), OSError),
+      raises(lambda: upload_release.prepare(failing_staging, local=False, downloads=http.downloads(), verify=stand_in_verifier(True)), OSError),
       "no error")
 check("a failed prepare leaves no plan.json", not (failing_staging / "plan.json").exists(), "plan.json written")
 root = release_tree()
 
 # 15. render: deltas get their signatures from delta-signatures.tsv.
-plan["deltas"] = [{"deltaFrom": "1.0.5", "file": "BerryDB-1.0.5-1.0.6.delta", "length": 5}]
+plan["deltas"] = [{"deltaFrom": "5", "file": "BerryDB-1.0.5-1.0.6.delta", "length": 5}]
 (staging / "plan.json").write_text(json.dumps(plan))
 (staging / "deltas").mkdir()
 (staging / "deltas" / "BerryDB-1.0.5-1.0.6.delta").write_bytes(b"delta")
-(staging / "delta-signatures.tsv").write_text("BerryDB-1.0.5-1.0.6.delta\tsigDELTA\n")
+(staging / "delta-signatures.tsv").write_text(f"BerryDB-1.0.5-1.0.6.delta\t{sig('DELTA')}\n")
 upload_release.render(staging, staging / "appcast.xml")
 rendered = (staging / "appcast.xml").read_text()
 check("render puts the delta signature on its enclosure",
-      'sparkle:deltaFrom="1.0.5"' in rendered and 'sparkle:edSignature="sigDELTA"' in rendered, rendered)
+      'sparkle:deltaFrom="5"' in rendered and f'sparkle:edSignature="{sig("DELTA")}"' in rendered, rendered)
 
 # 16. render refuses a delta that was built but has no signature.
 (staging / "delta-signatures.tsv").write_text("")
@@ -640,7 +775,7 @@ except SystemExit:
     refused = True
 check("render refuses a delta without a signature", refused and not (staging / "unsigned.xml").exists(),
       "rendered an appcast with an unsigned delta")
-(staging / "delta-signatures.tsv").write_text("BerryDB-1.0.5-1.0.6.delta\tsigDELTA\n")
+(staging / "delta-signatures.tsv").write_text(f"BerryDB-1.0.5-1.0.6.delta\t{sig('DELTA')}\n")
 
 # 17. render refuses a release without an edSignature in the history.
 saved_plan = (staging / "plan.json").read_text()
@@ -656,22 +791,11 @@ check("render refuses a release without an edSignature", refused, "rendered it")
 (staging / "plan.json").write_text(saved_plan)
 
 
-def stand_in_verifier(valid):
-    seen = []
-
-    def verify(data):
-        seen.append(data)
-        if not valid:
-            raise SystemExit("stand-in verifier: invalid signature")
-    verify.seen = seen
-    return verify
-
-
 # 18. A feed that does not verify: publish writes nothing at all.
 upload_release.render(staging, staging / "appcast.xml")
 s3 = FakeS3({"appcast.xml": b"old-live-feed"})
 try:
-    upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(False))
+    upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(False), check_file=Checker())
     refused = False
 except SystemExit:
     refused = True
@@ -682,7 +806,7 @@ check("a refused feed leaves R2 untouched", s3.writes == [], f"writes: {s3.write
 moved = (staging / "appcast.xml").rename(staging / "appcast.keep")
 s3 = FakeS3()
 try:
-    upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True))
+    upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True), check_file=Checker())
     refused = False
 except SystemExit:
     refused = True
@@ -696,7 +820,7 @@ moved.rename(staging / "appcast.xml")
 os.environ.pop("CF_ZONE_ID", None)
 s3 = FakeS3({"appcast.xml": b"old-live-feed"})
 verifier = stand_in_verifier(True)
-upload_release.publish(s3, "bucket", staging, verify=verifier)
+upload_release.publish(s3, "bucket", staging, verify=verifier, check_file=Checker())
 on_disk = (staging / "appcast.xml").read_bytes()
 check("the verifier checks the bytes on disk", verifier.seen == [on_disk], "different bytes")
 check("the uploaded feed is the signed file's bytes", s3.objects["appcast.xml"] == on_disk, "different bytes")
@@ -713,38 +837,37 @@ check("the history goes to R2 with the new release first",
 
 # 21. A rerun after a complete publish keeps the rollback copy: the live feed
 #     is already this one, so appcast.prev.xml must not become it.
-upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True))
+upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True), check_file=Checker())
 check("a rerun does not overwrite appcast.prev.xml with the new feed",
       s3.objects.get("appcast.prev.xml") == b"old-live-feed", f"got {s3.objects.get('appcast.prev.xml')}")
 
 # 21b. A rerun of the whole job re-signs the DMG, so the new feed differs
 #      from the live one, but the live one already lists this release: the
 #      rollback copy still stays the feed from before the release.
-s3.objects["appcast.xml"] = s3.objects["appcast.xml"].replace(b"sigDMG106", b"sigFirstAttempt")
-upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True))
+s3.objects["appcast.xml"] = s3.objects["appcast.xml"].replace(sig("DMG1.0.6").encode(), sig("first attempt").encode())
+upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True), check_file=Checker())
 check("a rerun with a re-signed DMG does not overwrite appcast.prev.xml",
       s3.objects.get("appcast.prev.xml") == b"old-live-feed", f"got {s3.objects.get('appcast.prev.xml')}")
 
 # 22. The first feed ever: no live feed, so no appcast.prev.xml.
 s3 = FakeS3()
-upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True))
+upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True), check_file=Checker())
 check("no live feed means no appcast.prev.xml", "appcast.prev.xml" not in s3.objects, f"writes: {s3.writes}")
 
 # 22b. The history prepare read over HTTPS must be the one R2 holds. A CDN
 #      that served an older releases.json, or a 404 from a wrong base URL that
 #      made prepare seed from the tracked file, would otherwise write a short
 #      history back to R2 and publish a feed without those releases.
-s3 = FakeS3({"releases.json": json.dumps(SIGNED_HISTORY[1:] + [
-    {"version": "1.0.4", "build": "4", "file": "BerryDB-1.0.4.dmg", "length": 9, "edSignature": "sig104"}]).encode()})
+s3 = FakeS3({"releases.json": json.dumps(SIGNED_HISTORY[1:] + [OLDER]).encode()})
 try:
-    upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True))
+    upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True), check_file=Checker())
     refused = False
 except SystemExit:
     refused = True
 check("publish refuses a plan whose history is not the one on R2", refused and s3.writes == [],
       f"refused={refused} writes={s3.writes}")
 s3 = FakeS3({"releases.json": json.dumps(SIGNED_HISTORY[1:]).encode()})
-upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True))
+upload_release.publish(s3, "bucket", staging, verify=stand_in_verifier(True), check_file=Checker())
 check("publish accepts a plan whose history matches R2's", s3.writes[-1] == "appcast.xml", f"writes: {s3.writes}")
 
 # 23. A feed that verifies but does not list this release is refused.
@@ -756,12 +879,72 @@ other_plan = json.loads((staging / "plan.json").read_text())
 other_plan["deltas"] = []
 (other / "plan.json").write_text(json.dumps(other_plan))
 try:
-    upload_release.publish(s3, "bucket", other, verify=stand_in_verifier(True))
+    upload_release.publish(s3, "bucket", other, verify=stand_in_verifier(True), check_file=Checker())
     refused = False
 except SystemExit:
     refused = True
 check("publish refuses a feed that does not list the release", refused and s3.writes == [],
       f"refused={refused} writes={s3.writes}")
+
+# 23b. publish works from the plan, clients from the signed feed, so the two
+#      have to say the same, and each file has to be the one that was signed.
+def refused_by_publish(change=None, base=None, check_file=None):
+    changed = json.loads((staging / "plan.json").read_text())
+    if change:
+        change(changed)
+    target = pathlib.Path(tempfile.mkdtemp())
+    shutil.copytree(staging, target / "appcast")
+    (target / "appcast" / "plan.json").write_text(json.dumps(changed))
+    s3 = FakeS3()
+    os.environ["DOWNLOAD_BASE_URL"] = base or BASE
+    try:
+        upload_release.publish(s3, "bucket", target / "appcast", verify=stand_in_verifier(True), check_file=check_file or Checker())
+        return False
+    except SystemExit:
+        return s3.writes == []
+    finally:
+        os.environ["DOWNLOAD_BASE_URL"] = BASE
+
+
+check("publish accepts the plan the feed was made from", not refused_by_publish(), "refused")
+for label, change in [
+    ("another signature for the release", lambda p: [r.update(edSignature=sig("x")) for r in (p["last"], p["history"][0])]),
+    ("another older release", lambda p: p["history"][1].update(length=12)),
+    ("a release less", lambda p: p["history"].pop()),
+    ("a delta less", lambda p: p["deltas"].clear()),
+    ("another delta file", lambda p: p["deltas"][0].update(file="appcast.xml")),
+    ("a last release that is not the first of the history", lambda p: p.update(last=p["history"][1])),
+]:
+    check(f"publish refuses a plan with {label} than the signed feed", refused_by_publish(change), "published or wrote")
+check("publish refuses a plan for another download address", refused_by_publish(base="https://other.example.com"), "published")
+checker = Checker()
+refused_by_publish(check_file=checker)
+check("publish checks the DMG and each delta with its signature",
+      checker.seen == [("BerryDB-1.0.6.dmg", sig("DMG1.0.6")), ("BerryDB-1.0.5-1.0.6.delta", sig("DELTA"))], f"checked: {checker.seen}")
+for name in ("BerryDB-1.0.6.dmg", "BerryDB-1.0.5-1.0.6.delta"):
+    check(f"publish writes nothing when {name} does not verify", refused_by_publish(check_file=Checker(refused=[name])), "published")
+
+# 23c. The signature checks run scripts/sparkle-feed-signature.swift with one
+#      key at a time. swift is a stand-in here that accepts one key.
+tools = pathlib.Path(tempfile.mkdtemp())
+(tools / "swift").write_text('#!/bin/sh\necho "$SU_PUBLIC_ED_KEY $2 $3" >> "$SWIFT_LOG"\n[ "$SU_PUBLIC_ED_KEY" = "$ACCEPTED" ] || { echo "no" >&2; exit 1; }\n')
+(tools / "swift").chmod(0o755)
+saved_env = dict(os.environ)
+os.environ.update(PATH=f"{tools}:{os.environ['PATH']}", SWIFT_LOG=str(tools / "log"), SU_PUBLIC_ED_KEY="current", SU_PREVIOUS_PUBLIC_ED_KEY="previous")
+try:
+    for accepted, feed_ok, live_feed_ok, file_ok in [("current", True, True, True), ("previous", False, True, True), ("none", False, False, False)]:
+        os.environ["ACCEPTED"] = accepted
+        got = (not raises(lambda: upload_release.verify_feed(b"feed"), SystemExit),
+               not raises(lambda: upload_release.verify_feed(b"feed", previous=True), SystemExit),
+               not raises(lambda: upload_release.verify_file(pathlib.Path("a.dmg"), "sig"), ValueError))
+        check(f"signed with the {accepted} key: the new feed, the live feed and a file are accepted as they should be",
+              got == (feed_ok, live_feed_ok, file_ok), f"got {got}")
+    os.environ["SU_PREVIOUS_PUBLIC_ED_KEY"] = ""
+    os.environ["ACCEPTED"] = ""
+    check("an empty previous key is no key", raises(lambda: upload_release.verify_file(pathlib.Path("a.dmg"), "sig"), ValueError), "accepted")
+finally:
+    os.environ.clear()
+    os.environ.update(saved_env)
 
 # 24. render reads nothing from deploy/.env: locally that file holds the R2
 #     credentials, and render runs in the signing step.
@@ -802,7 +985,7 @@ purged = []
 saved_purge = upload_release.purge_cache
 upload_release.purge_cache = purged.extend
 try:
-    upload_release.publish(FakeS3(), "bucket", staging, verify=stand_in_verifier(True))
+    upload_release.publish(FakeS3(), "bucket", staging, verify=stand_in_verifier(True), check_file=Checker())
 finally:
     upload_release.purge_cache = saved_purge
 check("publish purges releases.json from the CDN", f"{BASE}/releases.json" in purged, f"purged: {purged}")

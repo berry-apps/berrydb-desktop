@@ -21,6 +21,9 @@ public struct OwnerQuestion: Equatable, Sendable {
         case endSession
         /// The connection is to write without this check from now on.
         case turnOff
+        /// The saved passwords and settings of the connection, and of that
+        /// many others, are to be used as they are stored.
+        case useSaved(others: Int)
     }
 
     public let connectionName: String
@@ -68,6 +71,13 @@ public protocol OwnerCheck: Sendable {
     /// True only when the system reported success for this very question. The
     /// check says why it failed; nothing about the answer is kept.
     func confirms(_ question: OwnerQuestion) async -> Bool
+    /// False only when the system says that this account has nothing to
+    /// confirm with, so that the question can never succeed.
+    var isPossible: Bool { get }
+}
+
+extension OwnerCheck {
+    public var isPossible: Bool { true }
 }
 
 /// The check that `ConnectionProtection.asksForOwner` asks for.
@@ -89,6 +99,9 @@ public enum OwnerAuthentication {
         let isConfirmed = await check.confirms(question)
         return isConfirmed && !Task.isCancelled
     }
+
+    /// Without a check nothing says that the question is useless.
+    public static var isPossible: Bool { current?.isPossible ?? true }
 
     private static var current: (any OwnerCheck)? {
         if let standIn { return standIn }

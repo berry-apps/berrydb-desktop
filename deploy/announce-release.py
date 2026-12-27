@@ -7,10 +7,12 @@ Run by .github/workflows/announce-release.yml, in two modes:
               receive, as Markdown. Posts nothing, needs no channel secrets, and
               with --summary-file also appends the same Markdown to the Actions
               job summary.
-  (default)   Read the release again and post to every configured channel.
+  (default)   Read the release again and post to every configured channel, but
+              only when the messages have the digest given in --expect-digest.
 
-The release is read from the GitHub API at the moment of use, so an edit to the
-release notes between the preview and the post changes what is posted.
+The preview writes that digest with --digest-file. The notes can be edited while
+the post waits for approval; what was approved is what the preview showed, so
+changed messages stop the run before anything is posted.
 
 A channel is configured when BOTH of its variables are set: TELEGRAM_BOT_TOKEN
 with TELEGRAM_CHAT_ID, and FACEBOOK_PAGE_ID with FACEBOOK_PAGE_ACCESS_TOKEN.
@@ -26,6 +28,7 @@ network.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -48,6 +51,12 @@ GRAPH_API_VERSION = "v25.0"
 # sendMessage's `text` is "1-4096 characters after entities parsing":
 # https://core.telegram.org/bots/api#sendmessage
 TELEGRAM_MAX_CHARS = 4096
+
+# Meta documents no maximum for a Page post's `message`
+# (https://developers.facebook.com/docs/pages-api/posts). This is a limit of the
+# project's own: the post carries the release page as its link, and notes of any
+# length must not make Facebook refuse the post after Telegram has sent its.
+FACEBOOK_MAX_CHARS = 5000
 
 # The channels an announcement can go to, in the order they are shown and posted.
 CHANNELS = ("telegram", "facebook")
@@ -102,6 +111,17 @@ def _inline(line: str) -> str:
     return "".join(parts)
 
 
+# Characters a reader cannot see that change what is shown around them: control
+# characters other than tab and newline, and the marks that reorder text
+# (https://www.unicode.org/reports/tr9/#Directional_Formatting_Characters). The
+# reviewer of a preview would not notice them.
+_INVISIBLE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def visible_text(text: str) -> str:
+    return _INVISIBLE.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+
+
 def markdown_to_text(markdown: str) -> str:
     """Release notes as plain text for channels that do not render Markdown.
 
@@ -112,7 +132,7 @@ def markdown_to_text(markdown: str) -> str:
     """
     lines: list[str] = []
     in_fence = False
-    for raw in markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    for raw in visible_text(markdown).split("\n"):
         line = raw.rstrip()
         if _FENCE.match(line):
             in_fence = not in_fence
@@ -203,23 +223,23 @@ def _truncate(text: str, units: int) -> str:
     return cut.rstrip() + ELLIPSIS
 
 
-def _full_message(name: str, body: str, url: str) -> str:
-    return f"{name}\n\n{body}\n\n{url}" if body else f"{name}\n\n{url}"
+def _fit(head: str, body: str, tail: str, limit: int) -> str:
+    """head, blank line, body, tail, with the body shortened to at most `limit`
+    UTF-16 units in all. Only a head too long to leave room for the tail is
+    shortened as well."""
+    full = f"{head}\n\n{body}{tail}" if body else head + tail
+    if utf16_length(full) <= limit:
+        return full
+    room = limit - utf16_length(head) - 2 - utf16_length(tail)
+    if body and room > utf16_length(ELLIPSIS):
+        return f"{head}\n\n{_truncate(body, room)}{tail}"
+    return _truncate(head, limit - utf16_length(tail)) + tail
 
 
 def build_message(name: str, body: str, url: str, limit: int) -> str:
     """name, blank line, body, blank line, release page URL. Over `limit` UTF-16
-    units, the body is shortened; the URL is last and is never touched. Only a
-    name too long to leave room for the URL is shortened as well."""
-    full = _full_message(name, body, url)
-    if utf16_length(full) <= limit:
-        return full
-    head = f"{name}\n\n"
-    tail = f"\n\n{url}"
-    room = limit - utf16_length(head) - utf16_length(tail)
-    if body and room > utf16_length(ELLIPSIS):
-        return head + _truncate(body, room) + tail
-    return _truncate(name, limit - utf16_length(tail)) + tail
+    units, the body is shortened; the URL is last and is never touched."""
+    return _fit(name, body, f"\n\n{url}", limit)
 
 
 def telegram_text(release: Release) -> str:
@@ -228,7 +248,15 @@ def telegram_text(release: Release) -> str:
 
 def facebook_message(release: Release) -> str:
     """No URL in the text: the post's `link` field attaches the release page."""
-    return f"{release.name}\n\n{release.body}" if release.body else release.name
+    return _fit(release.name, release.body, "", FACEBOOK_MAX_CHARS)
+
+
+def announcement_digest(release: Release, channels: Sequence[str]) -> str:
+    """SHA-256 of everything the given channels would be sent: each message and
+    the page it links to."""
+    texts = {"telegram": telegram_text, "facebook": facebook_message}
+    sent = [[channel, texts[channel](release), release.url] for channel in channels]
+    return hashlib.sha256(json.dumps(sent).encode()).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -353,7 +381,7 @@ def fetch_release(repo: str, tag: str, token: str, opener: Opener) -> Release:
     if not isinstance(url, str) or not url:
         raise RequestError("the release has no html_url")
     return Release(
-        name=data.get("name") or data.get("tag_name") or tag,
+        name=" ".join(visible_text(data.get("name") or data.get("tag_name") or tag).split()),
         body=markdown_to_text(strip_generated_boilerplate(data.get("body") or "", repo)),
         url=url,
     )
@@ -407,28 +435,28 @@ def _fence(text: str) -> str:
     return f"{ticks}\n{text}\n{ticks}"
 
 
-def _telegram_note(release: Release) -> str:
-    text = telegram_text(release)
-    over = utf16_length(_full_message(release.name, release.body, release.url)) > TELEGRAM_MAX_CHARS
-    return f"{utf16_length(text)} of {TELEGRAM_MAX_CHARS} characters, {'body truncated to fit' if over else 'fits'}"
+def _length_note(text: str, body: str, limit: int) -> str:
+    whole = body in text
+    return f"{utf16_length(text)} of {limit} characters, {'fits' if whole else 'body truncated to fit'}"
 
 
 def render_summary(release: Release, channels: Sequence[str] = CHANNELS) -> str:
     parts = [
         f"## Release announcement preview\n\n"
-        f"**{release.name}**: {release.url}\n\n"
+        f"Release page: {release.url}\n\n"
         f"Nothing has been posted. In the workflow, the post job waits for approval in the "
-        f"`release-announcement` environment and reads the release notes again, so an "
-        f"edit made before approving is what gets posted.\n"
+        f"`release-announcement` environment and reads the release notes again. It posts "
+        f"these exact messages or, when the notes have changed, nothing.\n"
     ]
     if "telegram" in channels:
         parts.append(
-            f"### Telegram\n\n{_telegram_note(release)}\n\n{_fence(telegram_text(release))}\n\n"
+            f"### Telegram\n\n{_length_note(telegram_text(release), release.body, TELEGRAM_MAX_CHARS)}\n\n{_fence(telegram_text(release))}\n\n"
             f"link preview: {release.url}\n"
         )
     if "facebook" in channels:
         parts.append(
             f"### Facebook Page\n\nThe release page is attached as the post's link.\n\n"
+            f"{_length_note(facebook_message(release), release.body, FACEBOOK_MAX_CHARS)}\n\n"
             f"link: {release.url}\n\n{_fence(facebook_message(release))}\n"
         )
     return "\n".join(parts)
@@ -473,7 +501,15 @@ def _parser() -> argparse.ArgumentParser:
         "partial failure names the channel that failed",
     )
     parser.add_argument("--summary-file", help="with --preview, append a Markdown version here (the Actions job summary)")
+    parser.add_argument("--digest-file", help="with --preview, append digest=<sha256 of the messages> here (the step's output file)")
+    parser.add_argument("--expect-digest", type=_digest, help="required to post: the digest the preview wrote")
     return parser
+
+
+def _digest(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise argparse.ArgumentTypeError("not a digest written by --preview --digest-file")
+    return value
 
 
 def main(
@@ -483,7 +519,10 @@ def main(
     stdout: Optional[TextIO] = None,
     stderr: Optional[TextIO] = None,
 ) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if not args.preview and not args.expect_digest:
+        parser.error("posting needs --expect-digest, from the preview that was approved")
     env = os.environ if environ is None else environ
     opener = opener or default_opener()
     out, err = stdout or sys.stdout, stderr or sys.stderr
@@ -504,6 +543,9 @@ def main(
         if args.summary_file:
             with open(args.summary_file, "a", encoding="utf-8") as summary:
                 summary.write(render_summary(release, args.only))
+        if args.digest_file:
+            with open(args.digest_file, "a", encoding="utf-8") as output:
+                output.write(f"digest={announcement_digest(release, args.only)}\n")
         return 0
 
     # Configuration of the selected channels is checked in full before anything
@@ -524,6 +566,10 @@ def main(
         release = fetch_release(repo, args.tag, token, opener)
     except (ConfigError, RequestError) as exc:
         print(f"✗ {exc}", file=err)
+        return 1
+
+    if announcement_digest(release, args.only) != args.expect_digest:
+        print("✗ The release changed after its preview; nothing was posted. Run Announce Release again and read the new preview.", file=err)
         return 1
 
     failed = 0

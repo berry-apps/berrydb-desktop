@@ -39,11 +39,14 @@ enum BSON {
 
     enum BSONError: Error, LocalizedError {
         case truncated(String)
+        case tooDeep
 
         var errorDescription: String? {
             switch self {
             case .truncated(let where_):
                 return "Truncated or malformed BSON while reading \(where_)"
+            case .tooDeep:
+                return "The document is nested in more than \(maximumDepth) levels"
             }
         }
     }
@@ -70,7 +73,33 @@ enum BSON {
         return out
     }
 
+    /// Calls itself for a value that holds others, and for no other value, as
+    /// `decodeDocumentFields` does.
     private static func encodeElement(name: String, value: BerryDocument, into data: inout Data) {
+        switch value {
+        case .array(let items):
+            data.append(TypeByte.array)
+            appendCString(name, &data)
+            data.append(encodeDocument(items.enumerated().map { (String($0.offset), $0.element) }))
+        case .object(let fields):
+            data.append(TypeByte.document)
+            appendCString(name, &data)
+            data.append(encodeDocument(fields))
+        case .bson(.code(let code, let scope?)):
+            data.append(TypeByte.jsCodeWithScope)
+            appendCString(name, &data)
+            let scope = encode(scope)
+            data.append(int32LE(Int32(code.utf8.count + scope.count + 9)))
+            appendBSONString(code, &data)
+            data.append(scope)
+        default:
+            encodeValue(name: name, value: value, into: &data)
+        }
+    }
+
+    /// Not inlined, which would add its variables to every level above.
+    @inline(never)
+    private static func encodeValue(name: String, value: BerryDocument, into data: inout Data) {
         switch value {
         case .null:
             data.append(TypeByte.null)
@@ -110,21 +139,14 @@ enum BSON {
         case .vector:
             guard let (subtype, bytes) = value.binaryParts else { return }
             encodeBinary(name: name, subtype: subtype, bytes, into: &data)
-        case .array(let items):
-            data.append(TypeByte.array)
-            appendCString(name, &data)
-            let fields = items.enumerated().map { (String($0.offset), $0.element) }
-            data.append(encodeDocument(fields))
-        case .object(let fields):
-            data.append(TypeByte.document)
-            appendCString(name, &data)
-            data.append(encodeDocument(fields))
         case .bson(let value):
-            encodeElement(name: name, value: value, into: &data)
+            encodeValue(name: name, value: value, into: &data)
+        case .array, .object:
+            break // written by `encodeElement`
         }
     }
 
-    private static func encodeElement(name: String, value: BSONValue, into data: inout Data) {
+    private static func encodeValue(name: String, value: BSONValue, into data: inout Data) {
         func header(_ type: UInt8) {
             data.append(type)
             appendCString(name, &data)
@@ -150,16 +172,9 @@ enum BSON {
             header(TypeByte.timestamp)
             data.append(uint32LE(increment))
             data.append(uint32LE(seconds))
-        case .code(let code, scope: nil):
+        case .code(let code, _): // one with a scope is written by `encodeElement`
             header(TypeByte.jsCode)
             appendBSONString(code, &data)
-        case .code(let code, let scope?):
-            header(TypeByte.jsCodeWithScope)
-            var body = Data()
-            appendBSONString(code, &body)
-            body.append(encode(scope))
-            data.append(int32LE(Int32(body.count + 4)))
-            data.append(body)
         case .symbol(let text):
             header(TypeByte.symbolDeprecated)
             appendBSONString(text, &data)
@@ -224,6 +239,13 @@ enum BSON {
 
     // MARK: - Decode
 
+    /// The documented limit of a stored document is 100 levels
+    /// (https://www.mongodb.com/docs/manual/reference/limits/#mongodb-limit-Nested-Depth-for-BSON-Documents).
+    /// A reply puts a few more around it, and the server itself reads up to
+    /// 200 (`kDefaultMaxAllowableDepth` in
+    /// https://github.com/mongodb/mongo/blob/v8.0/src/mongo/bson/bson_depth.h).
+    static let maximumDepth = 200
+
     static func decode(_ data: Data) throws -> BerryDocument {
         let bytes = [UInt8](data)
         var offset = 0
@@ -235,10 +257,15 @@ enum BSON {
     /// document out of a larger OP_MSG section without knowing its length in
     /// advance (BSON documents are self-length-prefixed).
     static func decodeDocument(_ bytes: [UInt8], at offset: inout Int) throws -> BerryDocument {
-        .object(try decodeDocumentFields(bytes, &offset))
+        .object(try decodeDocumentFields(bytes, &offset, depth: 1))
     }
 
-    private static func decodeDocumentFields(_ bytes: [UInt8], _ offset: inout Int) throws -> [(String, BerryDocument)] {
+    /// Calls itself for a value that holds others, and for no other value:
+    /// 200 levels have to fit on the stack of a task, which has 512 KB.
+    private static func decodeDocumentFields(
+        _ bytes: [UInt8], _ offset: inout Int, depth: Int
+    ) throws -> [(String, BerryDocument)] {
+        guard depth <= maximumDepth else { throw BSONError.tooDeep }
         let start = offset
         let length = try readInt32(bytes, &offset)
         guard length >= 5, start + Int(length) <= bytes.count else {
@@ -250,24 +277,36 @@ enum BSON {
             let type = bytes[offset]
             offset += 1
             let name = try readCString(bytes, &offset)
-            let value = try decodeValue(type: type, bytes, &offset)
+            let value: BerryDocument
+            switch type {
+            case TypeByte.document:
+                value = .object(try decodeDocumentFields(bytes, &offset, depth: depth + 1))
+            case TypeByte.array:
+                value = .array(try decodeDocumentFields(bytes, &offset, depth: depth + 1).map(\.1))
+            case TypeByte.jsCodeWithScope:
+                _ = try readInt32(bytes, &offset) // the length of the two parts that follow
+                let code = try readBSONString(bytes, &offset)
+                let scope = try decodeDocumentFields(bytes, &offset, depth: depth + 1)
+                value = .bson(.code(code, scope: .object(scope)))
+            default:
+                value = try decodeValue(type: type, bytes, &offset)
+            }
+            // The last byte of the document is its end.
+            guard offset < end else { throw BSONError.truncated("element") }
             fields.append((name, value))
         }
         offset = end // trust the length field; skips the trailing 0x00 terminator
         return fields
     }
 
+    /// Not inlined, which would add its variables to every level above.
+    @inline(never)
     private static func decodeValue(type: UInt8, _ bytes: [UInt8], _ offset: inout Int) throws -> BerryDocument {
         switch type {
         case TypeByte.double:
             return .double(Double(bitPattern: try readUInt64(bytes, &offset)))
         case TypeByte.string:
             return .string(try readBSONString(bytes, &offset))
-        case TypeByte.document:
-            return try decodeDocument(bytes, at: &offset)
-        case TypeByte.array:
-            let fields = try decodeDocumentFields(bytes, &offset)
-            return .array(fields.map(\.1))
         case TypeByte.binary:
             let len = try readInt32(bytes, &offset)
             guard len >= 0, offset + Int(len) + 1 <= bytes.count else { throw BSONError.truncated("binary") }
@@ -300,10 +339,6 @@ enum BSON {
             return .bson(.code(try readBSONString(bytes, &offset), scope: nil))
         case TypeByte.symbolDeprecated:
             return .bson(.symbol(try readBSONString(bytes, &offset)))
-        case TypeByte.jsCodeWithScope:
-            _ = try readInt32(bytes, &offset) // the length of the two parts that follow
-            let code = try readBSONString(bytes, &offset)
-            return .bson(.code(code, scope: try decodeDocument(bytes, at: &offset)))
         case TypeByte.int32:
             return .int(Int64(try readInt32(bytes, &offset)))
         case TypeByte.timestamp:

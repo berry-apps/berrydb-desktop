@@ -722,6 +722,68 @@ struct LibSQLDriverTests {
         #expect(ddl == "CREATE TABLE \"orders\" (\"id\" INTEGER PRIMARY KEY);")
     }
 
+    @Test("a number that is no whole one in 64 bits is unknown", arguments: [
+        1e300, -1e300, 9_223_372_036_854_775_808, 1.5, .infinity, -.infinity, .nan,
+    ])
+    func numberOutOfRangeIsUnknown(number: Double) {
+        #expect(LibSQLIntrospector.int64Value(.double(number)) == nil)
+    }
+
+    @Test("a whole number is read from each form a server can send it in")
+    func wholeNumbersAreRead() {
+        #expect(LibSQLIntrospector.int64Value(.int(17)) == 17)
+        #expect(LibSQLIntrospector.int64Value(.double(17)) == 17)
+        #expect(LibSQLIntrospector.int64Value(.text("17")) == 17)
+        #expect(LibSQLIntrospector.int64Value(.double(-9_223_372_036_854_775_808)) == Int64.min)
+    }
+
+    @Test("a catalog row with too few columns is an error")
+    func shortCatalogRow() async throws {
+        let host = "short-row-\(UUID().uuidString).test"
+        defer { LibSQLStubURLProtocol.unregister(host: host) }
+        LibSQLStubURLProtocol.register(host: host) { request, data in
+            guard let url = request.url else { throw URLError(.badURL) }
+            let (_, reqs) = try parsePipelineRequest(data)
+            let results: [[String: Any]] = reqs.map { req in
+                if req["type"] as? String == "close" { return okCloseResult() }
+                return okExecuteResult(cols: [["name": "type"]], rows: [[["type": "text", "value": "table"]]])
+            }
+            return (makeHTTPResponse(url: url), try jsonData(["results": results]))
+        }
+        let connection = try await LibSQLDriver.connect(
+            .libsql(host: "https://\(host)"),
+            sessionConfiguration: LibSQLStubURLProtocol.sessionConfiguration()
+        )
+        defer { Task { await connection.close() } }
+
+        let error = await #expect(throws: DriverError.self) { try await connection.introspector.objects(in: nil) }
+        #expect(error?.errorDescription == DriverError.incompleteCatalogAnswer.errorDescription)
+    }
+
+    @Test("a row count that is too large leaves the count unknown")
+    func rowCountOutOfRange() async throws {
+        let host = "row-count-\(UUID().uuidString).test"
+        defer { LibSQLStubURLProtocol.unregister(host: host) }
+        LibSQLStubURLProtocol.register(host: host) { request, data in
+            guard let url = request.url else { throw URLError(.badURL) }
+            let (_, reqs) = try parsePipelineRequest(data)
+            let results: [[String: Any]] = reqs.map { req in
+                if req["type"] as? String == "close" { return okCloseResult() }
+                return okExecuteResult(cols: [["name": "COUNT(*)"]], rows: [[["type": "float", "value": 1e300]]])
+            }
+            return (makeHTTPResponse(url: url), try jsonData(["results": results]))
+        }
+        let connection = try await LibSQLDriver.connect(
+            .libsql(host: "https://\(host)"),
+            sessionConfiguration: LibSQLStubURLProtocol.sessionConfiguration()
+        )
+        defer { Task { await connection.close() } }
+
+        let stats = try await connection.introspector.tableStats(TableRef(name: "orders"))
+
+        #expect(stats.estimatedRowCount == nil)
+    }
+
     @Test("introspector resolves implicit foreign keys (NULL to) in batched round trips")
     func implicitForeignKeysAndBatching() async throws {
         let host = "implicit-fk-\(UUID().uuidString).test"
@@ -886,10 +948,11 @@ struct LibSQLDriverTests {
 
     // MARK: - Transport & Token Target Security
 
-    @Test("ignores base_url when baton is not kept, follows sticky HTTPS hosts, and refuses HTTPS downgrade and redirects")
+    @Test("ignores base_url when baton is not kept, follows another port of the host, and refuses HTTPS downgrade, redirects and other hosts")
     func stickyBaseURLAndRedirectSecurity() async throws {
         let host = "primary-\(UUID().uuidString).test"
-        let stickyHost = "sticky-node-1-\(UUID().uuidString).test"
+        // The message has the host in lower case.
+        let stickyHost = "sticky-node-1-\(UUID().uuidString.lowercased()).test"
         let attackerHost = "attacker-\(UUID().uuidString).test"
         defer {
             LibSQLStubURLProtocol.unregister(host: host)
@@ -1000,11 +1063,15 @@ struct LibSQLDriverTests {
         }
         #expect(stats.rowsAffected == 1)
 
-        // 2. Sticky HTTPS host/port on a kept baton routes the next in-transaction statement to stickyHost.
+        // 2. A base_url on another host is not followed, and the message names that host.
         mode.withLock { $0 = "sticky-cross-host" }
-        _ = try await collect(conn.execute("BEGIN"))
-        _ = try await collect(conn.execute("COMMIT"))
-        #expect(stickyRequests.withLock { $0 } == ["COMMIT"])
+        do {
+            _ = try await collect(conn.execute("BEGIN"))
+            Issue.record("Expected a base_url on another host to be rejected")
+        } catch DriverError.connectionFailed(let message) {
+            #expect(message.contains(stickyHost))
+        }
+        #expect(stickyRequests.withLock { $0 }.isEmpty)
 
         // 3. Downgrade (https -> http), credentialed base_url, and HTTP redirects are rejected.
         for testMode in ["downgrade", "credentials", "redirect"] {
@@ -1023,6 +1090,70 @@ struct LibSQLDriverTests {
         }
 
         #expect(attackerRequests.withLock { $0 } == 0)
+    }
+
+    private func makeClient(for address: String, token: String? = "token") throws -> LibSQLHTTPClient {
+        LibSQLHTTPClient(
+            baseURL: try #require(URL(string: address)), authToken: token,
+            tlsMode: address.hasPrefix("https") ? .require : .disable, timeoutSeconds: 5
+        )
+    }
+
+    @Test("a stream goes on at the host of the connection, or at another one of its provider", arguments: [
+        ("https://sqld.example.com", "https://sqld.example.com"), ("https://sqld.example.com", "https://SQLD.example.com:8443/db"),
+        ("https://db-org.turso.io", "https://db-org.turso.io"), ("https://db-org.turso.io", "https://node.eu.turso.io"),
+        ("http://127.0.0.1:8080", "http://127.0.0.1:8080"), ("http://localhost", "http://localhost:80"),
+    ])
+    func aStreamGoesOnAtItsServer(address: String, named: String) throws {
+        #expect(try makeClient(for: address).validateStickyBaseURL(named).absoluteString == named)
+    }
+
+    @Test("a stream goes on nowhere else", arguments: [
+        ("https://sqld.example.com", "https://other.example.com"), ("https://sqld.example.com", "https://db-org.turso.io"),
+        ("https://sqld.example.com", "https://10.0.0.5"), ("https://db-org.turso.io", "https://turso.io.example.com"),
+        ("https://db-org.turso.io", "https://notturso.io"), ("https://notturso.io", "https://db-org.turso.io"),
+        ("http://127.0.0.1:8080", "http://127.0.0.1:9090"), ("http://127.0.0.1:8080", "https://127.0.0.1"),
+        ("http://127.0.0.1:8080", "http://127.0.0.2:8080"), ("http://127.0.0.1:8080", "https://sqld.example.com"),
+    ])
+    func aStreamGoesOnNowhereElse(address: String, named: String) throws {
+        let host = try #require(URL(string: named)?.host)
+        do {
+            _ = try makeClient(for: address).validateStickyBaseURL(named)
+            Issue.record("accepted \(named)")
+        } catch DriverError.connectionFailed(let message) {
+            #expect(message.contains(host))
+        }
+    }
+
+    @Test("a transaction goes on at another port of its host")
+    func aTransactionGoesOnAtAnotherPort() async throws {
+        let host = "ports-\(UUID().uuidString).test".lowercased()
+        defer { LibSQLStubURLProtocol.unregister(host: host) }
+        let requests = OSAllocatedUnfairLock<[String]>(initialState: [])
+        LibSQLStubURLProtocol.register(host: host) { request, data in
+            guard let url = request.url else { throw URLError(.badURL) }
+            let (_, sent) = try parsePipelineRequest(data)
+            let sql = (sent.first?["stmt"] as? [String: Any])?["sql"] as? String ?? ""
+            guard sql == "BEGIN" || sql == "COMMIT" else {
+                return (makeHTTPResponse(url: url), try jsonData(["results": [okExecuteResult(), okCloseResult()]]))
+            }
+            requests.withLock { $0.append("\(sql) \(url.port ?? 443)") }
+            let isOpen = sql == "BEGIN"
+            let baton: Any = isOpen ? "baton" : NSNull()
+            let answer: [String: Any] = [
+                "baton": baton, "base_url": "https://\(host):8443",
+                "results": [okExecuteResult(), okAutocommitResult(!isOpen)],
+            ]
+            return (makeHTTPResponse(url: url), try jsonData(answer))
+        }
+        let conn = try await LibSQLDriver.connect(
+            .libsql(host: "https://\(host)", authToken: "token"),
+            sessionConfiguration: LibSQLStubURLProtocol.sessionConfiguration()
+        )
+        defer { Task { await conn.close() } }
+        _ = try await collect(conn.execute("BEGIN"))
+        _ = try await collect(conn.execute("COMMIT"))
+        #expect(requests.withLock { $0 } == ["BEGIN 443", "COMMIT 8443"])
     }
 
     @Test("serializes concurrent execute calls, keeps baton on SQL error, and closes dropped baton on transport failure")

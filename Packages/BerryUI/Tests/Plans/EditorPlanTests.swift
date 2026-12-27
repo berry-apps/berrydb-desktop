@@ -186,6 +186,20 @@ struct EditorPlanTests {
         #expect(result.buffer.originalPlan.text.split(whereSeparator: \.isNewline) == ["id,parent,notused,detail", "2,0,0,SCAN c"])
     }
 
+    /// A step can start with the name of a table or a value, and a spreadsheet
+    /// would run some of them. Numbers stay numbers.
+    @Test func aPlanSavedAsCSVHoldsNoFormulas() async throws {
+        let details = ["=1+1", "+1", "-a", "@a", "SCAN c"]
+        let rows: [[BerryValue]] = details.map { [.int(-2), .double(-0.5), .int(0), .text($0)] }
+        let document = EditorDocument(title: "Plan", text: "SELECT * FROM customers c")
+        document.explain(on: sqlite(on: answering(rows)), objects: objects)
+        let saved = try await finish(document).buffer.originalPlan
+        #expect(saved.fileExtension == "csv")
+        #expect(saved.text.split(whereSeparator: \.isNewline).dropFirst() == [
+            "-2,-0.5,0,\"'=1+1\"", "-2,-0.5,0,\"'+1\"", "-2,-0.5,0,\"'-a\"", "-2,-0.5,0,\"'@a\"", "-2,-0.5,0,SCAN c",
+        ])
+    }
+
     /// In both ways the menu runs a text, with and without Auto-commit.
     @Test(arguments: [true, false])
     func anExplainRunFromTheMenuKnowsTheTables(autoCommit: Bool) async throws {

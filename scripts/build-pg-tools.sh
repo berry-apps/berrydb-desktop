@@ -12,11 +12,16 @@
 # restore archives made with `pg_dump -Z lz4` and `-Z zstd`.
 #
 # Idempotent: an existing prefix for the pinned version is reused. Override the
-# destination with BERRYDB_PG_TOOLS_DIR and the OpenSSL location with
-# OPENSSL_PREFIX. By default OpenSSL is the one FreeTDS's libsybdb links, read
-# from the library itself, so the two cannot diverge into two OpenSSL copies in
-# the app. `--inputs` prints the resolved toolchain inputs (OpenSSL, lz4, zstd
-# keg paths) for the CI cache key, because the tools' content depends on them.
+# destination with BERRYDB_PG_TOOLS_DIR.
+#
+# With BERRYDB_NATIVE_LIBS set, as in the release, the App Store build and CI,
+# OpenSSL, lz4 and zstd are the ones scripts/build-native-libs.sh built into
+# that prefix from the pinned sources. Otherwise they are Homebrew's; OpenSSL
+# is then the one FreeTDS's libsybdb links, read from the library itself, so
+# the two cannot diverge into two OpenSSL copies in the app. OPENSSL_PREFIX
+# names another one. `--inputs` prints the three resolved paths for the CI
+# cache key, because the tools' content depends on them; both a prefix of
+# build-native-libs.sh and a Homebrew keg change their path with the version.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,11 +31,13 @@ $(grep -v '^#' "$VERSION_FILE" | grep -v '^[[:space:]]*$' | head -1)
 EOF_VERSION
 [ -n "${VERSION:-}" ] && [ -n "${SHA256:-}" ] || { echo "FAIL: $VERSION_FILE needs '<version> <sha256>'" >&2; exit 1; }
 
-# The keg a Homebrew formula resolves to, with the version in its path.
-keg() { realpath "$(brew --prefix "$1")"; }
+# Where lz4 or zstd is, with what decides its content in the path: the prefix
+# built from the pinned sources, or the keg a Homebrew formula resolves to.
+library_prefix() { realpath "${BERRYDB_NATIVE_LIBS:-$(brew --prefix "$1")}"; }
 
 # OpenSSL prefix taken from what libsybdb links, e.g. <prefix>/lib/libssl.4.dylib.
 resolve_openssl() {
+    if [ -n "${BERRYDB_NATIVE_LIBS:-}" ]; then echo "$BERRYDB_NATIVE_LIBS"; return; fi
     if [ -n "${OPENSSL_PREFIX:-}" ]; then echo "$OPENSSL_PREFIX"; return; fi
     sybdb="$(brew --prefix freetds 2>/dev/null)/lib/libsybdb.5.dylib"
     [ -f "$sybdb" ] || { echo "FAIL: cannot find libsybdb ($sybdb) to read its OpenSSL from; brew install freetds or set OPENSSL_PREFIX" >&2; return 1; }
@@ -43,7 +50,7 @@ resolve_openssl() {
 
 if [ "${1:-}" = "--inputs" ]; then
     resolve_openssl >/dev/null || exit 1
-    printf '%s\n%s\n%s\n' "$(realpath "$(resolve_openssl)")" "$(keg lz4)" "$(keg zstd)"
+    printf '%s\n%s\n%s\n' "$(realpath "$(resolve_openssl)")" "$(library_prefix lz4)" "$(library_prefix zstd)"
     exit 0
 fi
 
@@ -60,8 +67,8 @@ fi
 
 OPENSSL_PREFIX="$(resolve_openssl)" || exit 1
 [ -d "$OPENSSL_PREFIX/include/openssl" ] || { echo "FAIL: no OpenSSL headers in $OPENSSL_PREFIX" >&2; exit 1; }
-LZ4_PREFIX="$(brew --prefix lz4)"
-ZSTD_PREFIX="$(brew --prefix zstd)"
+LZ4_PREFIX="${BERRYDB_NATIVE_LIBS:-$(brew --prefix lz4)}"
+ZSTD_PREFIX="${BERRYDB_NATIVE_LIBS:-$(brew --prefix zstd)}"
 [ -f "$LZ4_PREFIX/include/lz4.h" ] && [ -f "$ZSTD_PREFIX/include/zstd.h" ] \
     || { echo "FAIL: lz4 and zstd are needed (brew install lz4 zstd)" >&2; exit 1; }
 

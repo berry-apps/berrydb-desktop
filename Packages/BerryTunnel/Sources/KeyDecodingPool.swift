@@ -5,7 +5,7 @@ import Foundation
 ///
 /// An encrypted OpenSSH key runs the bcrypt KDF, whose cost the file sets:
 /// about a quarter of a second at the 32 rounds `ssh-keygen` 10.6 writes by
-/// default, and hours at the 2^20 rounds OpenSSH accepts at most. The KDF is
+/// default, and half a minute at `BcryptPBKDF.maximumRounds`. The KDF is
 /// C code that cannot be interrupted, so it must not run on the cooperative
 /// pool, which has one thread per core and would lose one for as long as the
 /// KDF runs. Every job gets a thread of its own, so no key load waits for

@@ -20,7 +20,7 @@ import NIOSSH
 /// does not see the connection's writability either, and writes until the
 /// server's window for it is used up, 2 MiB with OpenSSH, while a socket is
 /// writable again only below 32 KiB (`PendingWritesManager.waterMark` in
-/// swift-nio 2.101.3). While an open waits, the channels that are open are
+/// swift-nio 2.106.1). While an open waits, the channels that are open are
 /// therefore told to take no more from their local connections
 /// (`SSHChannelOpenWaiting`), and the wait lasts only as long as what they
 /// have already taken needs to go out. Nothing here runs per byte or per

@@ -2,7 +2,6 @@ import AppKit
 import BerryCore
 import BerryDriverBootstrap
 import BerryLicense
-import BerryMCPRelay
 import BerryUI
 import SwiftUI
 
@@ -126,10 +125,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #if !APP_STORE
     private let updaterAutoStart = UpdaterAutoStart()
     #endif
-    /// Serves berrydb-mcp helpers; nil until it has started, and when it
-    /// could not start.
-    private var mcpRelay: MCPRelayServer?
-    private var terminating = false
+    /// Serves berrydb-mcp helpers while a project is enabled.
+    private let mcpRelay = MCPRelaySwitch()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -161,13 +158,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // that is running. Nothing leaves the app.
         CrashReports.shared.start()
 
-        // Binding the socket blocks, so it runs off the main thread. A
-        // failure, such as another instance of the app already serving the
-        // socket, is logged and the app runs without it.
-        Task.detached { [weak self] in
-            let relay = MCPRelayLaunch.start()
-            await self?.relayStarted(relay)
-        }
+        // A failure, such as another instance of the app already serving
+        // the socket, is logged and the app runs without it.
+        mcpRelay.open()
 
         // StoreKit delivers approved Ask to Buy purchases, purchases made
         // on another device and redeliveries through `Transaction.updates`
@@ -211,21 +204,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         #endif
-    }
-
-
-    private nonisolated static func stop(_ relay: MCPRelayServer?) async {
-        await relay?.stop()
-    }
-
-    private func relayStarted(_ relay: MCPRelayServer?) {
-        // A quit that began while the relay was starting has already passed
-        // the point where it stops the relay.
-        if terminating {
-            Task { await relay?.stop() }
-        } else {
-            mcpRelay = relay
-        }
     }
 
     // MARK: - Running from a volume that can vanish
@@ -362,13 +340,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Stopping the relay removes the socket file, so the next launch
         // binds without probing a leftover, and ends the helpers' sessions,
         // cancelling their live reads, within the same bound as the rest.
-        terminating = true
         let relay = mcpRelay
-        mcpRelay = nil
-
         Task {
             await WorkspaceViewModel.shutDown {
-                async let relaySessions: Void = Self.stop(relay)
+                async let relaySessions: Void = relay.close()
                 async let turns: Void = AIPanelController.stopRunningTurns()
                 _ = await (relaySessions, turns)
             }

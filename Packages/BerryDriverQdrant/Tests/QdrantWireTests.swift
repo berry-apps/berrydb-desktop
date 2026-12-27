@@ -128,6 +128,15 @@ struct QdrantWireTests {
         #expect(QdrantWire.vectorArray(from: .string("x")) == nil)
     }
 
+    @Test func aNumberThatNoFloatHoldsKeepsItsValue() throws {
+        let vector = try #require(QdrantWire.document(fromPointJSON: ["id": 1, "vector": [0.5, 1e300]])["vector"])
+        #expect(vector == .array([.double(0.5), .double(1e300)]))
+        #expect(QdrantWire.vectorArray(from: vector) == [0.5, 1e300])
+        let infinite = BerryDocument.array([.double(0.5), .double(-.infinity)])
+        #expect(QdrantWire.vectorArray(from: infinite) == nil)
+        #expect(JSONSerialization.isValidJSONObject(try #require(QdrantWire.vectorValue(from: infinite))))
+    }
+
     @Test func documentFromPointJSONBuildsExpectedShape() {
         let json: [String: Any] = [
             "id": "point-1",

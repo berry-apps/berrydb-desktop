@@ -224,4 +224,117 @@ struct BSONTests {
             _ = try BSON.decode(Data([0x10, 0x00, 0x00, 0x00]))
         }
     }
+    // MARK: - Nesting
+
+    enum Container: CaseIterable {
+        case document, array, codeWithScope
+    }
+
+    /// A document of `levels` levels, each but the innermost with one
+    /// element.
+    private static func nested(_ levels: Int, in container: Container) -> BerryDocument {
+        var document = BerryDocument.object([])
+        for _ in 1..<levels {
+            switch container {
+            case .document: document = .object([("0", document)])
+            case .array: document = .array([document])
+            case .codeWithScope: document = .object([("0", .bson(.code("", scope: document)))])
+            }
+        }
+        // The outermost level of a BSON document is a document.
+        guard case .array(let items) = document else { return document }
+        return .object([("0", items[0])])
+    }
+
+    /// Runs `work` on a thread with a stack of 8 MB and tells how much of it
+    /// was used, so that a value nested too deep for the stack of a task
+    /// fails a test and does not end the process.
+    private static func measuringStack<Value: Sendable>(
+        _ work: @escaping @Sendable () throws -> Value
+    ) async throws -> (value: Value, used: Int) {
+        try await withCheckedThrowingContinuation { continuation in
+            let thread = Thread { continuation.resume(with: Result { try measured(work) }) }
+            thread.stackSize = 8 << 20
+            thread.start()
+        }
+    }
+
+    /// Fills the unused part of the stack with a pattern and looks how far
+    /// down `work` changed it. What it uses of the first `margin` bytes, which
+    /// the calls made here need themselves, counts as all of them.
+    @inline(never)
+    private static func measured<Value>(_ work: () throws -> Value) throws -> (value: Value, used: Int) {
+        let margin = 16 << 10, pattern: UInt8 = 0xA5
+        let thread = pthread_self()
+        let top = UInt(bitPattern: pthread_get_stackaddr_np(thread))
+        let lowest = top - UInt(pthread_get_stacksize_np(thread)) + UInt(margin)
+        var marker: UInt8 = 0
+        let here = withUnsafeMutablePointer(to: &marker) { UInt(bitPattern: $0) }
+        let size = Int(here - lowest)
+        let unused = UnsafeMutableRawBufferPointer(start: UnsafeMutableRawPointer(bitPattern: lowest), count: size - margin)
+        _ = unused.initializeMemory(as: UInt8.self, repeating: pattern)
+        let value = try work()
+        let untouched = unused.firstIndex { $0 != pattern } ?? unused.count
+        return (value, size - untouched)
+    }
+
+    /// Three quarters of the 512 KB of a task's thread. The rest is for the
+    /// calls that lead to the reader.
+    private static let stackBudget = 384 << 10
+
+    @Test(arguments: Container.allCases) func theDeepestDocumentOfAServerIsRead(container: Container) async throws {
+        let (isSame, used) = try await Self.measuringStack {
+            let bytes = BSON.encode(Self.nested(BSON.maximumDepth, in: container))
+            let document = try BSON.decode(bytes), again = try BSON.decode(bytes)
+            return document == again && BSON.encode(document) == bytes
+        }
+        #expect(isSame)
+        #expect(used <= Self.stackBudget, "\(used) bytes of stack")
+    }
+
+    @Test(arguments: Container.allCases) func oneLevelMoreIsRefused(container: Container) async throws {
+        let (refusal, _) = try await Self.measuringStack { () -> String? in
+            let bytes = BSON.encode(Self.nested(BSON.maximumDepth + 1, in: container))
+            do {
+                _ = try BSON.decode(bytes)
+                return nil
+            } catch let error as BSON.BSONError {
+                return error.errorDescription
+            }
+        }
+        #expect(refusal?.contains("200") == true)
+    }
+
+    /// 100 levels are what MongoDB documents for a stored document.
+    @Test func aStoredDocumentOfTheDocumentedDepthIsReadFromAReply() async throws {
+        let (isSame, _) = try await Self.measuringStack {
+            let stored = Self.nested(100, in: .document)
+            let cursor = BerryDocument.object([("firstBatch", .array([stored])), ("id", .int(0))])
+            let reply = BerryDocument.object([("cursor", cursor), ("ok", .double(1))])
+            return try BSON.decode(BSON.encode(reply)) == reply
+        }
+        #expect(isSame)
+    }
+
+    // MARK: - Lengths
+
+    /// 16 MiB is the longest document a server stores
+    /// (https://www.mongodb.com/docs/manual/reference/limits/#mongodb-limit-BSON-Document-Size).
+    @Test func theLongestStoredDocumentIsRead() throws {
+        // The length, the type, the name, the value's length, its subtype and
+        // the end of the document take 13 bytes.
+        let value = BerryDocument.binary(Data(repeating: 7, count: 16 * 1024 * 1024 - 13))
+        let bytes = BSON.encode(.object([("a", value)]))
+        #expect(bytes.count == 16 * 1024 * 1024)
+        let isWhole = try BSON.decode(bytes)["a"] == value
+        #expect(isWhole)
+    }
+
+    /// The inner document says 9 bytes and its string goes on into the outer
+    /// one.
+    @Test func anElementLongerThanItsDocumentIsRefused() {
+        let inner = "09000000" + "026100" + "03000000" + "6262" + "00"
+        let hex = "17000000" + "036400" + inner + "00" + "00"
+        #expect(throws: BSON.BSONError.self) { try BSON.decode(hexData(hex)) }
+    }
 }

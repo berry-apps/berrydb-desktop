@@ -145,6 +145,7 @@ struct ReadOnlyModeTests {
         (.mysql, "START TRANSACTION READ WRITE"),
         (.mysql, "SET SESSION TRANSACTION READ WRITE"),
         (.mysql, "SET STATEMENT max_statement_time = 1 FOR SELECT 1"),
+        (.mysql, "SET STATEMENT max_statement_time = 1 FOR DELETE FROM t"),
         (.sqlite, "PRAGMA query_only = OFF"),
         (.sqlite, "pragma main.query_only(0)"),
         (.postgres, "SELECT 1; BEGIN READ WRITE"),

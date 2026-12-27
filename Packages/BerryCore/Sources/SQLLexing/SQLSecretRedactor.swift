@@ -29,6 +29,12 @@ public enum SQLSecretRedactor {
         replacing(secrets(in: text, driver: driver).ranges, in: text, over: text.startIndex..<text.endIndex)
     }
 
+    /// Whether `redact` would change `text`, without a copy of it: an editor
+    /// asks after each pause in typing.
+    package static func holdsPassword(_ text: String, driver: DriverID?) -> Bool {
+        secrets(in: text, driver: driver).ranges.contains { !isMask(text.unicodeScalars[$0]) }
+    }
+
     /// The comment of a column or another text that is no statement, read like
     /// what stands inside a literal.
     public static func redact(prose text: String) -> String {
@@ -68,8 +74,10 @@ public enum SQLSecretRedactor {
     /// history does.
     static func setsMask(_ sql: String, driver: DriverID?) -> Bool {
         guard sql.utf8.contains(mask.utf8.first!) else { return false }
-        return secrets(in: sql, driver: driver).ranges.contains { sql.unicodeScalars[$0].elementsEqual(mask.unicodeScalars) }
+        return secrets(in: sql, driver: driver).ranges.contains { isMask(sql.unicodeScalars[$0]) }
     }
+
+    private static func isMask(_ written: Substring.UnicodeScalarView) -> Bool { written.elementsEqual(mask.unicodeScalars) }
 
     /// The text from the first of `tokens` to the last, its passwords masked.
     static func redact(_ source: String, tokens: [SQLStatementClassifier.Token]) -> String {

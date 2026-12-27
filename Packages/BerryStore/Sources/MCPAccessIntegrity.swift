@@ -92,7 +92,9 @@ enum MCPAccessIntegrity {
     /// sealed: the person edits it. `sshPasswordServer` is, also left out
     /// while nil: a process that edits the file can lead a live read to
     /// another server, but the saved SSH password goes only to the one named
-    /// there.
+    /// there. `tlsIsChosen`, `tlsKnownServer`, which certificate the server
+    /// has to show, and `tlsIsAskedFor`, which keeps a server without TLS a
+    /// question, are sealed and left out while nil as well.
     ///
     /// A profile-access tag covers this fingerprint as it was when the app
     /// sealed the row, and verification recomputes it from the profile row
@@ -108,7 +110,10 @@ enum MCPAccessIntegrity {
     /// because a live read does not go by it: it signs in only to a server
     /// whose host key is pinned or in the person's own `known_hosts`.
     /// `sshAsksForSecrets` only keeps secrets from being used.
-    private struct EndpointFingerprint: Encodable {
+    ///
+    /// The seal of a saved connection covers the same fields
+    /// (`ConnectionIntegrity`).
+    struct EndpointFingerprint: Encodable {
         let driverID: String
         let filePath: String?
         let host: String?
@@ -116,6 +121,9 @@ enum MCPAccessIntegrity {
         let username: String?
         let database: String?
         let tlsMode: String
+        let tlsIsChosen: Bool?
+        let tlsKnownServer: String?
+        let tlsIsAskedFor: Bool?
         let tlsCACertPath: String?
         let tlsClientCertPath: String?
         let tlsClientKeyPath: String?
@@ -153,6 +161,9 @@ enum MCPAccessIntegrity {
             username = profile.username
             database = profile.database
             tlsMode = profile.tlsMode
+            tlsIsChosen = profile.tlsIsChosen
+            tlsKnownServer = profile.tlsKnownServer
+            tlsIsAskedFor = profile.tlsIsAskedFor
             tlsCACertPath = profile.tlsCACertPath
             tlsClientCertPath = profile.tlsClientCertPath
             tlsClientKeyPath = profile.tlsClientKeyPath
@@ -301,7 +312,7 @@ enum MCPAccessIntegrity {
         return HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: payload, using: key)
     }
 
-    private static func canonical<Payload: Encodable>(_ payload: Payload) throws -> Data {
+    static func canonical<Payload: Encodable>(_ payload: Payload) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(payload)

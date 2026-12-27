@@ -29,8 +29,8 @@ struct SQLServerLostConnectionTests {
     }
 
     /// Runs the probe to its end and expects it to get there.
-    static func run(_ steps: [String]) async throws -> [Step] {
-        let (output, status) = try await output(of: steps)
+    static func run(_ steps: [String], environment: [String: String] = [:]) async throws -> [Step] {
+        let (output, status) = try await output(of: steps, environment: environment)
         let lines = output.split(separator: "\n").map(String.init)
         #expect(status == 0, "the probe ended with status \(status) after: \(output)")
         #expect(lines.last == "end", "the probe ended early: \(output)")
@@ -46,7 +46,7 @@ struct SQLServerLostConnectionTests {
     /// with the signal `ignoring` ignored, as a shell without job control
     /// starts a background command.
     static func output(
-        of arguments: [String], trace: URL? = nil, ignoring: Int32? = nil
+        of arguments: [String], trace: URL? = nil, ignoring: Int32? = nil, environment: [String: String] = [:]
     ) async throws -> (String, Int32) {
         try await withCheckedThrowingContinuation { continuation in
             // Reading to the end of a pipe blocks the thread.
@@ -60,6 +60,7 @@ struct SQLServerLostConnectionTests {
                 }
                 process.environment = ProcessInfo.processInfo.environment
                     .merging(["BERRYDB_EXIT_TRACE": trace?.path ?? ""]) { $1 }
+                    .merging(environment) { $1 }
                 process.standardInput = FileHandle.nullDevice
                 let pipe = Pipe()
                 process.standardOutput = pipe
@@ -90,10 +91,12 @@ struct SQLServerLostConnectionTests {
         }
         try await SQLServerRuntime.shared.prepare()
         expectHandlers("after the set-up")
+        let closed = ConnectionConfig(driver: .sqlserver, name: "closed", host: "127.0.0.1", port: Self.closedPort)
+        let target = try SQLServerTarget(closed)
         for attempt in 1...2 {
             await #expect(throws: DriverError.self) {
                 _ = try await SQLServerRuntime.shared.open(
-                    host: "127.0.0.1", port: Self.closedPort, username: "sa", password: "", appName: "test"
+                    target, username: "sa", password: "", appName: "test"
                 )
             }
             expectHandlers("after login \(attempt)")
@@ -138,6 +141,14 @@ struct SQLServerLostConnectionTests {
         let steps = try await Self.run(["open=\(Self.closedPort)", "login-seconds=1", "open=\(stub.port)"])
         #expect(steps.map(\.outcome) == ["connectionFailed", "ok", "connectionFailed"])
         #expect(steps.last?.text.contains("timed out") == true, "\(steps)")
+    }
+
+    /// The number of the session stays unknown, and the connection works.
+    @Test func anAnswerWithTooFewColumnsLeavesTheSessionUnknown() async throws {
+        let stub = try TDSStubServer(answersSessionShort: true)
+        defer { stub.stop() }
+        let steps = try await Self.run(["open=\(stub.port)", "run=SELECT 1"])
+        #expect(steps.map(\.outcome) == ["ok", "ok"], "\(steps)")
     }
 
     // MARK: - Statements
@@ -298,9 +309,9 @@ struct SQLServerErrorBoxTests {
     @Test func aConsequenceDoesNotReplaceItsCause() {
         library("timed out", on: nil)
         library("connection failed", on: nil, isConsequence: true)
-        #expect(box.takeLogin() == "timed out")
+        #expect(box.takeLogin() == SQLServerErrorBox.LoginFailure(text: "timed out"))
         library("connection failed", on: nil, isConsequence: true)
-        #expect(box.takeLogin() == "connection failed")
+        #expect(box.takeLogin() == SQLServerErrorBox.LoginFailure(text: "connection failed", isUnexplained: true))
     }
 
     /// DB-Library frees the DBPROCESS of a failed login itself, and a later
@@ -309,7 +320,7 @@ struct SQLServerErrorBoxTests {
         library("Unable to connect", on: handle)
         box.register(dbproc: handle)
         #expect(box.take(dbproc: handle) == nil)
-        #expect(box.takeLogin() == "Unable to connect")
+        #expect(box.takeLogin()?.text == "Unable to connect")
 
         server("refused", severity: 16, on: handle)
         #expect(box.takeLogin() == nil)

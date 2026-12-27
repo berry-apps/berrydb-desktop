@@ -1,0 +1,520 @@
+{
+ "mattt/eventsource": {
+  "advisories": []
+ },
+ "groue/GRDB.swift": {
+  "advisories": []
+ },
+ "vapor/mysql-nio": {
+  "advisories": []
+ },
+ "vapor/postgres-nio": {
+  "advisories": [
+   {
+    "ghsa_id": "GHSA-9cfh-vx93-84vv",
+    "cve_id": "CVE-2023-31136",
+    "html_url": "https://github.com/vapor/postgres-nio/security/advisories/GHSA-9cfh-vx93-84vv",
+    "summary": "PostgresNIO processes unencrypted bytes from man-in-the-middle",
+    "severity": "medium",
+    "state": "published",
+    "published_at": "2023-05-04T17:25:05Z",
+    "updated_at": "2023-05-04T17:25:39Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swiftpm",
+       "name": "PostgresNIO"
+      },
+      "vulnerable_version_range": "<1.14.2",
+      "patched_versions": "1.14.2"
+     }
+    ]
+   }
+  ],
+  "compare": {
+   "1.14.2...1.33.0": {
+    "status": "ahead"
+   }
+  },
+  "tags": [
+   {
+    "ref": "refs/tags/1.14.2"
+   },
+   {
+    "ref": "refs/tags/1.33.0"
+   }
+  ]
+ },
+ "apple/swift-algorithms": {
+  "advisories": []
+ },
+ "apple/swift-asn1": {
+  "advisories": [
+   {
+    "ghsa_id": "GHSA-w8xv-rwgf-4fwh",
+    "cve_id": "CVE-2025-0343",
+    "html_url": "https://github.com/apple/swift-asn1/security/advisories/GHSA-w8xv-rwgf-4fwh",
+    "summary": "CVE-2025-0343: Crash when parsing maliciously formed BER/DER",
+    "severity": "low",
+    "state": "published",
+    "published_at": "2025-01-14T14:18:53Z",
+    "updated_at": "2025-01-14T14:22:31Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-asn1"
+      },
+      "vulnerable_version_range": "< 1.3.0",
+      "patched_versions": "1.3.1"
+     }
+    ]
+   }
+  ],
+  "compare": {
+   "1.3.1...1.7.1": {
+    "status": "ahead"
+   }
+  },
+  "tags": [
+   {
+    "ref": "refs/tags/1.3.1"
+   },
+   {
+    "ref": "refs/tags/1.7.1"
+   }
+  ]
+ },
+ "apple/swift-async-algorithms": {
+  "advisories": []
+ },
+ "apple/swift-atomics": {
+  "advisories": []
+ },
+ "apple/swift-collections": {
+  "advisories": []
+ },
+ "apple/swift-configuration": {
+  "advisories": []
+ },
+ "apple/swift-crypto": {
+  "advisories": [
+   {
+    "ghsa_id": "GHSA-c24m-vphm-p22w",
+    "cve_id": null,
+    "html_url": "https://github.com/apple/swift-crypto/security/advisories/GHSA-c24m-vphm-p22w",
+    "summary": "KDF.Scrypt.deriveKey does not enforce the provided maxMemory parameter",
+    "severity": "medium",
+    "state": "published",
+    "published_at": "2026-11-19T14:58:09Z",
+    "updated_at": "2026-11-19T16:28:38Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-crypto"
+      },
+      "vulnerable_version_range": ">= 4.0.0, <= 5.1.1",
+      "patched_versions": "5.1.2"
+     }
+    ]
+   },
+   {
+    "ghsa_id": "GHSA-jwv7-rv4f-rff2",
+    "cve_id": "CVE-2026-86983",
+    "html_url": "https://github.com/apple/swift-crypto/security/advisories/GHSA-jwv7-rv4f-rff2",
+    "summary": "VOPRF blind and evaluate APIs do not enforce the RFC 9497 input length limit",
+    "severity": "high",
+    "state": "published",
+    "published_at": "2026-10-20T09:05:08Z",
+    "updated_at": "2026-10-20T09:05:09Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-crypto"
+      },
+      "vulnerable_version_range": ">= 3.10.0, <= 5.0.2",
+      "patched_versions": "5.0.3"
+     }
+    ]
+   },
+   {
+    "ghsa_id": "GHSA-rch3-xxjq-365j",
+    "cve_id": null,
+    "html_url": "https://github.com/apple/swift-crypto/security/advisories/GHSA-rch3-xxjq-365j",
+    "summary": "X25519 key agreement accepts low-order public keys and returns an all-zero shared secret",
+    "severity": "critical",
+    "state": "published",
+    "published_at": "2026-11-19T14:58:23Z",
+    "updated_at": "2026-11-19T16:27:27Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-crypto"
+      },
+      "vulnerable_version_range": "<=5.1.1",
+      "patched_versions": "5.1.2"
+     }
+    ]
+   },
+   {
+    "ghsa_id": "GHSA-8q93-f6xh-4f6f",
+    "cve_id": "CVE-2026-43823",
+    "html_url": "https://github.com/apple/swift-crypto/security/advisories/GHSA-8q93-f6xh-4f6f",
+    "summary": "Double-free when parsing RSA public key fails",
+    "severity": "critical",
+    "state": "published",
+    "published_at": "2026-07-16T12:31:46Z",
+    "updated_at": "2026-08-10T20:04:37Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-crypto"
+      },
+      "vulnerable_version_range": ">= 3.2.0, <= 4.5.0",
+      "patched_versions": "4.5.1"
+     }
+    ]
+   },
+   {
+    "ghsa_id": "GHSA-9m44-rr2w-ppp7",
+    "cve_id": "CVE-2026-28815",
+    "html_url": "https://github.com/apple/swift-crypto/security/advisories/GHSA-9m44-rr2w-ppp7",
+    "summary": "X-Wing HPKE Decapsulation Accepts Malformed Ciphertext Length",
+    "severity": "medium",
+    "state": "published",
+    "published_at": "2026-04-01T09:27:40Z",
+    "updated_at": "2026-05-07T10:42:28Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-crypto"
+      },
+      "vulnerable_version_range": "4.0.0 - 4.3.0",
+      "patched_versions": "4.3.1"
+     }
+    ]
+   }
+  ]
+ },
+ "apple/swift-distributed-tracing": {
+  "advisories": []
+ },
+ "apple/swift-log": {
+  "advisories": []
+ },
+ "apple/swift-metrics": {
+  "advisories": []
+ },
+ "apple/swift-nio": {
+  "advisories": [
+   {
+    "ghsa_id": "GHSA-f9ww-2gg7-g965",
+    "cve_id": null,
+    "html_url": "https://github.com/apple/swift-nio/security/advisories/GHSA-f9ww-2gg7-g965",
+    "summary": "ByteBuffer.QUICBinaryEncodingStrategy traps when a decoded integer doesn't fit the requested type",
+    "severity": "medium",
+    "state": "published",
+    "published_at": "2026-12-09T17:32:39Z",
+    "updated_at": "2026-12-10T16:07:37Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-nio"
+      },
+      "vulnerable_version_range": ">= 2.74.0",
+      "patched_versions": ">= 2.106.0"
+     }
+    ]
+   },
+   {
+    "ghsa_id": "GHSA-jxv2-8c92-h44j",
+    "cve_id": null,
+    "html_url": "https://github.com/apple/swift-nio/security/advisories/GHSA-jxv2-8c92-h44j",
+    "summary": "HTTP server upgrade handlers do not require Connection: upgrade",
+    "severity": "medium",
+    "state": "published",
+    "published_at": "2026-12-09T17:32:26Z",
+    "updated_at": "2026-12-09T17:32:27Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-nio"
+      },
+      "vulnerable_version_range": ">= 2.0.0",
+      "patched_versions": ">= 2.106.0"
+     }
+    ]
+   },
+   {
+    "ghsa_id": "GHSA-qcc5-f287-vgmq",
+    "cve_id": "CVE-2026-43678",
+    "html_url": "https://github.com/apple/swift-nio/security/advisories/GHSA-qcc5-f287-vgmq",
+    "summary": "DoS via WebSocket frame with oversize 64-bit payload length field (Int trap in WebSocketFrameDecoder)",
+    "severity": "high",
+    "state": "published",
+    "published_at": "2026-07-09T13:42:11Z",
+    "updated_at": "2026-07-12T10:41:34Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-nio"
+      },
+      "vulnerable_version_range": "<= 2.100.0",
+      "patched_versions": "2.101.0"
+     }
+    ]
+   },
+   {
+    "ghsa_id": "GHSA-r3rc-9hpw-54v9",
+    "cve_id": "CVE-2026-43671",
+    "html_url": "https://github.com/apple/swift-nio/security/advisories/GHSA-r3rc-9hpw-54v9",
+    "summary": "Out-of-bounds write via ByteBuffer index and length UInt32 overflow",
+    "severity": "high",
+    "state": "published",
+    "published_at": "2026-05-21T08:15:20Z",
+    "updated_at": "2026-05-21T08:15:21Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-nio"
+      },
+      "vulnerable_version_range": "<2.100.0",
+      "patched_versions": "2.100.0"
+     }
+    ]
+   },
+   {
+    "ghsa_id": "GHSA-rj37-6j9x-74q6",
+    "cve_id": "CVE-2026-28980",
+    "html_url": "https://github.com/apple/swift-nio/security/advisories/GHSA-rj37-6j9x-74q6",
+    "summary": "NIOHTTP1 HTTPDecoder accepts unbounded HTTP/1 header blocks, enabling remote DoS",
+    "severity": "medium",
+    "state": "published",
+    "published_at": "2026-05-21T08:15:35Z",
+    "updated_at": "2026-05-21T08:15:35Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-nio"
+      },
+      "vulnerable_version_range": "<2.100.0",
+      "patched_versions": "2.100.0"
+     }
+    ]
+   },
+   {
+    "ghsa_id": "GHSA-cq87-8r7h-962v",
+    "cve_id": "CVE-2026-28970",
+    "html_url": "https://github.com/apple/swift-nio/security/advisories/GHSA-cq87-8r7h-962v",
+    "summary": "CRLF Injection in outbound HTTP request URI via NIOHTTPRequestHeadersValidator",
+    "severity": "medium",
+    "state": "published",
+    "published_at": "2026-05-21T08:15:05Z",
+    "updated_at": "2026-05-21T08:15:05Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-nio"
+      },
+      "vulnerable_version_range": "<2.100.0",
+      "patched_versions": "2.100.0"
+     }
+    ]
+   },
+   {
+    "ghsa_id": "GHSA-7fj7-39wj-c64f",
+    "cve_id": "CVE-2022-3215",
+    "html_url": "https://github.com/apple/swift-nio/security/advisories/GHSA-7fj7-39wj-c64f",
+    "summary": "Improper Neutralization of CRLF Sequences in HTTP Headers ('HTTP Response Splitting') in swift-nio",
+    "severity": "medium",
+    "state": "published",
+    "published_at": "2022-09-27T12:24:20Z",
+    "updated_at": "2022-09-28T09:57:41Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-nio"
+      },
+      "vulnerable_version_range": "<2.41.2",
+      "patched_versions": "2.42.0, 2.39.1, 2.29.1"
+     }
+    ]
+   },
+   {
+    "ghsa_id": "GHSA-mgc4-wqv7-4pxm",
+    "cve_id": "CVE-2019-15605",
+    "html_url": "https://github.com/apple/swift-nio/security/advisories/GHSA-mgc4-wqv7-4pxm",
+    "summary": "HTTP request smuggling using malformed Transfer-Encoding header",
+    "severity": "critical",
+    "state": "published",
+    "published_at": "2020-02-17T14:28:51Z",
+    "updated_at": "2020-02-17T14:28:51Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift package manager",
+       "name": "swift-nio"
+      },
+      "vulnerable_version_range": "1.0.0-1.14.1, 2.0.0-2.13.0",
+      "patched_versions": "1.14.2, 2.13.1, 2.14.0"
+     }
+    ]
+   }
+  ],
+  "compare": {
+   "2.100.0...2.101.3": {
+    "status": "ahead"
+   },
+   "2.42.0...2.101.3": {
+    "status": "ahead"
+   },
+   "1.14.2...2.101.3": {
+    "status": "diverged"
+   },
+   "2.13.1...2.101.3": {
+    "status": "diverged"
+   },
+   "2.14.0...2.101.3": {
+    "status": "ahead"
+   },
+   "2.100.0...2.106.1": {
+    "status": "ahead"
+   },
+   "2.42.0...2.106.1": {
+    "status": "ahead"
+   },
+   "1.14.2...2.106.1": {
+    "status": "diverged"
+   },
+   "2.13.1...2.106.1": {
+    "status": "diverged"
+   },
+   "2.14.0...2.106.1": {
+    "status": "ahead"
+   },
+   "2.101.0...2.106.1": {
+    "status": "ahead"
+   }
+  },
+  "tags": [
+   {
+    "ref": "refs/tags/1.14.2"
+   },
+   {
+    "ref": "refs/tags/2.100.0"
+   },
+   {
+    "ref": "refs/tags/2.101.0"
+   },
+   {
+    "ref": "refs/tags/2.101.3"
+   },
+   {
+    "ref": "refs/tags/2.106.1"
+   },
+   {
+    "ref": "refs/tags/2.13.1"
+   },
+   {
+    "ref": "refs/tags/2.14.0"
+   },
+   {
+    "ref": "refs/tags/2.42.0"
+   }
+  ]
+ },
+ "apple/swift-nio-ssl": {
+  "advisories": [
+   {
+    "ghsa_id": "GHSA-xfxg-9975-pc2j",
+    "cve_id": "CVE-2026-43820",
+    "html_url": "https://github.com/apple/swift-nio-ssl/security/advisories/GHSA-xfxg-9975-pc2j",
+    "summary": "Accessing bytes of non-string SAN can lead to out-of-bounds memory read",
+    "severity": "critical",
+    "state": "published",
+    "published_at": "2026-07-15T12:09:17Z",
+    "updated_at": "2026-07-15T12:09:18Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift",
+       "name": "swift-nio-ssl"
+      },
+      "vulnerable_version_range": ">= 2.18.0, <= 2.37.1",
+      "patched_versions": "2.37.2"
+     }
+    ]
+   },
+   {
+    "ghsa_id": "GHSA-9556-94c5-c3j8",
+    "cve_id": "CVE-2019-8849",
+    "html_url": "https://github.com/apple/swift-nio-ssl/security/advisories/GHSA-9556-94c5-c3j8",
+    "summary": "Executable Stack",
+    "severity": "medium",
+    "state": "published",
+    "published_at": "2019-11-25T09:26:15Z",
+    "updated_at": "2019-11-25T09:26:15Z",
+    "withdrawn_at": null,
+    "vulnerabilities": [
+     {
+      "package": {
+       "ecosystem": "swift package manager",
+       "name": "swift-nio-ssl"
+      },
+      "vulnerable_version_range": "2.0.0<=2.4.0",
+      "patched_versions": "2.4.1"
+     }
+    ]
+   }
+  ]
+ },
+ "apple/swift-nio-transport-services": {
+  "advisories": []
+ },
+ "apple/swift-numerics": {
+  "advisories": []
+ },
+ "modelcontextprotocol/swift-sdk": {
+  "advisories": []
+ },
+ "apple/swift-service-context": {
+  "advisories": []
+ },
+ "swift-server/swift-service-lifecycle": {
+  "advisories": []
+ },
+ "apple/swift-system": {
+  "advisories": []
+ },
+ "valkey-io/valkey-swift": {
+  "advisories": []
+ }
+}

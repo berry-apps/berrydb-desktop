@@ -49,6 +49,15 @@ struct LibSQLLostConnectionTests {
         #expect(sent.last?.turn == 1)
     }
 
+    @Test("A statement with a null character is not sent")
+    func nullCharacterIsRefused() async throws {
+        let server = try server(losing: "never")
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        await #expect(throws: DriverError.self) { try await run("DELETE FROM berry\u{0} WHERE id = 1", on: connection) }
+        #expect(requests("berry", server).isEmpty)
+    }
+
     @Test("Stop ends the second request")
     func stopDuringTheSecondRequest() async throws {
         let server = try LoopbackHTTPStub { request in

@@ -552,6 +552,9 @@ public struct RestoreDumpSheet: View {
             } catch {
                 await MainActor.run {
                     statusMessage = Self.failureMessage(error)
+                    if case ExternalToolError.tunnelRefused(_, _, let output) = error, !output.isEmpty {
+                        restoreLog = RestoreLog.truncated(output, maxLines: Self.maxLogLines)
+                    }
                     isRestoring = false
                 }
             }
@@ -600,6 +603,13 @@ public struct RestoreDumpSheet: View {
     nonisolated static func failureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle) -> String {
         if let error = error as? ClientPasswordFileError {
             return ImportSQLSheet.passwordFileFailureMessage(error, bundle: bundle)
+        }
+        if case ExternalToolError.tunnelRefused(let name, let isBundled, _) = error {
+            let wayOut = String(
+                localized: "A dump in plain SQL can be restored through this tunnel, because BerryDB runs it itself.",
+                bundle: bundle
+            )
+            return ImportSQLSheet.tunnelRefusal(tool: name, isBundled: isBundled, wayOut: wayOut, bundle: bundle)
         }
         return ImportSQLSheet.scriptFailureMessage(error, bundle: bundle)
     }

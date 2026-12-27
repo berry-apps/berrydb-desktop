@@ -48,6 +48,22 @@ struct AskpassTests {
         #expect(Askpass.PresentedKey(report: report) == nil)
     }
 
+    /// The questions of `ControlMaster ask`, from mux.c of OpenSSH 10.6p1. Only
+    /// a local forward is for the app to decide, and only when it said so.
+    @Test(arguments: [
+        "Allow shared connection to bastion? ", "Terminate shared connection to bastion? ",
+        "Open dynamic forward 127.0.0.1:1080 -> * on bastion?",
+        "Open remote forward LOCALHOST:1 -> 10.0.0.1:22 on bastion?", "Allow forward to path /tmp/s",
+        "Allow forward to [10.0.0.1]:22? ", "Disable further multiplexing on shared connection to bastion? ",
+        "Allow multiplex proxy connection?",
+    ])
+    func whatAControlSocketOffersIsRefused(prompt: String) {
+        #expect(Askpass.reply(to: prompt, hosts: [], asksAppAboutForwards: true).reply == .refuse)
+        let forward = "Open local forward ./f1:-2 -> 10.0.0.1:5432 on bastion?"
+        #expect(Askpass.reply(to: forward, hosts: [], asksAppAboutForwards: true).reply == .askApp)
+        #expect(Askpass.reply(to: forward, hosts: []).reply == .refuse)
+    }
+
     /// ssh asks again, without naming the host, when the answer is neither
     /// yes, no nor the fingerprint of the key it holds; observed with
     /// OpenSSH 10.6p1 asking the same question until it got one of them.

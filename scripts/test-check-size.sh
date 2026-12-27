@@ -11,7 +11,8 @@
 # packaged bundle catches it. The later cases cover the checks every Mach-O
 # in the bundle is held to, which check-size.sh runs through
 # check-bundle-linkage.sh: where its libraries load from, no weak import in
-# code built from C sources, and the exact file list of Contents/Frameworks.
+# code built from C sources, and the exact file lists of Contents/Frameworks and
+# Contents/Helpers.
 set -eu
 
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/check-size.sh"
@@ -155,7 +156,7 @@ build_template() {
     # lines of make_app.sh write them into the bundle, and the two FreeTDS
     # texts check-size.sh requires into Contents/Resources.
     for path in THIRD-PARTY-NOTICES.md deploy/third-party deploy/third-party-notices deploy/upstreams.json \
-        scripts/third-party/generate-notices.py deploy/freetds-version.txt deploy/postgresql-version.txt \
+        scripts/third-party/generate-notices.py deploy/freetds-version.txt deploy/freetds-routing.patch deploy/postgresql-version.txt \
         Packages/BerryStore/Sources/CSQLiteVec/LICENSE Packages/BerryTunnel/Sources/CBcryptPBKDF/README.md \
         Packages/BerryUI/Sources/Resources/mermaid-version.txt; do
         mkdir -p "$(dirname "$root/$path")"
@@ -698,6 +699,19 @@ run_check "$ROOT"
 expect_gate "fails when a symbolic link in Helpers names a binary linking Homebrew" \
     "Contents/Helpers/brew-tool links $HOMEBREW_SYBDB"
 
+#     Any other file there fails by its name alone, whatever it links.
+expect_gate "refuses a symbolic link in Helpers that make_app.sh does not create" \
+    "unexpected in Contents/Helpers: brew-tool"
+ROOT="$(make_repo)"
+build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/added-tool"
+run_check "$ROOT"
+expect_gate "refuses a program in Helpers that make_app.sh does not put there" \
+    "unexpected in Contents/Helpers: added-tool"
+ROOT="$(make_repo)"
+rm "$ROOT/dist/BerryDB.app/Contents/Helpers/psql"
+run_check "$ROOT"
+expect_gate "names a program missing from Helpers" "missing from Contents/Helpers: psql"
+
 # 22. The OpenSSL, LZ4 and Zstd file names follow the major release pinned
 #     in deploy/, and a missing pin fails rather than expecting a nameless
 #     file.
@@ -741,173 +755,22 @@ run_linkage "$ROOT"
 expect_gate "check-bundle-linkage.sh fails on its own" \
     "unexpected in Contents/Frameworks: libother.dylib"
 
-# 24. --pull-request, which CI passes, only warns when an embedded OpenSSL,
-#     LZ4 or Zstd is another major release than its pin: the runner's
-#     Homebrew decides that, not the pull request. Without the flag, as for a
-#     release, the same bundle fails. Everything else still fails.
-run_linkage_pr() {
-    set +e
-    OUT="$(cd "$1" && GITHUB_ACTIONS= sh "$LINKAGE" --pull-request dist/BerryDB.app 2>&1)"
-    CODE=$?
-    set -e
-}
-# expect_warning <name> <text the warning must contain>: the last run
-# passed, printed the warning and carries the text.
-expect_warning() {
-    if [ "$CODE" -ne 0 ]; then
-        fail "$1" "exit=$CODE out: $OUT"
-    else
-        case "$OUT" in
-            *"WARNING: an embedded OpenSSL, LZ4 or Zstd"*"$2"*) pass "$1" ;;
-            *) fail "$1" "exit=0 but the output has no warning containing '$2': $OUT" ;;
-        esac
-    fi
-}
-# A bundle as a Homebrew update to OpenSSL 5 leaves it, with the pin still
-# at 4: libssl.5 and libcrypto.5, each named for itself, libssl linking
-# libcrypto through @rpath.
-# $1=fixture root
-openssl_moved_to_5() {
-    fw="$1/dist/BerryDB.app/Contents/Frameworks"
-    rm "$fw/libssl.4.dylib" "$fw/libcrypto.4.dylib"
-    build_libcrypto "$fw/libcrypto.5.dylib"
-    clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name "@rpath/libssl.5.dylib" \
-        -current_version 5.0.0 -compatibility_version 5.0.0 -o "$fw/libssl.5.dylib" "$TMP/ssl.c" \
-        "$fw/libcrypto.5.dylib"
-}
-
+# 24. An embedded OpenSSL of another major release than its pin fails:
+#     libssl.5 and libcrypto.5, each named for itself, libssl linking
+#     libcrypto through @rpath.
 ROOT="$(make_repo)"
-run_linkage_pr "$ROOT"
-if [ "$CODE" -eq 0 ]; then
-    case "$OUT" in
-        *WARNING*|*warning*) fail "--pull-request passes the App Store bundle without a warning" "$OUT" ;;
-        *"OK: library paths, weak imports and Contents/Frameworks") pass "--pull-request passes the App Store bundle without a warning" ;;
-        *) fail "--pull-request passes the App Store bundle without a warning" "$OUT" ;;
-    esac
-else
-    fail "--pull-request passes the App Store bundle without a warning" "exit=$CODE out: $OUT"
-fi
-
-ROOT="$(make_sparkle_repo)"
-run_linkage_pr "$ROOT"
-[ "$CODE" -eq 0 ] \
-    && pass "--pull-request passes the Developer ID bundle" \
-    || fail "--pull-request passes the Developer ID bundle" "exit=$CODE out: $OUT"
-
-ROOT="$(make_repo)"
-openssl_moved_to_5 "$ROOT"
-run_linkage_pr "$ROOT"
-expect_warning "--pull-request only warns when Homebrew moves OpenSSL to another major release" \
-    "Contents/Frameworks holds libssl.5.dylib, but deploy/openssl-version.txt pins major release 4 (libssl.4.dylib)"
-expect_warning "the warning names libcrypto too" \
-    "Contents/Frameworks holds libcrypto.5.dylib, but deploy/openssl-version.txt pins major release 4 (libcrypto.4.dylib)"
-case "$OUT" in
-    *"apart from the major releases warned about above"*) pass "the OK line under a warning does not claim the names match" ;;
-    *) fail "the OK line under a warning does not claim the names match" "$OUT" ;;
-esac
-case "$OUT" in
-    *"::warning"*) fail "the GitHub annotation is printed only on GitHub Actions" "$OUT" ;;
-    *) pass "the GitHub annotation is printed only on GitHub Actions" ;;
-esac
-set +e
-OUT="$(cd "$ROOT" && GITHUB_ACTIONS=true sh "$LINKAGE" --pull-request dist/BerryDB.app 2>&1)"
-CODE=$?
-set -e
-case "$CODE:$OUT" in
-    "0:"*"::warning title=Embedded library major release::"*) pass "--pull-request annotates the warning on GitHub Actions" ;;
-    *) fail "--pull-request annotates the warning on GitHub Actions" "exit=$CODE out: $OUT" ;;
-esac
+fw="$ROOT/dist/BerryDB.app/Contents/Frameworks"
+rm "$fw/libssl.4.dylib" "$fw/libcrypto.4.dylib"
+build_libcrypto "$fw/libcrypto.5.dylib"
+clang -dynamiclib -mmacosx-version-min="$MINOS" -install_name "@rpath/libssl.5.dylib" \
+    -current_version 5.0.0 -compatibility_version 5.0.0 -o "$fw/libssl.5.dylib" "$TMP/ssl.c" \
+    "$fw/libcrypto.5.dylib"
 run_linkage "$ROOT"
-expect_gate "without --pull-request the same OpenSSL move fails" \
+expect_gate "check-bundle-linkage.sh fails on another OpenSSL major release" \
     "missing from Contents/Frameworks: libssl.4.dylib"
 run_check "$ROOT"
-expect_gate "check-size.sh fails on the same OpenSSL move" \
+expect_gate "check-size.sh fails on another OpenSSL major release" \
     "unexpected in Contents/Frameworks: libssl.5.dylib"
-
-ROOT="$(make_repo)"
-APPC="$ROOT/dist/BerryDB.app/Contents"
-rm "$APPC/Frameworks/libzstd.1.dylib"
-build_release_dylib "$APPC/Frameworks/libzstd.2.dylib" 2.0.0
-run_linkage_pr "$ROOT"
-expect_warning "--pull-request only warns when Homebrew moves Zstd to another major release" \
-    "Contents/Frameworks holds libzstd.2.dylib, but deploy/zstd-version.txt pins major release 1 (libzstd.1.dylib)"
-run_linkage "$ROOT"
-expect_gate "without --pull-request the same Zstd move fails" \
-    "unexpected in Contents/Frameworks: libzstd.2.dylib"
-
-ROOT="$(make_repo)"
-echo 5.0.0 > "$ROOT/deploy/openssl-version.txt"
-run_linkage_pr "$ROOT"
-expect_warning "--pull-request only warns when the OpenSSL pin moves ahead of the runner" \
-    "Contents/Frameworks holds libssl.4.dylib, but deploy/openssl-version.txt pins major release 5 (libssl.5.dylib)"
-
-# What the code and the build scripts decide still fails with the flag.
-ROOT="$(make_repo)"
-cp "$TMP/libs/libother.dylib" "$ROOT/dist/BerryDB.app/Contents/Frameworks/libother.dylib"
-run_linkage_pr "$ROOT"
-expect_gate "--pull-request still fails on an unexpected dylib" \
-    "unexpected in Contents/Frameworks: libother.dylib"
-
-ROOT="$(make_repo)"
-rm "$ROOT/dist/BerryDB.app/Contents/Frameworks/libzstd.1.dylib"
-run_linkage_pr "$ROOT"
-expect_gate "--pull-request still fails when a library is not embedded at all" \
-    "missing from Contents/Frameworks: libzstd.1.dylib"
-
-ROOT="$(make_repo)"
-cp "$TMP/libs/libssl.4.dylib" "$ROOT/dist/BerryDB.app/Contents/Frameworks/libssl.3.dylib"
-run_linkage_pr "$ROOT"
-expect_gate "--pull-request still fails on two OpenSSL majors side by side" \
-    "unexpected in Contents/Frameworks: libssl.3.dylib"
-
-ROOT="$(make_repo)"
-openssl_moved_to_5 "$ROOT"
-cp "$TMP/libs/libssl.4.dylib" "$ROOT/dist/BerryDB.app/Contents/Frameworks/libssl.6.dylib"
-run_linkage_pr "$ROOT"
-expect_gate "--pull-request still fails on two OpenSSL majors when neither is the pin" \
-    "missing from Contents/Frameworks: libssl.4.dylib"
-
-ROOT="$(make_repo)"
-build_exe "$ROOT/dist/BerryDB.app/Contents/Helpers/berrydb-mcp" "$TMP/libs/homebrew-libsybdb.5.dylib" \
-    -Wl,-rpath,@executable_path/../Frameworks
-run_linkage_pr "$ROOT"
-expect_gate "--pull-request still fails on a Homebrew load path" \
-    "Contents/Helpers/berrydb-mcp links $HOMEBREW_SYBDB"
-
-ROOT="$(make_repo)"
-build_dylib "$ROOT/dist/BerryDB.app/Contents/Frameworks/libpq.5.dylib" "@rpath/libother.dylib"
-run_linkage_pr "$ROOT"
-expect_gate "--pull-request still fails on a wrong install name" \
-    "Contents/Frameworks/libpq.5.dylib has install name @rpath/libother.dylib, not @rpath/libpq.5.dylib"
-
-ROOT="$(make_repo)"
-APPC="$ROOT/dist/BerryDB.app/Contents"
-build_weak_import "$APPC/Helpers/pg_restore" "$APPC/Frameworks/libpq.5.dylib" \
-    -Wl,-rpath,@executable_path/../Frameworks
-run_linkage_pr "$ROOT"
-expect_gate "--pull-request still fails on a weak import" \
-    "Contents/Helpers/pg_restore weak-imports _getpid"
-
-ROOT="$(make_repo)"
-rm "$ROOT/deploy/zstd-version.txt"
-run_linkage_pr "$ROOT"
-expect_gate "--pull-request still fails when a pin is missing" \
-    "deploy/zstd-version.txt is missing or names no major release"
-
-ROOT="$(make_repo)"
-openssl_moved_to_5 "$ROOT"
-cp "$TMP/libs/libother.dylib" "$ROOT/dist/BerryDB.app/Contents/Frameworks/libother.dylib"
-run_linkage_pr "$ROOT"
-expect_gate "--pull-request fails on a hard failure beside a warning" \
-    "unexpected in Contents/Frameworks: libother.dylib"
-case "$OUT" in
-    *"Contents/Frameworks holds libssl.5.dylib"*) pass "--pull-request still prints the warning beside a hard failure" ;;
-    *) fail "--pull-request still prints the warning beside a hard failure" "$OUT" ;;
-esac
-case "$OUT" in
-    *"OK: "*) fail "no OK line beside a hard failure" "$OUT" ;;
-    *) pass "no OK line beside a hard failure" ;;
-esac
 
 ROOT="$(make_repo)"
 set +e

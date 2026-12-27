@@ -97,10 +97,16 @@ PY
   echo "$TMP/variants/$1.json"
 }
 
-# make_repo <dir> — a git repository with the real script and the committed
-# Package.resolved.
+# make_repo <dir> — a git repository with the real script, the committed
+# Package.resolved, the repository's deploy/upstreams.json and a stub of
+# scripts/check-package-artifacts.sh, which has its own tests.
 make_repo() {
-  mkdir -p "$1/scripts"
+  mkdir -p "$1/scripts" "$1/deploy"
+  cp "$ROOT/deploy/upstreams.json" "$1/deploy/"
+  cat > "$1/scripts/check-package-artifacts.sh" <<'STUB'
+echo "check-package-artifacts $*" >> "$CALLS"
+[ -z "${FAKE_ARTIFACTS_FAIL:-}" ] || { echo "fixture: an unlisted binary" >&2; exit 1; }
+STUB
   cp "$SCRIPT" "$1/scripts/check-resolved-pins.sh"
   cp "$COMMITTED" "$1/Package.resolved"
   : > "$1/calls.log"
@@ -213,6 +219,11 @@ expect_ok "passes when Swift 6.1 adds the trait-gated async-http-client"
 [[ "$OUT" == *"allowed: async-http-client added by Swift version 6.1.2"* ]] \
   && pass "names the trait-gated pin it allowed" || fail "names the trait-gated pin it allowed" "$OUT"
 
+D="$TMP/ahc-elsewhere"; make_repo "$D"
+run "$D" FAKE_SWIFT_VERSION=6.1.2 \
+  FAKE_RESOLVED="$(variant ahcelsewhere 'd["pins"].append(added("async-http-client", "https://github.com/someone-else/async-http-client.git"))')" --
+expect_refused "fails when Swift 6.1 adds a listed package from another address" "added from another address than https://github.com/swift-server/async-http-client.git"
+
 D="$TMP/ahc-62"; make_repo "$D"
 run "$D" FAKE_SWIFT_VERSION=6.2 FAKE_RESOLVED="$AHC" --
 expect_refused "fails when Swift 6.2 adds async-http-client" "async-http-client added"
@@ -252,6 +263,18 @@ run "$D" FAKE_RESOLVE_FAILS=1 --
 expect_refused "fails when swift package resolve fails" "swift package resolve failed"
 
 # --- Usage.
+# --- What the resolved packages bring.
+D="$TMP/artifacts"; make_repo "$D"
+run "$D" BERRYDB_APP_STORE=1 FAKE_RESOLVED="$NO_SPARKLE" -- --scratch-path .build-app-store --allow-removed sparkle
+grep -qxF "check-package-artifacts --scratch-path .build-app-store" "$D/calls.log" \
+  && pass "checks the packages in the scratch path it resolved" \
+  || fail "checks the packages in the scratch path it resolved" "$(cat "$D/calls.log")"
+
+D="$TMP/artifacts-fail"; make_repo "$D"
+run "$D" FAKE_ARTIFACTS_FAIL=1 FAKE_SWIFT_VERSION=6.1.2 FAKE_RESOLVED="$OLD" --
+expect_refused "fails when a resolved package brings something unlisted" "an unlisted binary"
+expect_file "puts the file back after that failure" "$D" "$COMMITTED"
+
 D="$TMP/usage"; make_repo "$D"
 for args in "--frobnicate" "--scratch-path" "--allow-removed"; do
   run "$D" -- $args

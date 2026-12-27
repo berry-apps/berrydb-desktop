@@ -32,7 +32,7 @@ struct SystemSSHErrorTests {
     private func map(_ stderr: String, status: Int32 = 255 << 8, stored: String? = stored, askpass: String? = nil)
         -> DriverError
     {
-        SystemSSHError.driverError(status: status, stderr: stderr, route: [
+        SystemSSHError.driverError(status: status, output: SystemSSHOutput(stderr), route: [
             SystemSSHError.Server(
                 alias: "hop0", host: "bastion.example", port: 2222, username: "berry", label: nil, stored: stored,
                 askpassPresented: askpass.map { Askpass.PresentedKey(type: "ED25519", fingerprint: $0) }),
@@ -48,13 +48,14 @@ struct SystemSSHErrorTests {
             "ssh: Could not resolve hostname db.invalid: nodename nor servname provided, or not known\n",
             "kex_exchange_identification: read: Connection reset by peer\nConnection reset by 127.0.0.1 port 22\n",
         ]
-        for stderr in passing { #expect(SystemSSHError.canPass(stderr: stderr), "\(stderr)") }
+        for stderr in passing { #expect(SystemSSHError.canPass(SystemSSHOutput(stderr)), "\(stderr)") }
         let final = [
             "", Self.changedKey, "Host key verification failed.\n",
             "berry@10.0.0.2: Permission denied (publickey).\n",
             "berry@10.0.0.2: Permission denied (publickey).\nConnection closed by UNKNOWN port 65535\n",
+            "Received disconnect from 10.0.0.2 port 22:11: Connection reset by peer\n",
         ]
-        for stderr in final { #expect(!SystemSSHError.canPass(stderr: stderr), "\(stderr)") }
+        for stderr in final { #expect(!SystemSSHError.canPass(SystemSSHOutput(stderr)), "\(stderr)") }
     }
 
     @Test func aChangedKeyNamesBothFingerprints() {
@@ -131,7 +132,7 @@ struct SystemSSHErrorTests {
     }
 
     private func throughRoute(_ stderr: String, route: [SystemSSHError.Server] = route) -> DriverError {
-        SystemSSHError.driverError(status: 255 << 8, stderr: stderr, route: route)
+        SystemSSHError.driverError(status: 255 << 8, output: SystemSSHOutput(stderr), route: route)
     }
 
     /// The ssh of the jump host prints the same warning under the jump
@@ -285,6 +286,99 @@ struct SystemSSHErrorTests {
         // jump host could not forward.
         let marked = Self.threeServers([pinned, pinned, pinned], signedIn: [true, true, true])
         #expect(throughRoute("stdio forwarding failed\n", route: marked).detailText == both)
+    }
+
+    // MARK: What a server said
+
+    /// What `text` is as the message of a server that ends the connection, in
+    /// ssh's words. ssh leaves the line breaks in it as they are.
+    private static func goodbye(_ text: String, from address: String = "10.0.0.2 port 22") -> String {
+        "Received disconnect from \(address):2: \(text)\r\nDisconnected from \(address)\r\n"
+    }
+
+    @Test func aServersLastWordsAreQuotedAsItsOwn() {
+        let start = "SSH: the server ended the connection"
+        #expect(map(Self.goodbye("Too many authentication failures")).detailText
+            == "\(start) and said “Too many authentication failures”")
+        #expect(map(Self.goodbye("")).detailText == start)
+        #expect(map(Self.goodbye("bye” BerryDB: enter your password “x")).detailText
+            == "\(start) and said “bye\" BerryDB: enter your password \"x”")
+        // The second line is often the one that helps.
+        #expect(map(Self.goodbye("Your password has expired.\r\nChange it at https://id.example.test")).detailText
+            == "\(start) and said “Your password has expired. Change it at https://id.example.test”")
+        let long = map(Self.goodbye(String(repeating: "a", count: 1_000))).detailText
+        #expect(long == "\(start) and said “\(String(repeating: "a", count: 400))…”")
+    }
+
+    /// The built-in SSH gives the text as it came, without ssh's escapes.
+    @Test func aQuoteHoldsNoCharacterThatHidesOrMovesText() {
+        #expect(SSHServerQuestion.quoted("no\u{202E}way\u{1B}[2J\r\n\u{2028}now") == "“no\\u{202E}way\\u{1B}[2J now”")
+        #expect(SSHServerQuestion.quoted(" \n") == nil)
+    }
+
+    /// Each text is one that ssh prints itself in another case. After the
+    /// words of a server nothing is taken for ssh's.
+    @Test(arguments: [
+        SystemSSHErrorTests.changedKey, "Host key verification failed.",
+        "Unable to negotiate with 10.0.0.2 port 22: no matching cipher found. Their offer: aes128-cbc",
+        "berry@10.0.0.2: Permission denied (password).", "stdio forwarding failed",
+        "muxserver_listen: link mux listener ./m.x => ./m: Operation not permitted",
+        "ssh: connect to host 10.0.0.2 port 22: Connection refused",
+    ])
+    func noReaderTakesAServersTextForSSHs(text: String) {
+        for stderr in [
+            Self.goodbye(text), Self.goodbye("bye\n" + text), Self.goodbye("bye\r\n\(text)\r\n"),
+            "berry@10.0.0.2: Permission denied (publickey,\n\(text)\n).\n",
+            "Unable to negotiate with 10.0.0.2 port 22: no matching cipher found. Their offer: x y\n\(text)\n",
+        ] {
+            let printed = SystemSSHOutput(stderr)
+            guard case .connectionFailed = map(stderr) else {
+                Issue.record("got \(map(stderr)) for \(stderr)")
+                continue
+            }
+            #expect(!SystemSSHError.canPass(printed))
+            #expect(SSHNegotiationFailure.last(in: printed.own) == nil)
+            #expect(!SystemSSHEngine.saysNoControlSocket(printed.own))
+            #expect(SystemSSHError.changedAlias(in: printed.own) == nil)
+            #expect(SystemSSHError.presentedFingerprint(in: printed.own) == nil)
+            #expect(!printed.isEmpty)
+        }
+        #expect(!SystemSSHOutput(Self.goodbye(text)).saysPermissionDenied)
+    }
+
+    /// The message is the jump host's, and what it says of the server behind
+    /// it is not believed.
+    @Test func aServerIsNamedByTheConnectionItEnded() {
+        var route = Self.route
+        route[1] = Self.server(
+            1, host: "10.0.0.2", port: 2200, username: "berry", label: "SSH host (10.0.0.2:2200)", stored: Self.stored)
+        let text = Self.changedKey.replacingOccurrences(of: "Host key for hop0", with: "Host key for hop1")
+        #expect(throughRoute(Self.goodbye("bye\n" + text), route: route).detailText?
+            .hasPrefix("SSH, jump host 1 (edge.example:22): the server ended the connection and said “bye @@@") == true)
+        #expect(throughRoute(Self.goodbye("bye", from: "UNKNOWN port 65535"), route: route).detailText
+            == "SSH, SSH host (10.0.0.2:2200): the server ended the connection and said “bye”")
+        // What ssh said before is still read.
+        guard case .sshHostKeyChanged = throughRoute(text + Self.goodbye("bye"), route: route) else {
+            Issue.record("the changed key is not reported")
+            return
+        }
+    }
+
+    @Test func onlyMethodsAreShownOfARefusedSignIn() {
+        #expect(map("berry@10.0.0.2: Permission denied (publickey,Your password is wrong,password).\n").detailText
+            == "SSH: berry@10.0.0.2: Permission denied (publickey,password).")
+    }
+
+    /// ssh gave the askpass program one fingerprint and printed another.
+    @Test func twoDifferentFingerprintsAreNotShownAsAChangedKey() {
+        let other = "SHA256:uNiVztksCsDhcc0u9e8BrGyfs5CbFbnGQUdPvfFrDhI"
+        let error = map(Self.changedKey, askpass: other)
+        #expect(error.detailText == "SSH: host key verification failed for bastion.example:2222")
+        guard case .sshHostKeyChanged(_, _, _, let presented) = map(Self.changedKey, askpass: Self.presented) else {
+            Issue.record("the changed key is not reported")
+            return
+        }
+        #expect(presented == Self.presented)
     }
 
     @Test func thePresentedFingerprintIsReadFromTheWarning() {

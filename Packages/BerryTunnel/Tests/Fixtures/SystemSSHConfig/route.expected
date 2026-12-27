@@ -16,5 +16,6 @@ forwardagent no
 loglevel ERROR
 exitonforwardfailure yes
 streamlocalbindunlink yes
-localforward [127.0.0.1]:40123 [fd00::5]:5432
+controlmaster ask
+controlpath ./m
 localforward ./f [fd00::5]:5432

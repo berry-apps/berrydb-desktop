@@ -59,6 +59,30 @@ struct MCPLiveReadMySQLLiveTests {
     @Test func aStatementPastTheProductionLimitIsEndedOnTheServer() async throws {
         try await LiveRead.statementPastTheProductionLimitIsEnded(.mysql)
     }
+
+    /// A server in the SQL mode ANSI_QUOTES runs a call whose name stands in
+    /// double quotes, and the policy does not let it get that far.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aQuotedCallThatTheServerTakesIsRefusedBeforeItIsSent(server: TestServer) async throws {
+        let connection = try await MySQLDriver().connect(ConnectionConfig(
+            driver: .mysql, name: "ansi-quotes", host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        ))
+        var failure: (any Error)?
+        do {
+            _ = try await LiveRead.drain(connection.execute("SET SESSION sql_mode = 'ANSI_QUOTES'"))
+            for sql in [#"SELECT "upper"('a')"#, #"SELECT "upper" /* c */ ('a')"#] {
+                #expect(try await LiveRead.drain(connection.execute(sql)) == [[.text("A")]], "\(sql)")
+                #expect(throws: MCPReadPolicyError.self, "\(sql)") {
+                    try MCPReadPolicy().validate(sql, dialect: .mysql)
+                }
+            }
+        } catch {
+            failure = error
+        }
+        await connection.close()
+        if let failure { throw failure }
+    }
 }
 
 private enum Engine: Sendable {

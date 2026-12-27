@@ -17,6 +17,17 @@ let appStore = Context.environment["BERRYDB_APP_STORE"] == "1"
 // reports "dev".
 let helperInfoPlist = Context.environment["BERRYDB_HELPER_INFO_PLIST"]
     ?? Context.packageDirectory + "/MCP/Info.plist"
+
+// Where FreeTDS is. The release, the App Store build and CI set
+// BERRYDB_NATIVE_LIBS to the prefix scripts/build-native-libs.sh builds from
+// the pinned sources; unset or empty, a build uses Homebrew's.
+let nativeLibs: String = Context.environment["BERRYDB_NATIVE_LIBS"] ?? ""
+let freetdsPrefixes: [String] = nativeLibs.isEmpty
+    ? ["/opt/homebrew/opt/freetds", "/usr/local/opt/freetds"] : [nativeLibs]
+let freetdsIncludes: [String] = freetdsPrefixes.map { "-I" + $0 + "/include" }
+let freetdsClangIncludes: [String] = freetdsIncludes.flatMap { ["-Xcc", $0] }
+let freetdsLibraries: [String] = freetdsPrefixes.map { "-L" + $0 + "/lib" }
+
 let appStoreSettings: [SwiftSetting] = appStore ? [.define("APP_STORE")] : []
 
 let package = Package(
@@ -47,7 +58,16 @@ let package = Package(
         // before the login is written
         // (https://github.com/vapor/mysql-nio/pull/140). Earlier releases
         // answer such a greeting with a plaintext login.
-        .package(url: "https://github.com/vapor/mysql-nio.git", from: "1.10.0"),
+        //
+        // From a fork in the project owner's account: vapor/mysql-nio 1.10.0
+        // plus one change written for this project, which
+        // THIRD-PARTY-NOTICES.md describes and which was reported to the
+        // upstream project. Switch back to vapor/mysql-nio once a release
+        // has the same.
+        .package(
+            url: "https://github.com/quangtaned/mysql-nio.git",
+            revision: "57697742d2a4e127791274bd1a25a51b5affc4bb"
+        ),
         // Redis/Valkey driver. RediStack (the original pick) is deprecated by
         // the Swift Server Workgroup in favor of this: https://forums.swift.org/t/deprecating-redistack-
         // transitioning-to-valkey-swift/86172. Valkey is the Linux Foundation's
@@ -59,7 +79,11 @@ let package = Package(
         .package(url: "https://github.com/valkey-io/valkey-swift.git", from: "1.0.0"),
         // Already in the graph through the database drivers; named here so
         // BerryDriverTestKit can run a TLS stub server for their tests.
-        .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
+        // Not 2.105.2 to 2.106.0: on macOS 27 they report the end of a TCP
+        // connection before what was still to be read, and the SSH tunnel
+        // relies on the other order (taken back by
+        // https://github.com/apple/swift-nio/pull/3824).
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.106.1"),
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.30.0"),
         // Already in the graph through the SSH transport; named here for two
         // products. `_CryptoExtras` has the ChaCha20 keystream that reads
@@ -76,14 +100,15 @@ let package = Package(
         // project owner's account: apple/swift-nio-ssh 0.15.5 plus fixes
         // written for this project, which THIRD-PARTY-NOTICES.md lists. The
         // tunnel needs them: without them a write made during a key exchange
-        // is lost, and a channel cannot send its EOF after the server's.
-        // 0.15.5 includes the fix for
+        // is lost, a channel cannot send its EOF after the server's, a server
+        // cannot ask for a one-time code, and RSA keys, keys in an agent and
+        // certificates cannot sign in. 0.15.5 includes the fix for
         // GHSA-998x-vgvp-xwpc, first released in 0.14.1
         // (https://github.com/apple/swift-nio-ssh/security/advisories/GHSA-998x-vgvp-xwpc).
         // Switch back to apple/swift-nio-ssh once a release fixes the same.
         .package(
             url: "https://github.com/quangtaned/swift-nio-ssh.git",
-            revision: "6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5"
+            revision: "b1ed3a86ef1cd3ad6d3ae8e3f9e100f6ccfba1be"
         ),
         // Sparkle auto-update — present in every ordinary build
         // (`swift build`/`swift test`/`swift run`), so `canImport(Sparkle)` in
@@ -94,17 +119,20 @@ let package = Package(
         // (BERRYDB_APP_STORE=1) leaves it out. See deploy/README.md.
         // It is appended after this list, conditionally.
         //
-        // The floor is 2.11.0 because an update is installed by the Sparkle
+        // The floor is 2.11.1 because an update is installed by the Sparkle
         // inside the copy already on the user's machine, not by the one in
         // the new release (the installer launcher takes the installer tool
-        // from its own bundle, SUInstallerLauncher.m in Sparkle 2.11.0), so
+        // from its own bundle, SUInstallerLauncher.m in Sparkle 2.11.1), so
         // every release has to carry the fixes the next update relies on.
         // 2.11.0 is the first stable release that fixes GHSA-rw5q-p75w-q253,
         // a sandboxed app directing the installer to launch a bundle
         // validated only against a key it supplies
         // (https://github.com/sparkle-project/Sparkle/security/advisories/GHSA-rw5q-p75w-q253),
         // and it includes the earlier fixes for GHSA-gmj2-gq3j-vqmj (2.9.5),
-        // GHSA-3x7w-j75x-ppq5 and GHSA-4v99-qgq9-6pxp (2.9.6). The direct
+        // GHSA-3x7w-j75x-ppq5 and GHSA-4v99-qgq9-6pxp (2.9.6). 2.11.1 adds
+        // the bounds checks for applying a delta
+        // (https://github.com/sparkle-project/Sparkle/pull/2984 and
+        // https://github.com/sparkle-project/Sparkle/pull/2987). The direct
         // download build is sandboxed and enables the installer launcher
         // service, the configuration GHSA-rw5q-p75w-q253 concerns.
         // Official Model Context Protocol Swift SDK. Pre-1.0 releases are
@@ -114,7 +142,7 @@ let package = Package(
             exact: "0.12.1"
         ),
     ] + (appStore ? [] : [
-        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.11.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.11.1"),
     ]),
     targets: [
         // MARK: Credential storage — Security.framework only, no UI dependencies
@@ -236,26 +264,17 @@ let package = Package(
         // candidates found in research are alpha-stage, evaluated and
         // rejected). Bridges to FreeTDS's DB-Library C API (`-lsybdb`), which
         // is LGPL and must stay dynamically linked (NOTICE requirement).
-        // Homebrew's freetds formula ships no pkg-config file, hence the explicit
-        // include/library search paths instead of `pkgConfig:`.
+        // FreeTDS installs no pkg-config file, hence the explicit include and
+        // library search paths (freetdsPrefixes above) instead of `pkgConfig:`.
         .systemLibrary(name: "CFreeTDS", path: "Packages/BerryDriverSQLServer/Sources/CFreeTDS"),
         .target(
             name: "BerryDriverSQLServer",
             dependencies: ["BerryDriverKit", "CFreeTDS"],
             path: "Packages/BerryDriverSQLServer/Sources/BerryDriverSQLServer",
-            cSettings: [.unsafeFlags([
-                "-I/opt/homebrew/opt/freetds/include",
-                "-I/usr/local/opt/freetds/include",
-            ])],
-            swiftSettings: [.unsafeFlags([
-                "-Xcc", "-I/opt/homebrew/opt/freetds/include",
-                "-Xcc", "-I/usr/local/opt/freetds/include",
-            ])],
+            cSettings: [.unsafeFlags(freetdsIncludes)],
+            swiftSettings: [.unsafeFlags(freetdsClangIncludes)],
             linkerSettings: [
-                .unsafeFlags([
-                    "-L/opt/homebrew/opt/freetds/lib",
-                    "-L/usr/local/opt/freetds/lib",
-                ]),
+                .unsafeFlags(freetdsLibraries),
                 .linkedLibrary("sybdb"),
             ]
         ),
@@ -487,7 +506,7 @@ let package = Package(
             // BerryLicense: the App Store build redeems purchases from launch.
             dependencies: [
                 "BerryUI", "BerryCore", "BerryDriverBootstrap", "BerryMCP", "BerryMCPRelay", "BerryStore",
-                "BerryAppGroup", "BerryLicense",
+                "BerryAppGroup", "BerryCredentials", "BerryLicense",
             ] + (appStore ? [] : [
                 // See the Sparkle dependency comment above.
                 .product(name: "Sparkle", package: "Sparkle"),
@@ -587,6 +606,7 @@ let package = Package(
             dependencies: [
                 "BerryDriverKit",
                 .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOEmbedded", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
@@ -645,19 +665,10 @@ let package = Package(
                 "TestBrokenPipeGuard", "BerryDriverSQLServer", "BerryDriverKit", "BerryDriverTestKit", "SQLServerProbe",
             ],
             path: "Packages/BerryDriverSQLServer/Tests",
-            cSettings: [.unsafeFlags([
-                "-I/opt/homebrew/opt/freetds/include",
-                "-I/usr/local/opt/freetds/include",
-            ])],
-            swiftSettings: [.unsafeFlags([
-                "-Xcc", "-I/opt/homebrew/opt/freetds/include",
-                "-Xcc", "-I/usr/local/opt/freetds/include",
-            ])],
+            cSettings: [.unsafeFlags(freetdsIncludes)],
+            swiftSettings: [.unsafeFlags(freetdsClangIncludes)],
             linkerSettings: [
-                .unsafeFlags([
-                    "-L/opt/homebrew/opt/freetds/lib",
-                    "-L/usr/local/opt/freetds/lib",
-                ]),
+                .unsafeFlags(freetdsLibraries),
                 .linkedLibrary("sybdb"),
             ]
         ),
@@ -774,7 +785,8 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryLicenseTests",
-            dependencies: ["TestBrokenPipeGuard", "BerryLicense"],
+            // BerryDriverTestKit: LoopbackHTTPStub, the servers of a redirect.
+            dependencies: ["TestBrokenPipeGuard", "BerryLicense", "BerryDriverTestKit"],
             path: "Packages/BerryLicense/Tests",
             // StoreKit configuration for trying purchases in Xcode. It is
             // not a test resource: `SKTestSession(contentsOf:)` aborts in
@@ -857,7 +869,7 @@ let package = Package(
                 "TestBrokenPipeGuard",
                 "BerryAI", "BerryCore", "BerryDriverKit", "BerryDriverSQLite",
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverSQLServer", "BerryDriverTestKit",
-                "BerryStore", "BerryGraph",
+                "BerryLicense", "BerryStore", "BerryGraph",
             ],
             path: "Packages/BerryAI/Tests"
         ),

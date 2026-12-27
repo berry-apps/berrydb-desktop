@@ -37,7 +37,10 @@ public struct MongoShellResult: Identifiable {
 public final class MongoShellTabState: Identifiable {
     public let id: UUID
     public var title: String
-    public var text: String
+    public var text: String {
+        didSet { textChanged() }
+    }
+    var proposalPlace = ProposalPlace()
     public private(set) var results: [MongoShellResult] = []
     public var selectedResultID: MongoShellResult.ID?
     public private(set) var isRunning = false
@@ -63,6 +66,7 @@ public final class MongoShellTabState: Identifiable {
         self.title = title
         self.text = text
         initialText = text
+        proposalPlace = ProposalPlace()
     }
 
     /// The text as a saved query or an artifact holds it, or as the tab was

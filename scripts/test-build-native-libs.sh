@@ -4,8 +4,8 @@
 # deploy/ pins fixture versions of the four libraries, with curl replaced by a
 # stub on PATH that serves small tarballs built here. Nothing reaches the
 # network and nothing is compiled: every case stops at the pins, the
-# arguments or --fetch, before the build. The stub appends its arguments to
-# calls.log.
+# arguments, the download or the patch, or because the fixture of OpenSSL has
+# no Configure. The stub appends its arguments to calls.log.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -55,6 +55,9 @@ make_sandbox() {
         printf '# fixture digest\n%s  %s\n' "$(sha_of "$TMP/good/$(tarball_of "$lib")")" "$(tarball_of "$lib")" \
             > "$dir/deploy/$lib-source.sha256"
     done
+    # Changes the one line of the fixture source.
+    printf '%s\n' '--- a/README' '+++ b/README' '@@ -1 +1 @@' '-fixture freetds source' '+changed' \
+        > "$dir/deploy/freetds-routing.patch"
     : > "$dir/calls.log"
 
     # curl: copies served/<last URL component> to the -o path, or fails as a
@@ -264,6 +267,76 @@ echo x > "$TMP/dotdot-tree/lz4-$(version_of lz4)/README"
 printf '%s  %s\n' "$(sha_of "$D/served/$t")" "$t" > "$D/deploy/lz4-source.sha256"
 run_script "$D" --fetch dist
 expect_refused "an archive with a .. component is refused" "$D" ".. component"
+
+# --- The prefix for the pins -------------------------------------------------
+# The compile itself is left to the pilot workflow and the release; here the
+# prefix of the pins exists already, as after a build.
+D="$TMP/ensure"; make_sandbox "$D"
+run_script "$D" --key
+KEY="$OUT"
+[[ "$CODE" -eq 0 && "$KEY" =~ ^[0-9a-f]{16}$ ]] && pass "--key prints one key" || fail "--key prints one key" "exit=$CODE out: $OUT"
+echo "# another comment" >> "$D/deploy/lz4-source.sha256"
+run_script "$D" --key
+[ "$OUT" = "$KEY" ] && pass "a comment beside a digest keeps the key" || fail "a comment beside a digest keeps the key" "$OUT"
+cp "$D/deploy/lz4-source.sha256" "$TMP/lz4-source.sha256"
+printf '%s  %s\n' "$(printf '0%.0s' $(seq 64))" "$(tarball_of lz4)" > "$D/deploy/lz4-source.sha256"
+run_script "$D" --key
+[ "$OUT" != "$KEY" ] && pass "another pinned digest changes the key" || fail "another pinned digest changes the key" "$OUT"
+cp "$TMP/lz4-source.sha256" "$D/deploy/lz4-source.sha256"
+cp "$D/deploy/freetds-routing.patch" "$TMP/freetds-routing.patch"
+echo "another line" >> "$D/deploy/freetds-routing.patch"
+run_script "$D" --key
+[ "$CODE" -eq 0 ] && [ "$OUT" != "$KEY" ] && pass "another patch changes the key" || fail "another patch changes the key" "exit=$CODE out: $OUT"
+rm "$D/deploy/freetds-routing.patch"
+run_script "$D" --key
+expect_refused "a missing patch is refused" "$D" "freetds-routing.patch is missing"
+cp "$TMP/freetds-routing.patch" "$D/deploy/freetds-routing.patch"
+
+BUILT="$(cd "$D" && pwd)/.build-native-libs/$KEY"
+mkdir -p "$BUILT/lib"
+echo lz4 > "$BUILT/lib/liblz4.9.11.1.dylib"
+ln -s liblz4.9.11.1.dylib "$BUILT/lib/liblz4.9.dylib"
+echo ssl > "$BUILT/lib/libssl.9.dylib"
+(cd "$BUILT/lib" && shasum -a 256 liblz4.9.11.1.dylib libssl.9.dylib) > "$BUILT/libraries.sha256"
+STDOUT="$(cd "$D" && PATH="$D/bin:$PATH" CALLS="$D/calls.log" sh scripts/build-native-libs.sh --ensure 2>/dev/null || true)"
+[ "$STDOUT" = "$BUILT" ] \
+    && pass "--ensure prints the built prefix alone on standard output" || fail "--ensure prints the built prefix alone on standard output" "$STDOUT"
+expect_nothing_downloaded "a prefix that matches its digests is used again" "$D"
+[ "$(readlink "$D/.build-native-libs/current")" = "$KEY" ] \
+    && pass "current points to the prefix" || fail "current points to the prefix" "$(ls -l "$D/.build-native-libs")"
+
+# A changed, an added and a missing library each start a new build, which the
+# failing download stops here.
+rebuilds() { # rebuilds <name>
+    : > "$D/calls.log"
+    EXTRA_ENV=(FAKE_CURL_FAIL=1 BERRYDB_NATIVE_JOBS=1)
+    run_script "$D" --ensure
+    if [ "$CODE" -ne 0 ] && [ "$(curl_calls "$D")" = 1 ] && [ ! -e "$BUILT" ]; then pass "$1"
+    else fail "$1" "exit=$CODE out: $OUT"; fi
+}
+if [ "$(uname -m)" = arm64 ]; then
+    cp -R "$BUILT" "$TMP/built"
+    echo changed >> "$BUILT/lib/libssl.9.dylib"
+    rebuilds "a changed library starts a new build"
+    cp -R "$TMP/built" "$BUILT"; echo extra > "$BUILT/lib/libextra.1.dylib"
+    rebuilds "a library the build did not list starts a new build"
+    cp -R "$TMP/built" "$BUILT"; rm "$BUILT/libraries.sha256"
+    rebuilds "a prefix whose build did not finish starts a new build"
+
+    # --- The patch ------------------------------------------------------------
+    D="$TMP/patch"; make_sandbox "$D"
+    run_script "$D" "$D/prefix"
+    expect_refused "a patch that applies lets the build go on" "$D" "openssl-configure.log"
+    # A source with another line there, and one that has the change already.
+    for lines in "-another source|+changed" "-before|+fixture freetds source"; do
+        printf '%s\n' '--- a/README' '+++ b/README' '@@ -1 +1 @@' "${lines%|*}" "${lines#*|}" \
+            > "$D/deploy/freetds-routing.patch"
+        run_script "$D" "$D/prefix"
+        expect_refused "a patch with '$lines' does not apply and fails the build" "$D" "freetds-patch.log"
+        [ ! -e "$D/prefix" ] && [[ "$OUT" != *openssl-configure* ]] && pass "nothing is compiled without the patch" \
+            || fail "nothing is compiled without the patch" "$OUT"
+    done
+fi
 
 echo
 if [ "$FAILURES" -eq 0 ]; then

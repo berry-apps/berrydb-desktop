@@ -54,7 +54,7 @@ expect_result() { # FAIL|ok description check-name mutation [test options]
     "$mutation"
     local out
     out="$(run_test "$@")"
-    if printf '%s\n' "$out" | grep -qxF "  $(printf '%-4s' "$want") $check"; then
+    if grep -qxF "  $(printf '%-4s' "$want") $check" <<<"$out"; then
         printf '  ok   %s\n' "$description"; PASS=$((PASS + 1))
     else
         printf '  FAIL %s\n       expected "%s" to report %s; output:\n' "$description" "$check" "$want"
@@ -69,6 +69,13 @@ expect_pass() { expect_result ok "$@"; }
 
 ORIGIN="no page, stylesheet or site script loads from another origin"
 ROOT="every page loads its assets from the site root"
+PAGES_FRESH="nginx makes browsers revalidate every page"
+ONE_SET="no nginx location replaces the server's headers"
+POLICY="nginx sends a Content-Security-Policy that allows only the site itself outside script-src"
+SCRIPT_SOURCES="the policy runs scripts from files of the site and the statistics host only"
+HTTPS_ONLY="nginx keeps browsers on HTTPS, for this host only"
+INLINE="no page or generated markup holds inline JavaScript"
+SCRIPTS="every site script is named after its content, loaded and complete"
 
 m_srcset_single()  { inject index.html "<img alt=\"\" srcset='https://evil.example/a.png 2x' />"; }
 m_svg_image()      { inject index.html '<svg><image href="https://evil.example/a.png" /></svg>'; }
@@ -83,10 +90,19 @@ m_new_page_nocss() { new_page terms.html '<p>Terms</p>' no; }
 m_relative_css()   { perl -pi -e 's{href="/public/css/}{href="public/css/}' "$SANDBOX/webapp/index.html"; }
 m_relative_js()    { perl -pi -e 's{src="/public/vendor/}{src="public/vendor/}' "$SANDBOX/webapp/index.html"; }
 m_missing_vendor() { find "$SANDBOX/webapp/public/vendor" -name '*.js' -print -quit | xargs rm -f; }
-m_nginx_no_expires(){ perl -0pi -e 's#(location / \{[^}]*?)\n\s*expires -1;#$1#s' "$SANDBOX/webapp/deploy/nginx.conf"; }
-m_nginx_page_header(){ perl -0pi -e 's#(location = /docs \{)#$1\n        add_header Cache-Control "no-cache";#' "$SANDBOX/webapp/deploy/nginx.conf"; }
-m_nginx_csp_remote(){ perl -pi -e "s{script-src 'self'}{script-src 'self' https://cdn.example}" "$SANDBOX/webapp/deploy/nginx.conf"; }
-m_nginx_no_csp()   { perl -ni -e 'print unless /Content-Security-Policy/' "$SANDBOX/webapp/deploy/nginx.conf"; }
+nginx_edit() { perl -0pi -e "$1" "$SANDBOX/webapp/deploy/nginx.conf"; }
+m_nginx_cached_page(){ nginx_edit 's#default "no-cache"#default "public, max-age=3600"#'; }
+m_nginx_no_transform(){ nginx_edit 's#default "no-cache"#default "no-cache, no-transform"#'; }
+m_nginx_page_header(){ nginx_edit 's#(location = /docs \{)#$1\n        add_header Cache-Control "no-cache";#'; }
+m_nginx_expires()  { nginx_edit 's#(access_log off;)#expires 30d;\n        $1#'; }
+m_nginx_csp_remote(){ nginx_edit "s{font-src 'self'}{font-src 'self' https://cdn.example}"; }
+m_nginx_csp_connect(){ nginx_edit "s{connect-src 'self'}{connect-src 'self' https://static.cloudflareinsights.com}"; }
+m_nginx_csp_script(){ nginx_edit "s{script-src 'self'}{script-src 'self' https://cdn.example}"; }
+m_nginx_no_csp()   { nginx_edit 's{\n *add_header Content-Security-Policy [^\n]*}{}'; }
+m_nginx_report_only(){ nginx_edit 's{add_header Content-Security-Policy }{add_header Content-Security-Policy-Report-Only }'; }
+m_nginx_inline()   { nginx_edit "s{script-src 'self'}{script-src 'self' 'unsafe-inline'}"; }
+m_nginx_no_hsts()  { nginx_edit 's{\n *add_header Strict-Transport-Security [^\n]*}{}'; }
+m_nginx_subdomains(){ nginx_edit 's{"max-age=(\d+)"}{"max-age=$1; includeSubDomains"}'; }
 m_unreadable_page(){ new_page 'terms of use.html' '<p>Terms</p>'; }
 m_new_page_class() { new_page terms.html '<p class="pt-[13px]">Terms</p>'; }
 # A browser decodes character references in an attribute value and escapes
@@ -108,13 +124,21 @@ m_deploy_fails_late(){ perl -pi -e 'print "exit 1\n" if /^# .* 3\. Deploy & Vali
 m_unused_image()   { cp "$SANDBOX/webapp/public/images/favicon.png" "$SANDBOX/webapp/public/images/forgotten.png"; }
 m_relative_img()   { perl -pi -e 's{src="/public/images/}{src="public/images/}' "$SANDBOX/webapp/index.html"; }
 m_relative_icon()  { perl -pi -e 's{(rel="icon"[^>]*href=")/public/}{$1public/}' "$SANDBOX/webapp/docs.html"; }
-m_relative_js_path(){ perl -pi -e "s{openLightbox\\('/public/}{openLightbox('public/}" "$SANDBOX/webapp/index.html"; }
+site_script() { find "$SANDBOX/webapp/public/js" -name "$1.*.js" | head -1; }
+m_relative_js_path(){ perl -pi -e "s{src: '/public/}{src: 'public/}" "$(site_script home)"; }
+m_inline_script()  { inject privacy.html '<script>document.title = "x";</script>'; }
+m_inline_handler() { inject docs.html '<button type="button" onclick="toggleTheme()">x</button>'; }
+m_generated_handler(){ perl -pi -e 's{data-click="openLightboxByIdx"}{onclick="openLightboxByIdx(0)"}' "$(site_script home)"; }
+m_javascript_url() { inject docs.html '<a href="javascript:toggleTheme()">x</a>'; }
+m_unbound_click()  { inject index.html '<button type="button" data-click="openNothing">x</button>'; }
+m_edited_script()  { printf '// edited\n' >> "$(site_script docs)"; }
+m_script_placeholder(){ printf '// {{BERRYDB_VERSION}}\n' >> "$(site_script docs)"; }
 
 echo "mutating copies of $WEBAPP"
 
 fresh_copy
 BASELINE="$(run_test)"
-if printf '%s\n' "$BASELINE" | grep -q '^  FAIL '; then
+if grep -q '^  FAIL ' <<<"$BASELINE"; then
     printf '  FAIL the unmodified copy passes every check\n'
     printf '%s\n' "$BASELINE" | sed 's/^/       | /'
     FAIL=$((FAIL + 1))
@@ -146,6 +170,13 @@ expect_fail "script loaded by a relative path"               "$ROOT" m_relative_
 expect_fail "image loaded by a relative path"                "$ROOT" m_relative_img
 expect_fail "icon linked by a relative path"                 "$ROOT" m_relative_icon
 expect_fail "image path in a script relative to the page"    "$ROOT" m_relative_js_path
+expect_fail "script inside a page"                           "$INLINE" m_inline_script
+expect_fail "on... attribute in a page"                      "$INLINE" m_inline_handler
+expect_fail "on... attribute in markup a script builds"      "$INLINE" m_generated_handler
+expect_fail "javascript: link"                               "$INLINE" m_javascript_url
+expect_fail "data-click without an action"                   "every data-click names an action the page's script has" m_unbound_click
+expect_fail "site script edited without renaming it"         "$SCRIPTS" m_edited_script
+expect_fail "placeholder in a site script"                   "$SCRIPTS" m_script_placeholder
 expect_fail "image that nothing on the site uses"             "every image under public/images is used by the site" m_unused_image
 expect_fail "vendored script missing" \
     "every recorded third-party file has its recorded sha256" m_missing_vendor
@@ -157,14 +188,18 @@ expect_pass "deploy without the vendored script rewrites nothing" \
     "a failed deploy.sh leaves webapp/ unchanged" m_missing_vendor
 expect_fail "deploy that fails after rewriting the pages" \
     "a failed deploy.sh leaves webapp/ unchanged" m_deploy_fails_late
-expect_fail "page served without revalidation" \
-    "nginx makes browsers revalidate every page" m_nginx_no_expires
-expect_fail "page location with its own add_header" \
-    "nginx makes browsers revalidate every page" m_nginx_page_header
-expect_fail "Content-Security-Policy allows another origin" \
-    "nginx sends a Content-Security-Policy that allows only the site itself" m_nginx_csp_remote
-expect_fail "Content-Security-Policy missing" \
-    "nginx sends a Content-Security-Policy that allows only the site itself" m_nginx_no_csp
+expect_fail "page kept by browsers without revalidation"     "$PAGES_FRESH" m_nginx_cached_page
+expect_fail "pages the proxy cannot add the statistics to"    "$PAGES_FRESH" m_nginx_no_transform
+expect_fail "page location with its own add_header"           "$ONE_SET" m_nginx_page_header
+expect_fail "asset location with its own expires"             "$ONE_SET" m_nginx_expires
+expect_fail "Content-Security-Policy allows another origin"   "$POLICY" m_nginx_csp_remote
+expect_fail "statistics host allowed for more than scripts"   "$POLICY" m_nginx_csp_connect
+expect_fail "scripts allowed from one more host"              "$SCRIPT_SOURCES" m_nginx_csp_script
+expect_fail "Content-Security-Policy missing"                 "$POLICY" m_nginx_no_csp
+expect_fail "Content-Security-Policy only reported"           "$POLICY" m_nginx_report_only
+expect_fail "Content-Security-Policy allows inline scripts"   "$SCRIPT_SOURCES" m_nginx_inline
+expect_fail "Strict-Transport-Security missing"               "$HTTPS_ONLY" m_nginx_no_hsts
+expect_fail "Strict-Transport-Security for other hosts too"   "$HTTPS_ONLY" m_nginx_subdomains
 if [ -d "$WEBAPP/deploy/node_modules" ]; then
     expect_fail "new page using a class the stylesheet lacks" \
         "rebuilding from package-lock.json reproduces the committed files" m_new_page_class --rebuild

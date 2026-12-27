@@ -2,6 +2,7 @@ import BerryAppGroup
 import BerryMCP
 import BerryMCPRelay
 import BerryStore
+import BerryUI
 import Foundation
 import os
 
@@ -87,6 +88,112 @@ enum MCPRelayLaunch {
     }
 }
 
+extension MCPRelayLaunch {
+    /// Whether a project is enabled, read from the store file; nil when the
+    /// store cannot be read. The handle is not kept.
+    static func hasEnabledProject() async -> Bool? {
+        do {
+            return try await RelayStore.openReadOnly().store.mcpProjects().contains(where: \.isEnabled)
+        } catch {
+            log.error("MCP projects not read: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// Tells the helper whether the app listens while it runs.
+    static func note(hasEnabledProject: Bool) {
+        let url = MCPRelayFiles.standard().settings
+        var settings = MCPRelaySettings.load(from: url)
+        guard settings.hasEnabledProject != hasEnabledProject else { return }
+        settings.hasEnabledProject = hasEnabledProject
+        do {
+            try settings.save(to: url)
+        } catch {
+            log.error("MCP relay settings not saved: \(error.localizedDescription)")
+        }
+    }
+}
+
+/// Listens for helpers while a project is enabled, and only then: at launch
+/// and after each change in Settings it reads the projects again and starts
+/// or stops the relay. The steps run one after the other, so two quick
+/// changes end in the state of the last.
+@MainActor
+final class MCPRelaySwitch {
+    typealias Stop = @Sendable () async -> Void
+
+    private let hasEnabledProject: @Sendable () async -> Bool?
+    private let note: @MainActor (Bool) -> Void
+    private let start: @Sendable () async -> Stop?
+    private var stopRelay: Stop?
+    private var lastStep: Task<Void, Never>?
+    private var isClosed = false
+    private var observer: (any NSObjectProtocol)?
+
+    init(
+        hasEnabledProject: @escaping @Sendable () async -> Bool? = { await MCPRelayLaunch.hasEnabledProject() },
+        note: @escaping @MainActor (Bool) -> Void = { MCPRelayLaunch.note(hasEnabledProject: $0) },
+        start: @escaping @Sendable () async -> Stop? = {
+            // Binding blocks, so it stays off the main thread.
+            guard let relay = MCPRelayLaunch.start() else { return nil }
+            return { await relay.stop() }
+        }
+    ) {
+        self.hasEnabledProject = hasEnabledProject
+        self.note = note
+        self.start = start
+    }
+
+    /// Reads the projects now and after every change in Settings.
+    func open() {
+        observer = NotificationCenter.default.addObserver(
+            forName: MCPProjectsSettingsModel.projectsChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { _ = self?.projectsChanged() }
+        }
+        projectsChanged()
+    }
+
+    @discardableResult
+    func projectsChanged() -> Task<Void, Never> {
+        let previous = lastStep
+        let step = Task {
+            await previous?.value
+            await followProjects()
+        }
+        lastStep = step
+        return step
+    }
+
+    /// Ends the sessions and removes the socket; nothing starts again.
+    func close() async {
+        isClosed = true
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        await stopListening()
+    }
+
+    /// Projects that cannot be read leave the relay as it is.
+    private func followProjects() async {
+        guard !isClosed, let isWanted = await hasEnabledProject(), !isClosed else { return }
+        note(isWanted)
+        guard isWanted else { return await stopListening() }
+        guard stopRelay == nil, let started = await start() else { return }
+        // The app may have begun to quit while the relay started.
+        if isClosed {
+            await started()
+        } else {
+            stopRelay = started
+        }
+    }
+
+    private func stopListening() async {
+        let stop = stopRelay
+        stopRelay = nil
+        await stop?()
+    }
+}
+
 /// The relay's own read-only handle on the store, opened when the first
 /// session needs it rather than at launch, and shared by every session.
 private actor RelayStore {
@@ -114,8 +221,11 @@ private actor RelayStore {
         }
     }
 
-    private static func openNow() async throws -> Opened {
+    /// The store as it is on disk. The read-only open refuses one that is
+    /// missing or needs a migration, which the read-write open then does.
+    static func openReadOnly() async throws -> (store: BerryStore, path: String) {
         let path = try BerryStore.defaultStoreURL().path
+        if let store = try? BerryStore.openReadOnly(path: path) { return (store, path) }
         // The read-write open applies any pending migration, which the
         // read-only open refuses to run; sessions then read through a
         // separate read-only handle, as the helper did when it opened the
@@ -125,7 +235,11 @@ private actor RelayStore {
         // already exists" or "duplicate column name" in 20 of 60 trials.
         // Running this open on the main actor too orders the two.
         try await MainActor.run { _ = try BerryStore(path: path) }
-        let store = try BerryStore.openReadOnly(path: path)
+        return (try BerryStore.openReadOnly(path: path), path)
+    }
+
+    private static func openNow() async throws -> Opened {
+        let (store, path) = try await openReadOnly()
         // Sessions are mostly idle. The store's caches are released once
         // requests stop for a few seconds, and on memory pressure the cached
         // table graphs go with them.

@@ -139,7 +139,8 @@ struct SchemaSidesReader: Sendable {
         let manager = manager
         return try await DiagramReader.answer(within: nil) {
             let session = try await manager.open(
-                side.config, profileID: side.profileID, isProduction: side.isProduction, recordHistory: false, role: .metadata
+                side.config, profileID: side.profileID, isProduction: side.isProduction, recordHistory: false, role: .metadata,
+                isAttended: false
             )
             guard own.add(session) else {
                 await manager.close(session.id)

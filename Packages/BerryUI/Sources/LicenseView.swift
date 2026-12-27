@@ -176,9 +176,9 @@ struct LicenseView: View {
     /// backend briefly overloaded) used to null out `balance` and blank the
     /// whole three-bar usage section until the next poll succeeded.
     private func refreshBalance() async {
-        guard let token = LicenseManager.apiToken() else { return }
+        guard let token = LicenseManager.apiToken(), let backendURL = LicenseManager.backendURL() else { return }
         guard let fetched = await AIPanelController.Balance.fetch(
-            token: token, backendURL: LicenseManager.backendURL(),
+            token: token, backendURL: backendURL,
             onAccountState: { [license] pending in await license.noteAccountState(pending, answeredFor: token) }
         ) else { return }
         balance = fetched

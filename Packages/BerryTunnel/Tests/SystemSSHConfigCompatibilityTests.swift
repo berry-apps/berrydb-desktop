@@ -74,7 +74,8 @@ enum SystemSSHConfigFixture {
             target: SSHForwardTarget(host: "fd00::5", port: 5432), forwardSocketPath: "./f",
             keepAlive: SSHKeepAlive(interval: .seconds(15), maxMissed: 3), hostKeyCheck: check(last),
             agentSocketPath: SupervisorOptions.agentSocketName(last), publicKeyPath: publicKey(last),
-            knownHostsPath: "\(folder)/known_hosts", tcpForwardPort: 40123,
+            knownHostsPath: "\(folder)/known_hosts",
+            controlSocketPath: SystemSSHFiles.controlSocketName,
             jumps: (0..<last).map { index in
                 SystemSSHConfig.Jump(
                     host: host(index), port: port(index), username: user(index), hostKeyCheck: check(index),
@@ -177,13 +178,15 @@ struct SystemSSHConfigCompatibilityTests {
                 #expect(try list(options, name) == list(defaults, name) + added, "\(alias) \(name)")
             }
             if isSSHHost {
-                #expect(options["localforward"] == [
-                    "[127.0.0.1]:40123 [fd00::5]:5432", "./f [fd00::5]:5432",
-                ])
+                #expect(options["localforward"] == ["./f [fd00::5]:5432"])
                 #expect(options["exitonforwardfailure"] == ["yes"])
                 #expect(options["streamlocalbindunlink"] == ["yes"])
+                #expect(options["controlmaster"] == ["ask"])
+                #expect(options["controlpath"] == ["./m"])
             } else {
                 #expect(options["localforward"] == nil, "\(alias)")
+                #expect(options["controlmaster"] == ["false"], "\(alias)")
+                #expect(options["controlpath"] == nil, "\(alias)")
                 #expect(options["localcommand"] == [": </dev/null 2>/dev/null >signed-in-\(alias)"], "\(alias)")
             }
         }

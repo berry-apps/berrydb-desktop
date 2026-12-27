@@ -101,11 +101,14 @@ enum ExternalToolFixture {
     /// A session named "Shop" on the database "shop" whose connection only
     /// records. The profile has a password, so a test can tell whether a
     /// command was given it.
-    static func session(driver: DriverID, isProduction: Bool, transactions: Bool = true) -> Session {
+    static func session(
+        driver: DriverID, isProduction: Bool, transactions: Bool = true, confirmation: WriteConfirmation? = nil
+    ) -> Session {
         let connection = RecordedConnection(matching: .contains)
         connection.announceDatabase("shop")
         return Session(
-            id: UUID(), profileID: nil, isProduction: isProduction,
+            id: UUID(), profileID: nil,
+            protection: ConnectionProtection(label: isProduction ? .production : nil, confirmation: confirmation),
             config: ConnectionConfig(
                 driver: driver, name: "Shop", host: "db.example", port: 5432,
                 username: "app", password: password, database: "shop", tlsMode: .disable

@@ -18,6 +18,8 @@ struct SSHHostKeySheet: View {
     var connection: String?
     /// Asked by Test Connection, which opens nothing.
     var isTest = false
+    /// Why the answer could not be kept, so the question stays.
+    var problem: String?
     /// Also takes the question away. A sheet that closed itself afterwards
     /// could close the question about the next server of the route.
     let onTrust: () -> Void
@@ -52,12 +54,19 @@ struct SSHHostKeySheet: View {
             Text(verbatim: explanation)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 8) {
-                if let connection { field(L("Connection:"), connection) }
-                field(L("Server:"), question.server)
-                if let keyType = question.keyType { field(L("Key type:"), keyType) }
-                if let listed = question.listed { field(L("In your known_hosts file:"), listed, isCode: true) }
-                if let trusted = question.trusted { field(L("Trusted:"), trusted, isCode: true) }
-                field(isChanged ? L("New:") : L("Fingerprint:"), question.fingerprint, isCode: true)
+                if let connection { QuestionField(L("Connection:"), connection) }
+                QuestionField(L("Server:"), question.server)
+                if let keyType = question.keyType { QuestionField(L("Key type:"), keyType) }
+                if let listed = question.listed { QuestionField(L("In your known_hosts file:"), listed, isCode: true) }
+                if let trusted = question.trusted { QuestionField(L("Trusted:"), trusted, isCode: true) }
+                QuestionField(isChanged ? L("New:") : L("Fingerprint:"), question.fingerprint, isCode: true)
+            }
+            if let problem {
+                Text(verbatim: problem)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Button(L("Copy Fingerprint")) { NSPasteboard.general.copyText(question.fingerprint) }
@@ -70,15 +79,5 @@ struct SSHHostKeySheet: View {
         }
         .padding(20)
         .frame(width: 500)
-    }
-
-    private func field(_ title: String, _ value: String, isCode: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(verbatim: title).font(.caption).foregroundStyle(.secondary)
-            Text(verbatim: value)
-                .font(isCode ? .callout.monospaced() : .callout)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
     }
 }

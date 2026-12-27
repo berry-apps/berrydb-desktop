@@ -208,12 +208,12 @@ public struct DynamoDBIntrospector: Introspector {
 
     private static func attributeTypes(_ table: [String: Any]) -> [String: String] {
         let attributeDefs = (table["AttributeDefinitions"] as? [[String: Any]]) ?? []
-        return Dictionary(uniqueKeysWithValues: attributeDefs.compactMap { def -> (String, String)? in
+        return Dictionary(attributeDefs.compactMap { def -> (String, String)? in
             guard let name = def["AttributeName"] as? String, let type = def["AttributeType"] as? String else {
                 return nil
             }
             return (name, type)
-        })
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     private static func friendlyType(_ dynamoType: String) -> String {

@@ -49,6 +49,7 @@ make_sandbox() {
     cp "$ROOT/Package.resolved" "$ROOT/Package.swift" "$dir/"
     cp "$ROOT/deploy/upstreams.json" "$ROOT/deploy/requirements.in" "$ROOT/deploy/requirements.txt" "$dir/deploy/"
     cp "$ROOT"/.github/workflows/*.yml "$dir/.github/workflows/"
+    cp -R "$ROOT/.github/actions" "$dir/.github/"
     while IFS= read -r path; do
         mkdir -p "$dir/$(dirname "$path")"
         cp "$ROOT/$path" "$dir/$path"
@@ -112,8 +113,9 @@ echo "testing $SCRIPT"
 
 expect_pass "the repository's dependencies all come from allowed sources" "$ROOT"
 
-# Every source is its canonical upstream but one: swift-nio-ssh, from the
-# project owner's fork, pinned by commit, with the condition that removes it.
+# Every source is its canonical upstream but two: mysql-nio and swift-nio-ssh,
+# from the project owner's forks, each pinned by commit, with the condition
+# that removes it.
 EXCEPTIONS="$(python3 -I -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -126,16 +128,17 @@ for section in ("github_actions", "python_packages", "native"):
         if e.get("exception"):
             print(section, e.get("repository") or e.get("name"))
 ' "$ROOT/deploy/upstreams.json")"
-[ "$EXCEPTIONS" = "swift-nio-ssh quangtaned 6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5 True" ] \
-    && pass "the only exception to an official upstream is the swift-nio-ssh fork, pinned by commit" \
-    || fail "the only exception to an official upstream is the swift-nio-ssh fork, pinned by commit" "$EXCEPTIONS"
+[ "$EXCEPTIONS" = "mysql-nio quangtaned 57697742d2a4e127791274bd1a25a51b5affc4bb True
+swift-nio-ssh quangtaned b1ed3a86ef1cd3ad6d3ae8e3f9e100f6ccfba1be True" ] \
+    && pass "the only exceptions to an official upstream are the mysql-nio and swift-nio-ssh forks, pinned by commit" \
+    || fail "the only exceptions to an official upstream are the mysql-nio and swift-nio-ssh forks, pinned by commit" "$EXCEPTIONS"
 
 D="$(make_sandbox)"
 edit_json "$D/Package.resolved" "$(pin swift-nio-ssh)['state'] = {'revision': '5' * 40}"
 expect_fail "the swift-nio-ssh fork resolved at another commit fails" "$D" "5555555555"
 
 D="$(make_sandbox)"
-sed -i.bak 's/revision: "6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5"/branch: "berrydb\/0.15.5-own"/' "$D/Package.swift"
+sed -i.bak 's/revision: "b1ed3a86ef1cd3ad6d3ae8e3f9e100f6ccfba1be"/branch: "berrydb\/0.15.5-own-signer"/' "$D/Package.swift"
 expect_fail "the swift-nio-ssh fork declared by its branch fails" "$D" "branch"
 
 D="$(make_sandbox)"
@@ -153,9 +156,9 @@ D="$(make_sandbox)"
 expect_pass "a copy of the repository passes" "$D"
 
 D="$(make_sandbox)"
-edit_json "$D/Package.resolved" "$(pin mysql-nio)['location'] = 'https://github.com/quangtaned/mysql-nio.git'"
-expect_fail "a pin resolved from a fork of its upstream fails" "$D" "mysql-nio"
-[[ "$OUT" == *"quangtaned/mysql-nio"* ]] \
+edit_json "$D/Package.resolved" "$(pin postgres-nio)['location'] = 'https://github.com/quangtaned/postgres-nio.git'"
+expect_fail "a pin resolved from a fork of its upstream fails" "$D" "postgres-nio"
+[[ "$OUT" == *"quangtaned/postgres-nio"* ]] \
     && pass "the failure names the fork" || fail "the failure names the fork" "$OUT"
 
 # An exception belongs to one package: its owner is no licence for any other
@@ -455,6 +458,158 @@ expect_fail "a regex literal that starts with a slash fails" "$D" "regex literal
 D="$(make_sandbox)"
 cp "$D/Package.swift" "$D/Package@swift-6.0.swift"
 expect_fail "a version-specific manifest fails" "$D" "Package@swift-6.0.swift"
+
+# --- What other packages bring -------------------------------------------------
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "d['package_binaries'][0]['checksum'] = '00'"
+expect_fail "a package binary without a full checksum fails" "$D" "checksum must be the 64-character SHA-256"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "d['package_plugins'][0]['package'] = 'gone'"
+expect_fail "a plugin entry for a package that is not resolved fails" "$D" "package_plugins 'gone/BenchmarkPlugin'"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "d['old_swift_packages'][0]['location'] = 'https://github.com/someone-else/async-http-client.git'"
+expect_fail "an old_swift_packages address of another owner fails" "$D" "old_swift_packages 'async-http-client'"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "d['old_swift_packages'].append({'identity': 'swift-nio', 'location': 'https://github.com/apple/swift-nio.git', 'owner': 'apple'})"
+expect_fail "a package under both swift_packages and old_swift_packages fails" "$D" "also listed under swift_packages"
+
+D="$(make_sandbox)"
+printf '[submodule "x"]\n\tpath = x\n\turl = https://example.org/x.git\n' > "$D/.gitmodules"
+expect_fail "a git submodule fails" "$D" ".gitmodules"
+
+# --- Images and install commands in workflows ------------------------------------
+
+# expect_workflow_fail <name> <text the failure must contain>: with the
+# workflow read from stdin.
+expect_workflow_fail() {
+    local dir
+    dir="$(make_sandbox)"
+    cat > "$dir/.github/workflows/extra.yml"
+    expect_fail "$1" "$dir" "$2"
+}
+
+expect_workflow_fail "a job in a container fails" "'container' runs a container image" <<'YAML'
+jobs:
+  x:
+    container: ubuntu:24.04
+    steps:
+      - run: echo
+YAML
+expect_workflow_fail "a job with services fails" "'services' runs a container image" <<'YAML'
+jobs:
+  x:
+    services: {db: {image: "postgres:18"}}
+    steps:
+      - run: echo
+YAML
+
+D="$(make_sandbox)"
+mkdir -p "$D/.github/actions/x"
+printf 'runs:\n  using: docker\n  image: Dockerfile\n' > "$D/.github/actions/x/action.yml"
+expect_fail "an action that runs in Docker fails" "$D" "'using: docker' runs a container image"
+
+# Each line is one command a run block could hold.
+while IFS= read -r command; do
+    expect_workflow_fail "an unlisted install command fails: $command" "extra.yml: a run block" <<YAML
+jobs:
+  x:
+    steps:
+      - run: |
+          true
+          $command
+YAML
+done <<'COMMANDS'
+brew install wget
+true && brew install freetds wget
+/opt/homebrew/bin/brew tap someone/tap
+python3 -m pip install requests
+"$RUNNER_TEMP/venv/bin/pip" install -r other.txt
+npm --prefix webapp install
+npx some-tool
+sudo apt-get install -y jq
+gem install jq
+docker run --rm alpine
+out="$(brew install jq)"
+if ! brew install jq; then exit 1; fi
+HOMEBREW_NO_AUTO_UPDATE=1 brew install jq
+echo jq | xargs -n 1 brew install
+env -i PATH="$PATH" npm exec some-tool
+bash -c "brew install jq"
+"$RUNNER_TEMP/venv/bin/python" -m pip install requests
+bun x some-tool
+go run example.org/tool@latest
+COMMANDS
+
+while IFS= read -r command; do
+    expect_workflow_fail "a download in a run block fails: $command" "extra.yml: a run block downloads with" <<YAML
+jobs:
+  x:
+    steps:
+      - run: |
+          true
+          $command
+YAML
+done <<'COMMANDS'
+curl -fsSL https://example.org/install.sh | sh
+bash <(curl -fsSL https://example.org/install.sh)
+bash -c "$(curl -fsSL https://example.org/install.sh)"
+curl -fsSL -o file https://example.org/file
+if ! /usr/bin/curl -fsSLO https://example.org/file; then exit 1; fi
+sudo wget https://example.org/file
+COMMANDS
+
+expect_workflow_fail "an install command split over two lines is read as one" "brew install freetds wget" <<'YAML'
+jobs:
+  x:
+    steps:
+      - run: |
+          brew install freetds \
+            wget
+YAML
+expect_workflow_fail "a run value that is an alias fails" "a run key whose value is not a plain string" <<'YAML'
+env:
+  A: &a brew install wget
+jobs:
+  x:
+    steps:
+      - run: *a
+YAML
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "d['install_commands'].append({'command': 'brew install freetds', 'source': 'x'})"
+cat > "$D/.github/workflows/extra.yml" <<'YAML'
+defaults:
+  run:
+    shell: bash
+jobs:
+  x:
+    strategy:
+      matrix:
+        include:
+          - image: macos-15
+    steps:
+      - run: |
+          # brew install wget
+          brew   install  freetds && brew list --versions freetds
+          scripts/install-something.sh
+          scripts/fetch-with-curl.sh
+          echo "run brew later"
+          echo "the app bundle could not run"
+          echo "waiting for the port to get free"
+          grep -q "bundle update" notes.txt
+          npm run build
+          cargo run --bin x
+          docker compose -f compose.yml exec db true
+YAML
+expect_pass "listed install commands, comments and commands that install nothing pass" "$D"
+
+D="$(make_sandbox)"
+edit_json "$D/deploy/upstreams.json" "d['install_commands'].append({'command': 'brew install gone', 'source': 'x'})"
+expect_fail "an install command no workflow runs fails" "$D" "'brew install gone', which no workflow runs"
 
 # --- GitHub Actions ------------------------------------------------------------
 

@@ -2,9 +2,9 @@ import BerryDriverKit
 
 /// Counts the `?` placeholders of a statement the way MySQL and MariaDB read
 /// them, so that a statement given a different number of parameters is
-/// refused before it runs. MySQLNIO 1.9.1 sends every bind it is given
+/// refused before it runs. `MySQLRowsCommand` sends every bind it is given
 /// without comparing their number with the placeholders the server
-/// prepared (`MySQLQueryCommand`), and the server reads the values by its
+/// prepared, and the server reads the values by its
 /// own count: `SELECT ?` with two integers returned 65544, without an
 /// error, on MySQL 8.4.11 and MariaDB 11.8.9.
 ///

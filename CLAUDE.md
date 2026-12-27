@@ -124,7 +124,12 @@ release.
 - When a library must be patched before upstream accepts the fix, fork it
   into the project owner's GitHub account or organisation, pin it by
   commit, and read the whole diff before every update.
-- Such a fork carries only changes written for this project. A pull request
+- A C library that `scripts/build-native-libs.sh` builds from its official
+  release is patched by a file in `deploy/` instead of a fork. The tarball is
+  compared with its pinned SHA-256 first, the build fails where the patch does
+  not apply exactly, and the header of the patch says why it is there, links
+  upstream and names the removal condition.
+- Such a fork or patch carries only changes written for this project. A pull request
   by somebody else that upstream has not accepted does not go in, and its
   code is not copied: write the fix from the public standard and the
   library's documentation.

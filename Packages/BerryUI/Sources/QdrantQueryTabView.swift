@@ -62,17 +62,13 @@ struct QdrantQueryTabView: View {
                 }
             },
             trailing: {
-                Picker("", selection: $state.mode) {
+                Picker("", selection: Binding(get: { state.mode }, set: { state.switchMode(to: $0) })) {
                     Text(L("Form")).tag(QdrantQueryTabState.Mode.form)
                     Text(L("JSON")).tag(QdrantQueryTabState.Mode.json)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-                .onChange(of: state.mode) { old, new in
-                    if old == .form, new == .json { state.syncFormToJSON() }
-                    if old == .json, new == .form { state.syncJSONToForm() }
-                }
             }
         )
     }
@@ -197,7 +193,8 @@ struct QdrantQueryTabView: View {
             },
             pendingFocus: state.pendingFocus,
             onDidFocus: { state.pendingFocus = false },
-            pendingEdit: $state.pendingEdit
+            pendingEdit: $state.pendingEdit,
+            textBefore: state.proposalPlace.textBefore
         )
     }
 

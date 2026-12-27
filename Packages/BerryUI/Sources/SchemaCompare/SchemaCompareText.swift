@@ -40,10 +40,10 @@ enum SchemaCompareText {
         if let path = profile.filePath, !path.isEmpty {
             return [URL(fileURLWithPath: path).lastPathComponent, path, path, path, path]
         }
-        let host = profile.host ?? ""
+        let host = profile.shownHost ?? ""
         let server = profile.port.map { "\(host):\($0)" } ?? host
         let database = "\(server)/\(profile.database ?? "")"
-        let tunnel = profile.sshEnabled ? "\(database), SSH \(profile.sshHost ?? "")" : database
+        let tunnel = profile.sshEnabled ? "\(database), SSH \(ServerAddressRule.withoutPassword(profile.sshHost ?? ""))" : database
         return [host, server, database, tunnel, "\(profile.username ?? "")@\(tunnel)"]
     }
 
@@ -51,7 +51,7 @@ enum SchemaCompareText {
     /// MySQL and MariaDB that is the chosen schema.
     private static func databaseName(of profile: ConnectionProfile, schema: String?) -> String? {
         let name: String? = switch profile.driver {
-        case .sqlite, .libsql: profile.filePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? profile.host
+        case .sqlite, .libsql: profile.filePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? profile.shownHost
         case .mysql: schema ?? profile.database
         default: profile.database
         }
@@ -87,9 +87,9 @@ enum SchemaCompareText {
             return L("The connection to “\(name)” was lost, so the comparison was stopped. \(reason)")
         }
         let text = L("The schema of “\(name)” could not be read. \(reason)")
-        // A comparison asks for no password, and uses the SSH connection that
-        // a window has open.
-        guard failure.error is SSHSecretNeeded else { return text }
+        // A comparison asks for no password or code, and uses the SSH
+        // connection that a window has open.
+        guard failure.error is SSHSecretNeeded || failure.error is SSHQuestionError else { return text }
         return text + "\n" + L("Open this connection in a window and keep it open, then compare again.")
     }
 

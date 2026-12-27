@@ -33,8 +33,11 @@ let files = arguments.socketPath.map { MCPRelayFiles(folder: URL(fileURLWithPath
 let socketPath = arguments.socketPath ?? files.socket.path
 
 var descriptor = RelayConnection.connect(to: socketPath)
-if descriptor == nil,
-   MCPRelaySettings.load(from: files.settings).launchAppInBackground,
+let settings = MCPRelaySettings.load(from: files.settings)
+// The app does not listen without an enabled project, so opening it would
+// only make the host wait.
+let hasProject = settings.hasEnabledProject != false
+if descriptor == nil, hasProject, settings.launchAppInBackground,
    let app = HelperBundle.enclosingApp
 {
     descriptor = AppLauncher.launch(app, files: files, socketPath: socketPath, shutdown: shutdown)
@@ -61,7 +64,7 @@ if let descriptor {
         unavailable = reason
     }
 } else {
-    unavailable = .notRunning
+    unavailable = hasProject ? .notRunning : .noEnabledProject
 }
 
 HelperBundle.diagnose(StatusServer.message(unavailable))

@@ -14,7 +14,8 @@ enum DynamoDBQueryText {
     private static let unitBytes = 4096
 
     static func units(forReading bytes: Int64, isConsistent: Bool) -> Int64 {
-        let whole = (bytes + Int64(unitBytes) - 1) / Int64(unitBytes)
+        let (full, rest) = bytes.quotientAndRemainder(dividingBy: Int64(unitBytes))
+        let whole = rest > 0 ? full + 1 : full
         return isConsistent ? whole : (whole + 1) / 2
     }
 

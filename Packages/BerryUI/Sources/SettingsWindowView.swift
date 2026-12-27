@@ -95,13 +95,24 @@ struct GeneralSettingsView: View {
 }
 
 /// The saved work of the app, and its reset.
-private struct LocalDataSection: View {
+struct LocalDataSection: View {
     let storeURL: () throws -> URL
     @State private var asksForReset = false
     @State private var failure: String?
+    @State private var leftover: LeftoverData
+    @State private var asksForLeftover = false
+
+    init(storeURL: @escaping () throws -> URL, leftover: LeftoverData = LeftoverData()) {
+        self.storeURL = storeURL
+        _leftover = State(initialValue: leftover)
+    }
 
     var body: some View {
         Section(L("Local Data")) {
+            if let rows = leftover.rows { line(for: rows) }
+            if let failure = leftover.failure {
+                Text(failure).font(.caption).foregroundStyle(.red)
+            }
             LabeledContent {
                 Button(L("Reset Local Data…"), role: .destructive) { asksForReset = true }
             } label: {
@@ -111,11 +122,29 @@ private struct LocalDataSection: View {
                 Text(failure).font(.caption).foregroundStyle(.red)
             }
         }
+        .task { await leftover.find(in: storeURL) }
         .confirmationDialog(L("Reset local data?"), isPresented: $asksForReset, titleVisibility: .visible) {
             Button(L("Reset & Quit"), role: .destructive) { reset() }
             Button(L("Cancel"), role: .cancel) {}
         } message: {
             Text(L("This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay."))
+        }
+    }
+
+    private func line(for rows: LeftoverRows) -> some View {
+        LabeledContent {
+            Button(L("Delete…"), role: .destructive) { asksForLeftover = true }
+                .disabled(leftover.isDeleting)
+        } label: {
+            SettingsNote(L("Deleted connections whose data is still on this Mac: \(rows.connections.count)"))
+        }
+        .confirmationDialog(
+            L("Delete the data of connections deleted earlier?"), isPresented: $asksForLeftover, titleVisibility: .visible
+        ) {
+            Button(L("Delete"), role: .destructive) { Task { await leftover.delete() } }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(UnsavedWorkAlert.text(forDeletingLeftovers: rows.contents))
         }
     }
 
@@ -184,7 +213,7 @@ struct AssistantSettingsView: View {
     var body: some View {
         SettingsForm(title: L("Assistant")) {
             Section { ExplanationLevelPicker() }
-            if isOnDeviceModelAvailable {
+            if usesOnDeviceModel || isOnDeviceModelAvailable {
                 Section {
                     Toggle(L("Use on-device model (Apple Intelligence)"), isOn: $usesOnDeviceModel)
                     SettingsNote(L("Answers then come from this Mac, and questions are not sent to BerryDB’s AI service."))

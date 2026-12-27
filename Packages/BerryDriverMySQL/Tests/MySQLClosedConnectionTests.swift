@@ -3,6 +3,7 @@ import BerryDriverTestKit
 import Foundation
 import MySQLNIO
 import NIOCore
+import NIOPosix
 import NIOSSL
 import Testing
 
@@ -97,6 +98,35 @@ struct MySQLClosedConnectionTests {
         }
         #expect(!message.hasPrefix("MySQL error"))
         #expect(code == number && fields.sqlState == state && fields.place == place)
+    }
+
+    /// The statement is given while the connection still looks open, and
+    /// reaches the event loop right after the end.
+    @Test func aStatementGivenAsTheConnectionEndsIsAnswered() async throws {
+        let stub = try await MySQLStatementStubServer()
+        let connection = try await MySQLConnection.connect(
+            to: .init(ipAddress: "127.0.0.1", port: stub.port), username: "berry", database: "berry",
+            password: "secret", tlsConfiguration: nil, on: MultiThreadedEventLoopGroup.singleton.next()
+        ).get()
+        let answer = Self.statement(givenAsItEnds: connection)
+        let error = await #expect(throws: (any Error).self) { try await within { _ = try await answer.get() } }
+        try await stub.stop()
+        guard case .connectionLost? = error.map({ MySQLDriverConnection.mapError($0) }) else {
+            Issue.record("expected a lost connection, got \(String(describing: error))")
+            return
+        }
+    }
+
+    private static func statement(givenAsItEnds connection: MySQLConnection) -> EventLoopFuture<[MySQLRow]> {
+        let (isHeld, goesOn) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+        connection.eventLoop.execute {
+            isHeld.signal()
+            goesOn.wait()
+            connection.channel.close(promise: nil)
+        }
+        isHeld.wait()
+        defer { goesOn.signal() }
+        return connection.simpleQuery("SELECT 1")
     }
 
     @Test func anErrorOfAnOpenConnectionIsAFailedStatement() {

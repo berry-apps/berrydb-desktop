@@ -321,8 +321,13 @@ private struct SystemTables {
     }()
 
     /// Whether `isAllowed` holds for each name with a parenthesis behind it.
+    /// A function called without one, as in `(1).pg_sleep`, is not allowed.
     private func allCalls(are isAllowed: (_ name: Int) -> Bool) -> Bool {
-        tokens.indices.dropFirst().allSatisfy { index in
+        func written(_ index: Int) -> String { tokens[index].text(in: text) }
+        guard !SQLCallNotation.hasEscapedName(tokens, driver: driver, text: written),
+              SQLCallNotation.listedFields(tokens, driver: driver, text: written).isEmpty
+        else { return false }
+        return tokens.indices.dropFirst().allSatisfy { index in
             guard tokens[index].kind == .punctuation("("), name(at: index - 1) != nil else { return true }
             return isAllowed(index - 1)
         }

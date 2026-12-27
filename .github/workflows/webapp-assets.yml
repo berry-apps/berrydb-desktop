@@ -12,7 +12,9 @@ name: WebApp Assets
 # and checks that every engine count they state equals the rows of their
 # engine tables; through deploy-webapp.yml it gates every deploy as well. On
 # pull requests, test-deploy-version.sh also runs here, so a page with a
-# literal version or a broken deploy.sh fails before the merge, not at deploy.
+# literal version or a broken deploy.sh fails before the merge, not at deploy,
+# and test-site-headers.sh opens every page in a browser under the headers of
+# webapp/deploy/nginx.conf.
 #
 # The stylesheet and fonts must rebuild byte for byte, so the runner image,
 # Node.js and Python are pinned rather than taken from whatever the image
@@ -112,6 +114,15 @@ jobs:
         # that breaks it fails before the merge.
         if: github.event_name == 'pull_request'
         run: bash webapp/deploy/test-deploy-version.sh
+
+      - name: "Test the headers and the pages in a browser"
+        # nginx.conf in the official nginx image, read with curl, and every
+        # page used in the runner image's Chrome: a header or script that
+        # breaks a page fails here. Pull requests only, so a deploy does not
+        # depend on a registry; test-third-party-assets.sh checks nginx.conf
+        # itself before every deploy.
+        if: github.event_name == 'pull_request'
+        run: bash webapp/deploy/test-site-headers.sh
 
       - name: "Install the pinned Python"
         if: github.event_name == 'pull_request'

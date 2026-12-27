@@ -57,12 +57,14 @@ plutil -lint "$TMP/release.plist" >/dev/null \
     && pass "a release build's Sparkle keys are a valid property list" \
     || fail "a release build's Sparkle keys are a valid property list" "$(cat "$TMP/release.plist")"
 
-[ "$(value "$TMP/release.plist" SUVerifyUpdateBeforeExtraction)" = "true" ] \
-    && pass "SUVerifyUpdateBeforeExtraction is the boolean true" \
-    || fail "SUVerifyUpdateBeforeExtraction is the boolean true" "got: $(value "$TMP/release.plist" SUVerifyUpdateBeforeExtraction)"
-[ "$(plutil -type SUVerifyUpdateBeforeExtraction "$TMP/release.plist" 2>/dev/null || true)" = "bool" ] \
-    && pass "SUVerifyUpdateBeforeExtraction is stored as a bool, not a string" \
-    || fail "SUVerifyUpdateBeforeExtraction is stored as a bool, not a string" "type: $(plutil -type SUVerifyUpdateBeforeExtraction "$TMP/release.plist" 2>&1)"
+for key in SUVerifyUpdateBeforeExtraction SURequireSignedFeed SURequireFeedBundleIdentifier; do
+    [ "$(value "$TMP/release.plist" "$key")" = "true" ] \
+        && pass "$key is the boolean true" \
+        || fail "$key is the boolean true" "got: $(value "$TMP/release.plist" "$key")"
+    [ "$(plutil -type "$key" "$TMP/release.plist" 2>/dev/null || true)" = "bool" ] \
+        && pass "$key is stored as a bool, not a string" \
+        || fail "$key is stored as a bool, not a string" "type: $(plutil -type "$key" "$TMP/release.plist" 2>&1)"
+done
 [ "$(value "$TMP/release.plist" SUAllowsPackageUpdates)" = "false" ] \
     && pass "SUAllowsPackageUpdates stays false" \
     || fail "SUAllowsPackageUpdates stays false" "got: $(value "$TMP/release.plist" SUAllowsPackageUpdates)"
@@ -70,13 +72,21 @@ plutil -lint "$TMP/release.plist" >/dev/null \
     && pass "SUPublicEDKey is the key given" \
     || fail "SUPublicEDKey is the key given" "got: $(value "$TMP/release.plist" SUPublicEDKey)"
 
-# Signed-feed enforcement is deliberately not configured yet; a change that
-# adds it has to change this test too, on purpose.
-for key in SURequireSignedFeed SURequireFeedBundleIdentifier SUSignedFeedFailureExpirationInterval; do
+# Both are left at Sparkle's defaults: an interval of 0, or no key rotation,
+# would leave no way to reach installed copies after the update key is lost.
+# make_app.sh has the reasons; a change that sets one changes this test too.
+for key in SUSignedFeedFailureExpirationInterval SUAllowsKeyRotationBeforeExtraction; do
     [ "$(value "$TMP/release.plist" "$key")" = "MISSING" ] \
         && pass "$key is not set" \
         || fail "$key is not set" "got: $(value "$TMP/release.plist" "$key")"
 done
+
+# The signed feed names the app it is for; the app reads its own identifier.
+APP_ID="$(sed -n 's/.*<key>CFBundleIdentifier<\/key><string>\(.*\)<\/string>.*/\1/p' "$SCRIPT")"
+FEED_ID="$(sed -n 's/^BUNDLE_ID = "\(.*\)"$/\1/p' "$(dirname "$SCRIPT")/../deploy/upload-release.py")"
+[ -n "$APP_ID" ] && [ "$FEED_ID" = "$APP_ID" ] \
+    && pass "the feed is written for the app's bundle identifier" \
+    || fail "the feed is written for the app's bundle identifier" "app '$APP_ID', feed '$FEED_ID'"
 
 # Without a public key (a development or App Store build) no Sparkle key is
 # written: Sparkle refuses SUVerifyUpdateBeforeExtraction without an EdDSA key.
@@ -84,6 +94,16 @@ plist_for "" "$TMP/dev.plist"
 grep -q '<key>SU' "$TMP/dev.plist" \
     && fail "no public key: no SU key is written" "$(cat "$TMP/dev.plist")" \
     || pass "no public key: no SU key is written"
+
+# The version is written into Info.plist unescaped. The check comes before the
+# script looks for binaries, so an empty directory is enough to reach it.
+mkdir "$TMP/empty"
+out="$(cd "$TMP/empty" && BERRYDB_VERSION='1.4</string>' sh "$SCRIPT" 2>&1)" \
+    && fail "a version that is no number is refused" "exit status 0" \
+    || case "$out" in
+        *"only digits and periods"*) pass "a version that is no number is refused" ;;
+        *) fail "a version that is no number is refused" "got: $out" ;;
+    esac
 
 echo
 if [ "$FAILURES" -eq 0 ]; then

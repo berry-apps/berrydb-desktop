@@ -24,6 +24,7 @@ public struct RedisDriver: KeyValueDriver {
     public init() {}
 
     public func connect(_ config: ConnectionConfig) async throws -> any KeyValueConnection {
-        try await RedisConnection(config: config)
+        try config.checkTLSChoice()
+        return try await RedisConnection(config: config)
     }
 }

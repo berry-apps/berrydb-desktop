@@ -50,7 +50,10 @@ struct ErrorActionsBar: View {
         if let workspace {
             if query.failure.isConnectionLost {
                 if workspace.canReconnect {
-                    bar { Button(L("Reconnect"), systemImage: "arrow.clockwise", action: workspace.reconnect).disabled(workspace.isConnecting) }
+                    bar {
+                        Button(L("Reconnect"), systemImage: "arrow.clockwise") { workspace.reconnect() }
+                            .disabled(workspace.isConnecting)
+                    }
                 }
             } else if !query.failure.isAboutConnection, let assistant = workspace.assistant, !workspace.isClosed {
                 bar { actions(workspace, isReady: assistant.canAskAlone && !isAsking) }

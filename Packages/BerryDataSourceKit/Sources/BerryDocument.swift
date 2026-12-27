@@ -25,7 +25,37 @@ public indirect enum BerryDocument: Sendable, Hashable {
     /// A MongoDB value of a type that has no case above.
     case bson(BSONValue)
 
+    /// Calls itself for a value that holds others, and for no other value: a
+    /// document of 200 levels has to fit on the stack of a task, also where
+    /// each level is the scope of a script.
     public static func == (lhs: BerryDocument, rhs: BerryDocument) -> Bool {
+        switch (lhs, rhs) {
+        case let (.object(a), .object(b)):
+            guard a.count == b.count else { return false }
+            for index in a.indices {
+                guard a[index].0 == b[index].0, a[index].1 == b[index].1 else { return false }
+            }
+            return true
+        case let (.array(a), .array(b)):
+            return a.count == b.count && isSame(a, b)
+        case let (.bson(.code(a, scope: inA?)), .bson(.code(b, scope: inB?))):
+            guard a == b else { return false }
+            return inA == inB
+        default:
+            return isSameValue(lhs, rhs)
+        }
+    }
+
+    /// Two lists of one length. Not inlined, and neither is the next one: that
+    /// would add their variables to every level above.
+    @inline(never)
+    private static func isSame(_ a: [BerryDocument], _ b: [BerryDocument]) -> Bool {
+        for index in a.indices where a[index] != b[index] { return false }
+        return true
+    }
+
+    @inline(never)
+    private static func isSameValue(_ lhs: BerryDocument, _ rhs: BerryDocument) -> Bool {
         switch (lhs, rhs) {
         case (.null, .null): return true
         case let (.bool(a), .bool(b)): return a == b
@@ -37,10 +67,7 @@ public indirect enum BerryDocument: Sendable, Hashable {
         case let (.objectID(a), .objectID(b)): return a == b
         case let (.date(a), .date(b)): return a == b
         case let (.vector(a), .vector(b)): return a == b
-        case let (.array(a), .array(b)): return a == b
         case let (.bson(a), .bson(b)): return a == b
-        case let (.object(a), .object(b)):
-            return a.count == b.count && zip(a, b).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
         default: return false
         }
     }
@@ -126,19 +153,23 @@ extension BerryDocument {
     }
 
     /// Inverse of `init(jsonObject:)` — `Foundation.JSONSerialization`-compatible.
+    ///
+    /// JSON has no number for an infinity or NaN, and `JSONSerialization`
+    /// raises an exception that Swift cannot catch. They are given as text.
     public var jsonObject: Any {
         switch self {
         case .null: return NSNull()
         case .bool(let v): return v
         case .int(let v): return v
-        case .double(let v): return v
+        case .double(let v): return v.isFinite ? v : DocumentValueType.text(of: self)
         case .string(let v): return v
         case .binary(let v): return v.base64EncodedString()
         case .objectID(let v): return v
         case .date(let v): return ISO8601DateFormatter().string(from: v)
         case .bson(.int64(let v)): return v
         case .bson(let v): return v.displayText
-        case .vector(let v): return v.map { Double($0) }
+        case .vector(let v):
+            return v.allSatisfy(\.isFinite) ? v.map { Double($0) } : v.map { BerryDocument.double(Double($0)).jsonObject }
         case .array(let v): return v.map(\.jsonObject)
         // Not uniqueKeysWithValues: `.object` deliberately tolerates
         // duplicate keys (ordered pairs, not a Dictionary) since BSON

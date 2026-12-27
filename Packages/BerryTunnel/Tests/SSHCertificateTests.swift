@@ -30,7 +30,7 @@ struct SSHCertificateTests {
 
     private func certificate(for ssh: SSHConfig) async throws -> SSHCertificate {
         let credential = try await SSHTunnel.credential(for: ssh)
-        #expect(credential.needsSystemSSH)
+        #expect(credential.prefersSystemSSH)
         return try #require(credential.systemIdentity?.certificate)
     }
 

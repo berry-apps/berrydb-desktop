@@ -1,4 +1,5 @@
 import AppKit
+import BerryStore
 import BerryTunnel
 import SwiftUI
 import Testing
@@ -143,5 +144,19 @@ struct SettingsWindowTests {
         for (name, pane) in panes {
             try await ViewSnapshot.write("settings-" + name, size: size, pane.defaultAppStorage(defaults))
         }
+    }
+
+    /// The end of the pane, with the line about connections deleted earlier.
+    @Test(.enabled(if: ViewSnapshot.folder != nil)) func pictureOfDataLeftBehind() async throws {
+        let file = TemporaryStoreFile()
+        defer { file.remove() }
+        let store = try BerryStore(path: file.path)
+        try store.save(ConnectionProfile(driverID: "postgres", name: "shop"))
+        try store.record(QueryHistoryEntry(profileID: UUID(), sql: "SELECT 1", startedAt: Date(), durationMS: 1, status: "ok"))
+        let url = URL(fileURLWithPath: file.path)
+        let leftover = LeftoverData()
+        await leftover.find { url }
+        let pane = Form { LocalDataSection(storeURL: { url }, leftover: leftover) }.formStyle(.grouped)
+        try await ViewSnapshot.write("settings-data-left-behind", size: CGSize(width: SettingsPaneLayout.width, height: 260), pane)
     }
 }

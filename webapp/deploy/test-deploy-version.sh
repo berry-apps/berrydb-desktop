@@ -26,7 +26,9 @@ PASS=0; FAIL=0
 REAL_PAGES="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 setup() {
     SANDBOX="$(mktemp -d)"
-    mkdir -p "$SANDBOX/root/webapp/deploy" "$SANDBOX/root/deploy" "$SANDBOX/live"
+    mkdir -p "$SANDBOX/root/webapp/deploy" "$SANDBOX/root/deploy" "$SANDBOX/live" "$SANDBOX/releases"
+    # Release JSON is read from here, never from the network.
+    export BERRYDB_RELEASES_URL="file://$SANDBOX/releases"
     cp "$SCRIPT_UNDER_TEST" "$SANDBOX/root/webapp/deploy/deploy.sh"
     if [ -f "$REAL_PAGES/index.html" ]; then
         for page in "$REAL_PAGES"/*.html; do cp "$page" "$SANDBOX/root/webapp/"; done
@@ -216,7 +218,63 @@ check "an unknown placeholder leaves the page unchanged" "same" \
     "$(cmp -s "$SANDBOX/index.before" "$SANDBOX/root/webapp/index.html" && echo same || echo changed)"
 teardown
 
-# 14. --check, which the workflow runs before its nginx step, refuses what a
+# 14. The checksum of the DMG. GitHub's answer for the release, as the API
+#     sends it, with another file attached first and notes that name the DMG.
+SUM_A="$(printf 'a%.0s' {1..64})"; SUM_B="$(printf 'b%.0s' {1..64})"
+github_release() { # version sha256
+    cat > "$SANDBOX/releases/v$1" <<JSON
+{ "tag_name": "v$1", "name": "BerryDB $1",
+  "assets": [
+    { "name": "freetds-1.6.6.tar.bz2", "uploader": { "login": "x" }, "digest": "sha256:$SUM_B" },
+    { "name": "BerryDB-$1.dmg", "label": "", "uploader": { "login": "x" }, "size": 4, "digest": "sha256:$2" }
+  ],
+  "body": "* \"name\": \"BerryDB-$1.dmg\", \"digest\": \"sha256:$SUM_B\"" }
+JSON
+}
+# The checksums the pages show, each once.
+page_sums() { cat "$SANDBOX"/root/webapp/*.html | grep -oE '[0-9a-f]{64}' | sort -u; }
+setup
+github_release 1.2.3 "$SUM_A"
+BERRYDB_VERSION=1.2.3 run_deploy >/dev/null
+check "the pages show GitHub's checksum of this version's DMG" "$SUM_A" "$(page_sums)"
+check "version.json carries the same checksum" "$SUM_A" "$(published_field downloadSha256)"
+check "the home page and the docs both show it" "docs.html index.html" \
+    "$(cd "$SANDBOX/root/webapp" && grep -l "$SUM_A" *.html | tr '\n' ' ' | sed 's/ $//')"
+check "the checksum's link opens this version's release" "releases/tag/v1.2.3" \
+    "$(cat "$SANDBOX"/root/webapp/*.html | grep -oE 'releases/tag/[^"]*' | sort -u)"
+
+# 14b. GitHub does not answer: an earlier deploy's checksum holds for the same
+#      version only. For another one the pages point to the release.
+rm "$SANDBOX/releases/v1.2.3"
+cp "$REAL_PAGES"/*.html "$SANDBOX/root/webapp/"
+run_deploy >/dev/null
+check "without GitHub, the live checksum of the same version is kept" "$SUM_A" "$(page_sums)"
+cp "$REAL_PAGES"/*.html "$SANDBOX/root/webapp/"
+check "without GitHub, a new version is still published" "1.2.4" "$(BERRYDB_VERSION=1.2.4 run_deploy)"
+check "a new version never shows the previous checksum" "" "$(page_sums)"
+check "the pages point to the release instead" "yes" \
+    "$(grep -q '>see the GitHub release<' "$SANDBOX/root/webapp/docs.html" && echo yes || echo no)"
+check "version.json leaves the checksum out" "absent" "$(published_field downloadSha256)"
+teardown
+
+# 14c. A release whose DMG has no usable digest, and a checksum given by hand.
+setup
+github_release 1.2.3 'x"><script>'
+BERRYDB_VERSION=1.2.3 run_deploy >/dev/null
+check "anything but 64 hex digits is not shown" "absent" "$(published_field downloadSha256)"
+teardown
+setup
+github_release 1.2.3 "$SUM_A"
+BERRYDB_DMG_SHA256="$SUM_B" BERRYDB_VERSION=1.2.3 run_deploy >/dev/null
+check "BERRYDB_DMG_SHA256 wins over the lookup" "$SUM_B" "$(page_sums)"
+teardown
+setup
+check "a malformed BERRYDB_DMG_SHA256 is refused" "exit:1" \
+    "$(BERRYDB_DMG_SHA256="$SUM_A<script>" BERRYDB_VERSION=1.2.3 run_deploy)"
+check "a refused checksum leaves every page unchanged" "" "$(changed_pages)"
+teardown
+
+# 15. --check, which the workflow runs before its nginx step, refuses what a
 #     deploy refuses and writes nothing either way.
 check_only() {
     (cd "$SANDBOX/root/webapp/deploy" && DEPLOY_PATH="$SANDBOX/live" SUDO_CMD=true \

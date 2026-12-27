@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryTunnel
 import Foundation
 
 public enum CLIExecutable: Sendable {
@@ -134,6 +135,9 @@ public struct CLIInvocation: Sendable, Equatable {
     /// them for as long as it runs, so they are removed only after it
     /// exits.
     public let temporaryFiles: [URL]
+    /// The port the tool dials on a connection through an SSH tunnel. It is
+    /// for this run only and passes nothing on before the tool has started.
+    var tunnelPort: SSHToolPort?
 
     public func removeTemporaryFiles() {
         for file in temporaryFiles {
@@ -178,6 +182,12 @@ public enum SQLCLIImporter {
             listDirectory: { (try? fileManager.contentsOfDirectory(atPath: $0)) ?? [] },
             isExecutable: { fileManager.isExecutableFile(atPath: $0) }
         )
+    }
+
+    /// Whether the tool at `url` is the app's own copy and not one the person
+    /// installed.
+    static func isBundled(_ url: URL) -> Bool {
+        url.path(percentEncoded: false).hasPrefix(Bundle.main.bundleURL.path + "/")
     }
 
     static func findExecutable(
@@ -325,8 +335,26 @@ public enum SQLCLIImporter {
             if let port, port > 0 { args.append(contentsOf: ["-p", "\(port)"]) }
             if let user, !user.isEmpty { args.append(contentsOf: ["-U", user]) }
             if let database, !database.isEmpty { args.append(contentsOf: ["-d", libpqDatabaseConninfo(database)]) }
-            args.append(contentsOf: ["-f", fileURL.path(percentEncoded: false)])
+            // psql also runs commands of its own in a script, anywhere in a
+            // line, and some of them start programs or open files. After
+            // \restrict it refuses all of them until \unrestrict gives the
+            // same key, which is a new one for each run
+            // (https://www.postgresql.org/docs/current/app-psql.html). The
+            // mode came with 18 and with 17.6, 16.10, 15.14, 14.19 and 13.22
+            // (https://www.postgresql.org/docs/release/17.6/). An older psql
+            // stops at the first -c, before it reads the script: verified
+            // with psql 12.22. So ON_ERROR_STOP is on until then for a run
+            // past failures as well. The script comes from standard input,
+            // see `ClientScript`.
+            let key = UUID().uuidString.replacing("-", with: "")
+            let restrict = ["-c", restrictCommand + key], unrestrict = ["-c", "\\unrestrict " + key]
             if !scriptOptions.psqlStopsOnError {
+                args += ["-v", "ON_ERROR_STOP=on"] + restrict + unrestrict
+                args += ["-c", "\\set ON_ERROR_STOP 0"]
+            }
+            args += restrict + ["-f", "-"]
+            if !scriptOptions.psqlStopsOnError {
+                args += unrestrict
                 // Running past failures, psql exits 0 whatever happened, so
                 // it prints LAST_ERROR_SQLSTATE once the script is done:
                 // 00000 when no statement failed. Query results go to
@@ -377,6 +405,15 @@ public enum SQLCLIImporter {
             // settings and temporary tables it had set up
             // (https://dev.mysql.com/doc/refman/8.4/en/mysql-command-options.html#option_mysql_reconnect).
             args.append("--skip-reconnect")
+            // Without it the client runs commands of its own in the script,
+            // such as system and source. With it, input that is not typed
+            // has only delimiter and charset
+            // (https://dev.mysql.com/doc/refman/8.4/en/mysql-command-options.html#option_mysql_binary-mode,
+            // https://mariadb.com/kb/en/mariadb-command-line-client/).
+            // Verified with the clients of mysql 8.4.13 and mariadb 11.8.10,
+            // which still read the first line of a mariadb-dump file and
+            // DELIMITER lines that end with CRLF.
+            args.append("--binary-mode")
             if let host, !host.isEmpty { args.append(contentsOf: ["-h", host]) }
             if let port, port > 0 { args.append(contentsOf: ["-P", "\(port)"]) }
             if let user, !user.isEmpty { args.append(contentsOf: ["-u", user]) }
@@ -392,6 +429,12 @@ public enum SQLCLIImporter {
             // and exits 1 in both cases: verified with sqlite3 3.54.0.
             // https://sqlite.org/cli.html
             if scriptOptions.stopOnError { args.append("-bail") }
+            // sqlite3 then refuses its commands and functions that start
+            // programs or open other files, ATTACH included, and stops there
+            // (https://www.sqlite.org/cli.html). The option came with 3.37.0
+            // (https://www.sqlite.org/releaselog/3_37_0.html), and an older
+            // sqlite3 stops at it before it reads the script.
+            args.append("-safe")
             // The database is the one argument given by position, and
             // sqlite3 reads an argument that starts with "-" as an option:
             // sqlite3 3.54.0 given -x.db stopped with "unknown option:
@@ -401,6 +444,21 @@ public enum SQLCLIImporter {
             if let database, !database.isEmpty { args.append(database.hasPrefix("-") ? "./" + database : database) }
         }
         return args
+    }
+
+    private static let restrictCommand = "\\restrict "
+
+    /// The key that `arguments` start the restricted mode of psql with.
+    static func scriptKey(in arguments: [String]) -> String? {
+        arguments.last { $0.hasPrefix(restrictCommand) }.map { String($0.dropFirst(restrictCommand.count)) }
+    }
+
+    /// Whether psql stopped because it does not know `\restrict`. Status 1 is
+    /// for the arguments; an error in the script gives 3.
+    static func lacksRestrictedMode(_ output: ExternalToolOutput) -> Bool {
+        guard output.terminationStatus == 1 else { return false }
+        let errors = String(decoding: output.standardError, as: UTF8.self)
+        return errors.split(whereSeparator: \.isNewline).contains { $0.hasSuffix("invalid command \\restrict") }
     }
 
     /// The flags among `arguments` that change what a run does to the
@@ -549,10 +607,19 @@ public enum SQLCLIImporter {
         if scriptOptions.singleTransaction {
             try checkSingleTransaction(for: executable)
         }
+        try config.checkTLSChoice()
+        var temporaryFiles: [URL] = []
+        var isReady = false
+        defer { if !isReady { temporaryFiles.forEach(ToolRunFile.remove) } }
+        let config = try config.forClientTool { roots in
+            let directory = FileManager.default.temporaryDirectory
+            let file = try KeychainTrustRoots.writePEMFile(in: directory, certificates: roots)
+            temporaryFiles.append(file)
+            return file.path
+        }
         let effective = config.throughTunnel(localPort: tunnelLocalPort)
         let user = config.username ?? driverDefaultUser(for: executable)
         var environment = withoutPasswordVariables(inheritedEnvironment)
-        var temporaryFiles: [URL] = []
         var leadingArguments: [String] = []
         var password: ClientPasswordFile?
         let host: String?
@@ -683,13 +750,7 @@ public enum SQLCLIImporter {
             scriptOptions: scriptOptions
         )
         if let password {
-            let file: URL
-            do {
-                file = try passwordFile(password)
-            } catch {
-                temporaryFiles.forEach(ToolRunFile.remove)
-                throw error
-            }
+            let file = try passwordFile(password)
             temporaryFiles.append(file)
             switch executable {
             case .psql, .pg_restore:
@@ -701,6 +762,7 @@ public enum SQLCLIImporter {
                 break
             }
         }
+        isReady = true
         return CLIInvocation(arguments: leadingArguments + arguments, environment: environment, temporaryFiles: temporaryFiles)
     }
 

@@ -11,9 +11,14 @@ public actor RedisConnection: KeyValueConnection {
     /// For `openChannel`, whose connection is not one of the pool.
     private let channelConfiguration: ValkeyConnectionConfiguration
     private var configuration: ValkeyClientConfiguration
-    /// Every action on keys goes through its `run`, which makes sure of the
-    /// database first.
+    /// Every action on keys goes through `run`.
     private var pool: RedisPool
+    /// The pool before the last move to a primary, for what still runs on it.
+    private var earlierPool: RedisPool?
+    private let following: RedisPrimary.Following
+    private let isTunneled: Bool
+    /// Where `pool` is, which is the primary after a move there.
+    private var poolAddress: ValkeyServerAddress
     private var isClosed = false
     private let connectTimeout: Duration
     /// Counts the calls of `selectDatabase`, so that the last one wins.
@@ -39,16 +44,26 @@ public actor RedisConnection: KeyValueConnection {
         var channelConfiguration = ValkeyConnectionConfiguration(
             authentication: configuration.authentication.map { .init(username: $0.username, password: $0.password) }
         )
-        if let tls = try Self.tlsSettings(for: config) {
+        let tls = try Self.tlsSettings(for: config)
+        let following = RedisPrimary.Following(config, tls: tls)
+        self.following = following
+        isTunneled = config.throughSSHTunnel
+        // Without it a replica answers reads itself.
+        configuration.enableClientCapaRedirect = following != .never
+        // A channel stays on its server, so a replica answers its reads.
+        channelConfiguration.enableClientCapaRedirect = false
+        if let tls {
             configuration.tls = try .enable(tls.configuration, tlsServerName: tls.serverName)
             channelConfiguration.tls = try .enable(NIOSSLContext(configuration: tls.configuration), tlsServerName: tls.serverName)
         }
         self.channelConfiguration = channelConfiguration
 
-        address = Self.serverAddress(for: config)
+        let address = Self.serverAddress(for: config)
+        (self.address, poolAddress) = (address, address)
         self.configuration = configuration
         self.connectTimeout = connectTimeout
-        pool = try await RedisPool.open(address, configuration, single: channelConfiguration, within: connectTimeout)
+        pool = try await RedisPool.open(
+            address, configuration, single: channelConfiguration, handshake: RedisHandshake(config: config), within: connectTimeout)
     }
 
     /// Through an SSH tunnel with TLS the tunnel's Unix domain socket, not
@@ -62,10 +77,10 @@ public actor RedisConnection: KeyValueConnection {
     /// connection as open only after the write (`setConnected` in
     /// ValkeyChannelHandler.swift, seen with 1.4.0 and 1.7.0). Over TCP the
     /// write waits until the channel is active, and with TLS until the
-    /// handshake is done. Dial the socket for both once a release notes the
-    /// connection before it writes.
+    /// handshake is done. Dial the socket for both once a release fixes
+    /// https://github.com/valkey-io/valkey-swift/issues/430.
     static func serverAddress(for config: ConnectionConfig) -> ValkeyServerAddress {
-        if config.tlsMode != .disable, let socketPath = config.tunnelSocketPath { return .unixDomainSocket(path: socketPath) }
+        if config.dialsTunnelSocket, let socketPath = config.tunnelSocketPath { return .unixDomainSocket(path: socketPath) }
         return .hostname(config.host ?? "127.0.0.1", port: config.port ?? 6379)
     }
 
@@ -83,11 +98,36 @@ public actor RedisConnection: KeyValueConnection {
     /// timeout.
     static func tlsSettings(for config: ConnectionConfig) throws -> (configuration: TLSConfiguration, serverName: String?)? {
         guard config.tlsMode != .disable else { return nil }
+        if let known = try knownServerTLS(for: config) { return known }
         var tls = TLSConfiguration.makeClientConfiguration()
         if config.tlsMode.verifiesCertificate, let caCertPath = config.caCertPath {
             tls.trustRoots = .file(caCertPath)
         }
+        if config.takesAnyCertificate {
+            tls.certificateVerification = .none
+            return (tls, try config.sniServerName(checksHostName: false))
+        }
         return (tls, try config.sniServerName(checksHostName: true))
+    }
+
+    /// What holds the sign-in to the remembered certificates; nil without one.
+    static func knownServerTLS(for config: ConnectionConfig) throws -> (configuration: TLSConfiguration, serverName: String?)? {
+        guard !config.trustedCertificates.isEmpty else { return nil }
+        guard let check = config.trustedCertificates.libraryCheck else {
+            throw DriverError.connectionFailed(ServerQuestion.certificateNotUsable)
+        }
+        var tls = TLSConfiguration.makeClientConfiguration()
+        tls.certificateVerification = check.name == nil ? .noHostnameVerification : .fullVerification
+        let roots = try check.roots.map { try NIOSSLCertificate(bytes: Array($0), format: .der) }
+        if !check.addsSystemRoots {
+            tls.trustRoots = .certificates(roots)
+        } else if !roots.isEmpty {
+            tls.additionalTrustRoots = [.certificates(roots)]
+        }
+        // SwiftNIO SSL takes no address as the name and then checks the one
+        // it is connected to.
+        let name = try check.name ?? config.sniServerName(checksHostName: false)
+        return (tls, name.flatMap { ConnectionConfig.isIPAddress($0) ? nil : $0 })
     }
 
     /// Matches the default per-attempt connect timeout of SwiftNIO's
@@ -116,7 +156,67 @@ public actor RedisConnection: KeyValueConnection {
             throw CancellationError()
         }
         pool.stop()
-        (configuration, pool) = (selected, newPool)
+        earlierPool?.stop()
+        (configuration, pool, earlierPool, poolAddress) = (selected, newPool, nil, address)
+    }
+
+    /// Runs `action` on a connection of the pool. A replica refuses its first
+    /// read or write with REDIRECT and the address of the primary
+    /// (`processCommand` in `server.c` of Valkey 9.0.0, read and not tried),
+    /// and it runs again: on the primary where `following` allows that and it
+    /// can be reached, and on the replica otherwise, which then answers reads.
+    private func run<Value: Sendable>(_ action: @Sendable (RedisPool.Lease) async throws -> Value) async throws -> Value {
+        let used = pool
+        do {
+            do {
+                return try await used.run(action)
+            } catch let redirect as KeyValueServerError where redirect.message.hasPrefix(RedisPrimary.redirectMark) {
+                let next = try await movedPool(after: redirect, from: used)
+                return try await next.run(action)
+            }
+        } catch let refusal as KeyValueServerError {
+            guard RedisPrimary.isReplicaRefusal(refusal.message) else { throw refusal }
+            let role = try? await pool.run({ try await $0.send(["ROLE"]) })
+            throw KeyValueServerError(
+                message: RedisPrimary.text(for: refusal.message, role: role, throughTunnel: isTunneled))
+        }
+    }
+
+    private func movedPool(after redirect: KeyValueServerError, from used: RedisPool) async throws -> RedisPool {
+        // Another action has moved already, or another database was chosen.
+        guard pool === used else { return pool }
+        var next = configuration
+        // One that names a primary without being asked to.
+        guard next.enableClientCapaRedirect else { throw redirect }
+        if let primary = RedisPrimary(redirect: redirect.message), following.leads(to: primary) {
+            let target = ValkeyServerAddress.hostname(primary.host, port: primary.port)
+            do {
+                let there = try await RedisPool.open(target, next, single: channelConfiguration, within: connectTimeout)
+                return try take(there, at: target, next, insteadOf: used)
+            } catch {
+                // The name can be one of another network, and the primary can
+                // be down. The replica still has the data to read.
+                guard !Task.isCancelled, !isClosed else { throw error }
+                guard pool === used else { return pool }
+            }
+        }
+        next.enableClientCapaRedirect = false
+        let here = try await RedisPool.open(address, next, single: channelConfiguration, within: connectTimeout)
+        return try take(here, at: address, next, insteadOf: used)
+    }
+
+    /// Makes `newPool` the one in use, unless another took over meanwhile.
+    private func take(
+        _ newPool: RedisPool, at target: ValkeyServerAddress, _ next: ValkeyClientConfiguration, insteadOf used: RedisPool
+    ) throws -> RedisPool {
+        guard !isClosed, pool === used else {
+            newPool.stop()
+            guard !isClosed else { throw CancellationError() }
+            return pool
+        }
+        earlierPool?.stop()
+        (configuration, pool, earlierPool, poolAddress) = (next, newPool, used, target)
+        return newPool
     }
 
     /// Caps reads over the collection-shaped types so a full result set is
@@ -133,7 +233,7 @@ public actor RedisConnection: KeyValueConnection {
     static let shownOfLongString = 64 << 10
 
     public func scan(pattern: String, cursor: String?) async throws -> KeyValueScanPage {
-        try await pool.run { try await Self.scan(pattern: pattern, cursor: cursor, on: $0) }
+        try await run { try await Self.scan(pattern: pattern, cursor: cursor, on: $0) }
     }
 
     private static func scan(pattern: String, cursor: String?, on connection: RedisPool.Lease) async throws -> KeyValueScanPage {
@@ -172,7 +272,7 @@ public actor RedisConnection: KeyValueConnection {
     }
 
     public func page(_ key: KeyValueBytes, after next: String?) async throws -> KeyValuePage {
-        try await pool.run { try await Self.page(key, after: next, on: $0) }
+        try await run { try await Self.page(key, after: next, on: $0) }
     }
 
     private static func page(_ key: KeyValueBytes, after next: String?, on connection: RedisPool.Lease) async throws -> KeyValuePage {
@@ -289,20 +389,20 @@ public actor RedisConnection: KeyValueConnection {
     public func ttl(_ key: KeyValueBytes) async throws -> TimeInterval? {
         // -1 without an expiry, -2 without the key. Both mean "no TTL" here:
         // that a key is gone is what `page` says.
-        let reply = try await pool.run { try await $0.send(["PTTL", key]) }
+        let reply = try await run { try await $0.send(["PTTL", key]) }
         guard let left = reply.integer, left >= 0 else { return nil }
         return Double(left) / 1000
     }
 
     public func memoryUsage(of keys: [KeyValueBytes]) async throws -> [Int?] {
         let commands: [[KeyValueBytes]] = keys.map { ["MEMORY", "USAGE", $0] }
-        return try await pool.run { try await $0.send(commands).map(\.integer) }
+        return try await run { try await $0.send(commands).map(\.integer) }
     }
 
     /// A connection that ends before the answer is reported as such, since
     /// the server may have carried the write out.
     public func write(_ change: KeyValueChangeSet) async throws {
-        try await pool.run { try await Self.write(change, on: $0) }
+        try await run { try await Self.write(change, on: $0) }
     }
 
     private static func write(_ change: KeyValueChangeSet, on connection: RedisPool.Lease) async throws {
@@ -484,7 +584,9 @@ public actor RedisConnection: KeyValueConnection {
         let limit = timeLimit ?? .seconds(86_400)
         (configuration.commandTimeout, configuration.blockingCommandTimeout) = (limit, limit)
         configuration.databaseNumber = database
-        return try await RedisChannel.open(address, configuration, within: connectTimeout)
+        // On the server that the keys are shown from.
+        return try await RedisChannel.open(
+            poolAddress, configuration, within: connectTimeout, throughTunnel: isTunneled)
     }
 
     public nonisolated func cancelCurrentQuery() {
@@ -500,6 +602,7 @@ public actor RedisConnection: KeyValueConnection {
     public func close() async {
         isClosed = true
         pool.stop()
+        earlierPool?.stop()
     }
 
     /// Modules name their types themselves, such as `ReJSON-RL`:

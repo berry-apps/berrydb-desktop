@@ -241,6 +241,9 @@ struct StatementBoundaryScanner {
         var insertSourceSeen = false
         var withMainStatementPending = false
         var explainTargetPending = false
+        /// MariaDB's `SET STATEMENT … FOR`, which runs the statement behind
+        /// FOR (https://mariadb.com/kb/en/set-statement/).
+        var isSetStatement = false
         var grantObjectReached = false
         var alter = AlterKind.none
         /// The position right after the table name of `ALTER TABLE`.
@@ -268,6 +271,10 @@ struct StatementBoundaryScanner {
             guard let word = words[position], !followsQualifier(position) else { continue }
             if open.withMainStatementPending, Self.withMainStatementWords.contains(word),
                !namesCommonTableExpression(at: position) {
+                open = openStatement(at: position)
+                continue
+            }
+            if open.isSetStatement, self.word(position - 1) == "FOR" {
                 open = openStatement(at: position)
                 continue
             }
@@ -506,6 +513,8 @@ struct StatementBoundaryScanner {
             // MySQL's synonyms of EXPLAIN
             // (https://dev.mysql.com/doc/refman/8.4/en/explain.html).
             open.explainTargetPending = driver == .mysql
+        case "SET":
+            open.isSetStatement = (driver == .mysql || driver == nil) && word(position + 1) == "STATEMENT"
         case "UPDATE":
             open.updateStatistics = word(position + 1) == "STATISTICS"
         case "CREATE":

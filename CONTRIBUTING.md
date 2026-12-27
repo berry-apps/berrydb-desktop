@@ -70,7 +70,7 @@ make test
 
 ### Website (`webapp/`)
 
-The website loads nothing from another origin. Its stylesheet is compiled ahead of time, so a page edit that adds or changes a Tailwind class, or a new page, needs the stylesheet rebuilt and committed with it. The build needs the Node.js version in `webapp/deploy/.node-version`; `npm ci` refuses any other, so that the stylesheet rebuilds byte for byte.
+The files in `webapp/` load nothing from another origin; Cloudflare adds the script of the visitor statistics in front of the site. The stylesheet is compiled ahead of time, so a page edit that adds or changes a Tailwind class, or a new page, needs the stylesheet rebuilt and committed with it. The build needs the Node.js version in `webapp/deploy/.node-version`; `npm ci` refuses any other, so that the stylesheet rebuilds byte for byte.
 
 ```sh
 cd webapp/deploy

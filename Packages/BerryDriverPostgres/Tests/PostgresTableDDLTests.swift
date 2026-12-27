@@ -139,6 +139,7 @@ struct PostgresTableDDLTests {
             == [saving, #"SELECT pg_catalog.set_config('search_path', '"sales", "public"', false)"#])
         #expect(opening { $0.dateStyle = "German, DMY" } == [saving, path, "SET datestyle = 'German, DMY'"])
         #expect(opening { $0.intervalStyle = "sql_standard" } == [saving, path, "SET intervalstyle = 'sql_standard'"])
+        #expect(opening { $0.standardStrings = "off" } == [saving, path, "SET standard_conforming_strings = off"])
         #expect(opening {
             $0.routines = [.init(oid: 60, schema: "public", signature: "next_id()", kind: "f", definition: "CREATE FUNCTION next_id()")]
             $0.dependencies = [.init(object: "r2", needed: "f60")]
@@ -146,7 +147,8 @@ struct PostgresTableDDLTests {
 
         var backup = PostgresDumpBuilder(Self.orders())
         #expect(backup.build(of: [], wholeDatabase: true).opening == [
-            saving, path, "SET check_function_bodies = off", "SET datestyle = 'ISO, MDY'", "SET intervalstyle = 'postgres'",
+            saving, path, "SET check_function_bodies = off", "SET standard_conforming_strings = on",
+            "SET datestyle = 'ISO, MDY'", "SET intervalstyle = 'postgres'",
         ])
     }
 

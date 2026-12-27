@@ -36,6 +36,8 @@ struct AIPanelView: View {
     @State private var clarificationAnswer = ""
     /// What is typed into an approval card that asks for a name.
     @State private var approvalTypedName = ""
+    /// How much of the text of the card has been in view.
+    @State private var textReview: TextReview?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -114,7 +116,8 @@ struct AIPanelView: View {
         Menu {
  // On-device model — only offered when Apple Intelligence is
             // ready on this Mac; runs the chat locally, no backend/network.
-            if AppleFoundationProvider.isAvailable() {
+            // Once on, it can be turned off without it as well.
+            if useOnDeviceModel || AppleFoundationProvider.isAvailable() {
                 Toggle(L("Use on-device model (Apple Intelligence)"), isOn: $useOnDeviceModel)
                 Divider()
             }
@@ -184,7 +187,10 @@ struct AIPanelView: View {
         VStack(spacing: 12) {
             Image(systemName: "sparkles.slash").accessibilityHidden(true).font(.largeTitle).foregroundStyle(.secondary)
             Text(L("AI is off for this connection")).font(.headline)
-            if controller.isProduction {
+            if let note = controller.settingsNote {
+                Text(note)
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            } else if controller.isProduction {
                 Text(L("This connection is labelled production, so AI is off by default."))
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
@@ -213,7 +219,7 @@ struct AIPanelView: View {
         "The assistant sends your questions, the conversation so far, the database type and version and what it reads to BerryDB's AI service, which passes each request to third-party AI model providers, such as Anthropic, DeepSeek and OpenRouter, to generate the answer.",
         "It reads your schema: the names of tables, views and columns, column types with the values an ENUM lists, default values, generated columns, keys, indexes, check conditions, partitions, sequences, row security policies with the roles they name, comments, the SQL of views, rules and triggers, and the server's counts for tables and indexes, such as rows and scans.",
         "It reads what your open tabs show: the SQL in your open editor tabs and other queries, filters, errors, query plans, columns and row counts, diagrams with their titles and notes, table designs, schema history, insights, saved queries, the names of artifacts, backups and files to import, the column names in those files and the table they go to, and database users and their rights. Of the server's activity it reads each session: its number, user, database, state and progress, how long it has run, what it waits for, which sessions block it, and its statement without the values.",
-        "It also reads the titles of your tabs and what you recently did with tabs, sessions and CSV imports, with the file name, the table and the number of rows, the SQL of recent queries on this connection from query history, with details such as their duration, row count or how often they ran, saved artifacts with their results, the skills you installed, and what the MCP servers you turned on answer.",
+        "It also reads the titles of your tabs and what you recently did with tabs, sessions and CSV imports, with the file name, the table, the number of rows and how each ended, the SQL of recent queries on this connection from query history, with details such as their duration, row count or how often they ran, saved artifacts with their results, the skills you installed, and what the MCP servers you turned on answer.",
         "By default it may run read-only queries without asking, and it sees up to 100 rows of each query it runs. To approve every query first, turn off “Auto-run safe SELECTs” in AI settings. Statements it can't tell are read-only need your approval.",
         "Sample rows, and the rows that are open in a tab, are sent only if you turn on “Allow sending sample rows”.",
     ]
@@ -353,6 +359,25 @@ struct AIPanelView: View {
                 )
                 .font(.caption).foregroundStyle(.orange)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+            }
+            if controller.showsOnDeviceNote {
+                Divider()
+                HStack(alignment: .top, spacing: 8) {
+                    Label(
+                        L("Messages answered on this Mac stay here. Cloud AI does not get them, so repeat what it needs to know."),
+                        systemImage: "desktopcomputer"
+                    )
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(action: controller.closeOnDeviceNote) {
+                        Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
+                    }
+                    .buttonStyle(.borderless)
+                    .help(L("Close"))
+                    .accessibilityLabel(L("Close"))
+                }
                 .padding(.horizontal, 12).padding(.vertical, 8)
             }
             Divider()
@@ -729,8 +754,8 @@ struct AIPanelView: View {
                 Text(verbatim: place).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let note = dangerNote(approval.warnedLevel) {
-                Label(note, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.orange)
+                Label(note, systemImage: approval.isDangerous ? "exclamationmark.triangle.fill" : "pencil")
+                    .font(.caption).foregroundStyle(approval.isDangerous ? Color.orange : Color.secondary)
             }
             if let line = approval.planOnlyMessage() {
                 Label(line, systemImage: "info.circle")
@@ -740,14 +765,10 @@ struct AIPanelView: View {
                 Label(reason, systemImage: "lock.open")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(approval.sql)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(8)
-            }
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-            .frame(maxHeight: 120)
+            ApprovalText(text: approval.sql, details: approval.details) { textReview = TextReview(card: approval.id, isSeen: $0) }
+                // The next card can ask about the same text.
+                .id(approval.id)
+            unreadNote(for: approval.id)
             if let name = approval.expectedTypedName {
                 TextField(L("Type “\(name)” to confirm."), text: $approvalTypedName)
                     .textFieldStyle(.roundedBorder)
@@ -776,9 +797,36 @@ struct AIPanelView: View {
         // not carry over to the next.
         .onAppear { approvalTypedName = "" }
         .bentoCard()
-        .modifier(ReturnInCard(title: approval.title(), isEnabled: isApprovable, action: approve))
+        // The buttons work at any time.
+        .modifier(ReturnInCard(
+            title: approval.title(), hint: isUnread(approval.id) ? Self.unreadHint : nil,
+            isEnabled: isApprovable && isSeen(approval.id), action: approve
+        ))
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.bottom, BerryTheme.Space.sm)
+    }
+
+    /// How far the text of a card has been in view.
+    private struct TextReview: Equatable {
+        let card: UUID
+        let isSeen: Bool
+    }
+
+    private func isSeen(_ card: UUID) -> Bool { textReview == TextReview(card: card, isSeen: true) }
+    private func isUnread(_ card: UUID) -> Bool { textReview == TextReview(card: card, isSeen: false) }
+
+    private static var unreadHint: String {
+        L("More text follows. Return works once it was scrolled to its end; the buttons work at any time.")
+    }
+
+    /// Why Return waits, under a text that is not all in view.
+    @ViewBuilder
+    private func unreadNote(for card: UUID) -> some View {
+        if isUnread(card) {
+            Label(Self.unreadHint, systemImage: "arrow.down.right.circle")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func mcpApprovalCard(_ approval: AIPanelController.PendingMCPApproval) -> some View {
@@ -786,16 +834,11 @@ struct AIPanelView: View {
         return VStack(alignment: .leading, spacing: 8) {
             Label(title, systemImage: "shippingbox")
                 .font(.subheadline.weight(.semibold))
-            Text("\(approval.serverID) · \(approval.toolName)")
+            Text(verbatim: "\(approval.serverID) · \(approval.toolName)")
                 .font(.caption).foregroundStyle(.secondary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(approval.argumentsJSON)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(8)
-            }
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-            .frame(maxHeight: 120)
+            ApprovalText(text: approval.argumentsJSON) { textReview = TextReview(card: approval.id, isSeen: $0) }
+                .id(approval.id)
+            unreadNote(for: approval.id)
             HStack {
                 Spacer()
                 CardButton(L("Deny")) { controller.resolveMCPApproval(false) }
@@ -806,7 +849,9 @@ struct AIPanelView: View {
             }
         }
         .bentoCard()
-        .modifier(ReturnInCard(title: title) { controller.resolveMCPApproval(true) })
+        .modifier(ReturnInCard(
+            title: title, hint: isUnread(approval.id) ? Self.unreadHint : nil, isEnabled: isSeen(approval.id)
+        ) { controller.resolveMCPApproval(true) })
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.bottom, BerryTheme.Space.sm)
     }
@@ -823,14 +868,7 @@ struct AIPanelView: View {
             Text(L("BerryDB will send this text to the AI service to turn it into a clear report. It's processed transiently for refinement only — nothing is stored on the server until you approve the final report."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(draft.text)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(8)
-            }
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-            .frame(maxHeight: 120)
+            ApprovalText(text: draft.text)
             Toggle(L("Attach recent conversation for context"), isOn: Binding(
                 get: { draft.attachContext },
                 set: { controller.updateReportDraftAttachContext($0) }
@@ -1132,7 +1170,13 @@ struct AIPanelView: View {
         if let status = AISession.unexpectedStatus(in: error) {
             return String(localized: "AI Server returned an unexpected status (HTTP \(status)).", bundle: bundle)
         }
+        if let text = serviceRequestErrorText(error, bundle: bundle) { return text }
         return switch error {
+        case AISession.streamLimitCode:
+            String(
+                localized: "The AI service sent more at once than BerryDB takes, so BerryDB stopped reading the answer. Please ask again.",
+                bundle: bundle
+            )
         case "agent_step_limit":
             String(localized: "The assistant reached its tool-step limit. Try a more specific request.", bundle: bundle)
         case "invalid_interaction_contract":
@@ -1763,7 +1807,7 @@ struct TurnView: View {
                     } else {
                         MarkdownMessageView(
                             text: styledMessageMarkdown(turn.text), onOpenMermaidInTab: onOpenMermaidInTab,
-                            onLayoutChange: onLayoutChange
+                            onLayoutChange: onLayoutChange, keepsMentions: true
                         )
                     }
                 }
@@ -1779,7 +1823,7 @@ struct TurnView: View {
                         in: RoundedRectangle(cornerRadius: 12)
                     )
                     .environment(\.openURL, OpenURLAction { url in
-                        guard url.scheme == Self.mentionURLScheme, let host = url.host else { return .discarded }
+                        guard url.scheme == RenderedChatBlock.mentionScheme, let host = url.host else { return .discarded }
                         guard let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                             .queryItems?.first(where: { $0.name == "id" })?.value
                         else { return .discarded }
@@ -1877,12 +1921,6 @@ struct TurnView: View {
                             text: turn.text, isStreaming: isStreaming, onOpenMermaidInTab: onOpenMermaidInTab,
                             onLayoutChange: onLayoutChange, links: links
                         )
-                            .environment(\.openURL, OpenURLAction { url in
-                                guard url.scheme == ScreenLinks.scheme else { return .systemAction }
-                                guard let links, let link = links.link(for: url) else { return .discarded }
-                                onOpenLink(link, links.origin)
-                                return .handled
-                            })
                             .padding(.horizontal, 4)
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1919,6 +1957,14 @@ struct TurnView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Around the steps of the work too, not only the answer.
+            .environment(\.openURL, OpenURLAction { url in
+                if let links, let link = links.link(for: url) {
+                    onOpenLink(link, links.origin)
+                    return .handled
+                }
+                return AnswerLink.ask(about: url) ? .handled : .discarded
+            })
         }
     }
 
@@ -1958,7 +2004,6 @@ struct TurnView: View {
     /// Matches `AIPanelView.acceptMention`'s insertion format exactly
     /// (`@{item.name} `) — braces delimit a possibly multi-word name.
     private static let mentionRegex = try! NSRegularExpression(pattern: "@\\{([^{}]+)\\}")
-    private static let mentionURLScheme = "berrydb-mention"
 
     /// Re-resolves an already-sent `@{Name}` span against the same candidate
     /// list the composer's autocomplete used, by exact (not substring) name
@@ -1972,7 +2017,7 @@ struct TurnView: View {
 
     func mentionURL(for item: ArtifactMentionItem) -> URL? {
         var components = URLComponents()
-        components.scheme = Self.mentionURLScheme
+        components.scheme = RenderedChatBlock.mentionScheme
         switch item {
         case .artifact(let artifact):
             components.host = "artifact"
@@ -2069,7 +2114,7 @@ struct TurnView: View {
             .iconName(L("Previous version"))
             .disabled(currentIndex == 0)
 
-            Text("\(currentIndex + 1)/\(ids.count)")
+            Text(verbatim: "\(currentIndex + 1)/\(ids.count)")
                 .monospacedDigit()
 
             Button { onSelectSibling(ids[min(ids.count - 1, currentIndex + 1)]) } label: {
@@ -2502,7 +2547,7 @@ struct ActionRow: View {
     private func detailList(_ items: [String]) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                Text("• \(item)")
+                Text(verbatim: "• \(item)")
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -2830,6 +2875,8 @@ struct ScrollViewTracker: NSViewRepresentable {
 struct ReturnInCard: ViewModifier {
     /// What VoiceOver says when the card gets the keyboard.
     let title: String
+    /// What VoiceOver adds, such as why Return waits.
+    var hint: String?
     var isEnabled = true
     let action: () -> Void
     @FocusState private var isFocused: Bool
@@ -2857,6 +2904,7 @@ struct ReturnInCard: ViewModifier {
                     }
                     .accessibilityElement()
                     .accessibilityLabel(title)
+                    .accessibilityHint(hint ?? "")
             }
     }
 }

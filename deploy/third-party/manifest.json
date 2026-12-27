@@ -159,7 +159,8 @@
     },
     "mysql-nio": {
       "name": "MySQLNIO",
-      "location": "https://github.com/vapor/mysql-nio",
+      "location": "https://github.com/quangtaned/mysql-nio",
+      "upstream": "https://github.com/vapor/mysql-nio",
       "reviewed": []
     },
     "postgres-nio": {
@@ -224,6 +225,7 @@
         "Mark Rowe",
         "Sparkle Project",
         "Yuta Mori",
+        "github.com/freebsd/freebsd-src",
         "zgcoder"
       ]
     },
@@ -866,7 +868,7 @@
         "file": "deploy/freetds-version.txt",
         "pattern": "^(\\d+(?:\\.\\d+)+)\\b"
       },
-      "reviewed": "1.6.6",
+      "reviewed": "1.6.7",
       "spdx": "LGPL-2.0-or-later AND MIT",
       "url": "https://www.freetds.org/",
       "copyright": [
@@ -884,6 +886,11 @@
           "role": "notice",
           "file": "deploy/third-party-notices/NOTICE-FreeTDS.txt",
           "resourceName": "NOTICE-FreeTDS.txt"
+        },
+        {
+          "role": "notice",
+          "file": "deploy/freetds-routing.patch",
+          "bundleName": "NOTICE-FreeTDS-changes.txt"
         }
       ],
       "sourceOffer": "https://www.freetds.org/files/stable/freetds-{version}.tar.bz2"
@@ -952,7 +959,7 @@
         "file": "deploy/lz4-version.txt",
         "pattern": "^(\\d+(?:\\.\\d+)+)\\b"
       },
-      "reviewed": "1.11.1",
+      "reviewed": "1.12.0",
       "spdx": "BSD-2-Clause",
       "url": "https://github.com/lz4/lz4",
       "copyright": [

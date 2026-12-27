@@ -11,17 +11,19 @@
 //       Reads the private key (base64, as SPARKLE_PRIVATE_ED_KEY holds it)
 //       from standard input and fails unless its public key is
 //       SU_PUBLIC_ED_KEY. The key is never echoed, not even in an error.
-//   swift scripts/sparkle-feed-signature.swift verify-feed <file|->
+//   swift scripts/sparkle-feed-signature.swift verify-feed <file|-> [bundle identifier]
 //       Verifies the signature sign_update embeds in an appcast, then checks
 //       that the feed has at least one enclosure and that every enclosure
-//       carries a sparkle:edSignature attribute.
+//       carries a sparkle:edSignature attribute. With a bundle identifier,
+//       also that the channel names it, as an app with
+//       SURequireFeedBundleIdentifier does (Sparkle/SUAppcastDriver.m).
 //   swift scripts/sparkle-feed-signature.swift verify-file <file> <signature>
 //       Verifies a detached signature (a DMG or a delta) as `sign_update -p`
 //       prints it.
 //
 // Exit: 0 valid, 1 invalid or unreadable, 2 usage error.
 //
-// The feed format follows Sparkle 2.11.0: sign_update appends
+// The feed format follows Sparkle 2.11.1: sign_update appends
 // "<!-- sparkle-signatures:\nedSignature: <base64>\nlength: <n>\n-->\n" and
 // signs every byte before it (common_cli/Signing.swift, signAppcast); the
 // client takes the content as the bytes before the LAST occurrence of that
@@ -35,7 +37,7 @@ func fail(_ message: String, code: Int32 = 1) -> Never {
 }
 
 func usage() -> Never {
-    fail("usage: sparkle-feed-signature.swift check-key | verify-feed <file|-> | verify-file <file> <signature>", code: 2)
+    fail("usage: sparkle-feed-signature.swift check-key | verify-feed <file|-> [bundle identifier] | verify-file <file> <signature>", code: 2)
 }
 
 func publicKeyFromEnvironment() -> Curve25519.Signing.PublicKey {
@@ -67,7 +69,7 @@ func checkKey() {
     guard let secret = Data(base64Encoded: encoded) else {
         fail("the private key on standard input is not base64")
     }
-    // The two layouts sign_update accepts (common_cli/Secret.swift at 2.11.0):
+    // The two layouts sign_update accepts (common_cli/Secret.swift at 2.11.1):
     // a 32-byte seed, which generate_keys writes today, or the older 96 bytes
     // of a 64-byte expanded private key followed by its 32-byte public key.
     // CryptoKit derives a public key only from a seed, so for the older
@@ -104,13 +106,19 @@ func range(of needle: String, in data: Data, backwards: Bool = false, from start
 }
 
 /// Every enclosure element and whether it carries a non-empty
-/// sparkle:edSignature, read from the signed content only.
+/// sparkle:edSignature, and the bundle identifiers directly under the channel,
+/// read from the signed content only.
 final class EnclosureReader: NSObject, XMLParserDelegate {
     var enclosures = 0
     var unsigned: [String] = []
+    var bundleIdentifiers: [String] = []
+    private var path: [String] = []
+    private var text = ""
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        path.append(elementName)
+        text = ""
         guard elementName == "enclosure" else { return }
         enclosures += 1
         let signature = attributeDict["sparkle:edSignature"]?.trimmingCharacters(in: .whitespaces) ?? ""
@@ -118,9 +126,20 @@ final class EnclosureReader: NSObject, XMLParserDelegate {
             unsigned.append(attributeDict["url"] ?? "enclosure #\(enclosures)")
         }
     }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        text += string
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        if path == ["rss", "channel", "sparkle:bundleIdentifier"] {
+            bundleIdentifiers.append(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        path.removeLast()
+    }
 }
 
-func verifyFeed(_ path: String) {
+func verifyFeed(_ path: String, for bundleIdentifier: String?) {
     let key = publicKeyFromEnvironment()
     let data = readInput(path)
     guard let prefix = range(of: "<!-- sparkle-signatures:\n", in: data, backwards: true) else {
@@ -168,6 +187,9 @@ func verifyFeed(_ path: String) {
     guard reader.unsigned.isEmpty else {
         fail("\(path) has enclosures without sparkle:edSignature: \(reader.unsigned.joined(separator: ", "))")
     }
+    if let bundleIdentifier, !reader.bundleIdentifiers.contains(bundleIdentifier) {
+        fail("\(path) does not name \(bundleIdentifier) in sparkle:bundleIdentifier: the app would refuse it")
+    }
     print("\(path): feed signature valid over \(content.count) bytes; \(reader.enclosures) enclosures, each with sparkle:edSignature")
 }
 
@@ -187,8 +209,8 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 switch arguments.first {
 case "check-key" where arguments.count == 1:
     checkKey()
-case "verify-feed" where arguments.count == 2:
-    verifyFeed(arguments[1])
+case "verify-feed" where arguments.count == 2 || arguments.count == 3:
+    verifyFeed(arguments[1], for: arguments.count == 3 ? arguments[2] : nil)
 case "verify-file" where arguments.count == 3:
     verifyFile(arguments[1], arguments[2])
 default:

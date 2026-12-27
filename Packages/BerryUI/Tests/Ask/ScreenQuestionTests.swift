@@ -31,7 +31,7 @@ struct ScreenQuestionTests {
             )
             controller.useOfflineAccount()
             controller.licenseStatus = { .trial(daysLeft: 5) }
-            controller.onDeviceModelAvailable = { false }
+            controller.prefersOnDeviceModel = { false }
             controller.turnBooked = {}
             controller.bind(session: session, catalog: nil, objects: [], profileID: nil)
             if consent { controller.giveConsentAndEnable() }
@@ -216,7 +216,11 @@ struct ScreenQuestionTests {
         assistant.workspace.toolScreens.insights = Self.findings
         switch why {
         case "off": assistant.controller.enabledForConnection = false
-        case "license": assistant.controller.licenseStatus = { .none }
+        case "license":
+            assistant.controller.licenseStatus = { .none }
+            // Access without a license is a setting of the app, which other
+            // tests turn on meanwhile. It counts where the model can run.
+            assistant.controller.onDeviceModelAvailable = { false }
         default: assistant.controller.enabledForConnection = true
         }
         #expect(isOff(assistant.workspace.askOffer(for: .insights)))

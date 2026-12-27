@@ -83,7 +83,7 @@ struct InsightPanelView: View {
     /// Maintainability aren't fabricated as separate numbers).
     private var architectureScoreBadge: some View {
         let score = ArchitectureScoreCalculator.score(insights)
-        return Text("\(score.overall)/100")
+        return Text(verbatim: "\(score.overall)/100")
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(scoreColor(score.overall))
             .help(architectureScoreHelp(score))
@@ -121,7 +121,7 @@ struct InsightPanelView: View {
                 countBadge(summary.infoCount, severity: .info)
             }
             ForEach(summary.topInsightTitles, id: \.self) { title in
-                Text("• \(title)").font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: "• \(title)").font(.caption).foregroundStyle(.secondary)
             }
             if let reason = summary.workloadSkipped {
                 Text(workloadNotAnalyzed(reason)).font(.caption).foregroundStyle(.secondary)
@@ -142,7 +142,7 @@ struct InsightPanelView: View {
     }
 
     private func countBadge(_ count: Int, severity: Insight.Severity) -> some View {
-        Label("\(count)", systemImage: icon(severity))
+        Label(count.formatted(), systemImage: icon(severity))
             .font(.callout.weight(.medium))
             .foregroundStyle(color(severity))
             .accessibilityLabel(sectionTitle(severity, count: count))

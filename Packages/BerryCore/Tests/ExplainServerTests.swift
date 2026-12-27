@@ -338,3 +338,81 @@ struct MySQLSkippedCommentServerTests {
         }
     }
 }
+
+/// Which forms of a call PostgreSQL takes
+/// (https://www.postgresql.org/docs/current/sql-expressions.html#SQL-EXPRESSIONS-FUNCTION-CALLS).
+@Suite("Function calls on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
+struct PostgresFunctionCallServerTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func aFunctionBehindAValueIsCalledAndOneBehindATableIsNot(server: TestServer) async throws {
+        try await ExplainFixture.with(server, driver: PostgresDriver.self) { fixture in
+            for sql in [
+                "SELECT ('Abc'::text).upper", "SELECT ('Abc'::text).\"upper\"", "SELECT ('Abc'::text) . /* c */ upper",
+                "SELECT (ARRAY['Abc'::text])[1].upper", "SELECT ('abc'::text).reverse.reverse.upper",
+            ] {
+                #expect(try await fixture.rows(sql) == ["ABC"], "\(sql)")
+            }
+            let table = fixture.name
+            for sql in [
+                "SELECT \(table).pg_sleep FROM \(table)", "SELECT (\(table)).pg_sleep FROM \(table)",
+                "SELECT \(table).id.pg_sleep FROM \(table)",
+            ] {
+                await #expect(throws: (any Error).self, "\(sql)") { try await fixture.rows(sql) }
+            }
+
+            // The row of a function in FROM that returns one value is that
+            // value. No server process has the number 0.
+            for sql in ["SELECT s.upper FROM lower('Abc') AS s", "SELECT s.\"upper\" FROM lower('Abc') AS s",
+                        "SELECT lower.upper FROM lower('Abc')"] {
+                #expect(try await fixture.rows(sql) == ["ABC"], "\(sql)")
+            }
+            for sql in ["SELECT s.pg_sleep FROM abs(0) AS s", "SELECT s.pg_terminate_backend FROM abs(0) AS s"] {
+                #expect(try await fixture.rows(sql).count == 1, "\(sql)")
+            }
+
+            let lock = Int.random(in: 1_000_000...2_000_000_000)
+            try await fixture.check([
+                .runs("SELECT s.pg_advisory_lock FROM abs(\(lock)) AS s"), .runs("SELECT abs.pg_advisory_lock FROM abs(\(lock))"),
+                .runs("SELECT s.\"pg_advisory_lock\" FROM abs(\(lock)) AS s"), .plans("SELECT s.upper FROM lower('a') AS s"),
+                .runs("SELECT (\(lock)).pg_advisory_lock"), .runs("SELECT (\(lock)).\"pg_advisory_lock\""),
+                .runs("SELECT (ARRAY[\(lock)])[1].pg_advisory_lock"),
+                .plans("SELECT ('a'::text).upper"), .plans("SELECT \(table).hits FROM \(table)"),
+            ], state: {
+                try await fixture.rows("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")
+            }, reset: {
+                try await fixture.rows("SELECT pg_advisory_unlock_all()")
+            })
+        }
+    }
+}
+
+/// Which statements of MySQL and MariaDB call a function or run another
+/// statement although they begin like a harmless one
+/// (https://mariadb.com/kb/en/extended-show/, https://mariadb.com/kb/en/set-statement/).
+@Suite("Function calls on MySQL", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct MySQLFunctionCallServerTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func productionIsAskedWhenAShowOrASettingActs(server: TestServer) async throws {
+        try await ExplainFixture.with(server, driver: MySQLDriver.self) { fixture in
+            let table = fixture.name
+            let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.contains("MariaDB") == true
+            var cases: [ExplainCase] = [
+                .runs("SHOW VARIABLES WHERE GET_LOCK('\(table)', 0)"), .runs("SHOW TABLES WHERE GET_LOCK('\(table)', 0)"),
+                .plans("SHOW VARIABLES WHERE Variable_name = 'port'"), .plans("SHOW TABLES LIKE '\(table)'"),
+                .plans("SHOW CREATE TABLE \(table)"),
+            ]
+            if isMariaDB {
+                cases += [
+                    .runs("SET STATEMENT max_statement_time = 5 FOR UPDATE \(table) SET hits = hits + 1"),
+                    .runs("SET STATEMENT max_statement_time = 5 FOR SELECT GET_LOCK('\(table)', 0)"),
+                    .plans("SET STATEMENT max_statement_time = 5 FOR SELECT hits FROM \(table)"),
+                ]
+            }
+            try await fixture.check(cases, state: {
+                try await fixture.rows("SELECT hits, IS_USED_LOCK('\(table)') IS NOT NULL FROM \(table)")
+            }, reset: {
+                try await fixture.rows("SELECT RELEASE_ALL_LOCKS()")
+            })
+        }
+    }
+}

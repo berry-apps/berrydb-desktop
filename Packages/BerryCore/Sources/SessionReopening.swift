@@ -9,6 +9,9 @@ struct LiveConnection: Sendable {
     var isReadOnly = false
     /// The database that a USE of the user's chose, nil when none did.
     var chosenDatabase: String?
+    /// What the server is known as since a connection after the first one, nil
+    /// where that is still what the configuration of the session says.
+    var server: KnownServer?
     /// What went with connections that were lost and not yet replaced.
     var loss: SessionLoss?
     /// What nobody would know if the connection ended now.
@@ -241,6 +244,10 @@ extension Session {
         return transactions.mayRollBackInsteadOfCommitting(sql) || transactions.mayCommitImplicitly(sql)
     }
 
+    /// Goes on with what was decided about the server while this session was
+    /// open. The next connection is held to it.
+    package func recognise(_ server: KnownServer) { live.withLock { $0.server = server } }
+
     /// Puts back what the app can on `connection`. A database that cannot be
     /// chosen again fails the reopening: statements would run in another one.
     fileprivate func restoreState(on connection: any DriverConnection) async throws {
@@ -303,10 +310,12 @@ extension ConnectionManager {
     ) async throws -> any DriverConnection {
         guard sessions[session.id] != nil else { throw DriverError.notConnected }
         let role = OwnSessionRole.main
-        let connection = try await OwnConnection.open(
-            config, named: role.applicationName, role: role, sessionID: session.id,
-            profileID: session.profileID, driver: driver, ownSessions: ownSessions
-        )
+        let (connection, met) = try await config.meetingServer(isAttended: false) { [ownSessions] server in
+            try await OwnConnection.open(
+                server, named: role.applicationName, role: role, sessionID: session.id,
+                profileID: session.profileID, driver: driver, ownSessions: ownSessions
+            )
+        }
         do {
             try await session.restoreState(on: connection)
             guard sessions[session.id] != nil else { throw DriverError.notConnected }
@@ -315,6 +324,7 @@ extension ConnectionManager {
             await connection.close()
             throw error
         }
+        if let server = met.recognition?.known { session.recognise(server) }
         return connection
     }
 }

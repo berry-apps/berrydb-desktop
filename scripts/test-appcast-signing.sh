@@ -147,12 +147,12 @@ new_root() {
     printf 'new dmg bytes' > "$ROOT/dist/BerryDB-1.0.6.dmg"
     cat > "$ROOT/deploy/last-release.json" <<'EOF'
 {"version": "1.0.6", "build": "6", "file": "BerryDB-1.0.6.dmg", "path": "dist/BerryDB-1.0.6.dmg",
- "length": 13, "edSignature": "c2lnLWRtZy0xMDY=", "minimumSystemVersion": "15.0",
+ "length": 13, "edSignature": "c2lnLWRtZy0xMDYuLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLg==", "minimumSystemVersion": "15.0",
  "pubDate": "Tue, 01 Dec 2026 00:00:00 +0000"}
 EOF
     cat > "$ROOT/deploy/releases.json" <<'EOF'
 [{"version": "1.0.5", "build": "5", "file": "BerryDB-1.0.5.dmg", "path": "dist/BerryDB-1.0.5.dmg",
-  "length": 12, "edSignature": "c2lnLWRtZy0xMDU=", "minimumSystemVersion": "15.0",
+  "length": 12, "edSignature": "c2lnLWRtZy0xMDUuLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLg==", "minimumSystemVersion": "15.0",
   "pubDate": "Mon, 30 Nov 2026 00:00:00 +0000"}]
 EOF
     (cd "$ROOT" && DOWNLOAD_BASE_URL=https://dl.example.com python3 deploy/upload-release.py prepare --local >/dev/null)
@@ -182,7 +182,7 @@ else
   fail "sign-appcast: signs with the matching key" "$(cat "$TMP/sign.out")"
 fi
 FEED="$ROOT/dist/appcast/appcast.xml"
-OUT="$(SU_PUBLIC_ED_KEY="$PUB" "$TMP/verifier" verify-feed "$FEED" 2>&1)" \
+OUT="$(SU_PUBLIC_ED_KEY="$PUB" "$TMP/verifier" verify-feed "$FEED" dev.berrydb.app 2>&1)" \
   && pass "sign-appcast: appcast.xml verifies with SU_PUBLIC_ED_KEY" \
   || fail "sign-appcast: appcast.xml verifies with SU_PUBLIC_ED_KEY" "$OUT"
 grep -q 'sparkle:deltaFrom="1.0.5"' "$FEED" 2>/dev/null \
@@ -277,6 +277,20 @@ fi
   && pass "sign-appcast: a missing sign_update leaves no feed" \
   || fail "sign-appcast: a missing sign_update leaves no feed" "appcast.xml exists"
 
+# A feed that does not name the app would be refused by it, however it is signed.
+new_root noidentifier
+sed -i '' '/^    <sparkle:bundleIdentifier>/d' "$ROOT/deploy/upload-release.py"
+if run_sign "$TMP/bin/sign_update" "$SEED"; then
+  fail "sign-appcast: a feed that does not name the app fails" "it succeeded"
+else
+  grep -q 'does not name dev.berrydb.app' "$TMP/sign.out" \
+    && pass "sign-appcast: a feed that does not name the app fails" \
+    || fail "sign-appcast: a feed that does not name the app fails" "$(cat "$TMP/sign.out")"
+fi
+[ ! -e "$ROOT/dist/appcast/appcast.xml" ] \
+  && pass "sign-appcast: a feed that does not name the app is not handed on" \
+  || fail "sign-appcast: a feed that does not name the app is not handed on" "appcast.xml exists"
+
 # A delta that cannot be signed fails the step instead of being dropped.
 new_root nodelta
 if (export STUB_EMPTY_FOR_DELTA=1; run_sign "$TMP/bin/sign_update" "$SEED"); then
@@ -338,6 +352,37 @@ set -e
   && pass "verify-feed: names an enclosure without sparkle:edSignature" \
   || fail "verify-feed: names an enclosure without sparkle:edSignature" "exit=$CODE out=$OUT"
 
+# The identifier counts only as Sparkle reads it: directly under the channel,
+# in the signed part, surrounding space ignored.
+identifier() { # identifier <file> <channel line> <item line>
+    cat > "$1" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    $2
+    <item>$3<enclosure url="https://dl.example.com/a.dmg" length="1" type="application/x-apple-diskimage" sparkle:edSignature="c2ln" /></item>
+  </channel>
+</rss>
+EOF
+    printf '%s\n' "$SEED" | "$TMP/bin/sign_update" --ed-key-file - "$1" >/dev/null
+    SU_PUBLIC_ED_KEY="$PUB" "$TMP/verifier" verify-feed "$1" dev.berrydb.app >/dev/null 2>&1
+}
+OWN="<sparkle:bundleIdentifier> dev.berrydb.app </sparkle:bundleIdentifier>"
+OTHER_APP="<sparkle:bundleIdentifier>com.example.other</sparkle:bundleIdentifier>"
+identifier "$TMP/id.xml" "$OTHER_APP$OWN" "" \
+  && pass "verify-feed: a channel that names the app passes" \
+  || fail "verify-feed: a channel that names the app passes" "it failed"
+identifier "$TMP/id.xml" "$OTHER_APP" "" \
+  && fail "verify-feed: a channel that names another app fails" "it verified" \
+  || pass "verify-feed: a channel that names another app fails"
+identifier "$TMP/id.xml" "" "$OWN" \
+  && fail "verify-feed: an identifier inside an item does not count" "it verified" \
+  || pass "verify-feed: an identifier inside an item does not count"
+identifier "$TMP/id.xml" "" "" || true
+SU_PUBLIC_ED_KEY="$PUB" "$TMP/verifier" verify-feed "$TMP/id.xml" >/dev/null 2>&1 \
+  && pass "verify-feed: without an identifier to look for, a feed that names none passes" \
+  || fail "verify-feed: without an identifier to look for, a feed that names none passes" "it failed"
+
 # The gate publish runs, through upload-release.py's own verify_feed (the
 # interpreter, stdin, the exit), not a stand-in.
 gate() {
@@ -346,8 +391,8 @@ import importlib.util, sys
 spec = importlib.util.spec_from_file_location("u", "deploy/upload-release.py")
 u = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(u)
-u.verify_feed(open(sys.argv[1], "rb").read())
-' "$1") >"$TMP/gate.out" 2>&1
+u.verify_feed(open(sys.argv[1], "rb").read(), previous=sys.argv[2:] == ["previous"])
+' "$@") >"$TMP/gate.out" 2>&1
 }
 gate "$FEED" \
   && pass "publish gate: verify_feed accepts the signed feed" \
@@ -358,6 +403,12 @@ gate "$TMP/tampered.xml" \
 gate "$TMP/unsigned.xml" \
   && fail "publish gate: verify_feed refuses an unsigned feed" "it accepted it" \
   || pass "publish gate: verify_feed refuses an unsigned feed"
+gate "$TMP/id.xml" \
+  && fail "publish gate: verify_feed refuses a new feed that does not name the app" "it accepted it" \
+  || pass "publish gate: verify_feed refuses a new feed that does not name the app"
+gate "$TMP/id.xml" previous \
+  && pass "prepare: the live feed of an earlier release need not name the app" \
+  || fail "prepare: the live feed of an earlier release need not name the app" "$(cat "$TMP/gate.out")"
 
 # The key check as the build step runs it: the script through swift, the key
 # on stdin from printf.

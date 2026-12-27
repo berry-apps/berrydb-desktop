@@ -42,13 +42,25 @@ struct DynamoDBHTTPClient: Sendable {
             }
             self.baseURL = url
         } else {
-            guard let url = URL(string: "https://dynamodb.\(region).amazonaws.com") else {
-                throw DriverError.connectionFailed("Invalid AWS region: \(region)")
+            guard Self.isRegionName(region), let url = URL(string: "https://dynamodb.\(region).amazonaws.com") else {
+                throw DriverError.noAWSRegion(region)
             }
             self.baseURL = url
         }
         self.hostHeader = Self.tunneledHostHeader(for: config, scheme: baseURL.scheme ?? "https")
         self.session = try session ?? HTTPDriverSession(config: config, endpoint: baseURL)
+    }
+
+    /// The region becomes a part of the host name, so it has only the
+    /// characters that the codes of regions have
+    /// (https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html).
+    /// It is not checked for a connection with a host of its own, such as
+    /// dynamodb-local: there it names the region of the signature only.
+    private static func isRegionName(_ region: String) -> Bool {
+        region.utf8.allSatisfy { byte in
+            (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte) || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+                || byte == UInt8(ascii: "-")
+        }
     }
 
     /// Through an SSH tunnel `baseURL` dials 127.0.0.1 at the tunnel's local

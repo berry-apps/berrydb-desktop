@@ -1,0 +1,106 @@
+FreeTDS 1.6.7: do not sign in at another address that the server names
+
+A SQL Server can answer a login with the host and port of another server, where
+the client is to sign in instead: the ENVCHANGE token of type 20,
+https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/2b3eb7e5-d43d-4d1b-bf4d-76b9e3afc791.
+FreeTDS follows it and has no setting to turn that off.
+
+BerryDB has no use for it. It signs in with TDS 7.3 and without the read-only
+intent, and below TDS 7.4 a server may send the token only after that intent
+(same page). The login has the password, so it stays with the server that the
+person entered. Azure takes such a client through its gateway instead:
+https://learn.microsoft.com/en-us/azure/azure-sql/database/connectivity-connection-policy
+https://learn.microsoft.com/en-us/azure/azure-sql/managed-instance/connection-types-overview
+
+With this change the login ends with the error TDSEROUTING, 2501, which names
+the address. SQLServerTarget turns it into a text. The code behind it that
+follows the server is not reached any more, and stays to keep the change small.
+The exported tds_refuses_routing tells scripts/build-native-libs.sh and the
+tests that a library has the change.
+
+scripts/build-native-libs.sh applies this file to the pinned source and fails
+where it does not apply. It is under the licence of the files it changes, the
+GNU Library General Public License, version 2 or any later version.
+
+Upstream: no upstream issue yet.
+Remove once BerryDB builds a FreeTDS release that refuses the token for such a
+login, or has a setting for that. Decide anew before a login with TDS 7.4 or
+the read-only intent: servers may send the token then.
+
+diff -ru a/include/freetds/tds.h b/include/freetds/tds.h
+--- a/include/freetds/tds.h
++++ b/include/freetds/tds.h
+@@ -16,6 +16,9 @@
+  * License along with this library; if not, write to the
+  * Free Software Foundation, Inc., 59 Temple Place - Suite 330,
+  * Boston, MA 02111-1307, USA.
++ *
++ * Changed for BerryDB on 2026-12-27: a login is not sent to another address
++ * that the server names.
+  */
+ 
+ #ifndef _tdsguard_hfOrWb5znoUCWdBPoNQvqN_
+@@ -259,6 +262,7 @@
+ 		TDSEICONV2BIG  = 2404,
+ 		TDSEICONVPARTIAL = 2433,
+ 		TDSEPORTINSTANCE	= 2500,
++		TDSEROUTING		= 2501,
+ 		TDSESYNC = 20001, 
+ 		TDSEFCON = 20002, 
+ 		TDSETIME = 20003, 
+diff -ru a/src/tds/login.c b/src/tds/login.c
+--- a/src/tds/login.c
++++ b/src/tds/login.c
+@@ -16,6 +16,9 @@
+  * License along with this library; if not, write to the
+  * Free Software Foundation, Inc., 59 Temple Place - Suite 330,
+  * Boston, MA 02111-1307, USA.
++ *
++ * Changed for BerryDB on 2026-12-27: a login is not sent to another address
++ * that the server names.
+  */
+ 
+ #include <config.h>
+@@ -728,6 +731,10 @@
+ 		char *server_name = NULL;
+ 
+ 		tds_close_socket(tds);
++		/* the login has the password, and any server can name any address */
++		tdserror_args(tds_get_ctx(tds), tds, TDSEROUTING, 0,
++			      tds_dstr_cstr(&login->routing_address), login->routing_port);
++		return -TDSEROUTING;
+ 		/* only one redirection is allowed */
+ 		if (rerouted) {
+ 			tdserror(tds_get_ctx(tds), tds, TDSEFCON, 0);
+@@ -794,6 +801,10 @@
+ 	tds->login = NULL;
+ 	return TDS_SUCCESS;
+ }
++
++/* tells a program that this library refuses a redirection */
++extern const int tds_refuses_routing __attribute__((visibility("default")));
++const int tds_refuses_routing = 1;
+ 
+ TDSRET
+ tds_connect_and_login(TDSSOCKET * tds, TDSLOGIN * login)
+diff -ru a/src/tds/util.c b/src/tds/util.c
+--- a/src/tds/util.c
++++ b/src/tds/util.c
+@@ -15,6 +15,9 @@
+  * License along with this library; if not, write to the
+  * Free Software Foundation, Inc., 59 Temple Place - Suite 330,
+  * Boston, MA 02111-1307, USA.
++ *
++ * Changed for BerryDB on 2026-12-27: a login is not sent to another address
++ * that the server names.
+  */
+ 
+ #include <config.h>
+@@ -255,6 +258,7 @@
+ 	, { TDSEICONVPARTIAL, EXCONVERSION,	"Illegal byte sequence encountered, data ends with an incomplete "
+ 						"multibyte sequence" }
+ 	, { TDSEPORTINSTANCE,      EXUSER,      "Both port and instance specified" }
++	, { TDSEROUTING,           EXCOMM,	"%s:%d is another address, named by the server for the login" }
+ 	, { TDSEVERDOWN,           EXINFO,	"TDS version downgraded to 7.1!" }
+ 	, { TDSEMEM,            EXRESOURCE,	"Unable to allocate sufficient memory" }
+ 	, { TDSEPWD,               EXUSER,	"Login incorrect" }

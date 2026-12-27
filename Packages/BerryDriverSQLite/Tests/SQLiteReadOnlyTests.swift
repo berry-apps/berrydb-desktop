@@ -120,6 +120,26 @@ struct SQLiteReadOnlyTests {
         }
     }
 
+    /// The writes the defensive mode of SQLite refuses
+    /// (https://www.sqlite.org/c3ref/c_dbconfig_defensive.html).
+    @Test(arguments: [
+        "UPDATE words_data SET block = x'00'", "PRAGMA schema_version = 99",
+        "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = 'x' WHERE name = 't'",
+    ])
+    func aWriteToWhatHoldsTheDatabaseTogetherIsRefused(sql: String) async throws {
+        try await withOpened { main, readOnly in
+            try await drain(main.execute("CREATE VIRTUAL TABLE words USING fts5(word)"))
+            let error = await #expect(throws: DriverError.self) { try await drain(readOnly.execute(sql)) }
+
+            guard case let .queryFailed(_, code, _)? = error else {
+                Issue.record("expected queryFailed, got \(String(describing: error))")
+                return
+            }
+            // SQLITE_ERROR where the library has the mode on already.
+            #expect(code == SQLITE_READONLY || code == SQLITE_ERROR)
+        }
+    }
+
     private static func write(_ id: Int) -> String {
         "WITH new(id) AS (SELECT \(id)) INSERT INTO t (id) SELECT id FROM new"
     }
@@ -163,6 +183,93 @@ struct SQLiteReadOnlyTests {
             let remaining = try await count(on: main)
             #expect(code == SQLITE_READONLY)
             #expect(remaining == [[.int(1)]])
+        }
+    }
+
+    /// Settings change and databases are attached when a text is compiled,
+    /// also one that is only explained or stands second.
+    @Test func aSettingOrAnotherDatabaseIsRefusedBehindARead() async throws {
+        try await withOpened { _, readOnly in
+            let before = try await drain(readOnly.execute("PRAGMA foreign_keys"))
+            for sql in [
+                "EXPLAIN PRAGMA foreign_keys = ON", "EXPLAIN PRAGMA foreign_keys = OFF", "EXPLAIN PRAGMA query_only(0)",
+                "EXPLAIN QUERY PLAN PRAGMA query_only = OFF", "EXPLAIN ATTACH ':memory:' AS other", "EXPLAIN DETACH main",
+            ] {
+                let error = await #expect(throws: DriverError.self, "\(sql)") {
+                    try await drain(readOnly.executeReadOnly(sql, timeout: .seconds(5)))
+                }
+                #expect(error?.detail == "The read-only connection attaches no database and changes no setting.", "\(sql)")
+                #expect(try await drain(readOnly.execute("PRAGMA query_only")) == [[.int(1)]], "\(sql)")
+            }
+            for sql in ["SELECT 1; PRAGMA query_only = OFF", "SELECT 1; ATTACH ':memory:' AS other"] {
+                await #expect(throws: DriverError.self, "\(sql)") {
+                    try await drain(readOnly.executeReadOnly(sql, timeout: .seconds(5)))
+                }
+                #expect(try await drain(readOnly.execute("PRAGMA query_only")) == [[.int(1)]], "\(sql)")
+            }
+            #expect(try await drain(readOnly.execute("PRAGMA foreign_keys")) == before)
+            #expect(try await drain(readOnly.execute("SELECT count(*) FROM pragma_database_list")) == [[.int(1)]])
+        }
+    }
+
+    /// These name a table or an index, and change nothing. A text that starts
+    /// with PRAGMA does not reach this check (`ReadOnlyAllowlist.sqlite`).
+    @Test(arguments: [
+        "table_info(orders)", "TABLE_XINFO('orders')", "main.index_list(orders)", "index_info(\"by_customer\")",
+        "index_xinfo = by_customer", "foreign_key_list(orders)",
+    ])
+    func aPragmaThatDescribesATableIsNotRefused(pragma: String) async throws {
+        try await withOpened { main, readOnly in
+            try await drain(main.execute("""
+                CREATE TABLE customers (id INTEGER PRIMARY KEY);
+                CREATE TABLE orders (id INTEGER PRIMARY KEY, customer INTEGER REFERENCES customers);
+                CREATE INDEX by_customer ON orders (customer);
+                """))
+            let rows = try await drain(readOnly.executeReadOnly("EXPLAIN PRAGMA " + pragma, timeout: .seconds(5)))
+            #expect(!rows.isEmpty)
+        }
+    }
+
+    /// Every other argument is a new value of a setting.
+    @Test(arguments: [
+        "foreign_keys(0)", "journal_mode = DELETE", "user_version = 5", "writable_schema = ON", "cell_size_check(0)",
+        "optimize(-1)", "wal_checkpoint(FULL)",
+    ])
+    func aPragmaWithAnotherArgumentIsRefused(pragma: String) async throws {
+        try await withOpened { _, readOnly in
+            await #expect(throws: DriverError.self) {
+                try await drain(readOnly.executeReadOnly("EXPLAIN PRAGMA " + pragma, timeout: .seconds(5)))
+            }
+        }
+    }
+
+    /// What SQLite compiles for a view or a virtual table is not refused.
+    @Test func aReadOfTheSchemaOrAVirtualTableReturnsItsRows() async throws {
+        try await withOpened { main, readOnly in
+            try await drain(main.execute("""
+                CREATE VIRTUAL TABLE words USING fts5(word);
+                INSERT INTO words VALUES ('hello');
+                CREATE VIEW found AS SELECT word FROM words WHERE words MATCH 'hello';
+                CREATE VIEW columns AS SELECT name FROM pragma_table_info('t');
+                CREATE TABLE doubled (a INTEGER, b AS (a * 2));
+                INSERT INTO doubled (a) VALUES (2);
+                """))
+            for (sql, expected) in [
+                ("SELECT * FROM found", BerryValue.text("hello")), ("SELECT * FROM columns", .text("id")),
+                ("SELECT name FROM pragma_table_info('t')", .text("id")), ("SELECT b FROM doubled", .int(4)),
+                ("SELECT value FROM json_each('[7]')", .int(7)),
+            ] {
+                #expect(try await drain(readOnly.executeReadOnly(sql, timeout: .seconds(5))) == [[expected]], "\(sql)")
+            }
+        }
+    }
+
+    @Test func everyConnectionChecksThePagesItReads() async throws {
+        try await withOpened { main, readOnly in
+            for connection in [main, readOnly] {
+                let rows = try await drain(connection.execute("PRAGMA cell_size_check"))
+                #expect(rows == [[.int(1)]])
+            }
         }
     }
 

@@ -1,8 +1,9 @@
 import Foundation
 
 /// The command line of `berrydb-mcp`: `--project <uuid|name>`, optional and
-/// given at most once, and `--socket-path <absolute path>`, which points the
-/// helper at a relay other than the app's and exists for tests.
+/// given at most once, and in a build for tests `--socket-path <absolute path>`,
+/// which points the helper at a relay other than the app's and exists for
+/// tests.
 ///
 /// Neither value is a secret; both are visible in the process list. An
 /// explicit project is a selection input, not an authorization: the app
@@ -20,11 +21,19 @@ public struct HelperArguments: Equatable {
         self.socketPath = socketPath
     }
 
+    /// Whether this build knows `--socket-path`: a debug build, and the one
+    /// that `.github/workflows/release-mode-tests.yml` tests.
+    #if DEBUG || BERRYDB_RELEASE_TESTS
+    public static let hasSocketFlag = true
+    #else
+    public static let hasSocketFlag = false
+    #endif
+
     /// Parses the arguments that follow the executable name. Any argument
-    /// other than the two flags and their values is rejected rather than
+    /// other than the flags and their values is rejected rather than
     /// ignored, so a misspelled flag in a host configuration fails loudly
     /// instead of silently serving a different project.
-    public static func parse(_ arguments: [String]) throws -> HelperArguments {
+    public static func parse(_ arguments: [String], hasSocketFlag: Bool = Self.hasSocketFlag) throws -> HelperArguments {
         var project: String?
         var socketPath: String?
         var remaining = arguments[...]
@@ -36,7 +45,7 @@ public struct HelperArguments: Equatable {
                 let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { throw HelperArgumentsError.invalidProject }
                 project = trimmed
-            case "--socket-path":
+            case "--socket-path" where hasSocketFlag:
                 guard socketPath == nil else { throw HelperArgumentsError.repeated(flag) }
                 guard let value = remaining.popFirst() else { throw HelperArgumentsError.missingValue(flag) }
                 guard value.hasPrefix("/") else { throw HelperArgumentsError.relativeSocketPath }
@@ -48,7 +57,7 @@ public struct HelperArguments: Equatable {
         return HelperArguments(project: project, socketPath: socketPath)
     }
 
-    /// The error for an argument that is neither flag. A stray positional
+    /// The error for an argument that is no flag of this build. A stray positional
     /// argument is not echoed at all, and of a flag only the leading run of
     /// ASCII letters and hyphens is kept, plus an `=` that directly follows
     /// it, because the rest of `--socket-path=<path>`, `--socket-path<path>`

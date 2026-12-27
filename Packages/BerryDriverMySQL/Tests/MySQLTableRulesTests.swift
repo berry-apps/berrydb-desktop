@@ -31,6 +31,9 @@ struct MySQLColumnRulesTests {
         ("(uuid())", "varchar(36)", "", "'(uuid())'"), ("concat(_utf8mb4\\'a\\')", "varchar(9)", "DEFAULT_GENERATED", "(concat(_utf8mb4'a'))"),
         ("it's", "varchar(9)", "", "'it''s'"), ("\\", "varchar(9)", "", "'\\\\'"), ("", "varchar(9)", "", "''"),
         ("0", "int", "", "'0'"), ("b'1'", "bit(1)", "", "b'1'"),
+        ("0x6162", "varbinary(4)", "", "0x6162"), ("0xFF", "binary(2)", "", "0xFF"), ("", "varbinary(4)", "", "''"), ("0x41", "varchar(4)", "", "'0x41'"),
+        // Each followed by a combining mark, with which it is one `Character`.
+        ("a'\u{301}\\\u{301}", "varchar(9)", "", "'a''\u{301}\\\\\u{301}'"),
         // Marked from 8.0 on.
         ("CURRENT_TIMESTAMP", "datetime", "", "CURRENT_TIMESTAMP"), ("CURRENT_TIMESTAMP", "datetime", "DEFAULT_GENERATED", "CURRENT_TIMESTAMP"),
         ("CURRENT_TIMESTAMP(3)", "timestamp(3)", "DEFAULT_GENERATED on update CURRENT_TIMESTAMP(3)", "CURRENT_TIMESTAMP(3)"),

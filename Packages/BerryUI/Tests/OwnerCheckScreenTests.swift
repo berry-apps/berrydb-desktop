@@ -187,7 +187,7 @@ struct OwnerCheckScreenTests {
 
     private static let actions: [OwnerQuestion.Action] = [
         .changeData, .deleteData, .changeStructure, .dropObjects, .changeAccounts, .runStatement, .severalStatements(3), .runFile,
-        .importRows, .cancelStatement, .endSession, .turnOff,
+        .importRows, .cancelStatement, .endSession, .turnOff, .useSaved(others: 0), .useSaved(others: 3),
     ]
 
     /// macOS writes “BerryDB is trying to” before it and a period after it,

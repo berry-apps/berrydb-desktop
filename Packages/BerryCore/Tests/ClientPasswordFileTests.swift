@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 import Testing
 @testable import BerryCore

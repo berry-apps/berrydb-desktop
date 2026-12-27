@@ -206,7 +206,7 @@ struct AIPanelControllerTurnStopTests {
             )
             controller.useOfflineAccount()
             controller.licenseStatus = { .trial(daysLeft: 5) }
-            controller.onDeviceModelAvailable = { false }
+            controller.prefersOnDeviceModel = { false }
             controller.turnBooked = {}
             controller.bind(session: try await open(), catalog: nil, objects: [], profileID: nil)
             controller.giveConsentAndEnable()

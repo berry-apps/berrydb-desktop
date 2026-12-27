@@ -221,7 +221,7 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// Max characters of DDL per get_schema mode="ddl" call. A table's text
     /// holds every constraint, index and comment, and one with hundreds of
     /// columns would otherwise fill the model's context by itself.
-    static let ddlCharacterLimit = 60_000
+    nonisolated static let ddlCharacterLimit = 60_000
 
     private let session: Session?
     private let catalog: SchemaCatalog?
@@ -232,6 +232,7 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// create one, and that tab was always landing as "Untitled". The derived
     /// name is the only one available on that path.
     private let onPropose: (String, String?) -> Void
+    private let onProposalPart: ((String) -> Void)?
  /// Tab-aware closures. BerryUI supplies the
     /// real ones; defaults keep the DB-only tools working without a UI.
     private let readActiveTab: () -> ActiveTabSnapshot?
@@ -363,13 +364,17 @@ public final class QueryToolExecutor: AIToolExecutor {
         /// 90s wait isn't practical in a test.
         queryTimeoutSeconds: TimeInterval = 90,
         executionDeadlineSeconds: TimeInterval? = 110,
-        now: @escaping @Sendable () -> Date = Date.init
+        now: @escaping @Sendable () -> Date = Date.init,
+        /// Gets a statement while it is still being written. Without one the
+        /// parts go to `onPropose`.
+        onProposalPart: ((String) -> Void)? = nil
     ) {
         self.session = session
         self.catalog = catalog
         self.gate = gate
         self.options = options
         self.onPropose = onPropose
+        self.onProposalPart = onProposalPart
         self.readActiveTab = readActiveTab
         self.readAnyTab = readAnyTab
         self.readOpenTabs = readOpenTabs
@@ -780,7 +785,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         // Streaming fragments carry no title: the tab already exists by the time
         // the first fragment lands, and a half-written statement would derive a
         // misleading name from an incomplete FROM clause.
-        onPropose(partialSQL, nil)
+        if let onProposalPart { onProposalPart(partialSQL) } else { onPropose(partialSQL, nil) }
     }
 
     /// The person approves a statement for the connection of the moment its
@@ -902,6 +907,7 @@ public final class QueryToolExecutor: AIToolExecutor {
  /// disambiguate a split before acting.
     private func openTabsList() -> ToolOutcome {
         let panes = readOpenTabs()?.panes ?? []
+        var remaining = Self.ddlCharacterLimit
         let serialized = panes.map { pane -> [String: Any] in
             var object: [String: Any] = [
                 "tab_id": pane.id,
@@ -910,7 +916,10 @@ public final class QueryToolExecutor: AIToolExecutor {
                 "kind": pane.kind,
                 "title": pane.title,
             ]
-            if let sql = pane.sql { object["sql"] = sql }
+            if let sql = pane.sql {
+                object["sql"] = TabTool.cut(sql, to: remaining)
+                remaining = max(0, remaining - sql.count)
+            }
             return object
         }
         return .ok(Self.json([
@@ -943,20 +952,20 @@ public final class QueryToolExecutor: AIToolExecutor {
         for sql in statements {
             if let maxDuration, now().timeIntervalSince(startTime) >= maxDuration {
                 stoppedEarly = true
-                results.append(["sql": sql, "error": "Execution stopped: tool deadline (\(durationLabel)) exceeded"])
+                results.append(["sql": given(statement: sql), "error": "Execution stopped: tool deadline (\(durationLabel)) exceeded"])
                 break
             }
             let remainingForApproval = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
             let approval = await approve(sql, timeoutSeconds: remainingForApproval)
             if approval.isRefused {
                 stoppedEarly = true
-                results.append(["sql": sql, "error": Self.readOnlyRefusal])
+                results.append(["sql": given(statement: sql), "error": Self.readOnlyRefusal])
                 break
             }
             guard approval.decision != .denied else { stoppedEarly = true; break }
             if let maxDuration, now().timeIntervalSince(startTime) >= maxDuration {
                 stoppedEarly = true
-                results.append(["sql": sql, "error": "Execution stopped: tool deadline (\(durationLabel)) exceeded"])
+                results.append(["sql": given(statement: sql), "error": "Execution stopped: tool deadline (\(durationLabel)) exceeded"])
                 break
             }
             guard lease.isValid else { return .denied }
@@ -964,7 +973,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             let remainingForQuery = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
             if let remaining = remainingForQuery, remaining <= 0 {
                 stoppedEarly = true
-                results.append(["sql": sql, "error": "Execution stopped: tool deadline (\(durationLabel)) exceeded"])
+                results.append(["sql": given(statement: sql), "error": "Execution stopped: tool deadline (\(durationLabel)) exceeded"])
                 break
             }
 
@@ -973,14 +982,14 @@ public final class QueryToolExecutor: AIToolExecutor {
                     stoppedEarly = true
                     break
                 }
-                payload["sql"] = sql
+                payload["sql"] = given(statement: sql)
                 results.append(payload)
             } catch is CancellationError {
                 return .denied
             } catch {
                 guard lease.isValid else { return .denied }
                 stoppedEarly = true
-                results.append(["sql": sql, "error": error.localizedDescription])
+                results.append(["sql": given(statement: sql), "error": given(error: error.localizedDescription, of: sql)])
                 break
             }
         }
@@ -1422,6 +1431,40 @@ public final class QueryToolExecutor: AIToolExecutor {
 
  // MARK: - Artifacts
 
+    /// Without a session it is a store with a language of its own.
+    private var language: ValueMask.Language { if let session { .sql(session.config.driver) } else { .script } }
+
+    /// A statement as the model may see it, without the passwords in it.
+    private func given(statement: String) -> String { ValueMask.withoutSecrets(statement, language) }
+
+    /// The words of a server about `statement`, which can repeat a part of it.
+    private func given(error: String, of statement: String) -> String {
+        switch language {
+        case .sql(let driver): SQLSecretRedactor.redact(message: error, of: [statement], driver: driver)
+        case .script: ValueMask.isAboutSecrets(error, isMessage: true) ? ValueMask.withheld : error
+        }
+    }
+
+    /// The stored result of a version, whose statements can be older than the
+    /// masking of what is stored.
+    private func given(result: [String: Any]) -> [String: Any] {
+        var result = result
+        if let statements = result["statements"] as? [[String: Any]] { result["statements"] = statements.map { given(result: $0) } }
+        if let columns = result["columns"] as? [String] { result["columns"] = columns.map { given(statement: $0) } }
+        guard let sql = result["sql"] as? String else { return result }
+        result["sql"] = given(statement: sql)
+        if let error = result["error"] as? String { result["error"] = given(error: error, of: sql) }
+        return result
+    }
+
+    /// A statement as a version keeps it. The mask is for SQL, where a run
+    /// refuses it in the place of a password. A script would run with it, so
+    /// it is kept as written.
+    private func kept(_ statement: String) -> String {
+        guard case .sql(let driver) = language else { return statement }
+        return SQLSecretRedactor.redact(statement, driver: driver)
+    }
+
     /// The title of a query as the model may see it.
     private func given(title: String) -> String { withoutValues(title) == nil ? title : KeptTitle.text }
 
@@ -1447,11 +1490,11 @@ public final class QueryToolExecutor: AIToolExecutor {
     ) -> (artifactID: UUID, versionNumber: Int)? {
         guard let store, let profileID else { return nil }
         let artifactID: UUID
-        if let existing = resolveArtifactID(tabID) {
+        if let linked = resolveArtifactID(tabID), let existing = ownArtifact(linked) {
             // Only a newer build knows what an artifact of an unknown kind
             // holds, and it may not be able to read a SQL version of it.
-            if let artifact = try? store.artifact(id: existing), !artifact.kind.isKnown { return nil }
-            artifactID = existing
+            guard existing.kind.isKnown else { return nil }
+            artifactID = existing.id
         } else {
             let artifact = Artifact(profileID: profileID, kind: kind, title: title)
             guard (try? store.saveArtifact(artifact)) != nil else { return nil }
@@ -1459,7 +1502,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             linkArtifact(tabID, artifactID)
         }
         guard let version = try? store.appendArtifactVersion(
-            artifactID: artifactID, payload: payload, resultSnapshotJSON: resultSnapshotJSON
+            artifactID: artifactID, payload: kept(payload), resultSnapshotJSON: resultSnapshotJSON
         ) else { return nil }
         return (artifactID, version.versionNumber)
     }
@@ -1483,7 +1526,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             adHocArtifactID = artifactID
         }
         guard let version = try? store.appendArtifactVersion(
-            artifactID: artifactID, payload: sql, resultSnapshotJSON: resultSnapshotJSON
+            artifactID: artifactID, payload: kept(sql), resultSnapshotJSON: resultSnapshotJSON
         ) else { return nil }
         return (artifactID, version.versionNumber)
     }
@@ -1509,7 +1552,9 @@ public final class QueryToolExecutor: AIToolExecutor {
 
  /// one artifact version per `run_tab_statements` call (not per
     /// individual statement) — payload is every statement joined, so a
-    /// version mirrors exactly what "run all"/"run selection" actually ran.
+    /// version mirrors what "run all"/"run selection" actually ran, with its
+    /// passwords masked. The `;` keeps a word of one statement from being read
+    /// as the password of the one before.
     /// No ad-hoc fallback: this tool inherently runs an open tab's
     /// statements, so `readActiveTab()` is expected to resolve here.
     private func recordRunTabStatementsArtifact(
@@ -1518,11 +1563,19 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let snapshot = readActiveTab(), let kind = Self.artifactKind(forTabID: snapshot.tabID) else { return }
         guard let recorded = recordArtifactVersion(
             kind: kind, title: snapshot.tabTitle, tabID: snapshot.tabID,
-            payload: statements.joined(separator: "\n"),
+            payload: statements.joined(separator: ";\n"),
             resultSnapshotJSON: Self.json(["statements": results])
         ) else { return }
         outcome["artifact_id"] = recorded.artifactID.uuidString
         outcome["artifact_version"] = recorded.versionNumber
+    }
+
+    /// The artifact with `id` where it belongs to the connection of this
+    /// conversation. One of another connection is answered like an ID that
+    /// does not exist.
+    private func ownArtifact(_ id: UUID) -> Artifact? {
+        guard let store, let profileID, let artifact = try? store.artifact(id: id) else { return nil }
+        return artifact.profileID == profileID ? artifact : nil
     }
 
     /// Looks up an artifact by id — its metadata plus the latest version, or
@@ -1533,7 +1586,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("get_artifact requires a valid 'artifact_id'")
         }
         guard let store else { return .failed("Artifact storage unavailable") }
-        guard let artifact = try? store.artifact(id: uuid) else {
+        guard let artifact = ownArtifact(uuid) else {
             return .failed("No artifact found for id \(artifactID)")
         }
         var object: [String: Any] = [
@@ -1545,15 +1598,11 @@ public final class QueryToolExecutor: AIToolExecutor {
         if let version = Self.resolveVersion(store: store, artifactID: uuid, versionNumber: versionNumber) {
             object["version_number"] = version.versionNumber
             let masked = withoutValues(version.payload)
-            object["payload"] = masked ?? version.payload
+            object["payload"] = masked ?? given(statement: version.payload)
             // The result repeats the statements.
             if masked == nil, let resultSnapshotJSON = version.resultSnapshotJSON {
-                if let data = resultSnapshotJSON.data(using: .utf8),
-                   let parsed = try? JSONSerialization.jsonObject(with: data) {
-                    object["result"] = parsed
-                } else {
-                    object["result"] = resultSnapshotJSON
-                }
+                let parsed = try? JSONSerialization.jsonObject(with: Data(resultSnapshotJSON.utf8)) as? [String: Any]
+                object["result"] = parsed.map { given(result: $0) } ?? given(statement: resultSnapshotJSON)
             }
         }
         return .ok(Self.json(object))
@@ -1568,7 +1617,7 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("get_artifact_overview requires a valid 'artifact_id'")
         }
         guard let store else { return .failed("Artifact storage unavailable") }
-        guard let artifact = try? store.artifact(id: uuid) else {
+        guard let artifact = ownArtifact(uuid) else {
             return .failed("No artifact found for id \(artifactID)")
         }
         var object: [String: Any] = [
@@ -1602,7 +1651,8 @@ public final class QueryToolExecutor: AIToolExecutor {
             return .failed("read_artifact_chunk requires a valid non-negative 'chunk_index'")
         }
         guard let store else { return .failed("Artifact storage unavailable") }
-        guard let version = Self.resolveVersion(store: store, artifactID: uuid, versionNumber: versionNumber) else {
+        guard ownArtifact(uuid) != nil,
+              let version = Self.resolveVersion(store: store, artifactID: uuid, versionNumber: versionNumber) else {
             return .failed("No artifact version found for id \(artifactID)")
         }
         guard withoutValues(version.payload) == nil else {
@@ -1618,7 +1668,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         return .ok(Self.json([
             "chunk_index": index,
             "total_chunks": chunks.count,
-            "chunk": chunks[index],
+            "chunk": given(result: chunks[index]),
         ]))
     }
 
@@ -2036,7 +2086,8 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
         try Task.checkCancellation()
         guard lease.isValid else { throw CancellationError() }
-        var payload: [String: Any] = ["columns": columns, "rows": rows, "truncated": truncated]
+        // Without an alias a column has the text of its expression for a name.
+        var payload: [String: Any] = ["columns": columns.map { given(statement: $0) }, "rows": rows, "truncated": truncated]
         if let rowsAffected { payload["rows_affected"] = rowsAffected }
         return payload
     }

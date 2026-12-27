@@ -10,9 +10,9 @@ public enum TLSMode: String, Sendable, CaseIterable, Codable {
     case prefer
     /// TLS required, certificate NOT verified.
     case require
-    /// TLS required and the certificate chain verified (against the system trust
-    /// store, or a custom CA file), but the server hostname is NOT checked — for
-    /// cloud databases reached by IP (libpq sslmode=verify-ca).
+    /// TLS required and the certificate chain verified against a custom CA
+    /// file, but the server hostname is NOT checked — for databases with a
+    /// private CA reached by IP (libpq sslmode=verify-ca). See `tlsRefusal`.
     case verifyCA
     /// TLS required and the certificate chain + hostname fully verified.
     case verifyFull
@@ -22,9 +22,32 @@ public enum TLSMode: String, Sendable, CaseIterable, Codable {
     public var verifiesCertificate: Bool {
         self == .verifyCA || self == .verifyFull
     }
+
+    /// Whether `driver` signs in under this mode only to a server that has
+    /// shown a certificate it trusts. PostgreSQL and MySQL take the two
+    /// modes in the middle as libpq does, and SQL Server checks no
+    /// certificate there. The other drivers check it whenever they use TLS,
+    /// and MongoDB, the only one of them that goes on without TLS under
+    /// `prefer`, then does not sign in over a network.
+    public func checksServer(on driver: DriverID) -> Bool {
+        switch self {
+        case .disable: return false
+        case .verifyCA, .verifyFull: return true
+        case .prefer, .require: return driver != .postgres && driver != .mysql && driver != .sqlserver
+        }
+    }
 }
 
 extension TLSMode {
+    /// What a MongoDB connection under `prefer` says when it has an account
+    /// and the server does not speak TLS.
+    public static var noSignInWithoutTLSMessage: String {
+        String(
+            localized: "The server does not offer TLS, so BerryDB did not sign in: others on the network could read what is sent. To connect without encryption all the same, set the TLS mode of the connection to “Off”.",
+            bundle: driverKitModuleBundle
+        )
+    }
+
     /// The same finding through an SSH tunnel, whose local end closes the
     /// same way when the SSH server cannot reach the database server. It
     /// does not advise a change of the TLS mode: a host that is not
@@ -176,10 +199,32 @@ public struct ConnectionConfig: Sendable {
     public var password: String? { livePassword.withLock { $0 } }
     private var livePassword: LivePassword
     public let database: String?
-    public let tlsMode: TLSMode
+    public private(set) var tlsMode: TLSMode
+    /// The profile's stored mode is none this version knows. `tlsMode` is
+    /// then the strictest one, and `checkTLSChoice()` refuses to connect.
+    public var hasUnknownTLSMode = false
+    /// How the connection stands to its server in the "Automatic" setting,
+    /// where `tlsMode` follows from it (`recognised(as:)`). Nil for a TLS mode
+    /// chosen by hand.
+    public var recognition: ServerRecognition?
+    /// The address of the connection asks for encryption, so a server without
+    /// it is a question wherever it is.
+    public var asksForTLS = false
+    /// The longest message taken from a PostgreSQL, MySQL or MariaDB server,
+    /// in bytes; nil takes any the driver can hold. A longer one, which is a
+    /// row with a very long value, fails its statement and ends the connection
+    /// once the length is read, before the rest is.
+    public var longestMessage: Int?
+    /// How long a close over TLS waits for the server's own close_notify; nil
+    /// leaves the time to the library. A server that is still sending the row
+    /// `longestMessage` refused does not answer, and what comes behind the
+    /// statement waits for the close. The close_notify of the app is sent
+    /// before the wait begins (`NIOSSLHandler.closeAll`, swift-nio-ssl
+    /// 2.37.2), so the time is only for the answer to an ordinary close.
+    public var longestTLSClose: Duration? { longestMessage == nil ? nil : .milliseconds(100) }
     /// Custom CA certificate (PEM) used to verify the server when `tlsMode`
  /// verifies the certificate — for self-signed or private-CA servers.
-    public let caCertPath: String?
+    public private(set) var caCertPath: String?
  /// Client certificate + key (PEM) for mutual TLS. Paths, not
     /// secrets; encrypted client keys aren't supported yet.
     public let clientCertPath: String?
@@ -259,18 +304,22 @@ public struct ConnectionConfig: Sendable {
     /// itself, as DynamoDB does in its signed `Host` header, needs the port
     /// the tunnel forwards to, not the local one.
     public let tunnelTargetPort: Int?
-    /// The Unix domain socket the SSH tunnel listens on beside its TCP port
-    /// (set by `replacingEndpoint`), nil on a direct connection. The drivers
+    /// The Unix domain socket the SSH tunnel listens on (set by
+    /// `replacingEndpoint`), or the one that leads straight to the server
+    /// (`dialing(socketPath:)`). The drivers
     /// on SwiftNIO SSL dial it instead of `host`/`port`: SwiftNIO SSL
     /// 2.37.2 accepts a certificate whose IP addresses include the address
     /// the socket is connected to, whatever the server name
     /// (IdentityVerification.swift, `validIdentityForService`), and through
     /// a TCP tunnel that address is 127.0.0.1, so a trusted certificate for
-    /// 127.0.0.1 would pass for any profile host. A Unix socket has no IP
-    /// address to match. No swift-nio-ssl release up to 2.38.1 skips the IP
-    /// match when a DNS server name is set; once one does and the drivers
-    /// depend on it, the TCP port is enough and this socket can go.
-    public let tunnelSocketPath: String?
+    /// 127.0.0.1 would pass for any profile host. On a direct connection it
+    /// is the address the name was resolved to, which nobody typed. A Unix
+    /// socket has no IP address to match. No swift-nio-ssl release up to
+    /// 2.39.1 skips the IP match when a DNS server name is set; once one does
+    /// and the drivers depend on it, a TCP port is enough and this socket can
+    /// go. Where the driver dials nothing else, the tunnel opens no port
+    /// (`needsTunnelPort`).
+    public private(set) var tunnelSocketPath: String?
     /// Every statement on the connection must run in a mode where the server
     /// refuses writes, on the engines of `DriverID.enforcesReadOnlyMode`. A
     /// driver that cannot set the mode does not connect. Kept by every copy
@@ -342,6 +391,54 @@ public struct ConnectionConfig: Sendable {
         self.isReadOnly = isReadOnly
     }
 
+    /// Whether the certificate must name `host` where SwiftNIO SSL does the
+    /// check on a direct connection, so that the driver needs a socket
+    /// without an address (`tunnelSocketPath`). A host typed as an address
+    /// needs none: the socket is connected to that very address. Nor does
+    /// `localhost`, which macOS resolves to this Mac alone (/etc/hosts), so
+    /// that a certificate for 127.0.0.1 or ::1 stands for it.
+    ///
+    /// Only roots of its own make SwiftNIO SSL compare addresses at all.
+    /// Without them macOS checks the certificate against the name
+    /// (SecurityFrameworkCertificateVerification.swift in 2.37.2). They come
+    /// from a CA file, which the three drivers set as trust roots under this
+    /// same condition, or from what is remembered of the server. PostgreSQL
+    /// checks a remembered server itself.
+    public var needsSocketWithoutAddress: Bool {
+        guard ssh == nil, !throughSSHTunnel, tunnelSocketPath == nil else { return false }
+        guard let host, !host.isEmpty, host != "localhost", !Self.isIPAddress(host) else { return false }
+        if let check = trustedCertificates.libraryCheck {
+            return [.mysql, .redis].contains(driver) && !check.addsSystemRoots && check.name != nil
+        }
+        guard tlsMode.verifiesCertificate, caCertPath != nil else { return false }
+        switch driver {
+        case .postgres, .mysql: return tlsMode == .verifyFull
+        // Checks the name in every mode.
+        case .redis: return true
+        default: return false
+        }
+    }
+
+    /// `error` of a driver on SwiftNIO SSL, or what to do where the
+    /// certificate names another host (`failedToValidateHostname`).
+    public func explainingCertificateName(_ error: any Error) -> any Error {
+        guard let name = certificateHostName, String(describing: error).contains("failedToValidateHostname") else {
+            return error
+        }
+        return DriverError.connectionFailed(String(
+            localized: "The certificate of the server does not name “\(name)”. Enter the host as the certificate names it. If it lists only an address, enter that address.",
+            bundle: driverKitModuleBundle
+        ))
+    }
+
+    /// Copy of this config whose driver dials the socket at `socketPath`,
+    /// which leads to `host`; everything else is the same.
+    public func dialing(socketPath: String) -> ConnectionConfig {
+        var copy = self
+        copy.tunnelSocketPath = socketPath
+        return copy
+    }
+
     /// The name the server certificate is checked against: the profile's own
     /// host, also when the connection dials an SSH tunnel.
     public var certificateHostName: String? {
@@ -385,8 +482,119 @@ public struct ConnectionConfig: Sendable {
         return nil
     }
 
+    /// Why no connection is made with this TLS mode, nil when it can be. It
+    /// is the one rule for the drivers, the client tools and the connection
+    /// sheet. A nil `mode` stands for a stored one that is not known.
+    ///
+    /// `verifyCA` accepts a certificate for any name, so it says which
+    /// server answers only where the authority is the person's own: the
+    /// authorities of the system give a certificate to everyone who has a
+    /// domain
+    /// (https://www.postgresql.org/docs/current/libpq-ssl.html#LIBPQ-SSL-PROTECTION).
+    /// Redis checks the name in every mode and needs no file.
+    /// SQLite has no network, and the address of a libSQL database decides
+    /// whether it uses TLS, always with the full check.
+    public static func tlsRefusal(driver: DriverID, mode: TLSMode?, caCertPath: String?) -> String? {
+        guard driver != .sqlite, driver != .libsql else { return nil }
+        guard let mode else {
+            return String(
+                localized: "This version of BerryDB does not know the TLS mode this connection was saved with. Choose a TLS mode in the settings of the connection.",
+                bundle: driverKitModuleBundle
+            )
+        }
+        let hasFile = caCertPath?.isEmpty == false
+        guard mode == .verifyCA, !hasFile, driver != .redis else { return nil }
+        return String(
+            localized: "“Verify CA” does not check the name of the server, so it needs the file of your certificate authority. Choose the file in the TLS settings of the connection, or choose “Verify certificate”, which needs none.",
+            bundle: driverKitModuleBundle
+        )
+    }
+
+    /// Throws `tlsRefusal`. Every driver with a network calls this before it
+    /// dials, and so does what starts a client tool.
+    public func checkTLSChoice() throws {
+        if recognition == .new || (recognition?.known == .unchecked && !isNearServer) {
+            throw DriverError.connectionFailed(ServerQuestion.notMetYet)
+        }
+        let mode: TLSMode? = hasUnknownTLSMode ? nil : tlsMode
+        if let refusal = Self.tlsRefusal(driver: driver, mode: mode, caCertPath: caCertPath) {
+            throw DriverError.connectionFailed(refusal)
+        }
+    }
+
+    /// Whether `host` names this machine, which no network lies before:
+    /// localhost, ::1 or an address in 127.0.0.0/8.
+    public static func isThisMac(_ host: String) -> Bool {
+        let host = unbracketed(host)
+        if ["localhost", "::1"].contains(host.lowercased()) { return true }
+        var address = in_addr()
+        guard inet_pton(AF_INET, host, &address) == 1 else { return false }
+        return UInt32(bigEndian: address.s_addr) >> 24 == 127
+    }
+
+    /// Whether no network lies before the server, or only one the SSH
+    /// connection protects.
+    public var isNearServer: Bool { throughSSHTunnel || ssh != nil || host.map(Self.isThisMac) == true }
+
+    /// This configuration held to `server`, and to no CA file.
+    public func recognised(as server: KnownServer) -> ConnectionConfig {
+        var copy = self
+        copy.recognition = .known(server)
+        copy.caCertPath = nil
+        copy.tlsMode = switch server {
+        case .verified, .trusted: .verifyFull
+        case .withoutTLS: .disable
+        case .unchecked, .encryptedOnly: .require
+        }
+        return copy
+    }
+
+    /// The certificates the server may show, where any are remembered.
+    public var trustedCertificates: [TrustedCertificate] { recognition?.known?.certificates ?? [] }
+
+    /// This configuration for a client tool, which takes a file of roots, a
+    /// TLS mode and the host, and nothing else. `write` puts roots into a
+    /// file and returns its path.
+    package func forClientTool(writing write: ([Data]) throws -> String) throws -> ConnectionConfig {
+        var copy = self
+        copy.recognition = nil
+        guard let known = recognition?.known, known != .withoutTLS else { return copy }
+        // Where no network lies before the server the tool need not check it.
+        // MariaDB's client could not: it looks at no name at the end of a
+        // tunnel, and has no "encrypt, whatever the certificate". It is
+        // refused where the address asks for encryption.
+        guard !isNearServer else {
+            copy.tlsMode = asksForTLS ? .require : .prefer
+            return copy
+        }
+        guard !trustedCertificates.isEmpty else { return copy }
+        guard let check = trustedCertificates.libraryCheck, check.isForOpenSSL,
+              !check.addsSystemRoots || check.name == certificateHostName
+        else { throw DriverError.connectionFailed(ServerQuestion.certificateNotUsableByTool) }
+        // The tool checks the name it dials and no other one. The authority
+        // is the person's own.
+        copy.tlsMode = check.name == certificateHostName ? .verifyFull : .verifyCA
+        copy.caCertPath = check.roots.isEmpty ? nil : try write(check.roots)
+        return copy
+    }
+
+    /// Whether any certificate will do.
+    public var takesAnyCertificate: Bool {
+        switch recognition?.known {
+        case .unchecked: isNearServer
+        case .encryptedOnly: true
+        case .verified, .trusted, .withoutTLS, nil: false
+        }
+    }
+
+    /// An IPv6 address without the brackets that keep it apart from a port.
+    package static func unbracketed(_ host: String) -> String {
+        host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+    }
+
     /// Whether `name` is an IPv4 or IPv6 address literal.
     public static func isIPAddress(_ name: String) -> Bool {
+        let name = unbracketed(name)
         var ipv4 = in_addr()
         var ipv6 = in6_addr()
         return name.withCString { pointer in
@@ -404,9 +612,16 @@ public struct ConnectionConfig: Sendable {
         livePassword.withLock { $0 = password }
     }
 
-    private func sharingPassword(of other: ConnectionConfig) -> ConnectionConfig {
+    /// What the initializer does not take: the live password, whether the
+    /// stored TLS mode is known, what is known of the server, whether the
+    /// address asks for encryption, and the longest message.
+    private func sharingState(of other: ConnectionConfig) -> ConnectionConfig {
         var copy = self
         copy.livePassword = other.livePassword
+        copy.hasUnknownTLSMode = other.hasUnknownTLSMode
+        copy.recognition = other.recognition
+        copy.asksForTLS = other.asksForTLS
+        copy.longestMessage = other.longestMessage
         return copy
     }
 
@@ -426,7 +641,7 @@ public struct ConnectionConfig: Sendable {
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: name,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
             tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath, isReadOnly: isReadOnly
-        ).sharingPassword(of: self)
+        ).sharingState(of: self)
     }
 
     /// Copy of this config that opens `database`, every other setting kept.
@@ -445,7 +660,7 @@ public struct ConnectionConfig: Sendable {
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
             tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath, isReadOnly: isReadOnly
-        ).sharingPassword(of: self)
+        ).sharingState(of: self)
     }
 
     public static func sqlite(path: String, name: String? = nil) -> ConnectionConfig {
@@ -604,6 +819,23 @@ public struct ConnectionConfig: Sendable {
         )
     }
 
+    /// Whether the driver reaches an SSH tunnel through its Unix domain socket.
+    /// The others know only a host and a port, and get a port on 127.0.0.1.
+    /// `RedisConnection.serverAddress(for:)` says why Redis without TLS does.
+    public var dialsTunnelSocket: Bool {
+        switch driver {
+        case .postgres, .mysql: true
+        case .redis: tlsMode != .disable
+        case .sqlite, .libsql, .sqlserver, .dynamodb, .mongodb, .qdrant, .elasticsearch: false
+        }
+    }
+
+    /// Whether an SSH tunnel for this connection needs a port besides its
+    /// socket. In the "Automatic" setting it shows only through the open
+    /// tunnel whether a Redis server has TLS, and one without is dialed at the
+    /// port.
+    public var needsTunnelPort: Bool { !dialsTunnelSocket || (driver == .redis && recognition != nil) }
+
     /// Copy of this config pointing at a different endpoint — used to swap in
     /// the local end of an SSH tunnel. Credentials travel with it, the AWS
     /// SigV4 key, token and region and the MongoDB mechanism included;
@@ -630,6 +862,6 @@ public struct ConnectionConfig: Sendable {
             tlsServerName: tlsServerName ?? (self.host?.isEmpty == false ? self.host : nil),
             tunnelTargetPort: throughSSHTunnel ? tunnelTargetPort : self.port,
             tunnelSocketPath: socketPath, isReadOnly: isReadOnly
-        ).sharingPassword(of: self)
+        ).sharingState(of: self)
     }
 }

@@ -42,6 +42,30 @@ struct BerryStoreTests {
         #expect(loaded.makeConfig(password: nil).caCertPath == "/etc/ssl/certs/internal-ca.pem")
     }
 
+    @Test func anUnknownTLSModeIsKeptAndNotConnectedWith() throws {
+        let store = try makeStore()
+        let profile = ConnectionProfile(driverID: "postgres", name: "PG", host: "db.internal", tlsMode: "verifyPinned")
+        try store.save(profile)
+
+        let loaded = try #require(try store.allProfiles().first)
+        #expect(loaded.tlsMode == "verifyPinned")
+        #expect(loaded.knownTLSMode == nil)
+        let config = loaded.makeConfig(password: nil)
+        #expect(config.tlsMode == .verifyFull)
+        #expect(throws: DriverError.self) { try config.checkTLSChoice() }
+    }
+
+    @Test(arguments: TLSMode.allCases)
+    func aKnownTLSModeIsConnectedWith(mode: TLSMode) throws {
+        let profile = ConnectionProfile(
+            driverID: "postgres", name: "PG", host: "db.internal", tlsMode: mode.rawValue, tlsCACertPath: "/certs/ca.pem"
+        )
+        #expect(profile.knownTLSMode == mode)
+        let config = profile.makeConfig(password: nil)
+        #expect(config.tlsMode == mode)
+        try config.checkTLSChoice()
+    }
+
     @Test func persistsClientCertPaths() throws {
         let store = try makeStore()
         let profile = ConnectionProfile(
@@ -205,8 +229,9 @@ struct BerryStoreTests {
 
     @Test func savedQueryScopingByProfile() throws {
         let store = try makeStore()
-        let profileA = UUID()
-        let profileB = UUID()
+        let connections = ["a", "b"].map { ConnectionProfile(driverID: "postgres", name: $0) }
+        for connection in connections { try store.save(connection) }
+        let (profileA, profileB) = (connections[0].id, connections[1].id)
         try store.saveSavedQuery(SavedQuery(profileID: profileA, name: "A count", sql: "SELECT count(*) FROM a"))
         try store.saveSavedQuery(SavedQuery(profileID: profileB, name: "B count", sql: "SELECT count(*) FROM b"))
         try store.saveSavedQuery(SavedQuery(profileID: nil, name: "Now", sql: "SELECT now()"))

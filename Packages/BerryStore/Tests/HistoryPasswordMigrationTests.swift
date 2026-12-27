@@ -323,14 +323,69 @@ struct BerryStoreMigrationTests {
 
         try leaveFreePages(at: path)
         let left = try freePages(at: path)
+        BerryStore.openedPaths.withLock { _ = $0.remove(path) }
         _ = try BerryStore(path: path)
         #expect(left > 0)
         #expect(try freePages(at: path) == left)
     }
 
+    /// The versions of artifacts and the statements in their results, with the
+    /// rewrite of the file that follows. A version without a password stays
+    /// byte for byte.
+    @Test func masksTheVersionsOfArtifacts() throws {
+        let (path, remove) = temporaryStore()
+        defer { remove() }
+        let artifact = UUID(), plain = #"{"rows":[["password"]],  "columns":["a"]}"#
+        let versions: [(payload: String, result: String?)] = [
+            ("SELECT 1; CREATE USER a IDENTIFIED BY 'hunter2'",
+             #"{"statements":[{"sql":"SELECT 1","rows":[["1"]]},"#
+                + #"{"sql":"CREATE USER a IDENTIFIED BY 'hunter2'","error":"syntax error near 'hunter2'"}]}"#),
+            ("ALTER USER a IDENTIFIED BY 'hunter2'", nil),
+            ("SELECT * FROM t WHERE password = 'kept'", plain),
+        ]
+        do {
+            let (queue, profiles) = try queueBeforeMigration(path: path)
+            try BerryStore.migrator.migrate(queue, upTo: "v244-known-server")
+            try queue.write { db in
+                try db.execute(sql: "PRAGMA secure_delete = OFF")
+                try db.execute(sql: "DELETE FROM store_maintenance")
+                try db.execute(
+                    sql: "INSERT INTO artifact (id, profileID, kind, title, createdAt, updatedAt) VALUES (?, ?, 'editorTab', 'a', ?, ?)",
+                    arguments: [artifact, profiles["mysql"], Date(), Date()]
+                )
+                for (index, version) in versions.enumerated() {
+                    try db.execute(
+                        sql: """
+                            INSERT INTO artifact_version (id, artifactID, versionNumber, payload, resultSnapshotJSON, createdAt)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """,
+                        arguments: [UUID(), artifact, index + 1, version.payload, version.result, Date()]
+                    )
+                }
+            }
+            try queue.close()
+        }
+
+        let store = try BerryStore(path: path)
+
+        let kept = try store.artifactVersions(artifactID: artifact)
+        #expect(kept.map(\.payload) == [
+            "SELECT 1; CREATE USER a IDENTIFIED BY '\(Self.mask)'", "ALTER USER a IDENTIFIED BY '\(Self.mask)'", versions[2].payload,
+        ])
+        let result = try #require(kept[0].resultSnapshotJSON)
+        let object = try JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: [[String: Any]]]
+        let statements = try #require(object?["statements"])
+        #expect(statements.map { $0["sql"] as? String } == ["SELECT 1", "CREATE USER a IDENTIFIED BY '\(Self.mask)'"])
+        #expect(statements[0]["rows"] as? [[String]] == [["1"]])
+        #expect(statements[1]["error"] as? String == "syntax error near '\(Self.mask)'")
+        #expect(kept[1].resultSnapshotJSON == nil && kept[2].resultSnapshotJSON == plain)
+        #expect(try !fileContains("hunter2", at: path))
+        #expect(try pendingTasks(at: path).isEmpty)
+    }
+
     /// A reader keeps the WAL from being emptied, so the work stays pending
-    /// and the next open does it. The store opens either way.
-    @Test func erasingWaitsForTheNextOpenWhileAReaderHoldsTheWAL() throws {
+    /// and the next start does it. The store opens either way.
+    @Test func erasingWaitsForTheNextStartWhileAReaderHoldsTheWAL() throws {
         let (path, remove) = temporaryStore()
         defer { remove() }
         do {
@@ -347,6 +402,7 @@ struct BerryStoreMigrationTests {
 
         try snapshot.close()
         try reader.close()
+        BerryStore.openedPaths.withLock { _ = $0.remove(path) }
         _ = try BerryStore(path: path)
         #expect(try pendingTasks(at: path).isEmpty)
         #expect(try !fileContains("hunter2", at: path))

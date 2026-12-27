@@ -337,6 +337,10 @@ struct MCPProjectEditorSheet: View {
             Text(L("Schema and graph metadata of these connections, and the rows of live reads, become visible to coding agents you configure and to their model providers."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            Text(L("Every program that runs under your user account can read an enabled project through the berrydb-mcp helper, including its live reads; workspace folders only select the project and do not limit who can read it."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -737,7 +741,7 @@ private struct MCPConnectionPicker: View {
                                             ProductionBadge()
                                         }
                                     }
-                                    Text([detail.text, profile.host].compactMap { $0 }.joined(separator: " · "))
+                                    Text([detail.text, profile.shownHost].compactMap { $0 }.joined(separator: " · "))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }

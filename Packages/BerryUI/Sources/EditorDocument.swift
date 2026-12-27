@@ -85,8 +85,12 @@ public final class EditorDocument: Identifiable {
     public let id: UUID
     public var title: String
     public var text: String = "" {
-        didSet { if let mark { self.mark = mark.moved(from: oldValue, to: text) } }
+        didSet {
+            if let mark { self.mark = mark.moved(from: oldValue, to: text) }
+            textChanged()
+        }
     }
+    var proposalPlace = ProposalPlace()
     public private(set) var results: [EditorResult] = []
     public private(set) var isRunning = false
     /// How many statements the last run came to, each round of a repeated
@@ -182,6 +186,9 @@ public final class EditorDocument: Identifiable {
     /// Why the last Format left the text as it was. Shown above the editor
     /// until the text changes, another Format works or it is closed.
     var formatNotice: FormatNotice?
+    /// The text holds a password and was not stored, because there is no key
+    /// to encrypt it with. Shown above the editor until it is stored again.
+    var lacksTextKey = false
  /// One-shot ⌘/ trigger: the editor view toggles line comments on
     /// the current selection when this changes.
     public var commentToggleRequestID: Int = 0
@@ -248,6 +255,7 @@ public final class EditorDocument: Identifiable {
         self.title = title
         self.text = text
         self.initialText = text
+        proposalPlace = ProposalPlace()
     }
 
     public enum RunMode {

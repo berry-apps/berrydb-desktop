@@ -14,7 +14,7 @@ public struct MySQLIntrospector: TableTriggerReading {
     public func databases() async throws -> [DatabaseInfo] {
         let rows = try await connection.queryAll("SHOW DATABASES")
         return rows.compactMap { row in
-            guard case .text(let name) = row[0] else { return nil }
+            guard let name = row.text(0) else { return nil }
             return DatabaseInfo(name: name, isSystem: Self.systemSchemas.contains(name.lowercased()))
         }
     }
@@ -28,7 +28,7 @@ public struct MySQLIntrospector: TableTriggerReading {
             WHERE TABLE_SCHEMA \(schemaFilter)
             ORDER BY TABLE_TYPE, TABLE_NAME
             """
-        )
+        ).requiring(columns: 3)
         var result: [SchemaObject] = tableRows.compactMap { row in
             guard case .text(let schema) = row[0],
                   case .text(let name) = row[1],
@@ -46,7 +46,7 @@ public struct MySQLIntrospector: TableTriggerReading {
             WHERE ROUTINE_SCHEMA \(schemaFilter)
             ORDER BY ROUTINE_TYPE, ROUTINE_NAME
             """
-        )
+        ).requiring(columns: 3)
         result += routineRows.compactMap { row in
             guard case .text(let schema) = row[0],
                   case .text(let name) = row[1],
@@ -62,7 +62,7 @@ public struct MySQLIntrospector: TableTriggerReading {
             WHERE TRIGGER_SCHEMA \(schemaFilter)
             ORDER BY TRIGGER_NAME
             """
-        )
+        ).requiring(columns: 2)
         result += triggerRows.compactMap { row in
             guard case .text(let schema) = row[0], case .text(let name) = row[1] else { return nil }
             return SchemaObject(kind: .trigger, name: name, database: schema)
@@ -130,7 +130,7 @@ public struct MySQLIntrospector: TableTriggerReading {
             WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = \(table)
             ORDER BY ORDINAL_POSITION
             """
-        )
+        ).requiring(columns: 7)
         let columns: [ColumnInfo] = columnRows.compactMap { row in
             guard case .text(let name) = row[0] else { return nil }
             let type = row[1].displayString ?? ""
@@ -152,7 +152,7 @@ public struct MySQLIntrospector: TableTriggerReading {
             GROUP BY INDEX_NAME, NON_UNIQUE
             ORDER BY INDEX_NAME
             """
-        )
+        ).requiring(columns: 3)
         let indexes: [IndexInfo] = indexRows.compactMap { row in
             guard case .text(let name) = row[0] else { return nil }
             let nonUnique: Bool = if case .int(let n) = row[1] { n != 0 } else { true }
@@ -175,7 +175,7 @@ public struct MySQLIntrospector: TableTriggerReading {
             WHERE k.TABLE_SCHEMA = \(schemaExpr) AND k.TABLE_NAME = \(table)
               AND k.REFERENCED_TABLE_NAME IS NOT NULL
             """
-        )
+        ).requiring(columns: 6)
         let foreignKeys: [ForeignKeyInfo] = fkRows.compactMap { row in
             guard case .text(let column) = row[0],
                   case .text(let refSchema) = row[1],
@@ -209,7 +209,7 @@ public struct MySQLIntrospector: TableTriggerReading {
             FROM information_schema.TABLES T
             WHERE T.TABLE_SCHEMA = \(schemaExpr) AND T.TABLE_NAME = \(table)
             """
-        )
+        ).requiring(columns: 5)
         guard let row = rows.first else {
             return TableStats(estimatedRowCount: nil, sizeBytes: nil, engine: nil, comment: nil)
         }
@@ -318,7 +318,7 @@ public struct MySQLIntrospector: TableTriggerReading {
             ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME
             """,
             groupConcatMaxLength: 1_048_576
-        )
+        ).requiring(columns: 4)
         return rows.compactMap { row in
             guard case .text(let schema) = row[0],
                   case .text(let name) = row[1],
@@ -343,7 +343,7 @@ public struct MySQLIntrospector: TableTriggerReading {
             WHERE REFERENCED_TABLE_NAME IS NOT NULL AND \(try await scopeFilter(scope, schemaColumn: "TABLE_SCHEMA"))
             ORDER BY TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION
             """
-        )
+        ).requiring(columns: 7)
         return rows.compactMap { row in
             guard case .text(let sourceSchema) = row[0],
                   case .text(let sourceTable) = row[1],
@@ -371,7 +371,7 @@ public struct MySQLIntrospector: TableTriggerReading {
             SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS
             WHERE \(try await scopeFilter(scope, schemaColumn: "TABLE_SCHEMA"))
             """
-        )
+        ).requiring(columns: 3)
         return rows.compactMap { row in
             guard case .text(let schema) = row[0], case .text(let name) = row[1], case .text(let text) = row[2],
                   let sources = MySQLViewText.sources(of: text) else { return nil }
@@ -508,8 +508,11 @@ public struct MySQLIntrospector: TableTriggerReading {
         if extra?.uppercased().contains("DEFAULT_GENERATED") == true { return "(\(unescapedExpression(value)))" }
         // `b'101'`
         if kind.hasPrefix("bit") { return value }
-        let escaped = value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "''")
-        return "'\(escaped)'"
+        // `0x6162` for `'ab'` (observed on MySQL 8.4.13). Zero bytes at the
+        // end are missing there, and an empty text stays empty.
+        if kind.hasPrefix("binary") || kind.hasPrefix("varbinary"), value.hasPrefix("0x") { return value }
+        let escaped = value.replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
+        return SQLQuoting.quoted(escaped, open: "'", close: "'")
     }
 
     /// The rows of `tables`, and on MariaDB also those of a table whose name
@@ -568,7 +571,7 @@ public struct MySQLIntrospector: TableTriggerReading {
             WHERE \(condition)
             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
             """
-        )
+        ).requiring(columns: 9)
         var columnsByRef: [TableRef: [ColumnInfo]] = [:]
         for row in columnRows {
             guard case .text(let schema) = row[0],
@@ -593,7 +596,7 @@ public struct MySQLIntrospector: TableTriggerReading {
             WHERE \(condition)
             ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
             """
-        )
+        ).requiring(columns: 6)
         // One row per key column. The per-table query groups them in SQL, where
         // GROUP_CONCAT skips a NULL name; a functional key part has none, so it
         // is skipped here the same way and the index is still listed.

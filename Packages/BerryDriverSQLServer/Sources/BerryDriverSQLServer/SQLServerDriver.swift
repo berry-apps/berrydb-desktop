@@ -29,7 +29,8 @@ public struct SQLServerDriver: DatabaseDriver {
     public init() {}
 
     public func connect(_ config: ConnectionConfig) async throws -> any DriverConnection {
-        try await SQLServerConnection(config: config)
+        try config.checkTLSChoice()
+        return try await SQLServerConnection(config: config)
     }
 }
 
@@ -186,7 +187,9 @@ public struct SQLServerDialect: SQLDialect {
         guard let type = catalogType?.lowercased() else { return nil }
         if case .text(let text) = value, ["time", "datetime2", "datetimeoffset"].contains(type) {
             let isEqual = "\(name) = \(stringLiteral(text))"
-            return type == "datetimeoffset" ? "\(isEqual) AND DATENAME(tz, \(name)) = '\(text.suffix(6))'" : isEqual
+            guard type == "datetimeoffset" else { return isEqual }
+            guard let offset = Self.offset(endingIn: text) else { return nil }
+            return "\(isEqual) AND DATENAME(tz, \(name)) = \(stringLiteral(offset))"
         }
         let isComparable = switch value {
         case .int: ["tinyint", "smallint", "int", "bigint"].contains(type)
@@ -202,6 +205,17 @@ public struct SQLServerDialect: SQLDialect {
         guard isComparable else { return nil }
         guard case .text(let text) = value else { return "\(name) = \(literal(value))" }
         return "\(name) = N\(SQLQuoting.quoted(text, open: "'", close: "'")) COLLATE Latin1_General_100_BIN2"
+    }
+
+    /// The `+hh:mm` the driver ends a `datetimeoffset` with, nil for a text
+    /// that ends in anything else.
+    private static func offset(endingIn text: String) -> String? {
+        let bytes = Array(text.utf8.suffix(6))
+        guard bytes.count == 6, bytes[0] == UInt8(ascii: "+") || bytes[0] == UInt8(ascii: "-"), bytes[3] == UInt8(ascii: ":")
+        else { return nil }
+        let digits = [bytes[1], bytes[2], bytes[4], bytes[5]]
+        guard digits.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }) else { return nil }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     /// T-SQL has no `TRUE` and `FALSE` constants: `bit` takes 1 and 0

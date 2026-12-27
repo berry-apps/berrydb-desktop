@@ -54,13 +54,15 @@ struct ReadOnlyMenuNote: View {
 /// turned on in a connected window.
 struct ReadOnlyReconnectNotice: View {
     let viewModel: WorkspaceViewModel
+    /// The window this is in, as `WorkspaceViewModel.sshPlace`.
+    var place: String?
 
     var body: some View {
         if viewModel.readOnlyAwaitsReconnect {
             WindowNotice(text: L("Read-only mode is on: BerryDB refuses writes. The database refuses them itself once you reconnect.")) {
                 Image(systemName: "lock.fill").accessibilityHidden(true)
             } action: {
-                Button(L("Reconnect")) { viewModel.reconnect() }
+                Button(L("Reconnect")) { viewModel.reconnect(from: place) }
             }
         }
     }

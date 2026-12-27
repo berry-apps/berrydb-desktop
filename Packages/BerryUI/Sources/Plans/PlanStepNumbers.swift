@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import Foundation
 
 /// The numbers of one step as the table shows them.
@@ -84,7 +85,10 @@ enum PlanNumberText {
         if milliseconds < 10 { return milliseconds.formatted(number.precision(.significantDigits(1...2))) + " ms" }
         if milliseconds < 1_000 { return milliseconds.formatted(number.precision(.fractionLength(0))) + " ms" }
         if milliseconds < 60_000 { return (milliseconds / 1_000).formatted(number.precision(.fractionLength(1))) + " s" }
-        return Duration.milliseconds(milliseconds).formatted(
+        guard let duration = Duration(serverSeconds: milliseconds / 1_000) else {
+            return milliseconds.formatted(number.notation(.scientific)) + " ms"
+        }
+        return duration.formatted(
             .units(allowed: [.hours, .minutes, .seconds], width: .narrow).locale(locale)
         )
     }

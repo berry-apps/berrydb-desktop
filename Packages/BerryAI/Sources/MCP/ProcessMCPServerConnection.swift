@@ -151,7 +151,16 @@ public actor ProcessMCPServerConnection: MCPServerConnection {
     // MARK: - JSON-RPC plumbing
 
     private func ingest(_ data: Data) {
-        for line in framer.feed(data) {
+        let lines: [String]
+        do {
+            lines = try framer.feed(data)
+        } catch {
+            outputClosed = true
+            failPending(with: error)
+            shutdown()
+            return
+        }
+        for line in lines {
             guard let response = JSONRPC.decodeResponse(line), let id = response.id,
                   let continuation = pending.removeValue(forKey: id) else { continue }
             timeoutTasks.removeValue(forKey: id)?.cancel()
@@ -164,8 +173,8 @@ public actor ProcessMCPServerConnection: MCPServerConnection {
         failPending()
     }
 
-    private func failPending() {
-        for (_, continuation) in pending { continuation.resume(throwing: MCPError.notRunning) }
+    private func failPending(with error: any Error = MCPError.notRunning) {
+        for (_, continuation) in pending { continuation.resume(throwing: error) }
         pending.removeAll()
         for (_, task) in timeoutTasks { task.cancel() }
         timeoutTasks.removeAll()

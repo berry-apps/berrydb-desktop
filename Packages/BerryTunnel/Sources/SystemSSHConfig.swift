@@ -127,13 +127,10 @@ struct SystemSSHConfig: Equatable {
     let publicKeyPath: String
     var certificatePath: String? = nil
     let knownHostsPath: String
-    /// A port on 127.0.0.1 that ssh also forwards from, listed before the
-    /// socket, for a client that cannot reach the socket by its path.
-    /// `ssh_init_forwarding()` in ssh.c of OpenSSH 10.6p1 sets up the
-    /// local forwards one after the other in the order of its list, which
-    /// `ssh -G` of OpenSSH 10.6 prints in the order of this file, so the
-    /// socket existing means this port listens too.
-    var tcpForwardPort: Int? = nil
+    /// Where the ssh of `host` listens for requests of more forwards
+    /// (`SSHForwardControl`), each of which it asks about. The ssh of a jump
+    /// host gets none.
+    var controlSocketPath: String? = nil
     /// The servers before `host`, in the order the route reaches them.
     var jumps: [Jump] = []
     /// The outdated algorithms allowed for `host` that this ssh supports.
@@ -171,9 +168,6 @@ struct SystemSSHConfig: Equatable {
     func render() throws -> String {
         let target = try Self.forwardTarget(target)
         let listen = try Self.socket(forwardSocketPath)
-        if let tcpForwardPort, !(1...65535).contains(tcpForwardPort) {
-            throw Self.refused("the forwarding port \(tcpForwardPort)")
-        }
         let interval = keepAlive.interval.components.seconds
         guard interval >= 1, keepAlive.maxMissed >= 1 else {
             throw Self.refused("a keepalive of \(keepAlive.interval) with \(keepAlive.maxMissed) missed replies")
@@ -186,16 +180,15 @@ struct SystemSSHConfig: Equatable {
                 publicKeyPath: jump.publicKeyPath, certificatePath: jump.certificatePath,
                 legacyAlgorithms: jump.legacyAlgorithms, interval: interval, connectTimeout: jump.connectTimeout))
         }
-        let tcpForward = tcpForwardPort.map { ["  LocalForward \"127.0.0.1:\($0)\" \(target)"] } ?? []
         blocks.append(try block(
             index: jumps.count, host: host, port: port, username: username, hostKeyCheck: hostKeyCheck,
             agentSocketPath: agentSocketPath, publicKeyPath: publicKeyPath, certificatePath: certificatePath,
-            legacyAlgorithms: legacyAlgorithms, interval: interval, connectTimeout: connectTimeout
+            legacyAlgorithms: legacyAlgorithms, interval: interval, connectTimeout: connectTimeout,
+            controlSocketPath: controlSocketPath
         ) + [
             "  ExitOnForwardFailure yes",
             "  StreamLocalBindUnlink yes",
             "  StreamLocalBindMask 0177",
-        ] + tcpForward + [
             "  LocalForward \(listen) \(target)",
         ])
         return blocks.map { $0.joined(separator: "\n") + "\n" }.joined()
@@ -205,7 +198,7 @@ struct SystemSSHConfig: Equatable {
     private func block(
         index: Int, host: String, port: Int, username: String, hostKeyCheck: HostKeyCheck, agentSocketPath: String,
         publicKeyPath: String, certificatePath: String?, legacyAlgorithms: [String], interval: Int64,
-        connectTimeout: Int
+        connectTimeout: Int, controlSocketPath: String? = nil
     ) throws -> [String] {
         // Every server after the first is connected to by `ssh -W` on the
         // server before it, where a zone of this Mac means nothing.
@@ -215,6 +208,7 @@ struct SystemSSHConfig: Equatable {
         let asks = hostKeyCheck.asks
         var added = try Self.legacyLines(legacyAlgorithms)
         if let certificatePath { added.append("  CertificateFile \(try Self.path(certificatePath))") }
+        let controlPath = try controlSocketPath.map(Self.socket) ?? "none"
         let proxyJump = index > 0 ? ["  ProxyJump \(Self.alias(index - 1))"] : []
         // Marks that the ssh of a jump host signed in, which ssh's errors
         // do not always tell (`SystemSSHError`). ssh runs `LocalCommand`
@@ -261,13 +255,15 @@ struct SystemSSHConfig: Equatable {
             "  HashKnownHosts no",
             "  UpdateHostKeys no",
             "  CheckHostIP no",
-            "  ControlMaster no",
-            "  ControlPath none",
+            "  ControlMaster \(controlSocketPath == nil ? "no" : "ask")",
+            "  ControlPath \(controlPath)",
             "  ServerAliveInterval \(interval)",
             "  ServerAliveCountMax \(keepAlive.maxMissed)",
             "  ConnectTimeout \(connectTimeout)",
             // Errors only: a server's banner is printed at INFO and would
-            // mix text the server chose into what `SystemSSHError` reads.
+            // mix more text the server chose into what `SystemSSHError`
+            // reads. The errors hold some as well, which `SystemSSHOutput`
+            // takes out.
             // A run diagnosing this server logs at the level that shows
             // what it looks for; the other blocks keep their servers'
             // banners out (each ssh of the route reads its own block's
@@ -305,10 +301,12 @@ struct SystemSSHConfig: Equatable {
 
     /// The known_hosts file: one line under its alias for each server whose
     /// full key is pinned, so ssh asks the askpass program about the others.
-    var knownHosts: String {
-        hostKeyChecks.enumerated().compactMap { index, check -> String? in
+    var knownHosts: String { Self.knownHosts(for: hostKeyChecks) }
+
+    static func knownHosts(for checks: [HostKeyCheck]) -> String {
+        checks.enumerated().compactMap { index, check -> String? in
             guard case .pinnedKey(let key) = check else { return nil }
-            return "\(Self.alias(index)) \(key.openSSHString)\n"
+            return "\(alias(index)) \(key.openSSHString)\n"
         }.joined()
     }
 

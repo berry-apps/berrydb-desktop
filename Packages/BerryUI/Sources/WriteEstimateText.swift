@@ -15,6 +15,12 @@ enum WriteEstimateText {
                 let flags = tool.flags.joined(separator: " ")
                 lines.append(String(localized: "Run by \(name) with \(flags)", bundle: bundle))
             }
+            if tool.executable != .pg_restore {
+                lines.append(String(
+                    localized: "\(name) is a separate program. It reads the file and runs all of it, without BerryDB asking about single statements.",
+                    bundle: bundle
+                ))
+            }
         }
         switch prompt.estimate {
         case .script(let script)?:

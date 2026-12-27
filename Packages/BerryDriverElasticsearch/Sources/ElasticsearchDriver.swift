@@ -24,6 +24,7 @@ public struct ElasticsearchDriver: DataSourceDriver {
     public init() {}
 
     public func connect(_ config: ConnectionConfig) async throws -> any DataSourceConnection {
+        try config.checkTLSChoice()
         let connection = try ElasticsearchConnection(config: config)
         // Fail fast on a bad host/port instead of only surfacing the problem
  // on the first query — same "Test connection" expectation as

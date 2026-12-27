@@ -151,7 +151,7 @@ extension MongoConnection: OperationMonitoring {
             // starts again and the connection is lost.
             key: ServerSessionKey(id: ServerSessionID(text: id), start: connection?.text ?? ""),
             user: user, database: String(database), clientAddress: document["client"]?.words, application: document["appName"]?.words,
-            state: state, rawState: kind, query: text(of: shown), statementAge: age.map { .seconds($0) },
+            state: state, rawState: kind, query: text(of: shown), statementAge: age.flatMap { Duration(serverSeconds: $0) },
             wait: isWaiting ? "lock" : nil, waitsForLock: isWaiting,
             progress: ActivityProgress(percent: percent, step: step.isEmpty ? nil : step),
             ownRole: connection.flatMap { ownConnections[$0] }, operation: detail

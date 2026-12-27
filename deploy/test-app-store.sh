@@ -51,11 +51,14 @@ make_sandbox() {
   local dir="$1" file
   mkdir -p "$dir/deploy" "$dir/scripts/third-party" "$dir/MCP" "$dir/bin" "$dir/state"
   for file in deploy/app-store.sh deploy/sign.sh deploy/symbols.sh scripts/check-app-store-bundle.sh \
-    scripts/stamp-helper-info-plist.sh MCP/Info.plist; do
+    scripts/stamp-helper-info-plist.sh scripts/release-values.sh deploy/release-values.txt MCP/Info.plist; do
     [ -f "$ROOT/$file" ] && cp "$ROOT/$file" "$dir/$file"
   done
   cp "$ROOT"/deploy/*.entitlements "$dir/deploy/"
   : > "$dir/calls.log"
+
+  printf '#!/bin/sh\necho "build-native-libs $*" >> "$CALLS"\necho /fixture/native\n' > "$dir/scripts/build-native-libs.sh"
+  chmod +x "$dir/scripts/build-native-libs.sh"
 
   # swift build: records the configuration, scratch path and variant, and
   # writes the two products. The helper's content stands for its embedded
@@ -64,6 +67,7 @@ make_sandbox() {
   stub "$dir" swift <<'STUB'
 #!/bin/bash
 echo "swift $* [BERRYDB_APP_STORE=${BERRYDB_APP_STORE:-}]" >> "$CALLS"
+echo "native libraries: ${BERRYDB_NATIVE_LIBS:-none}" >> "$CALLS"
 config=debug scratch=.build
 while [ $# -gt 0 ]; do
   case "$1" in -c) config="$2"; shift ;; --scratch-path) scratch="$2"; shift ;; esac
@@ -235,6 +239,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>${BERRYDB_VERSION:-}</string>
 <key>CFBundleVersion</key><string>${BERRYDB_BUILD:-}</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+<key>BERRYDB_BACKEND_URL</key><string>${FAKE_BACKEND_URL:-${BERRYDB_BACKEND_URL:-}}</string>
+<key>BERRYDB_LICENSE_PUBLIC_KEY</key><string>${BERRYDB_LICENSE_PUBLIC_KEY:-}</string>
 </dict></plist>
 PLIST
 [ "${FAKE_SPARKLE:-}" = 1 ] && mkdir -p "$APP/Contents/Frameworks/Sparkle.framework"
@@ -299,6 +305,10 @@ grep -q -- "build -c release --scratch-path .build-app-store \[BERRYDB_APP_STORE
 # afresh could ship versions no pull request reviewed. The check resolves in
 # the build's scratch path and variant, and allows only the Sparkle pin the
 # App Store manifest leaves out to go.
+[ "$(grep -c '^build-native-libs --ensure$' "$D/calls.log")" = 1 ] \
+  && [ "$(grep '^native libraries: ' "$D/calls.log" | sort -u)" = "native libraries: /fixture/native" ] \
+  && pass "the build uses the libraries built from the pinned sources" \
+  || fail "the build uses the libraries built from the pinned sources" "$(cat "$D/calls.log")"
 FIRST="$(grep -E '^(check-resolved-pins|swift) ' "$D/calls.log" | head -1)"
 [ "$FIRST" = "check-resolved-pins --scratch-path .build-app-store --allow-removed sparkle [BERRYDB_APP_STORE=1]" ] \
   && pass "checks the package pins in the App Store scratch path before the build" \
@@ -313,7 +323,7 @@ grep -qxF "make_app release [BERRYDB_BUILD_DIR=.build-app-store BERRYDB_VERSION=
 grep -qF "launchctl plist __TEXT,__info_plist dist/BerryDB.app/Contents/Helpers/berrydb-mcp" "$D/calls.log" \
   && pass "checks the version embedded in the packaged helper" \
   || fail "checks the version embedded in the packaged helper" "$(calls "$D" launchctl)"
-grep -A1 '^swift build ' "$D/calls.log" | grep -qxF "dsymutil .build-app-store/release/BerryApp -o dist/BerryDB-1.2.0-4201-app-store.dSYM" \
+grep -A2 '^swift build ' "$D/calls.log" | grep -qxF "dsymutil .build-app-store/release/BerryApp -o dist/BerryDB-1.2.0-4201-app-store.dSYM" \
   && pass "collects the debug symbols right after the build" \
   || fail "collects the debug symbols right after the build" "$(cat "$D/calls.log")"
 [ -s "$D/dist/BerryDB-1.2.0-4201-app-store.dSYM.zip" ] && [ -z "$(find "$D/dist/BerryDB.app" -name '*dSYM*')" ] \
@@ -547,6 +557,14 @@ run_store "$D" SU_PUBLIC_ED_KEY=fixture -- 1.2.0 4201 \
   || { grep -q "SU_PUBLIC_ED_KEY" "$D/out" && [ -z "$(calls "$D" swift)" ] \
     && pass "a Sparkle public key in the environment stops the run" \
     || fail "a Sparkle public key in the environment stops the run" "$(cat "$D/out")"; }
+
+# --- The app must hold the public values of deploy/release-values.txt.
+D="$TMP/other-backend"; make_sandbox "$D"
+run_store "$D" FAKE_BACKEND_URL=https://other.example.com -- 1.2.0 4201 \
+  && fail "an app with another backend is not packaged" "the run succeeded" \
+  || { grep -q "BERRYDB_BACKEND_URL" "$D/out" && [ -z "$(calls "$D" productbuild)" ] \
+    && pass "an app with another backend is not packaged" \
+    || fail "an app with another backend is not packaged" "$(cat "$D/out")"; }
 
 if [ "$FAILURES" -ne 0 ]; then
   echo "$FAILURES test(s) failed"

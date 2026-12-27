@@ -36,6 +36,14 @@ struct DataSourceWriteGateTests {
         #expect(await connection.commands == commands([insertAnn]))
     }
 
+    @Test func theCountOfChangedDocumentsStopsAtTheLargestNumber() async {
+        let session = GateTestSessions.dataSource(GateTestDataSourceConnection(affectedCount: .max), isProduction: false)
+
+        let batch = await DataSourceWriteGate.apply([numbered(1), numbered(2)], on: session, presenter: nil)
+
+        #expect(batch == DataSourceBatchOutcome(succeeded: 2, affected: .max, outcome: .succeeded))
+    }
+
     @Test func declinedInsertOnProductionDoesNotReachTheConnection() async {
         let connection = GateTestDataSourceConnection()
         let session = GateTestSessions.dataSource(connection, isProduction: true)

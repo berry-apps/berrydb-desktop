@@ -104,6 +104,8 @@ public enum HTTPRequestEffect: Sendable {
             throw DriverError.cancelled
         } catch let error as URLError where leavesDoubt && !Self.failuresToConnect.contains(error.code) {
             throw DriverError.writeOutcomeUnknown
+        } catch let error as URLError where error.code == .dataLengthExceedsMaximum {
+            throw DriverError.answerTooLong
         } catch {
             throw DriverError.connectionFailed(error.localizedDescription)
         }

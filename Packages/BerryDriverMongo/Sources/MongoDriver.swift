@@ -20,6 +20,7 @@ public struct MongoDriver: DataSourceDriver {
     public init() {}
 
     public func connect(_ config: ConnectionConfig) async throws -> any DataSourceConnection {
+        try config.checkTLSChoice()
         let connection = try MongoConnection(config: config)
         // `open()` performs the TCP connect + handshake + SCRAM
  // auth — failure here is the "Test connection" fail-fast

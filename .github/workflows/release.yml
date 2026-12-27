@@ -16,77 +16,97 @@ on:
         default: true
         type: boolean
 
-# Only what creating a GitHub Release needs. The default token is broader.
+# The publishing job asks for more. The default token is broader.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: berrydb-release
   cancel-in-progress: false
 
+# Each job has a machine of its own, so that what runs in one cannot reach the
+# secrets of another:
+#   version  names the version. No secret.
+#   test     runs the test suite, with everything the tests and the packages
+#            bring along. No secret.
+#   build    builds, signs and notarizes the app, builds the deltas and signs
+#            the feed. The signing secrets, no storage key.
+#   dry-run  on a dry run, checks what build handed over. No secret.
+#   publish  on a release, uploads. The storage keys and a token that may
+#            create the release, no signing secret.
+# test and build run at the same time; nothing is published unless both passed.
+# The secrets belong to two environments (deploy/README.md, "Environments").
+# release has a reviewer, so build waits for the one approval of the run, at
+# its start. release-publish has none, and takes main and v* tags only.
+# Every check of a file before it goes up runs in publish as well, with public
+# keys and digests alone.
 jobs:
-  release:
-    name: "Build, Sign, Notarize & Publish"
+  version:
+    name: "Name the Version"
     if: github.repository == 'berry-apps/berrydb-desktop'
-    runs-on: macos-15
-    # Two notarytool round-trips dominate this job and Apple's queue is not
-    # predictable. The limits of ci.yml's jobs are not enough.
-    timeout-minutes: 90
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
       dry_run: ${{ steps.version.outputs.dry_run }}
 
     steps:
-      - name: "Checkout source"
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: "Dependency sources"
-        # The same check ci.yml runs, before any brew or swift command: a tag
-        # or a manual run can build a commit that no pull request checked.
-        # --verify-remote also asks each action's upstream which commit its
-        # tag names; the script's header says why a SHA alone is not enough.
-        run: scripts/check-dependency-sources.sh --verify-remote
-
       - name: "Resolve version and mode"
         id: version
+        # The values reach the script through env, so none is read as shell,
+        # and everything after this step can rely on the version's form: one
+        # to three numbers, which is what CFBundleShortVersionString holds
+        # (deploy/app-store.sh has the reference).
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
+          if [ "$EVENT" = "push" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
             DRY_RUN=false
           else
-            VERSION="${{ inputs.version }}"
-            DRY_RUN="${{ inputs.dry_run }}"
+            VERSION="$INPUT_VERSION"
+            DRY_RUN="$INPUT_DRY_RUN"
+          fi
+          numeric='^[0-9]+(\.[0-9]+){0,2}$'
+          [[ "$VERSION" =~ $numeric ]] || { echo "the version must be one to three numbers separated by periods, such as 1.4.0" >&2; exit 1; }
+          # A release is the commit its tag names. The tag has to be there
+          # before anything is uploaded: the job that publishes makes none.
+          if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/tags/v$VERSION" ]; then
+            echo "a release starts from its tag: push v$VERSION, or start this run from that tag. From $GITHUB_REF only a dry run is possible" >&2
+            exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
           echo "Releasing $VERSION (dry_run=$DRY_RUN)"
 
-      - name: "Install FreeTDS dependency"
-        # Without `brew update`, the version installed is whatever the runner
-        # image's Homebrew snapshot holds, and GitHub rotates images: on the
-        # same day, macos-15-arm64 image 20261123 installed FreeTDS 1.5.22 and
-        # image 20261130 installed 1.6. check-size.sh then passes or fails on
-        # which image the job lands on. Updating first installs Homebrew's
-        # current version, which deploy/freetds-version.txt pins.
-        run: |
-          brew update
-          brew install freetds
-          brew list --versions freetds
+  test:
+    name: "Test"
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 60
 
-      - name: "Install lz4 and zstd for the PostgreSQL tools"
-        # Needed to restore archives made with pg_dump -Z lz4 or -Z zstd.
-        run: brew install lz4 zstd
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: "Build the PostgreSQL client tools"
-        # Built fresh on every release and never restored from a cache, so the
-        # Developer ID signs binaries this run produced. They come from the
-        # pinned PostgreSQL source without readline (GPL-3.0), which
-        # Homebrew's psql links.
-        run: scripts/build-pg-tools.sh
+      - name: "Dependency sources"
+        # The same check ci.yml runs, before any swift command: a tag
+        # or a manual run can build a commit that no pull request checked.
+        # --verify-remote also asks each action's upstream which commit its
+        # tag names; the script's header says why a SHA alone is not enough.
+        run: scripts/check-dependency-sources.sh --verify-remote
+
+      - name: "Native libraries"
+        # The FreeTDS, OpenSSL, LZ4 and Zstd the release embeds.
+        uses: ./.github/actions/native-libs
 
       - name: "Run the test suite"
-        # Match ci.yml's runner-default toolchain. Xcode 26 is selected below
-        # for the release artifact only: its Swift Testing runtime crashed with
+        # Match ci.yml's runner-default toolchain. The next job selects Xcode 26
+        # for the release artifact: its Swift Testing runtime crashed with
         # signal 11 twice on the v1.0.6 release while this exact commit passed
         # both pull-request and main CI with the default toolchain.
         #
@@ -105,15 +125,47 @@ jobs:
           scripts/check-resolved-pins.sh
           scripts/run-test-suite.sh
 
-      - name: "Discard test build products"
-        # The packaging build switches toolchains below. Do not let SwiftPM
-        # reuse products compiled by the test toolchain in the signed artifact.
-        # Swift 6.1 also wrote pins for trait-gated packages into
-        # Package.resolved; put back the committed file so deploy/release.sh
-        # checks and builds from it.
+  build:
+    name: "Build, Sign & Notarize"
+    needs: version
+    environment: release
+    runs-on: macos-15
+    # Two notarytool round-trips dominate this job and Apple's queue is not
+    # predictable. The limits of ci.yml's jobs are not enough.
+    timeout-minutes: 90
+    outputs:
+      artifact: ${{ steps.handover.outputs.artifact }}
+      digest: ${{ steps.handover.outputs.digest }}
+
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Dependency sources"
+        # The same check ci.yml runs, before any swift command: a tag
+        # or a manual run can build a commit that no pull request checked.
+        # --verify-remote also asks each action's upstream which commit its
+        # tag names; the script's header says why a SHA alone is not enough.
+        run: scripts/check-dependency-sources.sh --verify-remote
+
+      - name: "Build the native libraries"
+        # FreeTDS, OpenSSL, LZ4 and Zstd from the sources pinned in deploy/,
+        # whose digests are compared before anything is compiled. Built fresh
+        # on every release and never restored from a cache, like the
+        # PostgreSQL tools below. It takes about three minutes.
+        # deploy/release.sh finds them built and compares their digests.
         run: |
-          swift package clean
-          git checkout -- Package.resolved
+          prefix="$(scripts/build-native-libs.sh --ensure)"
+          echo "BERRYDB_NATIVE_LIBS=$prefix" >> "$GITHUB_ENV"
+
+      - name: "Build the PostgreSQL client tools"
+        # Built fresh on every release and never restored from a cache, so the
+        # Developer ID signs binaries this run produced. They come from the
+        # pinned PostgreSQL source without readline (GPL-3.0), which
+        # Homebrew's psql links, and link the libraries of the step above.
+        run: scripts/build-pg-tools.sh
 
       - name: "Select Xcode 26 for release packaging"
         # Not the fix for anything -- the packaging failure this was first added
@@ -138,32 +190,16 @@ jobs:
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
-          # Never `set -x` in this step: GitHub masks a secret's exact value in
-          # logs, but not the decoded bytes or anything derived from them.
-          set -eu
-          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
-          security default-keychain -s build.keychain
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
-          # Disable the idle auto-lock, or the keychain re-locks part-way through
-          # a long notarization wait.
-          security set-keychain-settings -lut 3600 build.keychain
-          printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k build.keychain \
-            -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
-          # Without this, codesign blocks on a GUI authorization prompt nobody can
-          # answer and the job dies on timeout with no error explaining why.
-          security set-key-partition-list -S apple-tool:,apple: -s \
-            -k "$KEYCHAIN_PASSWORD" build.keychain
-          rm -f "$RUNNER_TEMP/cert.p12"
+          scripts/signing-keychain.sh create build.keychain MACOS_CERT_P12_BASE64 MACOS_CERT_PASSWORD
           security find-identity -v -p codesigning build.keychain
 
       - name: "Decode the provisioning profile"
         env:
           MACOS_PROVISION_PROFILE_BASE64: ${{ secrets.MACOS_PROVISION_PROFILE_BASE64 }}
         run: |
-          # Never `set -x` in this step: see the certificate step above.
+          # Never `set -x` in this step: GitHub masks a secret's exact value in
+          # logs, but not the decoded bytes or anything derived from them.
           set -eu
           [ -n "$MACOS_PROVISION_PROFILE_BASE64" ] \
             || { echo "the secret MACOS_PROVISION_PROFILE_BASE64 is empty or missing" >&2; exit 1; }
@@ -173,26 +209,38 @@ jobs:
       - name: "Build, sign, notarize and package"
         env:
           BERRYDB_PROVISION_PROFILE: ${{ runner.temp }}/BerryDB.provisionprofile
-          BERRYDB_VERSION: ${{ steps.version.outputs.version }}
+          BERRYDB_VERSION: ${{ needs.version.outputs.version }}
           SIGNING_IDENTITY: ${{ secrets.SIGNING_IDENTITY }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APP_SPEC_PASSWORD: ${{ secrets.APP_SPEC_PASSWORD }}
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
           SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
-          SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}
-          SU_FEED_URL: ${{ vars.SU_FEED_URL }}
-          BERRYDB_BACKEND_URL: ${{ vars.BERRYDB_BACKEND_URL }}
-          BERRYDB_LICENSE_PUBLIC_KEY: ${{ vars.BERRYDB_LICENSE_PUBLIC_KEY }}
+        # The public values (the update key, the feed, the backend, the licence
+        # key) are not in this environment: deploy/release.sh takes them from
+        # deploy/release-values.txt, a file a pull request changes, and reads
+        # them back from the signed app before it goes to Apple.
+        #
         # The key check runs before the build, so a SPARKLE_PRIVATE_ED_KEY that
         # does not belong to SU_PUBLIC_ED_KEY fails in seconds, not after two
         # notarizations, and before anything is published. A mismatched pair
         # signs updates every installed copy refuses. printf is a shell
         # builtin, so the key reaches the script's stdin without appearing in
         # any process's arguments.
+        #
+        # With the App Store Connect API key in the secrets, release.sh signs
+        # in to the notary service with it, from a file. Without it, with the
+        # Apple ID and its app-specific password.
         run: |
           set -eu
-          printf '%s\n' "$SPARKLE_PRIVATE_ED_KEY" | swift scripts/sparkle-feed-signature.swift check-key
-          bash deploy/release.sh "${{ steps.version.outputs.version }}"
+          if [ -n "$NOTARY_KEY_P8_BASE64" ]; then
+            export NOTARY_KEY_PATH="$RUNNER_TEMP/notary-key.p8"
+            (umask 077; printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$NOTARY_KEY_PATH")
+          fi
+          printf '%s\n' "$SPARKLE_PRIVATE_ED_KEY" | scripts/release-values.sh exec swift scripts/sparkle-feed-signature.swift check-key
+          bash deploy/release.sh "$BERRYDB_VERSION"
 
       - name: "Check the app, the helper and the tools are sandboxed"
         # The app, the berrydb-mcp helper and the tools in Contents/Helpers
@@ -266,14 +314,15 @@ jobs:
         # version is pinned, and check-size.sh has already failed the build if the
         # embedded library is not that version. The script refuses a tarball
         # whose SHA-256 is not the one pinned in deploy/freetds-source.sha256,
-        # or a Homebrew formula that builds libsybdb from another source or
-        # patches it.
+        # the one libsybdb was built from.
         run: scripts/fetch-freetds-source.sh dist
 
       - name: "Verify the artifact is signed, notarized and stapled"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -eu
-          DMG="dist/BerryDB-${{ steps.version.outputs.version }}.dmg"
+          DMG="dist/BerryDB-$VERSION.dmg"
           codesign --verify --strict --verbose=2 "$DMG"
           xcrun stapler validate "$DMG"
           test -s deploy/last-release.json
@@ -291,38 +340,27 @@ jobs:
         # The attempt is in the name because a name is taken once per run.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: berrydb-symbols-direct-${{ steps.version.outputs.version }}-${{ github.run_attempt }}
-          path: dist/BerryDB-${{ steps.version.outputs.version }}-*-direct.dSYM.zip
+          name: berrydb-symbols-direct-${{ needs.version.outputs.version }}-${{ github.run_attempt }}
+          path: dist/BerryDB-${{ needs.version.outputs.version }}-*-direct.dSYM.zip
           if-no-files-found: error
-          retention-days: ${{ steps.version.outputs.dry_run == 'true' && 3 || 90 }}
+          retention-days: ${{ needs.version.outputs.dry_run == 'true' && 3 || 90 }}
 
-      # Publishing is split into steps so that the Sparkle private key never
-      # shares a step's environment with the R2 or Cloudflare credentials, and
-      # so that no Python package is installed until the key has been used:
+      - name: "Remove the keychain, the profile and the notary key"
+        if: always()
+        # Nothing below needs them, and the next step opens files it downloads.
+        run: |
+          scripts/signing-keychain.sh delete build.keychain
+          rm -f "$RUNNER_TEMP/BerryDB.provisionprofile" "$RUNNER_TEMP/notary-key.p8"
+
+      # The feed is made here and published by the next job:
       #   prepare  no secret, standard library only; fetches the history and
       #            the old DMGs from DOWNLOAD_BASE_URL, where publish put them
       #            and where every client downloads them, builds deltas and
       #            writes dist/appcast/plan.json.
       #   sign     the private key and nothing else secret; signs the deltas
       #            and the feed and verifies both with SU_PUBLIC_ED_KEY.
-      #   install  no secret; installs the hash-locked boto3 into a venv. It
-      #            runs after both steps that hold the key, so no file those
-      #            steps run (the scripts, upload-release.py, sign_update) can
-      #            have been changed by pip-installed code first.
-      #   publish  R2 and Cloudflare credentials, no key; refuses a feed that
-      #            does not verify or whose history is not the one on R2,
-      #            uploads, and puts appcast.xml up last.
-      #   verify   no secret; fetches the live feed after the CDN purge. A
-      #            failure here fails the job only after the GitHub Release
-      #            exists.
-      # This separates steps of one job on one runner. It does not isolate
-      # the key from code that runs earlier in the job, such as the Homebrew
-      # formulas and the Swift packages the build compiles and tests.
-      # A failure before publish leaves R2 untouched; deploy/README.md has
-      # the runbook for a failure after it.
+      # A failure anywhere in this job leaves R2 untouched.
       - name: "Prepare the deltas and the appcast inputs"
-        env:
-          DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL }}
         # Reads releases.json and up to the last few prior DMGs over HTTPS from
         # DOWNLOAD_BASE_URL, extracts each old .app
         # (scripts/extract-app-from-dmg.sh) and diffs it against
@@ -333,41 +371,130 @@ jobs:
         # PYTHONPATH and the user's site-packages.
         # Runs on dry runs too: it holds no credential and writes only
         # dist/appcast, so a release is not the first run of this path. On a
-        # dry run the signed feed and deltas stay on the runner: they carry
-        # the production signature, and a public repository's artifacts are
-        # downloadable by anyone.
-        run: python3 -I deploy/upload-release.py prepare
+        # dry run the signed feed and deltas stay on the runner.
+        run: scripts/release-values.sh exec python3 -I deploy/upload-release.py prepare
 
       - name: "Sign the deltas and the appcast"
         # Runs on dry runs too, so a release is never the first run of this
         # step with the real key and the real sign_update. No R2 or
-        # Cloudflare credential here, and no Python package has been installed
-        # yet in this job: sign-appcast.sh runs sign_update, swift and the
-        # runner's python3 with -I and the standard library.
+        # Cloudflare credential and no Python package is on this machine:
+        # sign-appcast.sh runs sign_update, swift and the runner's python3
+        # with -I and the standard library.
         # SPARKLE_BIN names the exact binary from the pinned Sparkle artifact;
         # the same artifact holds old_dsa_scripts/sign_update, which a search
-        # of .build can return first. SU_PUBLIC_ED_KEY is a variable, not a
-        # secret.
+        # of .build can return first.
         env:
           SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
-          SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}
           SPARKLE_BIN: .build/artifacts/sparkle/Sparkle/bin/sign_update
-        run: sh scripts/sign-appcast.sh dist/appcast
+        run: scripts/release-values.sh exec sh scripts/sign-appcast.sh dist/appcast
 
-      - name: "Upload the dry-run artifact"
-        if: steps.version.outputs.dry_run == 'true'
+      - name: "Put together what the publishing job gets"
+        id: handover
+        # A dry run hands over the DMG alone, which is also what people
+        # download to try it: a public repository's artifacts are open to
+        # anyone, and the feed and the deltas carry the production signature.
+        # A release publishes them minutes later. The attempt is in the name
+        # because a name is taken once per run.
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          DRY_RUN: ${{ needs.version.outputs.dry_run }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -eu
+          rm -rf dist/handover
+          mkdir dist/handover
+          cp "dist/BerryDB-$VERSION.dmg" dist/handover/
+          ARTIFACT="berrydb-dryrun-$VERSION"
+          if [ "$DRY_RUN" != "true" ]; then
+            cp dist/freetds-*.tar.bz2 dist/handover/
+            cp -R dist/appcast dist/handover/appcast
+            ARTIFACT="berrydb-handover-$VERSION-$RUN_ATTEMPT"
+          fi
+          DIGEST=$(scripts/handover-digest.sh dist/handover)
+          echo "artifact=$ARTIFACT" >> "$GITHUB_OUTPUT"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "$ARTIFACT: $DIGEST"
+
+      - name: "Hand it over"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: berrydb-dryrun-${{ steps.version.outputs.version }}
-          path: dist/BerryDB-${{ steps.version.outputs.version }}.dmg
-          # A public repository's artifacts are downloadable by anyone. Keep a
+          name: ${{ steps.handover.outputs.artifact }}
+          path: dist/handover
+          if-no-files-found: error
+          # Long enough to rerun a publishing job that failed. Keep a
           # non-production build around for as short a time as is useful.
           retention-days: 3
 
+  dry-run:
+    name: "Check the handover"
+    # A job of its own rather than a mode of publish, so that a dry run, which
+    # can start from any branch, asks for neither the environment nor the
+    # token of the job that publishes. Reading needs no macOS.
+    needs: [version, test, build]
+    if: needs.version.outputs.dry_run == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Fetch what the signing job handed over"
+        # The first step of publish, so a release is not the first run of it.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ARTIFACT: ${{ needs.build.outputs.artifact }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -eu
+          gh run download "$GITHUB_RUN_ID" --name "$ARTIFACT" --dir dist
+          FETCHED=$(scripts/handover-digest.sh dist)
+          [ "$FETCHED" = "$DIGEST" ] || { echo "the artifact $ARTIFACT is not what the signing job handed over: $FETCHED" >&2; exit 1; }
+          find dist -type f
+
+  publish:
+    name: "Publish"
+    needs: [version, test, build]
+    if: needs.version.outputs.dry_run != 'true'
+    environment: release-publish
+    # macOS for CryptoKit, which verifies the signatures before the upload and
+    # on the live feed.
+    runs-on: macos-15
+    timeout-minutes: 30
+    # The release, and the artifact of the signing job.
+    permissions:
+      contents: write
+      actions: read
+
+    steps:
+      - name: "Checkout source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Fetch what the signing job handed over"
+        # The digest comes from the job's output, not from the artifact.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ARTIFACT: ${{ needs.build.outputs.artifact }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -eu
+          gh run download "$GITHUB_RUN_ID" --name "$ARTIFACT" --dir dist
+          FETCHED=$(scripts/handover-digest.sh dist)
+          [ "$FETCHED" = "$DIGEST" ] || { echo "the artifact $ARTIFACT is not what the signing job handed over: $FETCHED" >&2; exit 1; }
+          find dist -type f
+
       - name: "Install the upload dependencies"
-        if: steps.version.outputs.dry_run != 'true'
-        # After the signing step, and with no secret in its environment. The
-        # runner's python3 is Homebrew-managed, so a global pip install is
+        # No secret in its environment, and none of the signing ones on this
+        # machine. The runner's python3 is Homebrew-managed, so a global pip install is
         # refused under PEP 668 with "externally-managed-environment"; a venv
         # is the supported way to get boto3 here, and it leaves the system
         # Python alone. The lock pins boto3 and every package it pulls in to
@@ -380,59 +507,63 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
 
       - name: "Publish to R2 and refresh the appcast"
-        if: steps.version.outputs.dry_run != 'true'
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          # A repository variable: the bucket's name is in no released file,
+          # and publish compares the bucket's history with the published one.
           R2_BUCKET: ${{ vars.R2_BUCKET }}
-          DOWNLOAD_BASE_URL: ${{ vars.DOWNLOAD_BASE_URL }}
-          SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}
         # Verifies dist/appcast/appcast.xml with SU_PUBLIC_ED_KEY, and checks
         # that the history prepare read over HTTPS is the one R2 holds, before
         # the first write. Then uploads the DMG, its alias, the FreeTDS
         # source, the deltas and the history, keeps the live feed as
         # appcast.prev.xml, and uploads the bytes of the signed file last. The
         # venv is the one the previous step installed.
-        run: '"$RUNNER_TEMP/venv/bin/python" deploy/upload-release.py publish'
+        run: scripts/release-values.sh exec "$RUNNER_TEMP/venv/bin/python" deploy/upload-release.py publish
 
       - name: "Verify the live appcast"
         id: live_appcast
-        if: steps.version.outputs.dry_run != 'true'
         # The DMG and the feed are already live once publish has run. A check
         # that times out (CDN lag, a fetch error) must not keep the GitHub
-        # Release from being created, and rerunning the job to get one would
-        # rebuild and overwrite the DMG on R2. The verdict is applied by the
-        # last step instead.
+        # Release from being created. The verdict is applied by the last step
+        # instead.
         continue-on-error: true
-        env:
-          SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}
-          SU_FEED_URL: ${{ vars.SU_FEED_URL }}
         # Waits until the feed URL the app embeds serves exactly the signed
         # file, then verifies its signature again with SU_PUBLIC_ED_KEY.
-        run: sh scripts/verify-live-appcast.sh "$SU_FEED_URL" dist/appcast/appcast.xml
+        run: scripts/release-values.sh exec sh -c 'sh scripts/verify-live-appcast.sh "$SU_FEED_URL" dist/appcast/appcast.xml'
 
       - name: "Create the GitHub Release"
-        if: steps.version.outputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          VERSION=$(tr -d '[:space:]' < deploy/freetds-version.txt)
-          gh release create "v${{ steps.version.outputs.version }}" \
-            "dist/BerryDB-${{ steps.version.outputs.version }}.dmg" \
-            "dist/freetds-${VERSION}.tar.bz2" \
-            --title "BerryDB ${{ steps.version.outputs.version }}" \
-            --generate-notes
+          # A rerun of this job uploads the same files again and finds the
+          # release it made. A draft is not one: gh makes a draft first and
+          # publishes it once every file is up.
+          case "$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null || true)" in
+            false) echo "the release v$VERSION is there already"; exit 0 ;;
+            true)
+              echo "v$VERSION is a draft release, which nobody can see. Keep its notes if they are wanted, delete the draft (not the tag) and rerun this job" >&2
+              exit 1 ;;
+          esac
+          FREETDS_VERSION=$(tr -d '[:space:]' < deploy/freetds-version.txt)
+          gh release create "v$VERSION" \
+            "dist/BerryDB-$VERSION.dmg" \
+            "dist/freetds-$FREETDS_VERSION.tar.bz2" \
+            --title "BerryDB $VERSION" \
+            --generate-notes \
+            --verify-tag
 
       - name: "Fail the job if the live appcast check failed"
         # outcome, not conclusion: GitHub's steps context reference
         # (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#steps-context)
         # states that when a continue-on-error step fails, its outcome is
         # failure but its conclusion is success. The failed job also holds back
-        # deploy-webapp; deploy/README.md has the recovery, which does not
-        # rerun this job.
+        # deploy-webapp; deploy/README.md has the recovery.
         if: steps.live_appcast.outcome == 'failure'
         run: |
           echo "The live appcast did not verify after publishing; see the step 'Verify the live appcast'." >&2
@@ -440,11 +571,11 @@ jobs:
 
   deploy-webapp:
     name: "Update the website version"
-    needs: release
-    if: needs.release.outputs.dry_run != 'true'
+    needs: [version, publish]
+    if: needs.version.outputs.dry_run != 'true'
     uses: ./.github/workflows/deploy-webapp.yml
     with:
-      version: ${{ needs.release.outputs.version }}
+      version: ${{ needs.version.outputs.version }}
     # No `secrets:` key, deliberately. deploy-webapp.yml uses no secrets and runs
     # on the self-hosted runner; `secrets: inherit` would hand it the signing
     # identity and the Sparkle private key in order to deploy some HTML.

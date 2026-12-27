@@ -6,6 +6,8 @@ import Synchronization
 enum RelayUnavailable: Error, Equatable {
     /// Nothing listens on the app's socket.
     case notRunning
+    /// Nothing listens, and the app wrote that no project is enabled.
+    case noEnabledProject
     /// The app answered the handshake with `ok: false` and this reason.
     case refused(String)
     /// The app speaks another version of the relay; the text says how the

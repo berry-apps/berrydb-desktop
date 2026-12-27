@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryTunnel
 import Foundation
+import SQLite3
 
 public struct MCPLiveReadRequest: Sendable {
     public let profileID: UUID
@@ -36,13 +37,14 @@ public struct MCPLiveReadResult: Encodable, Equatable, Sendable {
     public let byteLimitReached: Bool
     public let elapsedMs: Int
     public let redactedColumns: [String]
+    public let contentNotice = MCPDatabaseText.notice
 }
 
 public enum MCPLiveReadError: Error, Equatable, Sendable, CustomStringConvertible {
     case unknownConnection, liveReadNotEnabled, liveReadExpired, noProject, unsupportedDatabase
-    case policy(String), readOnlyUnavailable, connectionFailed, sshServerNotTrusted, connectionLost, openTimedOut(seconds: Int)
-    case sshSecretNeeded, sshPasswordForAnotherServer
-    case timedOut(seconds: Int), queryFailed(String), resultTooLarge, tooManyConcurrentReads(limit: Int), openStillPending(retryAfterSeconds: Int)
+    case policy(String), readOnlyUnavailable, connectionFailed, sshServerNotTrusted, serverNotRecognised, connectionLost, openTimedOut(seconds: Int)
+    case sshSecretNeeded, sshPasswordForAnotherServer, sshCodeNeeded
+    case timedOut(seconds: Int), queryFailed(String), rowTooLarge, resultTooLarge, tooManyConcurrentReads(limit: Int), openStillPending(retryAfterSeconds: Int)
 
     public var description: String {
         switch self {
@@ -54,16 +56,22 @@ public enum MCPLiveReadError: Error, Equatable, Sendable, CustomStringConvertibl
         case .policy(let reason): "The query was refused before it ran: \(reason)"
         case .readOnlyUnavailable: "BerryDB could not open a read-only session on this database, so the query did not run."
         case .connectionFailed: "BerryDB could not connect to this database."
+        case .serverNotRecognised:
+            "BerryDB does not recognise the server of this connection: it is new, its certificate has changed, or it no longer offers encryption. BerryDB sent it nothing about the account. The user can decide by opening the connection in a BerryDB window."
         case .sshServerNotTrusted:
             "The SSH server of this connection is not trusted yet, so BerryDB sent it nothing. The user can approve it by opening the connection in a BerryDB window."
         case .sshSecretNeeded:
             "The SSH sign-in of this connection needs a password or passphrase that is not saved, or the one it has was refused, so the query did not run. The user can save it by editing the connection in BerryDB."
         case .sshPasswordForAnotherServer:
             "BerryDB has no SSH password that is known to be for the server the SSH config file names for this connection, so it sent none and the query did not run. The user can save it by editing the connection in BerryDB."
+        case .sshCodeNeeded:
+            "The SSH server of this connection asks for something at sign-in that only the user can answer, such as a one-time code, so the query did not run. The user can answer it by opening the connection in a BerryDB window; reads work while it stays open there."
         case .connectionLost: "The connection to the database was lost during the read."
         case .openTimedOut(let seconds): "BerryDB could not open a connection to this database within \(seconds) seconds."
         case .timedOut(let seconds): "The query did not finish within \(seconds) seconds."
-        case .queryFailed(let message): "The database refused the query: \(message)"
+        case .queryFailed(let message): MCPDatabaseText.refusal(by: "The database", message)
+        case .rowTooLarge:
+            "A value or a row of this query holds more than \(MCPConnectionFactories.largestValue >> 20) MB, more than a live read takes. Select fewer columns, without the large one; length() gives the size of a value."
         case .resultTooLarge: "Result too large; narrow the request"
         case .tooManyConcurrentReads(let limit):
             "BerryDB is already running \(limit) live reads for this session; try again when one finishes."
@@ -88,12 +96,15 @@ extension MCPLiveReadError {
         case .readOnlyUnavailable: "read_only_unavailable"
         case .connectionFailed: "connection_failed"
         case .sshServerNotTrusted: "ssh_server_not_trusted"
+        case .serverNotRecognised: "server_not_recognised"
         case .sshSecretNeeded: "ssh_secret_needed"
         case .sshPasswordForAnotherServer: "ssh_password_for_another_server"
+        case .sshCodeNeeded: "ssh_code_needed"
         case .connectionLost: "connection_lost"
         case .openTimedOut: "open_timed_out"
         case .timedOut: "timed_out"
         case .queryFailed: "query_failed"
+        case .rowTooLarge: "row_too_large"
         case .resultTooLarge: "result_too_large"
         case .tooManyConcurrentReads: "too_many_concurrent_reads"
         case .openStillPending: "open_still_pending"
@@ -152,7 +163,7 @@ public struct MCPLiveReadService: Sendable {
                 profileID: request.profileID, slots: slots, openBudget: openBudget,
                 statementBudget: MCPResultLimits.liveRead.maximumElapsed, sleep: sleep,
                 check: { profile in
-                    guard profile.driverID == Self.driverID(for: request.dialect) else {
+                    guard profile.driverID == request.dialect.driverID else {
                         throw MCPLiveReadError.unsupportedDatabase
                     }
                 },
@@ -181,6 +192,8 @@ public struct MCPLiveReadService: Sendable {
         let columns: [ColumnMeta]
         let rows: [[BerryValue]]
         let hasMoreRows: Bool
+        /// The rows were large, and reading stopped before the row limit.
+        let byteLimitReached: Bool
         let elapsed: Duration
     }
 
@@ -206,7 +219,8 @@ public struct MCPLiveReadService: Sendable {
             collected = try await MCPRequestDeadline.run(limits.maximumElapsed + .seconds(1)) {
                 try await collectRows(
                     decision.normalizedSQL, parameters: request.parameters, from: readOnly,
-                    rowLimit: rowLimit, timeout: limits.maximumElapsed
+                    rowLimit: rowLimit, byteLimit: limits.maximumSerializedBytes * heldPerAnswerByte,
+                    timeout: limits.maximumElapsed
                 )
             }
         } catch MCPLiveReadError.timedOut {
@@ -232,9 +246,9 @@ public struct MCPLiveReadService: Sendable {
         for (key, name) in zip(keys, names) where redactedNames.contains(name.lowercased()) {
             redactedKeys.insert(key)
         }
-        // The limiter bounds its own encoding; `columns` and the remaining
-        // fields of the result are reserved out of the same ceiling.
-        let reserve = try JSONEncoder().encode(names).count + 1_024
+        // The limiter bounds its own encoding; `columns`, the notice and the
+        // remaining fields of the result are reserved out of the same ceiling.
+        let reserve = try JSONEncoder().encode(names).count + MCPDatabaseText.notice.utf8.count + 1_024
         guard reserve < limits.maximumSerializedBytes else { throw MCPLiveReadError.resultTooLarge }
         let limiter = MCPResultLimiter(limits: MCPResultLimits(
             maximumRows: rowLimit,
@@ -270,7 +284,7 @@ public struct MCPLiveReadService: Sendable {
             truncated: leftSomethingOut(hasMoreRows: collected.hasMoreRows, metadata),
             hasMoreRows: collected.hasMoreRows,
             truncatedCells: metadata.truncatedCells,
-            byteLimitReached: bounded.metadata.byteLimitReached,
+            byteLimitReached: collected.byteLimitReached || bounded.metadata.byteLimitReached,
             elapsedMs: milliseconds(collected.elapsed),
             redactedColumns: Set(bounded.metadata.redactedColumns.compactMap { nameForKey[$0] }).sorted()
         )
@@ -283,14 +297,20 @@ public struct MCPLiveReadService: Sendable {
         hasMoreRows || metadata.omittedRows > 0 || metadata.truncatedCells > 0 || metadata.byteLimitReached
     }
 
-    /// Keeps at most `rowLimit` rows and reads one more only to learn that
-    /// the statement has more.
+    /// How much is read for each byte an answer can hold. More than one,
+    /// since long cells are cut and redacted ones replaced afterwards.
+    private static let heldPerAnswerByte = 4
+
+    /// Keeps at most `rowLimit` rows, and no further row once those kept hold
+    /// `byteLimit` bytes. Reads one more only to learn that the statement has
+    /// more.
     private static func collectRows(
         _ sql: String, parameters: [SQLParameter], from readOnly: any ReadOnlyExecuting,
-        rowLimit: Int, timeout: Duration
+        rowLimit: Int, byteLimit: Int, timeout: Duration
     ) async throws -> Collected {
         var columns: [ColumnMeta] = []
         var rows: [[BerryValue]] = []
+        var held = 0
         var hasMoreRows = false
         let clock = ContinuousClock()
         let started = clock.now
@@ -300,12 +320,13 @@ public struct MCPLiveReadService: Sendable {
                 columns = metas
             case .rows(let batch):
                 for row in batch {
-                    guard rows.count < rowLimit else {
+                    guard rows.count < rowLimit, held < byteLimit else {
                         // Leaving the loop ends the stream, which cancels the
                         // statement: a huge result is never read to its end.
                         hasMoreRows = true
                         break collect
                     }
+                    held += row.reduce(0) { $0 + $1.heldBytes }
                     rows.append(row)
                 }
             case .complete:
@@ -315,7 +336,10 @@ public struct MCPLiveReadService: Sendable {
         // A stream whose reader is cancelled ends without an error; the rows
         // read until then are not the statement's result.
         try Task.checkCancellation()
-        return Collected(columns: columns, rows: rows, hasMoreRows: hasMoreRows, elapsed: clock.now - started)
+        return Collected(
+            columns: columns, rows: rows, hasMoreRows: hasMoreRows, byteLimitReached: hasMoreRows && held >= byteLimit,
+            elapsed: clock.now - started
+        )
     }
 
     /// Rows are keyed by column name for the limiter and the redaction
@@ -336,6 +360,8 @@ public struct MCPLiveReadService: Sendable {
             return key
         }
     }
+
+    private static let refusalOfALongRow = DriverError.rowTooLong(limit: MCPConnectionFactories.largestValue).errorDescription
 
     /// The agent-facing error for `error`. An unrecognized error raised while
     /// resolving or opening becomes `connectionFailed`, because a driver's or
@@ -362,6 +388,8 @@ public struct MCPLiveReadService: Sendable {
         case let needed as SSHSecretNeeded:
             return needed.withheldPassword == nil
                 ? MCPLiveReadError.sshSecretNeeded : MCPLiveReadError.sshPasswordForAnotherServer
+        case is SSHQuestionError:
+            return MCPLiveReadError.sshCodeNeeded
         case let error as MCPProjectResolutionError:
             switch error {
             case .unauthorizedProfile, .missingProfile: return MCPLiveReadError.unknownConnection
@@ -377,6 +405,8 @@ public struct MCPLiveReadService: Sendable {
             }
         case let error as MCPResultLimiterError where error == .metadataExceedsByteLimit:
             return MCPLiveReadError.resultTooLarge
+        case is ServerQuestion:
+            return MCPLiveReadError.serverNotRecognised
         case let error as DriverError:
             switch error {
             case .readOnlyUnavailable:
@@ -389,8 +419,14 @@ public struct MCPLiveReadService: Sendable {
             case .sshHostKeyUnknown:
                 return MCPLiveReadError.sshServerNotTrusted
             case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged, .sshHostKeyRevoked,
-                 .sshLegacyAlgorithmsRequired:
+                 .sshPasswordExpired, .sshLegacyAlgorithmsRequired:
                 return MCPLiveReadError.connectionFailed
+            // What SQLite says of its limit names no way on. On PostgreSQL
+            // and MySQL the driver refuses the row, not the database, and in
+            // the language of the app.
+            case .queryFailed(_, let code, _)
+                where wasRead && (code == SQLITE_TOOBIG || error.errorDescription == refusalOfALongRow):
+                return MCPLiveReadError.rowTooLarge
             case .queryFailed(let message, _, _) where wasRead:
                 return MCPLiveReadError.queryFailed(sanitized(message))
             case .unsupported(let message) where wasRead:
@@ -417,14 +453,6 @@ public struct MCPLiveReadService: Sendable {
         let line = masked.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard line.count > 500 else { return line }
         return String(line.prefix(499)) + "…"
-    }
-
-    private static func driverID(for dialect: MCPSQLDialect) -> DriverID {
-        switch dialect {
-        case .postgresql: .postgres
-        case .mysql: .mysql
-        case .sqlite: .sqlite
-        }
     }
 
     private static func milliseconds(_ duration: Duration) -> Int {

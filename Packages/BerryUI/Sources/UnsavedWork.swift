@@ -125,6 +125,9 @@ struct UnsavedWork {
     /// Whether the app cannot stop the statement that the server runs now, or
     /// cannot know that it has.
     var mayFinishOnServer = false
+    /// What the store keeps for the connection that is to be deleted, nil
+    /// when it could not be counted.
+    var contents: ConnectionContents? = ConnectionContents()
     /// Saves all of `items` without a further question, when that is possible.
     var save: (@MainActor () -> Void)?
 }
@@ -265,6 +268,7 @@ extension WorkspaceViewModel {
             var work = unsavedWork(in: tabs, before: step)
             if let elsewhere {
                 work.items += elsewhere.items
+                work.contents = elsewhere.contents
                 if elsewhere.mayFinishOnServer { work.mayFinishOnServer = true }
             }
             guard !work.items.isEmpty || step.alwaysAsks else { return action() }
@@ -316,6 +320,7 @@ extension WorkspaceViewModel {
             elsewhere.items += work.items
             if work.mayFinishOnServer { elsewhere.mayFinishOnServer = true }
         }
+        elsewhere.contents = try? store?.contents(ofConnection: profile.id)
         guard activeProfileID != profile.id else {
             return confirmingUnsavedWork(before: step, elsewhere: elsewhere, window: window) { [self] in delete(profile: profile) }
         }
@@ -329,7 +334,7 @@ extension WorkspaceViewModel {
         let open = Set(workspaces.flatMap(\.tabs).map(\.id))
         let kept = (try? store?.editorSessions(profileID: profile.id)) ?? []
         return kept.filter { text in
-            !text.text.allSatisfy(\.isWhitespace) && !open.contains("editor:\(text.id.uuidString)")
+            (text.sealedText != nil || !text.text.allSatisfy(\.isWhitespace)) && !open.contains("editor:\(text.id.uuidString)")
         }.map(\.title)
     }
 
@@ -362,15 +367,17 @@ extension WorkspaceViewModel {
         confirmingUnsavedWork(before: step, window: window, then: reset)
     }
 
-    /// Connects with `connect` once the open connection may go.
+    /// Connects with `connect` once the open connection may go. `place` is
+    /// the window that asks for it, as `sshPlace`.
     func confirmingConnect(
-        _ step: UnsavedWork.Step = .connecting, _ connect: @escaping @MainActor () async -> Void
+        _ step: UnsavedWork.Step = .connecting, from place: String? = nil, _ connect: @escaping @MainActor () async -> Void
     ) {
         // Asking first and refusing afterwards would be a question about
         // nothing.
         guard !isConnecting, !isResettingSample else { return }
         confirmingUnsavedWork(before: step) { [self] in
             guard beginConnect() else { return }
+            chosenSSHPlace = place
             Task { await connect() }
         }
     }
@@ -458,7 +465,7 @@ enum UnsavedWorkAlert {
         let running = work.items.filter(\.isRunning)
         alert.messageText = title(for: work.step, stopsWork: !running.isEmpty, bundle: bundle)
         alert.informativeText = [
-            consequence(of: work.step, bundle: bundle),
+            consequence(of: work, bundle: bundle),
             text(for: work.items.filter { !$0.isRunning }, bundle: bundle),
             text(forRunning: running, bundle: bundle),
             work.mayFinishOnServer
@@ -506,13 +513,10 @@ enum UnsavedWorkAlert {
     }
 
     /// What the step itself takes, beside unsaved work.
-    private static func consequence(of step: UnsavedWork.Step, bundle: Bundle) -> String? {
-        switch step {
+    private static func consequence(of work: UnsavedWork, bundle: Bundle) -> String? {
+        switch work.step {
         case .deletingConnection:
-            String(
-                localized: "Its settings, saved passwords, saved queries and saved diagrams go with it. The database itself is not changed.",
-                bundle: bundle
-            )
+            text(forDeleting: work.contents, bundle: bundle)
         case .resettingSample:
             String(
                 localized: "The sample gets its original tables and rows back. Every change made in it is lost. No other connection or file is touched.",
@@ -544,6 +548,53 @@ enum UnsavedWorkAlert {
         case .discard: String(localized: "Discard Changes", bundle: bundle)
         case .cancel: String(localized: "Cancel", bundle: bundle)
         }
+    }
+
+    /// What goes with a connection and what stays. A count of nothing is left
+    /// out, and without counts the question still names every kind.
+    private static func text(forDeleting contents: ConnectionContents?, bundle: Bundle) -> String {
+        var gone = [
+            String(localized: "Settings, saved passwords and MCP access", bundle: bundle),
+            String(localized: "Editor texts and the stored schema with its changes", bundle: bundle),
+        ]
+        if let contents {
+            gone += counts(of: contents, bundle: bundle)
+        } else {
+            gone.append(String(
+                localized: "Statement history, artifacts, saved plans and diagrams, conversations with the assistant", bundle: bundle
+            ))
+        }
+        let title = String(localized: "What BerryDB keeps for this connection goes with it:", bundle: bundle)
+        let list = ([title] + gone.map { "• " + $0 }).joined(separator: "\n")
+        let savedQueries = contents?.savedQueries ?? 0
+        let queries = savedQueries > 0
+            ? String(localized: "Saved queries stay, in folders with the name of the connection, and can be used from every connection: \(savedQueries)", bundle: bundle)
+            : String(localized: "Saved queries stay, in folders with the name of the connection, and can be used from every connection.", bundle: bundle)
+        let rest = String(localized: "Backup files stay too. The database itself is not changed.", bundle: bundle)
+        return [list, queries + "\n" + rest].joined(separator: "\n\n")
+    }
+
+    /// The question before the data of connections deleted earlier goes.
+    static func text(forDeletingLeftovers contents: ConnectionContents, bundle: Bundle = berryModuleBundle) -> String {
+        let gone = [String(localized: "Editor texts, stored schemas and settings", bundle: bundle)] + counts(of: contents, bundle: bundle)
+        let title = String(localized: "This goes from this Mac:", bundle: bundle)
+        let list = ([title] + gone.map { "• " + $0 }).joined(separator: "\n")
+        let rest = String(localized: "Saved queries, backup files and the connections in the list stay. This cannot be undone.", bundle: bundle)
+        return list + "\n\n" + rest
+    }
+
+    private static func counts(of contents: ConnectionContents, bundle: Bundle) -> [String] {
+        var gone: [String] = []
+        if contents.statements > 0 {
+            gone.append(String(localized: "Statements in the history: \(contents.statements)", bundle: bundle))
+        }
+        if contents.results > 0 { gone.append(String(localized: "Artifacts: \(contents.results)", bundle: bundle)) }
+        if contents.plans > 0 { gone.append(String(localized: "Saved plans: \(contents.plans)", bundle: bundle)) }
+        if contents.diagrams > 0 { gone.append(String(localized: "Saved diagrams: \(contents.diagrams)", bundle: bundle)) }
+        if contents.conversations > 0 {
+            gone.append(String(localized: "Conversations with the assistant: \(contents.conversations)", bundle: bundle))
+        }
+        return gone
     }
 
     private static func text(for items: [UnsavedWork.Item], bundle: Bundle) -> String? {

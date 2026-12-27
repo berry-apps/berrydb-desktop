@@ -1,9 +1,9 @@
 name: Appcast Watch
 
 # Daily check of the live Sparkle feed: its signature must verify with the
-# public key the app embeds (the repository variable SU_PUBLIC_ED_KEY), and
-# every enclosure must carry a sparkle:edSignature. The release workflow
-# checks the feed right after publishing; this catches what changes it later,
+# public key the app embeds (deploy/release-values.txt), and every enclosure
+# must carry a sparkle:edSignature. The release workflow checks the feed right
+# after publishing; this catches what changes it later,
 # such as a hand edit on R2, a restore of the wrong file, or a CDN serving
 # something else. scripts/verify-live-appcast.sh does the fetch and
 # scripts/sparkle-feed-signature.swift the verification, with CryptoKit,
@@ -30,6 +30,8 @@ on:
       - main
     paths:
       - ".github/workflows/appcast-watch.yml"
+      - "deploy/release-values.txt"
+      - "scripts/release-values.sh"
       - "scripts/sparkle-feed-signature.swift"
       - "scripts/verify-live-appcast.sh"
       - "scripts/test-appcast-signing.sh"
@@ -70,13 +72,15 @@ jobs:
 
       - name: "Fetch the feed and verify it with SU_PUBLIC_ED_KEY"
         env:
-          SU_PUBLIC_ED_KEY: ${{ vars.SU_PUBLIC_ED_KEY }}
-          SU_FEED_URL: ${{ vars.SU_FEED_URL }}
           # No expected file here, so the retries only ride out a failed fetch.
           APPCAST_FETCH_ATTEMPTS: "3"
           APPCAST_FETCH_DELAY: "20"
+        # The feed of the release that changes the key is still signed with
+        # the previous one, which the file names until the next release.
         run: |
-          set -eu
-          [ -n "$SU_PUBLIC_ED_KEY" ] || { echo "the repository variable SU_PUBLIC_ED_KEY is not set" >&2; exit 1; }
-          [ -n "$SU_FEED_URL" ] || { echo "the repository variable SU_FEED_URL is not set" >&2; exit 1; }
-          scripts/verify-live-appcast.sh "$SU_FEED_URL"
+          scripts/release-values.sh exec sh -eu -c '
+            if scripts/verify-live-appcast.sh "$SU_FEED_URL"; then exit 0; fi
+            [ -n "$SU_PREVIOUS_PUBLIC_ED_KEY" ] || exit 1
+            echo "trying SU_PREVIOUS_PUBLIC_ED_KEY"
+            SU_PUBLIC_ED_KEY="$SU_PREVIOUS_PUBLIC_ED_KEY" scripts/verify-live-appcast.sh "$SU_FEED_URL"
+          '

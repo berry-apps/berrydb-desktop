@@ -96,7 +96,7 @@ public struct MCPCredentialResolver: Sendable {
 /// Unassigned profiles produce the same error whether or not they exist.
 public struct MCPProjectResolver: Sendable {
     private let loadProject: @Sendable () async throws -> MCPVerifiedProject?
-    private let loadProfile: @Sendable (UUID) async throws -> MCPConnectionProfile?
+    private let loadProfile: @Sendable (UUID, MCPVerifiedProject) async throws -> MCPConnectionProfile?
 
     /// Injectable sources for tests. `loadProject` must return a freshly
     /// verified view of the selected project on every call (it is invoked
@@ -107,7 +107,22 @@ public struct MCPProjectResolver: Sendable {
         profile: @escaping @Sendable (UUID) async throws -> MCPConnectionProfile?
     ) {
         self.loadProject = loadProject
-        self.loadProfile = profile
+        self.loadProfile = { id, _ in try await profile(id) }
+    }
+
+    /// Opens a connection as `loadProject` read it for its check, and reads
+    /// its secrets through `credentialResolver`, so a password goes only to
+    /// the address that was checked. Only a connection with live reads has
+    /// been checked; any other counts as missing.
+    public init(
+        loadProject: @escaping @Sendable () async throws -> MCPVerifiedProject?,
+        credentialResolver: MCPCredentialResolver
+    ) {
+        self.loadProject = loadProject
+        self.loadProfile = { id, verified in
+            guard let checked = verified.checkedProfiles[id] else { return nil }
+            return try await Self.connection(to: checked, credentialResolver: credentialResolver)
+        }
     }
 
     /// Resolves against `store` for the project `projectID`. Every call
@@ -121,8 +136,10 @@ public struct MCPProjectResolver: Sendable {
         keyStore: MCPAccessKeyStore = .keychain,
         credentialResolver: MCPCredentialResolver = .keychain
     ) {
-        self.loadProject = { try store.verifiedMCPProject(id: projectID, key: keyStore.load()) }
-        self.loadProfile = Self.storeProfileLoader(store: store, credentialResolver: credentialResolver)
+        self.init(
+            loadProject: { try store.verifiedMCPProject(id: projectID, key: keyStore.load()) },
+            credentialResolver: credentialResolver
+        )
     }
 
     /// The drivers the helper opens a read-only session for: SQL drivers
@@ -130,47 +147,43 @@ public struct MCPProjectResolver: Sendable {
     /// partition queries. The helper reads secrets for no other.
     private static let liveReadDrivers: Set<DriverID> = [.postgres, .mysql, .sqlite, .dynamodb]
 
-    /// Loads a saved profile and its secrets from `store`; nil when no such
-    /// profile exists. `isProduction` follows the profile's environment
+    /// `profile` with its secrets. `isProduction` follows its environment
     /// label; `resolve` then raises it for a row sealed under the label.
     /// A profile whose driver has no read-only session the helper can open
     /// throws `unsupportedDriver` before its secrets are read, so its
     /// Keychain items are never asked for and no connection is attempted,
     /// whatever check a caller made before.
-    public static func storeProfileLoader(
-        store: BerryStore,
-        credentialResolver: MCPCredentialResolver
-    ) -> @Sendable (UUID) async throws -> MCPConnectionProfile? {
-        { profileID in
-            guard let profile = try store.allProfiles().first(where: { $0.id == profileID }) else { return nil }
-            guard let driverID = DriverID(rawValue: profile.driverID), liveReadDrivers.contains(driverID) else {
-                throw MCPProjectResolutionError.unsupportedDriver(profile.driverID)
-            }
-            // The partition factory opens the profile's own endpoint and never
-            // a tunnel, so a tunnelled DynamoDB profile is refused here, before
-            // its secrets are read.
-            if driverID == .dynamodb, profile.sshEnabled {
-                throw MCPProjectResolutionError.tunnelUnsupported(profileID)
-            }
-            let secrets = try await credentialResolver.resolve(profileID)
-            return MCPConnectionProfile(
-                id: profileID,
-                driverID: driverID,
-                config: profile.makeConfig(
-                    password: secrets.dbPassword,
-                    sshPassword: secrets.sshPassword,
-                    sshPassphrase: secrets.sshPassphrase,
-                    elasticsearchAPIKey: secrets.elasticsearchAPIKey,
-                    jumpHostSecrets: SSHJumpHostSecret.decode(secrets.sshJumpHosts)
-                ),
-                isProduction: profile.isProduction
-            )
+    static func connection(
+        to profile: ConnectionProfile, credentialResolver: MCPCredentialResolver
+    ) async throws -> MCPConnectionProfile {
+        guard let driverID = DriverID(rawValue: profile.driverID), liveReadDrivers.contains(driverID) else {
+            throw MCPProjectResolutionError.unsupportedDriver(profile.driverID)
         }
+        // The partition factory opens the profile's own endpoint and never
+        // a tunnel, so a tunnelled DynamoDB profile is refused here, before
+        // its secrets are read.
+        if driverID == .dynamodb, profile.sshEnabled {
+            throw MCPProjectResolutionError.tunnelUnsupported(profile.id)
+        }
+        let secrets = try await credentialResolver.resolve(profile.id)
+        return MCPConnectionProfile(
+            id: profile.id,
+            driverID: driverID,
+            config: profile.makeConfig(
+                password: secrets.dbPassword,
+                sshPassword: secrets.sshPassword,
+                sshPassphrase: secrets.sshPassphrase,
+                elasticsearchAPIKey: secrets.elasticsearchAPIKey,
+                jumpHostSecrets: SSHJumpHostSecret.decode(secrets.sshJumpHosts)
+            ),
+            isProduction: profile.isProduction
+        )
     }
 
     /// Resolves `profileID` against the freshly loaded project. `.metadata`
     /// access needs no credentials, but this call still loads them through
-    /// `loadProfile` for either access level; the connection coordinator,
+    /// `loadProfile` for either access level, and the store serves only
+    /// connections with live reads; the connection coordinator,
     /// its only caller, always requests `.liveRead`.
     public func resolve(profileID: UUID, access: MCPAccessLevel) async throws -> MCPConnectionProfile {
         guard let verified = try await loadProject() else { throw MCPProjectResolutionError.projectNotFound }
@@ -190,7 +203,7 @@ public struct MCPProjectResolver: Sendable {
                 throw MCPProjectResolutionError.liveReadNotEnabled(profileID)
             }
         }
-        guard let profile = try await loadProfile(profileID) else {
+        guard let profile = try await loadProfile(profileID, verified) else {
             throw MCPProjectResolutionError.missingProfile(profileID)
         }
         let redactions = verified.project.profiles.first(where: { $0.profileID == profileID })?.redactedColumns ?? []

@@ -25,6 +25,12 @@ cd "$ROOT"
 
 VERSION="${1:-${BERRYDB_VERSION:-0.1.0}}"
 BUILD="${BERRYDB_BUILD:-$(date +%Y%m%d%H%M)}"
+# Both become part of file names, Info.plist and last-release.json. The form
+# is the one CFBundleShortVersionString and CFBundleVersion take
+# (deploy/app-store.sh has the reference).
+numeric='^[0-9]+(\.[0-9]+){0,2}$'
+[[ "$VERSION" =~ $numeric ]] || { echo "✗ The version '$VERSION' must be one to three numbers separated by periods" >&2; exit 1; }
+[[ "$BUILD" =~ $numeric ]] || { echo "✗ The build number '$BUILD' must be one to three numbers separated by periods" >&2; exit 1; }
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-}"
 APPLE_TEAM_ID="${APPLE_TEAM_ID:-}"
 APP="dist/BerryDB.app"
@@ -34,15 +40,38 @@ SYMBOLS="dist/BerryDB-${VERSION}-${BUILD}-direct.dSYM"
 SPARKLE_BIN="${SPARKLE_BIN:-}"
 
 need() { [ -n "${!1:-}" ] || { echo "✗ Missing required env: $1 (set it in .env)" >&2; exit 1; }; }
-need APPLE_ID
-need APP_SPEC_PASSWORD
 need SIGNING_IDENTITY
 need APPLE_TEAM_ID
+# How notarytool signs in. An App Store Connect API key (a file) and a keychain
+# profile (`xcrun notarytool store-credentials`, for a developer's Mac) keep
+# the credential out of the process list. notarytool 1.1.4 takes the password
+# of an Apple ID only as an argument or from a prompt, so that login is used
+# only while neither of the others is set up, and can go after that.
+if [ -n "${NOTARY_KEY_PATH:-}" ]; then
+  need NOTARY_KEY_ID
+  need NOTARY_ISSUER_ID
+  NOTARY_LOGIN=(--key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
+elif [ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]; then
+  NOTARY_LOGIN=(--keychain-profile "$NOTARY_KEYCHAIN_PROFILE")
+else
+  need APPLE_ID
+  need APP_SPEC_PASSWORD
+  NOTARY_LOGIN=(--apple-id "$APPLE_ID" --password "$APP_SPEC_PASSWORD" --team-id "$APPLE_TEAM_ID")
+fi
+notarize() { xcrun notarytool submit "$1" "${NOTARY_LOGIN[@]}" --wait; }
 # The provisioning profile (a path) that allows the app's access group.
 need BERRYDB_PROVISION_PROFILE
-# BerryDB must ship with its own feed and public EdDSA key for Sparkle updates.
-need SU_FEED_URL
-need SU_PUBLIC_ED_KEY
+# What the app embeds comes from deploy/release-values.txt. A line in
+# deploy/.env that says otherwise stops the release here.
+RELEASE_VALUES="$(scripts/release-values.sh export SU_FEED_URL SU_PUBLIC_ED_KEY BERRYDB_BACKEND_URL BERRYDB_LICENSE_PUBLIC_KEY)"
+eval "$RELEASE_VALUES"
+
+# FreeTDS, OpenSSL, LZ4 and Zstd come from here only, built from the sources
+# pinned in deploy/ (Package.swift, scripts/build-pg-tools.sh and
+# scripts/make_app.sh read the variable).
+echo "▸ Building the native libraries…"
+BERRYDB_NATIVE_LIBS="$(scripts/build-native-libs.sh --ensure)"
+export BERRYDB_NATIVE_LIBS
 
 # berrydb-mcp reports the version embedded in its own Info.plist, so the
 # stamped copy must exist before the helper is linked (Package.swift).
@@ -97,6 +126,10 @@ for helper in berrydb-mcp berrydb-ssh-supervisor psql pg_restore; do
     || { echo "✗ Contents/Helpers/$helper is missing from the bundle" >&2; exit 1; }
 done
 
+# make_app.sh also reads a developer's .env files, so what matters is what the
+# signed Info.plist holds.
+scripts/release-values.sh check-app "$APP" developer-id
+
 # Every Mach-O must carry the team's signature, the hardened runtime and a
 # timestamp, the helper its identifier, and the app, the helper and the tools
 # exactly their sandbox entitlements, before the bundle goes to the notary
@@ -112,11 +145,7 @@ rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 
 echo "▸ Submitting app to Apple notary service (this can take a few minutes)…"
-xcrun notarytool submit "$ZIP" \
-  --apple-id "$APPLE_ID" \
-  --password "$APP_SPEC_PASSWORD" \
-  --team-id "$APPLE_TEAM_ID" \
-  --wait
+notarize "$ZIP"
 
 echo "▸ Stapling the app (offline-safe once dragged out of the DMG)…"
 staple_and_validate "$APP"
@@ -134,11 +163,7 @@ rm -rf "$STAGING"
 codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$DMG"
 
 echo "▸ Notarizing the DMG…"
-xcrun notarytool submit "$DMG" \
-  --apple-id "$APPLE_ID" \
-  --password "$APP_SPEC_PASSWORD" \
-  --team-id "$APPLE_TEAM_ID" \
-  --wait
+notarize "$DMG"
 staple_and_validate "$DMG"
 
 # ---- Sparkle EdDSA signature (Sparkle 2 installs from a .dmg) ---------------

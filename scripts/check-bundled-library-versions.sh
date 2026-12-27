@@ -3,14 +3,12 @@
 # when one is not the release pinned in deploy/openssl-version.txt,
 # deploy/lz4-version.txt or deploy/zstd-version.txt.
 #
-# These libraries come from Homebrew bottles on the build machine (OpenSSL
-# through FreeTDS's libsybdb, which libpq is also built against; LZ4 and Zstd
-# through pg_restore), and `brew update` moves them to whatever Homebrew holds
-# that day. Without a pin, a release ships a patch level nobody chose and
-# nobody recorded. A failure here means Homebrew moved: review that release's
-# notes and security advisories, then update the pin in the same change.
+# A release builds these libraries from the sources pinned in deploy/
+# (scripts/build-native-libs.sh). A build without BERRYDB_NATIVE_LIBS embeds
+# Homebrew's, which move with `brew update`; for that build a failure here
+# means Homebrew has another version than the pin.
 #
-# The version is read from the embedded file itself, never from Homebrew:
+# The version is read from the embedded file itself:
 #   OpenSSL  the "OpenSSL <version> <date>" string libcrypto compiles in. Its
 #            dylib version is only the major (4.0.0 for every OpenSSL 4.x).
 #            libssl carries no version string. Its dylib version must equal
@@ -24,8 +22,8 @@
 #   LZ4/Zstd the dylib's current version, which both projects set to the full
 #            release number, and which must also appear as the version string
 #            the library compiles in (LZ4_versionString, ZSTD_versionString).
-# Verified against Homebrew's openssl@4 4.1.1, lz4 1.11.1 and zstd 1.6.0 with
-# otool -l and strings.
+# Verified against OpenSSL 4.1.1, LZ4 1.12.0 and Zstd 1.6.0 as
+# scripts/build-native-libs.sh builds them.
 #
 # Each library is checked only when the bundle embeds it. Pins are read from
 # deploy/ under the current directory, as scripts/check-size.sh reads the

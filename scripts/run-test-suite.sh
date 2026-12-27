@@ -87,6 +87,12 @@
 #   The log file defaults to test-output.log. The options go to every
 #   swift test call, so a run with `-c release -Xswiftc -enable-testing`
 #   tests the one configuration that the first call builds.
+#
+#   With TEST_SUITE_IS_BUILT=1 the first call builds nothing either. It is for
+#   a build of all tests with the same options in a step before, which the
+#   watchdog does not see: `swift test` has settings of its own, so after
+#   `swift build --build-tests` it compiled every module again, and an
+#   optimized build prints nothing for longer than the watchdog waits.
 set -u
 
 # shellcheck source=scripts/ui-test-parts.sh
@@ -231,8 +237,10 @@ set -m
         part --skip-build "$@" ${options[@]+"${options[@]}"}
         rm -f "$work/windows"
     }
+    first=()
+    [ "${TEST_SUITE_IS_BUILT:-}" = 1 ] && first=(--skip-build)
     stdio='BerryMCPStdioTests' core='BerryCoreTests\.' ai='Berry(AI|DBMCP|MCP[A-Za-z]*)Tests\.'
-    part --skip "$stdio" --skip "$ui_tests" --skip "$core" --skip "$ai" "$@"
+    part ${first[@]+"${first[@]}"} --skip "$stdio" --skip "$ui_tests" --skip "$core" --skip "$ai" "$@"
     each_ui_part ui_part
     part --skip-build --filter "$core" "$@"
     part --skip-build --filter "$ai" --skip "$stdio" "$@"

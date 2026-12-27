@@ -39,6 +39,8 @@ public struct DetachedTabWindow: View {
     public let target: DetachedTabTarget?
     /// Holds on to the workspace, whose main window can close first.
     @State private var owner: WorkspaceViewModel?
+    /// The form that a question in this window led to.
+    @State private var connectionSheetTarget: ConnectionSheetTarget?
     @Environment(\.openWindow) private var openWindow
 
     public init(target: DetachedTabTarget?) {
@@ -51,10 +53,14 @@ public struct DetachedTabWindow: View {
         if let target, let viewModel = owner ?? WorkspaceViewModel.workspace(for: target),
            let tab = viewModel.tab(for: target.tabID) {
             content(tab, viewModel: viewModel)
-                .tunnelBanner(viewModel.tunnelWatch)
+                .tunnelBanner(viewModel.tunnelWatch) { viewModel.reconnectTunnel(from: target.tabID) }
+                .modifier(ConnectionForms(viewModel: viewModel, place: target.tabID, target: $connectionSheetTarget))
+                .modifier(SSHConnectionAlerts(viewModel: viewModel, place: target.tabID))
+                .modifier(ActionErrorAlert(viewModel: viewModel, place: target.tabID))
                 .environment(viewModel)
                 .connectionWaitBanner(viewModel.session)
-                .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }
+                .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel, place: target.tabID) }
+                .safeAreaInset(edge: .top, spacing: 0) { ChangedProtectionNotice(viewModel: viewModel, place: target.tabID) }
                 .safeAreaInset(edge: .top, spacing: 0) { ConnectionStrip(name: viewModel.connectionTitle) }
                 .environment(\.connectionEnvironment, viewModel.openProtection?.label)
                 .environment(\.isReadOnlyConnection, viewModel.isReadOnlySession)
@@ -101,7 +107,7 @@ public struct DetachedTabWindow: View {
                 onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
                 availableProfiles: viewModel.profiles,
                 onAttachProfile: { profile in
-                    viewModel.confirmingConnect { await viewModel.connect(profile: profile, alreadyBegun: true) }
+                    viewModel.confirmingConnect(from: tabID) { await viewModel.connect(profile: profile, alreadyBegun: true) }
                 },
                 onSaveQueryReplay: { sql, durationMS, origin, rowLimit, database, note in
                     await viewModel.saveQueryReplay(

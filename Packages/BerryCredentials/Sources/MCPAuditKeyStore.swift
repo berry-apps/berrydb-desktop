@@ -11,6 +11,10 @@ import Security
 /// every earlier record uncorrelatable. That is why there is no rotation or
 /// replace API here.
 ///
+/// A signed build keeps it in the data protection keychain only. When an
+/// update finds no key there, it makes a new one, and digests recorded before
+/// then match none recorded after.
+///
 /// Only the app creates the key; the helper calls `load()` and leaves digests
 /// out when it is missing.
 public struct MCPAuditKeyStore: Sendable {

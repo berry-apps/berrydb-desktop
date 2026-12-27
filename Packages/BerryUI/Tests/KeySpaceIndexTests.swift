@@ -280,6 +280,15 @@ struct KeyBrowserModelTests {
         #expect(model.measuring == nil)
     }
 
+    @Test func aSumOutOfRangeIsTheLargestNumber() async {
+        store.scans = pages(["a:1", "a:2"])
+        store.bytesOfAKey = .max
+        let model = browser()
+        await model.startScan()
+        await model.measure(.folder("a:"))
+        #expect(model.memory[.folder("a:")] == .init(bytes: .max, measured: 2, keys: 2))
+    }
+
     @Test func aRefusedMeasurementNamesTheCommand() async throws {
         store.scans = pages(["a:1"])
         let model = browser()

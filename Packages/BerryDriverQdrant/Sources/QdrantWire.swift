@@ -43,7 +43,7 @@ enum QdrantWire {
             result.reserveCapacity(items.count)
             for item in items {
                 switch item {
-                case .double(let d): result.append(d)
+                case .double(let d) where d.isFinite: result.append(d)
                 case .int(let i): result.append(Double(i))
                 default: return nil
                 }
@@ -92,7 +92,9 @@ enum QdrantWire {
         }
         guard let items = json as? [Any] else { return BerryDocument(jsonObject: json) }
         let numbers = items.compactMap { ($0 as? NSNumber)?.floatValue }
-        return numbers.count == items.count ? .vector(numbers) : .array(items.map(vector(fromJSON:)))
+        // A number that a `Float` makes an infinity of keeps its own value.
+        let areFloats = numbers.count == items.count && numbers.allSatisfy(\.isFinite)
+        return areFloats ? .vector(numbers) : .array(items.map(vector(fromJSON:)))
     }
 
     /// Any form of vector for a request; nil for what is none.

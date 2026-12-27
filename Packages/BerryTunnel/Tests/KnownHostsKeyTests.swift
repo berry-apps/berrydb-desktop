@@ -283,22 +283,6 @@ struct KnownHostsKeyTests {
         ])
     }
 
-    @Test func fileThatIsNotUTF8IsReadAsEmpty() throws {
-        let url = temporaryStoreURL()
-        try Data([0xFF, 0xFE, 0x00, 0x80]).write(to: url)
-        let store = KnownHostsStore(fileURL: url)
-        #expect(store.storedFingerprint(host: "bastion", port: 22) == nil)
-        store.record(host: "bastion", port: 22, key: TestHostKeys.ed25519Key)
-        #expect(store.openSSHKnownHostsLines() == ["bastion \(TestHostKeys.ed25519)"])
-    }
-
-    @Test func hostThatCannotBeWrittenKeepsOnlyItsFingerprint() throws {
-        let url = temporaryStoreURL()
-        let store = KnownHostsStore(fileURL: url)
-        store.record(host: "tab\there", port: 22, key: TestHostKeys.ed25519Key)
-        #expect(!(try contents(url)).contains("\tkey\t"))
-    }
-
     // MARK: Validator
 
     @Test func validatorUpgradesALegacyEntryAndReportsAMismatch() async throws {

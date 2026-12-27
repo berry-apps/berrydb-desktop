@@ -22,7 +22,7 @@ scripts/sandbox-gate.sh clean
 
 `build` makes `.build/sandbox-gate/BerryDBSandboxGate.app`. The supervisor
 goes in `Contents/Helpers`, where the app ships it. Signing follows
-`deploy/sign.sh`: the hardened runtime and a secure timestamp on both
+`deploy/sign.sh`: the hardened runtime and a secure timestamp on all
 binaries, and the inner code first. The supervisor gets
 `deploy/pg-tool.entitlements` unchanged. The gate gets the keys of
 `deploy/BerryDB.entitlements` that a bundle with its own identifier can
@@ -65,7 +65,9 @@ workspace's test lock.
 a PID that no process holds, an empty flag list or a gate that never
 reports, and needs no signing, Docker or bastion. CI runs it.
 
-Keys reach the gate as `/dev/fd/3` and `/dev/fd/5`, opened by the script.
+Keys reach the gate as `/dev/fd/3` and `/dev/fd/5`, opened by the script. The
+gate copies them to its container, since a connect to a new server reads a key
+twice, and removes the copies before it scans the container.
 Passphrases arrive on descriptors, never in arguments or the environment.
 Bash may back the here-strings that carry them with a temporary file, which
 is acceptable for the fixtures' published test passphrase.
@@ -76,6 +78,14 @@ The run uses Ed25519, ECDSA and RSA key fixtures from
 `Packages/BerryTunnel/Tests/Fixtures`. Each tunnel reads an SSH greeting
 through itself. While each tunnel is open, the run checks the following.
 
+- **Client tools.** The gate starts a copy of itself, `sandbox-gate-tool` in
+  `Contents/Helpers`, which is signed with `deploy/pg-tool.entitlements` as
+  `psql` is. That process reads the greeting through a port of its own
+  (`SSHToolPort`), as `psql` and `pg_restore` do in the app. The port must
+  be for that process only (`only=true`). With `only=false` a tool still
+  works, but macOS does not show the app its child's connections, so the
+  port takes those of any program until the tool ends. With `greeting=none`
+  no tool works.
 - **Processes.** For the system engine, `ps` shows:
   - one supervisor, from the gate's `Contents/Helpers`, started by the gate;
   - one `/usr/bin/ssh` per server of the route;
@@ -135,9 +145,9 @@ given to another process since is left alone.
 
 The route set:
 
-- An RSA key to a new bastion, then to the same bastion again. Only the
-  first connect runs the askpass program, since the host key is pinned
-  after it.
+- An RSA key to a new bastion, then to the same bastion again. At the first
+  connect ssh refuses the unknown host key, BerryTunnel pins it and signs in
+  again. The second connect finds it pinned.
 - An RSA key to a bastion with only an RSA host key, once as an OpenSSH key
   and once as an encrypted PEM key.
 - An Ed25519 key, on the in-process engine.

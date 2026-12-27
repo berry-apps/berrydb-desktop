@@ -1,4 +1,5 @@
 import AppKit
+import BerryAI
 import BerryDriverKit
 import BerryDriverTestKit
 import BerryLicense
@@ -59,7 +60,7 @@ struct ApprovalCardKeyTests {
         controller.useOfflineAccount()
         // Otherwise the setting that another test turned on, or left on when
         // its process was stopped, would send `/report` to that model.
-        controller.onDeviceModelAvailable = { false }
+        controller.prefersOnDeviceModel = { false }
         controller.licenseStatus = { .active(plan: "pro", daysLeft: 30) }
         controller.loadSettings = { _ in nil }
         controller.saveSettings = { _, _ in }
@@ -215,17 +216,138 @@ struct ApprovalCardKeyTests {
         try #require(PaneKeyboard.editor(in: panel.window)).textView
     }
 
-    @Test(.enabled(if: ViewSnapshot.folder != nil)) func pictures() async throws {
+    /// The controller reads the text itself: the caller only knows the level.
+    @Test func theCardCountsTheStatementsOfItsText() async throws {
         let panel = try open()
         defer { panel.window.close() }
-        let asking = Task { await Card.write.ask(panel.controller) }
-        for _ in 0..<30_000 where panel.controller.pendingApproval == nil { try await Task.sleep(for: .milliseconds(5)) }
-        try await ViewSnapshot.write(
-            "approval-card", size: CGSize(width: 340, height: 420), prepare: { root in
-                root.window?.selectNextKeyView(nil)
-            }, AIPanelView(controller: panel.controller, onUpgrade: {})
-        )
-        panel.controller.resolveApproval(false)
+        let controller = panel.controller
+        let asking = Task { await controller.requestApproval(sql: "SELECT 1;\nUPDATE t SET a = 1 WHERE id = 2", danger: .safe) }
+        for _ in 0..<30_000 where controller.pendingApproval == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let card = try #require(controller.pendingApproval)
+        #expect(card.statementCount == 2)
+        #expect(card.warnedLevel == .confirm(.write))
+        controller.resolveApproval(false)
         _ = await asking.value
+    }
+
+    /// Return on the card approves what a person has seen, not what is below
+    /// the edge of the box.
+    @Test func returnOnTheCardWaitsUntilALongTextWasSeen() async throws {
+        let panel = try open()
+        defer { panel.window.close() }
+        let sql = (1...30).map { "DELETE FROM orders WHERE id = \($0);" }.joined(separator: "\n")
+        let asking = Task { await panel.controller.requestApproval(sql: sql, danger: .confirm(.deleteBatch(count: 30))) }
+        for _ in 0..<30_000 where panel.controller.pendingApproval == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try await panel.settle()
+        // Tab reaches the card first.
+        try await panel.focus(stepsAfterEditor: 1)
+        try WorkspacePanes.press("\r", code: 36, in: panel.window)
+        try await panel.settle()
+        #expect(panel.controller.pendingApproval != nil)
+        panel.controller.resolveApproval(false)
+        #expect(await asking.value == false)
+    }
+
+    /// The next card is a new question, also with the text of the one before.
+    @Test func returnAnswersASecondCardWithTheSameText() async throws {
+        let panel = try open()
+        defer { panel.window.close() }
+        for _ in 0..<2 {
+            let asking = Task { await panel.controller.requestApproval(sql: "UPDATE t SET a = 1 WHERE id = 2", danger: .safe) }
+            for _ in 0..<30_000 where panel.controller.pendingApproval == nil { try await Task.sleep(for: .milliseconds(5)) }
+            try await panel.settle()
+            try await panel.focus(stepsAfterEditor: 1)
+            try WorkspacePanes.press("\r", code: 36, in: panel.window)
+            try await panel.settle()
+            #expect(panel.controller.pendingApproval == nil)
+            panel.controller.resolveApproval(false)
+            #expect(await asking.value == true)
+        }
+    }
+
+    enum PictureCard: String, CaseIterable {
+        case read, write, drop, long, tool
+
+        @MainActor func ask(_ controller: AIPanelController) async {
+            switch self {
+            case .read: _ = await controller.requestApproval(sql: "SELECT * FROM orders", danger: .safe, readOnly: true)
+            case .write: _ = await controller.requestApproval(sql: "UPDATE orders SET status = 'paid' WHERE id = 42", danger: .safe)
+            case .drop: _ = await controller.requestApproval(sql: "DROP TABLE orders", danger: .confirm(.dropObject))
+            case .long:
+                let rows = (1...28).map { "INSERT INTO order_items (order_id, product, quantity) VALUES (42, 'Product \($0)', \($0));" }
+                let sql = (["SELECT count(*) FROM order_items;"] + rows + ["DELETE FROM order_items WHERE order_id = 41;"]).joined(separator: "\n")
+                _ = await controller.requestApproval(sql: sql, danger: .confirm(.deleteData))
+            case .tool:
+                let arguments = #"{"path": "/reports/2026/december/orders.csv", "mode": "overwrite", "content": "id,status"}"#
+                _ = await controller.requestMCPApproval(
+                    serverID: "files", toolName: "write_file", argumentsJSON: arguments, forcePrompt: true
+                )
+            }
+        }
+    }
+
+    private struct OnDeviceModel: LocalCompletionProvider {
+        static func isAvailable() -> Bool { true }
+        func complete(prompt: String) async throws -> String { "Three customers left in November." }
+    }
+
+    /// Closed for this conversation, and there again in the next.
+    @Test func theNoteAboutMessagesOfThisMacCanBeClosed() async throws {
+        let panel = try open()
+        defer { panel.window.close() }
+        let controller = panel.controller
+        controller.onDeviceModelAvailable = { true }
+        controller.makeOnDeviceProvider = { OnDeviceModel() }
+        for _ in 0..<2 {
+            controller.prefersOnDeviceModel = { true }
+            controller.draft = "Which customers left?"
+            await controller.send(try #require(controller.prepareSend()))
+            #expect(!controller.showsOnDeviceNote)
+            controller.prefersOnDeviceModel = { false }
+            #expect(controller.showsOnDeviceNote)
+            controller.closeOnDeviceNote()
+            #expect(!controller.showsOnDeviceNote)
+            controller.aiSession?.startNewThread()
+        }
+    }
+
+    /// The line above the composer after a turn on this Mac, with cloud AI
+    /// chosen for the next.
+    @Test(.enabled(if: ViewSnapshot.folder != nil), arguments: [CGFloat(340), 300])
+    func pictureOfAConversationWithMessagesOfThisMac(width: CGFloat) async throws {
+        let panel = try open()
+        defer { panel.window.close() }
+        let controller = panel.controller
+        controller.onDeviceModelAvailable = { true }
+        controller.makeOnDeviceProvider = { OnDeviceModel() }
+        controller.prefersOnDeviceModel = { true }
+        controller.draft = "Which customers left?"
+        await controller.send(try #require(controller.prepareSend()))
+        controller.prefersOnDeviceModel = { false }
+        #expect(controller.holdsOnDeviceMessages)
+        try await ViewSnapshot.write(
+            "assistant-messages-of-this-mac-\(Int(width))", size: CGSize(width: width, height: 460),
+            AIPanelView(controller: controller, onUpgrade: {})
+        )
+    }
+
+    /// In the usual width of the panel and in its smallest.
+    @Test(.enabled(if: ViewSnapshot.folder != nil), arguments: PictureCard.allCases, [CGFloat(340), 300])
+    func pictures(card: PictureCard, width: CGFloat) async throws {
+        let panel = try open()
+        defer { panel.window.close() }
+        let controller = panel.controller
+        let asking = Task { await card.ask(controller) }
+        for _ in 0..<30_000 where controller.pendingApproval == nil && controller.pendingMCPApproval == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await ViewSnapshot.write(
+            "approval-card-\(card.rawValue)-\(Int(width))", size: CGSize(width: width, height: 460), prepare: { root in
+                root.window?.selectNextKeyView(nil)
+            }, AIPanelView(controller: controller, onUpgrade: {})
+        )
+        controller.resolveApproval(false)
+        controller.resolveMCPApproval(false)
+        await asking.value
     }
 }

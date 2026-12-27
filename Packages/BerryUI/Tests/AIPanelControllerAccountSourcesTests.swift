@@ -2,6 +2,7 @@
 import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import BerryLicense
 import BerryStore
 import Foundation
@@ -70,18 +71,35 @@ struct AIPanelControllerAccountSourcesTests {
         }
     }
 
-    @Test func bindBuildsNoSessionWhenTheTokenSourceHasNone() async throws {
+    /// The on-device model needs no account, and an account token is read
+    /// again for every request.
+    @Test func bindBuildsTheSessionBeforeAnybodyHasSignedIn() async throws {
         let controller = try makeController()
+        let log = FetchLog()
         controller.apiToken = { nil }
-        controller.fetchBalance = { _, _ in nil }
+        controller.fetchBalance = recordingFetcher(log)
 
         controller.bind(session: try await makeSQLiteSession(), catalog: nil, objects: [], profileID: nil)
+        await controller.refreshBalance(force: true)
 
-        #expect(!controller.isBuilt)
+        #expect(controller.isBuilt)
+        #expect(log.tokens.isEmpty)
     }
 
-    /// Guard: with a token the session is built, so the test above fails
-    /// for the missing token and not for anything else `bind` needs.
+    /// The balance request carries the token too.
+    @Test func theBalanceIsNotAskedOfAnotherServer() async throws {
+        let other = try LoopbackHTTPStub { _ in .answer("{}") }
+        defer { other.stop() }
+        let target = "http://127.0.0.1:\(other.port)/v1/ai/balance"
+        let service = try LoopbackHTTPStub { _ in .answer("", status: 307, headers: ["Location": target]) }
+        defer { service.stop() }
+        let address = try #require(URL(string: "http://127.0.0.1:\(service.port)"))
+
+        #expect(await AIPanelController.Balance.fetch(token: "test-token", backendURL: address) == nil)
+        #expect(service.requests.count == 1)
+        #expect(other.requests.isEmpty)
+    }
+
     @Test func bindBuildsTheSessionWhenTheTokenSourceHasOne() async throws {
         let controller = try makeController()
         controller.useOfflineAccount()

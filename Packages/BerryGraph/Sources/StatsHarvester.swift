@@ -157,7 +157,7 @@ public enum StatsHarvester {
                 """
         case .schemas(let names):
             guard !names.isEmpty else { return "FALSE" }
-            return "schemaname IN (" + names.map { postgresLiteral($0) }.joined(separator: ", ") + ")"
+            return "schemaname IN (" + names.map { SQLQuoting.postgres($0) }.joined(separator: ", ") + ")"
         }
     }
 
@@ -173,16 +173,6 @@ public enum StatsHarvester {
             guard !names.isEmpty else { return "FALSE" }
             return "TABLE_SCHEMA IN (" + names.map(MySQLStringLiteral.render).joined(separator: ", ") + ")"
         }
-    }
-
-    /// A single-quoted string literal in which a quote is doubled. PostgreSQL
-    /// reads a backslash literally while `standard_conforming_strings` is on,
-    /// its default since 9.1
-    /// (https://www.postgresql.org/docs/current/runtime-config-compatible.html#GUC-STANDARD-CONFORMING-STRINGS),
-    /// so it is left alone. MySQL names go through `MySQLStringLiteral`,
-    /// which reads the same under every `sql_mode`.
-    private static func postgresLiteral(_ value: String) -> String {
-        SQLQuoting.quoted(value, open: "'", close: "'")
     }
 
     // MARK: - Helpers

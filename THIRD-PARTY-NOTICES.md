@@ -16,12 +16,12 @@ BerryDB incorporates or links to open-source software packages under various lic
 ## Libraries, tools and vendored code in the app
 
 ### 1. FreeTDS (libsybdb)
-- **Version:** 1.6.6, the release pinned in [`deploy/freetds-version.txt`](deploy/freetds-version.txt). `scripts/check-size.sh` fails the build if the library actually embedded is not that version, so what ships always matches the source offered. The source tarball's SHA-256 is pinned in [`deploy/freetds-source.sha256`](deploy/freetds-source.sha256), and the release refuses a download or a Homebrew formula that does not match it.
+- **Version:** 1.6.7, the release pinned in [`deploy/freetds-version.txt`](deploy/freetds-version.txt). `scripts/check-size.sh` fails the build if the library actually embedded is not that version, so what ships always matches the source offered. The source tarball's SHA-256 is pinned in [`deploy/freetds-source.sha256`](deploy/freetds-source.sha256), `scripts/build-native-libs.sh` builds the library from that tarball with one change, [`deploy/freetds-routing.patch`](deploy/freetds-routing.patch), and the release refuses a download that does not match it.
 - **License:** GNU Library General Public License, version 2 or, at the recipient's option, any later version, as the headers of the FreeTDS library sources and its `COPYING_LIB.txt` state. BerryDB uses and distributes the library under version 2.1 of that license, the GNU Lesser General Public License (LGPL-2.1). The library also contains a UTF-8 decoder under the MIT License (`src/utils/bjoern-utf8.c` and its header in the FreeTDS sources), whose notice is reproduced in `NOTICE-FreeTDS.txt`.
 - **Copyright:** (C) 1998-2005 Brian Bruns, (C) 2006-2015 Frediano Ziglio (header of `src/dblib/dblib.c`); other source files name further authors, listed in the project's `AUTHORS.md`; (c) 2008-2010 Bjoern Hoehrmann (the UTF-8 decoder)
 - **Project URL:** [https://www.freetds.org/](https://www.freetds.org/), sources at [https://github.com/FreeTDS/freetds](https://github.com/FreeTDS/freetds)
-- **Notice:** BerryDB dynamically links `libsybdb` (FreeTDS DB-Library) at runtime to connect to Microsoft SQL Server. The library is used unmodified. See [`deploy/third-party-notices/LGPL-2.1.txt`](deploy/third-party-notices/LGPL-2.1.txt) and [`deploy/third-party-notices/NOTICE-FreeTDS.txt`](deploy/third-party-notices/NOTICE-FreeTDS.txt). The command-line tools FreeTDS also contains are under the GPL and are not shipped.
-- **How LGPL-2.1 section 6 is satisfied:** BerryDB embeds its own copy of `libsybdb` rather than loading one already present on the user's system, and is signed with the macOS hardened runtime, whose library validation refuses a library signed by anyone else. Section 6(b) therefore does not apply. BerryDB relies on **6(a) and 6(d)**: the complete source of the work that uses the library is this repository, published under Apache-2.0, so anyone can modify `libsybdb`, rebuild, and run the result; and the complete source of the exact FreeTDS version shipped is published alongside every release, from the same place as the application download.
+- **Notice:** BerryDB dynamically links `libsybdb` (FreeTDS DB-Library) at runtime to connect to Microsoft SQL Server. The library is modified: it does not sign in at another address that a server names. [`deploy/freetds-routing.patch`](deploy/freetds-routing.patch) is the whole change, dated and under the library's own license; every bundle carries it as `NOTICE-FreeTDS-changes.txt`. See [`deploy/third-party-notices/LGPL-2.1.txt`](deploy/third-party-notices/LGPL-2.1.txt) and [`deploy/third-party-notices/NOTICE-FreeTDS.txt`](deploy/third-party-notices/NOTICE-FreeTDS.txt). The command-line tools FreeTDS also contains are under the GPL and are not shipped.
+- **How LGPL-2.1 section 6 is satisfied:** BerryDB embeds its own copy of `libsybdb` rather than loading one already present on the user's system, and is signed with the macOS hardened runtime, whose library validation refuses a library signed by anyone else. Section 6(b) therefore does not apply. BerryDB relies on **6(a) and 6(d)**: the complete source of the work that uses the library is this repository, published under Apache-2.0, so anyone can modify `libsybdb`, rebuild, and run the result; and the complete source of the exact FreeTDS version shipped is published alongside every release, from the same place as the application download, and the change to it comes with the application.
 
 ### 2. OpenSSL (libssl, libcrypto)
 - **Version:** 4.1.1, the release pinned in [`deploy/openssl-version.txt`](deploy/openssl-version.txt). `scripts/check-size.sh` fails the release build if the embedded `libcrypto` is another release.
@@ -39,7 +39,7 @@ BerryDB incorporates or links to open-source software packages under various lic
 - **Build:** `scripts/build-pg-tools.sh` builds them, unmodified, from that source release. They are built **without GNU readline, ICU and GSSAPI/Kerberos** (and with LZ4 and Zstandard compression support): Homebrew's `psql` links readline (GPL-3.0), which cannot ship in this app, and `psql` only runs non-interactively here. `scripts/check-size.sh` fails the build if any bundled executable or library links `libreadline` or a Homebrew path.
 
 ### 4. LZ4 (liblz4)
-- **Version:** 1.11.1, the release pinned in [`deploy/lz4-version.txt`](deploy/lz4-version.txt) and checked like the OpenSSL pin
+- **Version:** 1.12.0, the release pinned in [`deploy/lz4-version.txt`](deploy/lz4-version.txt) and checked like the OpenSSL pin
 - **License:** BSD 2-Clause License (the `lib` directory of LZ4; its command-line programs are GPL-2.0-or-later and are not shipped)
 - **Copyright:** (c) 2011-2020 Yann Collet
 - **Project URL:** [https://github.com/lz4/lz4](https://github.com/lz4/lz4)
@@ -92,9 +92,9 @@ Compiled into the application binary, except Sparkle, which is embedded as `Spar
 | :--- | :--- | :--- | :--- |
 | [EventSource](https://github.com/mattt/eventsource) | 1.5.1 | MIT | 2025 Mattt (https://mat.tt) |
 | [GRDB.swift](https://github.com/groue/GRDB.swift) | 7.11.1 | MIT; contains other code, see section 10 | (C) 2015-2025 Gwendal Roué |
-| [MySQLNIO](https://github.com/vapor/mysql-nio) | 1.10.0 | MIT | (c) 2023 Qutheory, LLC |
+| [MySQLNIO](https://github.com/quangtaned/mysql-nio), a fork of [vapor/mysql-nio](https://github.com/vapor/mysql-nio); see the note below | `57697742d2a4e127791274bd1a25a51b5affc4bb` | MIT | (c) 2023 Qutheory, LLC |
 | [PostgresNIO](https://github.com/vapor/postgres-nio) | 1.33.0 | MIT; contains other code, see section 10 | (c) 2019 Tanner Nelson; (c) 2017-2023 Vapor project authors |
-| [Sparkle](https://github.com/sparkle-project/Sparkle), direct download build only | 2.11.0 | MIT AND BSD-2-Clause AND Zlib; its LICENSE includes the licenses of the bsdiff, sais-lite, Ed25519 and SUSignatureVerifier.m code it bundles | (c) 2006-2013 Andy Matuschak; (c) 2009-2013 Elgato Systems GmbH; (c) 2011-2014 Kornel Lesiński; (c) 2015-2017 Mayur Pawashe; (c) 2014 C.W. Betts; (c) 2014 Petroules Corporation; (c) 2014 Big Nerd Ranch; 2003-2005 Colin Percival (bsdiff); (c) 2008-2010 Yuta Mori (sais-lite); (c) 2015 Orson Peters <orsonpeters@gmail.com> (portable Ed25519); (c) 2011 Mark Hamlin. (SUSignatureVerifier.m) |
+| [Sparkle](https://github.com/sparkle-project/Sparkle), direct download build only | 2.11.1 | MIT AND BSD-2-Clause AND Zlib; its LICENSE includes the licenses of the bsdiff, sais-lite, Ed25519 and SUSignatureVerifier.m code it bundles | (c) 2006-2013 Andy Matuschak; (c) 2009-2013 Elgato Systems GmbH; (c) 2011-2014 Kornel Lesiński; (c) 2015-2017 Mayur Pawashe; (c) 2014 C.W. Betts; (c) 2014 Petroules Corporation; (c) 2014 Big Nerd Ranch; 2003-2005 Colin Percival (bsdiff); (c) 2008-2010 Yuta Mori (sais-lite); (c) 2015 Orson Peters <orsonpeters@gmail.com> (portable Ed25519); (c) 2011 Mark Hamlin. (SUSignatureVerifier.m) |
 | [Swift Algorithms](https://github.com/apple/swift-algorithms) | 1.2.1 | Apache-2.0 WITH Swift-exception | (c) 2020-2021 Apple Inc. and the Swift project authors |
 | [SwiftASN1](https://github.com/apple/swift-asn1) | 1.7.1 | Apache-2.0 | 2022 The SwiftASN1 Project |
 | [Swift Async Algorithms](https://github.com/apple/swift-async-algorithms) | 1.1.5 | Apache-2.0 WITH Swift-exception; contains other code, see section 10 | (c) 2021-2026 Apple Inc. and the Swift project authors |
@@ -105,8 +105,8 @@ Compiled into the application binary, except Sparkle, which is embedded as `Spar
 | [Swift Distributed Tracing](https://github.com/apple/swift-distributed-tracing) | 1.4.1 | Apache-2.0; contains other code, see section 10 | (c) 2020-2026 Apple Inc. and the Swift Distributed Tracing project authors |
 | [Swift Log](https://github.com/apple/swift-log) | 1.14.0 | Apache-2.0 | 2018, 2019 The SwiftLog Project |
 | [Swift Metrics](https://github.com/apple/swift-metrics) | 2.11.0 | Apache-2.0 | 2018, 2019 The SwiftMetrics Project |
-| [SwiftNIO](https://github.com/apple/swift-nio) | 2.101.3 | Apache-2.0; contains other code, see section 10 | 2017, 2018 The SwiftNIO Project |
-| [SwiftNIO SSH](https://github.com/quangtaned/swift-nio-ssh), a fork of [apple/swift-nio-ssh](https://github.com/apple/swift-nio-ssh); see the note below | `6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5` | Apache-2.0 | (c) 2019-2021 Apple Inc. and the SwiftNIO project authors |
+| [SwiftNIO](https://github.com/apple/swift-nio) | 2.106.1 | Apache-2.0; contains other code, see section 10 | 2017, 2018 The SwiftNIO Project |
+| [SwiftNIO SSH](https://github.com/quangtaned/swift-nio-ssh), a fork of [apple/swift-nio-ssh](https://github.com/apple/swift-nio-ssh); see the note below | `b1ed3a86ef1cd3ad6d3ae8e3f9e100f6ccfba1be` | Apache-2.0 | (c) 2019-2026 Apple Inc. and the SwiftNIO project authors |
 | [SwiftNIO SSL](https://github.com/apple/swift-nio-ssl) | 2.37.2 | Apache-2.0; contains other code, see section 10 | 2017, 2018 The SwiftNIO Project |
 | [SwiftNIO Transport Services](https://github.com/apple/swift-nio-transport-services) | 1.28.0 | Apache-2.0 | (c) 2017-2025 Apple Inc. and the SwiftNIO project authors |
 | [Swift Numerics](https://github.com/apple/swift-numerics) | 1.1.1 | Apache-2.0 WITH Swift-exception | (c) 2017-2025 Apple Inc. and the Swift Numerics project authors |
@@ -118,15 +118,25 @@ Compiled into the application binary, except Sparkle, which is embedded as `Spar
 
 **Sparkle** installs updates for the direct download build. The Mac App Store build is compiled without the package and its bundle holds no `Sparkle.framework`; `scripts/check-app-store-bundle.sh` fails an App Store bundle that does.
 
+**MySQLNIO** comes from the project owner's fork, pinned to commit
+`57697742d2a4e127791274bd1a25a51b5affc4bb` on its branch `1.10.0-lengths`.
+It is vapor/mysql-nio release 1.10.0
+(`ebd173639b3dd0483166b2f5011f234f4fd00314`) with one change written for
+this project, and tests of it: lengths and counts from the server are read
+within the range of their type. The change keeps the upstream licence, MIT.
+The build returns to vapor/mysql-nio once a release has the same.
+
 **SwiftNIO SSH** comes from the project owner's fork, pinned to commit
-`6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5` on its branch
-`berrydb/0.15.5-own`. It is apple/swift-nio-ssh release 0.15.5
+`b1ed3a86ef1cd3ad6d3ae8e3f9e100f6ccfba1be` on its branch
+`berrydb/0.15.5-own-signer`. It is apple/swift-nio-ssh release 0.15.5
 (`e5c5ca7f3a57d8a5361e8c773c9ef98d8db3ca7e`) with changes written for this
 project, and tests of them:
 
 - Channel messages and replies to global requests made during a key exchange are held back and sent after it, instead of dropped (RFC 4253, section 7.1).
 - A channel's CHANNEL_EOF may follow the peer's, and needs no window space (RFC 4254, section 5.3).
 - A channel needs a maximum packet size above 0 (RFC 4254, section 5.1).
+- A client and a server can use keyboard-interactive authentication (RFC 4256), and a client learns of a partial success (RFC 4252, section 5.1) and of a password that has to be changed (section 8).
+- A client can offer a public key that something else signs with, such as an RSA key (RFC 8332), a key in an agent or a certificate, and sends nothing that is provided after the end.
 - [#277](https://github.com/apple/swift-nio-ssh/pull/277): `NIOSSHHandler` passes `channelInactive` on.
 - [#278](https://github.com/apple/swift-nio-ssh/pull/278): closing a child channel fails the writes still queued on it.
 
@@ -147,7 +157,7 @@ Some packages carry code from other projects in their sources. The code below is
 | [Combine-latest sequence derived from Swift Async Algorithms](https://github.com/apple/swift-async-algorithms) | not stated by the package | Swift Configuration: `Sources/Configuration/Utilities/AsyncAlgos` | Apache-2.0 WITH Swift-exception | (c) 2025 Apple Inc. and the Swift project authors |
 | [BoringSSL](https://boringssl.googlesource.com/boringssl) | commit `0226f30467f540a3f62ef48d453f93927da199b6` | Swift Crypto: `Sources/CCryptoBoringSSL` | Apache-2.0 | The OpenSSL Project Authors; The BoringSSL Authors; 2015-2020 the fiat-crypto authors |
 | [Lock implementation derived from SwiftNIO](https://github.com/apple/swift-nio) | not stated by the package | Swift Distributed Tracing: `Sources/Instrumentation/Locks.swift` | Apache-2.0 | (c) 2017-2026 Apple Inc. and the SwiftNIO project authors |
-| [llhttp](https://github.com/nodejs/llhttp) | 9.3.0 | SwiftNIO: `Sources/CNIOLLHTTP` | MIT | Fedor Indutny, 2018 |
+| [llhttp](https://github.com/nodejs/llhttp) | 9.4.3 | SwiftNIO: `Sources/CNIOLLHTTP` | MIT | © 2018 Fedor Indutny |
 | [sha1.c and sha1.h from FreeBSD](https://github.com/freebsd/freebsd-src) | not stated by the package | SwiftNIO: `Sources/CNIOSHA1` | BSD-3-Clause | (C) 1995, 1996, 1997, and 1998 WIDE Project |
 | [cpp_magic.h from uSHET](https://github.com/18sg/uSHET) | commit `c09e0acafd86720efe42dc15c63e0cc228244c32` | SwiftNIO: `Sources/CNIOAtomics/src/cpp_magic.h` | MIT | (c) 2014 Thomas Nixon, Jonathan Heathcote |
 | [BoringSSL](https://boringssl.googlesource.com/boringssl) | commit `817ab07ebb53da35afea409ab9328f578492832d` | SwiftNIO SSL: `Sources/CNIOBoringSSL` | OpenSSL AND ISC AND MIT | The OpenSSL Project Authors; The BoringSSL Authors; (c) 1998-2011 The OpenSSL Project; (C) 1995-1998 Eric Young (eay@cryptsoft.com); (c) 2015-2020 the fiat-crypto authors |
@@ -168,7 +178,7 @@ The lock implementation, `_TinyArray.swift` and combine-latest rows are files th
 
 ## Website (db.berryhub.app)
 
-These files ship only with the website in `webapp/`, not with the BerryDB app. Each one is served from the site itself; nothing is loaded from another origin. [`webapp/deploy/third-party-assets.tsv`](webapp/deploy/third-party-assets.tsv) records the version, official source, sha256 and upstream integrity check of every one of them, and `webapp/deploy/test-third-party-assets.sh` fails the deploy if a served file differs from that record. Every entry below except GSAP is also committed to this repository.
+These files ship only with the website in `webapp/`, not with the BerryDB app. Each one is served from the site itself; none is loaded from another origin. [`webapp/deploy/third-party-assets.tsv`](webapp/deploy/third-party-assets.tsv) records the version, official source, sha256 and upstream integrity check of every one of them, and `webapp/deploy/test-third-party-assets.sh` fails the deploy if a served file differs from that record. Every entry below except GSAP is also committed to this repository.
 
 ### 11. Tailwind CSS
 - **Version:** 3.4.17

@@ -296,4 +296,20 @@ package extension [BerryValue] {
         guard indices.contains(index), case .bytes(let data) = self[index] else { return nil }
         return data
     }
+
+    /// The one of `list` whose position the value at `index` is.
+    func item<Item>(_ index: Int, of list: [Item]) -> Item? {
+        guard let place = integer(index).flatMap(Int.init(exactly:)), list.indices.contains(place) else { return nil }
+        return list[place]
+    }
+}
+
+package extension [[BerryValue]] {
+    /// The rows of a catalog query that asked for `count` columns, for a
+    /// reader that takes them by position. A server or a proxy decides how
+    /// many a row really has.
+    func requiring(columns count: Int) throws -> [[BerryValue]] {
+        guard allSatisfy({ $0.count >= count }) else { throw DriverError.incompleteCatalogAnswer }
+        return self
+    }
 }

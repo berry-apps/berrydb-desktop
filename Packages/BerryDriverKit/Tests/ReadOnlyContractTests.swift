@@ -119,6 +119,18 @@ struct ReadOnlyContractTests {
         #expect(tunneled.withApplicationName("BerryDB MCP (read-only)").throughSSHTunnel)
     }
 
+    @Test func theLongestMessageSurvivesEveryCopy() {
+        var config = ConnectionConfig(driver: .mysql, name: "shop", host: "db.internal", port: 3306)
+        config.longestMessage = 1_000
+        for copy in [
+            config.replacingEndpoint(host: "127.0.0.1", port: 61_004), config.withDatabase("other"),
+            config.withApplicationName("BerryDB MCP (read-only)"), config.dialing(socketPath: "/tmp/s"),
+            config.recognised(as: .withoutTLS),
+        ] {
+            #expect(copy.longestMessage == 1_000)
+        }
+    }
+
     /// A named mechanism that got lost with the endpoint would be negotiated
     /// through a tunnel, possibly down to a weaker one.
     @Test func theMongoSignInSettingsSurviveEveryCopy() {

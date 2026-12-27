@@ -12,7 +12,7 @@ struct BerryLicenseTests {
         "eyJwbGFuIjoicHJvIiwiZW1haWwiOiJkZXZAYmVycnlkYi5sb2NhbCIsImRldmljZV9oYXNoIjoic21va2UtZGV2aWNlIiwiZXhwIjoxODE1NzQ2NzQ3LCJpc3N1ZWRfYXQiOjE3ODQyMTA3NDgsImZhbGxiYWNrX3ZlciI6IjEuMCJ9.rCNmLF6Rtcndk9lMmHnX0qcjNrWZpjPjVMBGDBD1rQpnlPafc5mYlcVAlms2O8bQ36TKG_Xh06r_cu_shKB_AQ"
 
     private func devPublicKey() throws -> Curve25519.Signing.PublicKey {
-        try LicenseManager.publicKey(fromBase64: LicenseManager.devPublicKeyBase64)
+        try LicenseManager.publicKey(fromBase64: BerryService.onThisMac.licenseKeyBase64)
     }
 
     @Test func verifiesRealBackendSignedToken() throws {
@@ -171,6 +171,8 @@ struct BerryLicenseTests {
         // conforming to LocalizedError here silently breaks that mapping.
         #expect(LicenseClientError.transport.localizedDescription == "transport")
         #expect(LicenseClientError.badResponse.localizedDescription == "badResponse")
+        #expect(ServiceRequestError.redirected.localizedDescription == "service_redirected")
+        #expect(ServiceRequestError.noAddress.localizedDescription == "service_no_address")
     }
 
     // MARK: - DeviceID

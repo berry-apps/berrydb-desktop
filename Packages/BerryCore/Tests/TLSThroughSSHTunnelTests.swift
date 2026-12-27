@@ -80,14 +80,29 @@ struct TLSThroughSSHTunnelTests {
         #expect(value != nil && value != .null)
     }
 
+    /// Nothing is asked behind a tunnel. What the server showed is kept, and
+    /// the second connection is held to it.
+    @Test("In the Automatic setting the server is met through the tunnel", arguments: [DriverID.postgres, .mysql])
+    func metThroughTheTunnel(driver: DriverID) async throws {
+        defer { try? FileManager.default.removeItem(at: knownHostsFile) }
+        var config = profile(driver, host: driver.rawValue, port: driver == .mysql ? 3306 : 5432, caCertPath: nil)
+        config.recognition = .new
+        let manager = ConnectionManager(knownHosts: KnownHostsStore(fileURL: knownHostsFile))
+        let session = try await manager.open(config)
+        await manager.close(session.id)
+        let known = try #require(session.config.recognition?.known)
+        #expect(known != .withoutTLS)
+        let value = try await selectOne(session.config)
+        #expect(value != nil && value != .null)
+    }
+
     @Test("SQL drivers refuse a profile host the certificate does not list", arguments: [DriverID.postgres, .mysql])
     func wrongHostRefused(driver: DriverID) async throws {
         defer { try? FileManager.default.removeItem(at: knownHostsFile) }
         let port = driver == .mysql ? 3306 : 5432
         let message = await failure(profile(driver, host: "\(driver.rawValue)-alias", port: port, caCertPath: caPath))
         let text = try #require(message)
-        #expect(text.contains("failedToValidateHostname"))
-        #expect(text.contains("Couldn't find \(driver.rawValue)-alias in certificate"))
+        #expect(text.contains("does not name “\(driver.rawValue)-alias”"), "\(text)")
     }
 
     @Test("SQL drivers refuse a server whose CA is not trusted", arguments: [DriverID.postgres, .mysql])
@@ -128,21 +143,20 @@ struct TLSThroughSSHTunnelTests {
     }
 
     /// valkey-swift 1.4.0 retries a failed handshake in the background and
-    /// does not report its error, so a refusal shows only as the connect
-    /// timeout (observed against the valkey 8 server of the compose
-    /// project). The tunnel is open by then, and the same server answers
-    /// through it under its own name with the test CA, so the certificate
-    /// check is what differs.
+    /// does not report its error, so the driver makes one of its own to say
+    /// what is wrong.
     @Test("Redis refuses a profile host the certificate does not list, and an untrusted CA")
     func redisRefusals() async throws {
         defer { try? FileManager.default.removeItem(at: knownHostsFile) }
         #expect(try await redisPing(host: "valkey", caCertPath: caPath).get())
-        for (host, ca) in [("valkey-alias", caPath), ("valkey", nil)] as [(String, String?)] {
+        for (host, ca, reason) in [
+            ("valkey-alias", caPath, "Couldn't find valkey-alias in certificate"), ("valkey", nil, "CERTIFICATE_VERIFY_FAILED"),
+        ] as [(String, String?, String)] {
             switch try await redisPing(host: host, caCertPath: ca) {
             case .success:
                 Issue.record("\(host) with CA \(ca ?? "none") connected")
             case .failure(let error):
-                #expect(error.localizedDescription.contains("No response from the Redis server"))
+                #expect(error.localizedDescription.contains(reason), "\(error.localizedDescription)")
             }
         }
     }

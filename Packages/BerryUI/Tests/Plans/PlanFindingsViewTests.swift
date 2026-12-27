@@ -123,6 +123,15 @@ struct PlanFindingsViewTests {
             == "Expected 12 rows, got \(PlanNumberText.count(480_000)).")
     }
 
+    @Test func aSizeAndATimeOutOfRangeAreStillShown() async throws {
+        let outline = try await read(Self.postgres("one-step"), of: Self.filter).outline
+        let spill = PlanFinding(observation: .spill(.sort(kilobytes: 1e300)), step: nil, weight: 1)
+        let size = ByteCountFormatter.string(fromByteCount: .max, countStyle: .memory)
+        #expect(PlanFindingText(spill, in: outline, engine: "PostgreSQL").observation.contains(size))
+        #expect(PlanNumberText.time(1e300, locale: Locale(identifier: "en_US")) == "1E300 ms")
+        #expect(PlanNumberText.time(90_000, locale: Locale(identifier: "en_US")) == "1m 30s")
+    }
+
     @Test func theFindingsAreCopiedWithThePlan() async throws {
         let shown = try await read(Self.postgres("large-sort"), of: "SELECT 1")
         let text = shown.plan.markdown(shown.summary, shown.outline)

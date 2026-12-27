@@ -36,10 +36,11 @@ final class RedisPool: Sendable {
 
     /// - Parameters:
     ///   - single: `configuration` for a connection beside the pool.
-    ///   - connectTimeout: how long the server may take for its first answer.
+    ///   - handshake: Asked when the server ends that one.
+    ///   - connectTimeout: How long the server may take for its first answer.
     static func open(
         _ address: ValkeyServerAddress, _ configuration: ValkeyClientConfiguration, single: ValkeyConnectionConfiguration,
-        within connectTimeout: Duration
+        handshake: RedisHandshake? = nil, within connectTimeout: Duration
     ) async throws -> RedisPool {
         let client = ValkeyClient(address, configuration: configuration, logger: Logger(label: "berrydb.redis"))
         let running = Task { await client.run() }
@@ -52,7 +53,9 @@ final class RedisPool: Sendable {
         // without shortening the breaker that an open session relies on to
         // ride out a brief outage.
         do {
-            try await pool.ping(within: connectTimeout) { await Self.refusal(at: address, single, within: connectTimeout) }
+            try await pool.ping(within: connectTimeout) {
+                await Self.refusal(at: address, single, handshake, within: connectTimeout)
+            }
             // Says at once when the server refuses the number.
             try await pool.run { _ in }
         } catch {
@@ -71,24 +74,7 @@ final class RedisPool: Sendable {
     /// Database 0 is where the server puts every new connection, and the
     /// client sends no SELECT for it, so there is nothing to ask. A login
     /// without the right to SELECT can use it.
-    ///
-    /// A replica refuses the first read or write of an action with REDIRECT
-    /// and the address of its primary (`processCommand` in `server.c` of Valkey
-    /// 9.0.0, read and not tried). The client moves to the primary only from
-    /// its own `execute`, not from `withConnection` (valkey-swift 1.4.0 and
-    /// 1.7.0, ValkeyClient.swift). So DBSIZE, which reads no key and whose
-    /// answer is dropped, is sent through that, and the action runs again.
-    /// Remove this once a release moves for `withConnection` too.
     func run<Value: Sendable>(_ action: @Sendable (Lease) async throws -> Value) async throws -> Value {
-        do {
-            return try await lend(action)
-        } catch let refusal as KeyValueServerError where refusal.message.hasPrefix("REDIRECT ") {
-            _ = try? await client.execute(RedisCommand(["DBSIZE"]))
-            return try await lend(action)
-        }
-    }
-
-    private func lend<Value: Sendable>(_ action: @Sendable (Lease) async throws -> Value) async throws -> Value {
         do {
             return try await client.withConnection { connection -> Value in
                 let lease = Lease(connection: connection)
@@ -103,7 +89,44 @@ final class RedisPool: Sendable {
         }
     }
 
-    func isReachable() async -> Bool { (try? await client.ping()) != nil }
+    /// An error is an answer as well.
+    func isReachable() async -> Bool {
+        do {
+            try await ping()
+            return true
+        } catch {
+            return Self.serverError(error) != nil
+        }
+    }
+
+    /// Not `ping()` or `execute` of the client: both answer a REDIRECT
+    /// themselves (valkey-swift 1.4.0, ValkeyClient.swift), and here
+    /// `RedisConnection` decides what follows one. Use them once a release
+    /// lets the caller decide.
+    private func ping() async throws {
+        try await client.withConnection { connection in
+            _ = try await connection.execute(RedisCommand(["PING"]))
+        }
+    }
+
+    /// The server's own words, nil for an error of the client.
+    private static func serverError(_ error: any Error) -> String? {
+        guard let error = error as? ValkeyClientError, error.errorCode == .commandError else { return nil }
+        return error.message ?? ""
+    }
+
+    /// Waits while the server loads its data or runs a script.
+    private func waitForAnswer() async throws {
+        while true {
+            do {
+                return try await ping()
+            } catch {
+                let reason = Self.serverError(error) ?? ""
+                guard reason.hasPrefix("LOADING") || reason.hasPrefix("BUSY") else { throw error }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+        }
+    }
 
     private func isConfirmed(_ connection: ValkeyConnection) -> Bool {
         confirmed.withLock { known in known.contains { $0.connection === connection } }
@@ -125,10 +148,11 @@ final class RedisPool: Sendable {
         }
     }
 
-    /// Why the server does not let the client sign on, in its own words. Nil
-    /// when it does, or does not answer.
+    /// Why the server does not let the client sign on, in its own words, or
+    /// why there is no TLS with it. Nil when it does, or does not answer.
     private static func refusal(
-        at address: ValkeyServerAddress, _ configuration: ValkeyConnectionConfiguration, within connectTimeout: Duration
+        at address: ValkeyServerAddress, _ configuration: ValkeyConnectionConfiguration, _ handshake: RedisHandshake?,
+        within connectTimeout: Duration
     ) async -> (any Error)? {
         do {
             try await RedisChannel.open(address, configuration, within: connectTimeout).close()
@@ -137,6 +161,8 @@ final class RedisPool: Sendable {
             // Servers without HELLO repeat its arguments, and the password is
             // one of them.
             return RedisConnection.isUnknownCommand(reason.message) ? RedisConnection.ServerTooOld() : reason
+        } catch KeyValueConnectionError.lost {
+            return await handshake?.failure()
         } catch {
             return nil
         }
@@ -153,7 +179,7 @@ final class RedisPool: Sendable {
     /// server's answer to whoever waits for a connection.
     private func ping(within limit: Duration, orThrow refusal: @escaping @Sendable () async -> (any Error)?) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { [client] in _ = try await client.ping() }
+            group.addTask { try await self.waitForAnswer() }
             group.addTask {
                 try await Task.sleep(for: .seconds(1))
                 if let reason = await refusal() { throw reason }

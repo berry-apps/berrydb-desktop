@@ -1,10 +1,12 @@
 #!/bin/sh
 # Builds the C libraries the app embeds (OpenSSL, FreeTDS's libsybdb, LZ4 and
 # Zstandard) from their official source releases into one prefix, then checks
-# the result against what the shipped bundle links today. The release still
-# embeds Homebrew's copies; this build runs only in
-# .github/workflows/native-libs-pilot.yml, to show that the pinned sources
-# build on the runner images and Xcode versions the release will move to.
+# the result against what the bundle links. The release and App Store builds
+# embed these libraries and no others: deploy/release.sh and
+# deploy/app-store.sh run this script with --ensure and pass the prefix on as
+# BERRYDB_NATIVE_LIBS, which Package.swift, scripts/build-pg-tools.sh and
+# scripts/make_app.sh read. .github/workflows/native-libs-pilot.yml also
+# builds them with other Xcode versions.
 #
 # Inputs, all pinned in deploy/:
 #   <name>-version.txt     the release, as the bundle checks already read it
@@ -12,6 +14,10 @@
 #                          "<sha256>  <file>" line per version, as shasum
 #                          prints it. A download with another digest is
 #                          deleted and the script fails.
+#   freetds-routing.patch  this project's one change to FreeTDS, applied to
+#                          the verified source. Its header says why it is
+#                          there and when it goes. The script fails where it
+#                          does not apply exactly.
 # Every pin is validated before anything is downloaded.
 #
 # The build:
@@ -46,17 +52,30 @@
 #   - libsybdb exports _dbopen, which the app imports and FreeTDS compiles only
 #     with --enable-sybase-compat (src/dblib/Makefile.am), and imports
 #     gss_init_sec_context, which it does only when Kerberos is enabled;
+#   - libsybdb exports _tds_refuses_routing, which freetds-routing.patch adds;
 #   - the version strings equal the pins, read as
 #     scripts/check-bundled-library-versions.sh and scripts/check-size.sh read
 #     them from the bundle.
 #
 # Usage:  scripts/build-native-libs.sh <prefix>          build into a new prefix, then check it
+#         scripts/build-native-libs.sh --ensure          print the prefix for the pins, built if needed
+#         scripts/build-native-libs.sh --key             print what names that prefix
 #         scripts/build-native-libs.sh --check <prefix>  only check an existing prefix
 #         scripts/build-native-libs.sh --fetch <dir>     only download and verify the tarballs
 #         scripts/build-native-libs.sh --check-pins      only validate the pins (offline)
 # <prefix> is an absolute path that does not exist yet, of letters, digits and
 # . _ + - / only: it becomes the libraries' install names and is passed to
 # make, which splits words on spaces.
+#
+# --ensure uses .build-native-libs/<key> in the repository, where <key> is a
+# digest of this script, of the patch and of every pinned version and SHA-256,
+# so another pin is another prefix. After its checks a build writes the SHA-256 of each
+# library to <prefix>/libraries.sha256. A prefix is used again only while the
+# libraries match that list, and scripts/check-embed-source.sh compares each
+# one with it again when it is copied into the app. The key leaves out the
+# compiler; delete the folder to build with another one.
+# .build-native-libs/current points to the prefix used last (shim.h of
+# CFreeTDS reads it).
 #
 # Environment: BERRYDB_NATIVE_JOBS sets make's parallelism (default: the
 # number of CPUs). BERRYDB_NATIVE_LOG_DIR, when set, receives the configure
@@ -69,11 +88,12 @@ MIN_MACOS=15.0
 AVAILABILITY_FLAG=-Werror=unguarded-availability-new
 OPENSSLDIR=/var/empty/berrydb-openssl
 FREETDS_SYSCONFDIR=/var/empty/berrydb-freetds
+FREETDS_PATCH=deploy/freetds-routing.patch
 CLEAN_PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 usage() {
-    echo "usage: scripts/build-native-libs.sh <prefix> | --check <prefix> | --fetch <dir> | --check-pins" >&2
+    echo "usage: scripts/build-native-libs.sh <prefix> | --ensure | --key | --check <prefix> | --fetch <dir> | --check-pins" >&2
     exit 2
 }
 
@@ -112,6 +132,7 @@ resolve() {
 
 check_pins() {
     for lib in $LIBS; do resolve "$lib"; done
+    [ -s "$ROOT/$FREETDS_PATCH" ] || fail "$FREETDS_PATCH is missing or empty"
 }
 
 pinned_version() { resolve "$1"; echo "$R_VERSION"; }
@@ -256,6 +277,8 @@ check_prefix() {
         || problem "lib/$sybdb does not export _dbopen; FreeTDS was configured without --enable-sybase-compat"
     nm -u "$prefix/lib/$sybdb" | grep -x '_gss_init_sec_context' >/dev/null \
         || problem "lib/$sybdb does not import gss_init_sec_context; FreeTDS was built without Kerberos (ENABLE_KRB5)"
+    nm -gU "$prefix/lib/$sybdb" | awk '$NF == "_tds_refuses_routing" { found = 1 } END { exit !found }' \
+        || problem "lib/$sybdb does not export _tds_refuses_routing; FreeTDS was built without $FREETDS_PATCH"
     # With HAVE_ICONV, FreeTDS's tds_sys_iconv_open is a macro for iconv_open
     # (include/freetds/tds/iconv.h); without it, src/replacements/iconv.c
     # defines its own and logs "Using trivial iconv" on first use.
@@ -327,13 +350,18 @@ build() {
         resolve "$lib"
         tar -xf "$WORK/tarballs/$R_TARBALL" -C "$WORK/src"
     done
+    # Before the first compile, so that a patch which no longer fits fails at
+    # once. -F 0 takes no hunk whose surrounding lines differ, and -N none
+    # that is in the source already.
+    cd "$(source_dir freetds)"
+    run_logged freetds-patch.log /usr/bin/patch -p1 -F 0 -N -i "$ROOT/$FREETDS_PATCH"
 
     # OpenSSL. /usr/bin/perl, not a Homebrew perl, runs Configure; the flags
     # go to Configure as arguments because a CFLAGS variable would replace the
     # target's -O3. no-legacy and no-module: the bundle embeds no provider
     # module, so the legacy algorithms and module loading are left out.
     # enable-ec_nistp_64_gcc_128 is in Homebrew's openssl@4 formula, which
-    # built the libcrypto shipped today; dropping it would slow P-224 and
+    # built the libcrypto shipped up to 1.3.0; dropping it would slow P-224 and
     # P-521 (P-256 uses the nistz256 assembly on arm64 either way,
     # crypto/ec/ec_curve.c of openssl-4.1.1).
     cd "$(source_dir openssl)"
@@ -370,7 +398,7 @@ build() {
     # text in a server collation on another code page could not be read.
     # Homebrew sets the same variable for every formula on macOS 14 and later
     # (https://github.com/Homebrew/brew/blob/bc9d20f4fef149e83bb30406d5c95d22a49511bd/Library/Homebrew/extend/os/mac/extend/ENV/super.rb#L133-L140),
-    # which is why the libsybdb shipped today links /usr/lib/libiconv.2.
+    # which is why the libsybdb shipped up to 1.3.0 links /usr/lib/libiconv.2.
     # Reported upstream as https://github.com/FreeTDS/freetds/issues/766.
     # Trade-off: Apple's iconv transliterates some characters the target
     # code page lacks and reports success. That affects only conversion on
@@ -429,10 +457,48 @@ build() {
     echo "built OpenSSL, FreeTDS, LZ4 and Zstd into $PREFIX"
 }
 
+# --- The prefix for the pins -----------------------------------------------------
+
+prefix_key() {
+    {
+        cat "$ROOT/scripts/build-native-libs.sh" "$ROOT/$FREETDS_PATCH"
+        for lib in $LIBS; do
+            resolve "$lib"
+            echo "$R_TARBALL $R_DIGEST"
+        done
+    } | shasum -a 256 | cut -c1-16
+}
+
+# The libraries themselves, without the symbolic links that name them.
+library_digests() { (cd "$1/lib" && find . -maxdepth 1 -type f -name '*.dylib' | sed 's#^\./##' | sort | xargs shasum -a 256); }
+
 # --- Arguments ------------------------------------------------------------------
 
 [ "$#" -ge 1 ] || usage
+ENSURE=0
 case "$1" in
+    --key)
+        [ "$#" -eq 1 ] || usage
+        check_pins
+        prefix_key
+        exit 0 ;;
+    --ensure)
+        [ "$#" -eq 1 ] || usage
+        check_pins
+        ENSURE=1
+        KEY="$(prefix_key)"
+        PREFIX="$ROOT/.build-native-libs/$KEY"
+        # Standard output carries the prefix alone; the rest is the log.
+        exec 3>&1 1>&2
+        if [ -f "$PREFIX/libraries.sha256" ] && [ "$(library_digests "$PREFIX")" = "$(cat "$PREFIX/libraries.sha256")" ]; then
+            echo "note: the native libraries are already built in $PREFIX and match their digests"
+            ln -sfn "$KEY" "$ROOT/.build-native-libs/current"
+            echo "$PREFIX" >&3
+            exit 0
+        fi
+        [ ! -e "$PREFIX" ] || echo "note: $PREFIX is incomplete or was changed; building it again"
+        rm -rf "$PREFIX"
+        set -- "$PREFIX" ;;
     --check-pins)
         [ "$#" -eq 1 ] || usage
         check_pins
@@ -493,3 +559,8 @@ echo "    $(/usr/bin/perl -e 'print "perl $^V"')"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/berrydb-native.XXXXXX")"
 build "$PREFIX"
 check_prefix "$PREFIX"
+library_digests "$PREFIX" > "$PREFIX/libraries.sha256"
+if [ "$ENSURE" = 1 ]; then
+    ln -sfn "$KEY" "$ROOT/.build-native-libs/current"
+    echo "$PREFIX" >&3
+fi

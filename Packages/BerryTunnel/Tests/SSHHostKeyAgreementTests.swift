@@ -270,6 +270,38 @@ struct SSHHostKeyAgreementTests {
         #expect(hosts.trustedServers().isEmpty)
     }
 
+    /// Also where new servers are trusted without a question: nobody can say
+    /// which are new.
+    @Test func aListThatCannotBeReadEndsTheConnection() async throws {
+        let server = try await LoopbackSSHServer.start()
+        defer { Task { await server.close() } }
+        let store = makeIsolatedKnownHosts()
+        let bytes = Data([0xFF, 0xFE, 0x00, 0x80])
+        try bytes.write(to: URL(fileURLWithPath: store.path))
+        await #expect { try await open(server, store: store, acceptsNew: true) } throws: { error in
+            error.localizedDescription.contains(store.path)
+        }
+        #expect(server.signInRequests == 0)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: store.path)) == bytes)
+    }
+
+    /// No engine is asked to connect.
+    @Test func aHostThatIsNoNameEndsTheConnection() async throws {
+        for host in ["bastion.example\nother", "ann@bastion.example"] {
+            await #expect {
+                _ = try await SSHTunnel.settlingHostKeys(
+                    of: [("jump.example", 22), (host, 22)], in: makeIsolatedKnownHosts(), acceptsNew: true
+                ) {
+                    Issue.record("signed in")
+                    throw CancellationError()
+                }
+            } throws: { error in
+                guard case DriverError.connectionFailed(let text) = error else { return false }
+                return !text.contains("bastion")
+            }
+        }
+    }
+
     /// A pin and the setting for new servers do not get past `@revoked`.
     @Test(arguments: [false, true])
     func aRevokedKeyIsRefused(isPinned: Bool) async throws {

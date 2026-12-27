@@ -82,6 +82,21 @@ extension DangerReason {
     }
 }
 
+extension WriteEffect {
+    /// Whether what it does cannot be brought back or reaches every row, or
+    /// BerryDB cannot tell what it does.
+    public var isFinal: Bool {
+        switch self {
+        case .dataWrite(.delete, _), .dataWrite(.update, hasTopLevelWhere: false), .dataLossDDL, .schemaDrop, .accountDrop,
+             .sessionControl, .serverWide(.stop), .procedural, .unknown:
+            true
+        case .read, .statistics, .lockingRead, .dataWrite, .schemaChange, .privilege, .serverSideEffect,
+             .serverWide(.swapDatabases), .transactionControl, .sessionState:
+            false
+        }
+    }
+}
+
 /// Classifies SQL text statement by statement with the shared lexer, so a
 /// write cannot hide behind a leading read, a procedure call, a wrapper such
 /// as `EXPLAIN ANALYZE`, or a second statement. Deciding whether to ask is

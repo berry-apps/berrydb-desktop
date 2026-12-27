@@ -1,0 +1,22 @@
+# The public values of a BerryDB release, read by every workflow and script
+# through scripts/release-values.sh. None of them is a secret: each one but
+# the previous key is in the Info.plist or the download links of the released
+# app. They are kept here, and not in the repository's settings, so that a
+# change is a reviewed pull request, and so that the packaged app can be
+# compared with them before it is notarized.
+#
+# One NAME=value per line, no quotes and no spaces around the value.
+
+# The EdDSA public key installed copies check an update with.
+SU_PUBLIC_ED_KEY=6txAQc+zG4cbdC06iz30E89QFD7alO3merbRK+xu19A=
+# The key before it, only while the published feed is still signed with that
+# one (deploy/README.md, "Rotate the EdDSA key"). Empty at any other time.
+SU_PREVIOUS_PUBLIC_ED_KEY=
+# The appcast installed copies read.
+SU_FEED_URL=https://download-db.berryhub.app/appcast.xml
+# Where the DMGs, the deltas and the release history are downloaded from.
+DOWNLOAD_BASE_URL=https://download-db.berryhub.app
+# The backend of the released app.
+BERRYDB_BACKEND_URL=https://api-db.berryhub.app
+# The key the app checks licences with.
+BERRYDB_LICENSE_PUBLIC_KEY=OaNjGroRKfxdNsKZI2O4jgqRXJjvj5VToySZL8oJmO0=

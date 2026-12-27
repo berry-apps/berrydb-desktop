@@ -116,7 +116,10 @@ public struct EditorSessionRecord: Identifiable, Codable, Sendable {
     public var id: UUID
     public var profileID: UUID?
     public var title: String
+    /// Empty when the text is in `sealedText`.
     public var text: String
+    /// The encrypted text of a tab that holds a password: `sealText(key:)`.
+    public var sealedText: Data?
     public var updatedAt: Date
     /// Carries `EditorDocument.savedQueryID`/`artifactID` across a restart
     /// (v25) — without these, a restored tab loses its link and reopening the

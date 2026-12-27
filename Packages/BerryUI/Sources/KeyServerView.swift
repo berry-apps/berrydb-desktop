@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryKeyValueKit
 import SwiftUI
 
@@ -163,7 +164,7 @@ struct KeyServerView: View {
                 TableColumn(L("Address"), value: \.address)
                 TableColumn(L("User"), value: \.user)
                 TableColumn(L("Last Command"), value: \.command)
-                TableColumn(L("Idle"), value: \.idle) { Text(KeyServerFigure.time(Double($0.idle))).monospacedDigit() }
+                TableColumn(L("Idle"), value: \.idle) { Text(KeyServerFigure.time(Double($0.idle)) ?? "—").monospacedDigit() }
                 TableColumn(L("Memory"), value: \.memory) {
                     Text($0.memory > 0 ? $0.memory.formatted(.byteCount(style: .memory)) : "—").monospacedDigit()
                 }
@@ -226,11 +227,11 @@ struct KeyServerFigure: Identifiable, Equatable {
         func add(_ name: String, _ value: String?, _ detail: String? = nil) {
             if let value { figures.append(KeyServerFigure(name: name, value: value, detail: detail)) }
         }
-        func size(_ bytes: Double) -> String { Int(bytes).formatted(.byteCount(style: .memory)) }
-        func count(_ name: String) -> String? { reading.number(name).map { Int($0).formatted() } }
+        func size(_ bytes: Double) -> String? { Int(wholePartOf: bytes)?.formatted(.byteCount(style: .memory)) }
+        func count(_ name: String) -> String? { reading.number(name).flatMap { Int(wholePartOf: $0)?.formatted() } }
 
         add(L("Version"), reading.version)
-        add(L("Running for"), reading.number("uptime_in_seconds").map(time))
+        add(L("Running for"), reading.number("uptime_in_seconds").flatMap(time))
         if let role = reading.values["role"] {
             if role == "slave" {
                 let source = [reading.values["master_host"], reading.values["master_port"]].compactMap { $0 }.joined(separator: ":")
@@ -243,7 +244,7 @@ struct KeyServerFigure: Identifiable, Equatable {
         if let used = reading.number("used_memory") {
             let limit = reading.number("maxmemory")
             let share = limit.flatMap { $0 > 0 ? (used / $0).formatted(.percent.precision(.fractionLength(0))) : nil }
-            let detail = share.map { L("\($0) of \(size(limit ?? 0))") } ?? (limit == 0 ? L("no limit") : nil)
+            let detail = share.flatMap { part in limit.flatMap(size).map { L("\(part) of \($0)") } } ?? (limit == 0 ? L("no limit") : nil)
             add(L("Memory"), size(used), detail)
         }
         add(L("When memory is full"), reading.values["maxmemory_policy"])
@@ -266,8 +267,8 @@ struct KeyServerFigure: Identifiable, Equatable {
         return figures
     }
 
-    static func time(_ seconds: Double) -> String {
-        Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
+    static func time(_ seconds: Double) -> String? {
+        Duration(serverSeconds: seconds)?.formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
     }
 
     static func milliseconds(_ microseconds: Int) -> String {

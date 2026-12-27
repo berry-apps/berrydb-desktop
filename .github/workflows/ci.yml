@@ -14,11 +14,15 @@ on:
       # Every workflow, because the dependency source check reads their
       # `uses:` lines.
       - ".github/workflows/**"
+      - ".github/actions/**"
+      - ".github/dependabot.yml"
       - "deploy/upstreams.json"
       - "deploy/requirements.in"
       - "deploy/requirements.txt"
       - "scripts/check-dependency-sources.sh"
       - "scripts/test-check-dependency-sources.sh"
+      - "scripts/check-package-artifacts.sh"
+      - "scripts/test-check-package-artifacts.sh"
       - "scripts/check-resolved-pins.sh"
       - "scripts/test-check-resolved-pins.sh"
       # The notices the bundle carries, and the checks of them this
@@ -32,6 +36,7 @@ on:
       - "deploy/postgresql-version.txt"
       - "deploy/freetds-version.txt"
       - "deploy/freetds-source.sha256"
+      - "deploy/freetds-routing.patch"
       - "scripts/fetch-freetds-source.sh"
       - "scripts/test-fetch-freetds-source.sh"
       - "scripts/build-native-libs.sh"
@@ -40,6 +45,7 @@ on:
       - "deploy/lz4-source.sha256"
       - "deploy/zstd-source.sha256"
       - "scripts/build-pg-tools.sh"
+      - "scripts/test-build-pg-tools.sh"
       - "deploy/openssl-version.txt"
       - "deploy/lz4-version.txt"
       - "deploy/zstd-version.txt"
@@ -54,6 +60,9 @@ on:
       - "scripts/test-test-docker.sh"
       - "deploy/upload-release.py"
       - "deploy/test_upload_release.py"
+      - "deploy/announce-release.py"
+      - "deploy/test_announce_release.py"
+      - ".github/workflows/announce-release.yml"
       - "scripts/sign-update.sh"
       - "scripts/test-sign-update.sh"
       - "scripts/sign-appcast.sh"
@@ -62,6 +71,14 @@ on:
       - "scripts/test-appcast-signing.sh"
       - "scripts/test-make-app-sparkle-keys.sh"
       - "deploy/test-release-workflow.sh"
+      - "scripts/handover-digest.sh"
+      - "scripts/signing-keychain.sh"
+      - "scripts/test-signing-keychain.sh"
+      - "deploy/release-values.txt"
+      - "scripts/release-values.sh"
+      - "scripts/test-release-values.sh"
+      - "deploy/release.sh"
+      - "deploy/test-release.sh"
       - "scripts/build-delta.sh"
       - "scripts/test-build-delta.sh"
       - "scripts/check-sandboxed-ssh.sh"
@@ -86,11 +103,15 @@ on:
       - "Package.resolved"
       - "Package.swift"
       - ".github/workflows/**"
+      - ".github/actions/**"
+      - ".github/dependabot.yml"
       - "deploy/upstreams.json"
       - "deploy/requirements.in"
       - "deploy/requirements.txt"
       - "scripts/check-dependency-sources.sh"
       - "scripts/test-check-dependency-sources.sh"
+      - "scripts/check-package-artifacts.sh"
+      - "scripts/test-check-package-artifacts.sh"
       - "scripts/check-resolved-pins.sh"
       - "scripts/test-check-resolved-pins.sh"
       # The notices the bundle carries, and the checks of them this
@@ -104,6 +125,7 @@ on:
       - "deploy/postgresql-version.txt"
       - "deploy/freetds-version.txt"
       - "deploy/freetds-source.sha256"
+      - "deploy/freetds-routing.patch"
       - "scripts/fetch-freetds-source.sh"
       - "scripts/test-fetch-freetds-source.sh"
       - "scripts/build-native-libs.sh"
@@ -112,6 +134,7 @@ on:
       - "deploy/lz4-source.sha256"
       - "deploy/zstd-source.sha256"
       - "scripts/build-pg-tools.sh"
+      - "scripts/test-build-pg-tools.sh"
       - "deploy/openssl-version.txt"
       - "deploy/lz4-version.txt"
       - "deploy/zstd-version.txt"
@@ -151,6 +174,9 @@ on:
       - "scripts/test-test-docker.sh"
       - "deploy/upload-release.py"
       - "deploy/test_upload_release.py"
+      - "deploy/announce-release.py"
+      - "deploy/test_announce_release.py"
+      - ".github/workflows/announce-release.yml"
       - "scripts/sign-update.sh"
       - "scripts/test-sign-update.sh"
       - "scripts/sign-appcast.sh"
@@ -159,6 +185,14 @@ on:
       - "scripts/test-appcast-signing.sh"
       - "scripts/test-make-app-sparkle-keys.sh"
       - "deploy/test-release-workflow.sh"
+      - "scripts/handover-digest.sh"
+      - "scripts/signing-keychain.sh"
+      - "scripts/test-signing-keychain.sh"
+      - "deploy/release-values.txt"
+      - "scripts/release-values.sh"
+      - "scripts/test-release-values.sh"
+      - "deploy/release.sh"
+      - "deploy/test-release.sh"
       - "scripts/build-delta.sh"
       - "scripts/test-build-delta.sh"
       - "scripts/check-sandboxed-ssh.sh"
@@ -172,6 +206,10 @@ on:
       - "scripts/check-test-division.py"
       - "scripts/list-warnings.py"
       - "scripts/test_list_warnings.py"
+
+# No job writes to the repository, a release or a pull request.
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -210,13 +248,9 @@ jobs:
         # has no path filter.
         run: scripts/check-dependency-sources.sh
 
-      - name: Install FreeTDS dependency
-        # Same FreeTDS as the release build, whatever runner image the job
-        # lands on; see the matching step in release.yml.
-        run: |
-          brew update
-          brew install freetds
-          brew list --versions freetds
+      - name: "Native libraries"
+        # The FreeTDS, OpenSSL, LZ4 and Zstd the release embeds.
+        uses: ./.github/actions/native-libs
 
       - name: Check Swift toolchain
         run: |
@@ -367,10 +401,11 @@ jobs:
       - name: Bundle guard script tests
         # The release workflow relies on these guards; their tests build tiny
         # Mach-O fixtures with clang and need no FreeTDS or signing identity.
-        # The FreeTDS source download runs against stubs of curl and brew,
-        # the source build of the native libraries against a stub of curl
-        # (pins and downloads only, nothing is compiled), and the package pin
-        # check against a stub of swift.
+        # The FreeTDS source download runs against a stub of curl, the
+        # source build of the native libraries against another (pins,
+        # downloads and the choice of the prefix only, nothing is compiled),
+        # the choice of the PostgreSQL tools' libraries against stubs of curl
+        # and brew, and the package pin check against a stub of swift.
         # The signing and the symbols test sign their fixtures ad hoc; the App Store test runs
         # deploy/app-store.sh against stubs of the build and Apple tools.
         # The DMG and stapling helpers run against stubs of hdiutil and xcrun.
@@ -386,8 +421,10 @@ jobs:
         # rest take about a minute together.
         run: |
           scripts/test-check-resolved-pins.sh
+          scripts/test-check-package-artifacts.sh
           scripts/test-fetch-freetds-source.sh
           scripts/test-build-native-libs.sh
+          scripts/test-build-pg-tools.sh
           scripts/test-check-bundled-library-versions.sh
           scripts/test-check-embed-source.sh
           scripts/test-check-minos.sh
@@ -397,30 +434,26 @@ jobs:
           deploy/test-staple.sh
           deploy/test-symbols.sh
           deploy/test-app-store.sh
+          deploy/test-release.sh
+          scripts/test-release-values.sh
+          scripts/test-signing-keychain.sh
           scripts/test-stamp-helper-info-plist.sh
           scripts/test-launch-smoke.sh
           python3 -I deploy/test_upload_release.py
+          python3 -I deploy/test_announce_release.py
           scripts/test-build-delta.sh
           scripts/test-make-app-sparkle-keys.sh
           deploy/test-release-workflow.sh
           scripts/test-sandbox-gate.sh
           scripts/test-run-test-suite.sh
 
-      - name: Install FreeTDS dependency
-        # Same FreeTDS as the release build, whatever runner image the job
-        # lands on; see the matching step in release.yml.
-        run: |
-          brew update
-          brew install freetds
-          brew list --versions freetds
-
-      - name: "Install lz4 and zstd for the PostgreSQL tools"
-        # Needed to restore archives made with pg_dump -Z lz4 or -Z zstd.
-        run: brew install lz4 zstd
+      - name: "Native libraries"
+        # The FreeTDS, OpenSSL, LZ4 and Zstd the release embeds.
+        uses: ./.github/actions/native-libs
 
       - name: "Resolve the PostgreSQL tools build inputs"
-        # The tools link OpenSSL, lz4 and zstd from Homebrew kegs, and runner
-        # images rotate those versions, so the cache key has to include them.
+        # The tools link OpenSSL, lz4 and zstd from the step above, so the
+        # cache key has to include them.
         id: pg_inputs
         run: echo "hash=$(scripts/build-pg-tools.sh --inputs | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
@@ -469,18 +502,11 @@ jobs:
       - name: Check library paths, weak imports and the Frameworks list
         # The script check-size.sh runs on the release and App Store bundles,
         # run on this one, so a gate that refuses a legitimate bundle fails a
-        # pull request rather than a release. --pull-request only warns when
-        # an embedded OpenSSL, LZ4 or Zstd is another major release than its
-        # pin: that follows the runner's Homebrew, not the pull request. The
-        # release and App Store builds still fail on it.
-        run: sh scripts/check-bundle-linkage.sh --pull-request dist/BerryDB.app
+        # pull request rather than a release.
+        run: sh scripts/check-bundle-linkage.sh dist/BerryDB.app
 
-      - name: Record the embedded OpenSSL, LZ4 and Zstd releases
-        # The release and App Store workflows fail when these differ from the
-        # releases pinned in deploy/ (scripts/check-size.sh). Here a mismatch
-        # only marks the step, so a Homebrew update shows up before a release
-        # without failing pull requests that did not cause it.
-        continue-on-error: true
+      - name: Compare the embedded OpenSSL, LZ4 and Zstd with their pins
+        # scripts/check-size.sh runs it on the release and App Store bundles.
         run: sh scripts/check-bundled-library-versions.sh dist/BerryDB.app
 
       - name: Launch the App Store variant

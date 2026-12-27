@@ -160,7 +160,7 @@ struct MermaidTabView: View {
                 .disabled(zoom <= Self.minZoom)
                 .iconName(L("Zoom Out"))
 
-                Text("\(Int((zoom * 100).rounded()))%")
+                Text(verbatim: "\(Int((zoom * 100).rounded()))%")
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
                     .frame(minWidth: 36)

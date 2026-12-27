@@ -226,17 +226,20 @@ struct MCPProjectTests {
         configuration.prepareDatabase { db in try SQLiteVecExtension.install(into: db) }
         let queue = try DatabaseQueue(path: ":memory:", configuration: configuration)
         try BerryStore.migrator.migrate(queue, upTo: "v144-ssh-password-server")
-        let profile = ConnectionProfile(driverID: "sqlite", name: "Fixture")
+        let profileID = UUID()
         let projectID = UUID()
         try queue.write { db in
-            try profile.insert(db)
+            try db.execute(
+                sql: "INSERT INTO connection_profile (id, driverID, name, sortOrder, createdAt, tlsMode, sshEnabled, historyEnabled, elasticsearchAPIKeyEnabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                arguments: [profileID, "sqlite", "Fixture", 0, Date(), "prefer", false, true, false]
+            )
             try db.execute(
                 sql: "INSERT INTO mcp_project (id, name, isEnabled, workspaceRootsJSON, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)",
                 arguments: [projectID, "Old", true, "[]", Date(), Date()]
             )
             try db.execute(
                 sql: "INSERT INTO mcp_project_profile (projectID, profileID, liveRead, redactedColumnsJSON) VALUES (?, ?, ?, ?)",
-                arguments: [projectID, profile.id, true, "[]"]
+                arguments: [projectID, profileID, true, "[]"]
             )
         }
         try BerryStore.migrator.migrate(queue)

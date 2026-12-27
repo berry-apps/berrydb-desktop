@@ -523,7 +523,9 @@ struct SampleDatabaseTests {
             SchemaChangeRow(kind: .changed, subject: .index("orders_customer_id"), attributes: [
                 .init(name: .columns, before: .text("customer_id, ordered_at"), after: .text("customer_id")),
             ]),
-            SchemaChangeRow(kind: .added, subject: .index("orders_status_ordered_at")),
+            SchemaChangeRow(kind: .added, subject: .index("orders_status_ordered_at"), attributes: [
+                .init(name: .columns, before: .none, after: .text("status, ordered_at")),
+            ]),
             SchemaChangeRow(kind: .removed, subject: .index("orders_ordered_at")),
         ])
         #expect(try group("suppliers").rows == [SchemaChangeRow(kind: .added, subject: .column("email"))])
@@ -549,6 +551,30 @@ struct SampleDatabaseTests {
             Issue.record("the second visit compares with the check of the first: \(String(describing: viewModel.schemaCheck))")
         }
         viewModel.disconnect()
+    }
+
+    /// The history is whole when its recording returns: a rule left unread
+    /// would be found by the first check of the sample, as a fourth change.
+    @Test func theRecordedHistoryHoldsTheRulesOfEveryObject() async throws {
+        defer { store.remove() }
+        DriverRegistry.register(SQLiteDriver.self)
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let viewModel = try WorkspaceViewModel(storePath: store.path)
+        let stored = try #require(viewModel.store)
+        let url = SampleDatabase.fileURL(in: directory)
+        try SampleDatabase.ensureFile(at: url, script: SampleDatabase.script())
+        let profile = try #require(viewModel.sampleDatabaseProfile(at: url))
+
+        try await SampleDatabase.recordHistory(
+            profileID: profile.id, store: stored, script: SampleDatabase.script(), endingAt: Date(),
+            beside: url, passGate: HarvestPassGate()
+        )
+
+        #expect(try stored.schemaObjectsByRules(profileID: profile.id).filter { !$0.hasRules }.map(\.object.name) == [])
+        let state = try #require(try stored.schemaGraphState(profileID: profile.id))
+        #expect(state.rulesCheckedAt == state.lastCheckedAt)
+        #expect(try stored.schemaChangeMarks(profileID: profile.id).count == 3)
     }
 
     /// Two windows that open the sample at the same moment record its

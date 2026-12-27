@@ -1,0 +1,9 @@
+# The files that decide what CI runs and how a release is built, signed and
+# published. GitHub asks the owner named here to review a pull request that
+# changes one of them, and reads this file from the base branch
+# (https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
+# There is one maintainer, so the branch rules must not require this review:
+# nobody could give it for the maintainer's own pull requests.
+/.github/ @quangtaned
+/deploy/ @quangtaned
+/scripts/ @quangtaned

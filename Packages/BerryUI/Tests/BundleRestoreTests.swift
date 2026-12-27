@@ -680,6 +680,32 @@ struct BundleRestoreTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func documentsWithAnInfiniteNumberAreNamedAsChanged(isInfinite: Bool) async throws {
+        let number = BerryDocument.array([.object([("a", .double(isInfinite ? -.infinity : 1.5))])])
+        let source = CollectionStore(["logs": .init(documents: [.object([("_id", .string("1")), ("n", number)])])])
+        try await withBundle(of: source, kind: .search) { bundle in
+            let details = try #require(DataSourceBackupService.details(of: bundle))
+            #expect((details.state == .incomplete) == isInfinite && details.missingCount == (isInfinite ? 1 : 0))
+            let manifest = try String(contentsOf: bundle.appendingPathComponent("manifest.json"), encoding: .utf8)
+            #expect(manifest.contains("\"documents\" : 1"), "it is in the bundle all the same")
+        }
+    }
+
+    @Test func aBundleWithCountsOutOfRangeIsRestored() async throws {
+        let bundle = FileManager.default.temporaryDirectory.appendingPathComponent("berry-bundle-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        let entries = ["logs", "users"].map { #"{"name":"\#($0)","documents":\#(Int.max)}"# }.joined(separator: ",")
+        let manifest = #"{"kind":"search","driver":"Test","createdAt":"","collections":[\#(entries)]}"#
+        try Data(manifest.utf8).write(to: bundle.appendingPathComponent("manifest.json"))
+        for name in ["logs", "users"] { try Data("{\"_id\":\"1\",\"a\":1}\n".utf8).write(to: bundle.appendingPathComponent("\(name).ndjson")) }
+        let result = try await DataSourceBackupService.restore(
+            session: GateTestSessions.dataSource(CollectionStore(), isProduction: false, kind: .search), from: bundle, presenter: nil
+        )
+        #expect(result.documents == 2 && result.failed == 0)
+    }
+
     /// A view has no documents of its own.
     @Test func aViewIsKeptAsOne() async throws {
         let definition = BerryDocument.object([("type", .string("view"))])

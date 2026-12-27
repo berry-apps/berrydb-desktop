@@ -327,9 +327,10 @@ enum DataSourceWriteGate {
                 return DataSourceBatchOutcome(succeeded: succeeded, affected: affected, outcome: .cancelled)
             }
             do {
-                affected += try await Task {
+                let written = try await Task {
                     try await write(change, on: session, authorization: authorization).affectedCount
                 }.value
+                affected = affected.addingWithinRange(written)
                 succeeded += 1
             } catch {
                 var batch = DataSourceBatchOutcome(

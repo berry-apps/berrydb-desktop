@@ -38,8 +38,9 @@ public protocol PasswordChanging: AccountReading {
 
     /// The one statement that sets `password`, or nil when `account` keeps
     /// none or when `passwordRejection` has a reason. `current` is the
-    /// password `method` asks for.
+    /// password `method` asks for. Throws when the task is cancelled while a
+    /// verifier is calculated.
     func passwordStatement(
         for account: AccountInfo, password: String, current: String?, method: PasswordMethod, scope: AccessScope
-    ) -> String?
+    ) throws -> String?
 }

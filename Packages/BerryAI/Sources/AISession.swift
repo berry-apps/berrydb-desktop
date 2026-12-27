@@ -134,6 +134,8 @@ public struct AITurn: Identifiable, Sendable, Equatable {
     /// The turn was stopped before its answer was complete, so `text` holds
     /// only what had arrived by then, possibly nothing.
     public var isStopped: Bool
+    /// The message of a turn that ran on this Mac, which no cloud turn gets.
+    public let isOnDevice: Bool
 
     /// Completed prior rounds of this turn's own narration plus which
  /// tool(s) ran during that round (Task 13 round boundaries,
@@ -193,7 +195,7 @@ public struct AITurn: Identifiable, Sendable, Equatable {
         id: UUID = UUID(), role: Role, text: String, plan: String = "",
         workSteps: [AIWorkStep] = [], hadToolCall: Bool = false, workDuration: TimeInterval? = nil,
         workStartedAt: Date? = nil, artifactRefs: [ArtifactRef] = [], messageID: UUID? = nil,
-        isStopped: Bool = false
+        isStopped: Bool = false, isOnDevice: Bool = false
     ) {
         self.id = id
         self.role = role
@@ -206,6 +208,7 @@ public struct AITurn: Identifiable, Sendable, Equatable {
         )
         self.artifactRefs = artifactRefs
         self.isStopped = isStopped
+        self.isOnDevice = isOnDevice
     }
 }
 
@@ -276,6 +279,9 @@ public enum AISkillRankPolicy {
 @Observable
 public final class AISession {
     public private(set) var transcript: [AITurn] = []
+    /// Whether a turn of this conversation ran on this Mac. Kept, so that the
+    /// panel does not go through the transcript for each piece of an answer.
+    public private(set) var holdsOnDeviceMessages = false
     /// Changes each time a different conversation replaces the transcript:
     /// a saved thread opened, a new chat started, or a transcript carried
     /// into a rebuilt session. The panel's scroll view keeps its offset
@@ -949,7 +955,8 @@ public final class AISession {
             dropNetworkRetry()
             lastLocalProvider = provider
         }
-        transcript.append(AITurn(role: .user, text: keptAs))
+        transcript.append(AITurn(role: .user, text: keptAs, isOnDevice: provider != nil))
+        if provider != nil { holdsOnDeviceMessages = true }
         let (index, id) = beginTurn(stoppedAs: provider == nil ? .cloud(keptAs) : .onDevice(keptAs))
         standaloneTitle = (id, title)
         return StandaloneQuestion(text: text, keptAs: keptAs, assistantIndex: index, assistantTurnID: id, provider: provider)
@@ -1019,6 +1026,7 @@ public final class AISession {
             }
         }
         transcript.removeSubrange(turnIndex...)
+        holdsOnDeviceMessages = transcript.contains(where: \.isOnDevice)
         return admitSend(newText)
     }
 
@@ -1545,13 +1553,14 @@ public final class AISession {
             text = run.texts.enumerated()
                 .map { "\($0.offset + 1)) \($0.element)" }
                 .joined(separator: "\n")
-            transcript.append(AITurn(role: .user, text: text))
+            transcript.append(AITurn(role: .user, text: text, isOnDevice: run.runsLocally))
         } else {
             text = run.texts[0]
             if !run.firstWasDisplayed {
-                transcript.append(AITurn(role: .user, text: text))
+                transcript.append(AITurn(role: .user, text: text, isOnDevice: run.runsLocally))
             }
         }
+        if run.runsLocally { holdsOnDeviceMessages = true }
         let localProvider = run.runsLocally ? lastLocalProvider : nil
         let (assistant, assistantTurnID) = beginTurn(stoppedAs: localProvider == nil ? .cloud(text) : .onDevice(text))
         if let localProvider {
@@ -1589,8 +1598,9 @@ public final class AISession {
     /// turns sending a slightly longer unsummarized tail, never stale or
     /// duplicated content.
     ///
-    /// Filters out `toolCalls == "local:interaction"` rows the same way
-    /// `recentReportContext` already does — that marker means control-plane
+    /// Takes only what `AIMessageRecord.isForCloud` lets through, as
+    /// `recentReportContext` does. That leaves out the messages of turns that
+    /// ran on this Mac, and control-plane
     /// content (a clarify_request Q&A, a report draft) that must never
     /// resurface as conversational context for a later, unrelated turn, and
     /// must never be folded into `summarize()` either. Without this, an
@@ -1630,19 +1640,19 @@ public final class AISession {
             .suffix(AIConversationPolicy.recentWindow)
         let recent = recentRecords.map { AIContextMessage(role: $0.role, content: $0.content) }
         let recentIDs = Set(recentRecords.map(\.id))
+        let isSummaryUsable = await mayUseSummary(of: id)
         let storedThread = try? await store.aiThreadAsync(id: id)
-        let previous = storedThread?.summary ?? ""
-        let cursor = storedThread?.summaryThroughSeq
-        // A pre-v18 summary has unknown coverage. Rebuild the prefix once from
-        // source instead of risking duplicated information in an incremental
-        // fold — the one remaining unbounded fetch, and only ever hit once per
-        // thread (every fold after the first sets a cursor).
+        let cursor = isSummaryUsable ? storedThread?.summaryThroughSeq : nil
+        // A pre-v18 summary has unknown coverage, so it is not sent either.
+        let previous = cursor == nil ? "" : storedThread?.summary ?? ""
+        // Without a cursor the prefix is rebuilt from the messages. That is
+        // the one unbounded fetch, and the fold after it sets a cursor.
         let sinceCursor: [AIMessageRecord]
         if let cursor {
             sinceCursor = (try? await store.activeAIMessagesAsync(threadID: id, sinceSeq: cursor)) ?? []
         } else {
             sinceCursor = ((try? await store.activeAIMessagesAsync(threadID: id)) ?? [])
-                .filter { $0.toolCalls != "local:interaction" }
+                .filter(\.isForCloud)
         }
         let delta = sinceCursor.filter { !recentIDs.contains($0.id) }
         let older = Self.missing(waiting, from: recentRecords + delta)
@@ -1653,7 +1663,7 @@ public final class AISession {
         let fold = delta.last.map { last in
             PendingSummaryFold(
                 threadID: threadID,
-                previous: cursor == nil ? "" : previous,
+                previous: previous,
                 delta: delta.map { AIContextMessage(role: $0.role, content: $0.content) },
                 newCursor: last.seq
             )
@@ -1681,10 +1691,28 @@ public final class AISession {
         )
     }
 
+    /// The conversations whose summary was made anew in this run of the app.
+    private static var rebuiltSummaries: Set<UUID> = []
+
+    /// Nothing in a stored summary tells which messages it was made from. In
+    /// a conversation with messages of this Mac it is therefore made anew,
+    /// from those for the cloud, before the first use in a run of the app.
+    /// False when the stored one could not be dropped.
+    private func mayUseSummary(of threadID: UUID) async -> Bool {
+        guard holdsOnDeviceMessages, !Self.rebuiltSummaries.contains(threadID) else { return true }
+        do {
+            try await store.dropAISummaryAsync(threadID: threadID)
+        } catch {
+            return false
+        }
+        Self.rebuiltSummaries.insert(threadID)
+        return true
+    }
+
     /// The messages the store has not taken yet that belong in the context,
     /// by the rule `activeAIRecentMessagesAsync` applies to stored ones.
     private func waitingContext(threadID: UUID) -> [AIMessageRecord] {
-        saves.waitingMessages(in: threadID).filter { $0.toolCalls != "local:interaction" }
+        saves.waitingMessages(in: threadID).filter(\.isForCloud)
     }
 
     private static func missing(_ waiting: [AIMessageRecord], from others: [AIMessageRecord]) -> [AIMessageRecord] {
@@ -2766,7 +2794,8 @@ public final class AISession {
             queuedMessageRunsLocally.append(true)
             return .queued
         }
-        transcript.append(AITurn(role: .user, text: trimmed))
+        transcript.append(AITurn(role: .user, text: trimmed, isOnDevice: true))
+        holdsOnDeviceMessages = true
         let (assistant, assistantTurnID) = beginTurn(stoppedAs: .onDevice(trimmed))
         return .run(text: trimmed, assistantIndex: assistant, assistantTurnID: assistantTurnID, provider: provider)
     }
@@ -2899,6 +2928,7 @@ public final class AISession {
         threadID = nil
         siblingIDsByMessage = [:]
         transcript = []
+        holdsOnDeviceMessages = false
         subThreads = [:]
         subThreadIDsByParentTurn = [:]
         activeInteraction = nil
@@ -2936,6 +2966,7 @@ public final class AISession {
     private func replaceTranscript(id: String, turns: [AITurn]) {
         threadID = id
         transcript = turns
+        holdsOnDeviceMessages = turns.contains(where: \.isOnDevice)
         refreshSiblingIDs()
         subThreads = [:]
         subThreadIDsByParentTurn = [:]
@@ -3011,7 +3042,9 @@ public final class AISession {
             let text = record.content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             switch record.role {
-            case "user": return AITurn(role: .user, text: text, messageID: record.id)
+            case "user":
+                let isOnDevice = record.toolCalls == AIMessageRecord.onDeviceMarker
+                return AITurn(role: .user, text: text, messageID: record.id, isOnDevice: isOnDevice)
             case "assistant":
  // without this, an artifact's bubble link only ever
                 // lived in the in-memory session — reopening this thread
@@ -3388,7 +3421,7 @@ public final class AISession {
         // edited-away version of the conversation.
         guard attach, let threadID, let id = UUID(uuidString: threadID),
               let all = try? store.activeAIMessages(threadID: id) else { return [] }
-        let reportable = all.filter { $0.toolCalls != "local:interaction" }
+        let reportable = all.filter(\.isForCloud)
             + Self.missing(waitingContext(threadID: id), from: all)
         let cutoff = max(0, reportable.count - AIConversationPolicy.recentWindow)
         return Array(reportable[cutoff...].map {
@@ -4074,6 +4107,10 @@ public final class AISession {
     /// account's email with a mailed code.
     public nonisolated static let signInRequiredCode = "signin_required"
 
+    /// What `describe` gives for a `StreamLimitError`, for the UI to
+    /// translate.
+    public nonisolated static let streamLimitCode = "stream_limit"
+
     /// What `describe` gives a 5xx response with no message a person can
     /// read, such as a reverse proxy's error page, followed by the status.
     /// A code rather than a sentence, because BerryAI has no translations:
@@ -4101,6 +4138,7 @@ public final class AISession {
     }
 
     static func describe(_ error: Error) -> String {
+        if error is StreamLimitError { return streamLimitCode }
         if let transport = error as? AITransportError {
             switch transport {
             case let .badResponse(code, message):

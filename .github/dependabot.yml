@@ -1,9 +1,10 @@
 # Weekly version updates for the Swift packages in Package.resolved, the
 # actions the workflows pin by commit SHA and the Python packages the release
-# upload locks in deploy/requirements.txt, each ecosystem grouped into one pull
-# request. The groups apply to version updates only, and the cooldown below
-# does not apply to security updates ("The cooldown option is only available
-# for version updates, not security updates",
+# upload locks in deploy/requirements.txt, and monthly ones for the tools that
+# build the website's files, each entry grouped into one pull request. The
+# groups apply to version updates only, and the cooldown below does not apply
+# to security updates ("The cooldown option is only available for version
+# updates, not security updates",
 # https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference).
 #
 # A version update can bring in a transitive package that deploy/upstreams.json
@@ -29,8 +30,12 @@ updates:
         patterns:
           - "*"
 
+  # "/" covers .github/workflows only; the actions this repository keeps for
+  # itself are named beside it.
   - package-ecosystem: github-actions
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/*"
     schedule:
       interval: weekly
     cooldown:
@@ -59,3 +64,56 @@ updates:
         applies-to: version-updates
         patterns:
           - "*"
+
+  # The website's build tools. The committed stylesheet must rebuild byte for
+  # byte, so webapp-assets.yml can fail an update until
+  # `npm ci && node build-assets.mjs` has run in webapp/deploy on its branch
+  # and the result is committed. Major versions are moved by hand: Tailwind
+  # CSS 4 has its PostCSS plugin in another package and no longer finds the
+  # configuration file by itself
+  # (https://tailwindcss.com/docs/upgrade-guide). GSAP is moved by hand too:
+  # build-assets.mjs names the licence read for the pinned release, and a new
+  # one needs its licence read first.
+  - package-ecosystem: npm
+    directory: "/webapp/deploy"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "gsap"
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      website-packages:
+        applies-to: version-updates
+        patterns:
+          - "*"
+
+  # webapp/deploy/requirements-fonts.txt, the tools build-fonts.py makes the
+  # font subsets with. third-party-assets.tsv names their version, so an
+  # update of fontTools fails in webapp-assets.yml until build-fonts.py has run
+  # with it and the result is committed.
+  - package-ecosystem: pip
+    directory: "/webapp/deploy"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      font-tools:
+        applies-to: version-updates
+        patterns:
+          - "*"
+
+# The images of the test servers in Tests/docker are not listed. Most services
+# stay on the release line the drivers are tested on (Tests/docker/compose.yml
+# says which), ubuntu:14.04 is old on purpose, and no workflow starts these
+# servers, so a passing pull request would show nothing.

@@ -250,6 +250,7 @@ struct SessionOutlineView: NSViewRepresentable {
         view.dataSource = context.coordinator
         view.delegate = context.coordinator
         view.copiedText = { [weak coordinator = context.coordinator] rows in coordinator?.text(ofRows: rows) }
+        view.isFormulaProtected = true
         let menu = NSMenu()
         menu.delegate = context.coordinator
         menu.autoenablesItems = false
@@ -364,9 +365,15 @@ struct SessionOutlineView: NSViewRepresentable {
 
         private func entry(atRow row: Int) -> SessionEntry? { item(atRow: row)?.entry }
 
+        /// One line for each row, for a spreadsheet. Other users of the server
+        /// choose what is in the cells: each stays one cell, and none runs as
+        /// a formula.
         func text(ofRows rows: IndexSet) -> String? {
             let lines = rows.compactMap(item(atRow:)).map { item in
-                shown.content.columns.map { Self.text(of: item, $0) }.joined(separator: "\t")
+                shown.content.columns.map { column in
+                    let words = Self.text(of: item, column).split(whereSeparator: \.isWhitespace)
+                    return CSVFormulaProtection.protect(words.joined(separator: " "))
+                }.joined(separator: "\t")
             }
             return lines.isEmpty ? nil : lines.joined(separator: "\n")
         }

@@ -486,6 +486,7 @@ struct PostgresDumpBuilder {
         let each: [(isNeeded: Bool, sql: String)] = [
             (true, "SELECT pg_catalog.set_config('search_path', \(dialect.stringLiteral(path)), false)"),
             (hasRoutines, "SET check_function_bodies = off"),
+            (catalog.standardStrings != "on", "SET standard_conforming_strings = \(catalog.standardStrings)"),
             (!catalog.dateStyle.hasPrefix("ISO"), "SET datestyle = \(dialect.stringLiteral(catalog.dateStyle))"),
             (catalog.intervalStyle != "postgres", "SET intervalstyle = \(dialect.stringLiteral(catalog.intervalStyle))"),
         ]
@@ -497,7 +498,7 @@ struct PostgresDumpBuilder {
     /// ROLLBACK of the transaction the restore ran in: a setting of our own
     /// is then empty, and so would the search path be.
     static let settings: SchemaDump.SessionSettings = {
-        let changed = ["search_path", "check_function_bodies", "datestyle", "intervalstyle"]
+        let changed = ["search_path", "check_function_bodies", "standard_conforming_strings", "datestyle", "intervalstyle"]
         return .init(
             saving: setAll(changed.map { ("berrydb.\($0)", $0) }),
             puttingBack: [

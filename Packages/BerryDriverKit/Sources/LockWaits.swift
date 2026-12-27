@@ -135,7 +135,7 @@ extension DialectActivityProvider {
         }
         return LockWait(
             waiter: ServerSessionID(text: waiter), blocker: blocker, object: row.text("object"),
-            lock: row.text("lock") ?? "", age: row.number("wait_seconds").map { .seconds(max(0, $0)) },
+            lock: row.text("lock") ?? "", age: row.number("wait_seconds").flatMap { Duration(serverSeconds: max(0, $0)) },
             isQueued: row.number("queued") == 1
         )
     }

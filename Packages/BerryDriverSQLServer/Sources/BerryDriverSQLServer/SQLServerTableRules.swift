@@ -7,15 +7,22 @@ extension SQLServerIntrospector: TableRulesReading {
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration).
     public func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
         guard let found = try await catalog(of: refs) else { return [:] }
+        return Self.rules(of: refs, in: found)
+    }
+
+    /// The first row counts where the server sends an object twice.
+    static func rules(of refs: [TableRef], in found: SQLServerCatalog) -> [TableRef: TableRules] {
         let ids = Dictionary(
             found.objects.map { (TableRef(database: $0.schema, name: $0.name), $0) }, uniquingKeysWith: { first, _ in first }
         )
-        var rules = Dictionary(uniqueKeysWithValues: found.objects.map { object in
-            (object.id, TableRules(
-                viewText: object.isView ? object.definition : nil,
-                unknown: object.isView && object.definition == nil ? ["view_text"] : nil
-            ))
-        })
+        var rules = Dictionary(
+            found.objects.map { object in
+                (object.id, TableRules(
+                    viewText: object.isView ? object.definition : nil,
+                    unknown: object.isView && object.definition == nil ? ["view_text"] : nil
+                ))
+            }, uniquingKeysWith: { first, _ in first }
+        )
         let comments = Dictionary(
             found.properties.compactMap { property -> (String, String)? in
                 guard property.name == "MS_Description", let object = property.object, property.levels.count == 6,

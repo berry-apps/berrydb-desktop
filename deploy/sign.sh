@@ -82,14 +82,27 @@ sign_app() {
   done < <(find "$app/Contents/Frameworks" -path '*/Sparkle.framework' -prune -o -type f -print 2>/dev/null)
 
   # 2. Executables in Contents/Helpers other than berrydb-mcp, which is
-  #    signed with its own entitlements below: psql, pg_restore,
-  #    berrydb-ssh-supervisor and any tool added later. The sandboxed app runs them as child processes, so each
-  #    carries the App Sandbox and the inherit entitlement and nothing else
-  #    (deploy/pg-tool.entitlements).
-  for item in "$app"/Contents/Helpers/*; do
-    [ -f "$item" ] || continue
-    [ "$(basename "$item")" = berrydb-mcp ] && continue
-    "${sign[@]}" --entitlements deploy/pg-tool.entitlements "$item" || return 1
+  #    signed with its own entitlements below. The sandboxed app runs them as
+  #    child processes, so each carries the App Sandbox and the inherit
+  #    entitlement and nothing else (deploy/pg-tool.entitlements). A file that
+  #    is not on this list stops the signing, so nothing gets the release
+  #    identity by lying in the folder. scripts/check-bundle-linkage.sh holds
+  #    the same list and also fails when one is missing; change both together.
+  #    Every name is read before the first signature, so an unknown one
+  #    leaves none of them signed.
+  local helpers
+  helpers="$(ls -A "$app/Contents/Helpers")" || return 1
+  while IFS= read -r item; do
+    case "$item" in
+      berrydb-mcp|berrydb-ssh-supervisor|pg_restore|psql) ;;
+      *)
+        echo "✗ Contents/Helpers/$item is not a program scripts/make_app.sh puts there" >&2
+        return 1 ;;
+    esac
+  done <<<"$helpers"
+  for item in $helpers; do
+    [ "$item" = berrydb-mcp ] && continue
+    "${sign[@]}" --entitlements deploy/pg-tool.entitlements "$app/Contents/Helpers/$item" || return 1
   done
 
   # 3. Sparkle, in the order the "Code Signing" section of its documentation

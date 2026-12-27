@@ -68,6 +68,21 @@ struct RedisTunnelSocketTLSTests {
         await server.stop()
     }
 
+    @Test("A server known by its certificate is the only one there is a root for")
+    func knownServer() throws {
+        let ca = try TestCertificateAuthority()
+        defer { ca.remove() }
+        let root = try TestCertificateAuthority.chain(ca.caPath)
+        let known = try #require(ServerCertificate(chain: root, host: "10.0.0.5")).trusted
+        let config = ConnectionConfig(driver: .redis, name: "redis", host: "10.0.0.5", port: 6379)
+
+        let settings = try #require(try RedisConnection.tlsSettings(for: config.recognised(as: .trusted([known]))))
+
+        #expect(settings.configuration.trustRoots == .certificates([try NIOSSLCertificate(bytes: Array(root[0]), format: .der)]))
+        #expect(settings.configuration.certificateVerification == .noHostnameVerification)
+        #expect(settings.serverName == nil)
+    }
+
     @Test("Through a tunnel without TLS the driver dials the tunnel's port")
     func dialsTunnelPortWithoutTLS() {
         let config = ConnectionConfig(driver: .redis, name: "redis", host: "cache.example.test", port: 6379, tlsMode: .disable)

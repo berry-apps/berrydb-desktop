@@ -29,4 +29,22 @@ struct DynamoDBRedirectTests {
         }
         #expect(RedirectingStubURLProtocol.requests(to: elsewhere).isEmpty)
     }
+
+    @Test("An answer above the limit fails the request with a reason")
+    func answerTooLong() async throws {
+        let server = try LoopbackHTTPStub { _ in .answer(String(repeating: " ", count: 1001)) }
+        defer { server.stop() }
+        let urlSession = URLSession(configuration: .ephemeral)
+        defer { urlSession.invalidateAndCancel() }
+        let config = ConnectionConfig(
+            driver: .dynamodb, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable,
+            awsAccessKeyID: "fakeAccessKeyId", awsSecretAccessKey: "fakeSecretAccessKey", awsRegion: "us-east-1"
+        )
+        let session = HTTPDriverSession(session: urlSession, answerLimit: 1000)
+        let client = try DynamoDBHTTPClient(config: config, session: session)
+
+        let error = await #expect(throws: DriverError.self) { try await client.listTables() }
+
+        #expect(error?.errorDescription?.contains("256") == true, "\(String(describing: error))")
+    }
 }

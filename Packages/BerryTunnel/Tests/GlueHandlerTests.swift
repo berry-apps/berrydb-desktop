@@ -160,7 +160,7 @@ struct GlueHandlerTests {
     /// remote side's end of input arrives; the client's end of input has to
     /// reach the remote peer before it replies at all. NIO turns an output
     /// close after the end of input into a full close, which drops queued
-    /// writes (`BaseStreamSocketChannel.close0` in swift-nio 2.101.3).
+    /// writes (`BaseStreamSocketChannel.close0` in swift-nio 2.106.1).
     /// Closing the local side that way, the client read 5453356 to 7643768
     /// of the 8388608 bytes in three runs. The `EmbeddedChannel` tests in
     /// `GlueHandlerHalfCloseTests` pin the same order down without timing.
@@ -229,13 +229,13 @@ struct GlueHandlerTests {
     /// end of input that reaches the local glue before that, with no bytes
     /// before it, still reaches the target once the socket is connected.
     /// NIO shuts a socket down for writing at once when no write is queued
-    /// (`BaseStreamSocketChannel.close0` in swift-nio 2.101.3), which on a
+    /// (`BaseStreamSocketChannel.close0` in swift-nio 2.106.1), which on a
     /// socket still connecting sends nothing.
     ///
     /// The local side reads nothing until the forwarded channel is active,
     /// and on Darwin NIO sees a socket's end of input only in a read
     /// (`isEarlyEOFDeliveryWorkingOnThisOS` is false in SelectorGeneric.swift
-    /// at 2.101.3), so a client's FIN cannot reach the glue that early here.
+    /// at 2.106.1), so a client's FIN cannot reach the glue that early here.
     /// Where early EOF delivery works, `BaseSocketChannel.readEOF0` reads up
     /// to the end of input whether a read is pending or not. The test fires
     /// the event on the accepted channel the way that path delivers it.

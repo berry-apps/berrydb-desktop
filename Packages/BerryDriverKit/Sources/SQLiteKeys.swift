@@ -88,12 +88,13 @@ package struct SQLiteKeys: Sendable {
     private struct Parent {
         let name: String
         var columns: [[UInt8]: String] = [:]
+        /// By the position in the key, from 0 as `foreign_key_list` counts.
         var primaryKey: [Int: String] = [:]
 
         /// A column the parent does not have keeps the name it was given:
         /// SQLite accepts such a key and refuses the first write under it.
         func column(writtenAs written: String?, at position: Int) -> String? {
-            guard let written else { return primaryKey[position + 1] }
+            guard let written else { return primaryKey[position] }
             return columns[SQLiteKeys.folded(written)] ?? written
         }
     }
@@ -121,7 +122,7 @@ package struct SQLiteKeys: Sendable {
             var parent = parents[Self.folded(table)] ?? Parent(name: table)
             if let column = row.text(1) {
                 parent.columns[Self.folded(column)] = column
-                if let position = row.integer(2), position > 0 { parent.primaryKey[Int(position)] = column }
+                if let position = row.integer(2), position > 0 { parent.primaryKey[Int(position) - 1] = column }
             }
             parents[Self.folded(table)] = parent
         }

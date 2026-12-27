@@ -25,7 +25,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             WHERE datallowconn AND has_database_privilege(oid, 'CONNECT')
             ORDER BY datname
             """
-        )
+        ).requiring(columns: 2)
         return rows.compactMap { row in
             guard case .text(let name) = row[0] else { return nil }
             return DatabaseInfo(name: name, isSystem: row[1] == .bool(true))
@@ -45,7 +45,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             WHERE c.relkind IN ('r', 'v', 'm', 'p') \(filter)
             ORDER BY n.nspname, c.relkind, c.relname
             """
-        )
+        ).requiring(columns: 3)
         var result: [SchemaObject] = relRows.compactMap { row in
             guard case .text(let schema) = row[0],
                   case .text(let name) = row[1],
@@ -65,18 +65,12 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             WHERE p.prokind IN ('f', 'p') \(filter)
             ORDER BY n.nspname, p.proname, p.oid
             """
-        )
+        ).requiring(columns: 4)
         result += routineRows.compactMap { row in
             guard case .text(let schema) = row[0],
                   case .text(let name) = row[1],
                   case .text(let kind) = row[2] else { return nil }
-            let args: String
-            if row.count > 3, case .text(let a) = row[3] {
-                args = a
-            } else {
-                args = ""
-            }
-            let fullName = "\(name)(\(args))"
+            let fullName = "\(name)(\(row.text(3) ?? ""))"
             return SchemaObject(kind: kind == "p" ? .procedure : .function, name: fullName, database: schema)
         }
 
@@ -90,7 +84,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             WHERE NOT t.tgisinternal \(filter)
             ORDER BY n.nspname, t.tgname
             """
-        )
+        ).requiring(columns: 2)
         result += triggerRows.compactMap { row in
             guard case .text(let schema) = row[0], case .text(let name) = row[1] else { return nil }
             return SchemaObject(kind: .trigger, name: name, database: schema)
@@ -151,7 +145,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             """
         )
         var limits = RowLimits()
-        limits.filteredTables = Set(rows.compactMap { row in row.integer(0).map { tables[Int($0)] } })
+        limits.filteredTables = Set(rows.compactMap { $0.item(0, of: tables) })
         let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
         limits.tablesBelow = try await tablesBelow(name)
         if limits.tablesBelow != .none { limits.keysBelow = try await keysBelow(name) }
@@ -194,7 +188,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
               AND (con.confdeltype NOT IN ('a', 'r') OR con.confupdtype NOT IN ('a', 'r'))
             ORDER BY con.oid
             """
-        )
+        ).requiring(columns: 4)
         return try rows.compactMap { row in
             guard let schema = row.text(0), let source = row.text(1), let columns = try Self.names(row[2]) else { return nil }
             return RowLimits.KeyBelow(
@@ -221,7 +215,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
                    ))::text END
             FROM held h JOIN pg_type t ON t.oid = h.type WHERE t.typtype <> 'd'
             """
-        )
+        ).requiring(columns: 3)
         var types: [String: ColumnValueType] = [:]
         for row in rows {
             guard case .text(let column) = row[0], case .text(var type) = row[1] else { continue }
@@ -269,7 +263,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
               AND a.attnum > 0 AND NOT a.attisdropped
             ORDER BY a.attnum
             """
-        )
+        ).requiring(columns: 5)
         let columns: [ColumnInfo] = columnRows.compactMap { row in
             guard case .text(let name) = row[0], case .text(let type) = row[1] else { return nil }
             let nullable: Bool = if case .bool(let b) = row[2] { b } else { true }
@@ -294,7 +288,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             WHERE i.indrelid = \(qualified)::regclass
             ORDER BY ic.relname
             """
-        )
+        ).requiring(columns: 3)
         let indexes: [IndexInfo] = indexRows.compactMap { row in
             guard case .text(let name) = row[0] else { return nil }
             let unique: Bool = if case .bool(let b) = row[1] { b } else { false }
@@ -316,7 +310,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             JOIN pg_attribute fatt ON fatt.attrelid = c.confrelid AND fatt.attnum = fk.attnum
             WHERE c.contype = 'f' AND c.conrelid = \(qualified)::regclass
             """
-        )
+        ).requiring(columns: 6)
         let foreignKeys: [ForeignKeyInfo] = fkRows.compactMap { row in
             guard case .text(let column) = row[0],
                   case .text(let refSchema) = row[1],
@@ -387,7 +381,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
                 obj_description(\(qualified)::regclass, 'pg_class'),
                 (SELECT CASE WHEN bool_or(p.kind = 'p') THEN count(*) FILTER (WHERE p.kind <> 'p') END FROM parts p)
             """
-        )
+        ).requiring(columns: 4)
         guard let row = rows.first else {
             return TableStats(estimatedRowCount: nil, sizeBytes: nil, engine: nil, comment: nil)
         }
@@ -521,7 +515,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             WHERE c.relkind IN ('r', 'p', 'v', 'm') AND NOT c.relispartition AND \(scopeFilter(scope))
             ORDER BY n.nspname, c.relname
             """
-        )
+        ).requiring(columns: 4)
         return rows.compactMap { row in
             guard case .text(let schema) = row[0],
                   case .text(let name) = row[1],
@@ -558,7 +552,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             WHERE con.contype = 'f' AND con.conparentid = 0 AND \(scopeFilter(scope, namespace: "sn.nspname"))
             ORDER BY sn.nspname, sc.relname, con.conname, ck.ord
             """
-        )
+        ).requiring(columns: 7)
         return rows.compactMap { row in
             guard case .text(let sourceSchema) = row[0],
                   case .text(let sourceTable) = row[1],
@@ -702,7 +696,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             WHERE con.contype = 'f' AND \(condition)
             ORDER BY sn.nspname, sc.relname, con.conname
             """
-        )
+        ).requiring(columns: 15)
         return try rows.compactMap { row in
             guard let schema = row.text(0), let table = row.text(1),
                   let parentSchema = row.text(2), let parent = row.text(3),
@@ -782,7 +776,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE (n.nspname, c.relname) IN (\(pairs.joined(separator: ", ")))
             """
-        )
+        ).requiring(columns: 3)
         var oidByRef: [TableRef: Int64] = [:]
         for row in oidRows {
             guard case .text(let schema) = row[0], case .text(let name) = row[1], case .int(let oid) = row[2] else {
@@ -808,7 +802,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             WHERE a.attrelid = ANY(\(oidList)) AND a.attnum > 0 AND NOT a.attisdropped
             ORDER BY a.attrelid, a.attnum
             """
-        )
+        ).requiring(columns: 6)
         var columnsByOID: [Int64: [ColumnInfo]] = [:]
         for row in columnRows {
             guard case .int(let oid) = row[0], case .text(let name) = row[1], case .text(let type) = row[2] else {
@@ -837,7 +831,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             WHERE i.indrelid = ANY(\(oidList))
             ORDER BY i.indrelid, ic.relname
             """
-        )
+        ).requiring(columns: 5)
         var indexesByOID: [Int64: [IndexInfo]] = [:]
         var uniqueKeysByOID: [Int64: [UniqueKey]] = [:]
         for row in indexRows {

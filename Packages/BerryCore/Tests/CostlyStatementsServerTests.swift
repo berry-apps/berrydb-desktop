@@ -105,8 +105,10 @@ private struct StatementScene {
 
     // MARK: Reading
 
+    /// The whole record: after the other suites it has thousands of statements,
+    /// and a short one such as a COMMIT is near its end.
     func listing(_ order: StatementOrder = .total) async throws -> StatementListing {
-        guard case .listing(let listing) = try await reader.read(order: order, limit: 5_000, on: session) else {
+        guard case .listing(let listing) = try await reader.read(order: order, limit: 40_000, on: session) else {
             throw ConformanceFailure("the server has no list")
         }
         return listing

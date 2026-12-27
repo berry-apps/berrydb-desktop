@@ -105,6 +105,22 @@ struct ActivityProviderTests {
         }
     }
 
+    // MARK: Ages
+
+    @Test(arguments: [BerryValue.text("nan"), .double(.infinity), .decimal("1e300")])
+    func anAgeThatIsNoTimeIsLeftOut(age: BerryValue) async throws {
+        let dialect = PostgresDialect()
+        let script = ScriptedActivity()
+        await script.answer(dialect.processListSQL(), columns: ["pid", "phase", "seconds", "transaction_seconds"], [[.int(41), .text("active"), age, age]])
+        let waits = try #require(dialect.activity?.lockWaits.first?.statements.first)
+        await script.answer(waits, columns: ["waiter", "blocker", "lock", "wait_seconds"], [[.int(41), .int(42), .text("x"), age]])
+
+        let session = try #require(try await Self.snapshot(dialect, script).sessions.first)
+        #expect(session.key.id.text == "41" && session.statementAge == nil && session.transactionAge == nil)
+        let wait = try #require(await DialectActivityProvider(dialect: dialect).lockWaits(script).waits.first)
+        #expect(wait.waiter.text == "41" && wait.age == nil)
+    }
+
     // MARK: Progress
 
     /// PostgreSQL 13 has no `pg_stat_progress_copy`, so the statement that

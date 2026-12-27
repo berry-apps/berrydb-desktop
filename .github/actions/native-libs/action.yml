@@ -1,0 +1,33 @@
+name: "Native libraries"
+description: "OpenSSL, FreeTDS, LZ4 and Zstd from the sources pinned in deploy/, for jobs that ship nothing"
+
+# Builds the libraries the release embeds, or restores them from the cache,
+# and sets BERRYDB_NATIVE_LIBS for the steps after it. A build takes about
+# three minutes on macos-15. The key names every pinned version and SHA-256,
+# the patch of FreeTDS and the build script, so a changed one builds again. The
+# script compares a restored library with the digest its build wrote and builds
+# again when one differs.
+#
+# release.yml's build job and app-store.yml do not use this action: what they
+# sign is built in the same run and never restored from a cache.
+runs:
+  using: composite
+  steps:
+    - name: "Read the pins"
+      id: pins
+      shell: bash
+      run: |
+        key="$(scripts/build-native-libs.sh --key)"
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+
+    - name: "Cache the libraries"
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .build-native-libs
+        key: native-libs-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.key }}
+
+    - name: "Build the libraries"
+      shell: bash
+      run: |
+        prefix="$(scripts/build-native-libs.sh --ensure)"
+        echo "BERRYDB_NATIVE_LIBS=$prefix" >> "$GITHUB_ENV"

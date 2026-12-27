@@ -331,6 +331,15 @@ struct SchemaComparisonTests {
         }
     }
 
+    @Test(arguments: [("o'\u{301}x", "\"o''\u{301}x\""), ("o\"\u{301}x", "\"o\"\"\u{301}x\"")])
+    func theOwnSchemaIsFoundWhenItsNameHasAQuoteAndACombiningMark(schema: String, written: String) throws {
+        func side(_ schema: String, _ written: String) -> [SchemaSnapshot.Object] {
+            [Compared.table("t", in: schema, [Compared.column("x", "bigint", default: "nextval('\(written).t_id_seq'::regclass)")])]
+        }
+        let result = try comparePair(.postgres, [schema, "staging"], side(schema, written), side("staging", "staging"))
+        #expect(result.differences == 0)
+    }
+
     @Test func aForeignKeyIntoTheOtherSchemaIsDifferent() throws {
         func side(_ schema: String, to other: String) -> [SchemaSnapshot.Object] {
             let key = TableRules.ForeignKey(ForeignKeyConstraint(

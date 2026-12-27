@@ -53,6 +53,22 @@ struct SQLiteConformanceTests {
         await conn.close()
     }
 
+    /// SQLite reads a statement up to the first null character, which here
+    /// would leave out the WHERE.
+    @Test func aStatementWithANullCharacterIsRefused() async throws {
+        let (conn, _) = try makeTempConnection()
+        _ = try await drain(conn.execute("CREATE TABLE t (id INTEGER, v INTEGER)"))
+        _ = try await drain(conn.execute("INSERT INTO t VALUES (1, 0), (2, 0)"))
+        let update = "UPDATE t SET v = 1\u{0} WHERE id = 1"
+        await #expect(throws: DriverError.self) { _ = try await drain(conn.execute(update)) }
+        await #expect(throws: DriverError.self) { _ = try await conn.queryAll("SELECT 1\u{0}") }
+        await #expect(throws: DriverError.self) {
+            _ = try await drain(conn.executeReadOnly("SELECT v FROM t\u{0} WHERE id = 1", timeout: .seconds(60)))
+        }
+        #expect(try await drain(conn.execute("SELECT sum(v) FROM t")).rows == [[.int(0)]])
+        await conn.close()
+    }
+
     // MARK: Streams in batches, receives every row
 
     @Test func streamsLargeResultInBatches() async throws {
@@ -87,6 +103,33 @@ struct SQLiteConformanceTests {
         #expect(sawColumns)
         #expect(rowTotal == total)
         #expect(batchCount >= total / SQLiteConnection.batchSize)
+        await conn.close()
+    }
+
+    /// Eight rows of 600,000 bytes come in batches of two.
+    @Test func largeRowsComeInSmallBatches() async throws {
+        let (conn, _) = try makeTempConnection()
+        let rows = "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM seq WHERE x < 8) SELECT zeroblob(600000) FROM seq"
+        var batches: [Int] = []
+        for try await event in conn.execute(rows) {
+            if case .rows(let batch) = event { batches.append(batch.count) }
+        }
+        #expect(batches == [2, 2, 2, 2])
+        await conn.close()
+    }
+
+    /// A value, one that a function makes, and a row of values that each fit.
+    /// The function is `hex`: `printf` gives a short result instead of an
+    /// error in the SQLite of macOS 15.
+    @Test func aLimitedConnectionRefusesLargeValues() async throws {
+        let (conn, _) = try makeTempConnection()
+        _ = try await drain(conn.execute("SELECT zeroblob(3000)"))
+        await conn.limitValues(toBytes: 2_000)
+        _ = try await drain(conn.execute("SELECT zeroblob(1500), 1"))
+        for sql in ["SELECT zeroblob(3000)", "SELECT hex(zeroblob(1500))", "SELECT zeroblob(1500), zeroblob(1500)"] {
+            let error = await #expect(throws: DriverError.self) { _ = try await drain(conn.execute(sql)) }
+            #expect(error?.localizedDescription.contains("too big") == true, "\(sql): \(String(describing: error))")
+        }
         await conn.close()
     }
 

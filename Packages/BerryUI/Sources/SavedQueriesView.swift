@@ -7,6 +7,8 @@ import SwiftUI
 struct SavedQueriesView: View {
     /// Snapshot loaded when the sheet opens; refreshed after each mutation.
     @State private var queries: [SavedQuery]
+    /// The connection the list is shown for.
+    let connectionID: UUID?
     let currentSQL: String?
  /// Opens the saved query as a linked tab — like opening a file.
     let onOpen: (SavedQuery) -> Void
@@ -25,6 +27,7 @@ struct SavedQueriesView: View {
 
     init(
         queries: [SavedQuery],
+        connectionID: UUID?,
         currentSQL: String?,
         onOpen: @escaping (SavedQuery) -> Void,
         onSave: @escaping (_ name: String, _ sql: String, _ folder: String?, _ global: Bool) -> Void,
@@ -34,6 +37,7 @@ struct SavedQueriesView: View {
         onClose: @escaping () -> Void
     ) {
         _queries = State(initialValue: queries)
+        self.connectionID = connectionID
         self.currentSQL = currentSQL
         self.onOpen = onOpen
         self.onSave = onSave
@@ -114,11 +118,13 @@ struct SavedQueriesView: View {
     }
 
     private func row(_ query: SavedQuery) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: query.profileID == nil ? "globe" : "cylinder.split.1x2")
+        let isOfThisConnection = query.profileID != nil && query.profileID == connectionID
+        let isOfDeletedConnection = query.profileID != nil && !isOfThisConnection
+        return HStack(alignment: .top, spacing: 10) {
+            Image(systemName: isOfThisConnection ? "cylinder.split.1x2" : "globe")
                 .foregroundStyle(.secondary)
                 .padding(.top, 3)
-                .accessibilityLabel(query.profileID == nil ? L("Every connection") : L("This connection"))
+                .accessibilityLabel(isOfThisConnection ? L("This connection") : L("Every connection"))
             VStack(alignment: .leading, spacing: 3) {
                 if renamingID == query.id {
                     TextField(L("Name"), text: $renameDraft)
@@ -132,6 +138,9 @@ struct SavedQueriesView: View {
                         }
                 } else {
                     Text(query.name).fontWeight(.medium)
+                }
+                if isOfDeletedConnection {
+                    Text(L("From a deleted connection")).font(.caption).foregroundStyle(.secondary)
                 }
                 Text(query.sql)
                     .font(.system(.caption, design: .monospaced))

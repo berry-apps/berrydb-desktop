@@ -39,7 +39,7 @@ struct CLIScriptOptionsTests {
         let args = arguments(.psql, CLIScriptOptions(stopOnError: true, singleTransaction: false))
         #expect(args.contains("ON_ERROR_STOP=1"))
         #expect(!args.contains("--single-transaction"))
-        #expect(!args.contains("-c"))
+        #expect(args.suffix(2) == ["-f", "-"])
     }
 
     @Test("psql in a single transaction stops at the first failure even when errors should not stop the import", arguments: [true, false])
@@ -47,7 +47,7 @@ struct CLIScriptOptionsTests {
         let args = arguments(.psql, CLIScriptOptions(stopOnError: stopOnError, singleTransaction: true))
         #expect(args.contains("--single-transaction"))
         #expect(args.contains("ON_ERROR_STOP=1"))
-        #expect(!args.contains("-c"))
+        #expect(args.suffix(2) == ["-f", "-"])
     }
 
     @Test("psql that continues past errors reports the last error's SQLSTATE after the script")
@@ -55,15 +55,48 @@ struct CLIScriptOptionsTests {
         let args = arguments(.psql, CLIScriptOptions(stopOnError: false, singleTransaction: false))
         #expect(!args.contains("ON_ERROR_STOP=1"))
         #expect(!args.contains("--single-transaction"))
-        let script = try #require(args.firstIndex(of: "-f"))
-        let epilogue = try #require(args.firstIndex(of: "-c"))
-        #expect(epilogue > script)
-        #expect(args[epilogue + 1] == "\\echo \(SQLCLIImporter.psqlLastErrorMarker):LAST_ERROR_SQLSTATE")
+        #expect(args.last == "\\echo \(SQLCLIImporter.psqlLastErrorMarker):LAST_ERROR_SQLSTATE")
         let output = try #require(args.firstIndex(of: "-o"))
         #expect(args[output + 1] == "/dev/null")
     }
 
+    /// The commands before and after the script, in the order psql runs them.
+    /// A psql without the restricted mode has to stop at the first one, so a
+    /// run past failures turns that on only afterwards.
+    @Test func psqlReadsTheScriptInRestrictedMode() throws {
+        func commands(_ options: CLIScriptOptions) throws -> [String] {
+            let args = arguments(.psql, options)
+            let key = try #require(SQLCLIImporter.scriptKey(in: args))
+            #expect(key.count == 32 && key.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) })
+            let taken = args.indices.filter { args[$0] == "-c" || args[$0] == "-f" }
+            return taken.map { args[$0 + 1].replacing(key, with: "KEY") }
+        }
+        #expect(try commands(CLIScriptOptions(stopOnError: true)) == ["\\restrict KEY", "-"])
+        let past = CLIScriptOptions(stopOnError: false)
+        #expect(try commands(past).dropLast() == [
+            "\\restrict KEY", "\\unrestrict KEY", "\\set ON_ERROR_STOP 0", "\\restrict KEY", "-", "\\unrestrict KEY",
+        ])
+        #expect(arguments(.psql, past).contains("ON_ERROR_STOP=on"))
+        #expect(SQLCLIImporter.scriptKey(in: arguments(.psql, past)) != SQLCLIImporter.scriptKey(in: arguments(.psql, past)))
+    }
+
+    /// What psql 12.22 printed, and a script whose statement fails.
+    @Test func aPsqlWithoutRestrictedModeIsTold() {
+        func isOld(_ status: Int32, _ errors: String) -> Bool {
+            SQLCLIImporter.lacksRestrictedMode(ExternalToolOutput(terminationStatus: status, standardError: Data(errors.utf8)))
+        }
+        #expect(isOld(1, "invalid command \\restrict\n"))
+        #expect(!isOld(3, "invalid command \\restrict\n"))
+        #expect(!isOld(1, "psql: error: connection to server failed\n"))
+    }
+
     // MARK: - mysql and sqlite3
+
+    @Test("mysql and sqlite3 run with their own commands off", arguments: [true, false])
+    func otherClientsRunWithTheirCommandsOff(stopOnError: Bool) {
+        #expect(arguments(.mysql, CLIScriptOptions(stopOnError: stopOnError)).contains("--binary-mode"))
+        #expect(arguments(.sqlite3, CLIScriptOptions(stopOnError: stopOnError)).contains("-safe"))
+    }
 
     @Test("mysql continues past errors only when the import should")
     func mysqlForce() {
@@ -80,8 +113,8 @@ struct CLIScriptOptionsTests {
 
     @Test("sqlite3 stops at the first failed statement when asked to")
     func sqliteBail() {
-        #expect(arguments(.sqlite3, CLIScriptOptions(stopOnError: true)) == ["-bail", "/tmp/target.db"])
-        #expect(arguments(.sqlite3, CLIScriptOptions(stopOnError: false)) == ["/tmp/target.db"])
+        #expect(arguments(.sqlite3, CLIScriptOptions(stopOnError: true)) == ["-bail", "-safe", "/tmp/target.db"])
+        #expect(arguments(.sqlite3, CLIScriptOptions(stopOnError: false)) == ["-safe", "/tmp/target.db"])
     }
 
     @Test(

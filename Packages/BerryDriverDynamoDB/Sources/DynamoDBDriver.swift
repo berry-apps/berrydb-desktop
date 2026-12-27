@@ -39,7 +39,8 @@ public struct DynamoDBDriver: DatabaseDriver {
     public init() {}
 
     public func connect(_ config: ConnectionConfig) async throws -> any DriverConnection {
-        try await DynamoDBConnection(config: config)
+        try config.checkTLSChoice()
+        return try await DynamoDBConnection(config: config)
     }
 }
 

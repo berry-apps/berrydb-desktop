@@ -171,6 +171,8 @@ public final class MCPProjectsSettingsModel: ObservableObject {
     @Published public private(set) var launchesAppInBackground = false
 
     private let store: BerryStore
+    /// Without a key in a model made for a test.
+    var connectionSeals = ConnectionSeals(keys: nil)
     private let keyStore: MCPAccessKeyStore
     private let auditKeyStore: MCPAuditKeyStore
     private let helperLocation: MCPHelperLocation
@@ -198,6 +200,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             privilegeChecker: { try await MCPProjectsSettingsModel.livePrivilegeChecker($0) },
             auditLogURL: auditLogURL, relaySettingsURL: relaySettingsURL
         )
+        connectionSeals = .shared
     }
 
     /// A model whose helper is at `helperURL`, or that has none when it is nil.
@@ -244,11 +247,17 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         reload()
     }
 
+    /// Posted on the main thread once a project was saved or deleted. The
+    /// app listens for the helper only while a project is enabled.
+    public nonisolated static let projectsChanged = Notification.Name("dev.berrydb.mcp-projects-changed")
+
     /// Saves whether a helper that finds the app closed opens it in the
     /// background.
     public func setLaunchesAppInBackground(_ isOn: Bool) {
         do {
-            try MCPRelaySettings(launchAppInBackground: isOn).save(to: relaySettingsURL)
+            var settings = MCPRelaySettings.load(from: relaySettingsURL)
+            settings.launchAppInBackground = isOn
+            try settings.save(to: relaySettingsURL)
             launchesAppInBackground = isOn
         } catch {
             errorMessage = L("BerryDB could not save this setting: \(error.localizedDescription)")
@@ -387,7 +396,15 @@ public final class MCPProjectsSettingsModel: ObservableObject {
     /// profile that is no longer stored, or a store that cannot be read, is
     /// left alone.
     public func checkPrivileges(of profileID: UUID) async {
-        guard let profile = (try? store.allProfiles())?.first(where: { $0.id == profileID }) else { return }
+        guard let stored = (try? store.allProfiles())?.first(where: { $0.id == profileID }) else { return }
+        let profile: ConnectionProfile
+        do {
+            profile = try connectionSeals.verified(stored, in: store)
+        } catch {
+            privilegeChecks[profileID] = nil
+            privilegeStates[profileID] = .failed(error.localizedDescription)
+            return
+        }
         privilegeCheckSerial += 1
         let serial = privilegeCheckSerial
         privilegeChecks[profileID] = PrivilegeCheck(serial: serial, endpoint: Self.endpoint(of: profile))
@@ -604,7 +621,8 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         return try await withOwnConnection(
             open: {
                 try await manager.open(
-                    config, profileID: profileID, isProduction: isProduction, recordHistory: false, role: .privilegeCheck
+                    config, profileID: profileID, isProduction: isProduction, recordHistory: false, role: .privilegeCheck,
+                    isAttended: false
                 )
             },
             close: { await manager.close($0.id) },
@@ -798,6 +816,12 @@ public final class MCPProjectsSettingsModel: ObservableObject {
                 return fail(L("Live reads on \(profile.name) have an expiry that cannot be stored."))
             }
         }
+        // A live read sends the saved password to the address that is sealed
+        // here, and its label decides which consent it takes, so the person
+        // has to have confirmed both.
+        for profile in draft.profileIDs.compactMap({ savedProfiles[$0] }) where draft.access[profile.id]?.liveRead == true {
+            do { try connectionSeals.requireIntact(profile, in: store) } catch { return fail(error.localizedDescription) }
+        }
         let previousKey: SymmetricKey?
         do {
             previousKey = try keyStore.loadForRotation()
@@ -825,6 +849,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         } catch {
             return fail(L("The MCP project could not be saved: \(error.localizedDescription)"))
         }
+        NotificationCenter.default.post(name: Self.projectsChanged, object: self)
         reload()
         return true
     }
@@ -850,6 +875,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         } catch {
             return fail(L("The MCP project could not be deleted: \(error.localizedDescription)"))
         }
+        NotificationCenter.default.post(name: Self.projectsChanged, object: self)
         reload()
         return true
     }

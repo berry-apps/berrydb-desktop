@@ -47,6 +47,38 @@ struct MySQLTunnelSocketTLSTests {
         #expect(outcome.error?.contains("failedToValidateHostname") == true, "\(outcome)")
     }
 
+    /// The certificate is held to by the TLS configuration alone, so each way
+    /// of doing so is tried against a server that shows another one too.
+    @Test("A server known by its certificate is accepted, another one is not", arguments: [true, false])
+    func knownServer(showsAuthority: Bool) async throws {
+        let ca = try TestCertificateAuthority()
+        let other = try TestCertificateAuthority()
+        defer { ca.remove(); other.remove() }
+        let name = "mysql.example.test"
+        let leaf = try ca.issue("server", subjectAltName: "DNS:\(name)")
+        let stranger = try other.issue("server", subjectAltName: "DNS:\(name)")
+        let chain = try TestCertificateAuthority.chain(leaf.certPath) + (showsAuthority ? TestCertificateAuthority.chain(ca.caPath) : [])
+        let known = try #require(ServerCertificate(chain: chain, host: name)).trusted
+        let selfSigned = try #require(ServerCertificate(chain: TestCertificateAuthority.chain(ca.caPath), host: name)).trusted
+
+        #expect(try await completes(leaf, known))
+        #expect(try await !completes(stranger, known))
+        #expect(try await completes(ca.asSelfSignedServer, selfSigned))
+        #expect(try await !completes(other.asSelfSignedServer, selfSigned))
+    }
+
+    private func completes(_ files: (certPath: String, keyPath: String), _ known: TrustedCertificate) async throws -> Bool {
+        let server = try await TLSStubServer(certPath: files.certPath, keyPath: files.keyPath, prelude: .mysql)
+        let config = ConnectionConfig(driver: .mysql, name: "mysql", host: "mysql.example.test", port: 3306, username: "berry")
+            .replacingEndpoint(host: "127.0.0.1", port: server.port, socketPath: server.socketPath)
+            .recognised(as: .trusted([known]))
+        let connecting = Task { _ = try? await MySQLDriverConnection(config: config) }
+        defer { connecting.cancel() }
+        let completed = try await server.nextHandshakeCompleted()
+        await server.stop()
+        return completed
+    }
+
     @Test("A certificate for the profile's host is accepted")
     func profileHostAccepted() async throws {
         #expect(try await connect(subjectAltName: "DNS:mysql.example.test").completed)

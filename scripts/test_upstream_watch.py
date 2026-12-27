@@ -15,6 +15,12 @@ github/global-advisories.json holds the answers of the global GitHub Advisory
 Database (GET /advisories/{ghsa_id}) recorded the same day for every advisory
 the script looks up there; null stands for a 404.
 
+Recorded on 2026-12-26, without a token: github/packages.json, the answers for
+the Package.resolved pins that the configuration does not name, with the tags
+reduced to the compared ones, and github/later.json, what FreeTDS, OpenSSL and
+lz4 had published since. Only the tests that name them use them; for the
+others those packages have no advisories.
+
 Run: python3 scripts/test_upstream_watch.py
 
 The hyphen in the script's file name makes it unimportable by name, so it is
@@ -126,6 +132,12 @@ FORKED_SSH_SOURCES = [
     },
 ]
 
+# What deploy/upstreams.json says of the packages the tests pin from a fork.
+ORIGINAL_PROJECTS = [
+    {"identity": "citadel", "upstream": "https://github.com/orlandos-nl/Citadel"},
+    {"identity": "swift-nio-ssh", "upstream": "https://github.com/apple/swift-nio-ssh"},
+]
+
 
 # GHSA-x3vm-38hw-55wf ("8+") and GHSA-p3rp-vmj9-gv6v ("8.13.6", no fix) cannot
 # be decided from the repository advisory; their reviewed records in the global
@@ -136,10 +148,20 @@ MERMAID_REVIEWED_RECORDS = {"GHSA-x3vm-38hw-55wf", "GHSA-p3rp-vmj9-gv6v"}
 # The same for Mermaid 11.17.2, the release the repository pinned by the end
 # of 2026-12-20: it includes a fix of every Mermaid advisory.
 MERMAID_11_17_2_REVIEW = {gid: pin for gid, pin in DAY_ONE_REVIEW.items() if not pin.startswith("mermaid@")}
+# The versions the acknowledgments of these packages name, with OSV's answer of
+# 2026-12-27 for them, which is empty. They are not read from the repository's
+# Package.resolved: an update of a package then passes, and the acknowledgment
+# it leaves behind has no effect.
+ACKNOWLEDGED_PACKAGES = {"swift-crypto": "4.5.1", "swift-nio": "2.106.1"}
 MERMAID_11_17_2_OSV = ({"package": {"ecosystem": "npm", "name": "mermaid"}, "version": "11.17.2"}, {})
+PACKAGE_OSV = [
+    ({"package": {"ecosystem": "SwiftURL", "name": f"github.com/apple/{identity}"}, "version": version}, {})
+    for identity, version in ACKNOWLEDGED_PACKAGES.items()
+]
+SPARKLE_2_11_1_OSV = ({"package": {"ecosystem": "SwiftURL", "name": "github.com/sparkle-project/Sparkle"}, "version": "2.11.1"}, {})
 
 
-# The libraries the release build takes from Homebrew, with the versions their
+# Libraries the fixture configuration compares with Homebrew, with the versions their
 # pin files hold.
 HOMEBREW_PINS = {"openssl": "4.1.1", "lz4": "1.11.1", "zstd": "1.6.0"}
 
@@ -153,6 +175,29 @@ def openssl_records():
     """The recorded OpenSSL listing and records, read once: every run asks
     for each of the 313 records. Shared, so callers copy before changing."""
     return load_fixture("github/openssl_release-metadata.secjson.json")
+
+
+def published_by_2026_12_26():
+    """FakeOpener overrides that add github/later.json to the older
+    recording."""
+    later = load_fixture("github/later.json")
+    api = "https://api.github.com/repos"
+    overrides = {
+        f"{api}/FreeTDS/freetds/security-advisories?per_page=100":
+            later["freetds_advisories"] + load_fixture("github/FreeTDS_freetds.advisories.json"),
+        f"{api}/FreeTDS/freetds/git/matching-refs/tags/v":
+            load_fixture("github/FreeTDS_freetds.tags.json") + later["freetds_tags"],
+        f"{api}/lz4/lz4/git/matching-refs/tags/v": load_fixture("github/lz4_lz4.tags.json") + later["lz4_tags"],
+        f"{api}/sparkle-project/Sparkle/security-advisories?per_page=100":
+            later["sparkle_advisories"] + load_fixture("github/sparkle-project_Sparkle.advisories.json"),
+        f"{api}/sparkle-project/Sparkle/git/matching-refs/tags":
+            load_fixture("github/sparkle-project_Sparkle.tags.json") + later["sparkle_tags"],
+        f"{api}/openssl/release-metadata/contents/secjson": openssl_records()["listing"] + later["openssl_listing"],
+    }
+    for sha, record in later["openssl_blobs"].items():
+        content = base64.b64encode(json.dumps(record).encode()).decode()
+        overrides[f"{api}/openssl/release-metadata/git/blobs/{sha}"] = {"sha": sha, "encoding": "base64", "content": content}
+    return overrides
 
 
 class FakeResponse:
@@ -181,12 +226,18 @@ class FakeOpener:
     `overrides` maps a full URL to a value or to a callable taking the request;
     a callable may raise to simulate a failure. Requests with no fixture are
     collected in `unexpected` and answered with an error, so a test can tell a
-    wrong URL from a deliberate failure."""
+    wrong URL from a deliberate failure. `packages` names the repositories in
+    github/packages.json whose recorded advisories are answered; the others
+    answer that they have none."""
 
-    def __init__(self, overrides=None, osv_results=None):
+    def __init__(self, overrides=None, osv_results=None, packages=()):
         self.requests = []
         self.unexpected = []
         self.overrides = overrides or {}
+        self.packages = {
+            repo: recorded if repo in packages else {"advisories": []}
+            for repo, recorded in load_fixture("github/packages.json").items()
+        }
         self.osv = {json.dumps(entry["query"], sort_keys=True): entry["result"] for entry in load_fixture("osv/querybatch.json")}
         if osv_results:
             self.osv.update({json.dumps(q, sort_keys=True): r for q, r in osv_results})
@@ -210,6 +261,14 @@ class FakeOpener:
         if parts.netloc == "api.github.com" and path.startswith("/repos/"):
             owner, repo, rest = path[len("/repos/"):].split("/", 2)
             slug = f"{owner}_{repo}"
+            package = self.packages.get(f"{owner}/{repo}")
+            if package is not None:
+                if rest == "security-advisories" and parts.query == "per_page=100":
+                    return FakeResponse(package["advisories"])
+                if rest == "git/matching-refs/tags" and "tags" in package:
+                    return FakeResponse(package["tags"])
+                if rest.startswith("compare/") and rest[len("compare/"):] in package.get("compare", {}):
+                    return FakeResponse(package["compare"][rest[len("compare/"):]])
             if rest == "security-advisories" and parts.query == "per_page=100":
                 return FakeResponse(load_fixture(f"github/{slug}.advisories.json"))
             if rest.startswith("git/matching-refs/tags"):
@@ -253,6 +312,7 @@ class Sandbox:
         self.root = pathlib.Path(tmp)
         self.write("deploy/upstream-watch.json", (FIXTURES / "config.json").read_text(encoding="utf-8"))
         shutil.copy(FIXTURES / "Package.resolved", self.root / "Package.resolved")
+        self.write("deploy/upstreams.json", json.dumps({"swift_packages": ORIGINAL_PROJECTS}))
         self.set_acknowledged([])
         self.write("deploy/freetds-version.txt", "1.6.6\n")
         self.write("deploy/postgresql-version.txt", "# pinned source\n19.0 " + "a" * 64 + "\n")
@@ -294,6 +354,26 @@ class Sandbox:
 
     def set_config(self, config):
         self.write("deploy/upstream-watch.json", json.dumps(config, indent=1))
+
+    def use_the_repositorys_release_pins(self):
+        """Pins Sparkle and the libraries the app embeds as the repository
+        does, and reads as many Homebrew formulas as its configuration."""
+        real = json.loads((REPO_ROOT / "Package.resolved").read_text(encoding="utf-8"))
+        pin = next(p for p in real["pins"] if p["identity"] == "sparkle")
+        resolved = json.loads((self.root / "Package.resolved").read_text(encoding="utf-8"))
+        resolved["pins"] = [pin if p["identity"] == "sparkle" else p for p in resolved["pins"]]
+        self.write("Package.resolved", json.dumps(resolved, indent=2))
+        config = self.config()
+        config["homebrew"] = json.loads((REPO_ROOT / "deploy/upstream-watch.json").read_text(encoding="utf-8"))["homebrew"]
+        self.write("deploy/upstream-watch.json", json.dumps(config))
+        for name in ("freetds", *HOMEBREW_PINS):
+            self.write(f"deploy/{name}-version.txt", (REPO_ROOT / f"deploy/{name}-version.txt").read_text(encoding="utf-8"))
+
+    def pin_version(self, identity, version):
+        """Gives a package of the recorded Package.resolved another version."""
+        resolved = json.loads((self.root / "Package.resolved").read_text(encoding="utf-8"))
+        next(p for p in resolved["pins"] if p["identity"] == identity)["state"]["version"] = version
+        self.write("Package.resolved", json.dumps(resolved, indent=2))
 
     def use_the_repositorys_swift_nio_ssh_pin(self):
         """Pins swift-nio-ssh as the repository's Package.resolved does, and
@@ -571,7 +651,8 @@ class RecordedStateTests(TempCase):
         self.assertEqual(result.opener.unexpected, [])
         self.assertIn("17 items need review", result.summary)
         self.assertIn("deploy/upstream-watch-acknowledged.json", result.summary)
-        self.assertIn("::error title=Upstream watch::", result.stdout)
+        self.assertIn("::error title=Upstream items need review::", result.stdout)
+        self.assertNotIn("::error title=Upstream watch incomplete::", result.stdout)
 
     def test_an_upstream_advisory_against_a_forked_pin_needs_review(self):
         """No range of Apple's advisory can be compared with a fork's
@@ -606,9 +687,10 @@ class RecordedStateTests(TempCase):
     def test_every_checked_in_acknowledgment_covers_a_recorded_item(self):
         """A typo in an id or pin would leave the item needing review and the
         acknowledgment stale; the recorded data shows both. Judged with the
-        Mermaid release and the swift-nio-ssh pin the repository has, which
-        the acknowledgments name."""
+        Mermaid release, the libraries and the package pins the repository
+        has, which the acknowledgments name."""
         self.sandbox.use_the_repositorys_swift_nio_ssh_pin()
+        self.sandbox.use_the_repositorys_release_pins()
         self.sandbox.write(
             "deploy/upstream-watch-acknowledged.json",
             (REPO_ROOT / "deploy/upstream-watch-acknowledged.json").read_text(encoding="utf-8"),
@@ -616,13 +698,27 @@ class RecordedStateTests(TempCase):
         pinned = watch._record_fields(REPO_ROOT, MERMAID_RECORD, ("version",))["version"]
         self.assertEqual(pinned, "11.17.2", "record the new release's comparisons and OSV answer for these tests")
         self.sandbox.set_mermaid(pinned)
-        opener = FakeOpener(osv_results=[MERMAID_11_17_2_OSV])
+        for identity, version in ACKNOWLEDGED_PACKAGES.items():
+            self.sandbox.pin_version(identity, version)
+        opener = FakeOpener(
+            overrides=published_by_2026_12_26(),
+            osv_results=[MERMAID_11_17_2_OSV, SPARKLE_2_11_1_OSV, *PACKAGE_OSV],
+            packages=load_fixture("github/packages.json"),
+        )
         report, items = review_items(self.sandbox, opener)
         self.assertEqual(report.errors, [])
         self.assertEqual(opener.unexpected, [])
-        self.assertEqual([(a.id, a.pin) for a in report.stale], [])
-        acknowledged = {(f.id, f.pin) for f in report.findings if f.status == watch.ACKNOWLEDGED}
-        self.assertEqual(items, {i: p for i, p in MERMAID_11_17_2_REVIEW.items() if (i, p) not in acknowledged})
+        # An entry for an older version of an embedded library has done its
+        # work once the pin moves on. The watch names it for removal, and a
+        # library is updated without editing the list.
+        pinned = {name: (REPO_ROOT / f"deploy/{name}-version.txt").read_text(encoding="utf-8") for name in ("freetds", *HOMEBREW_PINS)}
+
+        def outlived(entry):
+            name, _, version = entry.pin.rpartition("@")
+            judged = watch.parse_version(version)
+            return name in pinned and judged is not None and judged.numbers < watch.parse_version(pinned[name]).numbers
+
+        self.assertEqual([(a.id, a.pin) for a in report.stale if not outlived(a)], [])
         # The recorded data asks for nothing that is not acknowledged.
         self.assertEqual(items, {})
 
@@ -1116,10 +1212,17 @@ class CveRecordTests(TempCase):
         ]
         for versions, expected in cases:
             with self.subTest(versions=versions):
-                self.assertIs(watch.record_affects(openssl_record("CVE-2026-1", versions), "OpenSSL", v), expected)
-        self.assertIs(watch.record_affects(openssl_record("CVE-2026-1", [], default="affected"), "OpenSSL", v), True)
-        self.assertIsNone(watch.record_affects(openssl_record("CVE-2026-1", [], default="unknown"), "OpenSSL", v))
-        self.assertIsNone(watch.record_affects({"containers": {}}, "OpenSSL", v))
+                self.assertIs(watch.record_affects(openssl_record("CVE-2026-1", versions), ["OpenSSL"], v), expected)
+        self.assertIs(watch.record_affects(openssl_record("CVE-2026-1", [], default="affected"), ["OpenSSL"], v), True)
+        self.assertIsNone(watch.record_affects(openssl_record("CVE-2026-1", [], default="unknown"), ["OpenSSL"], v))
+        self.assertIsNone(watch.record_affects({"containers": {}}, ["OpenSSL"], v))
+        # The records of December 2026 call the product "OpenSSL Library".
+        renamed = openssl_record("CVE-2026-1", [affected("4.1.0", "4.1.2")], product="OpenSSL Library")
+        names = json.loads((REPO_ROOT / "deploy/upstream-watch.json").read_text(encoding="utf-8"))
+        names = next(s["cve_records"]["products"] for s in names["github"] if "cve_records" in s)
+        self.assertIs(watch.record_affects(renamed, names, v), True)
+        self.assertIs(watch.record_affects(renamed, names, watch.parse_version("4.1.2")), False)
+        self.assertIsNone(watch.record_affects(renamed, ["OpenSSL"], v))
 
     def test_a_record_without_a_title_is_named_by_its_issue_summary(self):
         record = openssl_record("CVE-2026-99010", [affected("4.1.0", "4.1.2")])
@@ -1132,7 +1235,7 @@ class CveRecordTests(TempCase):
         self.sandbox.use_forked_ssh_stack()
         config = self.sandbox.config()
         source = next(s for s in config["github"] if s["repo"] == "apple/swift-nio-ssh")
-        source["cve_records"] = {"repo": "openssl/release-metadata", "path": "secjson", "product": "OpenSSL"}
+        source["cve_records"] = {"repo": "openssl/release-metadata", "path": "secjson", "products": ["OpenSSL"]}
         self.sandbox.set_config(config)
         result = run(self.sandbox)
         self.assertEqual(result.code, 2)
@@ -1315,12 +1418,48 @@ class ReviewedRecordTests(TempCase):
         self.assertIn("GHSA-test-reviewed", report.errors[0])
         self.assertIn("HTTP 403", report.errors[0])
         self.assertNotIn(GH_TOKEN, report.errors[0])
+        self.assertEqual(report.unread_records, [])
         self.assertEqual(
             {f.id for f in report.findings if f.status == watch.NOT_AFFECTED and f.pin == "mermaid@11.17.2"},
             MERMAID_10_9_3_OSV | MERMAID_REVIEWED_RECORDS | {
                 "GHSA-3rrr-jr9j-h3q3", "GHSA-rhh3-jpg6-66xh", "GHSA-8gwm-58g9-j8pw", "GHSA-m4gq-x24j-jpmf",
             },
         )
+
+    def refused_run(self, message, acknowledged):
+        """A run in which GitHub refuses the token the reviewed record of
+        every FreeTDS and Sparkle advisory with a 403 and `message`."""
+        def refuse(request):
+            raise http_error(request.full_url, 403, json.dumps({"message": message}).encode())
+        pending = {i: p for i, p in DAY_ONE_REVIEW.items() if not p.startswith("mermaid@")}
+        self.sandbox.set_acknowledged([ack(i, p) for i, p in pending.items()] if acknowledged else [])
+        overrides = {f"https://api.github.com/advisories/{gid}": refuse for gid in pending}
+        return pending, run(self.sandbox, FakeOpener(overrides=overrides, osv_results=[MERMAID_11_17_2_OSV]))
+
+    def test_a_record_the_token_may_not_read_is_a_note(self):
+        pending, result = self.refused_run("Resource not accessible by integration", acknowledged=True)
+        self.assertEqual(result.code, 0, result.summary)
+        self.assertNotIn("Could not check", result.summary)
+        self.assertIn("### Reviewed records not read", result.summary)
+        for gid in pending:
+            self.assertIn(gid, result.summary.split("### Reviewed records not read")[1].split("###")[0])
+
+    def test_a_record_the_token_may_not_read_does_not_clear_the_advisory(self):
+        pending, result = self.refused_run("Resource not accessible by integration", acknowledged=False)
+        self.assertEqual(result.code, 1, result.summary)
+        self.assertIn(f"{len(pending)} items need review", result.summary)
+
+    def test_a_rate_limit_on_a_record_is_an_error(self):
+        _, result = self.refused_run("API rate limit exceeded for installation ID 1.", acknowledged=True)
+        self.assertEqual(result.code, 2)
+        self.assertIn("rate limit exceeded", result.summary)
+        self.assertNotIn("### Reviewed records not read", result.summary)
+
+    def test_a_repository_the_token_may_not_read_is_an_error(self):
+        def refuse(request):
+            raise http_error(request.full_url, 403, b'{"message": "Resource not accessible by integration"}')
+        report, _ = review_items(self.sandbox, FakeOpener(overrides={self.ADVISORIES: refuse}, osv_results=[MERMAID_11_17_2_OSV]))
+        self.assertEqual(report.errors, ["mermaid-js/mermaid advisories: HTTP 403: Resource not accessible by integration"])
 
     def test_only_advisories_that_cannot_be_decided_are_looked_up(self):
         opener = FakeOpener(osv_results=[MERMAID_11_17_2_OSV])
@@ -1334,6 +1473,102 @@ class ReviewedRecordTests(TempCase):
             "GHSA-vw5f-647m-rgx5", "GHSA-xf33-qhj9-w2pc", "GHSA-ggxg-8qfh-jq86", "GHSA-p7hq-f8v8-57jp",
         ]))
         self.assertEqual(opener.unexpected, [])
+
+
+# ---------------------------------------------------------------------------
+# Every package of Package.resolved
+# ---------------------------------------------------------------------------
+
+
+class PackageTests(TempCase):
+    """Packages the configuration does not name are read from the project
+    their address or deploy/upstreams.json gives."""
+
+    def pin(self, identity, location, **state):
+        resolved = json.loads((self.sandbox.root / "Package.resolved").read_text(encoding="utf-8"))
+        resolved["pins"] = [p for p in resolved["pins"] if p["identity"] != identity]
+        resolved["pins"].append({"identity": identity, "kind": "remoteSourceControl", "location": location, "state": state})
+        self.sandbox.write("Package.resolved", json.dumps(resolved, indent=2))
+
+    @staticmethod
+    def url(repo):
+        return f"https://api.github.com/repos/{repo}/security-advisories?per_page=100"
+
+    def test_the_recorded_advisories_of_every_package_are_judged(self):
+        opener = FakeOpener(packages=load_fixture("github/packages.json"))
+        report, items = review_items(self.sandbox, opener)
+        self.assertEqual((report.errors, opener.unexpected), ([], []))
+        self.assertEqual({i: p for i, p in items.items() if i not in DAY_ONE_REVIEW}, {
+            "GHSA-8q93-f6xh-4f6f": "apple/swift-crypto@3.15.1",
+            "GHSA-jwv7-rv4f-rff2": "apple/swift-crypto@3.15.1",
+            "GHSA-rch3-xxjq-365j": "apple/swift-crypto@3.15.1",
+            # "4.0.0 - 4.3.0", and the reviewed record names another package.
+            "GHSA-9m44-rr2w-ppp7": "apple/swift-crypto@3.15.1",
+            "GHSA-f9ww-2gg7-g965": "apple/swift-nio@2.101.3",
+            "GHSA-jxv2-8c92-h44j": "apple/swift-nio@2.101.3",
+            # "2.0.0<=2.4.0", with no reviewed record.
+            "GHSA-9556-94c5-c3j8": "apple/swift-nio-ssl@2.37.2",
+        })
+
+    def test_every_pinned_package_is_asked_about_once(self):
+        opener = FakeOpener()
+        review_items(self.sandbox, opener)
+        asked = [u for u in opener.urls() if u.endswith("/security-advisories?per_page=100")]
+        self.assertEqual(len(asked), len(set(asked)))
+        pinned = json.loads((FIXTURES / "Package.resolved").read_text(encoding="utf-8"))["pins"]
+        self.assertLessEqual({self.url(p["location"][len("https://github.com/"):-len(".git")]) for p in pinned}, set(asked))
+
+    def test_a_package_added_to_the_resolved_file_is_checked(self):
+        self.pin("added", "https://github.com/example/added.git", revision="a" * 40, version="1.2.3")
+        advisory = {"ghsa_id": "GHSA-test-added", "summary": "test-only", "vulnerabilities": [
+            {"package": {"ecosystem": "swift", "name": "added"}, "vulnerable_version_range": "< 1.3.0", "patched_versions": "1.3.0"},
+        ]}
+        query = {"package": {"ecosystem": "SwiftURL", "name": "github.com/example/added"}, "version": "1.2.3"}
+        _, items = review_items(self.sandbox, FakeOpener(overrides={self.url("example/added"): [advisory]}, osv_results=[(query, {})]))
+        self.assertEqual(items.get("GHSA-test-added"), "example/added@1.2.3")
+
+    def test_a_fork_is_read_from_its_original_project(self):
+        self.pin("swift-crypto", "https://github.com/example/swift-crypto.git", revision="b" * 40)
+        self.sandbox.write("deploy/upstreams.json", json.dumps({"swift_packages": [
+            {"identity": "swift-crypto", "upstream": "https://github.com/apple/swift-crypto"},
+        ]}))
+        opener = FakeOpener(packages=["apple/swift-crypto"])
+        _, items = review_items(self.sandbox, opener)
+        self.assertEqual(items.get("GHSA-8q93-f6xh-4f6f"), f"example/swift-crypto@{'b' * 12}")
+        self.assertNotIn(self.url("example/swift-crypto"), opener.urls())
+
+    def test_a_package_outside_github_is_an_error(self):
+        self.pin("elsewhere", "https://example.com/elsewhere.git", revision="c" * 40, version="1.0.0")
+        query = {"package": {"ecosystem": "SwiftURL", "name": "example.com/elsewhere"}, "version": "1.0.0"}
+        report, _ = review_items(self.sandbox, FakeOpener(osv_results=[(query, {})]))
+        self.assertEqual(report.errors, ["example.com/elsewhere@1.0.0: its project is not on GitHub, so its advisories cannot be read"])
+
+    def test_a_failed_listing_is_an_error(self):
+        def fail(request):
+            raise http_error(request.full_url, 403)
+        tags = "https://api.github.com/repos/apple/swift-nio/git/matching-refs/tags"
+        opener = FakeOpener(overrides={self.url("groue/GRDB.swift"): fail, tags: fail}, packages=["apple/swift-nio"])
+        report, _ = review_items(self.sandbox, opener)
+        self.assertEqual(report.errors, [
+            "groue/GRDB.swift advisories: HTTP 403: rate limited",
+            "apple/swift-nio tags: HTTP 403: rate limited",
+        ])
+
+    def test_an_advisory_that_is_not_published_is_left_out(self):
+        recorded = load_fixture("github/packages.json")["apple/swift-crypto"]["advisories"]
+        drafts = [{**advisory, "state": "draft"} for advisory in recorded]
+        result = run(self.sandbox, FakeOpener(overrides={self.url("apple/swift-crypto"): drafts}))
+        self.assertNotIn("swift-crypto/security", result.summary)
+        self.assertNotIn("GHSA-8q93-f6xh-4f6f", result.stdout)
+
+    def test_an_unreadable_list_of_original_projects_stops_the_run(self):
+        for text in ("{", "{}", '{"swift_packages": [{"identity": "x"}]}'):
+            with self.subTest(text=text):
+                self.sandbox.write("deploy/upstreams.json", text)
+                result = run(self.sandbox)
+                self.assertEqual(result.code, 2)
+                self.assertIn("deploy/upstreams.json", result.stderr)
+                self.assertEqual(result.opener.requests, [])
 
 
 # ---------------------------------------------------------------------------
@@ -1351,6 +1586,8 @@ class FailureTests(TempCase):
 
         result = run(self.sandbox, FakeOpener(overrides={url: fail}))
         self.assertEqual(result.code, 2)
+        self.assertIn("::error title=Upstream watch incomplete::", result.stdout)
+        self.assertNotIn("::error title=Upstream items need review::", result.stdout)
         self.assertIn("Could not check", result.summary)
         self.assertIn("FreeTDS/freetds", result.summary)
         self.assertIn("HTTP 403", result.summary)
@@ -1593,7 +1830,7 @@ class SafetyTests(TempCase):
         self.assertTrue(commands[0].startswith("::stop-commands::"))
         token = commands[0].split("::")[2]
         self.assertEqual(commands[1], f"::{token}::")
-        self.assertEqual(commands[2:], ["::error title=Upstream watch::17 items need review; see the job summary."])
+        self.assertEqual(commands[2:], ["::error title=Upstream items need review::17 items need review; see the job summary."])
         row = next(line for line in result.summary.splitlines() if "line one" in line)
         self.assertNotIn("\n::add-mask", result.summary)
         self.assertNotIn("<img", row)
@@ -1692,19 +1929,15 @@ class OfflineTests(TempCase):
         self.assertEqual(opener.requests, [])
         self.assertRegex(out.getvalue(), r"mermaid@[0-9.]+  \(" + re.escape(MERMAID_RECORD) + r"\)")
 
-    def test_homebrew_libraries_and_their_repositories_share_one_pin(self):
-        """The release build ships Homebrew's OpenSSL, lz4 and zstd, so their
-        repositories are judged against the version Homebrew is compared
-        with: the one in each library's pin file."""
+    def test_each_embedded_library_is_judged_by_its_pin_file(self):
+        """The app embeds what scripts/build-native-libs.sh builds from the
+        versions in these files, and nothing from Homebrew."""
         config = json.loads((REPO_ROOT / "deploy/upstream-watch.json").read_text(encoding="utf-8"))
         github = {s["repo"]: s.get("pin") for s in config["github"]}
-        homebrew = {e["formula"]: e.get("pin") for e in config["homebrew"] if "formula" in e}
-        openssl = next(e for e in config["homebrew"] if e.get("dependency_of") == "freetds")
-        self.assertEqual((github["openssl/openssl"], openssl.get("pin")), ("openssl", "openssl"))
-        self.assertEqual((github["lz4/lz4"], homebrew["lz4"]), ("lz4", "lz4"))
-        self.assertEqual((github["meta/zstd"], homebrew["zstd"]), ("zstd", "zstd"))
-        for name in HOMEBREW_PINS:
+        for repo, name in {"FreeTDS/freetds": "freetds", "openssl/openssl": "openssl", "lz4/lz4": "lz4", "meta/zstd": "zstd"}.items():
+            self.assertEqual(github[repo], name)
             self.assertEqual(config["pins"][name]["version_file"], f"deploy/{name}-version.txt")
+        self.assertEqual(config["homebrew"], [])
 
     def test_the_fixture_configuration_matches_the_checked_in_one_in_shape(self):
         real = json.loads((REPO_ROOT / "deploy/upstream-watch.json").read_text(encoding="utf-8"))

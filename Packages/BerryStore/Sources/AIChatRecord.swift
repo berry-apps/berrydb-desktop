@@ -74,9 +74,23 @@ public struct AIMessageRecord: Codable, Sendable, Equatable, FetchableRecord, Pe
     /// model. Such a turn sends nothing to BerryDB's AI service, so its
     /// messages are never embedded there, neither right after the turn nor by
     /// a later backfill, and semantic conversation search cannot match them.
-    /// They stay ordinary conversation otherwise: shown in history, editable,
-    /// and part of the context of a later cloud turn in the same thread.
+    /// A later cloud turn in the same thread does not get them either. They
+    /// stay ordinary conversation otherwise: shown in history and editable.
     public static let onDeviceMarker = "local:on-device"
+
+    /// `toolCalls` value of a message that belongs to a question the app
+    /// asked, such as a clarification or the draft of a report.
+    public static let interactionMarker = "local:interaction"
+
+    /// Whether the message may leave the Mac as part of a conversation: in
+    /// the context of a cloud turn, its summary, a search or a report.
+    public var isForCloud: Bool { toolCalls != Self.interactionMarker && toolCalls != Self.onDeviceMarker }
+
+    /// `isForCloud` for a query.
+    static var forCloud: SQLExpression {
+        let kept: [String] = [interactionMarker, onDeviceMarker]
+        return Column("toolCalls") == nil || !kept.contains(Column("toolCalls"))
+    }
 
     /// `toolCalls` value of an answer whose turn was stopped before it was
     /// complete, so that the conversation still says so after it was closed.

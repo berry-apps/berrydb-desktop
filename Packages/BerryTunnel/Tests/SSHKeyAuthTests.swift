@@ -8,12 +8,10 @@ import Testing
 @testable import BerryTunnel
 
 /// What a connection signs in with: the configured credential, loaded by
-/// the tunnel, and converted into SwiftNIO SSH's offer unless it is an RSA
-/// key, which only the system ssh signs with.
+/// the tunnel, and converted into SwiftNIO SSH's offer.
 @discardableResult
 private func authMethod(for ssh: SSHConfig) async throws -> SSHCredential {
     let credential = try await SSHTunnel.credential(for: ssh)
-    if case .privateKey(let key) = credential, case .rsa = key.material { return credential }
     _ = try NIOSSHEngine.offer(for: credential)
     return credential
 }
@@ -90,8 +88,8 @@ struct SSHKeyAuthTests {
 
     /// Every decoded key signs, and the signature verifies against the
     /// public key ssh-keygen wrote. The key SwiftNIO SSH signs with carries
-    /// that same public key, so the private half reached it intact; an RSA
-    /// key is refused there with an error naming the system ssh.
+    /// that same public key, so the private half reached it intact. It has no
+    /// type for an RSA key.
     @Test(arguments: OpenSSHKeyFixtures.types)
     func convertedKeySignsForItsPublicKey(type: String) throws {
         let decoded = try OpenSSHPrivateKeyFile.decode(try Fixtures.unencrypted(type), passphrase: nil)
@@ -170,7 +168,8 @@ struct SSHKeyAuthTests {
         var parts = try OpenSSHKeyFileParts(armored: try Fixtures.encrypted(.init(type: "ed25519", cipher: "aes256-ctr", rounds: 16)))
         parts.bcryptRounds = 2_000_000
         let text = await failure(contents: parts.armored(), passphrase: Fixtures.passphrase)
-        #expect(text.contains("2000000") && text.contains("1048576"), "\(text)")
+        #expect(text.contains("2000000") && text.contains("4096"), "\(text)")
+        #expect(text.contains("ssh-keygen -p -a 100 -f"), "\(text)")
     }
 
     @Test func securityKeysAreNamedAsUnsupported() async throws {

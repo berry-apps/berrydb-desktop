@@ -542,7 +542,7 @@ struct BerryMCPServerFactoryTests {
             #expect(structured["has_more_rows"] == .bool(false))
             #expect(Set(structured.keys) == [
                 "columns", "rows", "row_count", "truncated", "has_more_rows", "truncated_cells",
-                "byte_limit_reached", "elapsed_ms", "redacted_columns",
+                "byte_limit_reached", "elapsed_ms", "redacted_columns", "content_notice",
             ])
             guard case let .text(text, _, _)? = result.content.first else {
                 Issue.record("expected a text item")

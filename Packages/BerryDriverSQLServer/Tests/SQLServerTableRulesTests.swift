@@ -16,6 +16,15 @@ struct SQLServerIndexRulesTests {
         let rules = SQLServerIntrospector.index(index)
         #expect(rules.properties == ["IGNORE_DUP_KEY = ON"] && rules.unknown == ["filter"])
     }
+
+    @Test func theFirstRowOfAnObjectCounts() {
+        var catalog = SQLServerCatalog()
+        catalog.objects = ["SELECT 1", "SELECT 2"].map {
+            .init(id: 7, schema: "dbo", name: "v", type: "V", definition: $0)
+        }
+        let view = TableRef(database: "dbo", name: "v")
+        #expect(SQLServerIntrospector.rules(of: [view], in: catalog)[view]?.viewText == "SELECT 1")
+    }
 }
 
 /// Serialized and named for the same reason as `SQLServerForeignKeyConstraintTests`.

@@ -21,6 +21,24 @@ struct SSHSignInRequest: Sendable {
     var isAutomatic = false
     /// What the person typed for it.
     var typed = SSHTypedSecrets()
+    /// The target to connect for, nil for the one the route was opened for,
+    /// whose tunnel can have closed since.
+    var target: SSHForwardTarget?
+
+    /// The same, with `questions` told of each question the person is asked.
+    /// A message alone is none: a saved key can still be all that is needed,
+    /// and then the connection comes back by itself.
+    func noting(_ questions: SSHQuestionsAsked) -> SSHSignInRequest {
+        guard let ask = typed.ask else { return self }
+        var request = self
+        request.typed.ask = { question in
+            if question.kind != .message {
+                questions.note(question.server, isRemembered: question.kind == .questions)
+            }
+            return try await ask(question)
+        }
+        return request
+    }
 }
 
 /// One signed-in way to an SSH host, through its jump hosts, that several
@@ -44,6 +62,9 @@ final class SSHSharedRoute: Sendable {
         var lastError: (any Error)?
         var observers: [UUID: (target: SSHForwardTarget?, updates: AsyncStream<SSHTunnelStatus>.Continuation)] = [:]
         var isClosed = false
+        /// How many tunnels the registry gave the route to, by target. Empty
+        /// for a tunnel with a route of its own.
+        var users: [SSHForwardTarget: Int] = [:]
 
         /// The status as a tunnel to `target` has it. The connection can come
         /// back over the system ssh, which reaches one target, where the
@@ -62,6 +83,7 @@ final class SSHSharedRoute: Sendable {
     private let connect: Connect
     private let readPins: @Sendable () -> [String?]
     private let readAllowed: @Sendable () -> [[String]]
+    private let questions: SSHQuestionsAsked
     private let network: SSHNetwork
     private let clock: SSHRouteClock
 
@@ -70,10 +92,11 @@ final class SSHSharedRoute: Sendable {
     /// Without it, no other tunnel joins a connection that uses one.
     init(
         transport: any SSHTransport, pins: @escaping @Sendable () -> [String?],
-        allowed: @escaping @Sendable () -> [[String]] = { [] }, network: SSHNetwork = .current,
-        clock: SSHRouteClock = SSHRouteClock(), connect: @escaping Connect
+        allowed: @escaping @Sendable () -> [[String]] = { [] }, questions: SSHQuestionsAsked = SSHQuestionsAsked(),
+        network: SSHNetwork = .current, clock: SSHRouteClock = SSHRouteClock(), connect: @escaping Connect
     ) {
         self.connect = connect
+        self.questions = questions
         self.network = network
         self.clock = clock
         readPins = pins
@@ -87,6 +110,14 @@ final class SSHSharedRoute: Sendable {
             }
         }
         watch(transport)
+        questions.observe(id) { [weak self] _ in self?.repeatStatus() }
+    }
+
+    /// For whoever waits for the connection and cannot wait for a person.
+    private func repeatStatus() {
+        state.withLockedValue { state in
+            for observer in state.observers.values { observer.updates.yield(state.status(for: observer.target)) }
+        }
     }
 
     // MARK: Using it
@@ -119,8 +150,48 @@ final class SSHSharedRoute: Sendable {
     func openChannel(
         to target: SSHForwardTarget, initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>
     ) async throws {
-        guard let transport = liveTransport else { throw SSHTunnel.SSHConnectionEnded() }
-        try await transport.openChannel(to: target, initializer: initializer)
+        guard let transport = liveTransport, !isLeft(target) else { throw SSHTunnel.SSHConnectionEnded() }
+        do {
+            try await transport.openChannel(to: target, initializer: initializer)
+        } catch {
+            if isLeft(target) { await closeUnusedWays() }
+            throw error
+        }
+        // The last tunnel can have closed meanwhile.
+        if isLeft(target) { await closeUnusedWays() }
+    }
+
+    // MARK: Its targets
+
+    /// Counts a tunnel to `target`, until `leave`.
+    func enter(_ target: SSHForwardTarget) {
+        state.withLockedValue { $0.users[target, default: 0] += 1 }
+    }
+
+    /// Opens the way to `target`, which a tunnel has entered for.
+    func prepare(for target: SSHForwardTarget) async throws {
+        try await transport.prepare(for: target)
+        await closeUnusedWays()
+    }
+
+    /// With the last tunnel to a target, the way there closes too: an open one
+    /// is there for other programs of this user as well.
+    func leave(_ target: SSHForwardTarget) async {
+        state.withLockedValue { state in
+            let left = (state.users[target] ?? 1) - 1
+            state.users[target] = left > 0 ? left : nil
+        }
+        await closeUnusedWays()
+    }
+
+    /// Whether the last tunnel to `target` has closed. Without any tunnel the
+    /// whole route closes, so then it is false.
+    private func isLeft(_ target: SSHForwardTarget) -> Bool {
+        state.withLockedValue { !$0.users.isEmpty && $0.users[target] == nil }
+    }
+
+    private func closeUnusedWays() async {
+        await transport.closeWays { !self.isLeft($0) }
     }
 
     /// Whether another tunnel to `target` can go through this connection.
@@ -197,14 +268,18 @@ final class SSHSharedRoute: Sendable {
     /// Returns once the route is up, trying at once if it is not. Throws what
     /// that try ended in. Work without a window does not start again what a
     /// person stopped, nor send a password again that was refused. A try it
-    /// starts asks for nothing, as one after a drop.
+    /// starts asks for nothing, as one after a drop, and it does not wait for
+    /// a person who is being asked.
     func waitUntilConnected(isAttended: Bool = true, with secrets: SSHTypedSecrets = SSHTypedSecrets()) async throws {
         if isConnected { return }
         if isAttended { tryNow(with: secrets) } else { handle(.wanted) }
         for await status in statuses() {
             switch status.phase {
             case .connected: return
-            case .connecting: continue
+            case .connecting:
+                if secrets.ask == nil, let server = questions.server {
+                    throw SSHQuestionError(.nobodyThere, server: server)
+                }
             case .stopped(.byPerson) where !isAttended: throw Self.stoppedByPerson
             case .waiting, .noNetwork, .stopped:
                 throw state.withLockedValue { $0.lastError } ?? SSHTunnel.SSHConnectionEnded()
@@ -216,6 +291,7 @@ final class SSHSharedRoute: Sendable {
 
     func close() async {
         network.removeObserver(id)
+        questions.removeObserver(id)
         let (transport, observers) = state.withLockedValue { state in
             state.isClosed = true
             state.tries += 1
@@ -292,7 +368,10 @@ final class SSHSharedRoute: Sendable {
     /// where the connection accepts new servers: whoever removed it wants to
     /// be asked.
     private func signInAgain(_ number: Int, byPerson: Bool, typed: SSHTypedSecrets) async {
-        var request = SSHSignInRequest(acceptsNewKeys: false, isAutomatic: !byPerson, typed: typed)
+        let users = state.withLockedValue { Array($0.users.keys) }
+        let target = users.min { ($0.host, $0.port) < ($1.host, $1.port) }
+        var request = SSHSignInRequest(
+            acceptsNewKeys: false, isAutomatic: !byPerson, typed: typed, target: target)
         do {
             if !byPerson, hasReplacedPin { throw Self.pinReplaced }
             request.acceptsNewKeys = byPerson && hasSamePins
@@ -309,6 +388,10 @@ final class SSHSharedRoute: Sendable {
                 $0.lastError = nil
             }) else { return await transport.close() }
             watch(transport)
+            await closeUnusedWays()
+        } catch is CancellationError {
+            // The person was asked something and gave up.
+            handle(.stop, from: number)
         } catch {
             var reason = SSHUnreachable.reason(of: error)
             if !byPerson, let needed = reason as? SSHSecretNeeded { reason = needed.whileNobodyWasAsked }
@@ -373,11 +456,18 @@ final class SSHRouteRegistry: Sendable {
         let opening: Task<SSHSharedRoute, any Error>
         /// Whether whoever opens it can be asked something.
         let isAttended: Bool
+        /// Whether a server can ask them something too, and what it asked.
+        let canAsk: Bool
+        let questions: SSHQuestionsAsked
         /// Changed with the registry's lock held.
         let users = NIOLockedValueBox(1)
-        init(_ opening: Task<SSHSharedRoute, any Error>, isAttended: Bool) {
+        init(
+            _ opening: Task<SSHSharedRoute, any Error>, isAttended: Bool, canAsk: Bool, questions: SSHQuestionsAsked
+        ) {
             self.opening = opening
             self.isAttended = isAttended
+            self.canAsk = canAsk
+            self.questions = questions
         }
     }
 
@@ -393,51 +483,75 @@ final class SSHRouteRegistry: Sendable {
     /// The route for `key` to `target`, signed in to through `open` unless
     /// one is up or on its way. The lock is never held over a sign-in, so a
     /// server that does not answer keeps nobody else waiting. `isAttended` is
-    /// as for `SSHSharedRoute.waitUntilConnected`.
+    /// as for `SSHSharedRoute.waitUntilConnected`. `questions` hears of what
+    /// a server asks while `open` runs.
     func lease(
         _ key: Key, to target: SSHForwardTarget, isAttended: Bool = true, typed: SSHTypedSecrets = SSHTypedSecrets(),
-        open: @escaping @Sendable () async throws -> SSHSharedRoute
+        questions: SSHQuestionsAsked = SSHQuestionsAsked(), open: @escaping @Sendable () async throws -> SSHSharedRoute
     ) async throws -> Lease {
+        let canAsk = typed.ask != nil
         var key = key
         while true {
-            let (entry, isOwn) = join(key, isAttended: isAttended, open: open)
+            let (entry, isOwn) = join(key) {
+                Entry(Task { try await open() }, isAttended: isAttended, canAsk: canAsk, questions: questions)
+            }
             let joined = key
             let route: SSHSharedRoute
             do {
-                route = try await Self.result(of: entry.opening)
+                route = try await Self.result(of: entry, waitsForPerson: canAsk || isOwn)
             } catch {
+                let isUnanswered = (error as? SSHQuestionError)?.reason == .nobodyThere
                 // One that was only given up here serves the others.
-                await leave(entry, key: key, isUsable: Task.isCancelled)
+                await leave(entry, key: key, isUsable: Task.isCancelled || (isUnanswered && entry.canAsk))
+                // Its person gave up, or nobody was there to be asked.
+                if !isOwn, !Task.isCancelled, error is CancellationError || (isUnanswered && canAsk) { continue }
                 // One for work without a window fails where it would need
                 // somebody, who is here now. A missing or refused secret is
                 // asked for before another try.
                 if isAttended, !entry.isAttended, !Task.isCancelled, !(error is SSHSecretNeeded) { continue }
                 throw error
             }
+            route.enter(target)
             do {
                 try Task.checkCancellation()
                 if !isOwn {
                     guard route.reaches(target) else {
+                        await route.leave(target)
                         await leave(entry, key: key)
                         key.onlyTarget = target
                         continue
                     }
                     guard route.isStillTrusted else {
+                        await route.leave(target)
                         await leave(entry, key: key, isUsable: false)
                         continue
                     }
                     try await route.waitUntilConnected(isAttended: isAttended, with: typed)
                     // It can have come back as one to a single target.
                     guard route.reaches(target) else {
+                        await route.leave(target)
                         await leave(entry, key: key)
                         continue
                     }
                 }
+                do {
+                    try await route.prepare(for: target)
+                } catch where key.onlyTarget == nil && !Task.isCancelled {
+                    tunnelTrace("signing in once more: \(error)")
+                    await route.leave(target)
+                    await leave(entry, key: key)
+                    key.onlyTarget = target
+                    continue
+                }
             } catch {
+                await route.leave(target)
                 await leave(entry, key: key)
                 throw error
             }
-            return Lease(route: route) { await self.leave(entry, key: joined) }
+            return Lease(route: route) {
+                await route.leave(target)
+                await self.leave(entry, key: joined)
+            }
         }
     }
 
@@ -447,26 +561,34 @@ final class SSHRouteRegistry: Sendable {
     }
 
     private func join(
-        _ key: Key, isAttended: Bool, open: @escaping @Sendable () async throws -> SSHSharedRoute
+        _ key: Key, orOpen makeEntry: () -> Entry
     ) -> (entry: Entry, isOwn: Bool) {
         entries.withLockedValue { entries in
             if let entry = entries[key] {
                 entry.users.withLockedValue { $0 += 1 }
                 return (entry, false)
             }
-            let entry = Entry(Task { try await open() }, isAttended: isAttended)
+            let entry = makeEntry()
             entries[key] = entry
             return (entry, true)
         }
     }
 
-    /// What `opening` ends in, or a `CancellationError` as soon as the caller
-    /// is cancelled: others can go on waiting for the same sign-in.
-    private static func result(of opening: Task<SSHSharedRoute, any Error>) async throws -> SSHSharedRoute {
+    /// What the opening of `entry` ends in, or a `CancellationError` as soon
+    /// as the caller is cancelled: others can go on waiting for the same
+    /// sign-in. Without `waitsForPerson` it ends once a server asks something.
+    private static func result(of entry: Entry, waitsForPerson: Bool) async throws -> SSHSharedRoute {
         let (results, continuation) = AsyncStream<Result<SSHSharedRoute, any Error>>.makeStream()
         Task {
-            continuation.yield(await opening.result)
+            continuation.yield(await entry.opening.result)
             continuation.finish()
+        }
+        let id = UUID()
+        defer { entry.questions.removeObserver(id) }
+        if !waitsForPerson {
+            entry.questions.observe(id) { server in
+                continuation.yield(.failure(SSHQuestionError(.nobodyThere, server: server)))
+            }
         }
         for await result in results { return try result.get() }
         throw CancellationError()

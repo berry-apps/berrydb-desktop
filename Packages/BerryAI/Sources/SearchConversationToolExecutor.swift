@@ -50,7 +50,7 @@ public final class SearchConversationToolExecutor: AIToolExecutor {
  // active path only — an edited-away message must not resurface
         // here as if it were still part of the live conversation.
         let messages = ((try? store.activeAIMessages(threadID: threadID)) ?? [])
-            .filter { $0.toolCalls != "local:interaction" }
+            .filter(\.isForCloud)
         guard messages.count > AIConversationPolicy.recentWindow else {
             return .ok(#"{"matches":[]}"#)
         }

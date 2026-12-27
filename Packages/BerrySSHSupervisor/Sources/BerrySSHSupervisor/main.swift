@@ -48,10 +48,34 @@ private func writeString(_ descriptor: Int32, _ text: String) {
 
 // MARK: - Askpass
 
+/// Sends `question` to the app over standard input, behind its length and a
+/// random number, and waits for the answer with that number
+/// (`Askpass.answerLength`). An answer with another one is to a question that
+/// was given up before, and is passed over. ssh waits meanwhile, with
+/// everything it forwards, so an app that does not answer has refused.
+private func appAgrees(to question: String) -> Bool {
+    var limit = timeval(tv_sec: 5, tv_usec: 0)
+    guard setsockopt(0, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+        return false
+    }
+    let number = withUnsafeBytes(of: UInt64.random(in: .min ... .max)) { Array($0) }
+    let body = number + Array(question.utf8)
+    let length = withUnsafeBytes(of: UInt32(body.count).bigEndian) { Array($0) }
+    guard (length + body).withUnsafeBytes({ writeAll(0, $0) }) else { return false }
+    var answer = [UInt8](repeating: 0, count: Askpass.answerLength)
+    while true {
+        let count = recv(0, &answer, answer.count, MSG_WAITALL)
+        if count < 0, errno == EINTR { continue }
+        guard count == answer.count else { return false }
+        if answer.starts(with: number) { return answer.last == 1 }
+    }
+}
+
 private func runAskpass(environment: [String: String]) -> Never {
     let prompt = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
-    guard let hosts = environment[AskpassEnvironment.hosts].flatMap(AskpassHost.decode) else { exit(1) }
-    let (reply, presented) = Askpass.reply(to: prompt, hosts: hosts)
+    let hosts = environment[AskpassEnvironment.hosts].flatMap(AskpassHost.decode) ?? []
+    let (reply, presented) = Askpass.reply(
+        to: prompt, hosts: hosts, asksAppAboutForwards: environment[AskpassEnvironment.forwards] == "1")
     if let presented, let folder = environment[AskpassEnvironment.report] {
         let report = folder + "/" + Askpass.reportFileName(alias: presented.alias)
         let descriptor = open(report, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -63,6 +87,10 @@ private func runAskpass(environment: [String: String]) -> Never {
     switch reply {
     case .answer(let text):
         writeString(1, text + "\n")
+        exit(0)
+    case .askApp:
+        guard appAgrees(to: prompt) else { exit(1) }
+        writeString(1, "yes\n")
         exit(0)
     case .refuse:
         exit(1)
@@ -278,16 +306,21 @@ private final class Supervisor {
 
     func startSSH() {
         var environment = environment
-        if let askpass = options.askpass {
+        if options.askpass != nil || options.asksAppAboutForwards {
             environment["SSH_ASKPASS"] = executablePath()
             environment["SSH_ASKPASS_REQUIRE"] = "force"
             environment[AskpassEnvironment.role] = AskpassEnvironment.roleValue
+        }
+        if options.asksAppAboutForwards { environment[AskpassEnvironment.forwards] = "1" }
+        if let askpass = options.askpass {
             environment[AskpassEnvironment.hosts] = AskpassHost.encode(askpass.hosts)
             environment[AskpassEnvironment.report] = askpass.reportDirectory
         }
+        let app = Int32(3 + options.agentSockets)
         let pid = start(
             options.sshPath, ["ssh", "-N", "-F", options.configPath, options.alias], environment: environment,
-            stdin: .devNull)
+            stdin: options.asksAppAboutForwards ? .descriptor(app) : .devNull)
+        if options.asksAppAboutForwards { close(app) }
         children.ssh = pid
         report(.init(role: .ssh, pid: pid))
     }

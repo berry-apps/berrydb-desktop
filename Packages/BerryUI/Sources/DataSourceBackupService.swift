@@ -253,6 +253,7 @@ enum DataSourceBackupService {
             var vectorSize: Int?
             var documents = 0
             var withoutFields = 0
+            var hasInfinity = false
             do {
                 // The documents of a view are those of other collections.
                 if definition?["type"] != .string("view") {
@@ -260,6 +261,7 @@ enum DataSourceBackupService {
                         if hasNoFields(doc, kind: session.kind) { return withoutFields += 1 }
                         if session.kind == .vector, vectorSize == nil { vectorSize = vectorLength(doc) }
                         documents += 1
+                        if session.kind != .document, !hasInfinity { hasInfinity = holdsInfinity(doc) }
                         try writer.write(Data(line(doc, kind: session.kind).utf8))
                     }
                 }
@@ -273,6 +275,12 @@ enum DataSourceBackupService {
             try Task.checkCancellation()
             if withoutFields > 0 {
                 unreadable.append(Missing(name: ref.name, part: .documents, reason: NoFields().localizedDescription))
+            }
+            if hasInfinity {
+                unreadable.append(Missing(
+                    name: ref.name, part: .documents,
+                    reason: L("Some documents have an infinite number. JSON has none, so it is kept as text.")
+                ))
             }
             checksums += checksumLine(try writer.finish(), fileName)
             entry.vectorSize = vectorSize
@@ -446,7 +454,7 @@ enum DataSourceBackupService {
         let counts = restored.compactMap(\.entry.documents)
         let replaced = restored.map(\.entry).filter { choice(for: $0) == .replace }
         guard let authorization = await DataSourceWriteGate.authorizeBundle(
-            named: bundleURL.lastPathComponent, documents: counts.count == restored.count ? counts.reduce(0, +) : nil,
+            named: bundleURL.lastPathComponent, documents: counts.count == restored.count ? counts.reduce(0) { $0.addingWithinRange($1) } : nil,
             replacing: replaced.map(\.name), dropsFirst: replaced.contains { dropsFirst($0, kind: session.kind) },
             on: session, presenter: presenter
         ) else { throw WriteNotApprovedError() }
@@ -860,6 +868,18 @@ enum DataSourceBackupService {
 
     private static func hasNoFields(_ doc: BerryDocument, kind: DataSourceKind) -> Bool {
         kind == .search && doc.fields.allSatisfy { ["_id", "_index", "_routing", "_score"].contains($0.0) }
+    }
+
+    /// Such as from `-1e999` in an answer, which `JSONSerialization` reads as
+    /// minus infinity (observed on macOS 27.3).
+    private static func holdsInfinity(_ doc: BerryDocument) -> Bool {
+        switch doc {
+        case .double(let number): number.isInfinite
+        case .vector(let numbers): numbers.contains(where: \.isInfinite)
+        case .array(let items): items.contains(where: holdsInfinity)
+        case .object(let fields): fields.contains { holdsInfinity($0.1) }
+        default: false
+        }
     }
 
     private static func line(_ doc: BerryDocument, kind: DataSourceKind) throws -> String {

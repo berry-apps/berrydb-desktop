@@ -12,6 +12,8 @@ public struct SSHServersSettingsView: View {
     @State private var isFolderAllowed = false
     @State private var query = ""
     @State private var problem: String?
+    /// Why the list cannot be read.
+    @State private var listProblem: String?
     /// The server that the person is asked about before it leaves the list.
     @State private var removing: KnownHostsStore.TrustedServer?
 
@@ -21,6 +23,7 @@ public struct SSHServersSettingsView: View {
         self.store = store
         self.defaults = defaults
         _servers = State(initialValue: store.trustedServers())
+        _listProblem = State(initialValue: store.readProblem()?.localizedDescription)
         _access = State(initialValue: SSHKnownHostsAccess.state(in: defaults))
     }
 
@@ -48,7 +51,9 @@ public struct SSHServersSettingsView: View {
             List(shown) { server in row(server) }
                 .listStyle(.bordered(alternatesRowBackgrounds: true))
                 .overlay {
-                    if shown.isEmpty {
+                    if let listProblem {
+                        Text(verbatim: listProblem).foregroundStyle(.red).textSelection(.enabled).padding()
+                    } else if shown.isEmpty {
                         Text(servers.isEmpty ? L("No server is trusted yet.") : L("No server matches."))
                             .foregroundStyle(.secondary)
                     }
@@ -66,7 +71,7 @@ public struct SSHServersSettingsView: View {
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing
         ) { server in
             Button(L("Remove"), role: .destructive) {
-                store.remove(host: server.host, port: server.port)
+                problem = store.remove(host: server.host, port: server.port)?.localizedDescription
                 reload()
             }
         } message: { server in
@@ -155,6 +160,7 @@ public struct SSHServersSettingsView: View {
 
     private func reload() {
         servers = store.trustedServers()
+        listProblem = store.readProblem()?.localizedDescription
         access = SSHKnownHostsAccess.state(in: defaults)
         isFolderAllowed = SSHConfigAccess.isAllowed(in: defaults)
     }

@@ -290,6 +290,49 @@ struct AppleIntelligenceAccessTests {
         }
     }
 
+    /// macOS can turn Apple Intelligence off while the setting stays on. The
+    /// message stays here, and the answer says what to do.
+    @Test func aModelThatCannotRunNowSendsNothingToTheBackend() async throws {
+        try await withCleanGrant {
+            let controller = try await makeBoundController()
+            controller.licenseStatus = { .trial(daysLeft: 5) }
+            controller.prefersOnDeviceModel = { true }
+            controller.onDeviceModelAvailable = { false }
+            controller.draft = "what tables?"
+            let prepared = try #require(controller.prepareSend())
+            guard case .handled = prepared else {
+                Issue.record("expected .handled (shown, sent nowhere), got \(prepared)")
+                return
+            }
+            #expect(!controller.isStreaming)
+            #expect(controller.transcript.map(\.role) == [.user, .assistant])
+            #expect(controller.transcript.last?.text.isEmpty == false)
+            #expect(controller.draft == "what tables?", "it need not be typed again")
+            _ = controller.prepareSend()
+            #expect(controller.transcript.count == 2, "one Return can come from the field and from the button")
+        }
+    }
+
+    /// System Settings help only where Apple Intelligence is merely off.
+    @Test func theAnswerSaysWhatKeepsTheModelFromRunning() async throws {
+        try await withCleanGrant {
+            var said: Set<String> = []
+            for readiness in [AppleFoundationProvider.Readiness.turnedOff, .notReady, .unsupported] {
+                let controller = try await makeBoundController()
+                controller.licenseStatus = { .trial(daysLeft: 5) }
+                controller.prefersOnDeviceModel = { true }
+                controller.onDeviceModelAvailable = { false }
+                controller.onDeviceModelReadiness = { readiness }
+                controller.draft = "what tables?"
+                _ = controller.prepareSend()
+                let answer = try #require(controller.transcript.last?.text)
+                #expect(answer == AIPanelController.answer(whileModelIs: readiness))
+                said.insert(answer)
+            }
+            #expect(said.count == 3)
+        }
+    }
+
     /// Guard for the test above: with the on-device model turned off, a
     /// licensed user's edit still goes to the backend.
     @Test func editingWithALicenseOnTheCloudRouteGoesToTheBackend() async throws {

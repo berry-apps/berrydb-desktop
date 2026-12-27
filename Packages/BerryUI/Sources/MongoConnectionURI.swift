@@ -152,7 +152,7 @@ public enum MongoConnectionURI {
         let additionalHosts = hosts.dropFirst().map { "\($0.host):\($0.port ?? 27017)" }
 
         var authSource: String?
-        var tlsRequested = false
+        var tlsMode: TLSMode?
         var replicaSet: String?
         var authMechanism: MongoAuthMechanism?
         var appName: String?
@@ -164,7 +164,12 @@ public enum MongoConnectionURI {
                 case "authsource":
                     authSource = percentDecode(String(parts[1]))
                 case "tls", "ssl":
-                    if String(parts[1]).lowercased() == "true" { tlsRequested = true }
+                    switch parts[1].lowercased() {
+                    case "true": tlsMode = .require
+                    // A URI that says both keeps TLS.
+                    case "false": tlsMode = tlsMode ?? .disable
+                    default: break
+                    }
                 case "replicaset":
                     replicaSet = percentDecode(String(parts[1]))
                 case "authmechanism":
@@ -192,7 +197,7 @@ public enum MongoConnectionURI {
             username: username,
             password: password,
             database: database,
-            tlsMode: tlsRequested ? .require : nil,
+            tlsMode: tlsMode,
             additionalHosts: additionalHosts,
             replicaSet: replicaSet,
             authMechanism: authMechanism,

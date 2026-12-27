@@ -124,6 +124,9 @@ extension SampleDatabase {
             source.withLock { $0 = connection.introspector }
             clock.withLock { $0 = state.at }
             let outcome = await coordinator.request(.userAction, for: profileID)
+            // The outcome comes before the rules are read. Without them the
+            // first pass over the sample would record a change of its own.
+            await coordinator.waitUntilIdle(profileID: profileID)
             source.withLock { $0 = nil }
             await connection.close()
             guard case .updated = outcome else {

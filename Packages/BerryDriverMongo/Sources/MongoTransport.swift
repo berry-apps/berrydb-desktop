@@ -56,7 +56,7 @@ final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
     /// and stayed silent, `connect()` had not returned after 5 seconds
     /// (observed on macOS 27.2). Ten seconds is the default
     /// per-attempt connect timeout of SwiftNIO's `ClientBootstrap`
-    /// (swift-nio 2.101.3), the limit the Redis driver uses as well.
+    /// (swift-nio 2.106.1), the limit the Redis driver uses as well.
     let connectTimeout: Duration
 
     init(
@@ -67,10 +67,14 @@ final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
         self.serverName = serverName
         self.trust = trust
         self.connectTimeout = connectTimeout
+        let parameters = Self.parameters(useTLS: useTLS, serverName: serverName, trust: trust)
+        // The end of an SSH tunnel takes connections of this process only, and
+        // a proxy is another one.
+        parameters.preferNoProxies = host == "127.0.0.1"
         connection = NWConnection(
             host: NWEndpoint.Host(host),
             port: NWEndpoint.Port(rawValue: UInt16(clamping: port)) ?? 27017,
-            using: Self.parameters(useTLS: useTLS, serverName: serverName, trust: trust)
+            using: parameters
         )
     }
 

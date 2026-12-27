@@ -8,12 +8,16 @@ import NIOSSH
 
 /// Connects in this process through SwiftNIO SSH (apple/swift-nio-ssh).
 ///
-/// It signs in with a password or an Ed25519 or ECDSA key. SwiftNIO SSH
-/// 0.15.5 has no RSA, neither for user keys nor for host keys, and offers
-/// only the curve25519 and NIST ECDH key exchanges and AES-GCM
+/// It signs in with a key, a password, and what the person answers to the
+/// server's questions (`SSHSignInOrder`). BerryDB makes the signature of an
+/// RSA key, a key in an agent or one with a certificate
+/// (`SSHServerSignIn.sign`). RSA signs with SHA-512 only: a server that takes
+/// RSA with SHA-1 alone needs the system ssh.
+///
+/// SwiftNIO SSH 0.15.5 has no RSA for host keys, and offers only the
+/// curve25519 and NIST ECDH key exchanges and AES-GCM
 /// (`SSHKeyExchangeStateMachine.supportedServerHostKeyAlgorithms` and
-/// `Constants.bundledTransportProtectionSchemes` at that release). An RSA
-/// key therefore never reaches this engine (`SSHTransportPolicy`), and a
+/// `Constants.bundledTransportProtectionSchemes` at that release). A
 /// server with which no algorithm is in common is handed to `fallback`.
 struct NIOSSHEngine: SSHTransportEngine {
     /// How long the TCP connection to the server may take, as
@@ -33,12 +37,30 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// the same loop.
     var eventLoopGroup: any EventLoopGroup = MultiThreadedEventLoopGroup.singleton
 
+    /// Ends with a `CancellationError` as soon as the caller is cancelled,
+    /// with no connection left open.
     func connect(
         through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget
     ) async throws -> any SSHTransport {
+        let first = SSHFirstConnection()
+        do {
+            return try await withTaskCancellationHandler {
+                try await connect(through: jumps, to: hop, forwardingTo: target, over: first)
+            } onCancel: {
+                first.close()
+            }
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
+    }
+
+    private func connect(
+        through jumps: [SSHHop], to hop: SSHHop, forwardingTo target: SSHForwardTarget, over first: SSHFirstConnection
+    ) async throws -> any SSHTransport {
         let route = jumps + [hop]
         try SSHRoute.refuseZonesBehindJumps(route)
-        var offers: [NIOSSHUserAuthenticationOffer.Offer] = []
+        var offers: [Offer] = []
         for (index, server) in route.enumerated() {
             do {
                 offers.append(try Self.offer(for: server.credential))
@@ -60,10 +82,11 @@ struct NIOSSHEngine: SSHTransportEngine {
                     let previousLabel = SSHRoute.label(index: index - 1, count: route.count, hop: route[index - 1])
                     channel = try await signIn(
                         through: previous, previousLabel: previousLabel ?? "", hop: server, offer: offers[index],
-                        validator: validator, algorithms: algorithms[index])
+                        validator: validator, algorithms: algorithms[index], state: first.state)
                 } else {
                     channel = try await signIn(
-                        hop: server, offer: offers[index], validator: validator, algorithms: algorithms[index])
+                        hop: server, offer: offers[index], validator: validator, algorithms: algorithms[index],
+                        over: first)
                 }
                 channels.append(channel)
                 if let keepAlive = server.keepAlive {
@@ -87,13 +110,19 @@ struct NIOSSHEngine: SSHTransportEngine {
                 if (error as? NIOSSHError)?.type == .keyExchangeNegotiationFailure {
                     let fallback = try fallbackEngine(route: route, failed: index)
                     tunnelTrace("no algorithm in common with \(server.host); connecting through the system ssh")
-                    return try await fallback.connect(through: jumps, to: hop, forwardingTo: target)
+                    var marked = route
+                    marked[index].sharesNoAlgorithm = true
+                    return try await fallback.connect(
+                        through: Array(marked.dropLast()), to: marked[marked.count - 1], forwardingTo: target)
                 }
                 throw SSHRoute.naming(Self.connectError(error, hop: server), label: label)
             }
         }
         let known = algorithms.compactMap { $0.withLockedValue { $0 } }
-        return NIOSSHTransport(channels: channels, ends: ends, algorithms: known.count == route.count ? known : [])
+        let refusedKeys = first.state.withLockedValue { $0.refusedKeys }
+        return NIOSSHTransport(
+            channels: channels, ends: ends, algorithms: known.count == route.count ? known : [],
+            certificates: SSHRoute.certificates(of: route.filter { !refusedKeys.contains($0.address) }))
     }
 
     /// `fallback`, when the whole route can go to it: the system ssh signs
@@ -104,11 +133,11 @@ struct NIOSSHEngine: SSHTransportEngine {
         let label = SSHRoute.label(index: failed, count: route.count, hop: server)
         let unsupported = "SSH: \(server.host) offers no key exchange, host key or cipher algorithm the "
             + "built-in SSH supports, such as a server with only an RSA host key."
-        if route.count == 1, case .password = server.credential {
+        if route.count == 1, !server.credential.isKey {
             throw DriverError.connectionFailed(
                 unsupported + " Sign in with a private key to connect through the system ssh instead.")
         }
-        if let password = route.firstIndex(where: { if case .password = $0.credential { true } else { false } }) {
+        if let password = route.firstIndex(where: { !$0.credential.isKey }) {
             let passwordLabel = SSHRoute.label(index: password, count: route.count, hop: route[password]) ?? ""
             throw SSHRoute.naming(DriverError.connectionFailed(
                 unsupported + " The system ssh signs in with private keys only, and \(passwordLabel) signs in "
@@ -154,19 +183,27 @@ struct NIOSSHEngine: SSHTransportEngine {
         }
     }
 
-    /// The offer the sign-in makes, built before anything connects.
-    static func offer(for credential: SSHCredential) throws -> NIOSSHUserAuthenticationOffer.Offer {
+    /// What one sign-in offers first.
+    typealias Offer = @Sendable (SSHServerSignIn) -> NIOSSHUserAuthenticationOffer.Offer
+
+    /// The offer for `credential`, checked before anything connects.
+    static func offer(for credential: SSHCredential) throws -> Offer {
+        let offer: NIOSSHUserAuthenticationOffer.Offer
         switch credential {
+        case .nothing:
+            offer = .none
         case .password(let password):
-            return .password(.init(password: password))
+            offer = .password(.init(password: password))
         case .privateKey(let key):
-            return .privateKey(.init(privateKey: try signingKey(key)))
+            if case .rsa = key.material {
+                let identity = SSHIdentity(signer: .file(key))
+                return { .signed(by: identity, in: $0) }
+            }
+            offer = .privateKey(.init(privateKey: try signingKey(key)))
         case .identity(let identity):
-            let kind = identity.certificate == nil ? "keys of an SSH agent" : "certificates"
-            throw DriverError.connectionFailed(
-                "SSH: \(kind) sign in through the system ssh, and this build does not include "
-                    + "\(SystemSSHEngine.executableName)")
+            return { .signed(by: identity, in: $0) }
         }
+        return { _ in offer }
     }
 
     /// The key in SwiftNIO SSH's type. The components were validated when
@@ -191,9 +228,8 @@ struct NIOSSHEngine: SSHTransportEngine {
                     try P521.Signing.PrivateKey(rawRepresentation: $0)
                 })
             case .rsa:
-                throw DriverError.connectionFailed(
-                    "SSH: RSA keys sign in through the system ssh, and this build does not include "
-                        + "\(SystemSSHEngine.executableName)")
+                // `offer(for:)` has BerryDB sign with it.
+                throw DriverError.connectionFailed("SSH: SwiftNIO SSH has no type for an RSA key")
             }
         } catch let error as DriverError {
             throw error
@@ -214,11 +250,10 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// own sign-in result, and only the result of the connected channel is
     /// awaited.
     private func signIn(
-        hop: SSHHop, offer: NIOSSHUserAuthenticationOffer.Offer, validator: PinnedHostKeyValidator,
-        algorithms: NIOLockedValueBox<SSHServerAlgorithms?>
+        hop: SSHHop, offer: @escaping Offer, validator: PinnedHostKeyValidator,
+        algorithms: NIOLockedValueBox<SSHServerAlgorithms?>, over first: SSHFirstConnection
     ) async throws -> Channel {
         let loop = eventLoopGroup.next()
-        let username = hop.username
         let loginTimeout = loginTimeout
         let attempts = NIOLockedValueBox([SignInAttempt]())
         let channel = try await ClientBootstrap(group: loop)
@@ -226,9 +261,11 @@ struct NIOSSHEngine: SSHTransportEngine {
             .channelOption(ChannelOptions.socketOption(.so_keepalive), value: 1)
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
+                    try first.isMade(over: channel)
                     let signedIn = channel.eventLoop.makePromise(of: Void.self)
+                    let signIn = SSHServerSignIn(hop, route: first.state)
                     let configuration = SSHClientConfiguration(
-                        userAuthDelegate: SingleOfferAuthentication(username: username, offer: offer),
+                        userAuthDelegate: NIOSSHSignInDelegate(hop, offer: offer(signIn), signIn: signIn),
                         serverAuthDelegate: validator)
                     let ssh = NIOSSHHandler(
                         role: .client(configuration), allocator: channel.allocator,
@@ -238,7 +275,7 @@ struct NIOSSHEngine: SSHTransportEngine {
                             SSHOfferReader(address: "\(hop.host):\(hop.port)", found: algorithms),
                             ssh,
                             SSHChannelOpenGate(createChannel: ssh.createChannel),
-                            SignInHandler(signedIn: signedIn, timeout: loginTimeout),
+                            SignInHandler(signedIn: signedIn, timeout: loginTimeout, signIn: signIn),
                             CloseOnErrorHandler(),
                         ])
                     } catch {
@@ -283,10 +320,10 @@ struct NIOSSHEngine: SSHTransportEngine {
     /// the open with the connect timeout and close the channel on timeout
     /// instead once a swift-nio-ssh release lets a close end a pending open.
     private func signIn(
-        through parent: Channel, previousLabel: String, hop: SSHHop, offer: NIOSSHUserAuthenticationOffer.Offer,
-        validator: PinnedHostKeyValidator, algorithms: NIOLockedValueBox<SSHServerAlgorithms?>
+        through parent: Channel, previousLabel: String, hop: SSHHop, offer: @escaping Offer,
+        validator: PinnedHostKeyValidator, algorithms: NIOLockedValueBox<SSHServerAlgorithms?>,
+        state: NIOLockedValueBox<SSHRouteSignIn>
     ) async throws -> Channel {
-        let username = hop.username
         let timeouts = (connect: connectTimeout, login: loginTimeout)
         let signedIn = NIOLockedValueBox<EventLoopFuture<Void>?>(nil)
         let originator = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
@@ -307,8 +344,9 @@ struct NIOSSHEngine: SSHTransportEngine {
                             // A promise completes once; the open's own
                             // later result is then ignored.
                             promise.futureResult.whenFailure { opened.fail($0) }
+                            let signIn = SSHServerSignIn(hop, route: state)
                             let configuration = SSHClientConfiguration(
-                                userAuthDelegate: SingleOfferAuthentication(username: username, offer: offer),
+                                userAuthDelegate: NIOSSHSignInDelegate(hop, offer: offer(signIn), signIn: signIn),
                                 serverAuthDelegate: validator)
                             let ssh = NIOSSHHandler(
                                 role: .client(configuration), allocator: child.allocator,
@@ -320,7 +358,8 @@ struct NIOSSHEngine: SSHTransportEngine {
                                     ssh,
                                     SSHChannelOpenGate(createChannel: ssh.createChannel),
                                     SignInHandler(
-                                        signedIn: promise, timeout: timeouts.login, connectTimeout: timeouts.connect),
+                                        signedIn: promise, timeout: timeouts.login, connectTimeout: timeouts.connect,
+                                        signIn: signIn),
                                     CloseOnErrorHandler(),
                                 ])
                             } catch {
@@ -375,17 +414,22 @@ struct NIOSSHEngine: SSHTransportEngine {
 
     static func connectError(_ error: any Error, hop: SSHHop) -> any Error {
         switch error {
-        case is DriverError, is SSHUnreachable:
+        case is DriverError, is SSHUnreachable, is SSHSecretNeeded, is SSHQuestionError, is CancellationError:
             return error
         case let refused as SSHSignInRefused:
             let message = "SSH: \(refused.message(username: hop.username))"
-            let followsKey = refused.method == .publicKey && hop.isUsualKey
-            guard refused.method == .password || followsKey, refused.passwordWasOffered else {
-                return DriverError.connectionFailed(message)
+            let wasWrong = refused.method == .password
+            guard wasWrong || hop.isUsualKey, refused.passwordWasOffered else {
+                let error = DriverError.connectionFailed(message)
+                guard !wasWrong, refused.methodWasOffered else { return error }
+                let certificate = hop.credential.systemIdentity?.certificate
+                return SystemSSHEngine.naming(certificate, username: hop.username, in: error)
             }
-            let server = SSHSecretNeeded.address(username: hop.username, host: hop.host, port: hop.port)
             return SSHSecretNeeded(
-                kind: .password, wasWrong: !followsKey, server: server, message: message, followsKey: followsKey)
+                kind: .password, wasWrong: wasWrong, server: hop.address, message: message,
+                followsKey: !wasWrong || refused.keyWasRefusedToo)
+        case let library as NIOSSHError where library.type == .passwordChangeRequired:
+            return passwordExpired(hop)
         case is SignInTimedOut:
             return unreachable("\(hop.host):\(hop.port) did not complete the SSH handshake and sign-in in time")
         case is SignInConnectionClosed:
@@ -400,8 +444,14 @@ struct NIOSSHEngine: SSHTransportEngine {
         case is NIOConnectionError, is IOError:
             return unreachable("\(error)")
         default:
-            return DriverError.connectionFailed("SSH: \(error)")
+            // It can name what the server sent, such as its version.
+            return DriverError.connectionFailed("SSH: \(SSHServerQuestion.line("\(error)"))")
         }
+    }
+
+    /// Not one that passes by itself: the same password is not sent again.
+    static func passwordExpired(_ hop: SSHHop) -> DriverError {
+        .sshPasswordExpired(server: SSHSecretNeeded.shown(hop.address))
     }
 
     private static func closedEarly(_ hop: SSHHop) -> any Error {
@@ -424,9 +474,13 @@ struct SSHSignInRefused: Error, Equatable {
     /// does not offer the method at all.
     let methodWasOffered: Bool
     let passwordWasOffered: Bool
+    /// Set for a password that was sent after a key.
+    var keyWasRefusedToo = false
 
     func message(username: String) -> String {
         switch (method, methodWasOffered) {
+        case (.password, true) where keyWasRefusedToo:
+            return "the server accepted neither the private key nor the password for \(username)"
         case (.password, true): return "the server did not accept the password for \(username)"
         case (.publicKey, true): return "the server did not accept the private key for \(username)"
         case (.password, false): return "the server does not accept password sign-in; use a private key"
@@ -440,43 +494,28 @@ struct SignInConnectTimedOut: Error {}
 struct SignInConnectionClosed: Error {}
 struct ChannelFromServerRefused: Error {}
 
-/// Makes one offer, the configured credential, and fails the sign-in when
-/// the server asks for another: the server refused the first.
-///
-/// `@unchecked Sendable`: SwiftNIO SSH calls the delegate on the
-/// connection's event loop only, which is the only place `offered` is
-/// read or written.
-final class SingleOfferAuthentication: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
-    private let username: String
-    private let offer: NIOSSHUserAuthenticationOffer.Offer
-    private var offered = false
+/// The TCP connection to the first server of a route, over which all the
+/// others run. Closing it ends a sign-in that was given up at once: the
+/// futures the sign-in waits for do not notice that their task is cancelled.
+private final class SSHFirstConnection: Sendable {
+    let state = NIOLockedValueBox(SSHRouteSignIn())
+    private let connections = NIOLockedValueBox((isClosed: false, channels: [Channel]()))
 
-    init(username: String, offer: NIOSSHUserAuthenticationOffer.Offer) {
-        self.username = username
-        self.offer = offer
-    }
-
-    private var method: SSHSignInRefused.Method {
-        if case .password = offer { return .password }
-        return .publicKey
-    }
-
-    func nextAuthenticationType(
-        availableMethods: NIOSSHAvailableUserAuthenticationMethods,
-        nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
-    ) {
-        let offeredByServer = availableMethods.contains(method == .password ? .password : .publicKey)
-        guard !offered, offeredByServer else {
-            nextChallengePromise.fail(SSHSignInRefused(
-                method: method, methodWasOffered: offeredByServer,
-                passwordWasOffered: availableMethods.contains(.password)))
-            return
+    /// Called for each address that is tried. Throws once closed.
+    func isMade(over channel: Channel) throws {
+        let isClosed = connections.withLockedValue { state in
+            if !state.isClosed { state.channels.append(channel) }
+            return state.isClosed
         }
-        offered = true
-        // The service name is not sent: SwiftNIO SSH always asks for
-        // ssh-connection (`SSHMessage.UserAuthRequestMessage.init(request:sessionID:)`).
-        nextChallengePromise.succeed(NIOSSHUserAuthenticationOffer(
-            username: username, serviceName: "ssh-connection", offer: offer))
+        if isClosed { throw CancellationError() }
+    }
+
+    func close() {
+        let channels = connections.withLockedValue { state in
+            state.isClosed = true
+            return state.channels
+        }
+        for channel in channels { channel.close(promise: nil) }
     }
 }
 
@@ -496,7 +535,7 @@ final class SingleOfferAuthentication: NIOSSHClientUserAuthenticationDelegate, @
 /// `NIOSSHHandler` passes on at the pinned revision. `handlerRemoved`
 /// still completes `signedIn` for a channel that closes without ever
 /// becoming active, which gets no `channelInactive`
-/// (`SocketChannelLifecycleManager` in swift-nio 2.101.3,
+/// (`SocketChannelLifecycleManager` in swift-nio 2.106.1,
 /// `SSHChildChannel.notifyChannelInactive` at 0.15.5): an address the
 /// bootstrap gave up on, or a direct-tcpip channel the server refused. A
 /// debug build traps on a promise left incomplete
@@ -507,23 +546,38 @@ final class SingleOfferAuthentication: NIOSSHClientUserAuthenticationDelegate, @
 /// before the TCP connect, which has a timeout of its own. A channel that
 /// has none, a direct-tcpip channel to the next server of a route, passes
 /// `connectTimeout`, which runs from when the handler is added to
-/// `channelActive`.
+/// `channelActive`. `signIn` stops the timeout once a person is needed, and
+/// starts it again once an agent has signed.
 final class SignInHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = Any
 
     private let signedIn: EventLoopPromise<Void>
     private let timeout: TimeAmount
     private let connectTimeout: TimeAmount?
+    private let signIn: SSHServerSignIn?
     private var timer: Scheduled<Void>?
     private var completed = false
 
-    init(signedIn: EventLoopPromise<Void>, timeout: TimeAmount, connectTimeout: TimeAmount? = nil) {
+    init(
+        signedIn: EventLoopPromise<Void>, timeout: TimeAmount, connectTimeout: TimeAmount? = nil,
+        signIn: SSHServerSignIn? = nil
+    ) {
         self.signedIn = signedIn
         self.timeout = timeout
         self.connectTimeout = connectTimeout
+        self.signIn = signIn
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
+        let loopBoundContext = NIOLoopBound(context, eventLoop: context.eventLoop)
+        signIn?.begin(
+            on: context.eventLoop,
+            startLimit: { [weak self] in
+                guard let self else { return }
+                schedule(SignInTimedOut(), in: timeout, context: loopBoundContext.value)
+            },
+            stopLimit: { [weak self] in self?.timer?.cancel() },
+            fail: { [weak self] in self?.fail($0, context: loopBoundContext.value) })
         if let connectTimeout, !context.channel.isActive {
             schedule(SignInConnectTimedOut(), in: connectTimeout, context: context)
         }
@@ -548,10 +602,12 @@ final class SignInHandler: ChannelInboundHandler, RemovableChannelHandler {
         if event is UserAuthSuccessEvent, !completed {
             completed = true
             timer?.cancel()
+            signIn?.end()
             signedIn.succeed(())
             context.pipeline.syncOperations.removeHandler(context: context, promise: nil)
             return
         }
+        if let banner = event as? NIOUserAuthBannerEvent { signIn?.received(banner: banner.message) }
         context.fireUserInboundEventTriggered(event)
     }
 
@@ -568,14 +624,20 @@ final class SignInHandler: ChannelInboundHandler, RemovableChannelHandler {
         timer?.cancel()
         guard !completed else { return }
         completed = true
-        signedIn.fail(SignInConnectionClosed())
+        complete(with: SignInConnectionClosed())
+    }
+
+    private func complete(with error: any Error) {
+        let reason = signIn?.reason(for: error) ?? error
+        signIn?.end()
+        signedIn.fail(reason)
     }
 
     private func fail(_ error: any Error, context: ChannelHandlerContext) {
         guard !completed else { return }
         completed = true
         timer?.cancel()
-        signedIn.fail(error)
+        complete(with: error)
         context.close(promise: nil)
     }
 }
@@ -611,6 +673,7 @@ final class NIOSSHTransport: SSHTransport {
     private let channels: [Channel]
     private let ends: SSHConnectionEndRecorder
     let algorithms: [SSHServerAlgorithms]
+    let certificates: [SSHCertificateInUse]
     private let disconnect = DisconnectSignal()
 
     private var channel: Channel { channels[channels.count - 1] }
@@ -619,11 +682,15 @@ final class NIOSSHTransport: SSHTransport {
     /// with them the connections behind it, so the last connection ends
     /// whichever one goes first; once it does, the jump hosts' connections
     /// are closed too.
-    init(channels: [Channel], ends: SSHConnectionEndRecorder, algorithms: [SSHServerAlgorithms] = []) {
+    init(
+        channels: [Channel], ends: SSHConnectionEndRecorder, algorithms: [SSHServerAlgorithms] = [],
+        certificates: [SSHCertificateInUse] = []
+    ) {
         precondition(!channels.isEmpty)
         self.channels = channels
         self.ends = ends
         self.algorithms = algorithms
+        self.certificates = certificates
         let disconnect = disconnect
         channels[channels.count - 1].closeFuture.whenComplete { _ in
             for jump in channels.dropLast() { jump.close(promise: nil) }
@@ -713,7 +780,7 @@ final class NIOSSHTransport: SSHTransport {
         var message = isForbidden
             ? "SSH: the server does not allow a connection to \(address)"
             : "SSH: the server could not connect to \(address)"
-        if parts.count == 2 { message += ": " + SystemSSHConfig.shown(String(parts[1].prefix(200))) }
+        if parts.count == 2, let said = SSHServerQuestion.quoted(String(parts[1])) { message += " and said \(said)" }
         return DriverError.connectionFailed(message)
     }
 

@@ -23,13 +23,13 @@ struct DynamoDBSessionTests {
         let profile = config(host: "dynamo.example.test", caCertPath: ca.caPath)
         let client = try DynamoDBHTTPClient(config: throughTunnel ? profile.replacingEndpoint(host: "127.0.0.1", port: 6000) : profile)
         let delegate = try #require(client.session.urlSession.delegate as? ServerTrustDelegate)
-        #expect(delegate.host == (throughTunnel ? "127.0.0.1" : "dynamo.example.test"))
+        let dialed = throughTunnel ? "127.0.0.1" : "dynamo.example.test"
         #expect(delegate.trust.serverName == "dynamo.example.test")
         let leaf = try ca.issue("leaf", subjectAltName: "DNS:dynamo.example.test")
         let foreign = try other.issue("leaf", subjectAltName: "DNS:dynamo.example.test")
         let loopback = try ca.issue("loopback", subjectAltName: "IP:127.0.0.1")
         func accepts(_ path: String) throws -> Bool {
-            delegate.trust.evaluate(try TestCertificateAuthority.serverTrust(leafPath: path, dialedHost: delegate.host))
+            delegate.trust.evaluate(try TestCertificateAuthority.serverTrust(leafPath: path, dialedHost: dialed))
         }
         #expect(try accepts(leaf.certPath))
         #expect(try !accepts(foreign.certPath))
@@ -45,8 +45,6 @@ struct DynamoDBSessionTests {
         defer { ca.remove() }
         let client = try DynamoDBHTTPClient(config: config(host: nil, caCertPath: ca.caPath))
         let delegate = try #require(client.session.urlSession.delegate as? ServerTrustDelegate)
-        #expect(delegate.host == "dynamodb.eu-west-1.amazonaws.com")
-        #expect(delegate.port == 443)
         #expect(delegate.trust.serverName == "dynamodb.eu-west-1.amazonaws.com")
         #expect(delegate.trust.anchors?.count == 1)
         #expect(try DynamoDBHTTPClient(config: config(host: nil, caCertPath: nil)).session.urlSession.delegate == nil)

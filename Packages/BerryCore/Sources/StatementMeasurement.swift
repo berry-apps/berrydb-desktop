@@ -279,7 +279,7 @@ extension StatementMeasurement {
         // `SELECT … INTO` makes a table or a file.
         let changesRows = query.words.contains { ["INSERT", "MERGE"].contains($0) }
         guard changesRows || !query.words.contains("INTO") else { throw MeasurementRefused.otherStatement }
-        for reading in readings where SQLReadProof.mayActOutside(reading, besidesNextValue: true) {
+        for reading in readings where SQLReadProof.mayActOutside(reading, driver: driver, besidesNextValue: true) {
             throw MeasurementRefused.actsOutside
         }
         for operation in DangerGuard.classify(statement, driver: driver) {

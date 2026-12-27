@@ -28,6 +28,9 @@ enum SandboxGate {
             }
         case "probe-agent" where arguments.count == 1:
             exit(probeAgent(path: arguments[0]))
+        case "greet" where arguments.count == 1:
+            say("greeting=\(Int(arguments[0]).flatMap(greeting) ?? "none")")
+            exit(0)
         case "reset" where arguments.isEmpty:
             reset()
         case "read-outside" where arguments.count == 1:
@@ -36,7 +39,7 @@ enum SandboxGate {
             fail(
                 "usage: connect --host H --port P --user U --key PATH [--passphrase-fd N] "
                     + "[--jump HOST:PORT:USER:KEY[:PASSPHRASE_FD]]... --target HOST:PORT [--known-hosts NAME] "
-                    + "[--scan-fd N] [--tarpit] | probe-agent SOCKET | reset | read-outside PATH")
+                    + "[--scan-fd N] [--tarpit] | probe-agent SOCKET | greet PORT | reset | read-outside PATH")
         }
     }
 
@@ -52,8 +55,10 @@ enum SandboxGate {
     /// Opens the tunnel, reads the target's greeting through it, and holds
     /// it open until standard input sends a line or ends. Returns the exit
     /// status: 0 when the tunnel opened, 2 when it did not.
-    static func connect(_ options: Options) async -> Int32 {
+    static func connect(_ given: Options) async -> Int32 {
         say("started pid=\(getpid()) home=\(NSHomeDirectory())")
+        var options = given
+        options.copyKeys()
         var tarpit: Tarpit?
         var probe: Task<Void, Never>?
         if options.tarpit {
@@ -68,11 +73,12 @@ enum SandboxGate {
                 options.config(tarpitPort: tarpit?.port), targetHost: options.target.host,
                 targetPort: options.target.port, knownHosts: KnownHostsStore(fileURL: options.knownHostsURL))
         } catch {
+            options.removeKeys()
             if let probe { await probe.value }
             say("failed error=\(String(describing: error).replacingOccurrences(of: "\n", with: " "))")
             return 2
         }
-        options.closeSecretDescriptors()
+        options.removeKeys()
         if tarpit != nil {
             say("failed error=the tarpit connect opened a tunnel")
             await tunnel.close()
@@ -80,6 +86,7 @@ enum SandboxGate {
         }
 
         say("connected port=\(tunnel.localPort) greeting=\(greeting(port: tunnel.localPort) ?? "none")")
+        await useToolPort(of: tunnel)
         reportConnectionFolders()
         if let patterns = options.scanPatterns { scanContainer(for: patterns) }
         say("ready")
@@ -87,6 +94,31 @@ enum SandboxGate {
         await tunnel.close()
         say("closed")
         return 0
+    }
+
+    /// Reads the greeting again from a process this one starts, as the app has
+    /// psql and pg_restore use a tunnel, and prints whether the port was for
+    /// that process only. The process is a copy of this program that is signed
+    /// as psql is.
+    static func useToolPort(of tunnel: SSHTunnel) async {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/sandbox-gate-tool")
+        process.standardOutput = output
+        do {
+            let port = try tunnel.openToolPort()
+            defer { port.close() }
+            process.arguments = ["greet", "\(port.port)"]
+            let isForToolOnly = await port.prepare()
+            try process.run()
+            port.admit(process.processIdentifier)
+            let reply = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            let text = String(decoding: reply, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            say("tool only=\(isForToolOnly) \(text)")
+        } catch {
+            say("tool only=unknown greeting=none error=\(error)")
+        }
     }
 
     /// Empties what earlier runs left in the container: the known hosts
@@ -412,11 +444,30 @@ struct Options {
             }, acceptsNewHostKeys: true)
     }
 
-    /// Closes the descriptors a key was read through (`/dev/fd/N`), so the
-    /// open files of this process show nothing the script passed in.
-    func closeSecretDescriptors() {
-        for key in [server.key] + jumps.map(\.key) where key.hasPrefix("/dev/fd/") {
-            if let descriptor = Int32(key.dropFirst("/dev/fd/".count)) { close(descriptor) }
+    /// Copies each key given as `/dev/fd/N` to a file in the container and
+    /// closes the descriptor. A connect to a new server signs in twice and
+    /// reads the key each time, and a second read of `/dev/fd/N` starts where
+    /// the first one ended. `reset` removes what a killed gate leaves.
+    mutating func copyKeys() {
+        server.key = Self.copy(of: server.key)
+        for index in jumps.indices { jumps[index].key = Self.copy(of: jumps[index].key) }
+    }
+
+    private static func copy(of key: String) -> String {
+        guard key.hasPrefix("/dev/fd/"), let descriptor = Int32(key.dropFirst("/dev/fd/".count)) else { return key }
+        let bytes = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).readDataToEndOfFile()
+        close(descriptor)
+        let file = storeFolder.appendingPathComponent("key-\(descriptor)").path
+        try? FileManager.default.createDirectory(at: storeFolder, withIntermediateDirectories: true)
+        guard FileManager.default.createFile(atPath: file, contents: bytes, attributes: [.posixPermissions: 0o600])
+        else { SandboxGate.fail("cannot copy the key of descriptor \(descriptor)") }
+        return file
+    }
+
+    /// Removes the copies, so that the scan of the container finds no key.
+    func removeKeys() {
+        for key in [server.key] + jumps.map(\.key) where key.hasPrefix(Self.storeFolder.path) {
+            try? FileManager.default.removeItem(atPath: key)
         }
     }
 }

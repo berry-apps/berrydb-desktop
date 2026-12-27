@@ -34,6 +34,8 @@ struct CellViewerSheet: View {
     @State private var goesToProblem = false
     @State private var asksToDiscard = false
     @State private var refusal: String?
+    /// Read when the Image tab is opened first.
+    @State private var picture: CellPicture?
 
     /// The text of a shortened value or of one that is only named is not the
     /// value.
@@ -46,7 +48,8 @@ struct CellViewerSheet: View {
     static func tabs(for value: BerryValue, isJSONColumn: Bool) async -> (tabs: [Tab], first: Tab) {
         switch value {
         case .bytes(let data):
-            return (NSImage(data: data) == nil ? [.hex] : [.hex, .image], .hex)
+            let isPicture = await Task.detached { CellPicture.header(of: data) != nil }.value
+            return (isPicture ? [.hex, .image] : [.hex], .hex)
         case .json:
             return ([.text, .json], .json)
         case .text(let text) where !isJSONColumn:
@@ -101,6 +104,7 @@ struct CellViewerSheet: View {
             tabs = found.tabs
             if tab == .json { await json.open(text) }
         }
+        .onChange(of: value) { picture = nil }
         .interactiveDismissDisabled(isEditable)
         .confirmationDialog(L("Discard what was typed for this value?"), isPresented: $asksToDiscard) {
             Button(L("Discard"), role: .destructive) { dismiss() }
@@ -192,13 +196,39 @@ struct CellViewerSheet: View {
                 scrollableMonospaced(HexDump.format(data))
             }
         case .image:
-            if case .bytes(let data) = value, let image = NSImage(data: data) {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .padding(12)
+            if case .bytes(let data) = value { preview(of: data) }
+        }
+    }
+
+    @ViewBuilder
+    private func preview(of data: Data) -> some View {
+        switch picture {
+        case .picture(let image):
+            Image(image, scale: 1, label: Text(L("Image")))
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .padding(12)
+        case .tooLarge(let header):
+            note(L("This picture is too large to be shown here."), header)
+        case .damaged(let header):
+            note(L("This picture cannot be decoded."), header)
+        case nil:
+            ProgressView().task(id: data) {
+                let read = await Task.detached { CellPicture.read(data) }.value
+                if !Task.isCancelled { picture = read }
             }
         }
+    }
+
+    private func note(_ text: String, _ header: CellPicture.Header) -> some View {
+        VStack(spacing: 4) {
+            Text(text)
+            Text(verbatim: header.format + ", " + L("\(header.width.formatted()) × \(header.height.formatted()) pixels"))
+                .foregroundStyle(.secondary)
+        }
+        .font(.callout)
+        .textSelection(.enabled)
+        .padding(12)
     }
 
     private func editor(

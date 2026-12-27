@@ -70,4 +70,38 @@ struct PostgresDecodeTests {
             #expect(PostgresDriverConnection.berryValue(from: cell) == .text(digits))
         }
     }
+    private func value(_ type: PostgresDataType, _ write: (inout ByteBuffer) -> Void) -> BerryValue {
+        var buffer = ByteBuffer()
+        write(&buffer)
+        let cell = PostgresCell(bytes: buffer, dataType: type, format: .binary, columnName: "v", columnIndex: 0)
+        return PostgresDriverConnection.berryValue(from: cell)
+    }
+
+    /// One group of digits, at the point, without a fraction. The largest is
+    /// 9999.
+    @Test func aGroupOfMoreThanFourDigitsIsNoNumber() {
+        func numeric(_ group: UInt16) -> BerryValue {
+            value(.numeric) { buffer in
+                for part: UInt16 in [1, 0, 0, 0, group] { buffer.writeInteger(part) }
+            }
+        }
+        #expect(numeric(9999) == .decimal("9999"))
+        for group: UInt16 in [10_000, .max] {
+            guard case .unknown = numeric(group) else {
+                Issue.record("a group of \(group) was read as a number")
+                continue
+            }
+        }
+    }
+
+    @Test func anyZoneOfATimeIsWritten() {
+        func time(west: Int32) -> BerryValue {
+            value(.timetz) { buffer in
+                buffer.writeInteger(Int64(0))
+                buffer.writeInteger(west)
+            }
+        }
+        #expect(time(west: -25_200) == .text("00:00:00+07:00"))
+        #expect(time(west: .min) == .text("00:00:00+596523:14:08"))
+    }
 }

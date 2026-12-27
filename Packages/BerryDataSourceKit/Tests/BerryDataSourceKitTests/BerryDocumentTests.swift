@@ -44,6 +44,16 @@ struct BerryDocumentTests {
         #expect(json?.count == 3)
     }
 
+    @Test("An infinity and NaN are text in jsonObject")
+    func numbersThatJSONHasNoTextForAreText() throws {
+        let doc = BerryDocument.object([("a", .double(-.infinity)), ("b", .double(.nan)), ("c", .vector([1.5, .infinity])), ("d", .double(1.5))])
+        #expect(JSONSerialization.isValidJSONObject(doc.jsonObject))
+        let json = try #require(doc.jsonObject as? [String: Any])
+        #expect(json["a"] as? String == "-Infinity" && json["b"] as? String == "NaN" && json["d"] as? Double == 1.5)
+        let vector = try #require(json["c"] as? [Any])
+        #expect(vector.first as? Double == 1.5 && vector.last as? String == "Infinity")
+    }
+
     /// Reported crash-risk audit: `.object` is deliberately an ORDERED ARRAY
     /// of pairs (not a Dictionary) so it can represent non-unique/ordered
     /// BSON fields — the BSON spec permits duplicate keys, and

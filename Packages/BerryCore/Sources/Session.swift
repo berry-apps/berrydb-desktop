@@ -91,9 +91,14 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
     /// starts from this value. It asks for read-only mode also when that was
     /// turned on after the session had connected.
     public var effectiveConfig: ConnectionConfig {
-        var dialed = config
+        var dialed = knownConfig
         dialed.isReadOnly = config.isReadOnly || protection.isReadOnly
         return dialed.throughTunnel(localPort: tunnel?.localPort, socketPath: tunnel?.localSocketPath)
+    }
+
+    /// `config` with what the server is known as by now.
+    private var knownConfig: ConnectionConfig {
+        live.withLock { $0.server }.map { config.recognised(as: $0) } ?? config
     }
 
     /// Whether the driver was told to open the present connection in
@@ -101,14 +106,15 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
     package var isConnectedReadOnly: Bool { live.withLock { $0.isReadOnly } }
 
     /// Arguments and environment for a client tool that works on this
-    /// session's database: it dials the session's tunnel when there is one
-    /// and verifies the server as the driver does. The caller runs the tool
-    /// and then calls `removeTemporaryFiles()` on the result. `mysqlClient`
-    /// is the result of `ApprovedToolRun.mysqlClient()` for `.mysql` and nil
-    /// for the other tools; it has no default so that a `.mysql` caller
-    /// cannot leave it out by accident. `database` is that of the
-    /// `ApprovedToolRun`, for `.mysql`: the connection can have left the
-    /// profile's, which nil stands for.
+    /// session's database: it dials the session's tunnel when there is one,
+    /// through a port opened for this run, and verifies the server as the
+    /// driver does. The caller runs the tool and then calls
+    /// `removeTemporaryFiles()` on the result. `mysqlClient` is the result of
+    /// `ApprovedToolRun.mysqlClient()` for `.mysql` and nil for the other
+    /// tools; it has no default so that a `.mysql` caller cannot leave it out
+    /// by accident. `database` is that of the `ApprovedToolRun`, for
+    /// `.mysql`: the connection can have left the profile's, which nil stands
+    /// for.
     public func cliInvocation(
         for executable: CLIExecutable,
         fileURL: URL,
@@ -150,13 +156,14 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
         systemTrustRoots: () throws -> URL,
         passwordDirectory: URL = ClientPasswordFile.directory
     ) throws -> CLIInvocation {
-        try SQLCLIImporter.invocation(
+        let tunnelPort = try tunnel?.openToolPort()
+        var invocation = try SQLCLIImporter.invocation(
             for: executable,
             fileURL: fileURL,
-            config: config,
+            config: knownConfig,
             database: executable == .mysql ? database : nil,
             mysqlClient: mysqlClient,
-            tunnelLocalPort: tunnel?.localPort,
+            tunnelLocalPort: tunnelPort?.port,
             inheritedEnvironment: inheritedEnvironment,
             clean: clean,
             skipOwnershipAndPrivileges: skipOwnershipAndPrivileges,
@@ -164,6 +171,8 @@ public struct Session: ProtectedSession, Sendable, Identifiable {
             systemTrustRoots: systemTrustRoots,
             passwordFile: { try $0.write(in: passwordDirectory) }
         )
+        invocation.tunnelPort = tunnelPort
+        return invocation
     }
 }
 
@@ -180,7 +189,8 @@ extension ConnectionConfig {
     /// endpoint a driver dials with it. `knownHosts` nil is the app's store.
     /// `isAttended` is false for work without a window, which never accepts a
     /// server nobody has agreed to, whatever the profile says. `typed` is
-    /// what the person answered to `SSHSecretNeeded`.
+    /// what the person answered to `SSHSecretNeeded`, and asks them what the
+    /// server wants to know.
     package func openingTunnel(
         knownHosts: KnownHostsStore? = nil, isAttended: Bool = true, typed: SSHTypedSecrets = SSHTypedSecrets(),
         progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
@@ -188,23 +198,32 @@ extension ConnectionConfig {
         guard let ssh else { return (self, nil) }
         guard let host else { throw DriverError.connectionFailed("Missing host") }
         let tunnel = try await SSHTunnel.open(
-            ssh, targetHost: host, targetPort: port ?? defaultPort, knownHosts: knownHosts ?? .standard(),
-            isAttended: isAttended, typed: typed, progress: progress
+            ssh, targetHost: host, targetPort: port ?? driver.defaultPort, knownHosts: knownHosts ?? .standard(),
+            isAttended: isAttended, needsPort: needsTunnelPort, typed: typed, progress: progress
         )
         return (throughTunnel(localPort: tunnel.localPort, socketPath: tunnel.localSocketPath), tunnel)
     }
 
-    private var defaultPort: Int {
-        switch driver {
-        case .postgres: 5432
-        case .mysql: 3306
-        case .redis: 6379
-        case .sqlserver: 1433
-        case .mongodb: 27017
-        case .qdrant: 6333
-        case .elasticsearch: 9200
-        case .dynamodb, .libsql: 443
-        case .sqlite: 0
+    /// What `connect` returns for this config. Where the certificate must
+    /// name the host, the driver gets a socket that leads to it
+    /// (`DirectSocket`). Every connect of PostgreSQL, MySQL and Redis goes
+    /// through here; the other drivers do not use SwiftNIO SSL.
+    package func connecting<Connection: Sendable>(
+        _ connect: @Sendable (ConnectionConfig) async throws -> Connection
+    ) async throws -> Connection {
+        guard needsSocketWithoutAddress, let host else {
+            do {
+                return try await connect(self)
+            } catch {
+                throw explainingCertificateName(error)
+            }
+        }
+        let socket = try await DirectSocket.to(host: host, port: port ?? driver.defaultPort)
+        let start = ContinuousClock.now
+        do {
+            return try await connect(dialing(socketPath: socket.path))
+        } catch {
+            throw explainingCertificateName(socket.reason(for: error, since: start))
         }
     }
 }
@@ -237,6 +256,12 @@ public struct ConnectionTestReport: Sendable, Equatable {
     public let hostKey: SSHHostKeyQuestion?
     /// The password or passphrase the test ended for.
     public let sshSecret: SSHSecretNeeded?
+    /// Set where the test ended over what an SSH server asked.
+    public let sshQuestion: SSHQuestionError?
+    /// What the test ended with to ask about the server.
+    public let server: ServerQuestion?
+    /// What to remember of the server.
+    public var knownServer: KnownServer?
 
     public var succeeded: Bool { errorMessage == nil }
 
@@ -245,13 +270,17 @@ public struct ConnectionTestReport: Sendable, Equatable {
         self.errorMessage = errorMessage
         hostKey = nil
         sshSecret = nil
+        sshQuestion = nil
+        server = nil
     }
 
     public init(steps: [StepResult], error: any Error) {
         self.steps = steps
-        errorMessage = error.localizedDescription
+        server = error as? ServerQuestion
+        errorMessage = server?.refusal ?? error.localizedDescription
         hostKey = SSHHostKeyQuestion(error: error)
         sshSecret = error as? SSHSecretNeeded
+        sshQuestion = error as? SSHQuestionError
     }
 }
 
@@ -326,17 +355,19 @@ public actor ConnectionManager {
 
         // 2. Connect (TCP + TLS handshake + authentication, as one driver call).
         let connection: any DriverConnection
+        let met: ConnectionConfig
         let connectStarted = clock.now
         do {
             // Not registered as one of the app's own sessions: it lives for
             // one ping and belongs to no session and no saved profile.
-            connection = try await driverType.init().connect(
-                effectiveConfig.withApplicationName(Self.testApplicationName)
-            )
+            let named = effectiveConfig.withApplicationName(Self.testApplicationName)
+            (connection, met) = try await named.meetingServer { server in
+                try await server.connecting { try await driverType.init().connect($0) }
+            }
             steps.append(.init(step: .connect, passed: true, seconds: Self.seconds(clock.now - connectStarted)))
         } catch {
             steps.append(.init(step: .connect, passed: false, seconds: Self.seconds(clock.now - connectStarted)))
-            return ConnectionTestReport(steps: steps, errorMessage: await tunnel.close(after: error).localizedDescription)
+            return ConnectionTestReport(steps: steps, error: await tunnel.close(after: error))
         }
 
         // 3. Ping.
@@ -345,10 +376,9 @@ public actor ConnectionManager {
         steps.append(.init(step: .ping, passed: alive, seconds: Self.seconds(clock.now - pingStarted)))
         await connection.close()
         await tunnel?.close()
-        return ConnectionTestReport(
-            steps: steps,
-            errorMessage: alive ? nil : "Connection opened but ping failed"
-        )
+        var report = ConnectionTestReport(steps: steps, errorMessage: alive ? nil : "Connection opened but ping failed")
+        report.knownServer = met.recognition?.known
+        return report
     }
 
     private static func seconds(_ duration: Duration) -> Double {
@@ -362,6 +392,8 @@ public actor ConnectionManager {
     /// server and marks its session in a list of the server's sessions. The
     /// session's `config` keeps no name, because what else connects for the
     /// session starts from it.
+    /// `isAttended` is false where nobody can answer a question about the
+    /// server.
     /// `progress` hears the steps of opening the SSH tunnel that take long
     /// enough to show (`SSHTunnelProgress`).
     public func open(
@@ -371,6 +403,7 @@ public actor ConnectionManager {
         protection: ConnectionProtection? = nil,
         recordHistory: Bool = true,
         role: OwnSessionRole = .main,
+        isAttended: Bool = true,
         typed: SSHTypedSecrets = SSHTypedSecrets(),
         progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> Session {
@@ -384,15 +417,19 @@ public actor ConnectionManager {
         protection.isReadOnly = protection.isReadOnly || config.isReadOnly
         config.isReadOnly = protection.isReadOnly
         let (effectiveConfig, tunnel) = try await config.openingTunnel(
-            knownHosts: knownHosts, typed: typed, progress: progress)
+            knownHosts: knownHosts, isAttended: isAttended, typed: typed, progress: progress)
 
         let sessionID = UUID()
         let connection: any DriverConnection
         do {
-            connection = try await OwnConnection.open(
-                effectiveConfig, named: role.applicationName, role: role, sessionID: sessionID, profileID: profileID,
-                driver: driverType, ownSessions: ownSessions
-            )
+            let met: ConnectionConfig
+            (connection, met) = try await effectiveConfig.meetingServer(isAttended: isAttended) { [ownSessions] server in
+                try await OwnConnection.open(
+                    server, named: role.applicationName, role: role, sessionID: sessionID, profileID: profileID,
+                    driver: driverType, ownSessions: ownSessions
+                )
+            }
+            config = config.recognising(as: met)
         } catch {
             throw await tunnel.close(after: error)
         }

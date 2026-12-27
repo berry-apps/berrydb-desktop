@@ -2,11 +2,16 @@ import CryptoKit
 import Foundation
 import Security
 
-/// The HMAC key that seals MCP access settings (spec §8.4).
+/// The HMAC key that seals MCP access settings, or the one that seals the
+/// saved connections.
 ///
 /// Lives in Keychain next to connection secrets so only BerryDB-signed
 /// binaries can read it. Only the app creates it; the helper calls `load()`
 /// and treats a missing key as "no live reads".
+///
+/// A signed build keeps both keys in the data protection keychain only. When
+/// an update finds no key for MCP there, it makes a new one, and each MCP
+/// project is confirmed once by saving it.
 public struct MCPAccessKeyStore: Sendable {
     /// Failure modes for loading or storing the access key.
     public enum KeyError: Error, Equatable {
@@ -20,6 +25,7 @@ public struct MCPAccessKeyStore: Sendable {
     }
 
     static let service = "dev.berrydb.mcp.access-key"
+    static let connectionsService = "dev.berrydb.connection-seal-key"
     /// Scopes this item by account as well as service, so it cannot collide
     /// with a connection secret sharing the `dev.berrydb.*` service namespace.
     static let account = "berrydb.mcp"
@@ -38,16 +44,24 @@ public struct MCPAccessKeyStore: Sendable {
 
     /// Wired to the real Keychain, scoped by both `service` and `account` so
     /// this key cannot be confused with a connection secret.
-    public static let keychain = MCPAccessKeyStore(
-        read: {
-            do {
-                return try KeychainService.readData(service: service, account: account)
-            } catch KeychainService.ReadFailure.unexpectedStatus(let status) {
-                throw KeyError.keychainReadFailed(status)
-            }
-        },
-        write: { KeychainService.saveData($0, service: service, account: account) }
-    )
+    public static let keychain = inKeychain(service)
+
+    /// The key that seals saved connections. It is one of its own because it
+    /// stays, while the key for MCP is replaced at every save.
+    public static let connections = inKeychain(connectionsService)
+
+    private static func inKeychain(_ service: String) -> MCPAccessKeyStore {
+        MCPAccessKeyStore(
+            read: {
+                do {
+                    return try KeychainService.readData(service: service, account: account)
+                } catch KeychainService.ReadFailure.unexpectedStatus(let status) {
+                    throw KeyError.keychainReadFailed(status)
+                }
+            },
+            write: { KeychainService.saveData($0, service: service, account: account) }
+        )
+    }
 
     /// App-side: returns the existing key or creates and stores a new one.
     /// Only creates a key when the item is genuinely absent; any other read

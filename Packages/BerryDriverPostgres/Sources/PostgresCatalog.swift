@@ -206,6 +206,9 @@ struct PostgresCatalog: Sendable {
     var searchPath: [String] = []
     var dateStyle = "ISO, MDY"
     var intervalStyle = "postgres"
+    /// Decides how the server prints a backslash in a definition: as it is
+    /// while this is on, doubled otherwise, and never as `E'…'`.
+    var standardStrings = "on"
     var schemas: [String] = []
     var extensions: [Extension] = []
     var relations: [Relation] = []
@@ -274,7 +277,8 @@ struct PostgresCatalogReader: Sendable {
         var catalog = try await table()
         let path = try await connection.queryAll(
             """
-            SELECT s.name::text, current_setting('DateStyle'), current_setting('IntervalStyle')
+            SELECT s.name::text, current_setting('DateStyle'), current_setting('IntervalStyle'),
+                   current_setting('standard_conforming_strings')
             FROM (SELECT 1) one LEFT JOIN unnest(current_schemas(false)) WITH ORDINALITY s(name, position) ON true
             ORDER BY s.position
             """
@@ -282,6 +286,7 @@ struct PostgresCatalogReader: Sendable {
         catalog.searchPath = path.compactMap { $0.text(0) }
         catalog.dateStyle = path.first?.text(1) ?? catalog.dateStyle
         catalog.intervalStyle = path.first?.text(2) ?? catalog.intervalStyle
+        catalog.standardStrings = path.first?.text(3) ?? catalog.standardStrings
         catalog.schemas = try await connection.queryAll(
             "SELECT n.nspname FROM pg_namespace n WHERE \(isOurs()) AND \(notOfExtension("pg_namespace", "n.oid")) ORDER BY 1"
         ).compactMap { $0.text(0) }

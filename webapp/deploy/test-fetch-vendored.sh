@@ -34,7 +34,7 @@ expect_refusal() { # description expected-message mutation
     "$3"
     local out rc
     out="$(run)"; rc=$?
-    if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -qF "$2" && [ -z "$(find "$COPY/public/vendor" -name '*.js' 2>/dev/null)" ]; then
+    if [ "$rc" -ne 0 ] && grep -qF "$2" <<<"$out" && [ -z "$(find "$COPY/public/vendor" -name '*.js' 2>/dev/null)" ]; then
         ok "$1"
     else
         bad "$1 (exit $rc, expected a refusal mentioning \"$2\" and no file written)" "$out"
@@ -58,7 +58,7 @@ OUT="$(bash "$DEPLOY_DIR/test-third-party-assets.sh" "$COPY" 2>&1)"; RC=$?
 if [ "$RC" -eq 0 ]; then ok "fetched files pass test-third-party-assets.sh"; else bad "fetched files pass test-third-party-assets.sh" "$OUT"; fi
 
 OUT="$(run)"; RC=$?
-if [ "$RC" -eq 0 ] && printf '%s\n' "$OUT" | grep -qF '0 file(s) fetched'; then ok "a second run fetches nothing"; else bad "a second run fetches nothing" "$OUT"; fi
+if [ "$RC" -eq 0 ] && grep -qF '0 file(s) fetched' <<<"$OUT"; then ok "a second run fetches nothing"; else bad "a second run fetches nothing" "$OUT"; fi
 
 m_wrong_sha() {
     perl -pi -e 's{^(public/vendor/gsap/[^\t]+\t)[0-9a-f]{64}}{$1 . ("0" x 64)}e' "$COPY/deploy/third-party-assets.tsv"

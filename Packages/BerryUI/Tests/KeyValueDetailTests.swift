@@ -25,6 +25,8 @@ final class FakeKeyValueStore {
     var duringMemory: @MainActor () -> Void = {}
     private(set) var scanned: [(pattern: String, cursor: String?)] = []
     private(set) var measured: [Int] = []
+    /// The memory the server names for each key.
+    var bytesOfAKey = 10
 
     var access: KeyValueAccess {
         KeyValueAccess(
@@ -49,7 +51,7 @@ final class FakeKeyValueStore {
                 duringMemory()
                 if let refusal { throw refusal }
                 measured.append(keys.count)
-                return keys.map { _ in 10 }
+                return keys.map { _ in bytesOfAKey }
             },
             write: { [self] change in
                 await duringWrite()

@@ -257,14 +257,16 @@ struct PEMPrivateKeyTests {
     }
 
     /// Reading a key launches nothing: Foundation's `Process` is used
-    /// nowhere in the target. The one process the tunnel starts is the
-    /// system engine's supervisor (`SupervisorProcess`), which receives a
-    /// decrypted key on its standard input and never a passphrase.
+    /// nowhere in the target but in `SSHToolRecognition`, which has `nc`
+    /// connect to a port of this process and hands it no part of a sign-in.
+    /// The one process a tunnel starts is the system engine's supervisor
+    /// (`SupervisorProcess`), which receives a decrypted key on its standard
+    /// input and never a passphrase.
     @Test func sshTunnelLaunchesNoProcessThroughFoundation() throws {
         let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         let files = try FileManager.default.contentsOfDirectory(at: sources, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "swift" }
+            .filter { $0.pathExtension == "swift" && $0.lastPathComponent != "SSHToolRecognition.swift" }
         #expect(!files.isEmpty)
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)

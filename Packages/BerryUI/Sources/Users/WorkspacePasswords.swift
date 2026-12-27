@@ -172,7 +172,7 @@ enum PasswordText {
     /// Whether the way to the server hides what is sent. A tunnel does up to
     /// its far end.
     static func exposure(_ config: ConnectionConfig) -> String? {
-        guard config.ssh == nil, !["localhost", "127.0.0.1", "::1"].contains(config.host ?? "") else { return nil }
+        guard config.ssh == nil, !ConnectionConfig.isThisMac(config.host ?? "") else { return nil }
         return switch config.tlsMode {
         case .disable: L("This connection is not encrypted. Others on the network can read the new password.")
         case .prefer: L("This connection is encrypted only if the server offers it. Without encryption others on the network can read the new password.")

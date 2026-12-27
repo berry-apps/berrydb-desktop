@@ -41,16 +41,18 @@ public struct SSHHostKeyQuestion: Hashable, Identifiable, Sendable {
 public enum SSHTrust {
     /// Pins the key of `question`, which the person agreed to. A key that was
     /// pinned after the question was asked stays, and the next connect asks
-    /// about that one.
-    public static func trust(_ question: SSHHostKeyQuestion, in store: KnownHostsStore? = nil) {
+    /// about that one. Returns why the key could not be saved.
+    @discardableResult
+    public static func trust(_ question: SSHHostKeyQuestion, in store: KnownHostsStore? = nil) -> DriverError? {
         (store ?? .standard()).trust(
             host: question.host, port: question.port, fingerprint: question.fingerprint, replacing: question.trusted)
     }
 
     /// Allows `algorithms`, outdated ones the system ssh offers only when
     /// told to, for the SSH server at `host:port` alone, after the user
-    /// agreed. Names outside the store's fixed list are ignored.
-    public static func allowLegacyAlgorithms(_ algorithms: [String], host: String, port: Int) {
+    /// agreed. Names outside the store's fixed list are ignored. Returns why
+    /// they could not be saved.
+    public static func allowLegacyAlgorithms(_ algorithms: [String], host: String, port: Int) -> DriverError? {
         KnownHostsStore.standard().allowLegacyAlgorithms(algorithms, host: host, port: port)
     }
 
@@ -60,8 +62,8 @@ public enum SSHTrust {
     }
 
     /// Withdraws the outdated algorithms allowed for `host:port`; the next
-    /// connection that needs one asks again.
-    public static func revokeLegacyAlgorithms(host: String, port: Int) {
+    /// connection that needs one asks again. Returns why they are still allowed.
+    public static func revokeLegacyAlgorithms(host: String, port: Int) -> DriverError? {
         KnownHostsStore.standard().revokeLegacyAlgorithms(host: host, port: port)
     }
 }

@@ -308,7 +308,7 @@ public struct MCPMetadataService: Sendable {
             let state = try reader.state(profileID: profile.id)
             return MCPConnectionDescriptor(
                 id: profile.id,
-                name: profile.name,
+                name: profile.shownName,
                 driver: profile.driverID,
                 environment: profile.isProduction || project.productionSealedProfileIDs.contains(profile.id)
                     ? "production" : "unlabeled",

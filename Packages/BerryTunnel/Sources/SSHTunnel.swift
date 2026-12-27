@@ -28,13 +28,18 @@ public enum SSHTunnelProgress: Sendable, Equatable {
 }
 
 /// SSH tunnel: connects to a bastion through an `SSHTransport` and exposes
-/// a local 127.0.0.1 port and a Unix domain socket; every accepted local
+/// a Unix domain socket and, for a driver that cannot dial one, a port on
+/// 127.0.0.1 (`ConnectionConfig.dialsTunnelSocket`); every accepted local
 /// connection is piped through its own forwarded channel to the target
-/// host. The socket is for the drivers on SwiftNIO SSL, which would match a
-/// certificate's IP addresses against 127.0.0.1
-/// (`ConnectionConfig.tunnelSocketPath`); the port is for everything else.
-/// Both listeners sit in front of every engine, so drivers never depend on
-/// which engine `SSHTransportPolicy` chose.
+/// host. Both listeners sit in front of every engine, so drivers never
+/// depend on which engine `SSHTransportPolicy` chose.
+///
+/// Both take connections from this process alone, checked once for each
+/// (`SSHTunnelListener`). A client tool the app starts gets a port of its own
+/// for as long as it runs (`openToolPort()`). ssh, where it is the engine,
+/// cannot check who connects to its own socket: that one is kept from other
+/// users by its folder, and from other programs of this user by macOS, which
+/// asks before one enters the container of the sandboxed app.
 ///
 /// A server is signed in to only with the host key that is pinned for it.
 /// Another key fails the connect (`DriverError.sshHostKeyChanged`), and so
@@ -55,9 +60,10 @@ public final class SSHTunnel: Sendable {
     private let target: SSHForwardTarget
     private let releaseRoute: @Sendable () async -> Void
     private let isClosed = NIOLockedValueBox(false)
-    private let serverChannel: Channel
+    private let serverChannel: Channel?
     private let socketChannel: Channel
-    private let socketDirectory: String
+    let socketDirectory: String
+    private let forward: SSHTunnelListener.Forward
     /// The local connections that are open. The SSH connection can outlive
     /// this tunnel, so they would not end with it.
     private let accepted: NIOLockedValueBox<[ObjectIdentifier: Channel]>
@@ -66,42 +72,51 @@ public final class SSHTunnel: Sendable {
 
     var transport: any SSHTransport { route.transport }
 
-    /// Local endpoint drivers should connect to.
+    /// The port for this process, 0 where the tunnel has none.
     public let localPort: Int
-    /// The Unix domain socket that reaches the same target.
+    /// The address of the Unix domain socket that reaches the same target. It
+    /// names the file by its number, so that one put in its place is not
+    /// dialed (`SSHLocalSocket.numberedPath(of:)`).
     public let localSocketPath: String
 
     private init(
         route: SSHSharedRoute, target: SSHForwardTarget, releaseRoute: @escaping @Sendable () async -> Void,
-        serverChannel: Channel, localPort: Int, socketChannel: Channel, socketDirectory: String,
+        serverChannel: Channel?, socket: (channel: Channel, address: String), socketDirectory: String,
+        forward: @escaping SSHTunnelListener.Forward,
         accepted: NIOLockedValueBox<[ObjectIdentifier: Channel]>, refusal: NIOLockedValueBox<DriverError?>
     ) {
         self.route = route
         self.target = target
         self.releaseRoute = releaseRoute
         self.serverChannel = serverChannel
-        self.localPort = localPort
-        self.socketChannel = socketChannel
+        self.localPort = serverChannel?.localAddress?.port ?? 0
+        self.socketChannel = socket.channel
         self.socketDirectory = socketDirectory
         self.accepted = accepted
         self.refusal = refusal
-        self.localSocketPath = Self.socketPath(in: socketDirectory)
+        self.localSocketPath = socket.address
+        self.forward = forward
     }
 
     /// Throws `SSHSecretNeeded` for a password or passphrase that is missing
     /// or wrong. `typed` holds what the person answered to that. It serves
     /// this sign-in only: a connection that drops later needs them again
-    /// (`tryNow(with:)`).
+    /// (`tryNow(with:)`). Its `ask` answers a server that asks something
+    /// itself, such as a one-time code; without it such a server ends the
+    /// sign-in with `SSHQuestionError`.
     ///
     /// Without `isAttended` nobody can answer a question: a missing secret, a
     /// server whose key is neither pinned nor in the person's own
     /// `known_hosts`, and an agent that does not sign at once are errors.
+    ///
+    /// Without `needsPort` the tunnel has its socket only.
     public static func open(
         _ written: SSHConfig,
         targetHost: String,
         targetPort: Int,
         knownHosts: KnownHostsStore = .standard(),
         isAttended: Bool = true,
+        needsPort: Bool = true,
         typed: SSHTypedSecrets = SSHTypedSecrets(),
         progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> SSHTunnel {
@@ -123,6 +138,7 @@ public final class SSHTunnel: Sendable {
                 jumps = jumps.map { $0.leavingThePersonAlone() }
                 hop = hop.leavingThePersonAlone()
             }
+            let target = request.target ?? target
             return try await SSHTransportPolicy.engine(for: hop, jumps: jumps, target: target)
                 .connect(through: jumps, to: hop, forwardingTo: target)
         }
@@ -132,20 +148,29 @@ public final class SSHTunnel: Sendable {
             throw DriverError.connectionFailed("SSH: this connection has no SSH server or user name. Edit the connection")
         }
         let agent = SSHAgentQuestions()
+        let questions = SSHQuestionsAsked()
         let connect: @Sendable (
             SSHSignInRequest, (@Sendable (SSHTunnelProgress) -> Void)?
         ) async throws -> any SSHTransport = { request, progress in
             // The file can say something else by the time of another sign-in.
             let ssh = try SSHConfigFiles.resolving(written)
             try agent.begin(request, for: ssh)
+            try questions.begin(addresses(of: ssh), canAsk: request.typed.ask != nil)
+            defer { questions.end() }
             let heard = agent.hearing(progress, for: ssh)
+            let answered = request.noting(questions)
             do {
-                return try await settlingHostKeys(
+                let transport = try await settlingHostKeys(
                     of: servers(of: ssh), in: knownHosts, acceptsNew: isAttended && ssh.acceptsNewHostKeys,
                     pinsKeys: request.acceptsNewKeys
-                ) { try await signIn(ssh, request, heard) }
+                ) { try await signIn(ssh, answered, heard) }
+                request.typed.signedIn?()
+                return transport
             } catch let needed as SSHSecretNeeded {
                 throw needed.explaining(written, resolvedAs: ssh)
+            } catch let unanswered as SSHQuestionError where unanswered.reason == .nobodyThere {
+                questions.note(unanswered.server)
+                throw unanswered
             }
         }
         // Also before a shared connection is joined.
@@ -163,10 +188,13 @@ public final class SSHTunnel: Sendable {
         let key = SSHRouteRegistry.Key(ssh, knownHosts: knownHosts)
         let lease: SSHRouteRegistry.Lease
         do {
-            lease = try await SSHRouteRegistry.shared.lease(key, to: target, isAttended: isAttended, typed: typed) {
+            lease = try await SSHRouteRegistry.shared.lease(
+                key, to: target, isAttended: isAttended, typed: typed, questions: questions
+            ) {
                 let request = SSHSignInRequest(isAutomatic: !isAttended, typed: typed)
                 return try await signedInRoute(
-                    pins: pins, allowed: allowed, first: { try await connect(request, progress) },
+                    pins: pins, allowed: allowed, questions: questions,
+                    first: { try await connect(request, progress) },
                     again: { try await connect($0, nil) })
             }
         } catch var needed as SSHSecretNeeded where !isAttended {
@@ -174,12 +202,18 @@ public final class SSHTunnel: Sendable {
             needed.message = "\(message) Nobody can be asked for it here. Save it with the connection in BerryDB."
             throw needed
         }
-        return try await listen(for: target, through: lease.route, release: lease.release)
+        return try await listen(for: target, through: lease.route, needsPort: needsPort, release: lease.release)
     }
 
     /// The servers of the route, in the order they are signed in to.
     private static func servers(of ssh: SSHConfig) -> [(host: String, port: Int)] {
         ssh.jumpHosts.map { (host: $0.host, port: $0.port) } + [(host: ssh.host, port: ssh.port)]
+    }
+
+    /// The same servers with their users, as `SSHSecretNeeded.server`.
+    private static func addresses(of ssh: SSHConfig) -> [String] {
+        let jumps = ssh.jumpHosts.map { SSHSecretNeeded.address(username: $0.username, host: $0.host, port: $0.port) }
+        return jumps + [SSHSecretNeeded.address(username: ssh.username, host: ssh.host, port: ssh.port)]
     }
 
     /// Runs `signIn` until it meets no server without a pin that can be
@@ -193,7 +227,7 @@ public final class SSHTunnel: Sendable {
         of servers: [(host: String, port: Int)], in store: KnownHostsStore, acceptsNew: Bool, pinsKeys: Bool = true,
         _ signIn: @Sendable () async throws -> any SSHTransport
     ) async throws -> any SSHTransport {
-        // One more try for each server, also when the store cannot be written.
+        // One more try for each server.
         for _ in servers {
             try refuseRevokedKeys(of: servers, in: store)
             do {
@@ -218,15 +252,17 @@ public final class SSHTunnel: Sendable {
                 }
                 // Where another key was pinned meanwhile, the next try finds
                 // that this one differs from it.
-                store.trust(host: host, port: port, fingerprint: fingerprint)
+                if let failure = store.trust(host: host, port: port, fingerprint: fingerprint) { throw failure }
             }
         }
         return try await signIn()
     }
 
     /// A key the person's own `known_hosts` marks as revoked is refused also
-    /// where it is pinned.
+    /// where it is pinned. Nothing is known of a key while the list of trusted
+    /// servers cannot be read, which ends the sign-in here.
     private static func refuseRevokedKeys(of servers: [(host: String, port: Int)], in store: KnownHostsStore) throws {
+        try store.requireReadable(for: servers.map(\.host))
         guard let file = store.userFile() else { return }
         for (host, port) in servers {
             guard let pin = store.storedFingerprint(host: host, port: port),
@@ -238,10 +274,13 @@ public final class SSHTunnel: Sendable {
     /// Signs in and returns a route that signs in again through `again`.
     private static func signedInRoute(
         pins: @escaping @Sendable () -> [String?], allowed: @escaping @Sendable () -> [[String]] = { [] },
+        questions: SSHQuestionsAsked = SSHQuestionsAsked(),
         first: @Sendable () async throws -> any SSHTransport, again: @escaping SSHSharedRoute.Connect
     ) async throws -> SSHSharedRoute {
         do {
-            return SSHSharedRoute(transport: try await first(), pins: pins, allowed: allowed, connect: again)
+            let transport = try await first()
+            return SSHSharedRoute(
+                transport: transport, pins: pins, allowed: allowed, questions: questions, connect: again)
         } catch {
             throw SSHUnreachable.reason(of: error)
         }
@@ -255,7 +294,8 @@ public final class SSHTunnel: Sendable {
 
     /// Opens a tunnel that shares its SSH connection with no other.
     static func open(
-        jumps: [SSHHop], hop: SSHHop, targetHost: String, targetPort: Int, engine: any SSHTransportEngine
+        jumps: [SSHHop], hop: SSHHop, targetHost: String, targetPort: Int, needsPort: Bool = true,
+        engine: any SSHTransportEngine
     ) async throws -> SSHTunnel {
         let target = SSHForwardTarget(host: targetHost, port: targetPort)
         let connect: SSHSharedRoute.Connect = { _ in
@@ -264,15 +304,15 @@ public final class SSHTunnel: Sendable {
         let route = try await signedInRoute(
             pins: { (jumps + [hop]).map { $0.knownHosts.storedFingerprint(host: $0.host, port: $0.port) } },
             first: { try await connect(SSHSignInRequest()) }, again: connect)
-        return try await listen(for: target, through: route) { await route.close() }
+        return try await listen(for: target, through: route, needsPort: needsPort) { await route.close() }
     }
 
     static func listen(
-        for target: SSHForwardTarget, through route: SSHSharedRoute, release: @escaping @Sendable () async -> Void
+        for target: SSHForwardTarget, through route: SSHSharedRoute, needsPort: Bool = true,
+        release: @escaping @Sendable () async -> Void
     ) async throws -> SSHTunnel {
-        // Local listeners on an ephemeral port and a Unix domain socket; each
-        // accepted connection gets its own forwarded channel glued to it. The
-        // local glue attaches synchronously on accept and reads nothing until
+        // Each accepted connection gets its own forwarded channel glued to it.
+        // The local glue attaches synchronously on accept and reads nothing until
         // the forwarded channel is active: the remote glue reports itself not
         // writable from its creation until then. A forwarded channel that fails
         // to open fails `openChannel`, and the local connection is closed, so it
@@ -289,7 +329,7 @@ public final class SSHTunnel: Sendable {
         // same way (`SSHHalfCloseDockerTests`).
         let accepted = NIOLockedValueBox<[ObjectIdentifier: Channel]>([:])
         let refusal = NIOLockedValueBox<DriverError?>(nil)
-        let forward: @Sendable (Channel) -> EventLoopFuture<Void> = { localChannel in
+        let forward: SSHTunnelListener.Forward = { localChannel in
             guard route.isConnected, route.reaches(target) else {
                 tunnelTrace("refused a local connection: the SSH connection is down")
                 return localChannel.eventLoop.makeFailedFuture(SSHConnectionEnded())
@@ -324,45 +364,38 @@ public final class SSHTunnel: Sendable {
             return localChannel.eventLoop.makeSucceededVoidFuture()
         }
 
-        let serverChannel: Channel
         do {
-            serverChannel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-                .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-                .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
-                .childChannelInitializer(forward)
-                .bind(host: "127.0.0.1", port: 0).get()
-        } catch {
-            await release()
-            throw DriverError.connectionFailed("SSH tunnel bind failed: \(error)")
-        }
-        guard let localPort = serverChannel.localAddress?.port else {
-            try? await serverChannel.close()
-            await release()
-            throw DriverError.connectionFailed("SSH tunnel has no local port")
-        }
-        let socketDirectory: String
-        let socketChannel: Channel
-        do {
-            socketDirectory = try makeSocketDirectory()
+            let directory = try makeSocketDirectory()
             do {
-                socketChannel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-                    .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
-                    .childChannelInitializer(forward)
-                    .bind(unixDomainSocketPath: socketPath(in: socketDirectory)).get()
+                let socket = try await SSHTunnelListener.socket(at: socketPath(in: directory), forward: forward)
+                do {
+                    let port = needsPort ? try await SSHTunnelListener.port(forward: forward) : nil
+                    return SSHTunnel(
+                        route: route, target: target, releaseRoute: release, serverChannel: port,
+                        socket: socket, socketDirectory: directory,
+                        forward: forward, accepted: accepted, refusal: refusal)
+                } catch {
+                    try? await socket.channel.close()
+                    throw error
+                }
             } catch {
-                try? FileManager.default.removeItem(atPath: socketDirectory)
+                try? FileManager.default.removeItem(atPath: directory)
                 throw error
             }
         } catch {
-            try? await serverChannel.close()
             await release()
-            throw DriverError.connectionFailed("SSH tunnel socket bind failed: \(error)")
+            throw error is DriverError ? error : DriverError.connectionFailed("SSH tunnel bind failed: \(error)")
         }
-        return SSHTunnel(
-            route: route, target: target, releaseRoute: release, serverChannel: serverChannel, localPort: localPort,
-            socketChannel: socketChannel, socketDirectory: socketDirectory, accepted: accepted,
-            refusal: refusal
-        )
+    }
+
+    /// Opens a port for one client tool, such as psql, that the app is about
+    /// to start.
+    public func openToolPort() throws -> SSHToolPort {
+        do {
+            return try SSHToolPort(forward: forward)
+        } catch {
+            throw DriverError.connectionFailed("SSH tunnel bind failed: \(error)")
+        }
     }
 
     // MARK: - Coming back after a drop
@@ -412,7 +445,7 @@ public final class SSHTunnel: Sendable {
             return isClosed
         }
         guard !wasClosed else { return }
-        try? await serverChannel.close()
+        try? await serverChannel?.close()
         try? await socketChannel.close()
         try? FileManager.default.removeItem(atPath: socketDirectory)
         for channel in accepted.withLockedValue({ Array($0.values) }) { channel.close(promise: nil) }
@@ -430,13 +463,10 @@ public final class SSHTunnel: Sendable {
         return refusal ?? error
     }
 
-    /// A new directory only this user can enter, for the tunnel's socket,
-    /// so the socket adds no route for another local user. It closes no
-    /// route either: the tunnel's TCP port on 127.0.0.1 accepts every local
-    /// user, as it did before the socket existed. The name is short because a
-    /// socket path holds at most 104 bytes on macOS (`sun_path` in
-    /// sys/un.h), and the sandboxed app's temporary directory already takes
-    /// about 70 of them.
+    /// A new directory only this user can enter, for the tunnel's socket. In
+    /// the App Sandbox it is in the app's container (`Data/tmp`), which other
+    /// programs of the user enter only with their permission. The name is
+    /// short because the length of a socket's path is limited.
     static func makeSocketDirectory(in base: String = NSTemporaryDirectory(), prefix: String = "bt-") throws -> String {
         let name = prefix + UUID().uuidString.prefix(8).lowercased()
         let directory = (base as NSString).appendingPathComponent(name)
@@ -461,10 +491,12 @@ public final class SSHTunnel: Sendable {
         for ssh: SSHConfig, knownHosts: KnownHostsStore, typed: SSHTypedSecrets = SSHTypedSecrets(),
         progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> SSHHop {
-        SSHHop(
-            host: ssh.host, port: ssh.port, username: ssh.username,
-            credential: try await credential(for: ssh, typed: typed, progress: progress), knownHosts: knownHosts,
-            keepAlive: .standard, isUsualKey: ssh.isUsualKey)
+        let credential = try await credential(for: ssh, typed: typed, progress: progress)
+        let server = SSHSecretNeeded.address(username: ssh.username, host: ssh.host, port: ssh.port)
+        return SSHHop(
+            host: ssh.host, port: ssh.port, username: ssh.username, credential: credential, knownHosts: knownHosts,
+            keepAlive: .standard, isUsualKey: ssh.isUsualKey,
+            password: typed.secret(.password, for: server) ?? ssh.password, ask: typed.ask)
     }
 
     /// The jump hosts of `ssh`, in order, each with its credential loaded
@@ -475,14 +507,13 @@ public final class SSHTunnel: Sendable {
     ) async throws -> [SSHHop] {
         var hops: [SSHHop] = []
         for jump in ssh.jumpHosts {
+            let server = SSHSecretNeeded.address(username: jump.username, host: jump.host, port: jump.port)
             let credential: SSHCredential
             do {
                 credential = try await self.credential(
                     keyPath: jump.privateKeyPath, passphrase: jump.keyPassphrase, password: jump.password,
                     agentKey: jump.agentKey, agentSocket: jump.agentSocket, certificatePaths: jump.certificatePaths,
-                    isUsualKey: jump.isUsualKey,
-                    server: SSHSecretNeeded.address(username: jump.username, host: jump.host, port: jump.port),
-                    typed: typed, progress: progress)
+                    server: server, typed: typed, progress: progress)
             } catch {
                 let label = SSHRoute.label(
                     index: hops.count, count: ssh.jumpHosts.count + 1, host: jump.host, port: jump.port)
@@ -490,13 +521,15 @@ public final class SSHTunnel: Sendable {
             }
             hops.append(SSHHop(
                 host: jump.host, port: jump.port, username: jump.username, credential: credential,
-                knownHosts: knownHosts, keepAlive: .standard, isUsualKey: jump.isUsualKey))
+                knownHosts: knownHosts, keepAlive: .standard, isUsualKey: jump.isUsualKey,
+                password: typed.secret(.password, for: server) ?? jump.password, ask: typed.ask))
         }
         return hops
     }
 
     /// A key of the person's agent wins over a private key file, and that
-    /// over a password. A certificate goes with the key.
+    /// over a password, which can follow it (`SSHHop.password`). A
+    /// certificate goes with the key.
     static func credential(
         for ssh: SSHConfig, typed: SSHTypedSecrets = SSHTypedSecrets(),
         progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
@@ -504,19 +537,16 @@ public final class SSHTunnel: Sendable {
         try await credential(
             keyPath: ssh.privateKeyPath, passphrase: ssh.keyPassphrase, password: ssh.password,
             agentKey: ssh.agentKey, agentSocket: ssh.agentSocket, certificatePaths: ssh.certificatePaths,
-            isUsualKey: ssh.isUsualKey,
             server: SSHSecretNeeded.address(username: ssh.username, host: ssh.host, port: ssh.port),
             typed: typed, progress: progress)
     }
 
     private static func credential(
         keyPath: String?, passphrase: String?, password: String?, agentKey: String?, agentSocket: String?,
-        certificatePaths: [String], isUsualKey: Bool, server: String, typed: SSHTypedSecrets,
+        certificatePaths: [String], server: String, typed: SSHTypedSecrets,
         progress: (@Sendable (SSHTunnelProgress) -> Void)?
     ) async throws -> SSHCredential {
         let typedPassword = typed.secret(.password, for: server)
-        // It was asked for because the server had refused that key.
-        if isUsualKey, let typedPassword { return .password(typedPassword) }
         let certificates = try SSHCertificateFiles(paths: certificatePaths, keyPath: keyPath)
         if let agentKey {
             let key = try await SSHAgentKey.find(agentKey, socket: agentSocket, progress: progress)
@@ -534,11 +564,10 @@ public final class SSHTunnel: Sendable {
             }
         }
         try certificates.refusePassword()
-        guard let password = typedPassword ?? password else {
-            throw SSHSecretNeeded(
-                kind: .password, wasWrong: false, server: server, message: "SSH: missing password or private key")
-        }
-        return .password(password)
+        if let password = typedPassword ?? password { return .password(password) }
+        // Whether the server takes a password at all is found out first.
+        guard typed.ask != nil else { throw SSHSecretNeeded.missingPassword(server: server) }
+        return .nothing
     }
 
     /// Reads and decodes a private key file (OpenSSH format, or PKCS#1, SEC1

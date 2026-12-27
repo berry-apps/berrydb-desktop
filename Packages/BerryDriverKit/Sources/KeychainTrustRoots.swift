@@ -2,21 +2,18 @@ import Foundation
 import Security
 
 /// Root certificates the macOS keychain trusts for TLS, written as a PEM file
-/// that libpq can load through sslrootcert and the mysql client through
-/// --ssl-ca.
+/// that libpq can load through sslrootcert, the mysql client through --ssl-ca
+/// and FreeTDS through `ca file`.
 ///
 /// The database drivers verify servers against the keychain through the
 /// Security framework (swift-nio-ssl 2.37.2). libpq links OpenSSL instead,
 /// and sslrootcert=system calls SSL_CTX_set_default_verify_paths
 /// (src/interfaces/libpq/fe-secure-openssl.c in PostgreSQL 19.0), which
-/// reads CAs from the OPENSSLDIR compiled into libcrypto. scripts/make_app.sh
-/// embeds an unmodified copy of a Homebrew libcrypto, the one FreeTDS's
-/// libsybdb links, which scripts/build-pg-tools.sh also builds libpq
-/// against unless OPENSSL_PREFIX overrides it. Its OPENSSLDIR is therefore
-/// whatever that OpenSSL was configured with on the build machine: a
-/// Homebrew keg points it at an etc directory under the Homebrew prefix, as
-/// the keg's `openssl version -d` prints. Another Mac need not have that
-/// directory, and it never holds a CA the user added to the keychain.
+/// reads CAs from the OPENSSLDIR compiled into libcrypto. In a release that is
+/// a directory under /var/empty, which does not exist
+/// (scripts/build-native-libs.sh). A build with Homebrew's OpenSSL points it at
+/// an etc directory under the Homebrew prefix, which another Mac need not have
+/// and which never holds a CA the user added to the keychain.
 ///
 /// The file carries the root certificates that the user, admin and system
 /// trust settings accept for every TLS connection at the time it is
@@ -112,12 +109,13 @@ public enum KeychainTrustRoots {
 
     /// Writes the trusted roots to a new file in `directory`, readable by
     /// its owner only, and returns its URL. The caller removes the file with
-    /// `removeFile(_:)` once the tool that reads it has exited.
-    public static func writePEMFile(in directory: URL) throws -> URL {
-        try writePEMFile(in: directory, certificates: trustedCertificates())
+    /// `removeFile(_:)` once the tool that reads it has exited. `more` are
+    /// certificates to put beside them.
+    public static func writePEMFile(in directory: URL, adding more: [Data] = []) throws -> URL {
+        try writePEMFile(in: directory, certificates: trustedCertificates() + more)
     }
 
-    static func writePEMFile(in directory: URL, certificates: [Data]) throws -> URL {
+    package static func writePEMFile(in directory: URL, certificates: [Data]) throws -> URL {
         guard !certificates.isEmpty else { throw ExportError.noTrustedRoots }
         let pem = certificates.map(pemBlock).joined()
         return try writeLockedFile(Data(pem.utf8), in: directory)

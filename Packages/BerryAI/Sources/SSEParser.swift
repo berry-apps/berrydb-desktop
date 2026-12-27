@@ -49,6 +49,22 @@ public final class SSEParser {
     }
 }
 
+/// The sender of a stream did not end a part of it in time. The app reads no
+/// further, since all of a part is in memory until it ends.
+struct StreamLimitError: LocalizedError, Equatable {
+    let sender: String
+    /// In bytes.
+    let limit: Int
+
+    static let line = 1 << 20
+    static let event = 8 << 20
+
+    var errorDescription: String? {
+        let size = limit < 1 << 20 ? "\(limit) bytes" : "\(limit >> 20) MiB"
+        return "\(sender) sent a part of more than \(size), so BerryDB stopped reading the answer. Please ask again."
+    }
+}
+
 /// Turns a raw byte stream (e.g. `URLSession.AsyncBytes`) into SSE events.
 ///
 /// We must NOT use `AsyncBytes.lines`: `AsyncLineSequence` drops empty lines,
@@ -57,16 +73,37 @@ public final class SSEParser {
 /// empty-bubble bug). Iterating raw bytes preserves the `\n\n` delimiters. A
 /// `\n` byte (0x0A) is never a UTF-8 continuation byte, so decoding each line
 /// at a newline boundary is always valid UTF-8.
+///
+/// The stream ends with an error once a line or an event is longer than its
+/// limit. That costs one comparison of numbers for each byte.
 public func sseEvents<S: AsyncSequence & Sendable>(from bytes: S) -> AsyncThrowingStream<SSERawEvent, Error>
 where S.Element == UInt8 {
+    sseEvents(from: bytes, lineLimit: StreamLimitError.line, eventLimit: StreamLimitError.event)
+}
+
+func sseEvents<S: AsyncSequence & Sendable>(
+    from bytes: S, lineLimit: Int, eventLimit: Int
+) -> AsyncThrowingStream<SSERawEvent, Error> where S.Element == UInt8 {
     AsyncThrowingStream { continuation in
         let task = Task {
             let parser = SSEParser()
             var pending: [UInt8] = []
+            // The finished lines of the event that has not ended.
+            var eventLength = 0
             do {
                 for try await byte in bytes {
                     pending.append(byte)
-                    guard byte == 0x0A else { continue }
+                    guard byte == 0x0A else {
+                        guard pending.count <= lineLimit else {
+                            throw StreamLimitError(sender: "The AI service", limit: lineLimit)
+                        }
+                        continue
+                    }
+                    let isBlank = pending.count == 1 || (pending.count == 2 && pending[0] == 0x0D)
+                    eventLength = isBlank ? 0 : eventLength + pending.count
+                    guard eventLength <= eventLimit else {
+                        throw StreamLimitError(sender: "The AI service", limit: eventLimit)
+                    }
                     for event in parser.feed(String(decoding: pending, as: UTF8.self)) {
                         continuation.yield(event)
                     }

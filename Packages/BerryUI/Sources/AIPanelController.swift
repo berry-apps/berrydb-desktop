@@ -44,10 +44,32 @@ public final class AIPanelController {
         /// The assistant asked for the statement's plan, and approving the
         /// card does not run the statement.
         public let planOnly: Bool
-        /// The level the card warns about: `danger`, or nothing when the
-        /// statement is not run.
-        public var warnedLevel: DangerLevel { planOnly ? .safe : danger }
-        public var isDangerous: Bool { warnedLevel != .safe }
+        /// How many statements the text has.
+        public let statementCount: Int
+        /// What they do, as far as it is known.
+        public let operations: [ClassifiedOperation]
+        /// What a connection that asks before every write would say. Most
+        /// writes are `.safe` to `danger` off production, and the card is
+        /// the only place where a person sees them before they run.
+        private let writeLevel: DangerLevel
+        /// The level the card warns about: `danger`, or that the statement
+        /// writes where `danger` has nothing to say. None when it is not run.
+        public var warnedLevel: DangerLevel {
+            if planOnly { return .safe }
+            return danger == .safe ? writeLevel : danger
+        }
+        /// Whether the card looks like one for a DROP: something in it cannot
+        /// be brought back or has no WHERE, or the write gate asks for more
+        /// than that the statement writes, as on production. An ordinary
+        /// INSERT or UPDATE has the line that it writes and no more.
+        public var isDangerous: Bool {
+            if planOnly { return false }
+            if operations.contains(where: { $0.effect.isFinal }) { return true }
+            switch danger {
+            case .safe, .confirm(.write), .confirm(.batch): return false
+            default: return true
+            }
+        }
         /// The name the card asks to be typed before Run, when the write
         /// gate confirms the statement only with one. The gate compares
         /// what was typed; the card only collects it.
@@ -68,7 +90,9 @@ public final class AIPanelController {
             timeoutSeconds: TimeInterval = 110,
             readOnly: Bool = false,
             notAutoRunReason: ReadOnlyUnavailableReason? = nil,
-            planOnly: Bool = false
+            planOnly: Bool = false,
+            statementCount: Int = 1,
+            operations: [ClassifiedOperation] = []
         ) {
             self.id = id
             self.sql = sql
@@ -78,6 +102,23 @@ public final class AIPanelController {
             self.readOnly = readOnly
             self.notAutoRunReason = notAutoRunReason
             self.planOnly = planOnly
+            self.statementCount = statementCount
+            self.operations = operations
+            // What the card names is the worst of them.
+            let sharpest = operations.filter { $0.effect.isFinal }
+            writeLevel = ProtectionGate.level(
+                for: [sharpest.isEmpty ? operations : sharpest],
+                policy: ProtectionPolicy(ConnectionProtection(confirmation: .everyWrite), softDeletionConfirms: true),
+                target: WriteTarget(sessionID: id, connectionName: "", databaseName: nil, driver: nil)
+            )
+        }
+
+        /// What stands above the text beside the number of its lines. A
+        /// single read has nothing.
+        var details: [String] {
+            var details = statementCount > 1 ? [L("\(statementCount) statements")] : []
+            if !planOnly, let effects = AlertWritePrompter.effectSummary(operations) { details.append(effects) }
+            return details
         }
 
         /// What the card asks for, in the localization `bundle` holds.
@@ -477,7 +518,7 @@ public final class AIPanelController {
         ) async -> Balance? {
             var request = URLRequest(url: backendURL.appendingPathComponent("v1/ai/balance"))
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
+            guard let (data, response) = try? await ServiceSession().data(for: request),
                   let http = response as? HTTPURLResponse
             else { return nil }
             guard http.statusCode == 200,
@@ -523,13 +564,16 @@ public final class AIPanelController {
     }
 
     private let license: LicenseManager
-    private let backendURL: URL
+    /// Nil in a copy built without the service's address (`BerryService`).
+    private let backendURL: URL?
 
     /// propose_sql bridge — the workspace inserts the SQL into an editor tab.
-    /// Second value is an optional tab title, used only when no query tab is open
-    /// and one has to be created — that tab was always landing as "Untitled"
+    /// Second value is an optional tab title, used only when a tab has to be
+    /// created — that tab was always landing as "Untitled"
  ///
     public var onPropose: ((String, String?) -> Void)?
+    /// The same statement while it is still being written.
+    var onProposalPart: ((String) -> Void)?
 
  /// SQL-tab tool bridges. The
     /// workspace supplies these reading the active `EditorDocument`; when nil the
@@ -742,6 +786,11 @@ public final class AIPanelController {
     /// quick-open connections stay in memory only.
     public var loadSettings: ((UUID) -> AIConnectionSettings?)?
     public var saveSettings: ((UUID, AIConnectionSettings) -> Void)?
+    /// Says why the saved settings of a connection do not count, nil where
+    /// they do.
+    var settingsProblem: ((UUID) -> String?)?
+    /// What it said when the settings were last read or saved.
+    private(set) var settingsNote: String?
  /// Builds the local `graph_query` executor for a profile
  /// nil disables the tool (quick-open / no store). Wired by the
     /// workspace so this controller stays free of the graph module.
@@ -885,7 +934,7 @@ public final class AIPanelController {
         return mentionCandidates?(query) ?? []
     }
 
-    public convenience init(license: LicenseManager, backendURL: URL) {
+    public convenience init(license: LicenseManager, backendURL: URL?) {
         self.init(
             license: license, backendURL: backendURL,
             store: (try? BerryStore.open()) ?? (try! BerryStore(path: ":memory:"))
@@ -894,7 +943,7 @@ public final class AIPanelController {
 
     /// A controller on `store` instead of the default store, so a test never
     /// opens, migrates or writes the store of whoever runs it.
-    init(license: LicenseManager, backendURL: URL, store: BerryStore) {
+    init(license: LicenseManager, backendURL: URL?, store: BerryStore) {
         self.license = license
         self.licenseStatus = { license.status }
         self.backendURL = backendURL
@@ -927,6 +976,20 @@ public final class AIPanelController {
     public var isTurnInProgress: Bool { aiSession?.isTurnInProgress ?? false }
     public var transcript: [AITurn] { aiSession?.transcript ?? [] }
     public var lastError: String? { aiSession?.lastError }
+    /// Whether the conversation has messages that no cloud turn gets.
+    var holdsOnDeviceMessages: Bool { aiSession?.holdsOnDeviceMessages ?? false }
+    /// Conversations whose note about messages of this Mac was closed.
+    private var closedOnDeviceNotes: Set<String> = []
+    /// Whether the panel says that cloud AI does not get those messages.
+    var showsOnDeviceNote: Bool {
+        guard holdsOnDeviceMessages, !prefersOnDeviceModel() else { return false }
+        guard let conversation = aiSession?.currentThreadID else { return true }
+        return !closedOnDeviceNotes.contains(conversation)
+    }
+
+    func closeOnDeviceNote() {
+        if let conversation = aiSession?.currentThreadID { closedOnDeviceNotes.insert(conversation) }
+    }
     /// Whether the store refused messages that are still to be saved.
     public var hasUnsavedMessages: Bool { conversationSaves.isBehind }
 
@@ -1129,7 +1192,7 @@ public final class AIPanelController {
     public func makeSchemaEmbeddingTransport() -> SchemaEmbeddingTransport {
         let client = AIClient(
             baseURL: backendURL,
-            token: { [apiToken] in apiToken() ?? "dev-token" },
+            token: apiToken,
             reauthenticate: { [license] in await license.syncFromBackend() }
         )
         return SchemaEmbeddingTransport(transport: client, release: { client.invalidateSession() })
@@ -1211,6 +1274,10 @@ public final class AIPanelController {
     /// routes on machines without Apple Intelligence, which include the CI
     /// runners.
     var onDeviceModelAvailable: () -> Bool = { AppleFoundationProvider.isAvailable() }
+    /// Read when it cannot, for what the panel says then.
+    var onDeviceModelReadiness: () -> AppleFoundationProvider.Readiness = { AppleFoundationProvider.readiness() }
+    /// The setting is one for the whole app, which other tests change.
+    var prefersOnDeviceModel: () -> Bool = { UserDefaults.standard.bool(forKey: AppPreference.usesOnDeviceModel) }
     var makeOnDeviceProvider: () -> any LocalCompletionProvider = { AppleFoundationProvider() }
 
     // MARK: - Bind to the active session
@@ -1282,8 +1349,9 @@ public final class AIPanelController {
         let hasConnection = session != nil || dataSourceSession != nil
         enabledForConnection = saved?.enabled ?? (hasConnection && !isProduction)
         isRestoring = false
+        settingsNote = profileID.flatMap { settingsProblem?($0) }
 
-        guard session != nil || dataSourceSession != nil, apiToken() != nil else {
+        guard session != nil || dataSourceSession != nil else {
             aiSession = nil
             executor = nil
             return
@@ -1405,7 +1473,13 @@ public final class AIPanelController {
                 linkArtifact: { [weak self] tabID, artifactID in self?.linkArtifact?(tabID, artifactID) },
                 withoutValues: withoutValues,
                 readOnlyRoute: routeAutomaticRuns,
-                planRouter: { [weak self] in self?.planRouter }
+                planRouter: { [weak self] in self?.planRouter },
+                onProposalPart: { [weak self] part in
+                    // The whole statement is refused when it has words that
+                    // stand for a value, so no part of one is shown before.
+                    guard let self, !holdsMaskedQuestion else { return }
+                    onProposalPart?(part)
+                }
             )
             self.executor = executor
         } else {
@@ -1446,7 +1520,7 @@ public final class AIPanelController {
         // still perfectly valid.
         let transport = AIClient(
             baseURL: backendURL,
-            token: { [apiToken] in apiToken() ?? "dev-token" },
+            token: apiToken,
             reauthenticate: { [license] in await license.syncFromBackend() },
  // AI Database Coach — a global preference,
             // not per-connection (how the user likes things explained
@@ -1567,8 +1641,8 @@ public final class AIPanelController {
     /// The query passes the same gate as a message sent from the panel,
     /// `sendRoute`: a license or Apple Intelligence access, AI on for this
     /// connection, its consent given, and the on-device model when it is
-    /// preferred. Holding an API token is no gate, since
-    /// `LicenseManager.apiToken()` falls back to a development token.
+    /// preferred. Holding an API token is no gate: the
+    /// on-device model needs none, and a debug build always has one.
     public func routeCommandPaletteQuery(_ text: String) async -> CommandPaletteOutcome {
         let route = sendRoute
         switch route {
@@ -1576,6 +1650,8 @@ public final class AIPanelController {
             return .gateClosed(reason)
         case .noCloudAccess:
             return .reply(LicenseWording.noCloudAccessFromSettings())
+        case .onDeviceUnavailable:
+            return .reply(onDeviceUnavailableText)
         case .onDevice, .backend:
             break
         }
@@ -1604,7 +1680,7 @@ public final class AIPanelController {
         let router = ToolRouter(routes: routes)
         let transport = AIClient(
             baseURL: backendURL,
-            token: { [apiToken] in apiToken() ?? "dev-token" },
+            token: apiToken,
             reauthenticate: { [license] in await license.syncFromBackend() }
         )
         let dialect: String
@@ -1699,6 +1775,7 @@ public final class AIPanelController {
             trustedMCPServers: trustedMCPServers
         )
         saveSettings?(profileID, settings)
+        settingsNote = settingsProblem?(profileID)
         for other in Self.all.allObjects where other !== self && other.currentProfileID == profileID { other.take(settings) }
     }
 
@@ -1716,6 +1793,7 @@ public final class AIPanelController {
         allowSampleRows = settings.allowSampleRows
         enabledForConnection = settings.enabled
         isRestoring = false
+        settingsNote = currentProfileID.flatMap { settingsProblem?($0) }
         if changesServers { reconnectMCPServers() }
         if mayEmbed != (enabledForConnection && consentGiven) { schemaEmbeddingConsentChanged() }
     }
@@ -1739,6 +1817,8 @@ public final class AIPanelController {
         case onDevice
         /// BerryDB's AI service.
         case backend
+        /// The on-device model is turned on and this Mac cannot run it now.
+        case onDeviceUnavailable
         /// Apple Intelligence access without a license or trial, and the
         /// on-device model turned off: there is nowhere to send it.
         case noCloudAccess
@@ -1746,12 +1826,14 @@ public final class AIPanelController {
 
     /// An expired trial or plan still goes to the backend, whose refusal
     /// carries the top-up prompt the panel shows. A preferred on-device model
-    /// wins over any license, as the toggle says.
+    /// wins over any license, as the toggle says, also while it cannot run:
+    /// macOS can turn Apple Intelligence off, and what was typed for this Mac
+    /// goes to no other place because of that.
     nonisolated static func sendRoute(
-        availability: Availability, license: LicenseStatus, onDevicePreferred: Bool
+        availability: Availability, license: LicenseStatus, onDevicePreferred: Bool, onDeviceAvailable: Bool = true
     ) -> SendRoute {
         guard availability == .ready else { return .closed(availability) }
-        if onDevicePreferred { return .onDevice }
+        if onDevicePreferred { return onDeviceAvailable ? .onDevice : .onDeviceUnavailable }
         if case .none = license { return .noCloudAccess }
         return .backend
     }
@@ -1762,9 +1844,22 @@ public final class AIPanelController {
     var sendRoute: SendRoute {
         Self.sendRoute(
             availability: availability, license: licenseStatus(),
-            onDevicePreferred: UserDefaults.standard.bool(forKey: AppPreference.usesOnDeviceModel) && onDeviceModelAvailable()
+            onDevicePreferred: prefersOnDeviceModel(), onDeviceAvailable: onDeviceModelAvailable()
         )
     }
+
+    static func answer(whileModelIs readiness: AppleFoundationProvider.Readiness) -> String {
+        switch readiness {
+        case .turnedOff:
+            L("Not sent. The on-device model is turned on, but Apple Intelligence is not available on this Mac now. Turn it on in System Settings, or turn the on-device model off in AI settings to use cloud AI.")
+        case .unsupported:
+            L("Not sent. This Mac cannot run the on-device model. Turn it off in AI settings to use cloud AI.")
+        case .notReady, .ready:
+            L("Not sent. The on-device model is not ready yet. Try again later, or turn it off in AI settings to use cloud AI.")
+        }
+    }
+
+    private var onDeviceUnavailableText: String { Self.answer(whileModelIs: onDeviceModelReadiness()) }
 
     /// What `prepareSend` decided, for `send(_:)` below to carry out.
     public enum PreparedSend {
@@ -1816,9 +1911,8 @@ public final class AIPanelController {
                 aiSession.admitBlocked(text, reason: LicenseWording.editNeedsCloudAI())
                 return .handled
             }
-            // With the on-device model preferred, the edited turn would go to
-            // BerryDB's AI service with the thread's on-device messages as
-            // context, while the toggle still reads on-device.
+            // With the on-device model preferred, the edited message would go
+            // to BerryDB's AI service while the toggle still reads on-device.
             guard route == .backend else {
                 aiSession.admitBlocked(text, reason: L(
                     "Editing uses cloud AI. Turn off the on-device model in AI settings to edit this message."
@@ -1842,6 +1936,14 @@ public final class AIPanelController {
             // never mentioned one. A trial starts only from the License
             // sheet's trial button.
             aiSession.admitBlocked(text, reason: LicenseWording.noCloudAccessInPanel())
+            return .handled
+        case .onDeviceUnavailable:
+            let shown = [text, onDeviceUnavailableText]
+            // The text stays in the composer, to be sent once the model runs or
+            // cloud AI is chosen. One Return can arrive here twice, from the
+            // field and from the button.
+            if aiSession.transcript.suffix(2).map(\.text) != shown { aiSession.admitBlocked(text, reason: shown[1]) }
+            draft = text
             return .handled
         case .backend:
             return .backend(aiSession.admitSend(text))
@@ -1995,6 +2097,7 @@ public final class AIPanelController {
         switch destination.route {
         case .closed: return
         case .noCloudAccess: return aiSession.admitBlocked(kept, reason: LicenseWording.noCloudAccessInPanel())
+        case .onDeviceUnavailable: return aiSession.admitBlocked(kept, reason: onDeviceUnavailableText)
         case .onDevice: provider = makeOnDeviceProvider()
         case .backend: provider = nil
         }
@@ -2118,6 +2221,18 @@ public final class AIPanelController {
         return dataSourceSession.map { AlertWritePrompter.location(of: DataSourceWriteGate.target(for: $0)) }
     }
 
+    /// How many statements `sql` has and what they do, for its card. A text
+    /// that cannot be cut into statements counts as one. Of a script for a
+    /// document, vector or search store only the changes are counted.
+    private func contents(of sql: String) -> (count: Int, operations: [ClassifiedOperation]) {
+        if let dataSourceSession {
+            return (1, AIDataSourceStatement.operations(of: sql, on: dataSourceSession))
+        }
+        let driver = session?.config.driver
+        let statements = try? StatementSplitter.split(sql, driver: driver, listsRounds: false)
+        return (statements?.count ?? 1, DangerGuard.classify(sql, driver: driver))
+    }
+
     private func requestCardAnswer(
         sql: String, danger: DangerLevel, readOnly: Bool, timeoutSeconds: TimeInterval,
         notAutoRunReason: ReadOnlyUnavailableReason?, planOnly: Bool = false
@@ -2125,9 +2240,11 @@ public final class AIPanelController {
         approvalTimeoutTask?.cancel()
         return await withCheckedContinuation { continuation in
             approvalContinuation = continuation
+            let contents = contents(of: sql)
             pendingApproval = PendingApproval(
                 sql: sql, danger: danger, timeoutSeconds: timeoutSeconds, readOnly: readOnly,
-                notAutoRunReason: notAutoRunReason, planOnly: planOnly
+                notAutoRunReason: notAutoRunReason, planOnly: planOnly,
+                statementCount: contents.count, operations: contents.operations
             )
             approvalTimeoutTask = Task { @MainActor [weak self] in
                 do {
@@ -2290,7 +2407,7 @@ public final class AIPanelController {
            Date().timeIntervalSince(lastQuotaRefreshAttempt) < Self.quotaRefreshInterval {
             return
         }
-        guard let token = apiToken() else { return }
+        guard let backendURL, let token = apiToken() else { return }
         guard let fetched = await fetchBalance(token, backendURL), !Task.isCancelled else { return }
         balance = fetched
         lastQuotaRefreshAttempt = Date()

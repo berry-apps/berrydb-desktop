@@ -35,6 +35,8 @@ struct MongoHelloResponse: Sendable, Equatable {
     /// (https://www.mongodb.com/docs/manual/reference/command/hello/).
     let isRouter: Bool
     let connectionID: Int64?
+    /// The longest message the server takes, in bytes.
+    let maxMessageSizeBytes: Int64?
 
     init(_ reply: BerryDocument) {
         if case .bool(let v)? = reply["isWritablePrimary"] {
@@ -57,6 +59,7 @@ struct MongoHelloResponse: Sendable, Equatable {
         helloOk = reply["helloOk"] == .bool(true)
         isRouter = reply["msg"] == .string("isdbgrid")
         connectionID = reply["connectionId"]?.integer
+        maxMessageSizeBytes = reply["maxMessageSizeBytes"]?.integer
         if case .array(let names)? = reply["saslSupportedMechs"] {
             saslSupportedMechs = names.compactMap { name -> String? in
                 guard case .string(let name) = name else { return nil }
@@ -66,7 +69,7 @@ struct MongoHelloResponse: Sendable, Equatable {
             saslSupportedMechs = nil
         }
         if let version = reply["maxWireVersion"]?.integer {
-            maxWireVersion = Int(version)
+            maxWireVersion = Int(exactly: version)
         } else {
             maxWireVersion = nil
         }

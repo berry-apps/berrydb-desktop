@@ -17,6 +17,11 @@ public struct SupervisorOptions: Equatable, Sendable {
     /// nil when ssh does not ask about the host key (the config's
     /// `StrictHostKeyChecking yes`).
     public var askpass: AskpassOptions?
+    /// Whether the app decides about each forward ssh is asked for while it
+    /// runs (`ControlMaster ask`). One more descriptor then follows the agent
+    /// sockets: a connected socket that becomes ssh's standard input, which
+    /// ssh itself does not read (`-N`) and its askpass program inherits.
+    public var asksAppAboutForwards: Bool
 
     /// A route signs in to at most this many servers, one agent socket
     /// each. The bound keeps the descriptors the supervisor takes from its
@@ -47,13 +52,14 @@ public struct SupervisorOptions: Equatable, Sendable {
 
     public init(
         sshPath: String = "/usr/bin/ssh", configPath: String, alias: String, agentSockets: Int = 1,
-        askpass: AskpassOptions?
+        askpass: AskpassOptions?, asksAppAboutForwards: Bool = false
     ) {
         self.sshPath = sshPath
         self.configPath = configPath
         self.alias = alias
         self.agentSockets = agentSockets
         self.askpass = askpass
+        self.asksAppAboutForwards = asksAppAboutForwards
     }
 
     public static let command = "supervise"
@@ -69,6 +75,7 @@ public struct SupervisorOptions: Equatable, Sendable {
                 "--askpass-report", askpass.reportDirectory, "--askpass-hosts", AskpassHost.encode(askpass.hosts),
             ]
         }
+        if asksAppAboutForwards { arguments += ["--forwards", "ask"] }
         return arguments
     }
 
@@ -91,13 +98,16 @@ public struct SupervisorOptions: Equatable, Sendable {
         else { return nil }
         let report = values.removeValue(forKey: "--askpass-report")
         let hosts = values.removeValue(forKey: "--askpass-hosts")
-        guard values.isEmpty, (report == nil) == (hosts == nil) else { return nil }
+        let forwards = values.removeValue(forKey: "--forwards")
+        guard values.isEmpty, forwards == nil || forwards == "ask", (report == nil) == (hosts == nil) else { return nil }
         var askpass: AskpassOptions?
         if let report, let hosts {
             guard let decoded = AskpassHost.decode(hosts) else { return nil }
             askpass = AskpassOptions(hosts: decoded, reportDirectory: report)
         }
-        self.init(sshPath: ssh, configPath: config, alias: alias, agentSockets: sockets, askpass: askpass)
+        self.init(
+            sshPath: ssh, configPath: config, alias: alias, agentSockets: sockets, askpass: askpass,
+            asksAppAboutForwards: forwards != nil)
     }
 }
 
@@ -111,6 +121,9 @@ public enum AskpassEnvironment {
     public static let hosts = "BERRYDB_SSH_ASKPASS_HOSTS"
     /// The report folder.
     public static let report = "BERRYDB_SSH_ASKPASS_REPORT"
+    /// Set to 1 when standard input leads to the app, which decides about
+    /// forwards.
+    public static let forwards = "BERRYDB_SSH_ASKPASS_FORWARDS"
 }
 
 /// One line the supervisor writes to its standard output for each process

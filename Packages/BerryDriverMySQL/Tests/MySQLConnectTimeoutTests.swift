@@ -56,6 +56,26 @@ struct MySQLConnectTimeoutTests {
         expectTimedOut(outcome)
     }
 
+    /// `localhost` is `::1` first, and the stub listens on `127.0.0.1`.
+    @Test func aServerIsReachedAtTheSecondAddressOfItsName() async throws {
+        let addresses = try MySQLDriverConnection.addresses(of: "localhost", port: 3306).compactMap(\.ipAddress)
+        #expect(addresses.contains("127.0.0.1"))
+        #expect(Set(addresses).count == addresses.count)
+        let stub = try await MySQLStatementStubServer()
+        let config = ConnectionConfig(
+            driver: .mysql, name: "mysql", host: "localhost", port: stub.port,
+            username: "berry", password: "secret", database: "berry", tlsMode: .disable
+        )
+        let connection = try await within { try await MySQLDriverConnection(config: config) }
+        await connection.close()
+        try await stub.stop()
+        // Now no address takes the connection.
+        let error = await #expect(throws: DriverError.self) {
+            try await within { try await MySQLDriverConnection(config: config) }
+        }
+        #expect(error?.errorDescription?.contains("No answer") == false)
+    }
+
     /// The greeting is sent only once the caller was told the connect
     /// failed, so the connect goes on and logs in afterwards. That
     /// connection must be closed, or its socket and server session stay

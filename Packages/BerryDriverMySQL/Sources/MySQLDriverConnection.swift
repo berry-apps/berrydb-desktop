@@ -293,7 +293,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// Connections, and the SSH tunnel, share the event loops of one group,
     /// and a loop that is busy with one keeps the others on it waiting. A
     /// login takes several answers of the server, each of which waits for
-    /// the loop to come round. By default swift-nio 2.101.3 reads up to four
+    /// the loop to come round. By default swift-nio 2.106.1 reads up to four
     /// buffers of at most 64 KB before it turns to the next connection
     /// (`BaseSocketChannel.maxMessagesPerRead`), and every row in them is
     /// taken apart on the loop. One buffer costs one more `kevent` call for
@@ -346,6 +346,32 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         tls.privateKey = .privateKey(key)
     }
 
+    /// What the configuration of the connection adds to every TLS mode.
+    static func applySettings(_ tls: inout TLSConfiguration, config: ConnectionConfig) throws {
+        try applyClientIdentity(&tls, config: config)
+        if let limit = config.longestTLSClose { tls.shutdownTimeout = TimeAmount(limit) }
+    }
+
+    /// What holds the sign-in to the remembered certificates; nil without one.
+    static func knownServerTLS(for config: ConnectionConfig) throws -> (configuration: TLSConfiguration, serverName: String?)? {
+        guard !config.trustedCertificates.isEmpty else { return nil }
+        guard let check = config.trustedCertificates.libraryCheck else {
+            throw DriverError.connectionFailed(ServerQuestion.certificateNotUsable)
+        }
+        var tls = TLSConfiguration.makeClientConfiguration()
+        tls.certificateVerification = check.name == nil ? .noHostnameVerification : .fullVerification
+        let roots = try check.roots.map { try NIOSSLCertificate(bytes: Array($0), format: .der) }
+        if !check.addsSystemRoots {
+            tls.trustRoots = .certificates(roots)
+        } else if !roots.isEmpty {
+            tls.additionalTrustRoots = [.certificates(roots)]
+        }
+        // SwiftNIO SSL takes no address as the name and then checks the one
+        // it is connected to.
+        let name = try check.name ?? config.sniServerName(checksHostName: false)
+        return (tls, name.flatMap { ConnectionConfig.isIPAddress($0) ? nil : $0 })
+    }
+
     /// Where the driver dials and the name it sends and checks in TLS.
     /// Through an SSH tunnel `host` is the tunnel's local end while the
     /// certificate names the profile's host; MySQLNIO 1.9.1 takes the two
@@ -355,9 +381,14 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         guard let host = config.host else {
             throw DriverError.connectionFailed("Missing host")
         }
-        let serverHostname = config.tlsMode == .disable
-            ? nil
-            : try config.sniServerName(checksHostName: config.tlsMode == .verifyFull)
+        let serverHostname: String?
+        if config.tlsMode == .disable {
+            serverHostname = nil
+        } else if let known = try knownServerTLS(for: config) {
+            serverHostname = known.serverName
+        } else {
+            serverHostname = try config.sniServerName(checksHostName: config.tlsMode == .verifyFull)
+        }
         return (host, config.port ?? 3306, serverHostname)
     }
 
@@ -367,19 +398,23 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// the `enforceTLS` argument `makeRawConnection` passes to
     /// `MySQLConnection.connect`, which stops the plaintext fallback.
     static func tlsConfiguration(for config: ConnectionConfig) throws -> TLSConfiguration? {
+        if var known = try knownServerTLS(for: config)?.configuration {
+            try Self.applySettings(&known, config: config)
+            return known
+        }
         switch config.tlsMode {
         case .disable:
             return nil
         case .prefer, .require:
             var configTLS = TLSConfiguration.makeClientConfiguration()
             configTLS.certificateVerification = .none
-            try Self.applyClientIdentity(&configTLS, config: config)
+            try Self.applySettings(&configTLS, config: config)
             return configTLS
         case .verifyCA, .verifyFull:
             // Verify the chain against the system trust store or a custom CA;
             // verifyCA additionally skips the hostname check.
             var verifying = Self.verifyingTLS(mode: config.tlsMode, caCertPath: config.caCertPath)
-            try Self.applyClientIdentity(&verifying, config: config)
+            try Self.applySettings(&verifying, config: config)
             return verifying
         }
     }
@@ -407,7 +442,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// every driver gives up on a silent server alike, and it stays under
     /// the 15 seconds the read-only pool allows for a connect and its setup
     /// together. It equals the per-attempt TCP connect timeout of SwiftNIO's
-    /// `ClientBootstrap` (swift-nio 2.101.3), so for a host that never
+    /// `ClientBootstrap` (swift-nio 2.106.1), so for a host that never
     /// answers the TCP connect either SwiftNIO's `ChannelError.connectTimeout`
     /// or this deadline may come first. Both reach the caller as
     /// `connectionFailed`.
@@ -444,14 +479,14 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         do {
             // Through an SSH tunnel the tunnel's Unix domain socket, not its
             // TCP port: `ConnectionConfig.tunnelSocketPath` says why.
-            let address = try config.tunnelSocketPath.map { try SocketAddress(unixDomainSocketPath: $0) }
-                ?? SocketAddress.makeAddressResolvingHost(endpoint.host, port: endpoint.port)
+            let addresses = try config.tunnelSocketPath.map { [try SocketAddress(unixDomainSocketPath: $0)] }
+                ?? addresses(of: endpoint.host, port: endpoint.port)
             return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<MySQLConnection, any Error>) in
                 let answer = ConnectAnswer(continuation)
                 // `MySQLConnection.connect` must start on the event loop it is
                 // given. It calls `ClientBootstrap.connect(to:)` and adds the MySQL
                 // handlers in a `flatMap` on the result (mysql-nio 1.9.1 and
-                // 1.10.0). Called from another thread, swift-nio 2.101.3 runs the
+                // 1.10.0). Called from another thread, swift-nio 2.106.1 runs the
                 // channel setup and attaches that `flatMap` callback as two
                 // separate event-loop tasks. When the caller is preempted between
                 // them, the loop finishes the connect and reads the server's
@@ -468,20 +503,22 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                 // https://github.com/vapor/mysql-nio/pull/121 does.
                 let loop = chosen ?? MultiThreadedEventLoopGroup.singleton.next()
                 loop.flatSubmit {
-                    MySQLConnection.connect(
-                        to: address,
-                        username: config.username ?? "root",
-                        database: config.database ?? "",
-                        password: config.password,
-                        tlsConfiguration: tls,
-                        enforceTLS: requiresTLS(config.tlsMode),
-                        serverHostname: endpoint.serverHostname,
-                        logger: logger,
-                        on: loop
-                    )
+                    firstReached(of: addresses[...]) { address in
+                        MySQLConnection.connect(
+                            to: address,
+                            username: config.username ?? "root",
+                            database: config.database ?? "",
+                            password: config.password,
+                            tlsConfiguration: tls,
+                            enforceTLS: requiresTLS(config.tlsMode),
+                            serverHostname: endpoint.serverHostname,
+                            logger: logger,
+                            on: loop
+                        )
+                    }
                 }
                 .flatMap { connection in Self.requireTLS(on: connection, config: config) }
-                .flatMap { connection in MySQLLongPackets.install(on: connection) }
+                .flatMap { connection in MySQLLongPackets.install(on: connection, longestMessage: config.longestMessage) }
                 .whenComplete { result in
                     if !answer.give(result), case .success(let late) = result {
                         // MySQLConnection asserts on deinit that its channel
@@ -513,6 +550,50 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         } catch {
             throw DriverError.connectionFailed(Self.describe(error))
         }
+    }
+
+    /// Every address of `host`, in the order the system prefers. A server can
+    /// listen on some of them only: `localhost` is `::1` and `127.0.0.1`, and
+    /// `makeAddressResolvingHost` gives the first alone.
+    static func addresses(of host: String, port: Int) throws -> [SocketAddress] {
+        var hints = addrinfo()
+        hints.ai_socktype = SOCK_STREAM
+        var list: UnsafeMutablePointer<addrinfo>?
+        defer { if let list { freeaddrinfo(list) } }
+        var addresses: [SocketAddress] = []
+        if getaddrinfo(host, String(port), &hints, &list) == 0 {
+            for entry in sequence(first: list, next: { $0?.pointee.ai_next }) {
+                guard let entry = entry?.pointee, let address = UnsafeRawPointer(entry.ai_addr) else { break }
+                switch entry.ai_family {
+                case AF_INET: addresses.append(SocketAddress(address.load(as: sockaddr_in.self), host: host))
+                case AF_INET6: addresses.append(SocketAddress(address.load(as: sockaddr_in6.self), host: host))
+                default: break
+                }
+            }
+        }
+        // For a name that is not found this throws the reason.
+        return addresses.isEmpty ? [try .makeAddressResolvingHost(host, port: port)] : addresses
+    }
+
+    /// Dials `addresses` in turn until one takes the connection. What a server
+    /// answers, such as a refused login, is not asked of the next one. An address
+    /// that does not answer uses up the time of the connect. Runs on the event
+    /// loop of the connections.
+    private static func firstReached(
+        of addresses: ArraySlice<SocketAddress>,
+        dial: @escaping @Sendable (SocketAddress) -> EventLoopFuture<MySQLConnection>
+    ) -> EventLoopFuture<MySQLConnection> {
+        let attempt = dial(addresses[addresses.startIndex]), rest = addresses.dropFirst()
+        guard !rest.isEmpty else { return attempt }
+        return attempt.flatMapError { error in
+            isUnreached(error) ? firstReached(of: rest, dial: dial) : attempt
+        }
+    }
+
+    /// Whether no connection was made to the address.
+    private static func isUnreached(_ error: any Error) -> Bool {
+        guard let code = (error as? IOError)?.errnoCode else { return false }
+        return [ECONNREFUSED, EHOSTUNREACH, ENETUNREACH, EHOSTDOWN, ENETDOWN, EADDRNOTAVAIL].contains(code)
     }
 
     /// The deadline of a connect passed first.
@@ -630,8 +711,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             // in between may not know the variables.
             var row = await sessionRow()
             if row == nil { row = try await connection.simpleQuery("SELECT CONNECTION_ID() AS id").get().first }
-            if let value = row?.column("id")?.int {
-                cancelBox.connectionID = UInt64(value)
+            if let value = row?.column("id")?.int, let id = UInt64(exactly: value) {
+                cancelBox.connectionID = id
             }
         } catch {
             cancelBox.connectionID = nil
@@ -1014,8 +1095,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                     guard state.add(row), !writer.hasRoom, readGate.shut() else { return }
                     writer.whenRoom { loop.execute { readGate.open() } }
                 },
-                onMetadata: { metadata in
-                    state.affectedRows = Int64(bitPattern: metadata.affectedRows)
+                onOK: { ok in
+                    state.affectedRows = Int64(bitPattern: ok.affectedRows)
                 }
             )
             // What the driver sends next, such as the COMMIT of a read-only
@@ -1088,12 +1169,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
 
     /// The plan of a statement with placeholders. The server prepares an
     /// `EXPLAIN` as a statement without columns and then answers with some.
-    /// After placeholders MySQLNIO 1.10.0 takes that answer for a row and
-    /// loses its place in the connection, which ends a debug build at an
-    /// assertion (observed on MySQL 8.4.13). No issue of
-    /// https://github.com/vapor/mysql-nio names it. Remove this once its
-    /// `MySQLQueryCommand` reads a column count after the placeholders of a
-    /// statement prepared without columns.
+    /// After placeholders the command of MySQLNIO 1.10.0 takes that answer
+    /// for a row (observed on MySQL 8.4.13). `MySQLRowsCommand` reads it; this
+    /// way does not depend on that.
     ///
     /// So the text and the values go into variables of the session, as bound
     /// values, and the server prepares the text from there
@@ -1275,8 +1353,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         let isTimestamp = data.type == .timestamp || data.type == .timestamp2
         func isKept(_ year: Int) -> Bool { isTimestamp || (1835...2105).contains(year) }
         if let text = plainText(from: data) {
-            let hasZero = text.hasPrefix("0000") || text.contains("-00")
-            return hasZero || !isKept(Int(text.prefix(4)) ?? 0) ? text : nil
+            return yearOfMoment(text).map(isKept) == true ? nil : text
         }
         guard let time = data.time else { return nil }
         let (year, month, day) = (time.year ?? 0, time.month ?? 0, time.day ?? 0)
@@ -1284,6 +1361,33 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         let clock = String(format: "%02d:%02d:%02d", time.hour ?? 0, time.minute ?? 0, time.second ?? 0)
         let fraction = time.microsecond.map { $0 > 0 ? String(format: ".%06d", $0) : "" } ?? ""
         return String(format: "%04d-%02d-%02d ", year, month, day) + clock + fraction
+    }
+
+    /// The year of `2024-01-31 23:59:59`, with up to six digits of a fraction,
+    /// when every part is in its range, or nil. MySQLNIO 1.10.0 splits such a
+    /// text and calculates with the seconds as they are (`MySQLTime.init(_:)`).
+    private static func yearOfMoment(_ text: String) -> Int? {
+        var text = text
+        return text.withUTF8 { bytes in
+            func number(_ range: Range<Int>) -> Int? {
+                var number = 0
+                for byte in bytes[range] {
+                    guard (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) else { return nil }
+                    number = number * 10 + Int(byte - UInt8(ascii: "0"))
+                }
+                return number
+            }
+            guard bytes.count == 19 || (21...26).contains(bytes.count),
+                  bytes[4] == UInt8(ascii: "-"), bytes[7] == UInt8(ascii: "-"), bytes[10] == UInt8(ascii: " "),
+                  bytes[13] == UInt8(ascii: ":"), bytes[16] == UInt8(ascii: ":"),
+                  bytes.count == 19 || (bytes[19] == UInt8(ascii: ".") && number(20..<bytes.count) != nil),
+                  let year = number(0..<4), let month = number(5..<7), let day = number(8..<10),
+                  let hour = number(11..<13), let minute = number(14..<16), let second = number(17..<19),
+                  year > 0, BerryValue.daysSince1970(year: year, month: month, day: day) != nil,
+                  hour < 24, minute < 60, second < 60
+            else { return nil }
+            return year
+        }
     }
 
     /// Server errors that end a statement because it was stopped: 1317 ER_QUERY_INTERRUPTED, raised by KILL QUERY on
@@ -1317,6 +1421,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         if case MySQLError.server(let packet) = error, packet.errorCode == MySQLLongPackets.payloadTooLong {
             return .rowTooLong(limit: MySQLLongPackets.longestPayload)
         }
+        if case MySQLError.protocolError = error { return .unreadableAnswer }
         if let detail = lostConnection(error) { return .connectionLost(detail) }
         // MySQLNIO keeps only the message of these two.
         let (number, state): (UInt16, String?) = switch error {
@@ -1374,7 +1479,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// The other errors come from the layers below. MySQLNIO 1.10.0 fails
     /// the running statement with whatever error reaches
     /// `MySQLConnectionHandler.errorCaught`, before it sees the channel
-    /// close. Listed are the ones swift-nio 2.101.3 and swift-nio-ssl 2.37.2
+    /// close. Listed are the ones swift-nio 2.106.1 and swift-nio-ssl 2.37.2
     /// raise only together with closing the channel:
     /// - `uncleanShutdown`, for a TLS connection that ends without a
     ///   close_notify alert (`NIOSSLHandler.channelInactive`), which is how
@@ -1457,9 +1562,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// Stop would never end a procedure. A read of the process list that
     /// fails, as on a server or proxy that hides it, sends the KILL anyway.
     ///
-    /// One KILL is not enough. MySQLNIO 1.10.0 sends each statement as a
-    /// COM_STMT_PREPARE and, once that is answered, a COM_STMT_EXECUTE
-    /// (`MySQLQueryCommand`). Between the two the server runs nothing and
+    /// One KILL is not enough. `MySQLRowsCommand` sends each statement as a
+    /// COM_STMT_PREPARE and, once that is answered, a COM_STMT_EXECUTE.
+    /// Between the two the server runs nothing and
     /// lists the connection as idle (verified against MySQL 8.4.13, where a
     /// cancel that asked once let the statement run on). During the prepare
     /// the list already shows the text; whether a KILL sent then is noticed
@@ -2047,8 +2152,8 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
         executeReadOnly(sql, parameters: [], timeout: timeout)
     }
 
-    /// MySQLNIO sends every statement as a prepared statement, so binds
-    /// change nothing in how rows decode (MySQLNIO 1.9.1, `MySQLQueryCommand`).
+    /// Every statement is sent as a prepared statement, so binds change
+    /// nothing in how rows decode.
     public nonisolated func executeReadOnly(
         _ sql: String, parameters: [SQLParameter], timeout: Duration
     ) -> AsyncThrowingStream<ResultEvent, Error> {

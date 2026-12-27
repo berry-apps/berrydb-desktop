@@ -12,17 +12,8 @@
   <link rel="apple-touch-icon" href="/public/images/berrydb-logo.png" />
   <link rel="canonical" href="https://db.berryhub.app/privacy" />
 
-  <!-- Restore saved Light/Dark theme before first paint (matches index.html) -->
-  <script>
-    (function() {
-      const theme = localStorage.getItem('berry_theme');
-      if (theme === 'light') {
-        document.documentElement.classList.remove('dark');
-      } else {
-        document.documentElement.classList.add('dark');
-      }
-    })();
-  </script>
+  <!-- Restore saved Light/Dark theme before first paint: no defer or async -->
+  <script src="/public/js/theme.72e71e3e96836956.js"></script>
 
   <style>
     /* Machined Titanium & Single-Hue Optical Cobalt Design System */
@@ -190,7 +181,7 @@
        webapp/deploy/build-assets.mjs. Linked after the inline style so that
        utilities win ties with it, as they did when Tailwind's in-browser
        compiler appended its style element to the end of the head. -->
-  <link rel="stylesheet" href="/public/css/site.01d76bfdcb1cdcb0.css" />
+  <link rel="stylesheet" href="/public/css/site.0aaaabde8d92cdef.css" />
 </head>
 <body class="antialiased selection:bg-blue-600 selection:text-white">
   <header class="sticky top-0 z-40 border-b b-subtle backdrop-blur-xl" style="background-color: var(--bg-nav);">
@@ -204,7 +195,7 @@
   <main class="relative z-10 max-w-3xl mx-auto px-4 sm:px-6 py-12 space-y-8 text-[15px] leading-relaxed t-secondary">
     <div class="space-y-2">
       <h1 class="font-display text-3xl font-bold t-primary">Privacy Policy</h1>
-      <p class="t-muted">Last updated: December 15, 2026</p>
+      <p class="t-muted">Last updated: December 26, 2026</p>
       <p>BerryDB is a database client for macOS made by Berry Apps. This policy explains what the app and BerryDB&rsquo;s servers handle.</p>
     </div>
     <section class="space-y-3">
@@ -236,7 +227,11 @@
     </section>
     <section class="space-y-3">
       <h2 class="font-display text-xl font-semibold t-primary">No tracking</h2>
-      <p>BerryDB has no advertising and no analytics SDK, and it does not track you across apps or websites.</p>
+      <p>The BerryDB app has no advertising and no analytics SDK, and it does not track you across apps or websites.</p>
+    </section>
+    <section class="space-y-3">
+      <h2 class="font-display text-xl font-semibold t-primary">This website</h2>
+      <p>This website counts page views with Cloudflare Web Analytics.</p>
     </section>
     <section class="space-y-3">
       <h2 class="font-display text-xl font-semibold t-primary">Deleting your data</h2>

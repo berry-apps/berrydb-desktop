@@ -21,8 +21,9 @@ import BerryDriverKit
 ///
 /// Some reads go to the card by design, each noted at the rule that sends
 /// it there: a column named after a listed keyword, a quoted name followed
-/// by `(`, a PostgreSQL named argument written with `:=`, and the few
-/// functions in a listed family that only read.
+/// by `(`, a PostgreSQL named argument written with `:=`, the few functions
+/// in a listed family that only read, and a field of a composite value that
+/// has the name of a listed function, as in `(job).schedule`.
 package enum SQLReadProof {
     /// Text that begins with one of these, contains no listed keyword and is a
     /// single statement is read-only. SQL Server has no EXPLAIN or SHOW
@@ -330,15 +331,38 @@ package enum SQLReadProof {
     }
 
     /// True when `sql` is one read on every engine. Decides which of the
-    /// assistant's reads skip the approval card.
+    /// assistant's reads skip the approval card. The text is lexed with no
+    /// engine, so it is accepted only when PostgreSQL, MySQL, SQLite, SQL
+    /// Server and DynamoDB PartiQL split it into statements alike: any
+    /// `PortabilityHazard` rejects it. Words between brackets stay words, so
+    /// a bracketed keyword still counts.
     package static func isPortablyReadOnly(_ sql: String, driver: DriverID?) -> Bool {
-        sqlTokens(sql).map { isRead($0, driver: driver) } ?? false
+        let lexed = SQLLexer.lex(sql, driver: nil)
+        return lexed.hazards.isEmpty && isRead(lexed, driver: driver)
     }
 
     /// The same for text of a known engine, given every way that engine may
     /// read it.
     static func isReadOnly(_ readings: [SQLLexResult], driver: DriverID) -> Bool {
-        readings.allSatisfy { tokens(of: $0).map { isRead($0, driver: driver) } ?? false }
+        readings.allSatisfy { isRead($0, driver: driver) }
+    }
+
+    private static func isRead(_ reading: SQLLexResult, driver: DriverID?) -> Bool {
+        guard let tokens = tokens(of: reading), isRead(tokens, driver: driver) else { return false }
+        // Names are read from the text here, so that a quoted field with a
+        // harmless name stays a read.
+        return reading.statements.allSatisfy { statement in
+            let tokens = statement.tokens
+            func text(_ index: Int) -> String { tokens[index].text(in: reading.text) }
+            return !SQLCallNotation.hasEscapedName(tokens, driver: driver, text: text)
+                && SQLCallNotation.listedFields(tokens, driver: driver, text: text).isEmpty
+        }
+    }
+
+    /// Whether a call of the function named `name`, uppercased, does more
+    /// than compute a value, a step of a sequence included.
+    static func actsWhenCalled(_ name: String) -> Bool {
+        sequenceAdvanceFunctions.contains(name) || isSideEffectFunction(name)
     }
 
     private static func isRead(_ tokens: [ProofToken], driver: DriverID?) -> Bool {
@@ -385,28 +409,29 @@ package enum SQLReadProof {
     /// that acts outside the statement. Unlike in a proof, a quoted name counts
     /// by what it says. `besidesNextValue` leaves out taking the next value of
     /// a sequence, which only skips a number.
-    static func mayActOutside(_ reading: SQLLexResult, besidesNextValue: Bool = false) -> Bool {
+    static func mayActOutside(_ reading: SQLLexResult, driver: DriverID?, besidesNextValue: Bool = false) -> Bool {
         reading.statements.contains { statement in
             let tokens = statement.tokens
+            func text(_ index: Int) -> String { tokens[index].text(in: reading.text) }
+            if SQLCallNotation.hasEscapedName(tokens, driver: driver, text: text) { return true }
+            let fields = SQLCallNotation.listedFields(tokens, driver: driver, text: text)
             func name(_ index: Int) -> String? {
                 guard tokens.indices.contains(index) else { return nil }
                 switch tokens[index].kind {
                 case .word: return tokens[index].text(in: reading.text).uppercased()
-                // MySQL takes text in double quotes for a name under ANSI_QUOTES.
                 case .quotedIdentifier, .string:
                     return SQLStatementClassifier.unquoted(tokens[index].text(in: reading.text)).uppercased()
                 default: return nil
                 }
             }
             return tokens.indices.contains { index in
-                if tokens[index].kind == .word, let word = name(index), sequenceAdvanceFunctions.contains(word) {
-                    return !(besidesNextValue && word == "NEXTVAL")
-                }
-                guard tokens[index].kind == .punctuation("("), let called = name(index - 1) else { return false }
-                // `U&"\0061"` names its characters by number.
-                if index >= 3, tokens[index - 2].kind == .punctuation("&"), name(index - 3) == "U" { return true }
+                let isCalled = fields.contains(index) || SQLCallNotation.isCalled(tokens, at: index, driver: driver)
+                guard isCalled || tokens[index].kind == .word, let called = name(index) else { return false }
+                if sequenceAdvanceFunctions.contains(called) { return !(besidesNextValue && called == "NEXTVAL") }
+                guard isCalled else { return false }
                 if remoteCalls.contains(called) { return true }
-                return isSideEffectFunction(called) && !listsColumns(open: index, name: name, isDot: { tokens[$0].kind == .punctuation(".") })
+                return isSideEffectFunction(called)
+                    && !listsColumns(open: index + 1, name: name, isDot: { tokens[$0].kind == .punctuation(".") })
             }
         }
     }
@@ -436,17 +461,8 @@ package enum SQLReadProof {
         case number
     }
 
-    /// Tokens outside literals and comments, or nil when the text uses a
-    /// form two supported engines would split into statements differently.
-    /// The text is lexed with no engine, so it is accepted only when
-    /// PostgreSQL, MySQL, SQLite, SQL Server and DynamoDB PartiQL read it
-    /// alike: any `PortabilityHazard` rejects it. Words between brackets
-    /// stay words, so a bracketed keyword still counts.
-    static func sqlTokens(_ sql: String) -> [ProofToken]? {
-        let lexed = SQLLexer.lex(sql, driver: nil)
-        return lexed.hazards.isEmpty ? tokens(of: lexed) : nil
-    }
-
+    /// Tokens outside literals and comments, or nil when the text has a form
+    /// that hides code from a proof.
     private static func tokens(of lexed: SQLLexResult) -> [ProofToken]? {
         var tokens: [ProofToken] = []
         for statement in lexed.statements {

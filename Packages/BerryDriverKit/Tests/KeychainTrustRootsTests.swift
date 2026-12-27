@@ -1,7 +1,7 @@
 import Foundation
 import Security
 import Testing
-@testable import BerryCore
+@testable import BerryDriverKit
 
 @Suite("Keychain trust roots exported for libpq")
 struct KeychainTrustRootsTests {

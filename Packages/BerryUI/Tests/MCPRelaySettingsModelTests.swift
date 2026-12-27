@@ -50,6 +50,17 @@ struct MCPRelaySettingsModelTests {
         #expect(!MCPRelaySettings.load(from: folder.settings).launchAppInBackground)
     }
 
+    /// What the app wrote about its projects stays in the file.
+    @Test func theSwitchKeepsTheOtherSettings() throws {
+        let folder = Folder()
+        try MCPRelaySettings(hasEnabledProject: true).save(to: folder.settings)
+
+        try makeModel(settings: folder.settings).setLaunchesAppInBackground(true)
+
+        let expected = MCPRelaySettings(launchAppInBackground: true, hasEnabledProject: true)
+        #expect(MCPRelaySettings.load(from: folder.settings) == expected)
+    }
+
     @Test func savedSettingIsShownWhenThePaneOpens() throws {
         let folder = Folder()
         try MCPRelaySettings(launchAppInBackground: true).save(to: folder.settings)

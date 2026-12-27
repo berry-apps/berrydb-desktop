@@ -82,7 +82,7 @@ for entry in json.load(open(sys.argv[1]))["native"]:
 # nothing, so a case cannot pass on an edit that no longer applies.
 edit() {
     python3 -I -c '
-import sys
+import re, sys
 path, expression = sys.argv[1], sys.argv[2]
 text = open(path, encoding="utf-8").read()
 changed = eval(expression)
@@ -169,7 +169,7 @@ expect_fail "a package missing from the licence texts fails" \
 # carries code from another project. A line left at the earlier version fails,
 # so the list of that code is read again when the package moves.
 D="$(make_sandbox)"
-edit "$D/deploy/third-party-notices/NOTICE-SwiftPackages.txt" 'text.replace("in swift-nio 2.101.3 as Sources/CNIOLLHTTP", "in swift-nio 2.100.0 as Sources/CNIOLLHTTP")'
+edit "$D/deploy/third-party-notices/NOTICE-SwiftPackages.txt" 're.sub(r"in swift-nio [0-9.]+ as Sources/CNIOLLHTTP", "in swift-nio 2.100.0 as Sources/CNIOLLHTTP", text)'
 expect_fail "a line that names a package at another version fails" \
     "NOTICE-SwiftPackages.txt names swift-nio 2.100.0 on line" "$D"
 

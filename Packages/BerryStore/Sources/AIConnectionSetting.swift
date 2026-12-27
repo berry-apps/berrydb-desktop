@@ -6,7 +6,7 @@ import GRDB
 /// auto-run, and the metadata policy accepted. Keyed by profile — one row each;
 /// profileless quick-open connections keep these in memory only. Stored
 /// locally; never leaves the machine.
-public struct AIConnectionSetting: Identifiable, Codable, Sendable {
+public struct AIConnectionSetting: Identifiable, Codable, Equatable, Sendable {
     /// The profile this applies to — also the primary key.
     public var profileID: UUID
     public var aiEnabled: Bool

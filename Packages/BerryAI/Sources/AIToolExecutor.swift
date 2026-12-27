@@ -34,9 +34,24 @@ public struct ToolOutcome: Sendable, Equatable {
 
     public static let denied = ToolOutcome(status: "denied", resultJSON: nil)
 
+    /// A database can repeat a whole statement in its message, which the
+    /// model has seen already.
+    static let longestMessage = 8_000
+
+    /// The message is encoded, since one of a server can have line breaks and
+    /// backslashes, and the transport sends no text that is not JSON.
     public static func failed(_ message: String) -> ToolOutcome {
-        let escaped = message.replacingOccurrences(of: "\"", with: "'")
-        return ToolOutcome(status: "error", resultJSON: "{\"error\":\"\(escaped)\"}")
+        var shown = message
+        let length = message.count
+        if length > longestMessage {
+            shown = String(message.prefix(longestMessage)) + "… (cut, \(length) characters in all)"
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        guard let json = try? encoder.encode(["error": shown]) else {
+            return ToolOutcome(status: "error", resultJSON: nil)
+        }
+        return ToolOutcome(status: "error", resultJSON: String(decoding: json, as: UTF8.self))
     }
 }
 

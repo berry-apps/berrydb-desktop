@@ -1288,14 +1288,16 @@ extension BerryStore {
         try write { try Self.deleteSchemaGraphRows($0, profileID: profileID) }
     }
 
+    static let schemaTables = [
+        "schema_object", "schema_object_rules", "schema_rules_change", "schema_relation", "schema_view_sources", "schema_stats",
+        "schema_change", "schema_graph_state", "schema_rules_version", "schema_catalog_facts", "schema_scope_change",
+    ]
+
     /// Removes everything the store holds about a profile's schema: versions,
     /// relations, statistics, change rows, harvest state and name embeddings.
     /// `deleteProfile` runs it in the same transaction as the profile row.
     static func deleteSchemaGraphRows(_ db: Database, profileID: UUID) throws {
-        for table in [
-            "schema_object", "schema_object_rules", "schema_rules_change", "schema_relation", "schema_view_sources", "schema_stats",
-            "schema_change", "schema_graph_state", "schema_rules_version", "schema_catalog_facts", "schema_scope_change",
-        ] {
+        for table in schemaTables {
             try db.execute(sql: "DELETE FROM \(table) WHERE profileID = ?", arguments: [profileID])
         }
         try db.execute(sql: "DELETE FROM schema_object_embedding WHERE profileID = ?", arguments: [profileID.uuidString])

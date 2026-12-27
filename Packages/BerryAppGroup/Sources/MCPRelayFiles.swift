@@ -37,9 +37,14 @@ public struct MCPRelaySettings: Codable, Equatable, Sendable {
     /// Whether a helper that finds no app listening opens the app without a
     /// window and waits for it, instead of answering that the app is closed.
     public var launchAppInBackground: Bool
+    /// Whether the app has a project agents may read, and so listens while
+    /// it runs. Nil until the app wrote it. With false the helper says so
+    /// instead of opening an app that would not answer.
+    public var hasEnabledProject: Bool?
 
-    public init(launchAppInBackground: Bool = false) {
+    public init(launchAppInBackground: Bool = false, hasEnabledProject: Bool? = nil) {
         self.launchAppInBackground = launchAppInBackground
+        self.hasEnabledProject = hasEnabledProject
     }
 
     /// A missing key reads as its default, so a file written by another
@@ -47,6 +52,7 @@ public struct MCPRelaySettings: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         launchAppInBackground = try container.decodeIfPresent(Bool.self, forKey: .launchAppInBackground) ?? false
+        hasEnabledProject = try container.decodeIfPresent(Bool.self, forKey: .hasEnabledProject)
     }
 
     /// The settings at `url`; the defaults when the file is missing or

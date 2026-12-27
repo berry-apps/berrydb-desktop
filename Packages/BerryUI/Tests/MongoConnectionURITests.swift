@@ -95,6 +95,14 @@ struct MongoConnectionURITests {
         #expect(fields.tlsMode == .require)
     }
 
+    @Test(arguments: [
+        ("tls=false", TLSMode.disable), ("ssl=False", .disable), ("tls=false&ssl=true", .require),
+        ("tls=true&ssl=false", .require), ("tls=maybe", nil),
+    ] as [(String, TLSMode?)])
+    func aURICanSayThatThereIsNoTLS(options: String, mode: TLSMode?) throws {
+        #expect(try MongoConnectionURI.parse("mongodb://host/db?" + options).get().tlsMode == mode)
+    }
+
     @Test func noTLSParamLeavesTLSModeNil() {
         let fields = try! MongoConnectionURI.parse("mongodb://host/db?retryWrites=true").get()
         #expect(fields.tlsMode == nil)

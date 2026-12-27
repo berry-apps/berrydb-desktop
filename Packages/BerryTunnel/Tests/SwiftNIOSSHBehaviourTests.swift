@@ -49,9 +49,9 @@ struct SwiftNIOSSHBehaviourTests {
     /// does not pass it on.
     @Test func channelInactivePassesThroughTheSSHHandler() throws {
         let inactive = InactiveRecorder()
+        let server = hop(port: 22)
         let configuration = SSHClientConfiguration(
-            userAuthDelegate: SingleOfferAuthentication(
-                username: LoopbackSSHServer.username, offer: .password(.init(password: LoopbackSSHServer.password))),
+            userAuthDelegate: NIOSSHSignInDelegate(server, offer: .none, signIn: SSHServerSignIn(server)),
             serverAuthDelegate: PinnedHostKeyValidator(store: makeIsolatedKnownHosts(), host: "bastion", port: 22))
         let channel = EmbeddedChannel()
         try channel.pipeline.syncOperations.addHandlers([

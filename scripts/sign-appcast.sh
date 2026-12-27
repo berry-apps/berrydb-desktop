@@ -7,11 +7,10 @@
 # In release.yml this step holds SPARKLE_PRIVATE_ED_KEY and no other secret
 # (the build step holds it too, to sign the DMG). It installs nothing and runs
 # only sign_update, swift, and python3 -I with the standard library
-# (upload-release.py render). The workflow installs no Python package until
-# after this step, and -I keeps PYTHONPATH, the user's site-packages and the
-# script's own directory off sys.path, so no module there replaces the
-# standard library while the key is in the environment. It does not isolate
-# the key from code that ran earlier on the same runner. Locally the key stays
+# (upload-release.py render). The workflow installs Python packages in another
+# job, on another machine, and -I keeps PYTHONPATH, the user's site-packages
+# and the script's own directory off sys.path, so no module there replaces the
+# standard library while the key is in the environment. Locally the key stays
 # in the login Keychain, as for release.sh. The interpreter is always python3:
 # `make upload PYTHON=<venv>` exports PYTHON to every recipe, and -I does not
 # take a venv's own site-packages off sys.path.
@@ -54,6 +53,8 @@ fi
 
 python3 -I "$ROOT/deploy/upload-release.py" --staging "$STAGING" render "$SIGNING"
 sh "$ROOT/scripts/sign-update.sh" "$SIGNING"
-swift "$VERIFIER" verify-feed "$SIGNING"
+# The last change to the feed was the signature. This reads it as the app of
+# this release does, so a feed the app would refuse is not handed on.
+swift "$VERIFIER" verify-feed "$SIGNING" dev.berrydb.app
 mv "$SIGNING" "$STAGING/appcast.xml"
 echo "✓ $STAGING/appcast.xml is signed and verifies with SU_PUBLIC_ED_KEY"

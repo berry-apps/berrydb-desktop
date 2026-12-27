@@ -2,9 +2,10 @@ import BerryAppGroup
 import Foundation
 import os
 import Security
+import Synchronization
 
 /// A generic password item: every BerryDB secret is one.
-public struct KeychainItem: Hashable, Sendable {
+public struct KeychainItem: Hashable, Codable, Sendable {
     public let service: String
     /// Nil for the connection secrets, which are matched by service alone.
     public let account: String?
@@ -13,6 +14,19 @@ public struct KeychainItem: Hashable, Sendable {
         self.service = service
         self.account = account
     }
+
+    /// The sign-in token of the license.
+    public static let licenseToken = KeychainItem(service: "dev.berrydb.license", account: "api_token")
+
+    /// Whether the app makes the content itself and trusts it as its own: a
+    /// key, or the mark that the secrets were moved. An entitled build keeps
+    /// these in the data protection keychain only.
+    var isOwnKey: Bool { Self.ownKeys.contains(service) }
+
+    private static let ownKeys: Set<String> = [
+        MCPAccessKeyStore.service, MCPAccessKeyStore.connectionsService, MCPAuditKeyStore.service,
+        MigratingKeychain.moveMark.service,
+    ]
 }
 
 public enum KeychainBackendError: Error, Equatable {
@@ -102,8 +116,8 @@ public struct DataProtectionKeychain: KeychainBackend {
     }
 }
 
-/// Moves secrets from the legacy keychain into the data protection keychain
-/// as they are used.
+/// Keeps secrets in the data protection keychain and moves those of earlier
+/// versions there from the legacy keychain, once.
 ///
 /// Whether the data protection keychain is used at all is decided once, from
 /// the process's own `keychain-access-groups` entitlement. A build signed
@@ -111,32 +125,37 @@ public struct DataProtectionKeychain: KeychainBackend {
 /// only and never queries the data protection keychain, so it stores and
 /// reads every secret exactly as earlier versions did.
 ///
-/// With the entitlement, a read prefers the data protection item. When there
-/// is none, the legacy item is read and copied to the data protection
-/// keychain. The move never deletes or rewrites the legacy item. Deleting
-/// first opens a window in which neither keychain holds the secret, so a
-/// read in the berrydb-mcp helper or in the app sees nothing stored, and the
-/// app then creates a replacement; a failed restore after such a delete would
-/// lose the secret outright. Leaving the legacy copy is harmless because
-/// reads prefer the data protection item, and the next write or delete
-/// removes the legacy copy. A failed copy is logged and the value is still
-/// returned; the next read tries again.
+/// With the entitlement, `moveOnce` copies the saved secrets and then stores
+/// a mark in the data protection keychain. From then on the legacy keychain
+/// is read only for the items the mark names, which could not be read or
+/// copied, and for these only when they are used: macOS can ask about each
+/// one, and nobody should be asked at every start. Before the mark, a read
+/// that finds nothing in the data protection keychain copies the legacy item.
+/// The keys the app makes itself (`KeychainItem.isOwnKey`) are kept in the
+/// data protection keychain only.
 ///
-/// A write deletes the legacy item and then stores the new value in the data
-/// protection keychain. The legacy delete comes first: a legacy query
+/// The move never deletes the legacy item: a failed copy after such a delete
+/// would lose the secret. The next write or delete removes the legacy copy.
+///
+/// A legacy read can wait for the person to answer macOS, so nothing is
+/// locked meanwhile. Each write and delete counts as a change of its item,
+/// and a copy is stored only when the item did not change since the read
+/// began: it neither replaces a newer value nor brings a deleted one back.
+///
+/// Writes and deletes remove the legacy item first: a legacy query
 /// carries no data protection attribute, yet in a sandboxed process with the
 /// entitlement macOS was observed (macOS 27.2, system log of a TestFlight
 /// build) to route a legacy `SecItemDelete` to the data protection keychain,
 /// where it removed the item written a moment earlier. Deleting first is
 /// correct whichever keychain a legacy call reaches. The caller holds the
 /// value, so a failed data protection write loses nothing it does not have,
-/// and the write throws so the caller can report it. Deletes remove both.
+/// and the write throws so the caller can report it.
 ///
 /// An entitled process should never get `errSecMissingEntitlement`. If it
-/// does, it is logged: a read falls back to the legacy item, and a write
-/// fails rather than putting a new secret where the berrydb-mcp helper
-/// cannot share it. Nothing is remembered, so the next call asks the data
-/// protection keychain again.
+/// does, it is logged: a read falls back to the legacy item, except for the
+/// app's own keys and once the mark was read, and a write fails rather than
+/// putting a new secret where it would not be looked for. Nothing is
+/// remembered, so the next call asks the data protection keychain again.
 public final class MigratingKeychain: KeychainBackend {
     /// The access group the app and its helpers are to share, written like
     /// the application group, with the team identifier in front.
@@ -152,6 +171,22 @@ public final class MigratingKeychain: KeychainBackend {
     private let dataProtection: any KeychainBackend
     private let legacy: any KeychainBackend
     private let usesDataProtection: Bool
+
+    /// The items a finished move left behind.
+    private struct Mark: Codable, Sendable {
+        var left: [KeychainItem]
+    }
+
+    static let moveMark = KeychainItem(service: "dev.berrydb.keychain-move", account: "berrydb")
+
+    private struct State: Sendable {
+        /// How often each item was written or deleted by this process.
+        var changes: [KeychainItem: Int] = [:]
+        /// The stored mark, once it was found.
+        var mark: Mark?
+    }
+
+    private let state = Mutex(State())
 
     public init(dataProtection: any KeychainBackend, legacy: any KeychainBackend, hasAccessGroupEntitlement: Bool) {
         self.dataProtection = dataProtection
@@ -187,24 +222,93 @@ public final class MigratingKeychain: KeychainBackend {
 
     public func read(_ item: KeychainItem) throws -> Data? {
         guard usesDataProtection else { return try legacy.read(item) }
-        let found: Data?
+        let (changes, mark) = state.withLock { ($0.changes[item] ?? 0, $0.mark) }
         do {
-            found = try dataProtection.read(item)
-        } catch KeychainBackendError.missingEntitlement {
+            if let found = try dataProtection.read(item) { return found }
+        } catch KeychainBackendError.missingEntitlement where mark == nil && !item.isOwnKey {
             Self.logMissingEntitlement("a read", item)
             return try legacy.read(item)
         }
-        if let found { return found }
+        guard try mayReadLegacy(item) else { return nil }
+        return try copyLegacy(item, unchangedSince: changes)
+    }
 
+    private func copyLegacy(_ item: KeychainItem, unchangedSince changes: Int) throws -> Data? {
         guard let value = try legacy.read(item) else { return nil }
+        return try keep(value, of: item, unchangedSince: changes)
+    }
+
+    /// Stores what the legacy keychain held for `item`, and returns what
+    /// counts now: that value, or what was stored or deleted meanwhile.
+    private func keep(_ value: Data, of item: KeychainItem, unchangedSince changes: Int) throws -> Data? {
+        try state.withLock { state throws -> Data? in
+            let stored = try dataProtection.read(item)
+            let isChanged = (state.changes[item] ?? 0) != changes
+            if stored != nil || isChanged { return stored }
+            do {
+                try dataProtection.write(value, to: item)
+            } catch {
+                Self.logFailure("move to the data protection keychain", item, error)
+            }
+            return value
+        }
+    }
+
+    private func mayReadLegacy(_ item: KeychainItem) throws -> Bool {
+        guard !item.isOwnKey else { return false }
+        guard let mark = try storedMark() else { return true }
+        return mark.left.contains(item)
+    }
+
+    private func storedMark() throws -> Mark? {
+        if let known = state.withLock({ $0.mark }) { return known }
+        guard let data = try dataProtection.read(Self.moveMark) else { return nil }
+        let mark = (try? JSONDecoder().decode(Mark.self, from: data)) ?? Mark(left: [])
+        state.withLock { $0.mark = mark }
+        return mark
+    }
+
+    /// Copies `items` from the legacy keychain, where the data protection
+    /// keychain has none, and marks the move as done, after which a later
+    /// call does nothing. Can wait for macOS, so it is called off the main
+    /// thread.
+    public func moveOnce(_ items: [KeychainItem]) {
+        guard usesDataProtection else { return }
         do {
-            try dataProtection.write(value, to: item)
-        } catch KeychainBackendError.missingEntitlement {
-            Self.logMissingEntitlement("a move", item)
+            guard try storedMark() == nil else { return }
+            let done = Mark(left: items.filter { !$0.isOwnKey && !isMoved($0) })
+            try dataProtection.write(try JSONEncoder().encode(done), to: Self.moveMark)
+            state.withLock { $0.mark = done }
+        } catch {
+            // Without a mark the next start moves again.
+            Self.logFailure("move of the saved secrets", Self.moveMark, error)
+        }
+    }
+
+    /// Has `moveOnce` move again, for connections that come from the data of
+    /// an earlier version after the first move.
+    public func forgetMove() {
+        guard usesDataProtection else { return }
+        do {
+            try dataProtection.delete(Self.moveMark)
+            state.withLock { $0.mark = nil }
+        } catch {
+            Self.logFailure("delete of the mark", Self.moveMark, error)
+        }
+    }
+
+    /// Also true for an item that neither keychain has. Called while there is
+    /// no mark, so it does not look for one at each item.
+    private func isMoved(_ item: KeychainItem) -> Bool {
+        do {
+            let changes = state.withLock { $0.changes[item] ?? 0 }
+            if try dataProtection.read(item) != nil { return true }
+            guard try copyLegacy(item, unchangedSince: changes) != nil else { return true }
+            return try dataProtection.read(item) != nil
         } catch {
             Self.logFailure("move to the data protection keychain", item, error)
+            return false
         }
-        return value
     }
 
     public func write(_ data: Data, to item: KeychainItem) throws {
@@ -218,7 +322,10 @@ public final class MigratingKeychain: KeychainBackend {
             Self.logFailure("legacy delete before a write", item, error)
         }
         do {
-            try dataProtection.write(data, to: item)
+            try state.withLock { state in
+                state.changes[item, default: 0] += 1
+                try dataProtection.write(data, to: item)
+            }
         } catch KeychainBackendError.missingEntitlement {
             Self.logMissingEntitlement("a write", item)
             throw KeychainBackendError.missingEntitlement
@@ -232,11 +339,20 @@ public final class MigratingKeychain: KeychainBackend {
         guard usesDataProtection else { return try legacy.delete(item) }
         var failure: Error?
         do {
-            try dataProtection.delete(item)
+            try legacy.delete(item)
+        } catch {
+            Self.logFailure("legacy delete", item, error)
+            // A copy that is never read again is no reason to refuse.
+            if (try? mayReadLegacy(item)) ?? true { failure = error }
+        }
+        do {
+            try state.withLock { state in
+                state.changes[item, default: 0] += 1
+                try dataProtection.delete(item)
+            }
         } catch {
             failure = error
         }
-        try legacy.delete(item)
         if let failure { throw failure }
     }
 }

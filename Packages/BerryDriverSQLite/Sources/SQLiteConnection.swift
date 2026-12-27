@@ -89,9 +89,13 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
     private nonisolated let relatedItems: SQLiteRelatedItems?
     private var isClosed = false
     private let isReadOnly: Bool
+    /// Set by `limitValues(toBytes:)`.
+    private var largestRow: Int?
 
     /// Batch size pushed to the stream, so a large result is never buffered whole.
     static let batchSize = 500
+    /// A batch of large values is handed on before it has that many rows.
+    static let batchBytes = 1 << 20
 
     /// With `isReadOnly` every statement of `execute(_:)` runs while
     /// `PRAGMA query_only` is on. The file is still opened for writing: a
@@ -121,6 +125,16 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
             throw DriverError.connectionFailed(message)
         }
         sqlite3_busy_timeout(db, 3000)
+        // Finds a damaged page when it is read, before anything follows its
+        // contents (https://www.sqlite.org/security.html). Reading a table of
+        // 2,000,000 rows took about 3% longer with SQLite 3.54.0. Two other
+        // settings listed there are left as the library has them. Without
+        // trusted_schema a view over FTS5 or over pragma_table_info() cannot
+        // be read. The defensive mode is on already in the SQLite of macOS
+        // 27.3 (sqlite3_db_config with SQLITE_DBCONFIG_DEFENSIVE gives 1),
+        // and where it is not, query_only refuses the same writes on a
+        // read-only connection.
+        sqlite3_exec(db, "PRAGMA cell_size_check = ON", nil, nil, nil)
         self.handle = SQLiteHandle(db: db)
         self.relatedItems = relatedItems
     }
@@ -160,6 +174,7 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
             continuation.finish(throwing: DriverError.notConnected)
             return
         }
+        do { try StatementText.requireWhole(sql) } catch { return continuation.finish(throwing: error) }
         let clock = ContinuousClock()
         let started = clock.now
         let db = handle.db
@@ -228,6 +243,7 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
 
         var batch: [[BerryValue]] = []
         batch.reserveCapacity(Self.batchSize)
+        var held = 0
         defer { handle.release() }
         guard handle.hold(statement, stepping: stmt) else {
             continuation.finish(throwing: DriverError.cancelled)
@@ -236,10 +252,17 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
         stepLoop: while true {
             switch sqlite3_step(stmt) {
             case SQLITE_ROW:
-                batch.append(readRow(stmt, columnCount: columnCount))
-                if batch.count >= Self.batchSize {
+                if let largestRow, heldBytes(stmt, columnCount: columnCount) > largestRow {
+                    continuation.finish(throwing: DriverError.queryFailed(message: "row too big", code: SQLITE_TOOBIG))
+                    return false
+                }
+                let row = readRow(stmt, columnCount: columnCount)
+                held += row.reduce(0) { $0 + $1.heldBytes }
+                batch.append(row)
+                if batch.count >= Self.batchSize || held >= Self.batchBytes {
                     continuation.yield(.rows(batch))
                     batch.removeAll(keepingCapacity: true)
+                    held = 0
                     // Yield the actor so close or another statement can slip
                     // in between batches, but not behind an interrupt, which
                     // would end that one too.
@@ -274,6 +297,17 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
             duration: clock.now - started
         )))
         return true
+    }
+
+    /// The size of the texts and blobs of the row, before any is copied. A
+    /// number is not asked for its length, which would turn it into a text
+    /// (https://www.sqlite.org/c3ref/column_blob.html).
+    private func heldBytes(_ stmt: OpaquePointer, columnCount: Int) -> Int {
+        (0..<Int32(columnCount)).reduce(0) { held, col in
+            let type = sqlite3_column_type(stmt, col)
+            guard type == SQLITE_TEXT || type == SQLITE_BLOB else { return held }
+            return held + Int(sqlite3_column_bytes(stmt, col))
+        }
     }
 
     private func readRow(_ stmt: OpaquePointer, columnCount: Int) -> [BerryValue] {
@@ -365,6 +399,7 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
 
     func queryAll(_ sql: String, binds: [String] = []) throws -> [[BerryValue]] {
         guard !isClosed else { throw DriverError.notConnected }
+        try StatementText.requireWhole(sql)
         let db = handle.db
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -386,6 +421,16 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
     }
 }
 
+extension SQLiteConnection: ValueSizeLimiting {
+    /// The limit counts for a value a function makes as well
+    /// (https://www.sqlite.org/c3ref/c_limit_attached.html).
+    public func limitValues(toBytes bytes: Int) {
+        guard !isClosed else { return }
+        largestRow = bytes
+        sqlite3_limit(handle.db, SQLITE_LIMIT_LENGTH, Int32(clamping: bytes))
+    }
+}
+
 // MARK: - Read-only statements
 
 /// `PRAGMA query_only` makes SQLite refuse every change to the database file
@@ -402,6 +447,18 @@ extension SQLiteConnection: ReadOnlyExecuting {
             if case .readOnlyUnavailable = error { throw error }
             throw DriverError.readOnlyUnavailable(error.localizedDescription)
         }
+    }
+
+    /// These take the name of a table or an index and return rows about it
+    /// (https://www.sqlite.org/pragma.html). Every other argument counts as
+    /// a new value of a setting.
+    static let pragmasThatDescribe: Set<String> = [
+        "table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list",
+    ]
+
+    private static func namesWhatToRead(pragma name: UnsafePointer<CChar>?) -> Bool {
+        guard let name else { return false }
+        return pragmasThatDescribe.contains(String(cString: name).lowercased())
     }
 
     private func turnOnQueryOnly() -> DriverError? {
@@ -442,19 +499,34 @@ extension SQLiteConnection: ReadOnlyExecuting {
             continuation.finish(throwing: DriverError.notConnected)
             return
         }
+        do { try StatementText.requireWhole(sql) } catch { return continuation.finish(throwing: error) }
         let db = handle.db
-        // Set again before every statement: compiling `PRAGMA query_only =
-        // OFF` turns the mode off without running it, and the check for a
-        // second statement in the previous text compiles that text (see
-        // `hasStatement(after:in:)`).
+        // Set again before every statement: `execute` can have turned the
+        // mode off on this connection since.
         if let failure = turnOnQueryOnly() {
             continuation.finish(throwing: failure)
             return
         }
         let clock = ContinuousClock()
         let started = clock.now
+        // Asked while a text is compiled, when some settings already change,
+        // also behind EXPLAIN. Statements that SQLite compiles for itself
+        // later, as pragma_table_info() does with its argument, are not asked
+        // about. For a PRAGMA the names are its own and its argument
+        // (https://www.sqlite.org/c3ref/c_alter_table.html).
+        sqlite3_set_authorizer(db, { _, action, name, argument, _, _ in
+            let isSetting = action == SQLITE_PRAGMA && argument != nil && !SQLiteConnection.namesWhatToRead(pragma: name)
+            return isSetting || action == SQLITE_ATTACH || action == SQLITE_DETACH ? SQLITE_DENY : SQLITE_OK
+        }, nil)
         let (stmt, hasMore, rc) = Self.compileWithCurrentSchema(sql, in: db)
+        sqlite3_set_authorizer(db, nil, nil)
         defer { sqlite3_finalize(stmt) }
+        guard rc != SQLITE_AUTH else {
+            continuation.finish(throwing: DriverError.queryFailed(
+                message: "The read-only connection attaches no database and changes no setting.", code: nil
+            ))
+            return
+        }
         guard rc == SQLITE_OK else {
             continuation.finish(throwing: currentError(db, compiling: sql.utf8.count))
             return
@@ -578,9 +650,8 @@ extension SQLiteConnection: ReadOnlyExecuting {
     /// points past it (https://www.sqlite.org/c3ref/prepare.html).
     /// Compiling is not free of effects: compiling a flag pragma such as
     /// `PRAGMA query_only = OFF` sets the flag on the connection then and
-    /// there (verified against the system libsqlite3 3.51.0), so this check
-    /// can turn the read-only mode off, which is why `runReadOnly` sets it
-    /// again before every statement. Whitespace and comments compile to no
+    /// there (verified against the system libsqlite3 3.51.0), which is why
+    /// `runReadOnly` refuses a setting while it compiles. Whitespace and comments compile to no
     /// statement, and text that does not compile counts as a statement, so
     /// it is refused rather than skipped.
     static func hasStatement(after tail: UnsafePointer<CChar>?, in db: OpaquePointer) -> Bool {

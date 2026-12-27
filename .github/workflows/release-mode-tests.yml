@@ -67,16 +67,12 @@ jobs:
           persist-credentials: false
 
       - name: Dependency sources
-        # The same check ci.yml runs, before any brew or swift command.
+        # The same check ci.yml runs, before any swift command.
         run: scripts/check-dependency-sources.sh
 
-      - name: Install FreeTDS dependency
-        # Same FreeTDS as the release build; see the matching step in
-        # release.yml for why `brew update` comes first.
-        run: |
-          brew update
-          brew install freetds
-          brew list --versions freetds
+      - name: "Native libraries"
+        # The FreeTDS, OpenSSL, LZ4 and Zstd the release embeds.
+        uses: ./.github/actions/native-libs
 
       - name: Select Xcode 26
         # Bounded to major 26 as in release.yml.
@@ -108,9 +104,11 @@ jobs:
       - name: Build the tests in release configuration
         # A step of its own: an optimized build can compile one module for
         # minutes without printing a line, which the test step's watchdog
-        # would report as a hang. The options match the test step's, so that
-        # step builds nothing.
-        run: swift build --build-tests -c release -Xswiftc -enable-testing
+        # would report as a hang. The options match the test step's, which
+        # is told by TEST_SUITE_IS_BUILT to build nothing.
+        # BERRYDB_RELEASE_TESTS keeps the helper's option for a socket of the
+        # tests, which a release does not have.
+        run: swift build --build-tests -c release -Xswiftc -enable-testing -Xswiftc -DBERRYDB_RELEASE_TESTS
 
       - name: Run the test suite in release configuration
         # The script's header says why the tests run in several
@@ -119,7 +117,8 @@ jobs:
         shell: bash
         env:
           TEST_CRASH_REPORTS_COPY: crash-reports
-        run: scripts/run-test-suite.sh test-output.log -c release -Xswiftc -enable-testing
+          TEST_SUITE_IS_BUILT: 1
+        run: scripts/run-test-suite.sh test-output.log -c release -Xswiftc -enable-testing -Xswiftc -DBERRYDB_RELEASE_TESTS
 
       - name: Upload the crash reports of a failed run
         # The step log prints only the faulting thread of each report; the
@@ -150,14 +149,8 @@ jobs:
       - name: Dependency sources
         run: scripts/check-dependency-sources.sh
 
-      - name: Install FreeTDS dependency
-        run: |
-          brew update
-          brew install freetds
-          brew list --versions freetds
-
-      - name: "Install lz4 and zstd for the PostgreSQL tools"
-        run: brew install lz4 zstd
+      - name: "Native libraries"
+        uses: ./.github/actions/native-libs
 
       - name: "Resolve the PostgreSQL tools build inputs"
         # The same inputs and cache key as ci.yml, so this job restores the

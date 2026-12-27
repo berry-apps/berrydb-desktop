@@ -162,6 +162,40 @@ struct DynamoDBHTTPClientTests {
         #expect(client.baseURL.absoluteString == "https://dynamodb.eu-west-1.amazonaws.com")
     }
 
+    @Test(arguments: ["eu-west-1.example.com/", "eu.west", "eu/west", "eu west-1", "EU-WEST-1", "eu-west-1#", "eu-west-1@x", "vùng"])
+    func aRegionThatIsNoneMakesNoEndpoint(region: String) throws {
+        let config = ConnectionConfig(
+            driver: .dynamodb, name: "test",
+            awsAccessKeyID: "AKIDEXAMPLE", awsSecretAccessKey: "secret", awsRegion: region
+        )
+        do {
+            _ = try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: URLSession(configuration: .ephemeral)))
+            Issue.record("made an endpoint of \(region)")
+        } catch DriverError.connectionFailed(let message) {
+            #expect(message.contains(region))
+        }
+    }
+
+    @Test(arguments: ["us-gov-west-1", "cn-northwest-1", "ap-southeast-7"])
+    func otherRegionsMakeTheirEndpoint(region: String) throws {
+        let config = ConnectionConfig(
+            driver: .dynamodb, name: "test",
+            awsAccessKeyID: "AKIDEXAMPLE", awsSecretAccessKey: "secret", awsRegion: region
+        )
+        let client = try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: URLSession(configuration: .ephemeral)))
+        #expect(client.baseURL.host == "dynamodb.\(region).amazonaws.com")
+    }
+
+    /// dynamodb-local takes any name for a region.
+    @Test func aConnectionWithAHostKeepsTheRegionItHas() throws {
+        let config = ConnectionConfig(
+            driver: .dynamodb, name: "test", host: "127.0.0.1", port: 8000, tlsMode: .disable,
+            awsAccessKeyID: "x", awsSecretAccessKey: "x", awsRegion: "Local.Test"
+        )
+        let client = try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: URLSession(configuration: .ephemeral)))
+        #expect(client.baseURL.host == "127.0.0.1")
+    }
+
     @Test func missingCredentialsThrowsConnectionFailed() {
         let config = ConnectionConfig(driver: .dynamodb, name: "test", host: "127.0.0.1", port: 8000)
         #expect(throws: DriverError.self) {

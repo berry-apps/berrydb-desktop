@@ -385,6 +385,31 @@ struct BerryMCPStdioTests {
         #expect(try await helper.termination().status == 0)
     }
 
+    /// The app wrote that no project is enabled, so it does not listen: the
+    /// helper says that at once, also when it may open the app.
+    @Test
+    func withoutAnEnabledProjectTheHelperSaysSo() async throws {
+        let folder = try ShortFolder()
+        defer { folder.remove() }
+        let files = MCPRelayFiles(folder: folder.url)
+        try MCPRelaySettings(launchAppInBackground: true, hasEnabledProject: false).save(to: files.settings)
+        let helper = try HelperProcess(
+            arguments: ["--socket-path", folder.socket.path], workingDirectory: folder.url
+        )
+        defer { helper.stop() }
+
+        try helper.send(Self.initialize(id: 1, protocolVersion: "2025-11-25", client: "berrydb-tests"))
+        _ = try await helper.response(id: 1)
+        try helper.send(["jsonrpc": "2.0", "method": "notifications/initialized"])
+        try helper.send(Self.callStatus(id: 2))
+        let status = try await helper.response(id: 2)
+        #expect(try Self.statusReason(status) == "no_enabled_project")
+
+        try helper.closeInput()
+        #expect(try await helper.termination().status == 0)
+        #expect(!FileManager.default.fileExists(atPath: files.backgroundLaunchRequest.path))
+    }
+
     /// A helper outside an app bundle, such as this test's, has no app to
     /// open: with the setting on it still answers with the status tool, and
     /// never writes the launch request the app would read.

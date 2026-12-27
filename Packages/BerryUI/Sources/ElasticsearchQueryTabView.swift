@@ -75,7 +75,8 @@ struct ElasticsearchQueryTabView: View {
             completionItems: { suggestions(for: $0, utf16Cursor: $1) },
             pendingFocus: state.pendingFocus,
             onDidFocus: { state.pendingFocus = false },
-            pendingEdit: $state.pendingEdit
+            pendingEdit: $state.pendingEdit,
+            textBefore: state.proposalPlace.textBefore
         )
         .task(id: NamesNeeded(text: state.rawJSON, session: session?.id)) { await readNames() }
     }

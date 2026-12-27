@@ -201,13 +201,24 @@ public enum MCPToolCatalog {
         // open world in the terms of `Tool.Annotations` (swift-sdk 0.12.1),
         // and the same statement answers differently as that data changes.
         let live = tool == .executeReadQuery || tool == .dynamodbQuery
+        // The two others answer with what the user named in BerryDB.
+        let hasDatabaseText = tool != .status && tool != .listConnections
         return Tool(
             name: tool.rawValue,
-            description: description,
+            description: hasDatabaseText ? description + " " + MCPDatabaseText.notice : description,
             inputSchema: input,
             annotations: .init(readOnlyHint: true, destructiveHint: false, idempotentHint: !live, openWorldHint: live),
-            outputSchema: output
+            outputSchema: hasDatabaseText ? noted(output) : output
         )
+    }
+
+    /// The schema of an answer that carries `MCPDatabaseText.notice`.
+    private static func noted(_ output: Value) -> Value {
+        guard case var .object(schema) = output, case var .object(properties)? = schema["properties"] else { return output }
+        properties["content_notice"] = text
+        schema["properties"] = .object(properties)
+        schema["required"] = .array((schema["required"]?.arrayValue ?? []) + ["content_notice"])
+        return .object(schema)
     }
 
     // MARK: Schemas
@@ -566,35 +577,35 @@ public struct MCPToolRouter: Sendable {
                 objectNames: try arguments.objectNames(), detail: try arguments.schemaDetail(),
                 offset: try arguments.offset()
             )
-            return try Self.respond(listing)
+            return try Self.respond(Noted(listing))
         case .searchSchema:
             let matches = try metadata.searchSchema(
                 in: project, connectionID: try arguments.connectionID(),
                 query: try arguments.query(), limit: try arguments.searchLimit()
             )
-            return try Self.respond(MatchList(matches: matches.value, checkedAt: matches.checkedAt, stale: matches.stale))
+            return try Self.respond(Noted(MatchList(matches: matches.value, checkedAt: matches.checkedAt, stale: matches.stale)))
         case .graphQuery:
             let result = try metadata.graphQuery(
                 in: project, connectionID: try arguments.connectionID(), operation: try arguments.graphOperation()
             )
-            return try Self.respond(Fresh(result))
+            return try Self.respond(Noted(Fresh(result)))
         case .getGraphStats:
             let stats = try metadata.graphStats(
                 in: project, connectionID: try arguments.connectionID(), object: try arguments.statisticsObject()
             )
-            return try Self.respond(Fresh(stats))
+            return try Self.respond(Noted(Fresh(stats)))
         case .getSchemaChanges:
             let changes = try metadata.schemaChanges(
                 in: project, connectionID: try arguments.connectionID(),
                 since: try arguments.since(), limit: try arguments.changesLimit()
             )
-            return try Self.respond(changes)
+            return try Self.respond(Noted(changes))
         case .getERDiagram:
             let diagram = try metadata.diagram(
                 in: project, connectionID: try arguments.connectionID(), scope: try arguments.diagramScope(),
                 format: try arguments.diagramFormat(), detail: try arguments.diagramDetail()
             )
-            return try Self.respond(Fresh(diagram))
+            return try Self.respond(Noted(Fresh(diagram)))
         case .executeReadQuery, .dynamodbQuery:
             return Self.failure(Self.noLiveReadsText)
         }
@@ -717,6 +728,22 @@ public struct MCPToolRouter: Sendable {
     static func failure(_ message: String) -> CallTool.Result {
         let line = message.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return CallTool.Result(content: [.text(text: line, annotations: nil, _meta: nil)], isError: true)
+    }
+
+    /// An answer with text of a database: its own JSON object plus the
+    /// notice, added as `Fresh` adds its keys.
+    struct Noted<Answer: Encodable>: Encodable {
+        let answer: Answer
+
+        init(_ answer: Answer) { self.answer = answer }
+
+        private enum CodingKeys: String, CodingKey { case contentNotice }
+
+        func encode(to encoder: any Encoder) throws {
+            try answer.encode(to: encoder)
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(MCPDatabaseText.notice, forKey: .contentNotice)
+        }
     }
 
     private struct ConnectionList: Encodable {

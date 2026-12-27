@@ -83,6 +83,29 @@ public final class MySQLStatementStubServer: Sendable {
         "\(StubSession.manyThenLongPrefix)\(length)"
     }
 
+    /// A statement whose result begins with `count` as its number of columns.
+    /// The columns and one row follow when there are 1 to 65535, and the
+    /// answer to a prepare then has one parameter and these columns. A text
+    /// statement that holds this text anywhere is answered the same.
+    public static func result(announcingColumns count: UInt64) -> String {
+        "\(StubSession.columnsPrefix)\(count)"
+    }
+
+    /// Where `result(announcingLength:of:)` has its length.
+    public enum LengthOwner: String, Sendable {
+        case columnName, firstValue, middleValue, lastValue
+
+        public static let values: [LengthOwner] = [.firstValue, .middleValue, .lastValue]
+    }
+
+    /// A statement whose result has a length of `length` bytes with nothing
+    /// of that length behind it. The name of a column ends the answer there.
+    /// A value is one of the second of three rows, each with three texts `v`
+    /// otherwise, and the result goes on to its end.
+    public static func result(announcingLength length: UInt64, of owner: LengthOwner) -> String {
+        "\(StubSession.lengthPrefix)\(length) \(owner.rawValue)"
+    }
+
     /// The first `length` bytes of a text that repeats every 31 bytes, so a
     /// piece that is missing, doubled or out of place shows.
     public static func longValue(length: Int) -> String {
@@ -365,9 +388,14 @@ private final class StubSession: ChannelInboundHandler {
                 return send([Self.error(1295, "This command is not supported in the prepared statement protocol yet")])
             }
             preparedText = sql
-            // COM_STMT_PREPARE_OK: status 0, statement 1, no columns, no
+            // COM_STMT_PREPARE_OK: status 0, statement 1, the columns, the
             // parameters, a filler and no warnings.
-            send([[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]])
+            guard let count = Self.announcedColumns(sql), let columns = UInt16(exactly: count), columns > 0 else {
+                return send([[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]])
+            }
+            let answer: [UInt8] = [0, 1, 0, 0, 0, UInt8(columns & 0xFF), UInt8(columns >> 8), 1, 0, 0, 0, 0]
+            let definitions = Array(repeating: Self.column("c"), count: Int(columns))
+            send([answer, Self.column("?")] + definitions)
         }
     }
 
@@ -378,6 +406,14 @@ private final class StubSession: ChannelInboundHandler {
                 let interrupted = sql.hasSuffix(Self.interruptedSuffix)
                 let digits = sql.dropFirst(Self.longRowPrefix.count).prefix(while: \.isNumber)
                 return send(Self.longRow(payload: Int(digits)!, asText: asText, interrupted: interrupted))
+            }
+            if let count = Self.announcedColumns(sql) {
+                return send(Self.result(announcingColumns: count, asText: asText))
+            }
+            if sql.hasPrefix(Self.lengthPrefix) {
+                let words = sql.dropFirst(Self.lengthPrefix.count).split(separator: " ")
+                let owner = MySQLStatementStubServer.LengthOwner(rawValue: String(words[1]))!
+                return send(Self.result(announcingLength: UInt64(words[0])!, of: owner, asText: asText))
             }
             listed = sql
             executing = true
@@ -451,6 +487,8 @@ private final class StubSession: ChannelInboundHandler {
             send(Self.row(model.version))
         } else if sql == "SELECT @@max_allowed_packet" {
             send(Self.row(String(model.maxAllowedPacket)))
+        } else if let count = Self.announcedColumns(sql) {
+            send(Self.result(announcingColumns: count, asText: true))
         } else if ["COMMIT", "ROLLBACK"].contains(where: sql.hasPrefix) {
             model.observed.endings.append(sql)
             let isRefused = model.refusesLongEndings && sql.contains(" ")
@@ -508,6 +546,56 @@ private final class StubSession: ChannelInboundHandler {
         [[1], column("id"), value.map(text) ?? [0xFB], endOfRows]
     }
 
+    static let columnsPrefix = "SELECT columns "
+    static let lengthPrefix = "SELECT length "
+
+    private static func announcedColumns(_ sql: String) -> UInt64? {
+        guard sql.utf8.count < longestSearched, let start = sql.range(of: columnsPrefix)?.upperBound else { return nil }
+        return UInt64(sql[start...].prefix(while: \.isNumber))
+    }
+
+    /// The marker 0xFE goes before a number of eight bytes.
+    private static func eightByteNumber(_ number: UInt64) -> [UInt8] {
+        let bytes: [UInt8] = (0..<8).map { UInt8(truncatingIfNeeded: number >> ($0 * 8)) }
+        return [0xFE] + bytes
+    }
+
+    /// The zero and the bitmap of NULLs in front of a prepared statement's
+    /// row without a NULL. The bitmap has two more bits than columns.
+    private static func rowHead(columns: Int, asText: Bool) -> [UInt8] {
+        asText ? [] : Array(repeating: 0, count: 1 + (columns + 9) / 8)
+    }
+
+    private static func result(announcingColumns count: UInt64, asText: Bool) -> [[UInt8]] {
+        let header = eightByteNumber(count)
+        guard (1...0xFFFF).contains(count) else { return [header] }
+        let columns = Array(repeating: column("c"), count: Int(count))
+        let values = Array(repeating: text("v"), count: Int(count)).flatMap { $0 }
+        let row = rowHead(columns: Int(count), asText: asText) + values
+        return [header] + columns + [row, endOfRows]
+    }
+
+    private static func result(
+        announcingLength length: UInt64, of owner: MySQLStatementStubServer.LengthOwner, asText: Bool
+    ) -> [[UInt8]] {
+        switch owner {
+        case .columnName:
+            // The name comes after the catalog, the schema and two tables.
+            let start = text("def") + [0, 0, 0]
+            return [[1], start + eightByteNumber(length)]
+        case .firstValue, .middleValue, .lastValue:
+            let head = rowHead(columns: 3, asText: asText)
+            var values = Array(repeating: text("v"), count: 3)
+            let whole = head + values.flatMap { $0 }
+            // Before a shorter length the marker is 0xFD, and three bytes follow.
+            let isShort = length < 1 << 24
+            let number = isShort ? [0xFD] + eightByteNumber(length)[1...3] : eightByteNumber(length)
+            values[MySQLStatementStubServer.LengthOwner.values.firstIndex(of: owner)!] = number
+            let broken = head + values.flatMap { $0 }
+            return [[3], column("a"), column("b"), column("c"), whole, broken, whole, endOfRows]
+        }
+    }
+
     static let longRowPrefix = "SELECT long_row "
     static let manyThenLongPrefix = "SELECT many_rows_then_long "
     static let interruptedSuffix = " interrupted"
@@ -519,9 +607,7 @@ private final class StubSession: ChannelInboundHandler {
     /// The answer to `MySQLStatementStubServer.longRow(payload:interrupted:)`.
     private static func longRow(payload length: Int, asText: Bool, interrupted: Bool) -> [[UInt8]] {
         let valueLength = MySQLStatementStubServer.longValueLength(payload: length, asText: asText)
-        // The zero and the empty bitmap of NULLs of a prepared statement's
-        // row.
-        let head: [UInt8] = asText ? [] : [0, 0]
+        let head = rowHead(columns: 1, asText: asText)
         let long = head + longText(length: valueLength)
         precondition(long.count == length, "no text value makes a payload of \(length) bytes")
         let end = interrupted ? error(1317, "Query execution was interrupted") : endOfRows
@@ -531,8 +617,8 @@ private final class StubSession: ChannelInboundHandler {
     /// `longValue(length:)` after its length. The marker 0xFD goes before a
     /// length of three bytes, 0xFE before one of eight.
     private static func longText(length: Int) -> [UInt8] {
-        let number: [UInt8] = (0..<8).map { UInt8(truncatingIfNeeded: length >> ($0 * 8)) }
-        let framed = length < 1 << 24 ? [0xFD] + number.prefix(3) : [0xFE] + number
+        let number = eightByteNumber(UInt64(length))
+        let framed: [UInt8] = length < 1 << 24 ? [0xFD] + number[1...3] : number
         return framed + Array(MySQLStatementStubServer.longValue(length: length).utf8)
     }
 

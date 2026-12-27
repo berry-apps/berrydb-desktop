@@ -34,7 +34,7 @@ enum MySQLLongPackets {
     /// the most `max_allowed_packet` can be set to
     /// (https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_allowed_packet).
     /// A row of several such values can be, and a `ByteBuffer` holds less
-    /// than 4 GiB (swift-nio 2.101.3).
+    /// than 4 GiB (swift-nio 2.106.1).
     static let longestPayload = 1 << 30
 
     /// CR_NET_PACKET_TOO_LARGE, from the numbers a client gives its own
@@ -46,8 +46,9 @@ enum MySQLLongPackets {
     /// fails: a long value could read wrong. One the server has closed
     /// already has no pipeline left, and says so at its first statement. The
     /// limit is a parameter so a test needs no payload of a gigabyte.
+    /// `longestMessage` is that of the configuration, shorter than one packet.
     static func install(
-        on connection: MySQLConnection, longestPayload limit: Int = longestPayload
+        on connection: MySQLConnection, longestPayload limit: Int = longestPayload, longestMessage: Int? = nil
     ) -> EventLoopFuture<MySQLConnection> {
         connection.eventLoop.submit {
             guard connection.channel.isActive else { return connection }
@@ -55,7 +56,7 @@ enum MySQLLongPackets {
             let decoder = try pipeline.handler(type: ByteToMessageHandler<MySQLPacketDecoder>.self)
             let encoder = try pipeline.handler(type: MessageToByteHandler<MySQLPacketEncoder>.self)
             try pipeline.addHandler(MySQLPacketSplitter(), position: .after(encoder))
-            try pipeline.addHandler(MySQLLongPacketWatch(decoder: decoder, limit: limit), position: .before(decoder))
+            try pipeline.addHandler(MySQLLongPacketWatch(decoder: decoder, limit: limit, longestMessage: longestMessage), position: .before(decoder))
             return connection
         }.flatMapError { error in
             // MySQLConnection asserts on deinit that its channel is closed.
@@ -81,7 +82,7 @@ enum MySQLLongPackets {
         throw DriverError.statementTooLong(bytes: length, limit: accepted)
     }
 
-    /// The length of the COM_STMT_EXECUTE that MySQLNIO writes for `binds`:
+    /// The length of `MySQLPacket(executing:binds:)`:
     /// the command, the statement's ID, the flags and the iteration count,
     /// 10 bytes, then a bit for each value that says whether it is NULL, the
     /// flag before the types, and for each value its type, 2 bytes, and the
@@ -94,12 +95,7 @@ enum MySQLLongPackets {
 
     private static func valueLength(_ value: MySQLData) -> Int {
         guard let length = value.buffer?.readableBytes else { return 0 }
-        switch value.type {
-        // The numbers `MySQLDriverConnection.binds(for:)` makes go without
-        // their length.
-        case .tiny, .longlong, .double: return length
-        default: break
-        }
+        if value.type.fixedLength != nil { return length }
         switch length {
         case ..<251: return 1 + length
         case ..<(1 << 16): return 3 + length
@@ -117,10 +113,12 @@ struct MySQLPacketHeaders {
     private var header: UInt32 = 0
     private var headerBytes: UInt32 = 0
 
-    /// Whether a packet of `MySQLLongPackets.longestPacket` bytes begins in
-    /// `bytes`, which go on where those of the last call ended. After true
-    /// the headers are not followed any further.
-    mutating func beginsLongPacket(in bytes: UnsafeRawBufferPointer) -> Bool {
+    /// Whether a packet of `length` bytes or more begins in `bytes`, which go
+    /// on where those of the last call ended. After true the headers are not
+    /// followed any further.
+    mutating func beginsLongPacket(
+        in bytes: UnsafeRawBufferPointer, from length: Int = MySQLLongPackets.longestPacket
+    ) -> Bool {
         var index = 0
         while index < bytes.count {
             if rest > 0 {
@@ -141,7 +139,7 @@ struct MySQLPacketHeaders {
             rest = Int(header & 0xFF_FFFF)
             header = 0
             headerBytes = 0
-            if rest == MySQLLongPackets.longestPacket { return true }
+            if rest >= length { return true }
         }
         return false
     }
@@ -154,6 +152,9 @@ struct MySQLPacketHeaders {
 /// handler, which only looks at each header (release build, MySQL 8.4.13 on
 /// the same machine).
 ///
+/// With a `longestMessage` it ends the connection instead at the first packet
+/// that is longer.
+///
 /// Its first byte must be the first of a packet. It is added when the login
 /// has just been accepted, and from then on the server only answers
 /// commands, of which none is sent yet.
@@ -162,16 +163,32 @@ private final class MySQLLongPacketWatch: ChannelInboundHandler {
 
     private let decoder: ByteToMessageHandler<MySQLPacketDecoder>
     private let limit: Int
+    private let longestMessage: Int?
+    /// The length from which a packet is not left to the decoder alone.
+    private let watched: Int
     private var headers = MySQLPacketHeaders()
     private var joins = false
+    private var hasEnded = false
 
-    init(decoder: ByteToMessageHandler<MySQLPacketDecoder>, limit: Int) {
+    init(decoder: ByteToMessageHandler<MySQLPacketDecoder>, limit: Int, longestMessage: Int?) {
         self.decoder = decoder
         self.limit = limit
+        self.longestMessage = longestMessage
+        watched = min(longestMessage.map { $0 + 1 } ?? MySQLLongPackets.longestPacket, MySQLLongPackets.longestPacket)
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        if !joins, unwrapInboundIn(data).withUnsafeReadableBytes({ headers.beginsLongPacket(in: $0) }) {
+        // Over TLS the channel stays open until the server has answered.
+        guard !hasEnded else { return }
+        if !joins, unwrapInboundIn(data).withUnsafeReadableBytes({ headers.beginsLongPacket(in: $0, from: watched) }) {
+            if let longestMessage {
+                hasEnded = true
+                // The statement fails with what reaches MySQLNIO's handler
+                // first, and closing would be a lost connection to it.
+                context.fireErrorCaught(DriverError.rowTooLong(limit: longestMessage))
+                context.close(promise: nil)
+                return
+            }
             joins = true
             do {
                 try context.pipeline.syncOperations.addHandler(MySQLPacketJoiner(limit: limit), position: .after(decoder))
@@ -295,68 +312,5 @@ extension MySQLPacket {
     /// No packet that ends rows is that long.
     var endsRows: Bool {
         isEOF && payload.readableBytes < MySQLLongPackets.longestPacket
-    }
-}
-
-extension MySQLConnection {
-    /// Takes the place of MySQLNIO's `simpleQuery(_:)` for every call in this
-    /// module: a method of the class goes before one of a protocol it
-    /// conforms to. MySQLNIO's ends the result, without an error, at a row
-    /// whose first value is 2^24 bytes or longer; see `MySQLPacket.endsRows`.
-    /// It goes with `MySQLLongPackets`, once `isEOF` looks at the length.
-    func simpleQuery(_ sql: String) -> EventLoopFuture<[MySQLRow]> {
-        let command = MySQLTextRowsCommand(sql: sql)
-        return send(command, logger: logger).map { command.rows }
-    }
-}
-
-/// MySQLNIO's `MySQLSimpleQueryCommand` (1.10.0) with another test for the
-/// end of the rows. MySQLNIO calls it on the connection's event loop only,
-/// and its rows are read there too.
-private final class MySQLTextRowsCommand: MySQLCommand, @unchecked Sendable {
-    private enum State {
-        case ready
-        case columns(count: UInt64)
-        case rows
-    }
-
-    private let sql: String
-    private var state = State.ready
-    private var columns: [MySQLProtocol.ColumnDefinition41] = []
-    private(set) var rows: [MySQLRow] = []
-
-    init(sql: String) {
-        self.sql = sql
-    }
-
-    func activate(capabilities: MySQLProtocol.CapabilityFlags) throws -> MySQLCommandState {
-        MySQLCommandState(response: [try .encode(MySQLProtocol.COM_QUERY(query: sql), capabilities: capabilities)])
-    }
-
-    func handle(packet: inout MySQLPacket, capabilities: MySQLProtocol.CapabilityFlags) throws -> MySQLCommandState {
-        guard !packet.isError else {
-            throw Self.error(try packet.decode(MySQLProtocol.ERR_Packet.self, capabilities: capabilities))
-        }
-        switch state {
-        case .ready:
-            if packet.isOK { return MySQLCommandState(done: true) }
-            state = .columns(count: try packet.decode(MySQLProtocol.COM_QUERY_Response.self, capabilities: capabilities).columnCount)
-        case .columns(let count):
-            columns.append(try packet.decode(MySQLProtocol.ColumnDefinition41.self, capabilities: capabilities))
-            if columns.count == Int(count) { state = .rows }
-        case .rows:
-            if packet.endsRows { return MySQLCommandState(done: true) }
-            let row = try MySQLProtocol.TextResultSetRow.decode(from: &packet, columnCount: columns.count)
-            rows.append(MySQLRow(format: .text, columnDefinitions: columns, values: row.values))
-        }
-        return MySQLCommandState()
-    }
-
-    private static func error(_ packet: MySQLProtocol.ERR_Packet) -> MySQLError {
-        switch packet.errorCode {
-        case .DUP_ENTRY: .duplicateEntry(packet.errorMessage)
-        case .PARSE_ERROR: .invalidSyntax(packet.errorMessage)
-        default: .server(packet)
-        }
     }
 }

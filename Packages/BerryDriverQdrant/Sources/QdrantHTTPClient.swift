@@ -72,6 +72,18 @@ struct QdrantHTTPClient: Sendable {
         return req
     }
 
+    /// A request about one collection, whose name stays one part of the path
+    /// (`QueryRefusal.isOnePathPart`). `path` is what follows the name.
+    func request(
+        method: String, collection: String, path: String = "", query: [URLQueryItem] = [], jsonBody: [String: Any]? = nil
+    ) throws -> URLRequest {
+        guard QueryRefusal.isOnePathPart(collection) else {
+            throw DataSourceError.refused(.noCollectionName(collection))
+        }
+        let whole = path.isEmpty ? "collections/\(collection)" : "collections/\(collection)/\(path)"
+        return try request(method: method, path: whole, query: query, jsonBody: jsonBody)
+    }
+
     func send(_ request: URLRequest, _ effect: HTTPRequestEffect) async throws -> [String: Any] {
         let data: Data
         let response: URLResponse
@@ -129,17 +141,17 @@ struct QdrantHTTPClient: Sendable {
     }
 
     func createCollection(name: String, body: [String: Any]) async throws {
-        let req = try request(method: "PUT", path: "collections/\(name)", jsonBody: body)
+        let req = try request(method: "PUT", collection: name, jsonBody: body)
         _ = try await send(req, .writesOnce)
     }
 
     func dropCollection(name: String) async throws {
-        _ = try await send(request(method: "DELETE", path: "collections/\(name)"), .writes)
+        _ = try await send(request(method: "DELETE", collection: name), .writes)
     }
 
     /// See `QdrantWire.definition(fromInfoJSON:)`.
     func definition(name: String) async throws -> BerryDocument {
-        let json = try await send(request(method: "GET", path: "collections/\(name)"), .reads)
+        let json = try await send(request(method: "GET", collection: name), .reads)
         // A user who may not list them gets the rest; `gaps` says so.
         let own = ((try? await aliases()) ?? []).filter { $0.collection == name }.map(\.alias)
         return QdrantWire.definition(fromInfoJSON: json["result"] as? [String: Any] ?? [:], aliases: own.sorted())
@@ -165,14 +177,14 @@ struct QdrantHTTPClient: Sendable {
     /// (https://qdrant.tech/documentation/manage-data/indexing/#payload-index).
     func createPayloadIndex(collection: String, field: String, schema: BerryDocument) async throws {
         let req = try request(
-            method: "PUT", path: "collections/\(collection)/index",
+            method: "PUT", collection: collection, path: "index",
             query: Self.waitForResult, jsonBody: ["field_name": field, "field_schema": schema.jsonObject]
         )
         _ = try await send(req, .writesTheSame)
     }
 
     func collectionInfo(name: String) async throws -> QdrantCollectionInfo {
-        let req = try request(method: "GET", path: "collections/\(name)")
+        let req = try request(method: "GET", collection: name)
         let json = try await send(req, .reads)
         let result = json["result"] as? [String: Any]
         let pointsCount = (result?["points_count"] as? NSNumber)?.intValue
@@ -229,7 +241,7 @@ struct QdrantHTTPClient: Sendable {
         ]
         if let filter { body["filter"] = filter.jsonObject }
         if let scoreThreshold { body["score_threshold"] = scoreThreshold }
-        let req = try request(method: "POST", path: "collections/\(collection)/points/search", jsonBody: body)
+        let req = try request(method: "POST", collection: collection, path: "points/search", jsonBody: body)
         let json = try await send(req, .reads)
         return QdrantSearchResults(points: (json["result"] as? [[String: Any]]) ?? [])
     }
@@ -260,7 +272,7 @@ struct QdrantHTTPClient: Sendable {
         ]
         if let filter { body["filter"] = filter.jsonObject }
         if let pageToken { body["offset"] = Self.decodeOffset(pageToken) }
-        let req = try request(method: "POST", path: "collections/\(collection)/points/scroll", jsonBody: body)
+        let req = try request(method: "POST", collection: collection, path: "points/scroll", jsonBody: body)
         let json = try await send(req, .reads)
         let result = json["result"] as? [String: Any]
         let points = (result?["points"] as? [[String: Any]]) ?? []
@@ -289,7 +301,7 @@ struct QdrantHTTPClient: Sendable {
         var point: [String: Any] = ["id": id, "vector": vector]
         if let payload { point["payload"] = payload }
         let req = try request(
-            method: "PUT", path: "collections/\(collection)/points",
+            method: "PUT", collection: collection, path: "points",
             query: Self.waitForResult, jsonBody: ["points": [point]]
         )
         _ = try await send(req, .writesTheSame)
@@ -300,7 +312,7 @@ struct QdrantHTTPClient: Sendable {
     func setPayload(collection: String, id: Any, payload: [String: Any]) async throws {
         let body: [String: Any] = ["payload": payload, "points": [id]]
         let req = try request(
-            method: "POST", path: "collections/\(collection)/points/payload",
+            method: "POST", collection: collection, path: "points/payload",
             query: Self.waitForResult, jsonBody: body
         )
         _ = try await send(req, .writesTheSame)
@@ -314,7 +326,7 @@ struct QdrantHTTPClient: Sendable {
     func updateVectors(collection: String, id: Any, vector: Any) async throws {
         let point: [String: Any] = ["id": id, "vector": vector]
         let req = try request(
-            method: "PUT", path: "collections/\(collection)/points/vectors",
+            method: "PUT", collection: collection, path: "points/vectors",
             query: Self.waitForResult, jsonBody: ["points": [point]]
         )
         _ = try await send(req, .writesTheSame)
@@ -341,7 +353,7 @@ struct QdrantHTTPClient: Sendable {
             operations.append(["delete_payload": ["keys": keys, "points": [id]] as [String: Any]])
         }
         let req = try request(
-            method: "POST", path: "collections/\(collection)/points/batch",
+            method: "POST", collection: collection, path: "points/batch",
             query: Self.waitForResult, jsonBody: ["operations": operations]
         )
         _ = try await send(req, .writesTheSame)
@@ -349,7 +361,7 @@ struct QdrantHTTPClient: Sendable {
 
     func deleteByIDs(collection: String, ids: [Any]) async throws {
         let req = try request(
-            method: "POST", path: "collections/\(collection)/points/delete",
+            method: "POST", collection: collection, path: "points/delete",
             query: Self.waitForResult, jsonBody: ["points": ids]
         )
         _ = try await send(req, .writesTheSame)
@@ -359,7 +371,7 @@ struct QdrantHTTPClient: Sendable {
     /// it would also delete the points added since the first request.
     func deleteByFilter(collection: String, filter: [String: Any]) async throws {
         let req = try request(
-            method: "POST", path: "collections/\(collection)/points/delete",
+            method: "POST", collection: collection, path: "points/delete",
             query: Self.waitForResult, jsonBody: ["filter": filter]
         )
         _ = try await send(req, .writes)

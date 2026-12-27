@@ -351,6 +351,50 @@ struct DangerGuardTests {
         #expect(classify("DECLARE @n int = 1", isProduction: true, driver: .sqlserver) == .safe)
     }
 
+    // MARK: SET STATEMENT
+
+    /// MariaDB runs the statement behind FOR, so it asks what that statement
+    /// asks alone.
+    @Test(arguments: [
+        "DELETE FROM t", "DELETE FROM t WHERE id = 1", "UPDATE t SET a = 1", "UPDATE t SET a = 1 WHERE id = 1",
+        "INSERT INTO t VALUES (1)", "REPLACE INTO t VALUES (1)", "DROP TABLE t", "TRUNCATE TABLE t",
+        "ALTER TABLE t DROP COLUMN a", "SELECT * FROM t", "SELECT * FROM t FOR UPDATE", "EXPLAIN DELETE FROM t",
+        "ANALYZE DELETE FROM t", "CALL change_it()", "WITH a AS (SELECT 1) SELECT * FROM a",
+    ])
+    func setStatementAsksWhatTheStatementBehindForAsks(sql: String) {
+        let openings = [
+            "SET STATEMENT max_statement_time = 1 FOR ", "set statement a = 1, b = 'x for y' /* FOR */ for ",
+            "SET STATEMENT a = (SELECT 1 FROM u FOR UPDATE) FOR ",
+        ]
+        for opening in openings {
+            for isProduction in [true, false] {
+                let alone = classify(sql, isProduction: isProduction, driver: .mysql)
+                #expect(classify(opening + sql, isProduction: isProduction, driver: .mysql) == alone, "\(opening)\(sql)")
+            }
+            #expect(effects(opening + sql, driver: .mysql) == effects(sql, driver: .mysql), "\(opening)\(sql)")
+        }
+    }
+
+    @Test func setStatementWithoutAStatementIsNotRecognized() {
+        for sql in [
+            "SET STATEMENT a = 1", "SET STATEMENT a = 1 FOR", "SET STATEMENT a = 1 FOR SET STATEMENT b = 1 FOR SELECT 1",
+        ] {
+            #expect(effects(sql, driver: .mysql) == [.unknown], "\(sql)")
+        }
+        // A function in a value is called.
+        #expect(effects("SET STATEMENT a = sleep(5) FOR SELECT 1", driver: .mysql) == [.serverSideEffect, .read])
+        // A variable with that name.
+        #expect(effects("SET statement = 1", driver: .mysql) == [.sessionState])
+        #expect(effects("SET statement TO 1", driver: .postgres) == [.sessionState])
+    }
+
+    /// Each EXPLAIN between them would otherwise be one more call.
+    @Test func aLongRunOfSetStatementsIsReadOnce() {
+        let sql = String(repeating: "SET STATEMENT a = 1 FOR EXPLAIN ", count: 5_000) + "SELECT 1"
+        #expect(effects(sql, driver: .mysql).contains(.unknown))
+        #expect(DangerGuard.classificationSteps(sql, driver: .mysql) <= 12 * sql.unicodeScalars.count)
+    }
+
     // MARK: Reads never ask
 
     @Test(arguments: [DriverID.postgres, .mysql, .sqlite, .libsql, .sqlserver, .dynamodb])

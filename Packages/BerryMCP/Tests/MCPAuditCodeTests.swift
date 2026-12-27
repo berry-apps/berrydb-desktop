@@ -10,6 +10,7 @@ struct MCPAuditCodeTests {
         #expect(MCPLiveReadError.openTimedOut(seconds: 1).auditCode == "open_timed_out")
         #expect(MCPLiveReadError.tooManyConcurrentReads(limit: 4).auditCode == "too_many_concurrent_reads")
         #expect(MCPLiveReadError.queryFailed("secret text").auditCode == "query_failed")
+        #expect(MCPLiveReadError.rowTooLarge.auditCode == "row_too_large")
         #expect(MCPLiveReadError.liveReadExpired.auditCode == "live_read_expired")
     }
 

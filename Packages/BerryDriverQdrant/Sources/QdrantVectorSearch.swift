@@ -57,7 +57,7 @@ extension QdrantConnection: VectorSearching {
 extension QdrantHTTPClient {
     /// https://api.qdrant.tech/api-reference/collections/get-collection
     func vectorFields(of collection: String) async throws -> [VectorField] {
-        let req = try request(method: "GET", path: "collections/\(collection)")
+        let req = try request(method: "GET", collection: collection)
         let result = try await send(req, .reads)["result"] as? [String: Any]
         let config = result?["config"] as? [String: Any]
         guard let params = config?["params"] as? [String: Any] else {
@@ -69,7 +69,7 @@ extension QdrantHTTPClient {
     /// https://api.qdrant.tech/api-reference/points/get-points
     func points(_ ids: [PointID], withVectors: Bool, in collection: String) async throws -> [BerryDocument] {
         let body: [String: Any] = ["ids": ids.map(\.jsonObject), "with_payload": true, "with_vector": withVectors]
-        let req = try request(method: "POST", path: "collections/\(collection)/points", jsonBody: body)
+        let req = try request(method: "POST", collection: collection, path: "points", jsonBody: body)
         let points = try await send(req, .reads)["result"] as? [[String: Any]]
         return (points ?? []).map { point in
             let document = QdrantWire.document(fromPointJSON: point)
@@ -92,7 +92,7 @@ extension QdrantHTTPClient {
         if let using = query.using { body["using"] = using }
         if let filter { body["filter"] = filter.jsonObject }
         if let scoreThreshold { body["score_threshold"] = scoreThreshold }
-        let req = try request(method: "POST", path: "collections/\(collection)/points/query", jsonBody: body)
+        let req = try request(method: "POST", collection: collection, path: "points/query", jsonBody: body)
         let result = try await send(req, .reads)["result"] as? [String: Any]
         return QdrantSearchResults(points: result?["points"] as? [[String: Any]] ?? [])
     }

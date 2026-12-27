@@ -134,7 +134,7 @@ extension WorkspaceViewModel {
     }
 
     /// The text of an open query for the list of the panes.
-    func withoutSecrets(_ text: String) -> String { TabReader.withoutSecrets(text, queryLanguage) }
+    func withoutSecrets(_ text: String) -> String { ValueMask.withoutSecrets(text, queryLanguage) }
 
     /// The pane that shows a tab, the focused one of several.
     private func paneNumber(ofTab id: String) -> Int? {

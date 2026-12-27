@@ -245,13 +245,14 @@ downs_after_up() {
 }
 
 # Every suite whose @Suite trait reads a test server must be in the
-# script's list of suites a full run requires.
+# script's list of suites a full run requires. One that also needs
+# BERRYDB_PERF measures a release build and is off in a full run.
 required="$(script_list REQUIRED_SUITES)"
 missing=""
 while IFS= read -r name; do
     printf '%s\n' "$required" | grep -qxF "$name" || missing="$missing [$name]"
 done < <(find "$REAL_ROOT/Packages" "$REAL_ROOT/App" -name '*.swift' -print0 |
-    xargs -0 perl -0777 -ne 'while (/\@Suite\(\s*"([^"]+)"([^)]*(?:\([^)]*\)[^)]*)*)\)/g) { my ($n, $t) = ($1, $2); print "$n\n" if $t =~ /TestServer|tlsTunnel/ }')
+    xargs -0 perl -0777 -ne 'while (/\@Suite\(\s*"([^"]+)"([^)]*(?:\([^)]*\)[^)]*)*)\)/g) { my ($n, $t) = ($1, $2); print "$n\n" if $t =~ /TestServer|tlsTunnel/ && $t !~ /BERRYDB_PERF/ }')
 check "every suite that reads a test server is required by a full run" \
     "$([ -z "$missing" ]; echo $?)" "not in the list:$missing"
 
@@ -351,7 +352,7 @@ expected="$(printf '%s\n' BERRYDB_TEST_DYNAMODB BERRYDB_TEST_ELASTICSEARCH BERRY
     BERRYDB_TEST_POSTGRES19 BERRYDB_TEST_MYSQL97 BERRYDB_TEST_MYSQL2610 BERRYDB_TEST_MARIADB131 \
     BERRYDB_TEST_MSSQL2025 BERRYDB_TEST_MONGO9 BERRYDB_TEST_QDRANT120 BERRYDB_TEST_ELASTICSEARCH96 \
     BERRYDB_TEST_SSH_KEYS BERRYDB_TEST_SSH_ECDSA_HOST BERRYDB_TEST_SSH_RSA_HOST BERRYDB_TEST_SSH_JUMP \
-    BERRYDB_TEST_SSH_REKEY BERRYDB_TEST_SSH_OLD_OPENSSH |
+    BERRYDB_TEST_SSH_REKEY BERRYDB_TEST_SSH_OLD_OPENSSH BERRYDB_TEST_SSH_CODES |
     LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 seen="$(awk '/^ARGS=/ { n++ } n == 1 && /^ENV / { sub(/^ENV /, ""); sub(/=.*/, ""); print }' "$STATE/swift.calls" |
     LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
@@ -388,7 +389,7 @@ for suite in "Redis driver conformance" "libSQL driver conformance" "MySQL famil
         "$([ "$STATUS" -ne 0 ] && grep -qF "skipped: $suite" "$OUT"; echo $?)" "exit $STATUS"
 done
 
-for test in 'pgDumpInsertsOutputImports()' "\"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\""; do
+for test in 'pgDumpInsertsOutputImports()' "\"Through a real SSH tunnel psql dials the port opened for it and reaches the server\""; do
     setup
     { grep -vF "Test $test started" "$GOOD_LOG"; echo "➜ Test $test skipped."; } > "$TMP/skipped.log"
     FAKE_SWIFT_LOG="$TMP/skipped.log" run
@@ -414,7 +415,7 @@ check "a required test with neither a start line nor a result line fails the run
 # the form a real run printed, known issues included.
 for pair in 'Test postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn()|✔ Test postgresMetadataStatementsAreBoundedInATransactionOfTheirOwn() passed after 1.434 seconds.' \
     'Test pgDumpInsertsOutputImports()|━ Test pgDumpInsertsOutputImports() passed after 0.763 seconds with 1 known issue.' \
-    "Test \"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\"|✔ Test \"Through a real SSH tunnel psql dials the tunnel's local port and reaches the server\" passed after 2.117 seconds." \
+    "Test \"Through a real SSH tunnel psql dials the port opened for it and reaches the server\"|✔ Test \"Through a real SSH tunnel psql dials the port opened for it and reaches the server\" passed after 2.117 seconds." \
     'Suite "Workspace Redis key-value"|✔ Suite "Workspace Redis key-value" passed after 0.103 seconds.' \
     'Suite "Mongo driver conformance"|━ Suite "Mongo driver conformance" passed after 6.797 seconds with 3 known issues.'; do
     IFS='|' read -r subject result <<< "$pair"

@@ -3,7 +3,7 @@ set -euo pipefail
 
 # ==============================================================================
 # BerryDB WebApp Production Deployment Script
-# Supports: Version Extraction, Nginx Config Deployment, Atomic Blue/Green Switch
+# Supports: Version and Checksum Extraction, Nginx Config Deployment, Atomic Blue/Green Switch
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -102,11 +102,21 @@ if [ -n "$APP_STORE_VERSION" ]; then
     echo "📦 App Store version: v$APP_STORE_VERSION"
 fi
 
-# The pages carry {{BERRYDB_VERSION}} wherever they name the version, and
-# nothing else in double braces. Any other placeholder would be published as
+# The SHA-256 of the DMG, when the caller knows it; otherwise it is looked up
+# below, after the checks.
+is_sha256() { [[ "$1" =~ ^[0-9a-f]{64}$ ]]; }
+DMG_SHA256="${BERRYDB_DMG_SHA256:-}"
+if [ -n "$DMG_SHA256" ] && ! is_sha256 "$DMG_SHA256"; then
+    echo "✗ BERRYDB_DMG_SHA256 must be 64 lowercase hex digits, got: $DMG_SHA256" >&2
+    exit 1
+fi
+
+# The pages carry {{BERRYDB_VERSION}} wherever they name the version,
+# {{BERRYDB_DMG_SHA256}} where they show its checksum, and nothing else in
+# double braces. Any other placeholder would be published as
 # literal braces, so it stops the deploy here, before anything is written.
 PAGES=("$WEBAPP_DIR"/*.html)
-UNKNOWN_PLACEHOLDERS="$(grep -oHE '\{\{[^}]*\}\}' "${PAGES[@]}" | grep -vE ':\{\{BERRYDB_VERSION\}\}$' | sort -u || true)"
+UNKNOWN_PLACEHOLDERS="$(grep -oHE '\{\{[^}]*\}\}' "${PAGES[@]}" | grep -vE ':\{\{BERRYDB_(VERSION|DMG_SHA256)\}\}$' | sort -u || true)"
 if [ -n "$UNKNOWN_PLACEHOLDERS" ]; then
     echo "❌ Placeholders deploy.sh does not fill:" >&2
     printf '%s\n' "$UNKNOWN_PLACEHOLDERS" >&2
@@ -134,6 +144,43 @@ if [ "$CHECK_ONLY" = true ]; then
     exit 0
 fi
 
+# ── 1b. The checksum of the DMG ───────────────────────────────────────────────
+# GitHub computes a SHA-256 of every file attached to a release
+# (https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/).
+# That copy of the DMG is stored apart from the download host, so the checksum says
+# something about the file that host serves; one computed from the host's own
+# file would agree with whatever is there.
+RELEASES_URL="${BERRYDB_RELEASES_URL:-https://api.github.com/repos/berry-apps/berrydb-desktop/releases/tags}"
+
+# Prints the digest of the file NAME in the release JSON on stdin, or nothing.
+# In JSON text a quote inside a string is written \", so release notes that
+# mention "name": "..." do not match. Perl without modules: see json_string.
+asset_sha256() { # name
+    NAME="$1" perl -0777 -ne '
+        print $1 if /"name"\s*:\s*"\Q$ENV{NAME}\E"(?:(?!"name"\s*:).)*?"digest"\s*:\s*"sha256:([0-9a-f]{64})"/s'
+}
+
+if [ -z "$DMG_SHA256" ]; then
+    DMG_SHA256="$(curl -fsSL --max-time 20 --retry 3 "$RELEASES_URL/v$VERSION" | asset_sha256 "BerryDB-$VERSION.dmg" || true)"
+    # GitHub did not answer: what an earlier deploy published still holds, but
+    # only for the same version.
+    if [ -z "$DMG_SHA256" ] && [ "$(json_string "$LIVE_VERSION_JSON" version)" = "$VERSION" ]; then
+        DMG_SHA256="$(json_string "$LIVE_VERSION_JSON" downloadSha256)"
+    fi
+fi
+# Without a checksum the pages still link to the release, where GitHub lists
+# it: a deploy must not wait for another service.
+if is_sha256 "$DMG_SHA256"; then
+    SHA256_TEXT="$DMG_SHA256"
+    SHA256_LINE="
+  \"downloadSha256\": \"$DMG_SHA256\","
+    echo "📦 SHA-256 of BerryDB-$VERSION.dmg: $DMG_SHA256"
+else
+    SHA256_TEXT="see the GitHub release"
+    SHA256_LINE=""
+    echo "⚠️  No SHA-256 found for BerryDB-$VERSION.dmg; the pages point to its GitHub release"
+fi
+
 # ── 2. Update Version in HTML & Generate version.json ─────────────────────────
 RELEASE_DATE="$(date -u +"%Y-%m-%d")"
 # The commit of the WEBSITE deploy, not of the app build. A webapp-only deploy
@@ -155,7 +202,7 @@ cat <<EOF > "$WEBAPP_DIR/public/version.json"
   "releaseDate": "$RELEASE_DATE",
   "webCommit": "$COMMIT_SHA",
   "downloadUrl": "https://download-db.berryhub.app/BerryDB-latest.dmg",
-  "downloadDmgUrl": "https://download-db.berryhub.app/BerryDB-latest.dmg",
+  "downloadDmgUrl": "https://download-db.berryhub.app/BerryDB-latest.dmg",$SHA256_LINE
   "minMacOS": "15.0",
   "architecture": "Apple Silicon (arm64)"
 }
@@ -171,11 +218,12 @@ echo "✅ Generated version.json (v$VERSION)"
 #
 # Perl, not sed: braces are interval syntax in sed -E, and BSD and GNU sed
 # differ on in-place editing. \Q..\E takes the placeholder literally, and the
-# version is x.y.z, checked above.
+# version is x.y.z, checked above, as is the checksum.
 for page in "${PAGES[@]}"; do
-    V="$VERSION" perl -pi -e 's/\Q{{BERRYDB_VERSION}}\E/$ENV{V}/g' "$page"
-    if grep -q '{{BERRYDB_VERSION}}' "$page"; then
-        echo "❌ $(basename "$page") still carries the version placeholder" >&2
+    V="$VERSION" S="$SHA256_TEXT" perl -pi -e '
+        s/\Q{{BERRYDB_VERSION}}\E/$ENV{V}/g; s/\Q{{BERRYDB_DMG_SHA256}}\E/$ENV{S}/g' "$page"
+    if grep -q '{{BERRYDB_' "$page"; then
+        echo "❌ $(basename "$page") still carries a placeholder" >&2
         exit 1
     fi
     echo "✅ Synchronized version in $(basename "$page")"

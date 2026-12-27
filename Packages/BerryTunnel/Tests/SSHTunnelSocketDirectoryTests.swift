@@ -5,7 +5,7 @@ import Testing
 
 @Suite("SSH tunnel socket directory")
 struct SSHTunnelSocketDirectoryTests {
-    @Test("The socket directory is private to this user and leaves room in sun_path")
+    @Test("The socket directory is private to this user and keeps its path short")
     func privateDirectory() throws {
         let directory = try SSHTunnel.makeSocketDirectory()
         defer { try? FileManager.default.removeItem(atPath: directory) }

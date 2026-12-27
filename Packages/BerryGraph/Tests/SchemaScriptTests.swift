@@ -535,6 +535,14 @@ struct SchemaScriptTests {
         #expect(all.count == 2 && all.allSatisfy { !$0.contains("dev") && $0.contains("staging") }, "\(all)")
     }
 
+    @Test("Case 14: the name of a schema is escaped inside a text") func theNameOfASchemaInsideAText() {
+        let own = ComparableSpelling(engine: .postgres, ignored: [], ownSchema: "dev")
+        for (schema, written) in [("staging", "\"staging\""), ("o'x", "\"o''x\""), ("o'\u{301}x", "\"o''\u{301}x\"")] {
+            let spelling = SchemaScriptSpelling(engine: .postgres, dialect: PostgresDialect(), own: own, schema: schema)
+            #expect(spelling.text("nextval('dev.orders_id_seq'::regclass)") == "nextval('\(written).orders_id_seq'::regclass)")
+        }
+    }
+
     @Test("Case 14: a view of SQL Server is replaced where it is") func aViewOfSQLServer() throws {
         func view(_ schema: String, _ limit: Int) -> [SchemaSnapshot.Object] {
             [Compared.view("big", in: schema, "CREATE VIEW \(schema).big AS SELECT id FROM \(schema).orders WHERE note <> 'it''s' AND id > \(limit)")]

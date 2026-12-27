@@ -62,8 +62,7 @@
       ]
     },
     "mysql-nio": {
-      "version": "1.10.0",
-      "revision": "ebd173639b3dd0483166b2f5011f234f4fd00314",
+      "revision": "57697742d2a4e127791274bd1a25a51b5affc4bb",
       "spdx": "MIT",
       "copyright": [
         "Copyright (c) 2023 Qutheory, LLC"
@@ -106,8 +105,8 @@
       ]
     },
     "sparkle": {
-      "version": "2.11.0",
-      "revision": "bef2743ccad93e1c04e70c44cd80252d90d2637f",
+      "version": "2.11.1",
+      "revision": "7653e0fd5fedeac1951de8059ca891396f8b808c",
       "spdx": "MIT AND BSD-2-Clause AND Zlib",
       "copyright": [
         "Copyright (c) 2006-2013 Andy Matuschak.",
@@ -356,8 +355,8 @@
       ]
     },
     "swift-nio": {
-      "version": "2.101.3",
-      "revision": "0b18836bd8b0162e7e17a995a3fbee20ed8f3b2b",
+      "version": "2.106.1",
+      "revision": "ba59188d8fe2b3ae302e70d8836c62a0d50fc38d",
       "spdx": "Apache-2.0",
       "copyright": [
         "Copyright 2017, 2018 The SwiftNIO Project"
@@ -377,17 +376,17 @@
       "contains": [
         {
           "id": "llhttp",
-          "version": "9.3.0",
+          "version": "9.4.3",
           "texts": [
             {
               "file": "Sources/CNIOLLHTTP/LICENSE",
               "role": "license",
-              "sha256": "d3dc560193a68529bdb2443a70960f0360988bed2c91e4879fbf54eb22b43463"
+              "sha256": "4740998d02849f27c5e0e3a2b4f92944b999a0b2e8a2dddf3c72e317bf081d47"
             }
           ],
           "spdx": "MIT",
           "copyright": [
-            "Copyright Fedor Indutny, 2018."
+            "Copyright © 2018 Fedor Indutny"
           ]
         },
         {
@@ -423,10 +422,10 @@
       ]
     },
     "swift-nio-ssh": {
-      "revision": "6bfeaf375b1a8d7f0aee1c374c40fe026371e7f5",
+      "revision": "b1ed3a86ef1cd3ad6d3ae8e3f9e100f6ccfba1be",
       "spdx": "Apache-2.0",
       "copyright": [
-        "Copyright (c) 2019-2021 Apple Inc. and the SwiftNIO project authors"
+        "Copyright (c) 2019-2026 Apple Inc. and the SwiftNIO project authors"
       ],
       "texts": [
         {

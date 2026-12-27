@@ -1,6 +1,7 @@
 import BerryAI
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
 import Foundation
 
 /// One statement the assistant proposed for a document, vector or search
@@ -45,13 +46,15 @@ enum AIDataSourceStatement {
     /// not parse, since neither reaches the gate. An aggregation that
     /// writes is a query to the connection and a write to the gate.
     static func danger(of sql: String, on session: DataSourceSession) -> DangerLevel {
+        DataSourceWriteGate.level(for: operations(of: sql, on: session), on: session)
+    }
+
+    /// The writes in `sql`, for the card that asks about it.
+    static func operations(of sql: String, on session: DataSourceSession) -> [ClassifiedOperation] {
         switch try? resolve(sql, kind: session.kind) {
-        case .write(let changes, _, _)?:
-            DataSourceWriteGate.level(for: changes, on: session)
-        case .read(let query)?:
-            DataSourceWriteGate.level(for: DataSourceWriteGate.operations(for: query), on: session)
-        case .empty?, nil:
-            .safe
+        case .write(let changes, _, _)?: changes.flatMap { DataSourceWriteGate.operations(for: $0, kind: session.kind) }
+        case .read(let query)?: DataSourceWriteGate.operations(for: query)
+        case .empty?, nil: []
         }
     }
 

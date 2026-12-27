@@ -13,12 +13,13 @@ struct ImportSQLGateTests {
     private func importScript(
         _ script: URL, into session: Session, executable: CLIExecutable = .psql,
         options: ImportSQLOptions = ImportSQLOptions(stopOnError: true),
-        presenter: (any WritePrompter)?, launcher: RecordingToolLauncher
+        presenter: (any WritePrompter)?, launcher: RecordingToolLauncher,
+        onChecked: @MainActor @Sendable () -> Void = {}
     ) async throws {
         let client = executable == .mysql ? ExternalToolFixture.mysql : ExternalToolFixture.psql
         try await ImportSQLSheet.runCLIImport(
             fileURL: script, into: session, executable: executable, exeURL: client, options: options,
-            presenter: presenter, launcher: launcher
+            presenter: presenter, launcher: launcher, onChecked: onChecked
         )
     }
 
@@ -46,7 +47,8 @@ struct ImportSQLGateTests {
         let command = try #require(started.commands.first)
         #expect(command.executableURL == ExternalToolFixture.psql)
         #expect(command.arguments.contains("ON_ERROR_STOP=1"))
-        #expect(command.arguments.suffix(2) == ["-f", script.path(percentEncoded: false)])
+        #expect(command.arguments.suffix(2) == ["-f", "-"])
+        #expect(command.standardInput == script && command.editedInput == nil)
         // The password is in a file only the user can read, which is there
         // while psql runs and gone once it has exited.
         #expect(!(Array(command.environment.values) + command.arguments).contains { $0.contains(ExternalToolFixture.password) })
@@ -89,28 +91,19 @@ struct ImportSQLGateTests {
             .hasSuffix("Nothing was run."))
     }
 
-    /// The estimate adds to the question and takes nothing from it: a file
-    /// that cannot be read ahead is still approved by typing the name.
-    @Test func unreadableFileStillAsksForTheDatabaseName() async throws {
+    /// A file is read to its end before the question, so one that cannot be
+    /// read is reported and nothing is asked.
+    @Test func unreadableFileIsReportedBeforeAsking() async throws {
         let missing = URL(fileURLWithPath: NSTemporaryDirectory() + "berrydb-missing-\(UUID().uuidString).sql")
         let session = ExternalToolFixture.session(driver: .postgres, isProduction: true)
         let declined = RecordingToolPrompter(.declined)
         let launcher = RecordingToolLauncher()
 
-        await #expect(throws: DriverError.self) {
+        await #expect(throws: CocoaError.self) {
             try await importScript(missing, into: session, presenter: declined, launcher: launcher)
         }
 
-        let prompt = try #require(declined.prompts.first)
-        #expect(prompt.level == .typedConfirm(
-            objectName: "shop", reason: .externalToolOnProduction(tool: "psql", destructive: false)
-        ))
-        #expect(prompt.estimate == .script(ScriptEstimate()))
-        #expect(try WriteEstimateText.lines(for: prompt, bundle: ExternalToolFixture.english()) == [
-            "Run by psql with ON_ERROR_STOP=1",
-            "No estimate: the file could not be read.",
-        ])
-        #expect(launcher.commands.isEmpty)
+        #expect(declined.prompts.isEmpty && launcher.commands.isEmpty)
     }
 
     /// mysql is asked for its version to pick its TLS options. That run
@@ -175,7 +168,7 @@ struct ImportSQLGateTests {
             throw NotStarted()
         }
         await #expect(throws: NotStarted.self) {
-            try await importScript(script, into: session, executable: executable, presenter: nil, launcher: unstartable)
+            try await importScript(script, into: session, executable: executable, presenter: RecordingToolPrompter(.approved(typed: nil)), launcher: unstartable)
         }
         let cancelled = RecordingToolLauncher { command in
             if command.arguments.last == "--version" { return version }
@@ -183,7 +176,7 @@ struct ImportSQLGateTests {
             throw CancellationError()
         }
         await #expect(throws: CancellationError.self) {
-            try await importScript(script, into: session, executable: executable, presenter: nil, launcher: cancelled)
+            try await importScript(script, into: session, executable: executable, presenter: RecordingToolPrompter(.approved(typed: nil)), launcher: cancelled)
         }
         let failing = RecordingToolLauncher { command in
             if command.arguments.last == "--version" { return version }
@@ -191,7 +184,7 @@ struct ImportSQLGateTests {
             return ExternalToolOutput(terminationStatus: 1, standardError: Data("ERROR 1045 (28000): Access denied".utf8))
         }
         await #expect(throws: NSError.self) {
-            try await importScript(script, into: session, executable: executable, presenter: nil, launcher: failing)
+            try await importScript(script, into: session, executable: executable, presenter: RecordingToolPrompter(.approved(typed: nil)), launcher: failing)
         }
 
         #expect(witness.sightings.count == 3)
@@ -219,7 +212,7 @@ struct ImportSQLGateTests {
         let launcher = RecordingToolLauncher()
         var thrown: (any Error)?
         do {
-            try await importScript(script, into: session, presenter: nil, launcher: launcher)
+            try await importScript(script, into: session, presenter: RecordingToolPrompter(.approved(typed: nil)), launcher: launcher)
         } catch {
             thrown = error
         }
@@ -281,6 +274,7 @@ struct ImportSQLGateTests {
         #expect(prompt.externalTool?.destructive == true)
         #expect(try WriteEstimateText.lines(for: prompt, bundle: ExternalToolFixture.english()) == [
             "Run by mysql",
+            "mysql is a separate program. It reads the file and runs all of it, without BerryDB asking about single statements.",
             "Found in the file: 4 × DROP",
         ])
     }
@@ -306,6 +300,7 @@ struct ImportSQLGateTests {
         let prompt = try await productionPrompt(for: script, driver: .postgres)
         #expect(try WriteEstimateText.lines(for: prompt, bundle: ExternalToolFixture.english()) == [
             "Run by psql with ON_ERROR_STOP=1",
+            "psql is a separate program. It reads the file and runs all of it, without BerryDB asking about single statements.",
             "Found in the file: 8 × DROP, 4 × column or constraint drop",
         ])
     }
@@ -381,27 +376,59 @@ struct ImportSQLGateTests {
 
     // MARK: Off production
 
-    /// A client tool run asks what its statements would ask in an import
-    /// in this process: the soft deletion confirms are not asked for a
-    /// script, and a DELETE without WHERE is.
-    @Test func offProductionAsksWhatAnInProcessImportWould() async throws {
+    /// The person chose never to be asked, and the program does with the
+    /// checked file what an import in this process does.
+    @Test func aConnectionThatNeverAsksImportsACheckedFileWithoutAQuestion() async throws {
+        let session = ExternalToolFixture.session(driver: .postgres, isProduction: false, confirmation: .never)
+        let prompter = RecordingToolPrompter(.approved(typed: nil))
+        let launcher = RecordingToolLauncher()
+        let script = try ExternalToolFixture.temporaryScript("\\echo start\nDROP TABLE t;\nDELETE FROM u;\n")
+        defer { try? FileManager.default.removeItem(at: script) }
+        try await importScript(script, into: session, presenter: prompter, launcher: launcher)
+        #expect(prompter.prompts.isEmpty && launcher.commands.count == 1)
+
+        let account = try ExternalToolFixture.temporaryScript("SELECT 1;\nDROP ROLE ann;\n")
+        defer { try? FileManager.default.removeItem(at: account) }
+        let declined = RecordingToolPrompter(.declined)
+        await #expect(throws: DriverError.self) {
+            try await importScript(account, into: session, presenter: declined, launcher: launcher)
+        }
+        #expect(declined.prompts.map(\.level) == [.typedConfirm(objectName: "shop", reason: .dropAccount)])
+        #expect(launcher.commands.count == 1)
+
+        // A command of the program ends the import there too.
+        let command = try ExternalToolFixture.temporaryScript("SELECT 1;\n\\! ls\n")
+        defer { try? FileManager.default.removeItem(at: command) }
+        await #expect(throws: ExternalToolError.clientCommand("\\!", of: .psql, line: 2)) {
+            try await importScript(command, into: session, presenter: prompter, launcher: launcher)
+        }
+        #expect(prompter.prompts.isEmpty && launcher.commands.count == 1)
+    }
+
+    /// A client tool run asks what its statements would ask in an import in
+    /// this process, such as a DELETE without WHERE. The soft deletion
+    /// confirms are not asked for a script, and the question is then about
+    /// the program.
+    @Test func offProductionAsksOnce() async throws {
         let session = ExternalToolFixture.session(driver: .postgres, isProduction: false)
 
         let drop = try ExternalToolFixture.temporaryScript("DROP TABLE t;\nDELETE FROM u WHERE id = 1;\n")
         defer { try? FileManager.default.removeItem(at: drop) }
-        let silent = RecordingToolPrompter(.declined)
+        let asked = RecordingToolPrompter(.approved(typed: nil))
         let started = RecordingToolLauncher()
-        try await importScript(drop, into: session, presenter: silent, launcher: started)
-        #expect(silent.prompts.isEmpty)
+        try await importScript(drop, into: session, presenter: asked, launcher: started)
+        let psql = DangerLevel.confirm(.externalTool(tool: "psql", destructive: true))
+        #expect(asked.prompts.map(\.level) == [psql])
         #expect(started.commands.count == 1)
 
         // A `pg_dump --clean` script drops constraints as well as tables,
         // and a constraint drop is a soft deletion confirm too.
         let dump = try ExternalToolFixture.url("pg_dump-16.16-clean.sql")
         let restored = RecordingToolLauncher()
-        try await importScript(dump, into: session, presenter: silent, launcher: restored)
-        #expect(silent.prompts.isEmpty)
-        #expect(restored.commands.count == 1)
+        try await importScript(dump, into: session, presenter: asked, launcher: restored)
+        #expect(asked.prompts.map(\.level) == [psql, psql])
+        // The restrict and unrestrict lines of pg_dump are left out.
+        #expect(restored.commands.map { $0.editedInput?.script.edits.map(\.command) } == [[nil, nil]])
 
         let delete = try ExternalToolFixture.temporaryScript("INSERT INTO t VALUES (1);\nDELETE FROM t;\n")
         defer { try? FileManager.default.removeItem(at: delete) }
@@ -541,7 +568,7 @@ struct ImportSQLGateTests {
         #expect(launcher.commands.isEmpty)
     }
 
-    /// The file a run was approved for is the file psql is given.
+    /// The file a run was approved for is the file pg_restore is given.
     @Test func toolIsNotStartedOnAFileOtherThanTheApprovedOne() async throws {
         let script = try ExternalToolFixture.temporaryScript("SELECT 1;\n")
         let other = try ExternalToolFixture.temporaryScript("DROP TABLE t;\n")
@@ -551,16 +578,127 @@ struct ImportSQLGateTests {
         }
         let session = ExternalToolFixture.session(driver: .postgres, isProduction: true)
         let launcher = RecordingToolLauncher()
-        let plan = ExternalToolPlan(executable: .psql, executableURL: ExternalToolFixture.psql, fileURL: script)
+        let plan = ExternalToolPlan(executable: .pg_restore, executableURL: ExternalToolFixture.pgRestore, fileURL: script)
 
         await #expect(throws: ExternalToolError.fileDiffers(approved: script.lastPathComponent)) {
             _ = try await ImportSQLSheet.runApprovedClient(
                 plan, on: session, presenter: RecordingToolPrompter(.approved(typed: "shop")), launcher: launcher
             ) { _, _ in
-                try session.cliInvocation(for: .psql, fileURL: other, mysqlClient: nil, inheritedEnvironment: [:])
+                try session.cliInvocation(for: .pg_restore, fileURL: other, mysqlClient: nil, inheritedEnvironment: [:])
             }
         }
+        #expect(launcher.commands.allSatisfy { $0.arguments.first == "--list" })
+    }
+
+    /// The sheet says "Checking the file…" until the question.
+    @MainActor
+    @Test func theQuestionComesOnceTheFileIsChecked() async throws {
+        @MainActor
+        final class Steps {
+            var names: [String] = []
+        }
+        struct Presenter: WritePrompter {
+            let steps: Steps
+            func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+                await MainActor.run { steps.names.append("asked") }
+                return .approved(typed: "shop")
+            }
+        }
+        let script = try ExternalToolFixture.temporaryScript("SELECT 1;\n")
+        defer { try? FileManager.default.removeItem(at: script) }
+        let steps = Steps()
+        let session = ExternalToolFixture.session(driver: .postgres, isProduction: true)
+        try await importScript(
+            script, into: session, presenter: Presenter(steps: steps), launcher: RecordingToolLauncher()
+        ) { steps.names.append("checked") }
+        #expect(steps.names == ["checked", "asked"])
+    }
+
+    /// A file that is still being checked has changed nothing.
+    @Test func anImportCancelledDuringTheCheckAsksAndStartsNothing() async throws {
+        let script = try ExternalToolFixture.temporaryScript("SELECT 1;\n")
+        defer { try? FileManager.default.removeItem(at: script) }
+        let session = ExternalToolFixture.session(driver: .postgres, isProduction: true)
+        let prompter = RecordingToolPrompter(.approved(typed: "shop"))
+        let launcher = RecordingToolLauncher()
+        let run = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await importScript(script, into: session, presenter: prompter, launcher: launcher)
+        }
+        await #expect(throws: CancellationError.self) { try await run.value }
+        #expect(prompter.prompts.isEmpty && launcher.commands.isEmpty)
+    }
+
+    /// The positions of the lines psql gets in another form are those of the
+    /// file as it was read.
+    @Test func aFileChangedDuringTheQuestionIsNotRun() async throws {
+        struct Presenter: WritePrompter {
+            let script: URL
+            func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+                try? "\\connect other\nSELECT 1;\n".write(to: script, atomically: true, encoding: .utf8)
+                return .approved(typed: nil)
+            }
+        }
+        let script = try ExternalToolFixture.temporaryScript("SELECT 1;\n")
+        defer { try? FileManager.default.removeItem(at: script) }
+        let session = ExternalToolFixture.session(driver: .postgres, isProduction: false)
+        let launcher = RecordingToolLauncher()
+        await #expect(throws: ExternalToolError.scriptChanged) {
+            try await importScript(script, into: session, presenter: Presenter(script: script), launcher: launcher)
+        }
         #expect(launcher.commands.isEmpty)
+    }
+
+    /// A command of the program ends the import before the question, wherever
+    /// it stands, and the sheet names it.
+    @Test(arguments: [
+        (CLIExecutable.psql, DriverID.postgres, "SELECT 1;\nSELECT 2 \\g out.txt\n", "\\g"),
+        (.mysql, .mysql, "SELECT 1;\nsource more.sql\n", "source"),
+        (.sqlite3, .sqlite, "SELECT 1;\n.once out.txt\n", ".once"),
+    ])
+    func aCommandOfTheProgramStartsNothing(tool: CLIExecutable, driver: DriverID, text: String, command: String) async throws {
+        let script = try ExternalToolFixture.temporaryScript(text)
+        defer { try? FileManager.default.removeItem(at: script) }
+        let prompter = RecordingToolPrompter(.approved(typed: "shop"))
+        let launcher = RecordingToolLauncher()
+        let refusal = ExternalToolError.clientCommand(command, of: tool, line: 2)
+        await #expect(throws: refusal) {
+            try await importScript(
+                script, into: ExternalToolFixture.session(driver: driver, isProduction: true), executable: tool,
+                presenter: prompter, launcher: launcher
+            )
+        }
+        #expect(prompter.prompts.isEmpty && launcher.commands.isEmpty)
+        #expect(try ImportSQLSheet.cliFailureMessage(refusal, bundle: table("en")) == refusal.localizedDescription)
+        let vietnamese = try ImportSQLSheet.cliFailureMessage(refusal, bundle: table("vi"))
+        #expect(vietnamese.hasPrefix("Dòng 2: \(command) ") && vietnamese.contains(tool.binaryName))
+    }
+
+    /// The sheet names the switch that imports without the program.
+    @Test func aStatementThatSqlite3DoesNotRunStartsNothing() async throws {
+        let script = try ExternalToolFixture.temporaryScript("CREATE TABLE t (a);\nVACUUM;\n")
+        defer { try? FileManager.default.removeItem(at: script) }
+        let prompter = RecordingToolPrompter(.approved(typed: nil))
+        let launcher = RecordingToolLauncher()
+        let refusal = ExternalToolError.clientStatement("VACUUM", of: .sqlite3, line: 2)
+        await #expect(throws: refusal) {
+            try await importScript(
+                script, into: ExternalToolFixture.session(driver: .sqlite, isProduction: false), executable: .sqlite3,
+                presenter: prompter, launcher: launcher
+            )
+        }
+        #expect(prompter.prompts.isEmpty && launcher.commands.isEmpty)
+        let english = try ImportSQLSheet.cliFailureMessage(refusal, bundle: table("en"))
+        #expect(english.hasPrefix("Line 2: sqlite3 does not run VACUUM here.") && english.contains("\"Import with sqlite3\""))
+        let vietnamese = try ImportSQLSheet.cliFailureMessage(refusal, bundle: table("vi"))
+        #expect(vietnamese.hasPrefix("Dòng 2: sqlite3 ") && vietnamese.contains("VACUUM"))
+    }
+
+    @Test func refusalsOfTheRunAreTranslated() throws {
+        for refusal in [ExternalToolError.scriptChanged, .psqlTooOld, .unendedUse(line: 3)] {
+            #expect(try ImportSQLSheet.cliFailureMessage(refusal, bundle: table("en")) == refusal.localizedDescription)
+            #expect(try ImportSQLSheet.cliFailureMessage(refusal, bundle: table("vi")) != refusal.localizedDescription)
+        }
     }
 
     private static func answeringVersion() -> RecordingToolLauncher {
@@ -625,7 +763,9 @@ struct ImportSQLGateTests {
         let plan = ExternalToolPlan(executable: .mysql, executableURL: ExternalToolFixture.mysql, fileURL: script)
 
         await #expect(throws: ExternalToolError.databaseDiffers) {
-            _ = try await ImportSQLSheet.runApprovedClient(plan, on: session, presenter: nil, launcher: launcher) { client, _ in
+            _ = try await ImportSQLSheet.runApprovedClient(
+                plan, on: session, presenter: RecordingToolPrompter(.approved(typed: nil)), launcher: launcher
+            ) { client, _ in
                 try session.cliInvocation(for: .mysql, fileURL: script, mysqlClient: client, inheritedEnvironment: [:])
             }
         }
@@ -662,7 +802,7 @@ struct ImportSQLGateTests {
         }
 
         do {
-            try await importScript(script, into: session, presenter: nil, launcher: failing)
+            try await importScript(script, into: session, presenter: RecordingToolPrompter(.approved(typed: nil)), launcher: failing)
             Issue.record("a client that exits 3 must fail the import")
         } catch {
             #expect(error.localizedDescription == "psql:dump.sql:1: ERROR:  relation \"t\" does not exist")
@@ -674,10 +814,10 @@ struct ImportSQLGateTests {
         let script = URL(fileURLWithPath: "/nonexistent/dump.sql")
         #expect(SQLCLIImporter.buildArguments(
             for: .sqlite3, fileURL: script, host: nil, port: nil, database: "-bail.db", user: nil
-        ) == ["-bail", "./-bail.db"])
+        ) == ["-bail", "-safe", "./-bail.db"])
         #expect(SQLCLIImporter.buildArguments(
             for: .sqlite3, fileURL: script, host: nil, port: nil, database: "/data/app.db", user: nil
-        ) == ["-bail", "/data/app.db"])
+        ) == ["-bail", "-safe", "/data/app.db"])
     }
 
     // MARK: The app's own launcher
@@ -738,6 +878,7 @@ struct ImportSQLGateTests {
         "Run %@ on a PRODUCTION connection? It drops or deletes existing data.",
         "Run by %@",
         "Run by %@ with %@",
+        "%@ is a separate program. It reads the file and runs all of it, without BerryDB asking about single statements.",
         "Found in the file: %@",
         "No DROP, TRUNCATE or DELETE found in the file.",
         "No estimate: the file could not be read.",
@@ -768,6 +909,7 @@ struct ImportSQLGateTests {
         let prompt = try await productionPrompt(for: script, driver: .postgres)
         #expect(try WriteEstimateText.lines(for: prompt, bundle: table("vi")) == [
             "Chạy bằng psql với ON_ERROR_STOP=1",
+            "psql là một chương trình riêng. Chương trình này đọc file và chạy toàn bộ, BerryDB không hỏi về từng câu lệnh.",
             "Tìm thấy trong file: 8 × DROP, 4 × xóa cột hoặc ràng buộc",
         ])
         var archive = prompt

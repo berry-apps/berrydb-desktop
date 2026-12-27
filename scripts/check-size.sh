@@ -133,10 +133,7 @@ for f in "$APP"/Contents/Helpers/* "$APP"/Contents/Frameworks/lib*.dylib; do
 done
 
 # --- Library paths, weak imports and Contents/Frameworks (see check-bundle-linkage.sh) ---
-# CI runs the same script on the App Store bundle of every pull request, in a
-# mode that only warns when an embedded OpenSSL, LZ4 or Zstd is another major
-# release than its pin. Called here, without that flag, for a release, the
-# mismatch fails.
+# CI runs the same script on the App Store bundle of every pull request.
 LINKAGE_FAIL=0
 sh "$(dirname "$0")/check-bundle-linkage.sh" "$APP" || LINKAGE_FAIL=1
 
@@ -153,9 +150,8 @@ if otool -L "$BIN" | grep -q 'libsybdb'; then
     done
 
     # LGPL 6(a)/6(d) require offering the source of the exact version shipped, so
-    # the version must be the one we publish a tarball for — not whatever Homebrew
-    # happened to have linked on the build machine. Without this the shipped
-    # version drifts silently every time upstream releases.
+    # the version must be the one we publish a tarball for — not whatever a
+    # build without BERRYDB_NATIVE_LIBS found on the machine.
     PINNED="$(cat deploy/freetds-version.txt 2>/dev/null | tr -d '[:space:]')"
     EMBEDDED="$(strings "$APP/Contents/Frameworks/libsybdb.5.dylib" 2>/dev/null \
         | grep -oE 'freetds v[0-9]+\.[0-9]+(\.[0-9]+)?' | sed 's/freetds v//' | sort -u | head -1)"
@@ -173,18 +169,16 @@ BUNDLE_NOTICES_FAIL=0
 sh "$(dirname "$0")/check-bundle-notices.sh" "$APP" || BUNDLE_NOTICES_FAIL=1
 
 # --- Embedded dylib minimum-OS drift (see scripts/check-minos.sh) ---
-# A dependency's bottle (freetds/libsybdb today, potentially others later) gets
-# rebuilt by Homebrew against whatever macOS the build machine runs, which only
-# ever moves forward, and can end up declaring a higher minimum OS than the app
-# itself without anyone noticing (issue #8: `ld` warned about exactly this at
-# build time and nothing failed the build on it).
+# A library built without MACOSX_DEPLOYMENT_TARGET, as a Homebrew bottle is,
+# declares the build machine's macOS, which can be newer than the app's own
+# minimum (issue #8: `ld` warned about exactly this at build time and nothing
+# failed the build on it).
 MINOS_FAIL=0
 sh "$(dirname "$0")/check-minos.sh" "$APP" || MINOS_FAIL=1
 
 # --- Embedded OpenSSL, LZ4 and Zstd releases (see check-bundled-library-versions.sh) ---
-# They come from Homebrew bottles that `brew update` moves, so each must be the
-# release pinned in deploy/. The script also prints what it read, which puts
-# the shipped versions in the build log.
+# Each must be the release pinned in deploy/. The script also prints what it
+# read, which puts the shipped versions in the build log.
 LIBRARY_VERSIONS_FAIL=0
 sh "$(dirname "$0")/check-bundled-library-versions.sh" "$APP" || LIBRARY_VERSIONS_FAIL=1
 
@@ -224,8 +218,8 @@ fi
 
 if [ -n "$FREETDS_MISMATCH" ]; then
     echo "FAIL: shipped FreeTDS is not the pinned version ($FREETDS_MISMATCH)." >&2
-    echo "  Either 'brew upgrade freetds' to match, or bump deploy/freetds-version.txt" >&2
-    echo "  and publish the matching source tarball with the next release." >&2
+    echo "  Build and package with BERRYDB_NATIVE_LIBS=\"\$(scripts/build-native-libs.sh --ensure)\"," >&2
+    echo "  as deploy/release.sh does." >&2
     FAIL=1
 fi
 
