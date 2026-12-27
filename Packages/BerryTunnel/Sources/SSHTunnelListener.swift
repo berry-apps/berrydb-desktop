@@ -108,15 +108,25 @@ enum SSHTunnelListener {
 public final class SSHToolPort: Sendable {
     public let port: Int
     private let forward: SSHTunnelListener.Forward
-    private let state: NIOLockedValueBox<State>
+    let state: NIOLockedValueBox<State>
 
-    private struct State {
+    struct State {
         /// The listening socket until `admit(_:)` hands it to `listener`.
         var descriptor: Int32?
         var listener: EventLoopFuture<Channel>?
         var passedOne = false
         var refusedOne = false
         var takesAnyProcess = false
+        var isClosed = false
+
+        /// Whether a new connection is passed on. The event loop closes the
+        /// listener a moment after `close()`, and one of 400 connections made
+        /// right after it was still accepted.
+        mutating func takes(isTool: Bool) -> Bool {
+            guard !isClosed else { return false }
+            if isTool { passedOne = true } else { refusedOne = true }
+            return isTool
+        }
     }
     private static let log = Logger(subsystem: "dev.berrydb", category: "ssh-tunnel")
 
@@ -157,10 +167,7 @@ public final class SSHToolPort: Sendable {
         let takesAnyProcess = state.withLockedValue { $0.takesAnyProcess }
         let admits: @Sendable (Channel) -> Bool = { [state] channel in
             let isTool = takesAnyProcess || SSHPortPeer(of: channel)?.isHeld(by: tool) == true
-            state.withLockedValue { state in
-                if isTool { state.passedOne = true } else { state.refusedOne = true }
-            }
-            return isTool
+            return state.withLockedValue { $0.takes(isTool: isTool) }
         }
         let bootstrap = SSHTunnelListener.bootstrap(admits: admits, forward: forward)
         state.withLockedValue { state in
@@ -173,7 +180,7 @@ public final class SSHToolPort: Sendable {
     /// Takes no further connection. One that is open ends with the tool.
     public func close() {
         let (descriptor, listener) = state.withLockedValue { state in
-            defer { (state.descriptor, state.listener) = (nil, nil) }
+            defer { (state.descriptor, state.listener, state.isClosed) = (nil, nil, true) }
             return (state.descriptor, state.listener)
         }
         if let descriptor { Darwin.close(descriptor) }

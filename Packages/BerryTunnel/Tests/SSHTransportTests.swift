@@ -908,6 +908,19 @@ struct SSHTunnelLocalEndTests {
         }
     }
 
+    /// A connection made just after `close()` can reach the event loop before
+    /// the closing of the listener does.
+    @Test func aConnectionThatComesWithTheClosingIsNotTaken() async throws {
+        try await withTunnel(needsPort: false) { tunnel, _ in
+            let port = try tunnel.openToolPort()
+            #expect(await !port.prepare(recognizesTools: { false }))
+            port.admit(getpid())
+            port.close()
+            #expect(!port.state.withLockedValue { $0.takes(isTool: true) })
+            #expect(!port.refusedEveryConnection)
+        }
+    }
+
     @Test func whereToolsAreRecognizedThePortStaysForTheTool() async throws {
         try await withTunnel(needsPort: false) { tunnel, _ in
             let port = try tunnel.openToolPort()
