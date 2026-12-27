@@ -490,9 +490,7 @@ struct AITurnStopTests {
         var wasAsked: Bool { lock.withLock { stream != nil } }
 
         static func isAvailable() -> Bool { true }
-        func complete(prompt: String) async throws -> String { "" }
-
-        func stream(prompt: String) -> AsyncThrowingStream<String, Error> {
+        func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<String, Error> {
             AsyncThrowingStream { continuation in
                 lock.withLock { stream = continuation }
                 continuation.yield("Two")

@@ -523,26 +523,6 @@ public final class AISession {
         public let origin: AIInteraction.Origin
         public let originThreadID: String
         public let originPath: String
-
-        public init(
-            id: String = UUID().uuidString,
-            question: String,
-            reason: String? = nil,
-            choices: [String] = [],
-            allowFreeText: Bool = true,
-            origin: AIInteraction.Origin = .root,
-            originThreadID: String = "",
-            originPath: String = "root"
-        ) {
-            self.id = id
-            self.question = question
-            self.reason = reason
-            self.choices = choices
-            self.allowFreeText = allowFreeText
-            self.origin = origin
-            self.originThreadID = originThreadID
-            self.originPath = originPath
-        }
     }
 
     public enum ClarificationResolution: Equatable {
@@ -556,15 +536,10 @@ public final class AISession {
         case report(PendingReport)
     }
 
-    private enum InteractionOrigin {
-        case backend(AIInteraction)
-        case local(provider: any LocalCompletionProvider)
-    }
-
     private struct ActiveInteraction {
         let threadID: String
         var payload: InteractionPayload
-        let origin: InteractionOrigin
+        let envelope: AIInteraction
         var isResolving: Bool
     }
 
@@ -2760,8 +2735,7 @@ public final class AISession {
         return refs
     }
 
- /// Run one turn entirely on-device via LocalAgentLoop. Conversation
-    /// ownership remains local and clarification uses the same pending UI.
+    /// Runs one turn entirely on this Mac via `LocalAgentLoop`.
     ///
     /// Queues under the same conditions `admitSend` already does for the
  /// backend path, instead of silently no-oping while streaming.
@@ -2834,7 +2808,8 @@ public final class AISession {
     private func runLocalTurn(
         _ turn: RunningTurn, text trimmed: String, provider: any LocalCompletionProvider, assistant: Int, keptAs: String?
     ) async {
-        let priorTranscript = keptAs == nil ? localPromptTranscript() : ""
+        // The message itself is the turn before the answer.
+        let history = keptAs == nil ? localHistory(before: assistant - 1) : []
         let transcriptCount = transcript.count - 1
         let tools = keptAs == nil ? localTurnTools() : []
         let capabilityHost = executor as? LocalCapabilityHost
@@ -2843,10 +2818,7 @@ public final class AISession {
             try turn.checkRunning()
             try capabilityHost?.beginLocalTurn(with: tools)
             let loop = LocalAgentLoop(provider: provider, executor: executor)
-            let outcome = await loop.runUntilInteraction(
-                userText: trimmed, tools: tools,
-                priorTranscript: priorTranscript, resumeAction: nil
-            ) { piece in
+            let failure = await loop.run(trimmed, tools: tools, history: history, dialect: dialect) { piece in
                 // Mutate through `transcript`'s own storage, not a `var
                 // updated = self.transcript` copy first — a second live
                 // reference to the same buffer defeats the uniqueness
@@ -2856,38 +2828,19 @@ public final class AISession {
                 self.transcript[assistant].text += piece
             }
             try turn.checkRunning()
-            switch outcome {
-            case let .completed(answer):
-                try capabilityHost?.finishTurn()
-                if answer.isEmpty, transcript[assistant].text.isEmpty {
-                    lastError = "The on-device model didn't return an answer."
-                }
-                completedAnswerID = turn.assistantTurnID
-                // Not handed to the embedding indexer: it would send both
-                // messages to BerryDB's AI service. The marker also keeps a
-                // later backfill from embedding them.
-                let finished = finishedTurn(
-                    threadID: thread, userText: keptAs ?? trimmed, assistant: assistant,
-                    userMetadata: AIMessageRecord.onDeviceMarker,
-                    assistantMetadata: AIMessageRecord.onDeviceMarker
-                )
-                stopStreaming()
-                await save(finished)
-            case let .clarification(clarification):
-                let pending = try prepareLocalInteraction(
-                    clarification, threadID: thread, provider: provider
-                )
-                try capabilityHost?.suspendTurn()
-                transcript[assistant].text = clarification.question
-                activeInteraction = pending
-                let finished = finishedTurn(
-                    threadID: thread, userText: trimmed, assistant: assistant,
-                    userMetadata: AIMessageRecord.onDeviceMarker,
-                    assistantMetadata: "local:interaction"
-                )
-                stopStreaming()
-                await save(finished)
-            }
+            try capabilityHost?.finishTurn()
+            lastError = failure?.code
+            completedAnswerID = turn.assistantTurnID
+            // Not handed to the embedding indexer: it would send both
+            // messages to BerryDB's AI service. The marker also keeps a
+            // later backfill from embedding them.
+            let finished = finishedTurn(
+                threadID: thread, userText: keptAs ?? trimmed, assistant: assistant,
+                userMetadata: AIMessageRecord.onDeviceMarker,
+                assistantMetadata: AIMessageRecord.onDeviceMarker
+            )
+            stopStreaming()
+            await save(finished)
         } catch {
             guard !turn.isStopped else { return }
             capabilityHost?.abandonTurn()
@@ -2913,12 +2866,14 @@ public final class AISession {
         executor.toolSpecs.filter { !$0.requiresBackend }
     }
 
-    private func localPromptTranscript() -> String {
-        transcript.compactMap { turn -> String? in
-            let text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return nil }
-            return "\(turn.role == .user ? "User" : "Assistant"): \(text)\n"
-        }.joined()
+    /// The exchanges before the turn at `end`. A message that got no answer is
+    /// left out, since the model would answer it along with the new one.
+    private func localHistory(before end: Int) -> [LocalMessage] {
+        zip(transcript[..<end], transcript[..<end].dropFirst()).flatMap { asked, answer -> [LocalMessage] in
+            guard asked.role == .user, answer.role == .assistant,
+                  !answer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+            return [LocalMessage(isFromUser: true, text: asked.text), LocalMessage(isFromUser: false, text: answer.text)]
+        }
     }
 
     /// New chat: forget the current thread so the next send() opens a fresh one.
@@ -3134,8 +3089,8 @@ public final class AISession {
             return
         }
         guard let active = beginResolvingReport(),
-              case let .report(report) = active.payload,
-              case let .backend(interaction) = active.origin else { return }
+              case let .report(report) = active.payload else { return }
+        let interaction = active.envelope
         do {
             var reportBlock: AIReportConfirmation?
             var consentedSummary: String?
@@ -3388,27 +3343,14 @@ public final class AISession {
         }
 
         do {
-            let isAnswered: Bool
-            switch active.origin {
-            case let .backend(interaction):
-                isAnswered = try await resumeInteraction(
-                    threadID: active.threadID,
-                    interactionID: clarification.id,
-                    token: interaction.resumeToken,
-                    action: action,
-                    protocolText: protocolText,
-                    displayText: displayText
-                )
-            case let .local(provider):
-                isAnswered = try await resumeLocalInteraction(
-                    threadID: active.threadID,
-                    interactionID: clarification.id,
-                    provider: provider,
-                    action: action,
-                    protocolText: protocolText,
-                    displayText: displayText
-                )
-            }
+            let isAnswered = try await resumeInteraction(
+                threadID: active.threadID,
+                interactionID: clarification.id,
+                token: active.envelope.resumeToken,
+                action: action,
+                protocolText: protocolText,
+                displayText: displayText
+            )
             guard isAnswered else { return }
             finishResolution(of: clarification.id)
         } catch {
@@ -3582,9 +3524,7 @@ public final class AISession {
     private func expireInteractionIfNeeded(
         _ interaction: ActiveInteraction
     ) -> Bool {
-        guard case let .backend(envelope) = interaction.origin,
-              envelope.expiresAtUnix <= Int64(now().timeIntervalSince1970)
-        else { return false }
+        guard interaction.envelope.expiresAtUnix <= Int64(now().timeIntervalSince1970) else { return false }
         removePersistedInteraction(id: interactionID(interaction.payload))
         activeInteraction = nil
         controlDeliveryErrorLocalizationKey =
@@ -3624,7 +3564,7 @@ public final class AISession {
                     originThreadID: interaction.originThreadID,
                     originPath: interaction.originPath
                 )),
-                origin: .backend(interaction),
+                envelope: interaction,
                 isResolving: false
             )
 
@@ -3642,7 +3582,7 @@ public final class AISession {
                     category: interaction.category,
                     severity: interaction.severity
                 )),
-                origin: .backend(interaction),
+                envelope: interaction,
                 isResolving: false
             )
         }
@@ -3870,118 +3810,6 @@ public final class AISession {
             try? store.resetPendingAIInteraction(id: interactionID)
             throw error
         }
-    }
-
-    private func resumeLocalInteraction(
-        threadID expectedThreadID: String,
-        interactionID: String,
-        provider: any LocalCompletionProvider,
-        action: AIInteractionResume.Action,
-        protocolText: String,
-        displayText: String
-    ) async throws -> Bool {
-        await turnSaved()
-        guard !isStreaming else {
-            throw SessionInteractionError.conflictingInteraction
-        }
-        guard threadID == expectedThreadID else {
-            throw SessionInteractionError.threadChanged
-        }
-        let priorTranscript = localPromptTranscript()
-        let transcriptCount = transcript.count
-        transcript.append(AITurn(role: .user, text: displayText))
-        transcript.append(AITurn(role: .assistant, text: ""))
-        let turn = RunningTurn(
-            assistantTurnID: transcript[transcript.count - 1].id, record: .interaction(displayText),
-            resumedInteractionID: interactionID
-        )
-        turn.isAnswerSpent = true
-        startStreaming(turn)
-        return try await perform(turn) { [self] in
-            try await runResumedLocalTurn(
-                turn, threadID: expectedThreadID, provider: provider, action: action, protocolText: protocolText,
-                displayText: displayText, priorTranscript: priorTranscript, transcriptCount: transcriptCount
-            )
-        }
-    }
-
-    private func runResumedLocalTurn(
-        _ turn: RunningTurn, threadID expectedThreadID: String, provider: any LocalCompletionProvider,
-        action: AIInteractionResume.Action, protocolText: String, displayText: String,
-        priorTranscript: String, transcriptCount: Int
-    ) async throws {
-        let assistant = transcript.count - 1
-        let tools = localTurnTools()
-        let capabilityHost = executor as? LocalCapabilityHost
-        do {
-            try capabilityHost?.beginLocalTurn(with: tools)
-            let loop = LocalAgentLoop(provider: provider, executor: executor)
-            let outcome = await loop.runUntilInteraction(
-                userText: protocolText, tools: tools,
-                priorTranscript: priorTranscript, resumeAction: action
-            ) { piece in
-                guard !turn.isStopped else { return }
-                self.transcript[assistant].text += piece
-            }
-            try turn.checkRunning()
-            switch outcome {
-            case .completed:
-                try capabilityHost?.finishTurn()
-                let finished = finishedTurn(
-                    threadID: expectedThreadID, userText: displayText, assistant: assistant,
-                    userMetadata: "local:interaction",
-                    assistantMetadata: "local:interaction"
-                )
-                stopStreaming()
-                await save(finished)
-            case let .clarification(clarification):
-                let next = try prepareLocalInteraction(
-                    clarification,
-                    threadID: expectedThreadID,
-                    provider: provider
-                )
-                try capabilityHost?.suspendTurn()
-                transcript[assistant].text = clarification.question
-                activeInteraction = next
-                let finished = finishedTurn(
-                    threadID: expectedThreadID, userText: displayText, assistant: assistant,
-                    userMetadata: "local:interaction",
-                    assistantMetadata: "local:interaction"
-                )
-                stopStreaming()
-                await save(finished)
-            }
-        } catch {
-            guard !turn.isStopped else { throw error }
-            capabilityHost?.abandonTurn()
-            if transcript.count > transcriptCount {
-                transcript.removeLast(transcript.count - transcriptCount)
-            }
-            stopStreaming()
-            throw error
-        }
-    }
-
-    private func prepareLocalInteraction(
-        _ clarification: LocalClarification,
-        threadID: String,
-        provider: any LocalCompletionProvider
-    ) throws -> ActiveInteraction {
-        guard !clarification.question
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw SessionInteractionError.invalidPayload
-        }
-        return ActiveInteraction(
-            threadID: threadID,
-            payload: .clarification(PendingClarification(
-                question: clarification.question,
-                reason: clarification.reason,
-                choices: clarification.choices,
-                allowFreeText: clarification.allowFreeText
-            )),
-            origin: .local(provider: provider),
-            isResolving: false
-        )
     }
 
     /// The thread id is now purely local — a fresh UUID, saved to

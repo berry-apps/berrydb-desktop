@@ -15,17 +15,6 @@ struct AIStandaloneQuestionTests {
         func execute(_ call: AIToolCall) async -> ToolOutcome { .ok("{}") }
     }
 
-    private final class LocalModel: LocalCompletionProvider, @unchecked Sendable {
-        private let lock = NSLock()
-        private var asked: [String] = []
-        var prompts: [String] { lock.withLock { asked } }
-        static func isAvailable() -> Bool { true }
-        func complete(prompt: String) async throws -> String {
-            lock.withLock { asked.append(prompt) }
-            return "Because."
-        }
-    }
-
     private func makeSession(_ transport: OpenStreamTransport, store: BerryStore) -> AISession {
         AISession(
             transport: transport, executor: LocalCapabilityHost(executor: EditorTool()), dialect: "postgres", schemaDigest: "d", store: store
@@ -119,13 +108,14 @@ struct AIStandaloneQuestionTests {
     }
 
     @Test func theModelOnThisMacGetsNothingElseEither() async throws {
-        let transport = OpenStreamTransport([]), model = LocalModel()
+        let transport = OpenStreamTransport([]), model = ScriptedLocalModel([.text("Three."), .text("Because.")])
         let session = makeSession(transport, store: try BerryStore(path: ":memory:"))
         await session.sendLocal("how many tables?", provider: model)
         let question = try #require(session.admitAlone("why?", keptAs: "why?", title: "Explain: a", provider: model))
         #expect(await session.run(question)?.text == "Because.")
-        let prompt = try #require(model.prompts.last)
-        #expect(prompt.contains("why?") && !prompt.contains("how many tables?") && !prompt.contains("propose_sql"))
+        let request = try #require(model.requests.last)
+        #expect(request.prompt == "why?")
+        #expect(request.tools.isEmpty)
         #expect(transport.requests.isEmpty)
     }
 }

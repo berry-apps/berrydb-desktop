@@ -803,6 +803,11 @@
 "Preparing response…" = "Đang chuẩn bị phản hồi…";
 "Running %@…" = "Đang chạy %@…";
 "The assistant reached its tool-step limit. Try a more specific request." = "Trợ lý đã đạt giới hạn bước dùng công cụ. Hãy thử một yêu cầu cụ thể hơn.";
+"This is more than the on-device model can hold at once. Ask about fewer tables, or start a new chat." = "Nội dung này vượt quá mức mô hình trên máy chứa được trong một lần. Hãy hỏi về ít bảng hơn, hoặc mở cuộc trò chuyện mới.";
+"The on-device model declined to answer this. Try other words." = "Mô hình trên máy từ chối trả lời câu này. Hãy thử diễn đạt khác.";
+"The on-device model does not know this language yet." = "Mô hình trên máy chưa hỗ trợ ngôn ngữ này.";
+"The on-device model didn't return an answer." = "Mô hình trên máy không đưa ra câu trả lời.";
+"This Mac cannot run the on-device model." = "Máy Mac này không chạy được mô hình trên máy.";
 "The assistant wants to run this SQL" = "Trợ lý muốn chạy câu SQL này";
 "The assistant wants the query plan of this SQL" = "Trợ lý muốn lấy kế hoạch truy vấn của câu SQL này";
 "Only gets the plan. The statement is not run." = "Chỉ lấy kế hoạch, không chạy câu lệnh.";

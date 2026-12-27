@@ -1177,7 +1177,20 @@ struct AIPanelView: View {
                 localized: "The AI service sent more at once than BerryDB takes, so BerryDB stopped reading the answer. Please ask again.",
                 bundle: bundle
             )
-        case "agent_step_limit":
+        case LocalModelFailure.tooLong.code:
+            String(
+                localized: "This is more than the on-device model can hold at once. Ask about fewer tables, or start a new chat.",
+                bundle: bundle
+            )
+        case LocalModelFailure.declined.code:
+            String(localized: "The on-device model declined to answer this. Try other words.", bundle: bundle)
+        case LocalModelFailure.language.code:
+            String(localized: "The on-device model does not know this language yet.", bundle: bundle)
+        case LocalModelFailure.noAnswer.code:
+            String(localized: "The on-device model didn't return an answer.", bundle: bundle)
+        case LocalModelFailure.unavailable.code:
+            String(localized: "This Mac cannot run the on-device model.", bundle: bundle)
+        case "agent_step_limit", LocalModelFailure.tooManySteps.code:
             String(localized: "The assistant reached its tool-step limit. Try a more specific request.", bundle: bundle)
         case "invalid_interaction_contract":
             String(localized: "The AI interaction could not be verified.", bundle: bundle)

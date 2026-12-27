@@ -226,6 +226,19 @@ private func normalizedMockInteractionEvent(
     )))
 }
 
+/// The executors compare a flag with "true", and read a list as JSON.
+@Test func argumentsThatAreNoTextAreDecodedAsJSON() throws {
+    let data = Data(#"{"call_id":"c1","dispatch_nonce":"AbCdEf0123456789AbCdEf0123456789","capability_set_digest":"digest","name":"get_schema","args":{"mode":"ddl","tables":["orders","đơn hàng"],"analyze":true,"nullable":false,"limit":100,"path":{"a/b":1.5}},"registry_version":"r1","tool_version":"1.0.0","schema_version":"1","risk":"read","approval":"never","thread_id":"thread-a"}"#.utf8)
+    guard case let .toolCall(call) = AIEvent.decode(event: "tool.call", data: data) else {
+        Issue.record("not a tool call")
+        return
+    }
+    #expect(call.args == [
+        "mode": "ddl", "tables": #"["orders","đơn hàng"]"#, "analyze": "true", "nullable": "false", "limit": "100",
+        "path": #"{"a/b":1.5}"#,
+    ])
+}
+
 @Test func rejectsToolCallWithoutOneShotDispatchBinding() {
     let missingNonce = Data(
         #"{"call_id":"c1","name":"run_sql","capability_set_digest":"digest","args":{}}"#.utf8
@@ -1076,23 +1089,6 @@ private struct SchemaExecutor: AIToolExecutor {
         return outcome
     }
     var toolSpecs: [AIToolSpec] { specs }
-}
-
-private final class SessionScriptedLocal: LocalCompletionProvider, @unchecked Sendable {
-    private let lock = NSLock()
-    private var replies: [String]
-
-    init(_ replies: [String]) {
-        self.replies = replies
-    }
-
-    static func isAvailable() -> Bool { true }
-
-    func complete(prompt: String) async throws -> String {
-        lock.withLock {
-            replies.isEmpty ? "done" : replies.removeFirst()
-        }
-    }
 }
 
 @MainActor
@@ -3231,7 +3227,7 @@ private final class VersionedSkillRanker: SkillRanking {
 }
 
 /// Pausable on-device provider — mirrors `PausableExecutor` above, but for
-/// `LocalCompletionProvider.stream(prompt:)` instead of a tool executor, so
+/// `LocalCompletionProvider.stream` instead of a tool executor, so
 /// a test can hold a local turn open exactly like `PausableExecutor` holds
 /// a tool call open.
 private final class PausableLocalProvider: LocalCompletionProvider, @unchecked Sendable {
@@ -3244,13 +3240,7 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
 
     init(finalText: String) { self.finalText = finalText }
 
-    func complete(prompt: String) async throws -> String {
-        var result = ""
-        for try await delta in stream(prompt: prompt) { result += delta }
-        return result
-    }
-
-    func stream(prompt: String) -> AsyncThrowingStream<String, Error> {
+    func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             Task {
                 self.hasEntered = true
@@ -5980,9 +5970,9 @@ private func makeSessionWithConfirmedReport(
         executor: LocalCapabilityHost(executor: executor),
         dialect: "postgres", schemaDigest: "d", store: makeStore()
     )
-    let provider = SessionScriptedLocal([
-        #"{"tool":"get_schema","args":{}}"#,
-        "One table.",
+    let provider = ScriptedLocalModel([
+        .call("get_schema"),
+        .text("One table."),
     ])
 
     await session.sendLocal("what tables?", provider: provider)
@@ -6000,9 +5990,9 @@ private func makeSessionWithConfirmedReport(
         executor: LocalCapabilityHost(executor: executor),
         dialect: "postgres", schemaDigest: "d", store: makeStore()
     )
-    let provider = SessionScriptedLocal([
-        #"{"tool":"get_schema","args":{}}"#,
-        "Could not use the stale capability.",
+    let provider = ScriptedLocalModel([
+        .call("get_schema"),
+        .text("Could not use the stale capability."),
     ])
 
     await session.sendLocal("what tables?", provider: provider)
@@ -6029,7 +6019,7 @@ private func makeSessionWithConfirmedReport(
         dialect: "postgres", schemaDigest: "d", store: store
     )
 
-    await session.sendLocal("which customers churned?", provider: SessionScriptedLocal(["Three of them."]))
+    await session.sendLocal("which customers churned?", provider: ScriptedLocalModel([.text("Three of them.")]))
     // Indexing runs in a task of its own after the turn; give it the same
     // chance to run as successfulTurnEagerlyIndexesBothPersistedMessages.
     for _ in 0..<1_000 {
@@ -6062,7 +6052,7 @@ private func makeSessionWithConfirmedReport(
     let session = makeSession()
     await session.send("first")
     #expect(!session.holdsOnDeviceMessages)
-    await session.sendLocal("which customers churned?", provider: SessionScriptedLocal(["Three of them."]))
+    await session.sendLocal("which customers churned?", provider: ScriptedLocalModel([.text("Three of them.")]))
     #expect(session.holdsOnDeviceMessages)
     #expect(session.transcript.count == 4)
 
@@ -6175,26 +6165,26 @@ private func makeSessionWithConfirmedReport(
     #expect(try await context(ofNextTurnIn: id).summary.contains("new summary"))
 }
 
-/// A clarifying question ends an on-device turn early. The prompt that led
-/// to it is still on-device text and must be kept from a later backfill.
+/// The model gets the exchanges before the message, and the message once. A
+/// message that got no answer is left out: the model would answer it again.
 @MainActor
-@Test func onDeviceClarificationMarksThePromptThatLedToIt() async throws {
-    let store = makeStore()
+@Test func onDeviceTurnSendsTheEarlierExchangesAndTheMessageOnce() async throws {
     let session = AISession(
         transport: MockTransport(before: [], after: []),
         executor: LocalCapabilityHost(executor: CapabilityExecutor(toolSpecs: [])),
-        dialect: "postgres", schemaDigest: "d", store: store
+        dialect: "mysql", schemaDigest: "d", store: makeStore()
     )
+    let model = ScriptedLocalModel([.text("Hello!"), .failure(LocalModelFailure.declined), .text("Two.")])
+    await session.sendLocal("hi", provider: model)
+    #expect(session.lastError == nil)
+    await session.sendLocal("a refused question", provider: model)
+    #expect(session.lastError == LocalModelFailure.declined.code)
+    await session.sendLocal("how many tables?", provider: model)
+    #expect(session.lastError == nil)
 
-    await session.sendLocal("drop the old table", provider: SessionScriptedLocal([
-        #"{"tool":"clarify_request","args":{"question":"Which table?"}}"#,
-    ]))
-
-    #expect(session.pendingClarification?.question == "Which table?")
-    let threadID = try #require(UUID(uuidString: session.currentThreadID ?? ""))
-    let prompt = try #require(try store.aiMessages(threadID: threadID).first)
-    #expect(prompt.content == "drop the old table")
-    #expect(prompt.toolCalls == AIMessageRecord.onDeviceMarker)
+    let request = try #require(model.requests.last)
+    #expect(request.prompt == "Earlier messages, already answered:\nUser: hi\nYou: Hello!\n\nMy message now: how many tables?")
+    #expect(request.instructions.contains("mysql"))
 }
 
 /// Semantic search embeds its query on BerryDB's AI service, so an on-device
@@ -6204,7 +6194,7 @@ private func makeSessionWithConfirmedReport(
     let executor = CapabilityExecutor(toolSpecs: [
         AIToolSpec(name: "get_schema", description: "Schema", parametersJSON: #"{"type":"object"}"#),
         AIToolSpec(
-            name: "search_conversation", description: "Search",
+            name: "get_slow_queries", description: "Would be offered without the flag",
             parametersJSON: #"{"type":"object"}"#, requiresBackend: true
         ),
     ])
@@ -6214,10 +6204,10 @@ private func makeSessionWithConfirmedReport(
         dialect: "postgres", schemaDigest: "d", store: makeStore()
     )
 
-    await session.sendLocal("what did we say earlier?", provider: SessionScriptedLocal([
-        #"{"tool":"search_conversation","args":{"query":"earlier"}}"#,
-        #"{"tool":"get_schema","args":{}}"#,
-        "Answered on the Mac.",
+    await session.sendLocal("what did we say earlier?", provider: ScriptedLocalModel([
+        .call("get_slow_queries"),
+        .call("get_schema"),
+        .text("Answered on the Mac."),
     ]))
 
     #expect(executor.calls.map(\.name) == ["get_schema"])
@@ -6282,7 +6272,7 @@ private func sessionWaitingForNetwork(_ transport: MockTransport) async throws -
     let transport = MockTransport(before: [], after: [])
     let session = try await sessionWaitingForNetwork(transport)
 
-    await session.sendLocal("still offline", provider: SessionScriptedLocal(["Answered on the Mac."]))
+    await session.sendLocal("still offline", provider: ScriptedLocalModel([.text("Answered on the Mac.")]))
     let sent = transport.messageRequests.count
     await session.retryAfterNetworkRestored()
 

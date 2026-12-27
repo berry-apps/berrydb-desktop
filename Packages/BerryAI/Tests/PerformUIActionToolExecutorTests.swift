@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import BerryAI
 
@@ -84,5 +85,19 @@ struct PerformUIActionToolExecutorTests {
         let second = await executor.execute(AIToolCall(id: "c2", name: "perform_ui_action", args: ["action": "new_table"]))
         #expect(second.status == "ok")
         #expect(box.ran == true)
+    }
+
+    @MainActor @Test func theSchemaNamesTheActionsThatCanRunNow() throws {
+        let executor = PerformUIActionToolExecutor(currentEntries: {
+            [
+                UIActionEntry(action: "history", title: "History", isEnabled: true, perform: {}),
+                UIActionEntry(action: "backup", title: "Backup", isEnabled: false, perform: {}),
+                UIActionEntry(action: "insights", title: "Insights", isEnabled: true, perform: {}),
+            ]
+        })
+        let json = try #require(executor.toolSpecs.first?.parametersJSON)
+        let schema = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let action = (schema["properties"] as? [String: [String: Any]])?["action"]
+        #expect(action?["enum"] as? [String] == ["history", "insights"])
     }
 }
