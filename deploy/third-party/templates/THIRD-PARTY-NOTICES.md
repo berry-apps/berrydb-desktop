@@ -132,11 +132,11 @@ The lock implementation, `_TinyArray.swift` and combine-latest rows are files th
 These files ship only with the website in `webapp/`, not with the BerryDB app. Each one is served from the site itself; none is loaded from another origin. [`webapp/deploy/third-party-assets.tsv`](webapp/deploy/third-party-assets.tsv) records the version, official source, sha256 and upstream integrity check of every one of them, and `webapp/deploy/test-third-party-assets.sh` fails the deploy if a served file differs from that record. Every entry below except GSAP is also committed to this repository.
 
 ### 11. Tailwind CSS
-- **Version:** 3.4.17
+- **Version:** 3.4.19
 - **License:** MIT License
 - **Copyright:** (c) Tailwind Labs, Inc.
 - **Project URL:** [https://github.com/tailwindlabs/tailwindcss](https://github.com/tailwindlabs/tailwindcss)
-- **Notice:** The site stylesheet `webapp/public/css/site.*.css` is compiled by Tailwind CSS (with Autoprefixer, MIT, as a build tool only) from the npm package pinned in `webapp/deploy/package-lock.json`, and contains Tailwind's base styles and utilities. Licence text: [`webapp/public/vendor/tailwindcss/3.4.17/LICENSE`](webapp/public/vendor/tailwindcss/3.4.17/LICENSE).
+- **Notice:** The site stylesheet `webapp/public/css/site.*.css` is compiled by Tailwind CSS (with Autoprefixer, MIT, as a build tool only) from the npm package pinned in `webapp/deploy/package-lock.json`, and contains Tailwind's base styles and utilities. Licence text: [`webapp/public/vendor/tailwindcss/3.4.19/LICENSE`](webapp/public/vendor/tailwindcss/3.4.19/LICENSE).
 
 ### 12. GSAP and ScrollTrigger
 - **Version:** 3.12.5
