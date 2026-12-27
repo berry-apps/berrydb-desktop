@@ -1880,7 +1880,7 @@ class SafetyTests(TempCase):
         summary = run(self.sandbox).summary
         shown = {}
         for line in summary.splitlines():
-            match = re.match(r"^\| \[((?:\\.|[^\]])+)\]\(", line) or re.match(r"^\| `([^`]+)`", line)
+            match = re.match(r"^\| \[((?:\\.|[^\]\\])+)\]\(", line) or re.match(r"^\| `([^`]+)`", line)
             if match:
                 shown[re.sub(r"\\(.)", r"\1", match.group(1))] = line
         for item in ("mermaid-js/mermaid@10.9.8", "GHSA-vw5f-647m-rgx5"):
