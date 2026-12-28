@@ -10,6 +10,8 @@ struct SafeFileNameTests {
         ("orders", "orders.sql"),
         ("v1.2", "v1.2.sql"),
         ("a/b\\c", "a_b_c.sql"),
+        // The Finder shows a colon as a slash.
+        ("a:b", "a_b.sql"),
         // The Finder hides a file whose name starts with a dot.
         ("..hidden", "hidden.sql"),
         ("...", "_.sql"),
@@ -22,7 +24,7 @@ struct SafeFileNameTests {
 
     /// U+0301 after a separator makes one `Character` that is not equal to
     /// the separator, so this looks at the scalars.
-    @Test(arguments: [Unicode.Scalar("/"), Unicode.Scalar("\\")])
+    @Test(arguments: [Unicode.Scalar("/"), Unicode.Scalar("\\"), Unicode.Scalar(":")])
     func aSeparatorWithACombiningMarkIsReplaced(separator: Unicode.Scalar) {
         let name = safeFileName("a\(separator)\u{301}b", fileExtension: "json")
         #expect(Array(name.unicodeScalars) == Array("a_\u{301}b.json".unicodeScalars))
