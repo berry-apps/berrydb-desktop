@@ -48,6 +48,12 @@ let package = Package(
         .library(name: "BerryAppGroup", targets: ["BerryAppGroup"]),
         .library(name: "BerryMCPTransport", targets: ["BerryMCPTransport"]),
         .library(name: "BerryDriverBootstrap", targets: ["BerryDriverBootstrap"]),
+        .library(name: "BerryAppShell", targets: ["BerryAppShell"]),
+        .library(name: "BerryUI", targets: ["BerryUI"]),
+        .library(name: "BerryStore", targets: ["BerryStore"]),
+        .library(name: "BerryGraph", targets: ["BerryGraph"]),
+        .library(name: "BerryDiagram", targets: ["BerryDiagram"]),
+        .library(name: "BerryLicense", targets: ["BerryLicense"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
@@ -497,9 +503,10 @@ let package = Package(
             swiftSettings: appStoreSettings
         ),
 
-        // MARK: App target — the only place that wires drivers into the registry
-        .executableTarget(
-            name: "BerryApp",
+        // MARK: App shell — the app's scenes and launch steps, and the only
+        // place that wires drivers into the registry
+        .target(
+            name: "BerryAppShell",
             // BerryMCPRelay serves MCP sessions to the berrydb-mcp helper over
             // a local socket; BerryMCP and BerryStore compose those sessions;
             // BerryAppGroup locates the socket the helper connects to.
@@ -511,8 +518,14 @@ let package = Package(
                 // See the Sparkle dependency comment above.
                 .product(name: "Sparkle", package: "Sparkle"),
             ]),
-            path: "App/Sources",
+            path: "App/Shell",
             swiftSettings: appStoreSettings
+        ),
+        // MARK: App target — starts the shell
+        .executableTarget(
+            name: "BerryApp",
+            dependencies: ["BerryAppShell"],
+            path: "App/Sources"
         ),
         .target(
             name: "BerryMCP",
@@ -583,16 +596,12 @@ let package = Package(
                 ]),
             ]
         ),
-        // BerryApp has no other consumer to exercise its launch-time
-        // scheduling logic (UpdaterAutoStart) against — Sparkle itself can't
-        // be driven in a test, but the decision of *when* to call
-        // `startIfNeeded()` can via an injected scheduler + a recording
-        // UpdaterControlling double. `@testable import BerryApp` needs an
-        // executable-target test, hence this lives here rather than in a
-        // Packages/*/Tests directory.
+        // The app shell's tests. Sparkle itself can't be driven in a test, but
+        // the decision of *when* to call `startIfNeeded()` can, via an injected
+        // scheduler and a recording UpdaterControlling double (UpdaterAutoStart).
         .testTarget(
             name: "BerryAppTests",
-            dependencies: ["TestBrokenPipeGuard", "BerryApp", "BerryDriverBootstrap", "BerryUI", "BerryCore"],
+            dependencies: ["TestBrokenPipeGuard", "BerryAppShell", "BerryDriverBootstrap", "BerryUI", "BerryCore"],
             path: "App/Tests"
         ),
 

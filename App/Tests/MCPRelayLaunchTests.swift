@@ -2,7 +2,7 @@ import Foundation
 import Security
 import Testing
 
-@testable import BerryApp
+@testable import BerryAppShell
 
 @Suite("MCP relay launch")
 struct MCPRelayLaunchTests {

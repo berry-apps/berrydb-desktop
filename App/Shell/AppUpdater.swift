@@ -3,7 +3,7 @@ import BerryUI
 import Foundation
 
 /// Auto-update entry point. The Sparkle SPM product is an unconditional
-/// dependency of the `BerryApp` target (see `Package.swift`), so
+/// dependency of the `BerryAppShell` target (see `Package.swift`), so
 /// `canImport(Sparkle)` compiles the real `SparkleUpdater` for every build —
 /// `swift build`/`swift test`/`swift run` included, not only a packaged
 /// release. Whether it's actually *used* at runtime is a separate, deliberate

@@ -17,9 +17,9 @@ All secrets reside in `deploy/.env` (gitignored) — see `deploy/.env.example`. 
 ## 2. In-App Updater (Sparkle Framework)
 
 Sparkle is a dependency of every build except the App Store variant: the
-`.package(...)` entry and the `BerryApp` target's `Sparkle` product in
+`.package(...)` entry and the `BerryAppShell` target's `Sparkle` product in
 `Package.swift` are active unless `BERRYDB_APP_STORE=1`, so
-`#if canImport(Sparkle)` in `App/Sources/AppUpdater.swift` compiles the real
+`#if canImport(Sparkle)` in `App/Shell/AppUpdater.swift` compiles the real
 `SparkleUpdater` for `swift build`/`swift test`/`swift run`, not only a
 packaged release. `scripts/check-size.sh`'s
 runtime-dependency guard already allowlists `Sparkle.framework` as a
@@ -63,7 +63,7 @@ the repository root and run
 `verify_app dist/BerryDB.app "$APPLE_TEAM_ID"`.
 
 Whether `SparkleUpdater` is actually used at runtime is a separate check in
-`makeUpdater()` (`App/Sources/AppUpdater.swift`): it only returns
+`makeUpdater()` (`App/Shell/AppUpdater.swift`): it only returns
 `SparkleUpdater` for a real `.app` bundle whose `Info.plist` carries a
 non-empty `SUFeedURL` — `scripts/make_app.sh` only writes that key when
 `SU_PUBLIC_ED_KEY` is set (a real release build). Everything else, including

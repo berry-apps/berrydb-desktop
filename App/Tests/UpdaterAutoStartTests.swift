@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import BerryApp
+@testable import BerryAppShell
 
 /// Records calls instead of touching any real updater (Sparkle or
 /// otherwise) — lets us test the launch-time scheduling decision in

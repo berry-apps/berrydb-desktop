@@ -87,7 +87,7 @@ struct DefaultStoreIsolationTests {
         "Packages/BerryUI/Sources/SettingsWindowView.swift",
         // The app's MCP relay opens the default store for agent sessions;
         // its tests start MCPRelayServer on a store they create.
-        "App/Sources/MCPRelayLaunch.swift",
+        "App/Shell/MCPRelayLaunch.swift",
     ]
 
     private static let openerPattern = #"BerryStore\s*\.\s*open\s*\(|defaultStoreURL\s*\(|defaultStorePath\s*\("#
@@ -181,7 +181,8 @@ struct DefaultStoreIsolationTests {
     }
 
     private static func isProductionSource(_ relativePath: String) -> Bool {
-        relativePath.contains("/Sources/") && !relativePath.contains("/Tests/")
+        (relativePath.contains("/Sources/") || relativePath.hasPrefix("App/Shell/"))
+            && !relativePath.contains("/Tests/")
     }
 
     private static func swiftFiles(where include: (String) -> Bool) throws -> [URL] {

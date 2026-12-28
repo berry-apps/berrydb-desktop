@@ -275,7 +275,7 @@ def main(root):
     every_key = set().union(*tables.values())
     for language, keys in tables.items():
         findings += [f"{language}.lproj: “{key}” is only in the other table" for key in sorted(every_key - keys)]
-    for folder in ("Packages/BerryUI/Sources", "App/Sources"):
+    for folder in ("Packages/BerryUI/Sources", "App/Sources", "App/Shell"):
         for path in sorted((root / folder).rglob("*.swift")):
             source = Source(path.read_text(encoding="utf-8"))
             for line, problem in sorted([*nameless(source), *untranslated(source, tables)]):
