@@ -129,9 +129,12 @@ class Tree:
 
         self.edit_json("Package.resolved", pin)
 
-    def run(self, *arguments):
+    def run(self, *arguments, **variables):
+        # A package path in the caller's environment is not this tree.
+        environment = {k: v for k, v in os.environ.items() if k != "BERRYDB_PACKAGE_PATH"}
         result = subprocess.run(
-            [sys.executable, "-I", str(self.script), *arguments], cwd=self.root, capture_output=True, text=True, check=False
+            [sys.executable, "-I", str(self.script), *arguments], cwd=self.root, capture_output=True, text=True, check=False,
+            env={**environment, **variables},
         )
         return result.returncode, result.stdout + result.stderr
 
@@ -281,6 +284,17 @@ class NoticesTest(unittest.TestCase):
     def test_up_to_date_tree_passes(self):
         self.passes("--check")
         self.passes(*self.check_checkouts())
+
+    def test_pins_and_checkouts_come_from_the_package_path(self):
+        package = self.tree.path("a package")
+        package.mkdir()
+        shutil.move(self.tree.path("Package.resolved"), package / "Package.resolved")
+        shutil.move(self.tree.path(".build"), package / ".build")
+        named = {"BERRYDB_PACKAGE_PATH": "a package"}
+        for arguments in (("--check",), ("--update",)):
+            code, output = self.tree.run(*arguments, **named)
+            self.assertEqual(code, 0, output)
+        self.fails("--check", saying="Package.resolved: cannot read it")
 
     def test_fork_location_change_fails_check(self):
         self.tree.replace("Package.resolved", "github.com/example/alpha.git", "github.com/someone/alpha.git")

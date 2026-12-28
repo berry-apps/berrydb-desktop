@@ -42,7 +42,7 @@ fail() { echo "✗ $*" >&2; exit 1; }
 # Exactly a version and a build number, and no build configuration: the build
 # is always `-c release`. A debug build compiles the app's MCP relay to admit
 # any local process as a peer, which must never reach the store
-# (App/Sources/MCPRelayLaunch.swift).
+# (App/Shell/MCPRelayLaunch.swift).
 [ "$#" -eq 2 ] || fail "usage: deploy/app-store.sh <version> <build> (the build is always the release configuration)"
 VERSION="$1"
 BUILD="$2"
@@ -79,6 +79,9 @@ export BERRYDB_APP_STORE=1
 # Its own scratch path: switching the variant inside an existing .build left
 # BerryApp linked against Sparkle.framework (scripts/make_app.sh).
 export BERRYDB_BUILD_DIR=.build-app-store
+# The build below is this repository's BerryApp. The pin and notice checks and
+# make_app.sh read these variables, so they would otherwise look elsewhere.
+unset BERRYDB_PACKAGE_PATH BERRYDB_APP_PRODUCT
 APP="dist/BerryDB.app"
 PKG="dist/BerryDB-${VERSION}.pkg"
 SYMBOLS="dist/BerryDB-${VERSION}-${BUILD}-app-store.dSYM"

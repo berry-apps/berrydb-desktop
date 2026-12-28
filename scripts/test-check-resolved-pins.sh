@@ -275,6 +275,31 @@ run "$D" FAKE_ARTIFACTS_FAIL=1 FAKE_SWIFT_VERSION=6.1.2 FAKE_RESOLVED="$OLD" --
 expect_refused "fails when a resolved package brings something unlisted" "an unlisted binary"
 expect_file "puts the file back after that failure" "$D" "$COMMITTED"
 
+# --- BERRYDB_PACKAGE_PATH: a folder with a Package.resolved of its own. The path
+# holds a space.
+D="$TMP/package-path"; make_repo "$D"
+mkdir "$D/a package"
+cp "$COMMITTED" "$D/a package/Package.resolved"
+git -C "$D" add "a package"
+git -C "$D" -c user.name=fixture -c user.email=fixture@example.com commit -q -m package
+cp "$MOVED" "$D/Package.resolved"
+run "$D" "BERRYDB_PACKAGE_PATH=a package" --
+expect_ok "compares the Package.resolved of the package path, not the root's"
+grep -qxF "swift package resolve --package-path a package [BERRYDB_APP_STORE=]" "$D/calls.log" \
+  && grep -qxF "check-package-artifacts --scratch-path a package/.build" "$D/calls.log" \
+  && pass "resolves the package path and reads its scratch path" \
+  || fail "resolves the package path and reads its scratch path" "$(cat "$D/calls.log")"
+cp "$MOVED" "$D/a package/Package.resolved"
+run "$D" "BERRYDB_PACKAGE_PATH=a package" --
+expect_refused "fails when the package path pins other revisions than its HEAD" "swift-nio changed"
+
+D="$TMP/build-dir"; make_repo "$D"
+run "$D" BERRYDB_BUILD_DIR=scratch --
+grep -qxF "swift package resolve --scratch-path scratch [BERRYDB_APP_STORE=]" "$D/calls.log" \
+  && grep -qxF "check-package-artifacts --scratch-path scratch" "$D/calls.log" \
+  && pass "resolves in BERRYDB_BUILD_DIR when no scratch path is given" \
+  || fail "resolves in BERRYDB_BUILD_DIR when no scratch path is given" "$(cat "$D/calls.log")"
+
 D="$TMP/usage"; make_repo "$D"
 for args in "--frobnicate" "--scratch-path" "--allow-removed"; do
   run "$D" -- $args
