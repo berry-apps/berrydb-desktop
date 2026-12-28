@@ -12,7 +12,7 @@ import Testing
 /// What a module that adds a screen works with. `BerryUI` is imported without
 /// `@testable`, so this compiles only while all of it is public.
 @MainActor
-@Suite("Workspace screens of another module", .serialized)
+@Suite("Workspace screens from public parts", .serialized)
 struct WorkspaceScreenModuleTests {
     @MainActor
     private final class Seen {
