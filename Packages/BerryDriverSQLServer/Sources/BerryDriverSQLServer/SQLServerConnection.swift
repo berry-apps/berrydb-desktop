@@ -101,8 +101,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     nonisolated let handle: SQLServerHandle
     private nonisolated let sessionBox = SQLServerSessionBox()
     /// What the server can do, read once at the start:
-    /// `SQLServerVersionGate.featureVersion`.
-    nonisolated let version: Int64
+    /// `SQLServerVersionGate.featureVersion`. Nil when it was not read.
+    nonisolated let version: Int64?
     private let config: ConnectionConfig
     private var isClosed = false
 
@@ -1312,8 +1312,9 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// that fails without breaking the connection, or values the gate cannot
     /// read, are logged and the connection goes ahead: refusing on them
     /// would lock out servers that may work.
-    /// - Returns: `SQLServerVersionGate.featureVersion`.
-    private static func checkServerVersion(_ dbproc: OpaquePointer) throws -> Int64 {
+    /// - Returns: `SQLServerVersionGate.featureVersion`, nil after a failed
+    ///   probe.
+    private static func checkServerVersion(_ dbproc: OpaquePointer) throws -> Int64? {
         let row: [BerryValue]
         do {
             row = try queryAll(dbproc, SQLServerVersionGate.probeSQL).first ?? []
@@ -1321,7 +1322,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             throw unread
         } catch {
             log.notice("SQL Server version probe failed: \(error.localizedDescription, privacy: .public)")
-            return 0
+            return nil
         }
         let version = row.first?.displayString
         let edition = row.dropFirst().first?.displayString

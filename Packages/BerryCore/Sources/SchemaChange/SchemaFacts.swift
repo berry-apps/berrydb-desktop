@@ -233,7 +233,7 @@ struct SchemaFactQueries {
             replicas = "SHOW REPLICA HOSTS"
         case .sqlserver where !named.isEmpty:
             if let database = session.requiredDatabase ?? session.config.database {
-                readSQLServer(condition("s.name", "t.name"), database: database, ownID: ownID, dialect: dialect)
+                readSQLServer(condition("s.name", "t.name"), database: database, ownID: ownID, session: session)
             }
         default: break
         }
@@ -297,19 +297,17 @@ struct SchemaFactQueries {
         replicas = "SHOW REPLICAS"
     }
 
-    /// `sys.partitions` says itself that its rows are approximate
-    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-partitions-transact-sql).
     /// The locks of others need VIEW SERVER STATE, and the server refuses the
     /// statement without it.
-    private mutating func readSQLServer(_ condition: String, database: String, ownID: Int64, dialect: any SQLDialect) {
+    private mutating func readSQLServer(_ condition: String, database: String, ownID: Int64, session: Session) {
+        let dialect = session.dialect
         let sys = dialect.quoteIdentifier(database) + ".sys"
-        sizes = ["""
-            SELECT s.name AS table_schema, t.name AS table_name,
-                   (SELECT SUM(p.rows) FROM \(sys).partitions p WHERE p.object_id = t.object_id AND p.index_id IN (0, 1)) AS table_rows,
-                   (SELECT SUM(a.total_pages) * 8192 FROM \(sys).partitions p JOIN \(sys).allocation_units a ON a.container_id = p.partition_id
-                    WHERE p.object_id = t.object_id) AS bytes
-            FROM \(sys).tables t JOIN \(sys).schemas s ON s.schema_id = t.schema_id WHERE \(condition)
-            """]
+        if let size = (session.connection as? any TableSizeExpressing)?.tableSizeSQL(of: "t.object_id", in: sys) {
+            sizes = ["""
+                SELECT s.name AS table_schema, t.name AS table_name, \(size.rows) AS table_rows, \(size.bytes) AS bytes
+                FROM \(sys).tables t JOIN \(sys).schemas s ON s.schema_id = t.schema_id WHERE \(condition)
+                """]
+        }
         use = """
             SELECT s.name AS table_schema, t.name AS table_name, COUNT(DISTINCT l.request_session_id) AS sessions,
                    MAX(DATEDIFF(SECOND, x.transaction_begin_time, SYSDATETIME())) AS oldest

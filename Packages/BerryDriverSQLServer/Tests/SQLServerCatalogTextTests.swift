@@ -71,8 +71,8 @@ struct SQLServerCatalogMemoryTests {
             // Shows that the plan names the memory at all.
             let sorted = "SELECT CONVERT(varbinary(4000), a.name) AS v FROM sys.all_columns a CROSS JOIN sys.all_columns b ORDER BY v"
             #expect(try await desiredMemory(for: sorted, on: connection) > limit)
-            let whole = try await SQLServerCatalogReader(connection: connection, database: nil)
-            let some = try await SQLServerCatalogReader(connection: connection, database: nil, objects: [1, 2])
+            let whole = try SQLServerCatalogReader(connection: connection, database: nil)
+            let some = try SQLServerCatalogReader(connection: connection, database: nil, objects: [1, 2])
             for reader in [whole, some] {
                 #expect(try await desiredMemory(for: reader.textsSQL, on: connection) < limit)
             }

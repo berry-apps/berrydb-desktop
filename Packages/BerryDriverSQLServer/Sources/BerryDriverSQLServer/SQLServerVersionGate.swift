@@ -76,12 +76,13 @@ enum SQLServerVersionGate {
                 + "Upgrade the server, or connect to one that runs SQL Server 2012 or later.")
     }
 
-    /// The major version, or `Int64.max` on Azure, which has every feature
+    /// The major version, or `Int64.max` on Azure and in Fabric, which report
+    /// 12 and have the features of the newest server
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql).
-    /// 0 when it cannot be read.
-    static func featureVersion(productVersion: String?, engineEdition: String?) -> Int64 {
-        let edition = Int(engineEdition?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
-        return [5, 8].contains(edition) ? .max : Int64(majorVersion(of: productVersion) ?? 0)
+    /// Nil when either value cannot be read.
+    static func featureVersion(productVersion: String?, engineEdition: String?) -> Int64? {
+        guard let edition = Int(engineEdition?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") else { return nil }
+        return [5, 8, 12].contains(edition) ? .max : majorVersion(of: productVersion).map { Int64($0) }
     }
 
     /// The number before the first dot. Nil when it cannot be read.

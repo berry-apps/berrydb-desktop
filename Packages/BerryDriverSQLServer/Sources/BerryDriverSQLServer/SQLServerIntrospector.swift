@@ -321,24 +321,9 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         }
     }
 
-    /// The rows that `sys.partitions` gives, the pages of the table with its
-    /// indexes, as `pg_total_relation_size` of PostgreSQL has them, and the
+    /// The rows and the size of `SQLServerConnection.tableSizeSQL`, and the
     /// comment that `sp_addextendedproperty` set as `MS_Description`. No row
     /// is read.
-    ///
-    /// These views show a table to every account that may use it.
-    /// `sys.dm_db_partition_stats` has the same numbers and asks for VIEW
-    /// DATABASE STATE
-    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-db-partition-stats-transact-sql).
-    /// Compared on SQL Server 2022 and 2025 for a heap, a clustered table with
-    /// long values, an empty, a partitioned and a columnstore table.
-    ///
-    /// Long values belong to the partition and other pages to its heap or
-    /// tree
-    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-allocation-units-transact-sql).
-    /// What a columnstore index keeps beside its columns is in a view of its
-    /// own since SQL Server 2016, version 13
-    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-internal-partitions-transact-sql).
     ///
     /// The server calls the row count approximate and gives no time for it
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-partitions-transact-sql).
@@ -347,15 +332,12 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/stats-date-transact-sql).
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
         let object = "OBJECT_ID(\(objectName(schema: ref.database ?? "dbo", name: ref.name)))"
-        let columnstore = connection.version >= 13
-            ? "UNION SELECT partition_id, hobt_id FROM sys.internal_partitions WHERE object_id = \(object)" : ""
+        let size = connection.tableSizeSQL(of: object, in: "sys")
         let rows = try await queryAll(
             """
             SELECT
-                (SELECT SUM(rows) FROM sys.partitions WHERE object_id = \(object) AND index_id IN (0, 1)),
-                (SELECT SUM(au.total_pages) * 8192
-                 FROM (SELECT partition_id, hobt_id FROM sys.partitions WHERE object_id = \(object) \(columnstore)) p
-                 JOIN sys.allocation_units au ON au.container_id = CASE WHEN au.type = 2 THEN p.partition_id ELSE p.hobt_id END),
+                \(size.rows),
+                \(size.bytes),
                 (SELECT CAST(value AS NVARCHAR(MAX)) FROM sys.extended_properties
                  WHERE major_id = \(object) AND minor_id = 0 AND name = 'MS_Description')
             """
@@ -364,10 +346,10 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
             return TableStats(estimatedRowCount: nil, sizeBytes: nil, engine: nil, comment: nil)
         }
         let rowCount: Int64? = if case .int(let n) = row[0] { n } else { nil }
-        let size: Int64? = if case .int(let n) = row[1] { n } else { nil }
+        let sizeBytes: Int64? = if case .int(let n) = row[1] { n } else { nil }
         let comment: String? = if case .text(let c) = row[2] { c } else { nil }
         return TableStats(
-            estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment,
+            estimatedRowCount: rowCount, sizeBytes: sizeBytes, engine: nil, comment: comment,
             rowEvidence: Evidence(count: .estimate, source: .statistics(.approximate))
         )
     }
@@ -824,5 +806,38 @@ extension SQLServerIntrospector: ColumnTypeReading {
         var result: [TableRef: [TableRules.Column]] = [:]
         for ref in refs { result[ref] = columns[TableRef(database: ref.database ?? "dbo", name: ref.name)] }
         return result
+    }
+}
+
+extension SQLServerConnection: TableSizeExpressing {
+    /// The rows that `sys.partitions` gives and the pages of the table with
+    /// its indexes, as `pg_total_relation_size` of PostgreSQL has them.
+    ///
+    /// These views show a table to every account that may use it.
+    /// `sys.dm_db_partition_stats` has the same numbers and asks for VIEW
+    /// DATABASE STATE
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-db-partition-stats-transact-sql).
+    /// Compared on SQL Server 2022 and 2025 for a heap, a clustered table with
+    /// long values, an empty, a partitioned and a columnstore table.
+    ///
+    /// Long values belong to the partition and other pages to its heap or
+    /// tree
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-allocation-units-transact-sql).
+    /// What a columnstore index keeps beside its columns is in a view of its
+    /// own since SQL Server 2016, version 13
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-internal-partitions-transact-sql).
+    /// Without the version nobody knows whether that view is there, and the
+    /// size could come out too small.
+    public nonisolated func tableSizeSQL(of objectID: String, in catalog: String) -> (rows: String, bytes: String) {
+        let rows = "(SELECT SUM(rows) FROM \(catalog).partitions WHERE object_id = \(objectID) AND index_id IN (0, 1))"
+        guard let version else { return (rows, "NULL") }
+        let columnstore = version >= 13
+            ? "UNION SELECT partition_id, hobt_id FROM \(catalog).internal_partitions WHERE object_id = \(objectID)" : ""
+        let bytes = """
+            (SELECT SUM(au.total_pages) * 8192
+             FROM (SELECT partition_id, hobt_id FROM \(catalog).partitions WHERE object_id = \(objectID) \(columnstore)) p
+             JOIN \(catalog).allocation_units au ON au.container_id = CASE WHEN au.type = 2 THEN p.partition_id ELSE p.hobt_id END)
+            """
+        return (rows, bytes)
     }
 }

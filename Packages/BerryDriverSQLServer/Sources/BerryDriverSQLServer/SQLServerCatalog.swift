@@ -197,9 +197,24 @@ struct SQLServerCatalogReader: Sendable {
     let connection: SQLServerConnection
     let database: String?
     /// Only what belongs to these objects; nil reads the whole database.
-    var objects: [Int64]?
+    let objects: [Int64]?
     private let dialect = SQLServerDialect()
-    private var version: Int64 { connection.version }
+    private let version: Int64
+
+    /// Refuses a server of unknown version: what only a newer one has would be
+    /// missing in a backup, and nothing would say so.
+    init(connection: SQLServerConnection, database: String?, objects: [Int64]? = nil) throws {
+        guard let version = connection.version else {
+            throw DriverError.queryFailed(
+                message: "The version of the server could not be read, so parts of the schema could be left out. Connect again to read it.",
+                code: nil
+            )
+        }
+        self.connection = connection
+        self.database = database
+        self.objects = objects
+        self.version = version
+    }
 
     private func queryAll(_ sql: String) async throws -> [[BerryValue]] {
         try await connection.readCatalog(sql, in: database)
