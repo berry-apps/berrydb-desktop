@@ -190,7 +190,10 @@ extension DriverError {
         ), code: nil)
     }
 
-    /// A row of the server's catalog with fewer columns than were asked for.
+    /// A part of what the server says of itself and its tables is missing: a
+    /// row of the catalog has fewer columns than were asked for, a definition
+    /// is shorter than its stated length, or the server's version could not be
+    /// read.
     public static var incompleteCatalogAnswer: DriverError {
         .queryFailed(message: String(
             localized: "The server's description of its tables is incomplete, so it was not used. Connect again. If this comes back, check the server and any proxy in front of it.",
