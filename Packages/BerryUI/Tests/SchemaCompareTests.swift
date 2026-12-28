@@ -550,6 +550,13 @@ struct SchemaCompareModelTests {
             INDEX orders_total (total DESC) USING btree WHERE (total > 0)
             """)
         #expect(!SchemaCompareText.definition(of: orders, showsNames: false).contains("orders_"))
+        let key = ForeignKeyConstraint(
+            source: TableRef(name: "orders"), target: TableRef(database: "shop", name: "customers"), name: "orders_customer", ordinal: 0,
+            pairs: [.init(column: "customer_id", referencedColumn: "id")], onDelete: .cascade, isEnforced: true, isValidated: false
+        )
+        let referring = ComparedShops.table("orders", [("customer_id", "integer")], rules: TableRules(foreignKeys: [.init(key)]))
+        #expect(SchemaCompareText.definition(of: referring, showsNames: true)
+            .hasSuffix("\nFOREIGN KEY orders_customer (customer_id) → shop.customers (id) ON DELETE CASCADE NOT VALID"))
         index.isValid = false
         let unused = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(indexes: [index]))
         #expect(SchemaCompareText.definition(of: unused, showsNames: true).hasSuffix("WHERE (total > 0) NOT USED"))

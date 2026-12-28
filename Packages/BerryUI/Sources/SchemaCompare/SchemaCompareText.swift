@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import BerryGraph
 import BerryStore
@@ -335,25 +336,8 @@ enum SchemaCompareText {
             guard showsNames, let name, !name.isEmpty else { return "" }
             return " \(name)"
         }
-        var parts: [String] = rules.constraints.map { constraint in
-            let word = keyword(constraint.kind)
-            var text = constraint.definition ?? "(\((constraint.columns ?? []).joined(separator: ", ")))"
-            // PostgreSQL writes the whole constraint out.
-            if !text.hasPrefix(word) { text = "\(word) \(text)" }
-            // PostgreSQL ends it with the state, and with NOT VALID only where
-            // the constraint is enforced (`pg_get_constraintdef_worker` in
-            // https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/utils/adt/ruleutils.c).
-            let saysState = [" NOT ENFORCED", " NOT VALID"].contains(where: text.hasSuffix)
-            return "CONSTRAINT" + called(constraint.name) + " \(text)" + (saysState ? "" : state(constraint.isEnforced, constraint.isValidated))
-        }
-        parts += rules.foreignKeys.map { key in
-            let table = [key.referencedSchema, key.referencedTable ?? "?"].compactMap { $0 }.joined(separator: ".")
-            var text = "FOREIGN KEY" + called(key.name) + " (\(key.columns.joined(separator: ", "))) -> \(table)"
-            text += " (\(key.referencedColumns.joined(separator: ", ")))"
-            if let action = key.onDelete { text += " ON DELETE \(action)" }
-            if let action = key.onUpdate { text += " ON UPDATE \(action)" }
-            return text + state(key.isEnforced, key.isValidated)
-        }
+        var parts = rules.constraints.map { "CONSTRAINT\(called($0.name)) \($0.wordingWithStates)" }
+        parts += rules.foreignKeys.map { "FOREIGN KEY\(called($0.name)) \($0.wordingWithStates)" }
         parts += rules.indexes.map { index in
             let keys = index.parts.map { [$0.text, $0.options].compactMap { $0 }.joined(separator: " ") }
             var text = (index.isUnique ? "UNIQUE INDEX" : "INDEX") + called(index.name) + " (\(keys.joined(separator: ", ")))"
@@ -386,18 +370,5 @@ enum SchemaCompareText {
         if more.isInvisible == true { text += " INVISIBLE" }
         if let comment = more.comment { text += " COMMENT \(comment)" }
         return text
-    }
-
-    private static func keyword(_ kind: TableRules.Constraint.Kind) -> String {
-        switch kind {
-        case .primaryKey: "PRIMARY KEY"
-        case .unique: "UNIQUE"
-        case .check: "CHECK"
-        case .exclusion: "EXCLUDE"
-        }
-    }
-
-    private static func state(_ isEnforced: Bool?, _ isValidated: Bool?) -> String {
-        (isEnforced == false ? " NOT ENFORCED" : "") + (isValidated == false ? " NOT VALID" : "")
     }
 }

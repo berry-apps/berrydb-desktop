@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import Foundation
 
@@ -51,32 +52,19 @@ struct TableRulesText: Equatable {
         return [String(format: L("The server did not give: %@"), fields)]
     }
 
-    private static func state(isEnforced: Bool?, isValidated: Bool?) -> [String] {
-        var notes: [String] = []
-        if isEnforced == false { notes.append(L("Not enforced")) }
-        if isValidated == false { notes.append(L("Existing rows not checked")) }
-        return notes
+    private static func note(_ state: TableRules.State) -> String {
+        switch state {
+        case .notEnforced: L("Not enforced")
+        case .notValidated: L("Existing rows not checked")
+        }
     }
 
     private static func entry(_ constraint: TableRules.Constraint) -> (String, String, [String]) {
-        let kind = constraint.kind.rawValue.replacingOccurrences(of: "_", with: " ").uppercased()
-        let columns = constraint.columns.map { " \(list($0))" } ?? ""
-        var text = constraint.definition ?? kind + columns
-        // Some servers give the condition without the word.
-        if constraint.kind == .check, let definition = constraint.definition, !definition.uppercased().hasPrefix("CHECK") {
-            text = "CHECK " + (definition.hasPrefix("(") ? definition : "(\(definition))")
-        }
-        let condition = state(isEnforced: constraint.isEnforced, isValidated: constraint.isValidated)
-        return (constraint.name ?? "", text, condition + unknown(constraint.unknown))
+        (constraint.name ?? "", constraint.wording, constraint.states.map(note) + unknown(constraint.unknown))
     }
 
     private static func entry(_ key: TableRules.ForeignKey) -> (String, String, [String]) {
-        let schema = key.referencedSchema.map { "\($0)." } ?? ""
-        let target = key.referencedTable.map { "\(schema)\($0) \(list(key.referencedColumns))" }
-        var text = "\(list(key.columns)) → \(target ?? "?")"
-        if let action = key.onDelete { text += " ON DELETE \(action)" }
-        if let action = key.onUpdate { text += " ON UPDATE \(action)" }
-        return (key.name ?? "", text, state(isEnforced: key.isEnforced, isValidated: key.isValidated) + unknown(key.missing))
+        (key.name ?? "", key.wording, key.states.map(note) + unknown(key.missing))
     }
 
     private static func entry(_ index: TableRules.Index) -> (String, String, [String]) {
