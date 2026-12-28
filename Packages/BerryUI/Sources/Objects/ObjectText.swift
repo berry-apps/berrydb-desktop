@@ -178,6 +178,7 @@ enum ObjectText {
 
     /// Why the database answered without a number of rows.
     static func reasonForNoRows(of object: SchemaObject, on driver: DriverID, _ stats: TableStats) -> Evidence.Reason {
+        if let reason = stats.rowEvidence.reason { return reason }
         // One that takes room is stored and holds rows.
         if object.kind == .view, (stats.sizeBytes ?? 0) == 0 { return .viewHoldsNoRows }
         return driver == .postgres ? .noStatistics : .notGiven
@@ -204,7 +205,8 @@ enum ObjectText {
         }
         guard let bytes = read.sizeBytes else {
             fact.mark = .notChecked
-            fact.note = L("The database gives no number")
+            // The reason stands with the rows.
+            fact.note = read.rowEvidence.reason == nil ? L("The database gives no number") : L("Not read")
             return fact
         }
         fact.value = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary)

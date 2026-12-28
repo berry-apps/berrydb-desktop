@@ -961,6 +961,16 @@ struct ObjectTextTests {
         #expect(view?.evidence == nil)
     }
 
+    /// The words of the server stand once, with the rows, and can be copied.
+    @Test func aTableThatCannotBeOpenedShowsWhatTheServerSays() throws {
+        let unopened = Evidence(count: .notCounted, reason: .failed("Incorrect file format 't'"))
+        let found = facts(.mysql, stats(rows: nil, size: nil, engine: "MyISAM", undoes: false, unopened))
+        #expect(found.map(\.note) == ["Not read: Incorrect file format 't'", "Not read", "Cannot undo changes"])
+        #expect(found.first?.value == nil && found.first?.mark == .notChecked)
+        let evidence = try #require(found.first?.evidence)
+        #expect(EvidenceText.hasPanel(evidence))
+    }
+
     /// A count has no statistics to date.
     @Test func aCountSaysHowManyRowsWereRead() throws {
         let found = try #require(facts(.sqlite, stats(Self.counted)).first?.evidence)
