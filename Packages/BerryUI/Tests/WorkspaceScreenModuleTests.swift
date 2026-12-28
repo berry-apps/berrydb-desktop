@@ -9,7 +9,6 @@ import BerryUI
 import Foundation
 import SwiftUI
 import Testing
-import UniformTypeIdentifiers
 
 /// What a module that adds a screen works with. `BerryUI` is imported without
 /// `@testable`, so this compiles only while all of it is public.
@@ -137,7 +136,7 @@ struct WorkspaceScreenModuleTests {
         #expect(try await offMainActor { 6 * 7 } == 42)
         #expect(safeFileName("shop/orders", fileExtension: "csv") == "shop_orders.csv")
         // Not called, since it waits for a person.
-        let _: @MainActor (String, UTType) async -> URL? = chooseSavePlace(named:type:)
+        func ask() async -> URL? { await NSSavePanel().chosenPlace() }
 
         let place = FileManager.default.temporaryDirectory.appendingPathComponent("module-\(UUID().uuidString).xml")
         defer { try? FileManager.default.removeItem(at: place) }

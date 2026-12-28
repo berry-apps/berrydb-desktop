@@ -91,13 +91,17 @@ final class SchemaFileSaver {
 /// The panels for schema files.
 @MainActor
 enum SchemaFilePanel {
-    static func choosePlace(_ name: String) async -> URL? { await chooseSavePlace(named: name, type: .json) }
+    static func choosePlace(_ name: String) async -> URL? {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = name
+        return await panel.chosenPlace()
+    }
 
     static func chooseFile() async -> URL? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.message = L("Choose a schema file that BerryDB saved.")
-        let answer = if let window = NSApp.keyWindow { await panel.beginSheetModal(for: window) } else { await panel.begin() }
-        return answer == .OK ? panel.url : nil
+        return await panel.chosenPlace()
     }
 }
