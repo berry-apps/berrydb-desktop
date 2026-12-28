@@ -124,6 +124,15 @@ struct BerryLicenseTests {
         #expect(try JSONDecoder().decode(LicensePayload.self, from: without).entitlements.isEmpty)
     }
 
+    @Test func payloadDecodesOfflineUntilAndDefaultsNil() throws {
+        let with = Data(#"{"plan":"pro","email":"a@b.c","device_hash":"d","exp":1,"issued_at":0,"fallback_ver":"1.0","offline_until":2592000}"#.utf8)
+        #expect(try JSONDecoder().decode(LicensePayload.self, from: with).offlineUntil == 2_592_000)
+        let without = Data(#"{"plan":"pro","email":"a@b.c","device_hash":"d","exp":1,"issued_at":0,"fallback_ver":"1.0"}"#.utf8)
+        #expect(try JSONDecoder().decode(LicensePayload.self, from: without).offlineUntil == nil)
+        let null = Data(#"{"plan":"pro","email":"a@b.c","device_hash":"d","exp":1,"issued_at":0,"fallback_ver":"1.0","offline_until":null}"#.utf8)
+        #expect(try JSONDecoder().decode(LicensePayload.self, from: null).offlineUntil == nil)
+    }
+
     @Test func refreshTriggersOnlyNearExpiry() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let window = LicenseManager.refreshWindow // 3 days

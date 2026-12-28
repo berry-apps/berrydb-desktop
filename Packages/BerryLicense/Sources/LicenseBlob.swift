@@ -14,17 +14,23 @@ public struct LicensePayload: Codable, Equatable, Sendable {
     /// plan→feature mapping (e.g. `["ai", "intelligence"]`).
     /// Optional in the JSON: blobs issued before this field existed decode to `[]`.
     public let entitlements: [String]
+    /// The date the license may carry, up to which its entitlements hold
+    /// without contact, in seconds since 1970 like `exp`. Nil when the claims
+    /// do not carry it. The app does not read it yet.
+    public let offlineUntil: Int64?
 
     enum CodingKeys: String, CodingKey {
         case plan, email, exp, entitlements
         case deviceHash = "device_hash"
         case issuedAt = "issued_at"
         case fallbackVer = "fallback_ver"
+        case offlineUntil = "offline_until"
     }
 
     public init(
         plan: String, email: String, deviceHash: String,
-        exp: Int64, issuedAt: Int64, fallbackVer: String, entitlements: [String] = []
+        exp: Int64, issuedAt: Int64, fallbackVer: String, entitlements: [String] = [],
+        offlineUntil: Int64? = nil
     ) {
         self.plan = plan
         self.email = email
@@ -33,6 +39,7 @@ public struct LicensePayload: Codable, Equatable, Sendable {
         self.issuedAt = issuedAt
         self.fallbackVer = fallbackVer
         self.entitlements = entitlements
+        self.offlineUntil = offlineUntil
     }
 
     public init(from decoder: any Decoder) throws {
@@ -44,6 +51,7 @@ public struct LicensePayload: Codable, Equatable, Sendable {
         issuedAt = try c.decode(Int64.self, forKey: .issuedAt)
         fallbackVer = try c.decode(String.self, forKey: .fallbackVer)
         entitlements = try c.decodeIfPresent([String].self, forKey: .entitlements) ?? []
+        offlineUntil = try c.decodeIfPresent(Int64.self, forKey: .offlineUntil)
     }
 
     public var expiry: Date { Date(timeIntervalSince1970: TimeInterval(exp)) }
