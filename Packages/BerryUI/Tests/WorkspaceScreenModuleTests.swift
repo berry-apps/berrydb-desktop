@@ -104,4 +104,8 @@ struct WorkspaceScreenModuleTests {
         #expect(SchemaSnapshot.Engine.mysql.folded("ÉTAT") == "état" && SchemaSnapshot.Engine.sqlite.folded("ÉTAT") == "État")
         #expect(RecordedSchemaReader.isWholeType("int") && !RecordedSchemaReader.isWholeType("nvarchar"))
     }
+
+    @Test func aScreenSavesAsTheOthersDo() async throws {
+        #expect(try await offMainActor { 6 * 7 } == 42)
+    }
 }

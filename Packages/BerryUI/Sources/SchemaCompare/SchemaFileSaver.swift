@@ -51,7 +51,12 @@ final class SchemaFileSaver {
             do {
                 let snapshot = try await read(side)
                 try Task.checkCancellation()
-                try await Task.detached { try SchemaFile.data(of: snapshot).write(to: place, options: .atomic) }.value
+                try await offMainActor {
+                    let data = try SchemaFile.data(of: snapshot)
+                    // A large schema takes a while to encode.
+                    try Task.checkCancellation()
+                    try data.write(to: place, options: .atomic)
+                }
                 guard !Task.isCancelled else { return }
                 phase = .saved(name: place.lastPathComponent, unread: snapshot.objects.filter { $0.unread != nil }.count)
             } catch {
