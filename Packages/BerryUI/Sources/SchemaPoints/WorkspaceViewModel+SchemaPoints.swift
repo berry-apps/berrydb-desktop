@@ -12,9 +12,10 @@ extension WorkspaceViewModel {
     func schemaPointsWork(of profileID: UUID? = nil) -> SchemaPointsModel.Work {
         var work = SchemaPointsModel.Work()
         work.refusal = { [weak self] in
-            if let profileID, profileID != self?.activeProfileID { return SchemaPointText.notOpen }
-            return SchemaPointText.refusal(self?.manualBaseline)
+            guard let self, self.session != nil, profileID == nil || profileID == self.activeProfileID else { return SchemaPointText.notOpen }
+            return SchemaPointText.refusal(self.manualBaseline)
         }
+        work.hasConnection = { [weak self] in (profileID ?? self?.schemaProfileID) != nil }
         work.database = { [weak self] in
             let id = profileID ?? self?.schemaProfileID
             return self?.profiles.first { $0.id == id }.flatMap { SchemaCompareText.databaseName(of: $0, schema: nil) }
@@ -42,9 +43,11 @@ extension WorkspaceViewModel {
     private func nameSchema(
         _ version: SchemaPointsModel.Version, of profileID: UUID?, _ name: String, _ note: String
     ) async throws {
-        // The one that is open with its own database.
-        guard let store, let profile = profiles.first(where: { $0.id == schemaProfileID }), profileID ?? profile.id == profile.id else {
-            throw SchemaBaselines.Refusal.notSaved
+        guard let store else { throw SchemaBaselines.Refusal.notSaved }
+        // The one that is open with its own database. It can have been lost
+        // while the name was typed.
+        guard let profile = profiles.first(where: { $0.id == schemaProfileID }), profileID ?? profile.id == profile.id else {
+            throw SchemaSidesReader.Refusal(errorDescription: SchemaPointText.notOpen)
         }
         let points = SchemaPoints(store: store)
         let id = profile.id

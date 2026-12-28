@@ -112,7 +112,15 @@ struct SchemaPointsScreenTests {
         #expect(model.savingFailure == nil && model.points.map { $0.coverage?.objects } == [1])
         let store = try #require(vm.store)
         #expect(try store.schemaGraphState(profileID: profile.id)?.lastCheckedAt == nil)
+
+        // The connection is lost while the name is typed.
+        model.show(.new(.present))
+        model.name = "Later"
         vm.disconnect()
+        model.save()
+        await model.saving?.value
+        #expect(model.savingFailure == SchemaPointText.notOpen && model.name == "Later")
+        #expect(vm.schemaPointsWork().refusal() == SchemaPointText.notOpen)
     }
 
     // MARK: The form and the list
@@ -312,7 +320,7 @@ struct SchemaPointsScreenTests {
         await model.load()
         #expect(model.points == [point] && model.work.database() == "shop")
         #expect(model.work.refusal() == SchemaPointText.notOpen)
-        await #expect(throws: SchemaBaselines.Refusal.notSaved) { try await model.work.add(.present, "a", "") }
+        await #expect(throws: SchemaSidesReader.Refusal.self) { try await model.work.add(.present, "a", "") }
 
         model.show(.edit(point))
         model.name = "Release 2"
@@ -320,7 +328,8 @@ struct SchemaPointsScreenTests {
         await model.saving?.value
         #expect(model.screen == .list && model.points.map(\.name) == ["Release 2"])
         await model.delete(point)
-        #expect(model.points.isEmpty && model.failure == nil)
+        #expect(model.points.isEmpty && model.hasNone)
+        #expect(!SchemaPointsModel(work: vm.schemaPointsWork()).hasNone, "no connection is open that could have some")
         #expect(try store.schemaPoints(profileID: shop.id).isEmpty)
     }
 

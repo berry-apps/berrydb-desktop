@@ -35,6 +35,9 @@ final class SchemaPointsModel {
         /// The database the connection opens, where that is known.
         var database: @MainActor () -> String? = { nil }
         var load: @MainActor () async throws -> [SchemaPoint] = { [] }
+        /// False in a window that has no connection whose points it could
+        /// read.
+        var hasConnection: @MainActor () -> Bool = { true }
         var add: @MainActor (_ version: Version, _ name: String, _ note: String) async throws -> Void = { _, _, _ in }
         var change: @MainActor (_ id: UUID, _ name: String, _ note: String) async throws -> Void = { _, _, _ in }
         var delete: @MainActor (UUID) async throws -> Void = { _ in }
@@ -60,6 +63,9 @@ final class SchemaPointsModel {
     @ObservationIgnored private var turn = 0
 
     init(work: Work = Work()) { self.work = work }
+
+    /// Whether it is known that there are none.
+    var hasNone: Bool { points.isEmpty && failure == nil && work.hasConnection() }
 
     func load() async {
         do {

@@ -32,8 +32,7 @@ struct SchemaPointsSheet: View {
         if let failure = model.failure { problem(failure) }
         let refusal = model.work.refusal()
         if model.points.isEmpty {
-            // Otherwise it is not known that there are none.
-            if model.failure == nil, refusal == nil { empty }
+            if model.hasNone { empty }
         } else {
             ScrollView {
                 LazyVStack(spacing: BerryTheme.Space.sm) {
