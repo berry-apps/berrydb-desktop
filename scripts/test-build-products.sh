@@ -71,6 +71,16 @@ for value in 0 true; do
   expect_calls "forces nothing for BERRYDB_FORCE_RESOLVED=$value" release "[--package-path] [.]" BerryApp
 done
 
+run BERRYDB_BUILD_JOBS=4 -- release
+expect_calls "limits the number of build jobs when asked to" release "[--package-path] [.] [--jobs] [4]" BerryApp
+
+for value in 0 04 -1 four "4 --verbose"; do
+  run "BERRYDB_BUILD_JOBS=$value" -- release
+  [ "$CODE" -eq 1 ] && [ -z "$CALLED" ] \
+    && pass "refuses '$value' build jobs without calling swift" \
+    || fail "refuses '$value' build jobs without calling swift" "exit=$CODE calls: $CALLED $OUT"
+done
+
 for name in 'App;true' 'App Other' '../App' 'Äpp' 'App.app'; do
   run "BERRYDB_APP_PRODUCT=$name" -- release
   [ "$CODE" -eq 1 ] && [ -z "$CALLED" ] \
