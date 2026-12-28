@@ -602,7 +602,7 @@ public final class WorkspaceViewModel {
     public private(set) var graphChangedAt: Date?
     /// Moves when a pass of the active profile stored rules, which come after
     /// the schema and leave `graphChangedAt` as it was.
-    private(set) var rulesRevision = 0
+    public private(set) var rulesRevision = 0
     /// What the schema check of this session found, for the line above the
     /// object list. Nil while the first pass runs, and on a connection whose
     /// schema is not recorded.
@@ -1666,11 +1666,21 @@ public final class WorkspaceViewModel {
     /// changed the schema, which ranks the graph refresh just below one the
     /// user asked for.
     public func refreshSchema(harvestReason: HarvestReason = .userAction) {
-        Task {
-            await catalog?.invalidate()
-            try? await refreshObjects(harvestReason: harvestReason)
-            try? await refreshCollections()
-        }
+        Task { await refreshSchemaAndWait(harvestReason: harvestReason) }
+    }
+
+    /// Does what `refreshSchema(harvestReason:)` does, and returns once the
+    /// pass over the stored schema is over, with the rules it reads last.
+    /// `schemaStatus` then tells how the pass ended. Where the objects cannot
+    /// be listed, no pass runs.
+    public func refreshSchemaAndWait(harvestReason: HarvestReason = .userAction) async {
+        await catalog?.invalidate()
+        let pass = try? await listObjectsAndStartPass(harvestReason: harvestReason)
+        let profileID = schemaProfileID
+        try? await refreshCollections()
+        guard let pass else { return }
+        await pass.value
+        if let profileID { await harvestCoordinator?.waitUntilIdle(profileID: profileID) }
     }
 
     public typealias ConnectionGroup = (name: String?, profiles: [ConnectionProfile])
@@ -2891,7 +2901,13 @@ public final class WorkspaceViewModel {
     /// refresh requested from the UI, or one after a statement of this
     /// workspace changed the schema.
     public func refreshObjects(harvestReason: HarvestReason = .userAction) async throws {
-        guard let catalog else { return }
+        _ = try await listObjectsAndStartPass(harvestReason: harvestReason)
+    }
+
+    /// The pass runs in the task it returns. Nil without a connection that
+    /// lists objects.
+    private func listObjectsAndStartPass(harvestReason: HarvestReason) async throws -> Task<Void, Never>? {
+        guard let catalog else { return nil }
         if harvestReason == .ownDDL, transaction.isActive { schemaAwaitsCommit = true }
         do {
             try await readObjects(of: catalog)
@@ -2900,10 +2916,11 @@ public final class WorkspaceViewModel {
             throw error
         }
         // Never blocks or fails the refresh.
-        Task { await harvestGraphNow(reason: harvestReason) }
+        let pass = Task { await harvestGraphNow(reason: harvestReason) }
  // Daily Review digest — same off-UI-path pattern; only does
         // real work when due, so this is a cheap no-op most of the time.
         Task { await maybeGenerateDailyReview() }
+        return pass
     }
 
     private func readObjects(of catalog: SchemaCatalog) async throws {
@@ -2943,7 +2960,7 @@ public final class WorkspaceViewModel {
     var isSchemaReadOff: Bool { session?.isProduction == true || isProductionSession }
 
     /// What the screens that work from the stored schema say about it.
-    var schemaStatus: StoredSchemaStatus {
+    public var schemaStatus: StoredSchemaStatus {
         guard let session else {
             let isOther = dataSourceSession != nil || keyValueSession != nil
             return StoredSchemaStatus(connection: isOther ? .notCovered : .notOpen, state: nil)
