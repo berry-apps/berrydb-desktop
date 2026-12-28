@@ -44,7 +44,8 @@
 # Package.resolved committed there is the one compared, and
 # deploy/upstreams.json is read from this repository. BERRYDB_BUILD_DIR is the
 # scratch path when no --scratch-path is given. Relative paths start at the
-# root of this repository.
+# root of this repository. BERRYDB_FORCE_RESOLVED=1 resolves with
+# --force-resolved-versions, as scripts/build-products.sh then builds.
 #
 # Usage:  scripts/check-resolved-pins.sh [--scratch-path DIR] [--allow-removed IDENTITY]...
 # Exit:   0 pins unchanged, 1 a pin changed or resolution failed, 2 usage error.
@@ -97,6 +98,7 @@ if [ -n "$SCRATCH" ]; then
 elif [ "$PACKAGE" != . ]; then
     ARTIFACT_ARGS=(--scratch-path "$PACKAGE/.build")
 fi
+[ "${BERRYDB_FORCE_RESOLVED:-}" != 1 ] || RESOLVE_ARGS+=(--force-resolved-versions)
 
 # What Swift 6.1.2 changes in Package.resolved for this repository, observed
 # with `swift package resolve` in the swift:6.1.2 Linux image and matching

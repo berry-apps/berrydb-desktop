@@ -301,6 +301,15 @@ grep -qxF "swift package resolve --scratch-path scratch [BERRYDB_APP_STORE=]" "$
   || fail "resolves in BERRYDB_BUILD_DIR when no scratch path is given" "$(cat "$D/calls.log")"
 
 D="$TMP/usage"; make_repo "$D"
+D="$TMP/forced"; make_repo "$D"
+run "$D" BERRYDB_FORCE_RESOLVED=1 --
+grep -q '^swift package resolve --force-resolved-versions ' "$D/calls.log" && pass "resolves with the committed pins alone for BERRYDB_FORCE_RESOLVED=1" ||
+  fail "resolves with the committed pins alone for BERRYDB_FORCE_RESOLVED=1" "$(cat "$D/calls.log")"
+D="$TMP/unforced"; make_repo "$D"
+run "$D" BERRYDB_FORCE_RESOLVED=0 --
+! grep -q force-resolved "$D/calls.log" && pass "forces nothing for BERRYDB_FORCE_RESOLVED=0" ||
+  fail "forces nothing for BERRYDB_FORCE_RESOLVED=0" "$(cat "$D/calls.log")"
+
 for args in "--frobnicate" "--scratch-path" "--allow-removed"; do
   run "$D" -- $args
   [ "$CODE" -eq 2 ] && pass "rejects '$args' as a usage error" || fail "rejects '$args' as a usage error" "exit=$CODE out: $OUT"
