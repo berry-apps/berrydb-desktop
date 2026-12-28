@@ -47,8 +47,7 @@ enum GridCopy {
     /// Puts `text` on `pasteboard`, marked when its cells carry the
     /// protection, so a paste into a grid removes exactly what was added.
     static func write(_ text: String, formulaProtected: Bool, to pasteboard: NSPasteboard = .general) {
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        pasteboard.copyText(text)
         if formulaProtected { pasteboard.setData(Data(), forType: formulaProtectedType) }
     }
 

@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
@@ -104,6 +105,14 @@ struct WorkspaceScreenModuleTests {
         #expect(takesCasesForOne(.mysql) && !takesCasesForOne(.postgres) && !takesCasesForOne(.sqlserver))
         #expect(SchemaSnapshot.Engine.mysql.folded("ÉTAT") == "état" && SchemaSnapshot.Engine.sqlite.folded("ÉTAT") == "État")
         #expect(RecordedSchemaReader.isWholeType("int") && !RecordedSchemaReader.isWholeType("nvarchar"))
+    }
+
+    @Test func aScreenCopiesAsTheOthersDo() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setData(Data(), forType: .png)
+        pasteboard.copyText("orders")
+        #expect(pasteboard.types?.contains(.png) == false && pasteboard.string(forType: .string) == "orders")
     }
 
     @Test func aScreenSavesAsTheOthersDo() async throws {

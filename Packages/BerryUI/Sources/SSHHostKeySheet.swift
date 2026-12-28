@@ -2,13 +2,6 @@ import AppKit
 import BerryCore
 import SwiftUI
 
-extension NSPasteboard {
-    func copyText(_ text: String) {
-        clearContents()
-        setString(text, forType: .string)
-    }
-}
-
 /// Asks whether to trust the key of an SSH server: one seen for the first
 /// time, or one whose key changed. A sheet rather than an alert, whose text
 /// cannot be selected.
