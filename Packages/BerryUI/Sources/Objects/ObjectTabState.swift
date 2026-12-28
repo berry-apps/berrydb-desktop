@@ -70,13 +70,12 @@ public final class ObjectTabState {
         case noConnection
     }
 
-    enum Uncounted: Equatable {
-        /// The count would hold up the person's own statements.
-        case onlyWhenAsked
-        /// The server would read the whole table, which can cost money.
-        case readsWholeTable
-        case tookTooLong
-        case stopped
+    /// How far a count came whose answer was not waited for.
+    struct PassedRows: Equatable {
+        let count: Int64
+        /// The count did end, and what is read after it did not.
+        let isComplete: Bool
+        let readAt: Date
     }
 
     /// Why the shown section is missing or out of date.
@@ -127,7 +126,12 @@ public final class ObjectTabState {
     /// What failed on that connection the last time.
     private var failedInTransaction: Set<Section> = []
     /// Why the rows were not counted the last time.
-    private(set) var uncounted: Uncounted?
+    private(set) var uncounted: Evidence.Reason?
+    /// Of the last count. Nil when the engine does not tell, or the count
+    /// was stopped before it passed a row.
+    private(set) var passedRows: PassedRows?
+    /// Tells the last count from an earlier one that is still being stopped.
+    @ObservationIgnored private var countNumber = 0
     /// The last count that nobody asked for found only the connection of the
     /// person's statements.
     private var hasNoOtherConnection = false
@@ -447,11 +451,20 @@ public final class ObjectTabState {
     private func readNumbers(_ access: ObjectReader.Access, isAsked: Bool) {
         numbers?.cancel()
         uncounted = nil
+        passedRows = nil
+        countNumber += 1
         stats.begin()
+        let number = countNumber
+        // It comes after the count was stopped, so it is not waited for.
+        let report: @Sendable (Int64, Bool) -> Void = { [weak self] count, isComplete in
+            Task { @MainActor [weak self] in self?.notePassed(count, isComplete: isComplete, inCount: number) }
+        }
         numbers = Task { [weak self] in
             guard let self else { return }
             let reader = self.reader, ref = self.object.ref
-            let found = await Self.outcome { try await reader.stats(ref, access, isAsked) }
+            let found = await Self.outcome {
+                try await RowCounting.$report.withValue(report) { try await reader.stats(ref, access, isAsked) }
+            }
             guard !Task.isCancelled else { return }
             switch found {
             case .success(let numbers):
@@ -470,6 +483,11 @@ public final class ObjectTabState {
                 if access == .apart { self.hasNoOtherConnection = refusal == .countsOnlyWhenAsked }
             }
         }
+    }
+
+    private func notePassed(_ count: Int64, isComplete: Bool, inCount number: Int) {
+        guard number == countNumber, count > 0 || isComplete else { return }
+        passedRows = PassedRows(count: count, isComplete: isComplete, readAt: now())
     }
 
     private func readDefinition(_ access: ObjectReader.Access) async {

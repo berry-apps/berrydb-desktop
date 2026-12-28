@@ -17,6 +17,8 @@ struct ObjectFact: Identifiable, Equatable {
     /// When the value was read.
     var readAt: Date?
     var action: Action?
+    /// What the panel of the mark says. Nil where there is no panel.
+    var evidence: Evidence?
 
     var id: Kind { kind }
 
@@ -101,11 +103,11 @@ enum ObjectText {
     /// comes.
     static func facts(
         of object: SchemaObject, on driver: DriverID, _ stats: ObjectReading<TableStats>, isRead: Bool,
-        uncounted: ObjectTabState.Uncounted? = nil
+        uncounted: Evidence.Reason? = nil, passed: ObjectTabState.PassedRows? = nil
     ) -> [ObjectFact] {
-        var facts = [rows(of: object, on: driver, stats, isRead: isRead, uncounted: uncounted)]
+        var facts = [rows(of: object, on: driver, stats, isRead: isRead, uncounted: uncounted, passed: passed)]
         guard isRead else { return facts }
-        let missing = reasonForNoNumbers(on: driver, stats, uncounted: uncounted)
+        let missing = reasonForNoNumbers(on: driver, stats, uncounted: uncounted, passed: passed)
         // libSQL never gives one. A view takes no room, and one that is
         // stored says so with its size.
         let hasSize = driver != .libsql && (object.kind == .table || (stats.value?.sizeBytes ?? 0) > 0)
@@ -126,67 +128,71 @@ enum ObjectText {
     /// What stands in place of a number that was not read. Why it is so
     /// stands with the rows.
     private static func reasonForNoNumbers(
-        on driver: DriverID, _ stats: ObjectReading<TableStats>, uncounted: ObjectTabState.Uncounted?
+        on driver: DriverID, _ stats: ObjectReading<TableStats>, uncounted: Evidence.Reason?, passed: ObjectTabState.PassedRows?
     ) -> String {
         if stats.isReading { return L("Reading…") }
+        if passed?.isComplete == true { return L("Not read") }
         if countsRows(driver), uncounted != nil || stats.failure == nil { return L("Read when the rows are counted") }
         return L("Not read")
     }
 
     private static func rows(
         of object: SchemaObject, on driver: DriverID, _ stats: ObjectReading<TableStats>, isRead: Bool,
-        uncounted: ObjectTabState.Uncounted?
+        uncounted: Evidence.Reason?, passed: ObjectTabState.PassedRows?
     ) -> ObjectFact {
-        var fact = ObjectFact(kind: .rows, label: L("Rows"))
-        guard isRead else {
-            fact.mark = .notChecked
-            fact.note = L("Not counted, because that would run the view")
-            return fact
-        }
+        guard isRead else { return rows(unknown: .runsView) }
         let isCounted = countsRows(driver)
-        if isCounted { fact.action = stats.isReading ? .stopCounting : .count }
+        let action: ObjectFact.Action? = isCounted ? (stats.isReading ? .stopCounting : .count) : nil
         guard let read = stats.value else {
             if stats.isReading {
-                fact.note = isCounted ? L("Counting…") : L("Reading…")
-                return fact
+                return ObjectFact(kind: .rows, label: L("Rows"), note: isCounted ? L("Counting…") : L("Reading…"), action: action)
             }
-            fact.mark = .notChecked
-            if let failure = stats.failure {
-                fact.note = L("Not read: \(failure.message)")
-            } else {
-                fact.note = uncounted.map { reason(for: $0) } ?? L("Not read")
+            // A count that was stopped is newer than an error before it.
+            if uncounted == nil, let failure = stats.failure { return rows(unknown: .failed(failure.message), action: action) }
+            guard let uncounted, let passed else { return rows(unknown: uncounted, action: action) }
+            if passed.isComplete {
+                let evidence = Evidence(count: .exact, source: .query, readAt: passed.readAt, rowsRead: passed.count)
+                return rows(evidence, passed.count.formatted(), L("Counted"), action: action)
             }
-            return fact
+            let evidence = Evidence(count: .atLeast, source: .query, readAt: passed.readAt, rowsRead: passed.count, reason: uncounted)
+            return rows(evidence, L("At least \(passed.count.formatted())"), EvidenceText.reason(of: evidence), action: action)
         }
         guard let count = read.estimatedRowCount else {
-            fact.mark = .notChecked
-            fact.note = object.kind == .view
-                ? L("A view holds no rows of its own") : L("The database gives no number")
-            return fact
+            return rows(unknown: reasonForNoRows(of: object, on: driver, read), action: action)
         }
-        fact.value = count.formatted()
-        fact.readAt = stats.readAt
-        if isCounted {
-            fact.mark = .measured
-            fact.note = L("Counted")
+        var evidence = read.rowEvidence
+        evidence.readAt = stats.readAt
+        let note = if evidence.source == .emptyStorage {
+            L("No data is stored")
+        } else if evidence.source == .tableCount {
+            L("A count that the table keeps")
+        } else if evidence.count == .exact {
+            L("Counted")
+        } else if let partitions = read.partitionCount {
+            L("Estimate for all partitions (\(partitions.formatted()))")
         } else {
-            fact.mark = .estimated
-            if let partitions = read.partitionCount {
-                fact.note = L("Estimate for all partitions (\(partitions.formatted()))")
-            } else {
-                fact.note = driver == .dynamodb ? L("Estimate, up to six hours old") : L("Estimate of the database")
-            }
+            driver == .dynamodb ? L("Estimate, up to six hours old") : L("Estimate of the database")
         }
-        return fact
+        return rows(evidence, count.formatted(), note, action: action)
     }
 
-    private static func reason(for uncounted: ObjectTabState.Uncounted) -> String {
-        switch uncounted {
-        case .onlyWhenAsked: L("Not counted, because your own statements would have to wait")
-        case .readsWholeTable: L("Not counted, because the server would read the whole table")
-        case .tookTooLong: L("Not counted, because it takes more than a second")
-        case .stopped: L("The count was stopped")
-        }
+    /// Why the database answered without a number of rows.
+    static func reasonForNoRows(of object: SchemaObject, on driver: DriverID, _ stats: TableStats) -> Evidence.Reason {
+        // One that takes room is stored and holds rows.
+        if object.kind == .view, (stats.sizeBytes ?? 0) == 0 { return .viewHoldsNoRows }
+        return driver == .postgres ? .noStatistics : .notGiven
+    }
+
+    private static func rows(_ evidence: Evidence, _ value: String?, _ note: String, action: ObjectFact.Action?) -> ObjectFact {
+        ObjectFact(
+            kind: .rows, label: L("Rows"), value: value, mark: evidence.mark, note: note, readAt: evidence.readAt, action: action,
+            evidence: EvidenceText.hasPanel(evidence) ? evidence : nil
+        )
+    }
+
+    private static func rows(unknown reason: Evidence.Reason?, action: ObjectFact.Action? = nil) -> ObjectFact {
+        let evidence = Evidence(count: .notCounted, reason: reason)
+        return rows(evidence, nil, EvidenceText.reason(of: evidence), action: action)
     }
 
     private static func size(on driver: DriverID, _ stats: ObjectReading<TableStats>, _ missing: String) -> ObjectFact {

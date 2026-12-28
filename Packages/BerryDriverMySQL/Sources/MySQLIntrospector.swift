@@ -199,17 +199,28 @@ public struct MySQLIntrospector: TableTriggerReading {
     /// `DATA_LENGTH + INDEX_LENGTH` is on-disk size, `ENGINE` and
     /// `TABLE_COMMENT` are exact. `ENGINES.TRANSACTIONS` is `YES` or `NO`
     /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-engines-table.html).
+    ///
+    /// The view does not say how old the estimate is: `UPDATE_TIME` is the
+    /// last change of a row. MyISAM stores the exact count. From version 8.0
+    /// MySQL itself keeps what the engine said for a day, unless it is set
+    /// otherwise or ANALYZE TABLE runs
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html,
+    /// https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-tables-table).
+    /// InnoDB writes a time into `mysql.innodb_table_stats`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/innodb-persistent-stats.html),
+    /// which is not read: an account without access to it would be refused the
+    /// whole query.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
         let schemaExpr = (ref.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
         let table = MySQLStringLiteral.render(ref.name)
         let rows = try await connection.queryAll(
             """
             SELECT T.TABLE_ROWS, T.DATA_LENGTH + T.INDEX_LENGTH, T.ENGINE, NULLIF(T.TABLE_COMMENT, ''),
-                (SELECT E.TRANSACTIONS FROM information_schema.ENGINES E WHERE E.ENGINE = T.ENGINE)
+                (SELECT E.TRANSACTIONS FROM information_schema.ENGINES E WHERE E.ENGINE = T.ENGINE), VERSION()
             FROM information_schema.TABLES T
             WHERE T.TABLE_SCHEMA = \(schemaExpr) AND T.TABLE_NAME = \(table)
             """
-        ).requiring(columns: 5)
+        ).requiring(columns: 6)
         guard let row = rows.first else {
             return TableStats(estimatedRowCount: nil, sizeBytes: nil, engine: nil, comment: nil)
         }
@@ -220,7 +231,21 @@ public struct MySQLIntrospector: TableTriggerReading {
         let supportsTransactions: Bool? = if case .text(let answer) = row[4] { answer.uppercased() == "YES" } else { nil }
         return TableStats(
             estimatedRowCount: rowCount, sizeBytes: size, engine: engine,
-            engineSupportsTransactions: supportsTransactions, comment: comment
+            engineSupportsTransactions: supportsTransactions, comment: comment,
+            rowEvidence: Self.rowEvidence(engine: engine, version: row[5].displayString)
+        )
+    }
+
+    /// ANALYZE TABLE is named for engines that it works with
+    /// (https://dev.mysql.com/doc/refman/8.4/en/analyze-table.html), and for
+    /// MyISAM only where the server keeps an earlier count.
+    static func rowEvidence(engine: String?, version: String?) -> Evidence {
+        let version = MySQLVersion(version ?? "")
+        let isKept = version.major >= 8 && !version.isMariaDB && !version.isOther
+        let isMyISAM = engine == "MyISAM"
+        return Evidence(
+            count: .estimate, source: isMyISAM ? .tableCount : .statistics(.notGiven), isKeptForADay: isKept,
+            refreshCommand: engine == "InnoDB" || (isMyISAM && isKept) ? "ANALYZE TABLE" : nil
         )
     }
 
@@ -501,7 +526,7 @@ public struct MySQLIntrospector: TableTriggerReading {
     /// Before 8.0 `CURRENT_TIMESTAMP` of a date is not marked. It stays as it
     /// is, or it would differ from the same default on a newer server.
     static func exactDefault(_ value: String?, type: String, extra: String?, version: String?) -> String? {
-        guard let value, version?.range(of: "mariadb", options: .caseInsensitive) == nil else { return nil }
+        guard let value, !MySQLVersion(version ?? "").isMariaDB else { return nil }
         let kind = type.lowercased()
         let isDate = kind.hasPrefix("datetime") || kind.hasPrefix("timestamp")
         if isDate, value.uppercased().hasPrefix("CURRENT_TIMESTAMP") { return value }

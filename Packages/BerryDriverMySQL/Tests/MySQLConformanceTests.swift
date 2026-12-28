@@ -122,6 +122,8 @@ struct MySQLConformanceTests {
         do {
             let stats = try await conn.introspector.tableStats(TableRef(name: name))
             #expect(stats.estimatedRowCount == 3)
+            #expect(stats.rowEvidence.source == .statistics(.notGiven))
+            #expect(stats.rowEvidence.refreshCommand == "ANALYZE TABLE")
             let size = try #require(stats.sizeBytes)
             #expect(size > 0)
             #expect(stats.engine == "InnoDB")
@@ -146,6 +148,8 @@ struct MySQLConformanceTests {
         try await harness.exec(conn, ["DROP TABLE \(name)"])
         #expect(stats?.engine == engine)
         #expect(stats?.engineSupportsTransactions == false)
+        let source: Evidence.Source = engine == "MyISAM" ? .tableCount : .statistics(.notGiven)
+        #expect(stats?.rowEvidence.source == source)
     }
 
     @Test func introspectsSchema() async throws {

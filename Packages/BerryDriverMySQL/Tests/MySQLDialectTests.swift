@@ -368,4 +368,22 @@ struct MySQLDialectTests {
         let backslash = try #require(dialect.listGrantsSQL(for: #"a\b"#, host: nil))
         #expect(backslash.contains("WHERE GRANTEE = _utf8mb4 X'27615c622740272527'"))
     }
+
+    /// MySQL 8.0 and later can answer with the number of the day before, and
+    /// ANALYZE TABLE helps where there is something to refresh.
+    @Test(arguments: [
+        ("InnoDB", "8.4.3", true, "ANALYZE TABLE"),
+        ("InnoDB", "5.7.44-log", false, "ANALYZE TABLE"),
+        ("InnoDB", "11.8.10-MariaDB", false, "ANALYZE TABLE"),
+        ("MyISAM", "8.4.3", true, "ANALYZE TABLE"),
+        ("MyISAM", "11.8.10-MariaDB", false, nil),
+        ("MEMORY", "8.4.3", true, nil),
+        ("InnoDB", "8.0.11-TiDB-v8.5.0", false, "ANALYZE TABLE"),
+        ("InnoDB", "8.0.30-Vitess", false, "ANALYZE TABLE"),
+    ] as [(String, String, Bool, String?)])
+    func aRowCountSaysHowItIsKnown(engine: String, version: String, isKept: Bool, command: String?) {
+        let evidence = MySQLIntrospector.rowEvidence(engine: engine, version: version)
+        let source: Evidence.Source = engine == "MyISAM" ? .tableCount : .statistics(.notGiven)
+        #expect(evidence == Evidence(count: .estimate, source: source, isKeptForADay: isKept, refreshCommand: command))
+    }
 }

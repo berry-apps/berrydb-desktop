@@ -389,9 +389,14 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
                        FROM parts p WHERE p.kind IN ('r', 'm', 'f')) e),
                 (SELECT sum(pg_total_relation_size(p.id))::bigint FROM parts p),
                 obj_description(\(qualified)::regclass, 'pg_class'),
-                (SELECT CASE WHEN bool_or(p.kind = 'p') THEN count(*) FILTER (WHERE p.kind <> 'p') END FROM parts p)
+                (SELECT CASE WHEN bool_or(p.kind = 'p') THEN count(*) FILTER (WHERE p.kind <> 'p') END FROM parts p),
+                (SELECT CASE WHEN bool_and(s.refreshed IS NOT NULL) THEN extract(epoch FROM min(s.refreshed))::bigint END
+                 FROM (SELECT greatest(pg_stat_get_last_vacuum_time(p.id), pg_stat_get_last_autovacuum_time(p.id),
+                                       pg_stat_get_last_analyze_time(p.id), pg_stat_get_last_autoanalyze_time(p.id)) AS refreshed
+                       FROM parts p WHERE p.kind = 'f' OR (p.kind IN ('r', 'm') AND pg_relation_size(p.id) > 0)) s),
+                (SELECT bool_and(p.kind <> 'f' AND pg_relation_size(p.id) = 0) FROM parts p WHERE p.kind IN ('r', 'm', 'f'))
             """
-        ).requiring(columns: 4)
+        ).requiring(columns: 6)
         guard let row = rows.first else {
             return TableStats(estimatedRowCount: nil, sizeBytes: nil, engine: nil, comment: nil)
         }
@@ -401,7 +406,30 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
         let partitions: Int64? = if case .int(let n) = row[3] { n } else { nil }
         // Without a partition no row can be stored.
         let rowCount = partitions == 0 ? 0 : counted
-        return TableStats(estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment, partitionCount: partitions)
+        if rowCount == 0, partitions == 0 || row[5] == .bool(true) {
+            return TableStats(
+                estimatedRowCount: 0, sizeBytes: size, engine: nil, comment: comment, partitionCount: partitions,
+                rowEvidence: Evidence(count: .exact, source: .emptyStorage)
+            )
+        }
+        // The server notes when VACUUM and ANALYZE ran, until its counters
+        // are reset
+        // (https://www.postgresql.org/docs/current/monitoring-stats.html).
+        // Statements such as CREATE INDEX refresh the estimate too, so it can
+        // be newer than this time. A VACUUM that reads few pages can leave the
+        // earlier one
+        // (https://github.com/postgres/postgres/blob/REL_16_STABLE/src/backend/commands/vacuum.c,
+        // `vac_estimate_reltuples`). Of several partitions the one refreshed
+        // longest ago counts. An empty one has no statistics and needs none.
+        let age: Evidence.Age = if case .int(let n) = row[4] {
+            .refreshed(Date(timeIntervalSince1970: TimeInterval(n)))
+        } else {
+            .notGiven
+        }
+        return TableStats(
+            estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment, partitionCount: partitions,
+            rowEvidence: Evidence(count: .estimate, source: .statistics(age), refreshCommand: "ANALYZE")
+        )
     }
 
     public func ddl(of object: SchemaObject) async throws -> String {

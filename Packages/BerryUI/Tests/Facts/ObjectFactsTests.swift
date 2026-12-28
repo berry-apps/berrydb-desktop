@@ -1,5 +1,6 @@
 import BerryAI
 import BerryDriverKit
+import BerryDriverTestKit
 import BerryStore
 import Foundation
 import Testing
@@ -49,6 +50,38 @@ struct ObjectFactsTests {
         let kept = text(TabFacts(tab, masked))
         #expect(kept.contains("Column status"))
         #expect(!kept.contains("'open'") && !kept.contains("One row for each"), "\(kept)")
+    }
+
+    @Test(arguments: [
+        (SchemaObjectKind.table, DriverID.postgres, "statistics are missing, and ANALYZE collects them."),
+        (.view, .postgres, "a view holds no rows of its own."), (.table, .mysql, "the database gives none."),
+    ])
+    func whyThereIsNoNumberIsGiven(kind: SchemaObjectKind, driver: DriverID, reason: String) async {
+        let stats = TableStats(estimatedRowCount: nil, sizeBytes: kind == .view ? 0 : 8_192, engine: nil, comment: nil)
+        let tab = await state(of: ObjectSamples.object("orders", kind), at: .overview, driver: driver, definition: "", stats: stats)
+        let said = text(TabFacts(tab, everything))
+        #expect(said.contains("The number of rows is not known: \(reason)"), "\(said)")
+    }
+
+    /// The page shows the same.
+    @Test(arguments: [
+        (false, "Rows: at least 41000. The count ended early, so there can be more."), (true, "Rows: 41000, counted. The size was not read."),
+    ])
+    func aCountThatWasNotWaitedForIsGiven(isComplete: Bool, words: String) async throws {
+        let server = ObjectServer()
+        server.change {
+            $0.countRefusal = .countTookTooLong
+            $0.passedRows = 41_000
+            $0.isCountComplete = isComplete
+        }
+        let tab = ObjectTabState(
+            ObjectSamples.object(), at: .overview, driver: .sqlite, database: "shop", reader: server.reader, now: { ObjectSamples.day }
+        )
+        tab.show(.overview)
+        await tab.waitUntilRead()
+        try await until { await tab.passedRows != nil }
+        let said = text(TabFacts(tab, everything))
+        #expect(said.contains(words), "\(said)")
     }
 
     @Test(arguments: [SchemaObjectKind.function, .procedure])

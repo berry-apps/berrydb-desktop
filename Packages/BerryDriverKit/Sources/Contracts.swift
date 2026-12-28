@@ -172,6 +172,21 @@ public struct CatalogReadScope: Hashable, Sendable {
     @TaskLocal public static var current: CatalogReadScope?
 }
 
+/// A connection that writes the SQL for the numbers of a table, because it
+/// depends on the version of the server. Found with
+/// `as? any TableSizeExpressing`, like `StatementBoundingConnection`.
+public protocol TableSizeExpressing: DriverConnection {
+    /// Two expressions, for the rows that the server gives without counting
+    /// and for the bytes of the table with its indexes. NULL where they are
+    /// not known.
+    /// - Parameters:
+    ///   - objectID: SQL for the id of the table. It can name a column of the
+    ///     statement around the expressions.
+    ///   - catalog: the schema of the catalog views, with its database where
+    ///     that is not the current one.
+    nonisolated func tableSizeSQL(of objectID: String, in catalog: String) -> (rows: String, bytes: String)
+}
+
 /// A connection, or an introspector reading through one, whose catalog
 /// reads can share one scope.
 public protocol CatalogReadScoping: Sendable {
