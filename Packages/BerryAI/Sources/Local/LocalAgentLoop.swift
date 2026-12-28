@@ -205,13 +205,14 @@ public final class LocalAgentLoop {
         You are the assistant in BerryDB, a database client for the Mac. The open database is \(dialect).
         Answer the last message of the user, in the language it is written in and in a few sentences.
         """
-        guard hasTools else { return role }
+        let onlyFacts = "Never invent the names of tables and columns, or data."
+        guard hasTools else { return role + "\n" + onlyFacts }
         return role + "\n" + """
         If it is a greeting or small talk, reply to it without a tool.
         If it is a general question about databases or SQL, answer it without a tool.
         Use a tool when the answer depends on the user's database or on what is open in the app. \
         Do not offer to look, and do not ask the user for a query that is open: call the tool, then answer. \
-        Never invent the names of tables and columns, or data.
+        \(onlyFacts)
         You cannot send a report about a problem of the app.
         """
     }

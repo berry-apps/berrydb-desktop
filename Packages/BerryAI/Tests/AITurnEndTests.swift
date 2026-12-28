@@ -81,11 +81,15 @@ struct AITurnEndTests {
 
     /// A turn that completes without text would otherwise end with nothing
     /// said to the user.
-    @Test func aCompletedTurnWithoutTextSaysSo() async throws {
-        let transport = OpenStreamTransport([[.complete(totalTokens: 3)]])
+    ///
+    /// Also when the model used its whole output limit on reasoning: there is
+    /// no answer then that could have been cut.
+    @Test(arguments: [false, true]) func aCompletedTurnWithoutTextSaysSo(isCut: Bool) async throws {
+        let transport = OpenStreamTransport([[.complete(totalTokens: 3, isCut: isCut)]])
         let session = makeSession(transport)
         let send = Task { await session.send("go") }
-        try #require(await eventually { session.lastError == AISession.emptyAnswerCode })
+        try #require(await eventually { session.lastError != nil && !session.isStreaming })
+        #expect(session.lastError == AISession.emptyAnswerCode)
         transport.close()
         await send.value
         #expect(!session.isStreaming)
@@ -97,7 +101,8 @@ struct AITurnEndTests {
         let transport = OpenStreamTransport([[.error(code: "empty_answer", message: "The AI model ended without an answer.")]])
         let session = makeSession(transport)
         let send = Task { await session.send("go") }
-        try #require(await eventually { session.lastError == AISession.emptyAnswerCode })
+        try #require(await eventually { session.lastError != nil })
+        #expect(session.lastError == AISession.emptyAnswerCode)
         transport.close()
         await send.value
     }
@@ -109,7 +114,8 @@ struct AITurnEndTests {
         let transport = OpenStreamTransport([[.delta("Three tab"), cut]])
         let session = makeSession(transport, store: store)
         let send = Task { await session.send("go") }
-        try #require(await eventually { session.lastError == AISession.answerCutCode })
+        try #require(await eventually { session.lastError != nil })
+        #expect(session.lastError == AISession.answerCutCode)
         transport.close()
         await send.value
         #expect(session.transcript.last?.text == "Three tab")
@@ -354,6 +360,7 @@ struct AITurnEndTests {
         try #require(await eventually { session.pendingReport != nil })
         #expect(!session.isStreaming)
         #expect(session.pendingReport?.description == draft)
+        #expect(session.lastError == nil, "the draft waits for the user, no answer is missing")
         transport.close()
         await send.value
         #expect(session.pendingReport?.description == draft)

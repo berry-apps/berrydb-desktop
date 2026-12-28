@@ -168,6 +168,7 @@ struct LocalAgentLoopTests {
         #expect(model.requests.count == 2)
         let last = try #require(model.requests.last)
         #expect(last.tools.isEmpty)
+        #expect(last.instructions.contains("Never invent"))
         #expect(last.prompt.contains("what tables?") && last.prompt.contains(#"{"ran":true}"#))
     }
 
@@ -210,5 +211,6 @@ struct LocalAgentLoopTests {
         #expect(failure == nil)
         #expect(shown.isEmpty)
         #expect(executor.calls.map(\.name) == ["get_schema"])
+        #expect(model.requests.count == 1, "a stopped turn is not asked for its answer")
     }
 }

@@ -2592,7 +2592,10 @@ public final class AISession {
         // leaving `text` empty for `removeEmptyFailedAnswer` to remove the
         // turn outright.
         transcript[assistantIndex].text += transcript[assistantIndex].work.promoteProvisionalText()
-        if completedAnswerID == assistantTurnID, lastError == nil,
+        // Without text there is nothing that was cut, and a turn that waits
+        // for the user asks with its card.
+        if completedAnswerID == assistantTurnID, activeInteraction == nil,
+           lastError == nil || lastError == Self.answerCutCode,
            transcript[assistantIndex].text.allSatisfy(\.isWhitespace) {
             lastError = Self.emptyAnswerCode
         }
