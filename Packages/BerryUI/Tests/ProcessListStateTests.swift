@@ -756,7 +756,7 @@ struct ProcessListStateTests {
             "The server did not say who blocks whom. Reload to ask again.",
             "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause.",
             "To have it reported, the owner of the server sets performance_schema=ON and performance-schema-instrument='wait/lock/metadata/sql/mdl=ON' in the server's configuration and restarts the server.",
-            "An administrator can have it reported until the server restarts, for locks taken from then on, by turning on wait/lock/metadata/sql/mdl in performance_schema.setup_instruments.",
+            "An administrator can turn on wait/lock/metadata/sql/mdl in performance_schema.setup_instruments. The server then reports it for new locks, until it restarts.",
             "No session is blocked",
             "Blocked sessions may be hidden",
             "Without %@ the server hides sessions that wait for a lock, and who blocks them.",

@@ -3049,7 +3049,7 @@
 "The server did not say who blocks whom. Reload to ask again." = "Server không cho biết phiên nào chặn phiên nào. Tải lại để hỏi lại.";
 "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause." = "Server này không cho biết phiên nào giữ bảng mà phiên khác đang chờ thay đổi hoặc đọc, nên các lượt chờ đó hiện không kèm nguyên nhân.";
 "To have it reported, the owner of the server sets performance_schema=ON and performance-schema-instrument='wait/lock/metadata/sql/mdl=ON' in the server's configuration and restarts the server." = "Để server báo việc này, người quản lý server đặt performance_schema=ON và performance-schema-instrument='wait/lock/metadata/sql/mdl=ON' trong cấu hình rồi khởi động lại server.";
-"An administrator can have it reported until the server restarts, for locks taken from then on, by turning on wait/lock/metadata/sql/mdl in performance_schema.setup_instruments." = "Quản trị viên có thể bật wait/lock/metadata/sql/mdl trong performance_schema.setup_instruments để server báo việc này với các khóa được lấy từ lúc đó, có hiệu lực đến khi server khởi động lại.";
+"An administrator can turn on wait/lock/metadata/sql/mdl in performance_schema.setup_instruments. The server then reports it for new locks, until it restarts." = "Quản trị viên có thể bật wait/lock/metadata/sql/mdl trong performance_schema.setup_instruments để server báo việc này với các khóa được lấy từ lúc đó, có hiệu lực đến khi server khởi động lại.";
 "No session is blocked" = "Không phiên nào bị chặn";
 "No other session is listed" = "Không có phiên nào khác trong danh sách";
 "Blocked sessions may be hidden" = "Có thể có phiên bị chặn mà không thấy được";

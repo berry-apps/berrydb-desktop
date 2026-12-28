@@ -83,7 +83,7 @@ enum ProcessListText {
         case .performanceSchema:
             return notice + " " + text("To have it reported, the owner of the server sets performance_schema=ON and performance-schema-instrument='wait/lock/metadata/sql/mdl=ON' in the server's configuration and restarts the server.")
         case .instrument:
-            return notice + " " + text("An administrator can have it reported until the server restarts, for locks taken from then on, by turning on wait/lock/metadata/sql/mdl in performance_schema.setup_instruments.")
+            return notice + " " + text("An administrator can turn on wait/lock/metadata/sql/mdl in performance_schema.setup_instruments. The server then reports it for new locks, until it restarts.")
         case nil:
             return notice
         }
