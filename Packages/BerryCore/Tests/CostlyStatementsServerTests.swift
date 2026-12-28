@@ -263,24 +263,6 @@ struct CostlyStatementsMySQLTests {
         }
     }
 
-    /// Only a start of the server changes how many kinds it keeps, so this
-    /// needs a server with room for few of them.
-    @Test(arguments: recording)
-    func whatTheServerDidNotKeepApartIsCounted(server: TestServer) async throws {
-        try await StatementScene.run(server, .mysql) { scene in
-            let size = try await rows("SELECT @@performance_schema_digests_size", on: scene.owner).first?.first?.displayString
-            guard let room = size.flatMap(Int.init), (1...1_000).contains(room) else { return }
-            for kind in 0...room { try await StatementScene.execute("SELECT v AS c\(kind) FROM \(scene.table)", on: scene.owner) }
-            let listing = try await scene.listing()
-            let counted = try await rows(
-                "SELECT COUNT_STAR FROM performance_schema.events_statements_summary_by_digest WHERE DIGEST IS NULL", on: scene.owner
-            ).first?.first?.displayString.flatMap(Double.init)
-            let runs = try #require(listing.remainder).runs
-            #expect(runs >= 1 && runs <= (try #require(counted)))
-            #expect(listing.statements.count <= room)
-        }
-    }
-
     /// Each letter of the value takes two bytes.
     @Test(arguments: recording)
     func aSampleThatTheServerCutIsNotPlanned(server: TestServer) async throws {

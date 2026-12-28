@@ -795,7 +795,7 @@ struct ActivityMySQLTests {
         let short = "SELECT SLEEP(60)", long = "SELECT SLEEP(60), '\(String(repeating: "é", count: 2_000))'"
         let cases = [
             ("utf8mb4", "utf8mb4_bin", 0, short), ("utf8mb4", "utf8mb4_bin", 2_000, ActivityScene.firstKilobyte(of: long) + "…"),
-            ("latin1", "latin1_bin", 2_000, "SELECT SLEEP(60), '…"),
+            ("latin1", "latin1_bin", 2_000, "SELECT SLEEP(60), '…"), ("utf8mb4", "latin1_bin", 2_000, "SELECT SLEEP(60), '…"),
         ]
         try await ActivityScene.run(server, .mysql) { scene in
             for (characterSet, collation, count, expected) in cases {
@@ -809,7 +809,7 @@ struct ActivityMySQLTests {
                     for step in steps { try await ActivityScene.execute(step, on: clients[0]) }
                     let running = Task { try await ActivityScene.execute("EXECUTE berry_held", on: clients[0]) }
                     let (shown, target) = try await scene.listing(scene.id(of: clients[0])) { $0.runsStatement && $0.query.contains("SLEEP(60)") }
-                    #expect(target.query == expected, "\(characterSet)")
+                    #expect(target.query == expected, "\(characterSet), \(collation)")
                     try await scene.cancel(target, listedIn: shown)
                     _ = await running.result
                 }
@@ -851,6 +851,9 @@ struct ActivityMySQLTests {
         let login = "berry_low_\(UUID().uuidString.prefix(8).lowercased())"
         try await ActivityScene.run(server, .mysql, as: login) { scene in
             try await scene.withClients(1) { clients in
+                // Signing in names the database.
+                let database = try #require(server.database)
+                try await ActivityScene.execute("GRANT SELECT ON `\(database)`.* TO '\(login)'@'%'", on: clients[0])
                 try await ActivityScene.execute("REVOKE SELECT ON *.* FROM '\(login)'@'%'", on: clients[0])
                 let own = try await ActivityScene.connect(scene.setup.config)
                 let statement = "SELECT SLEEP(60), '\(String(repeating: "x", count: 2_000))'"

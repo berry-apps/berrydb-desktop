@@ -43,7 +43,8 @@ extension MySQLDialect {
         /// (https://dev.mysql.com/doc/refman/8.4/en/performance-schema-processlist-table.html).
         /// It differs in three ways:
         ///
-        /// - `INFO` is not read as it is, see `statementText`.
+        /// - `INFO` is not read as it is, see `statementText`. For some
+        ///   statements this takes locks of the server, for a short time.
         /// - `STATE` is the last stage the thread entered, while the other table
         ///   has none for a session that sleeps (`thread_state_info` in
         ///   https://github.com/mysql/mysql-server/blob/8.4/sql/sql_show.cc).
@@ -55,41 +56,45 @@ extension MySQLDialect {
              FROM performance_schema.processlist s)
             """)
 
-        /// `INFO` holds the first 1,024 bytes the client sent, read as UTF-8
-        /// (`pfs_set_thread_info_vc` in
-        /// https://github.com/mysql/mysql-server/blob/8.4/storage/perfschema/pfs.cc
-        /// and `set_field_blob` in
+        /// `INFO` has the first 1,024 bytes of the statement, read as UTF-8,
+        /// and ends without a mark there or at the first byte that is none,
+        /// such as "é" in latin1. `SQL_TEXT` is converted from the character
+        /// set of the client and ends in three dots where it reached the limit
+        /// (`set_field_blob` and `format_sqltext` in
         /// https://github.com/mysql/mysql-server/blob/8.4/storage/perfschema/table_helper.cc).
-        /// It ends without a mark there, and also at the first letter with an
-        /// accent of a latin1 client. A `DELETE` without its end can pass for
-        /// a whole one.
+        /// It too ends without a mark at a byte its character set does not
+        /// have, such as one of a `_binary` literal, and no column says so.
         ///
-        /// `SQL_TEXT` is converted from the character set of the client, and
-        /// one that is cut ends in three dots (`format_sqltext` in the same
-        /// file). The innermost statement that runs is the one `INFO` has;
-        /// steps of a procedure such as IF have no text. It is NULL for a
-        /// statement prepared through the protocol, and for one prepared in
-        /// SQL it says EXECUTE, while `INFO` has the text of either
-        /// (https://bugs.mysql.com/bug.php?id=104121).
+        /// The innermost statement with a text is the one `INFO` has; steps of
+        /// a procedure such as IF have none. Before 9.7 `SQL_TEXT` is NULL for
+        /// a statement prepared through the protocol. For one prepared in SQL
+        /// it is the EXECUTE, and from 9.7 on the prepared text, read in the
+        /// character set of the client although PREPARE converted it to that
+        /// of the connection (`psi_execute_instrumentation` in
+        /// https://github.com/mysql/mysql-server/blob/9.7/sql/sql_prepare.cc).
+        /// `INFO` has the text of all these
+        /// (https://bugs.mysql.com/bug.php?id=104121). It can be whole where
+        /// the client and the connection use UTF-8. A character that was cut
+        /// is left out, so a cut text has 1,021 bytes or more; a whole one of
+        /// that size gets the mark too.
         ///
-        /// For these the character set of the client says whether `INFO` can
-        /// be whole. The server reads all variables of a session for that
-        /// (`do_materialize_session` in
+        /// For the character sets the server collects all variables of the
+        /// session under locks (`do_materialize_session` in
         /// https://github.com/mysql/mysql-server/blob/8.4/storage/perfschema/pfs_variable.cc),
-        /// so it is asked last. Of a character that is cut nothing is left, so
-        /// a cut text has 1,021 bytes or more. A whole one can get the mark
-        /// too, since the server does not keep how long it was.
+        /// so they are asked for last. `STRAIGHT_JOIN` has the thread looked
+        /// up first, whatever sizes the server assumes for these tables.
         private static let statementText = """
             COALESCE(
-                       (SELECT CASE WHEN e.SQL_TEXT NOT LIKE 'EXECUTE%' THEN e.SQL_TEXT END
+                       (SELECT CASE WHEN e.SQL_TEXT NOT LIKE 'EXECUTE%' AND e.EVENT_NAME <> 'statement/sql/execute_sql' THEN e.SQL_TEXT END
                         FROM performance_schema.threads c
                         STRAIGHT_JOIN performance_schema.events_statements_current e ON e.THREAD_ID = c.THREAD_ID
                         WHERE c.PROCESSLIST_ID = s.ID AND e.END_EVENT_ID IS NULL AND e.SQL_TEXT IS NOT NULL
                         ORDER BY e.EVENT_ID DESC LIMIT 1),
                        CASE WHEN LENGTH(INFO) < 1021
-                                 AND (SELECT v.VARIABLE_VALUE FROM performance_schema.threads c
+                                 AND (SELECT COUNT(*) FROM performance_schema.threads c
                                       STRAIGHT_JOIN performance_schema.variables_by_thread v ON v.THREAD_ID = c.THREAD_ID
-                                      WHERE c.PROCESSLIST_ID = s.ID AND v.VARIABLE_NAME = 'character_set_client') LIKE 'utf8%'
+                                      WHERE c.PROCESSLIST_ID = s.ID AND v.VARIABLE_VALUE LIKE 'utf8%'
+                                            AND v.VARIABLE_NAME IN ('character_set_client', 'character_set_connection')) = 2
                             THEN INFO ELSE CONCAT(INFO, '…') END)
             """
     }
