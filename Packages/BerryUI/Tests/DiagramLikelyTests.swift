@@ -206,8 +206,9 @@ struct DiagramLikelyTests {
 
     @Test func aStatementCountsOnceHoweverOftenItRan() async throws {
         try await withSampleDatabase { vm in
+            let objects = vm.objects
             func side(_ name: String, _ column: String) throws -> DiagramJoin.Side {
-                .init(table: try #require(vm.objects.first { $0.name == name }).ref, column: column)
+                .init(table: try #require(objects.first { $0.name == name }).ref, column: column)
             }
             let join = DiagramJoin(try side("order_items", "order_id"), try side("orders", "id"))
             let session = try #require(vm.session), store = try #require(vm.store)
