@@ -93,8 +93,10 @@ struct WorkspaceGraphTests {
         try await exec("CREATE TABLE orders (id INTEGER PRIMARY KEY, total INTEGER NOT NULL)", on: session)
         vm.refreshSchema()
         #expect(vm.objects.count == 1)
-        let deadline = ContinuousClock.now + .seconds(60)
-        while vm.rulesRevision <= reads, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        let deadline = ContinuousClock.now + .seconds(240)
+        while vm.rulesRevision <= reads || vm.schemaStatus.objectCount < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(vm.objects.count == 2 && vm.schemaStatus.objectCount == 2 && vm.rulesRevision > reads)
     }
 

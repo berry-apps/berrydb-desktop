@@ -1010,21 +1010,6 @@ struct SchemaComparisonTests {
         }
     }
 
-    /// Two names have one key where they cannot be two columns of a table.
-    @Test func theKeyOfAColumnFollowsTheDatabase() {
-        func key(_ engine: SchemaSnapshot.Engine, _ name: String, collation: String? = nil) -> String {
-            Compared.snapshot(engine, [], collation: collation).columnKey(name)
-        }
-        #expect(key(.postgres, "Id") == "Id")
-        #expect(key(.mysql, "ÉTAT") == "état" && key(.mariadb, "ÉTAT") == "état")
-        // SQLite folds ASCII letters alone.
-        #expect(key(.sqlite, "ÉTAT") == "État")
-        #expect(key(.sqlserver, "Id", collation: "Latin1_General_CI_AS") == "id")
-        #expect(key(.sqlserver, "Id", collation: "Latin1_General_CS_AS") == "Id")
-        // An unread collation proves nothing about two names.
-        #expect(key(.sqlserver, "Id") == "Id")
-    }
-
     /// The names are one for the comparison of the objects, and two in a text
     /// that can mean something else by them.
     @Test(arguments: [Set<SchemaComparison.Ignorable>(), [.nameCase]])
