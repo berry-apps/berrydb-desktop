@@ -35,6 +35,10 @@ struct StatementListView: View {
                 Divider()
                 notices
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let remainder = model.listing?.remainder {
+                    Divider()
+                    self.remainder(remainder)
+                }
                 if let statement = model.selected {
                     Divider()
                     detail(statement)
@@ -147,7 +151,8 @@ struct StatementListView: View {
                 Text(StatementListText.summary(listing)).lineLimit(1).truncationMode(.tail)
                 if model.hasMore { Button(L("Read More")) { model.readMore() }.buttonStyle(.link).disabled(model.state == .loading) }
                 Spacer()
-                Text(times(of: listing)).lineLimit(1)
+                // Where the pane is narrow, the time of the read stays.
+                Text(origin(of: listing)).lineLimit(1).truncationMode(.head).help(origin(of: listing))
             } else {
                 Spacer()
             }
@@ -158,10 +163,9 @@ struct StatementListView: View {
         .padding(10)
     }
 
-    private func times(of listing: StatementListing) -> String {
-        let readAt = L("Read at \(ProcessListText.time(listing.readAt))")
-        guard let since = listing.since else { return readAt }
-        return StatementListText.since(since) + " · " + readAt
+    private func origin(of listing: StatementListing) -> String {
+        [source, listing.since.map(StatementListText.since), L("Read at \(ProcessListText.time(listing.readAt))")]
+            .compactMap(\.self).joined(separator: " · ")
     }
 
     // MARK: The list
@@ -255,6 +259,20 @@ struct StatementListView: View {
             if let statement = model.shown.first(where: { ids.contains($0.id) }) { onOpen(statement.text) }
         }
         .opacity(model.state == .loaded ? 1 : 0.6)
+    }
+
+    /// Below the table and not in it, since a row there can be selected, opened
+    /// and planned.
+    private func remainder(_ remainder: StatementRemainder) -> some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+            Text(StatementListText.remainder(remainder)).font(.callout)
+            Text(StatementListText.remainderReason()).font(.caption).foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     /// The highest first, as the list opens.

@@ -25,6 +25,16 @@ public struct CostlyStatement: Sendable, Equatable, Identifiable {
     public let isSystem: Bool
 }
 
+/// The statements that the server counted only together, for want of room to
+/// keep them apart. They have no text, so there is nothing to open, to plan or
+/// to copy.
+public struct StatementRemainder: Sendable, Equatable {
+    public let runs: Double
+    /// In seconds.
+    public let total: Double
+    public let rows: Double?
+}
+
 /// One reading of the server's record.
 public struct StatementListing: Sendable, Equatable {
     public let statements: [CostlyStatement]
@@ -42,6 +52,8 @@ public struct StatementListing: Sendable, Equatable {
     public let login: String?
     public let request: StatementRequest
     public let readAt: Date
+    /// Nil where the server kept all statements apart.
+    public var remainder: StatementRemainder?
 }
 
 public enum StatementReading: Sendable, Equatable {
@@ -158,7 +170,7 @@ public struct CostlyStatementReader: Sendable {
                         available: records.first?.number("entries").flatMap { Int(wholePartOf: $0) } ?? 0,
                         since: records.first?.number("since").map { Date(timeIntervalSince1970: $0) },
                         isPaused: state == .paused, isFull: isFull, missingPrivilege: privilege, login: login, request: request,
-                        readAt: Date()
+                        readAt: Date(), remainder: records.first.flatMap(remainder)
                     ))
                 } catch DriverError.queryFailed(let message, let code?, let fields) where statistics.unknown.contains(code) {
                     unknown = DriverError.queryFailed(message: message, code: code, fields: fields)
@@ -181,6 +193,11 @@ public struct CostlyStatementReader: Sendable {
             if one.cost == other.cost { return one.place < other.place }
             return request.isAscending ? one.cost < other.cost : one.cost > other.cost
         }.map(\.record)
+    }
+
+    private static func remainder(_ row: ActivityRecord) -> StatementRemainder? {
+        guard let runs = row.number("rest_runs"), runs > 0 else { return nil }
+        return StatementRemainder(runs: runs, total: row.number("rest_seconds") ?? 0, rows: row.number("rest_rows"))
     }
 
     private static func statement(_ row: ActivityRecord, at place: Int, driver: DriverID) -> CostlyStatement? {
