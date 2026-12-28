@@ -240,7 +240,7 @@ public struct MySQLIntrospector: TableTriggerReading {
     /// (https://dev.mysql.com/doc/refman/8.4/en/analyze-table.html), and for
     /// MyISAM only where the server keeps an earlier count.
     static func rowEvidence(engine: String?, version: String?) -> Evidence {
-        let version = MySQLVersion(version ?? "")
+        let version = MySQLVersion(version)
         let isKept = version.major >= 8 && !version.isMariaDB && !version.isOther
         let isMyISAM = engine == "MyISAM"
         return Evidence(
@@ -526,7 +526,7 @@ public struct MySQLIntrospector: TableTriggerReading {
     /// Before 8.0 `CURRENT_TIMESTAMP` of a date is not marked. It stays as it
     /// is, or it would differ from the same default on a newer server.
     static func exactDefault(_ value: String?, type: String, extra: String?, version: String?) -> String? {
-        guard let value, !MySQLVersion(version ?? "").isMariaDB else { return nil }
+        guard let value, !MySQLVersion(version).isMariaDB else { return nil }
         let kind = type.lowercased()
         let isDate = kind.hasPrefix("datetime") || kind.hasPrefix("timestamp")
         if isDate, value.uppercased().hasPrefix("CURRENT_TIMESTAMP") { return value }

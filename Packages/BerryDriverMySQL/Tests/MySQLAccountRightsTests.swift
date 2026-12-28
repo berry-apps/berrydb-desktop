@@ -54,11 +54,11 @@ struct MySQLAccountRightsTests {
     }
 
     @Test(arguments: [
-        ("10.3.8-MariaDB", true), ("10.2.6-MariaDB-log", true), ("10.1.48-MariaDB", false), ("5.5.68-MariaDB", false),
+        ("10.3.8-MariaDB", true), ("10.2.6-MariaDB-log", true), ("10.3.8-mariadb", true), ("10.1.48-MariaDB", false), ("5.5.68-MariaDB", false),
         ("5.7.44", false), ("8.0.11", false), ("", false),
     ])
     func onlyMariaDBHasHadChecksWithoutAView(version: String, expected: Bool) {
-        #expect(MySQLIntrospector.hasChecksWithoutAView(version: version) == expected)
+        #expect(MySQLVersion(version).hasChecksWithoutAView == expected)
     }
 
     @Test func aRightToEverythingWithExceptionsProvesNothing() {

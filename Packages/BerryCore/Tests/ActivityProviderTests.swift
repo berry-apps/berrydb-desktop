@@ -117,12 +117,12 @@ struct ActivityProviderTests {
     }
 
     /// The releases before leave sessions out of the newer table, see
-    /// `MySQLDialect.listsEverySession(version:)`.
+    /// `MySQLVersion.listsEverySession`.
     @Test(arguments: [
         ("8.4.13", true, true), ("8.4.13-log", true, true), ("8.4.13-13.1", true, true), ("9.2.0", true, true), ("9.7.4", true, true),
         ("26.10.0", true, true), ("8.4.12", true, false), ("8.4.0", true, false), ("8.0.46", true, false), ("8.0.22", true, false),
         ("9.0.1", true, false), ("9.1.2", true, false), ("5.7.44-log", true, false), ("11.8.10-MariaDB-ubu2404", true, false),
-        ("5.5.5-10.11.6-MariaDB", true, false), ("unknown", true, false), ("", true, false),
+        ("5.5.5-10.11.6-MariaDB", true, false), ("11.8.10-mariadb", true, false), ("unknown", true, false), ("", true, false),
         // The performance schema is off or too small.
         ("8.4.13", false, false),
     ])

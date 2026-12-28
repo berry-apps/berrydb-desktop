@@ -42,7 +42,7 @@ extension MySQLDialect: AccountReading {
         let row = try await rows(sql, server).first
         let reader = Self.account(row?.text("reader") ?? "")
         let missing = row?.text("grantees") == "1" ? Self.grantTables : nil
-        if row?.text("version")?.contains("MariaDB") == true {
+        if MySQLVersion(row?.text("version")).isMariaDB {
             // Granted to PUBLIC, a privilege holds for every account
             // (https://mariadb.com/kb/en/grant/#to-public).
             return AccessScope(reader: reader, missingPrivilege: missing, everyone: [Self.mariaDBPublic], product: .mariadb)
