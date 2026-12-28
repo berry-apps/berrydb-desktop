@@ -125,6 +125,32 @@ D="$(make_repo edited 'd["object"]["dependencies"][1]["state"] = {"name": "edite
 run_check "$D"
 expect_refused "fails for a package under edit" "package 'swift-nio' is in the state 'edited'"
 
+# --- Path dependencies: only the repository that holds the script. SwiftPM
+# records one as {"name": "fileSystem", "path": …}
+# (Sources/Workspace/Workspace+State.swift at swift-6.1.2-RELEASE).
+on_disk() { # on_disk <repository> <directory the swift-nio dependency is read from>
+  python3 -I -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["object"]["dependencies"][1]["state"] = {"name": "fileSystem", "path": sys.argv[2]}; json.dump(d, open(p, "w"))' \
+    "$1/.build/workspace-state.json" "$2"
+}
+D="$(make_repo path-self)"
+on_disk "$D" "$D"
+run_check "$D"
+expect_ok "accepts the repository itself as a path dependency"
+ln -s "$D" "$TMP/link-to-self"
+on_disk "$D" "$TMP/link-to-self"
+run_check "$D"
+expect_ok "accepts a symlink to the repository"
+run_check "$TMP/link-to-self"
+expect_ok "accepts the repository when the script runs through that symlink"
+
+mkdir -p "$TMP/elsewhere" "$D/inside"
+ln -s "$TMP/elsewhere" "$D/link-out"
+for directory in "$TMP/elsewhere" "$D/link-out" "$D/inside" "$TMP" "$TMP/absent" "."; do
+  on_disk "$D" "$directory"
+  run_check "$D"
+  expect_refused "refuses the path dependency ${directory#"$TMP/"}" "package 'swift-nio' is read from the directory $directory, which is not this repository"
+done
+
 D="$(make_repo no-manifest)"
 rm "$D/.build/checkouts/swift-nio/Package.swift"
 run_check "$D"
