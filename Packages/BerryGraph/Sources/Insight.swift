@@ -115,9 +115,11 @@ public enum InsightEngine {
         return IndexAdvisor.unindexedForeignKeys(rules)
     }
 
-    public static func analyze(_ graph: SchemaGraph, dialect: DriverID) -> [Insight] {
+    /// `dialect` chooses the rules and `sql` writes the suggested statements;
+    /// without `sql` there are none.
+    public static func analyze(_ graph: SchemaGraph, dialect: DriverID, sql: (any SQLDialect)? = nil) -> [Insight] {
         DatabasePersona.persona(for: dialect).analyzers
-            .flatMap { $0.analyze(graph, dialect: dialect) }
+            .flatMap { $0.analyze(graph, dialect: sql) }
             .sorted { $0.severity != $1.severity ? $0.severity > $1.severity : $0.id < $1.id }
     }
 }

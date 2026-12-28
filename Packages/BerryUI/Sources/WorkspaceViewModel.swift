@@ -3311,7 +3311,7 @@ public final class WorkspaceViewModel {
         guard intelligenceEntitled, let session else { return InsightsReport(insights: [], workloadSkipped: nil) }
         var result: [Insight] = []
         if let profileID = schemaProfileID, let store, let graph = await latestGraph() {
-            let dialect = session.config.driver
+            let dialect = session.config.driver, sql = session.dialect
             result += await Task.detached(priority: .userInitiated) {
                 let reader = GraphReader(store: store)
                 let marks = ((try? reader.changeMarks(profileID: profileID)) ?? []).dropFirst().prefix(Self.conventionHistoryLimit)
@@ -3320,7 +3320,7 @@ public final class WorkspaceViewModel {
                     judge: ConventionMemory.hasIndexNamingConvention
                 )
                 let rules = (try? reader.rules(profileID: profileID)) ?? []
-                return InsightEngine.analyze(graph, dialect: dialect) + InsightEngine.analyze(rules: rules, dialect: dialect)
+                return InsightEngine.analyze(graph, dialect: dialect, sql: sql) + InsightEngine.analyze(rules: rules, dialect: dialect)
                     + ConventionMemory.namingMismatches(graph, historyHeldConvention: history)
             }.value
         }

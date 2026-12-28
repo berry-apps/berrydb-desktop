@@ -1,4 +1,7 @@
+import BerryCore
 import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
 import Foundation
 import Testing
 
@@ -176,6 +179,8 @@ struct SchemaAnalyzerTests {
 
 @Suite("Index Advisor")
 struct IndexAdvisorTests {
+    private let postgres: any SQLDialect = PostgresDriver.dialect
+
     private func index(_ name: String, table: String, unused: Bool, unique: Bool) -> (GraphNode, GraphEdge) {
         let node = GraphNode(id: "idx:\(name)", kind: .index, name: name,
                              attrs: ["unique": String(unique), "unused": String(unused), "idx_scan": unused ? "0" : "9"])
@@ -190,20 +195,66 @@ struct IndexAdvisorTests {
         return g
     }
 
-    @Test func flagsUnusedNonUniqueIndexWithDialectAwareDropSQL() {
+    /// The findings about `name`, an index of the table `Orders` over
+    /// `columns` that was never scanned, where the table has a foreign key
+    /// over each of `keys`.
+    private func unused(
+        _ columns: [String], keys: [[String]] = [], name: String = "Orders_idx", schema: String = "Sales",
+        dialect: (any SQLDialect)?
+    ) -> [Insight] {
+        let table = GraphNode(id: "tbl:Orders", kind: .table, name: "Orders", database: schema)
+        let index = GraphNode(
+            id: "idx:Orders_idx", kind: .index, name: name, database: schema,
+            attrs: ["unique": "false", "unused": "true", "columns": columns.joined(separator: ",")]
+        )
+        var g = base(table, (index, GraphEdge(src: table.id, dst: index.id, kind: .hasIndex)))
+        for key in keys {
+            g.addEdge(GraphEdge(
+                src: table.id, dst: "tbl:parent", kind: .references, pairs: key.map { ColumnPair(column: $0, referencedColumn: "id") }
+            ))
+        }
+        return IndexAdvisor.analyze(g, dialect: dialect)
+    }
+
+    @Test func anUnusedIndexIsDroppedByItsQualifiedName() throws {
+        let insight = try #require(unused(["note"], dialect: postgres).first)
+        #expect(insight.id == "index.unused.Sales.Orders_idx" && insight.severity == .warning)
+        #expect(insight.suggestedSQL == #"DROP INDEX "Sales"."Orders_idx";"#)
+        #expect(insight.detail.contains("BerryDB does not know since when"))
+    }
+
+    @Test func theSuggestedStatementIsAboutThatIndexAlone() throws {
+        let insight = try #require(unused(["note"], name: #"a"b.c;d"#, schema: #"x";y.z"#, dialect: postgres).first)
+        let sql = try #require(insight.suggestedSQL)
+        #expect(sql == #"DROP INDEX "x"";y.z"."a""b.c;d";"#)
+        #expect(DangerGuard.classify(sql, driver: .postgres).map(\.effect) == [.schemaDrop(.drop)])
+    }
+
+    /// A dialect that cannot name the index by its schema alone writes none.
+    @Test func anUnusedIndexWithoutAStatementIsStillReported() {
+        #expect(unused(["note"], dialect: MySQLDriver.dialect).map(\.suggestedSQL) == [nil])
+        #expect(unused(["note"], dialect: nil).map(\.suggestedSQL) == [nil])
         let g = base(GraphNode(id: "tbl:t", kind: .table, name: "t"),
                      index("dead_idx", table: "t", unused: true, unique: false))
-        let pg = IndexAdvisor.analyze(g, dialect: .postgres).first { $0.id == "index.unused.dead_idx" }
-        #expect(pg?.severity == .warning)
-        #expect(pg?.suggestedSQL == "DROP INDEX dead_idx;")
-        let mysql = IndexAdvisor.analyze(g, dialect: .mysql).first { $0.id == "index.unused.dead_idx" }
-        #expect(mysql?.suggestedSQL == "DROP INDEX dead_idx ON t;")
+        let bare = IndexAdvisor.analyze(g, dialect: postgres)
+        #expect(bare.map(\.id) == ["index.unused.dead_idx"] && bare.map(\.suggestedSQL) == [nil])
+    }
+
+    @Test func anIndexThatServesAForeignKeyIsNotUnused() {
+        #expect(unused(["customer_id"], keys: [["customer_id"]], dialect: postgres).isEmpty)
+        #expect(unused(["b", "a", "note"], keys: [["note"], ["a", "b"]], dialect: postgres).isEmpty)
+        #expect(unused(["a,b"], keys: [["a,b"]], dialect: postgres).isEmpty)
+        // The key is not at the start, or the index has only a part of it.
+        #expect(unused(["note", "customer_id"], keys: [["customer_id"]], dialect: postgres).count == 1)
+        #expect(unused(["a"], keys: [["a", "b"]], dialect: postgres).count == 1)
+        // A key whose columns are not known says nothing about the index.
+        #expect(unused(["note"], keys: [[]], dialect: postgres).count == 1)
     }
 
     @Test func skipsUnusedUniqueIndex() {
         let g = base(GraphNode(id: "tbl:t", kind: .table, name: "t"),
                      index("t_pkey", table: "t", unused: true, unique: true))
-        #expect(IndexAdvisor.analyze(g, dialect: .postgres).isEmpty)
+        #expect(IndexAdvisor.analyze(g, dialect: postgres).isEmpty)
     }
 
     @Test func flagsSequentialScanHeavyTable() {
@@ -212,7 +263,7 @@ struct IndexAdvisorTests {
                             attrs: ["seq_scan": "200", "idx_scan": "1", "rows": "5000"]))
         g.addNode(GraphNode(id: "tbl:small", kind: .table, name: "small",
                             attrs: ["seq_scan": "5", "idx_scan": "0", "rows": "10"]))
-        let flagged = Set(IndexAdvisor.analyze(g, dialect: .postgres).map(\.id))
+        let flagged = Set(IndexAdvisor.analyze(g, dialect: postgres).map(\.id))
         #expect(flagged.contains("index.seq_scan.big"))
         #expect(!flagged.contains("index.seq_scan.small"))
     }

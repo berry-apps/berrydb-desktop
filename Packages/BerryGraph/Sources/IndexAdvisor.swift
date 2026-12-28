@@ -1,9 +1,9 @@
 import BerryDriverKit
 import Foundation
 
-/// Index analysis over the DSG + harvested stats
-/// unused non-unique indexes (safe to drop) and tables scanned
-/// sequentially far more than by index. Pure — reads only the graph + stats.
+/// Index analysis over the DSG + harvested stats: non-unique indexes the
+/// server counted no scan of, and tables scanned sequentially far more than by
+/// index. Pure — reads only the graph + stats.
 public enum IndexAdvisor {
     /// A table needs at least this many sequential scans over this many rows
     /// before "frequent seq scan" is worth flagging (heuristic — the real fix
@@ -11,30 +11,52 @@ public enum IndexAdvisor {
     static let minSeqScans = 100
     static let minRows = 1000
 
-    public static func analyze(_ graph: SchemaGraph, dialect: DriverID) -> [Insight] {
+    /// `dialect` writes the suggested statements; without one there are none.
+    public static func analyze(_ graph: SchemaGraph, dialect: (any SQLDialect)?) -> [Insight] {
         unusedIndexes(graph, dialect: dialect) + sequentialScanHeavy(graph)
     }
 
     // MARK: - Rules
 
-    private static func unusedIndexes(_ graph: SchemaGraph, dialect: DriverID) -> [Insight] {
+    /// An index that begins with the columns of a foreign key is left out: the
+    /// server may need it to find the rows of the key when a row of the parent
+    /// is deleted or its key changes, which may just not have happened yet.
+    /// The graph does not tell the method, the condition, the expressions or
+    /// the INCLUDE columns of an index, so some that cannot serve the key are
+    /// left out too.
+    private static func unusedIndexes(_ graph: SchemaGraph, dialect: (any SQLDialect)?) -> [Insight] {
         graph.nodes.values
             .filter { $0.kind == .index && $0.attrs["unused"] == "true" && $0.attrs["unique"] != "true" }
             .sorted { $0.name < $1.name }
-            .map { index in
-                let name = graph.neighbors(of: index.id, direction: .incoming, kinds: [.hasIndex])
-                    .compactMap { graph.nodes[$0]?.name }.first
+            .compactMap { index -> Insight? in
+                let table = graph.neighbors(of: index.id, direction: .incoming, kinds: [.hasIndex])
+                    .compactMap { graph.nodes[$0] }.first
+                guard !servesForeignKey(index, of: table, in: graph) else { return nil }
+                let place = table.map { " on \($0.name)" } ?? ""
                 return Insight(
                     rule: "index.unused", about: index.name, in: index.database,
                     severity: .warning, category: .index,
                     title: "Unused index \(index.name)",
-                    detail: "\(index.name)\(name.map { " on \($0)" } ?? "") has 0 scans since stats were "
-                        + "last reset; it only adds write overhead. Confirm it isn't reserved for a rare "
-                        + "job before dropping.",
-                    targetNode: index.id, targetName: name, targetIndex: index.name,
-                    suggestedSQL: dropIndexSQL(index.name, table: name, dialect: dialect)
+                    detail: "\(index.name)\(place) has 0 scans in the counters of the server. BerryDB does not "
+                        + "know since when they count, so confirm that no rare job needs the index before "
+                        + "dropping it. An index that nothing uses only adds write overhead.",
+                    targetNode: index.id, targetName: table?.name, targetIndex: index.name,
+                    suggestedSQL: dialect?.dropObjectSQL(kind: .index, ref: TableRef(database: index.database, name: index.name))
                 )
             }
+    }
+
+    private static func servesForeignKey(_ index: GraphNode, of table: GraphNode?, in graph: SchemaGraph) -> Bool {
+        guard let table, let columns = index.attrs["columns"]?.components(separatedBy: ",") else { return false }
+        return graph.edges(of: table.id, direction: .outgoing, kinds: [.references]).contains { key in
+            // Split as those of the index are, so a name with a comma matches.
+            !key.pairs.isEmpty && begins(columns, with: key.pairs.flatMap { $0.column.components(separatedBy: ",") })
+        }
+    }
+
+    /// Whether the first columns of an index are `columns`, in any order.
+    private static func begins(_ index: [String], with columns: [String]) -> Bool {
+        Set(index.prefix(columns.count)) == Set(columns)
     }
 
     /// Foreign keys the server has to scan the whole table for: it looks up
@@ -73,7 +95,7 @@ public enum IndexAdvisor {
             index.filter == nil && index.unknown == nil && index.isValid != false
                 && index.method.map { methods.contains($0.uppercased()) } ?? true
         }.map { index in index.parts.map { $0.isExpression == true ? "" : $0.text } }
-        return (keys + indexes).contains { Set($0.prefix(columns.count)) == Set(columns) }
+        return (keys + indexes).contains { begins($0, with: columns) }
     }
 
     private static func sequentialScanHeavy(_ graph: SchemaGraph) -> [Insight] {
@@ -94,15 +116,5 @@ public enum IndexAdvisor {
                     targetNode: table.id, targetName: table.name
                 )
             }
-    }
-
-    // MARK: - Helpers
-
-    private static func dropIndexSQL(_ index: String, table: String?, dialect: DriverID) -> String? {
-        switch dialect {
-        case .postgres, .sqlite, .libsql: "DROP INDEX \(index);"
-        case .mysql, .sqlserver: table.map { "DROP INDEX \(index) ON \($0);" }
-        case .redis, .dynamodb, .mongodb, .qdrant, .elasticsearch: nil
-        }
     }
 }
