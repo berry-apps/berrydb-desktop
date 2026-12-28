@@ -1,6 +1,7 @@
 import BerryCore
 import BerryDiagram
 import BerryDriverKit
+import BerryGraph
 import Foundation
 
 extension WorkspaceViewModel {
@@ -150,13 +151,7 @@ extension WorkspaceViewModel {
     }
 
     func tableNames(of session: Session) -> TableNames {
-        let defaultSchema: String? = switch session.config.driver {
-        case .postgres: "public"
-        case .sqlserver: "dbo"
-        case .mysql: listedDatabase ?? session.config.database
-        default: nil
-        }
-        return TableNames(objects, defaultSchema: defaultSchema)
+        TableNames(objects, driver: session.config.driver, database: listedDatabase ?? session.config.database)
     }
 
     /// The database that holds a table. On MySQL and MariaDB it is what the

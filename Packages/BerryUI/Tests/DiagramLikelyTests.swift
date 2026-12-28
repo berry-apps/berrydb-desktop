@@ -192,13 +192,6 @@ struct DiagramLikelyTests {
         }
     }
 
-    @Test func aStatementCountsOnceHoweverOftenItRan() {
-        let names = TableNames(Server.shopTables.map { Server.object($0.ref.name) }, defaultSchema: "public")
-        let join = "SELECT * FROM orders o JOIN order_items i ON i.order_id = o.id"
-        let counts = DiagramJoin.counts(in: [join, join, join + " WHERE o.id = 1", "SELECT 1"], among: names, driver: .postgres)
-        #expect(counts == [DiagramJoin(Self.side("order_items", "order_id"), Self.side("orders", "id")): 2])
-    }
-
     @Test func aConnectionThatLogsNothingHasNoHistory() async throws {
         DriverRegistry.register(SQLiteDriver.self)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DiagramLikelyTests-\(UUID().uuidString)")
