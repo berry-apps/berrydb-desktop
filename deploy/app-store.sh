@@ -79,6 +79,9 @@ export BERRYDB_APP_STORE=1
 # Its own scratch path: switching the variant inside an existing .build left
 # BerryApp linked against Sparkle.framework (scripts/make_app.sh).
 export BERRYDB_BUILD_DIR=.build-app-store
+# The build below is this repository's BerryApp. The pin and notice checks and
+# make_app.sh read these variables, so they would otherwise look elsewhere.
+unset BERRYDB_PACKAGE_PATH BERRYDB_APP_PRODUCT
 APP="dist/BerryDB.app"
 PKG="dist/BerryDB-${VERSION}.pkg"
 SYMBOLS="dist/BerryDB-${VERSION}-${BUILD}-app-store.dSYM"

@@ -244,13 +244,13 @@ check("ci.yml runs the signing tests after swift build, in the same job",
 
 # Every script test of the release path runs in CI, and a change to the script
 # or its test starts CI.
-%w[scripts/build-delta.sh scripts/test-build-delta.sh deploy/release-values.txt scripts/release-values.sh scripts/test-release-values.sh].each do |path|
+%w[scripts/build-products.sh scripts/test-build-products.sh scripts/build-delta.sh scripts/test-build-delta.sh deploy/release-values.txt scripts/release-values.sh scripts/test-release-values.sh].each do |path|
   %w[push pull_request].each do |event|
     filter = ci_triggers.fetch(event).fetch("paths")
     check("ci.yml #{event} paths include #{path}", filter.include?(path), filter.inspect)
   end
 end
-%w[scripts/test-build-delta.sh scripts/test-release-values.sh deploy/test-release.sh].each do |path|
+%w[scripts/test-build-products.sh scripts/test-build-delta.sh scripts/test-release-values.sh deploy/test-release.sh].each do |path|
   check("ci.yml runs #{path}", ci_steps.any? { |s| s["run"].to_s.lines.map(&:strip).include?(path) }, "")
 end
 
@@ -325,7 +325,7 @@ check("ci.yml compares the generator's records with the same packages",
 ["deploy/release.sh", "deploy/app-store.sh"].each do |path|
   lines = File.readlines(File.join(root, path)).map(&:strip)
   notices = lines.index { |l| l.start_with?("python3 -I scripts/third-party/generate-notices.py --check") }
-  built = lines.index { |l| l.start_with?("swift build") }
+  built = lines.index { |l| l.start_with?("swift build", "scripts/build-products.sh ") }
   check("#{path} checks the notices before it builds, and so before it signs", notices && built && notices < built, [notices, built].inspect)
 end
 sources = YAML.load_file(File.join(root, ".github/workflows/dependency-sources.yml"))
@@ -354,10 +354,11 @@ check("the sandboxed ssh check holds no secret and no environment",
 # compare them with the signed app before Apple gets it, and both workflows
 # keep them: release.yml before it publishes, app-store.yml also after a
 # failed upload, which may have arrived.
-{ "deploy/release.sh" => "notarize ", "deploy/app-store.sh" => "productbuild " }.each do |path, handed_over|
+{ "deploy/release.sh" => ["scripts/build-products.sh release", "notarize "],
+  "deploy/app-store.sh" => ["swift build -c release", "productbuild "] }.each do |path, (build_command, handed_over)|
   lines = File.readlines(File.join(root, path)).map(&:strip).reject { |l| l.empty? || l.start_with?("#", "echo ") }
   at = ->(start) { lines.index { |l| l.start_with?(start) } }
-  places = [at.("swift build -c release"), at.("make_symbols "), at.("verify_profile "), at.("keep_symbols "), at.(handed_over)]
+  places = [at.(build_command), at.("make_symbols "), at.("verify_profile "), at.("keep_symbols "), at.(handed_over)]
   check("#{path} collects the debug symbols right after the build and compares them with the signed app",
         places.none?(&:nil?) && places[1] == places[0] + 1 && places[3] == places[2] + 1 && places[3] < places[4], places.inspect)
 end

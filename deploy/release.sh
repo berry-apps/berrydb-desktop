@@ -33,11 +33,24 @@ numeric='^[0-9]+(\.[0-9]+){0,2}$'
 [[ "$BUILD" =~ $numeric ]] || { echo "✗ The build number '$BUILD' must be one to three numbers separated by periods" >&2; exit 1; }
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-}"
 APPLE_TEAM_ID="${APPLE_TEAM_ID:-}"
+# The root package, its SwiftPM scratch path and the app's executable product
+# (scripts/build-products.sh reads the same variables).
+PACKAGE_PATH="${BERRYDB_PACKAGE_PATH:-.}"
+case "$PACKAGE_PATH" in
+  .|./) DEFAULT_BUILD_DIR=.build ;;
+  *) DEFAULT_BUILD_DIR="$PACKAGE_PATH/.build" ;;
+esac
+BUILD_DIR="${BERRYDB_BUILD_DIR:-$DEFAULT_BUILD_DIR}"
+case "$BUILD_DIR" in
+  /*) ABSOLUTE_BUILD_DIR="$BUILD_DIR" ;;
+  *) ABSOLUTE_BUILD_DIR="$ROOT/$BUILD_DIR" ;;
+esac
+APP_PRODUCT="${BERRYDB_APP_PRODUCT:-BerryApp}"
 APP="dist/BerryDB.app"
 ZIP="dist/BerryDB-${VERSION}.zip"
 SYMBOLS="dist/BerryDB-${VERSION}-${BUILD}-direct.dSYM"
 # Sparkle's sign_update — from a Sparkle checkout / release. Override if needed.
-SPARKLE_BIN="${SPARKLE_BIN:-}"
+export SPARKLE_BIN="${SPARKLE_BIN:-$BUILD_DIR/artifacts/sparkle/Sparkle/bin/sign_update}"
 
 need() { [ -n "${!1:-}" ] || { echo "✗ Missing required env: $1 (set it in .env)" >&2; exit 1; }; }
 need SIGNING_IDENTITY
@@ -72,7 +85,7 @@ export BERRYDB_NATIVE_LIBS
 
 # berrydb-mcp reports the version embedded in its own Info.plist, so the
 # stamped copy must exist before the helper is linked (Package.swift).
-BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUILD" "$ROOT/.build/helper-info")"
+BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUILD" "$ABSOLUTE_BUILD_DIR/helper-info")"
 export BERRYDB_HELPER_INFO_PLIST
 
 echo "▸ Checking the third-party notices…"
@@ -86,10 +99,10 @@ echo "▸ Checking the package pins…"
 bash scripts/check-resolved-pins.sh
 
 echo "▸ Building release binary…"
-swift build -c release
+scripts/build-products.sh release
 
 echo "▸ Collecting the debug symbols…"
-make_symbols .build/release/BerryApp "$SYMBOLS"
+make_symbols "$BUILD_DIR/release/$APP_PRODUCT" "$SYMBOLS"
 
 echo "▸ Packaging ${APP} (v${VERSION})…"
 BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" \
@@ -100,7 +113,9 @@ BERRYDB_VERSION="$VERSION" BERRYDB_BUILD="$BUILD" \
 verify_helper_version "$APP" "$VERSION"
 
 # Embed Sparkle; deploy/sign.sh signs it with the rest of the bundle.
-FW="$(swift build -c release --show-bin-path)/Sparkle.framework"
+BIN_PATH_ARGS=(--package-path "$PACKAGE_PATH")
+[ -z "${BERRYDB_BUILD_DIR:-}" ] || BIN_PATH_ARGS+=(--scratch-path "$ABSOLUTE_BUILD_DIR")
+FW="$(swift build -c release "${BIN_PATH_ARGS[@]}" --show-bin-path)/Sparkle.framework"
 if [ -d "$FW" ]; then
   echo "▸ Embedding Sparkle.framework…"
   mkdir -p "$APP/Contents/Frameworks"

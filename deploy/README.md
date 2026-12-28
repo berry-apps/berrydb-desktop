@@ -234,6 +234,23 @@ A failure of the live check comes after the DMG and the feed are live and after 
 
   If the old key is lost, step 2 cannot sign the feed. Copies that require a signed feed then take the update from the old address only after 20 days of failed checks, through the same Developer ID fallback.
 
+### Build variables
+
+The packaging scripts read these variables. Run the scripts from the root of the
+repository.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BERRYDB_PACKAGE_PATH` | `.` | Root package that is built and whose `Package.resolved` is checked |
+| `BERRYDB_BUILD_DIR` | `.build` in that package | SwiftPM scratch path |
+| `BERRYDB_APP_PRODUCT` | `BerryApp` | The app's executable product |
+| `BERRYDB_FORCE_RESOLVED` | unset | `1` builds with `--force-resolved-versions`, which needs Swift 6.2 or later |
+
+`scripts/build-products.sh <debug|release>` builds the app product and the two
+helpers, and `scripts/make_app.sh` packages them. `deploy/app-store.sh` ignores
+`BERRYDB_PACKAGE_PATH` and `BERRYDB_APP_PRODUCT` and sets its own build
+directory.
+
 ## 4. Pre-Release Security Checklist
 
 - [ ] **Service address and license key**: `BERRYDB_BACKEND_URL` (https) and `BERRYDB_LICENSE_PUBLIC_KEY` must both be in the app's Info.plist. A release build reads them only there; without either, cloud AI and signing in are off (`BerryService`).

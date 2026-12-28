@@ -27,10 +27,7 @@ else
     echo "==> Building release + packaging"
     # Only the versions Package.resolved pins (see check-resolved-pins.sh).
     bash "$(dirname "$0")/check-resolved-pins.sh"
-    swift build -c "$CONFIG" --product BerryApp
-    # make_app.sh requires the helpers; --product above builds only the app.
-    swift build -c "$CONFIG" --product berrydb-mcp
-    swift build -c "$CONFIG" --product berrydb-ssh-supervisor
+    sh "$(dirname "$0")/build-products.sh" "$CONFIG"
     sh scripts/make_app.sh "$CONFIG"
 fi
 

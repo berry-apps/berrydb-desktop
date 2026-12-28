@@ -3,7 +3,8 @@
 # repository root whose PATH puts stubs in front of swift, codesign, xcrun and
 # ditto. The functions of deploy/sign.sh, deploy/dmg.sh, deploy/staple.sh and
 # deploy/symbols.sh have tests of their own and are stubs here, as are the
-# scripts release.sh runs by path, except scripts/release-values.sh. Nothing here builds, signs, reaches the
+# scripts release.sh runs by path, except scripts/release-values.sh and
+# scripts/build-products.sh, which are real. Nothing here builds, signs, reaches the
 # network or needs a credential. Every stub appends its arguments to
 # calls.log, which the cases read.
 set -eu
@@ -22,7 +23,7 @@ make_sandbox() {
   local dir="$1" name
   mkdir -p "$dir/deploy" "$dir/scripts/third-party" "$dir/bin"
   cp "$ROOT/deploy/release.sh" "$ROOT/deploy/release-values.txt" "$dir/deploy/"
-  cp "$ROOT/scripts/release-values.sh" "$dir/scripts/"
+  cp "$ROOT/scripts/release-values.sh" "$ROOT/scripts/build-products.sh" "$dir/scripts/"
   : > "$dir/calls.log"
   for name in swift codesign xcrun ditto; do
     printf '#!/bin/bash\necho "%s $*" >> "$CALLS"\n' "$name" > "$dir/bin/$name"
@@ -39,11 +40,11 @@ STUB
 make_symbols() { echo "make_symbols $*" >> "$CALLS"; }
 keep_symbols() { echo "keep_symbols $*" >> "$CALLS"; }
 STUB
-  printf '#!/bin/sh\necho helper-info.plist\n' > "$dir/scripts/stamp-helper-info-plist.sh"
+  printf '#!/bin/sh\necho "stamp-helper $*" >> "$CALLS"\necho helper-info.plist\n' > "$dir/scripts/stamp-helper-info-plist.sh"
   printf '#!/bin/sh\necho "check-resolved-pins $*" >> "$CALLS"\n' > "$dir/scripts/check-resolved-pins.sh"
   printf '#!/bin/sh\n[ -z "${FAKE_NO_NATIVE:-}" ] || exit 1\necho "build-native-libs $*" >> "$CALLS"\necho /fixture/native\n' > "$dir/scripts/build-native-libs.sh"
   : > "$dir/scripts/third-party/generate-notices.py"
-  printf '#!/bin/sh\necho fixture-signature\n' > "$dir/scripts/sign-update.sh"
+  printf '#!/bin/sh\necho "sign-update SPARKLE_BIN=${SPARKLE_BIN:-}" >> "$CALLS"\necho fixture-signature\n' > "$dir/scripts/sign-update.sh"
   cat > "$dir/scripts/make_app.sh" <<'STUB'
 #!/bin/sh
 set -eu
@@ -101,6 +102,28 @@ if ! run_release "$D" FAKE_NO_NATIVE=1 BERRYDB_NATIVE_LIBS=/elsewhere -- 1.4.0 &
 else
   fail "without those libraries the release stops before it compiles" "$(cat "$D/calls.log" "$D/out")"
 fi
+D="$TMP/release"
+
+# The variables of scripts/build-products.sh decide what is built and where
+# the products are read from.
+grep -q '^make_symbols \.build/release/BerryApp ' "$D/calls.log" \
+  && [ "$(grep -c '^swift build -c release --package-path \. --product ' "$D/calls.log")" = 3 ] \
+  && pass "the release builds the three products of this package by default" \
+  || fail "the release builds the three products of this package by default" "$(cat "$D/calls.log")"
+D="$TMP/build-dir"; make_sandbox "$D"
+run_release "$D" BERRYDB_BUILD_DIR=scratch -- 1.4.0 \
+  && grep -q '^stamp-helper .* /.*/build-dir/scratch/helper-info$' "$D/calls.log" \
+  && grep -q '^swift build -c release --package-path \. --scratch-path /.*/build-dir/scratch --show-bin-path$' "$D/calls.log" \
+  && grep -qx 'sign-update SPARKLE_BIN=scratch/artifacts/sparkle/Sparkle/bin/sign_update' "$D/calls.log" \
+  && pass "the helper's version file, the bin path and sign_update follow BERRYDB_BUILD_DIR" \
+  || fail "the helper's version file, the bin path and sign_update follow BERRYDB_BUILD_DIR" "$(cat "$D/calls.log") $(tail -3 "$D/out")"
+D="$TMP/package"; make_sandbox "$D"
+run_release "$D" BERRYDB_PACKAGE_PATH=.. BERRYDB_APP_PRODUCT=Other -- 1.4.0 \
+  && grep -q '^make_symbols \.\./\.build/release/Other ' "$D/calls.log" \
+  && grep -q '^swift build -c release --package-path \.\. --product Other$' "$D/calls.log" \
+  && grep -q '^swift build -c release --package-path \.\. --show-bin-path$' "$D/calls.log" \
+  && pass "the release builds and reads the package and app product of the variables" \
+  || fail "the release builds and reads the package and app product of the variables" "$(cat "$D/calls.log") $(tail -3 "$D/out")"
 D="$TMP/release"
 
 # How the app is handed to Apple's notary service: twice, the app and the DMG,
