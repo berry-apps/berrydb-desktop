@@ -86,22 +86,7 @@ struct WorkbookRowEncoder: RowEncoder {
 
     init(sheetName: String) { self.sheetName = Self.sheetName(sheetName) }
 
-    /// A name Excel takes for a sheet
-    /// (https://support.microsoft.com/en-us/office/rename-a-worksheet-3f1f7148-ee83-404d-8ef0-9ff99fbad1f9):
-    /// at most 31 UTF-16 units, none of `: \ / ? * [ ]`, no apostrophe at
-    /// either end, not empty and not "History", which Excel keeps to itself.
-    static func sheetName(_ name: String) -> String {
-        var cleaned = String(name.map { character -> Character in
-            if ":\\/?*[]".contains(character) { return "_" }
-            return character.unicodeScalars.contains { $0.properties.generalCategory == .control } ? " " : character
-        })
-        let ends = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "'"))
-        cleaned = cleaned.trimmingCharacters(in: ends)
-        while cleaned.utf16.count > 31 { cleaned.removeLast() }
-        cleaned = cleaned.trimmingCharacters(in: ends)
-        if cleaned.isEmpty { return "Sheet1" }
-        return cleaned.lowercased() == "history" ? cleaned + "_" : cleaned
-    }
+    static func sheetName(_ name: String) -> String { WorkbookText.sheetName(name) }
 
     static func checkFits(columnCount: Int, rowCount: Int) throws {
         guard columnCount <= maxColumns else { throw WorkbookExportError.tooManyColumns(columnCount) }
@@ -206,7 +191,7 @@ struct WorkbookRowEncoder: RowEncoder {
         return output
     }
 
-    private var lastColumn: String { String(decoding: Self.letters(ofColumn: max(0, names.count - 1)), as: UTF8.self) }
+    private var lastColumn: String { String(decoding: WorkbookText.letters(ofColumn: max(0, names.count - 1)), as: UTF8.self) }
 
     /// The workbook part, written last: it names the range of the filter,
     /// which ends with the last row. Excel keeps that range under a hidden
@@ -215,7 +200,7 @@ struct WorkbookRowEncoder: RowEncoder {
     private var workbook: String {
         func escaped(_ text: String) -> String {
             var bytes: [UInt8] = []
-            Self.appendEscaped(text, to: &bytes)
+            WorkbookText.appendEscaped(text, to: &bytes)
             return String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: "\"", with: "&quot;")
         }
         var text = #"<workbook xmlns="\#(Self.mainNamespace)" xmlns:r="\#(Self.relationshipNamespace)"><bookViews><workbookView/></bookViews>"#
@@ -297,7 +282,7 @@ struct WorkbookRowEncoder: RowEncoder {
     }
 
     private mutating func appendReference(column: Int, to xml: inout [UInt8]) {
-        while letters.count <= column { letters.append(Self.letters(ofColumn: letters.count)) }
+        while letters.count <= column { letters.append(WorkbookText.letters(ofColumn: letters.count)) }
         xml += "<c r=\"".utf8
         xml += letters[column]
         xml += rowDigits
@@ -333,7 +318,7 @@ struct WorkbookRowEncoder: RowEncoder {
         let length = text.utf16.count
         guard length <= Self.maxCellLength else {
             throw WorkbookExportError.cellTooLong(
-                column: column < names.count ? names[column] : String(decoding: Self.letters(ofColumn: column), as: UTF8.self),
+                column: column < names.count ? names[column] : String(decoding: WorkbookText.letters(ofColumn: column), as: UTF8.self),
                 row: rowCount, length: length
             )
         }
@@ -342,62 +327,11 @@ struct WorkbookRowEncoder: RowEncoder {
         if let style { xml += Array(" s=\"\(style.rawValue)\"".utf8) }
         // Without `xml:space`, a reader may drop spaces at either end.
         xml += #" t="inlineStr"><is><t xml:space="preserve">"#.utf8
-        Self.appendEscaped(text, to: &xml)
+        WorkbookText.appendEscaped(text, to: &xml)
         xml += "</t></is></c>".utf8
     }
 
     // MARK: Values
-
-    static func letters(ofColumn index: Int) -> [UInt8] {
-        var letters: [UInt8] = []
-        var rest = index + 1
-        while rest > 0 {
-            letters.insert(UInt8(ascii: "A") + UInt8((rest - 1) % 26), at: 0)
-            rest = (rest - 1) / 26
-        }
-        return letters
-    }
-
-    /// Text as the content of an element. XML 1.0 has no way to write most
-    /// control characters, U+FFFE and U+FFFF, not even as a reference
-    /// (https://www.w3.org/TR/xml/#charsets), so they take the form
-    /// `_xHHHH_` that a workbook defines for them (ECMA-376 part 1,
-    /// 22.9.2.19). An underscore that would start such a form in the text
-    /// itself is written as `_x005F_`. A carriage return is a character
-    /// reference: a parser turns a literal one into a line feed, and the
-    /// `_x000D_` Excel writes for it is shown letter by letter by Quick Look
-    /// on macOS 27.3, where LibreOffice 26.8 reads both.
-    static func appendEscaped(_ text: String, to xml: inout [UInt8]) {
-        let bytes = Array(text.utf8)
-        var index = 0
-        func isHex(_ byte: UInt8) -> Bool {
-            switch byte {
-            case UInt8(ascii: "0") ... UInt8(ascii: "9"), UInt8(ascii: "a") ... UInt8(ascii: "f"), UInt8(ascii: "A") ... UInt8(ascii: "F"): true
-            default: false
-            }
-        }
-        func appendCode(_ code: UInt32) { xml += String(format: "_x%04X_", code).utf8 }
-        while index < bytes.count {
-            let byte = bytes[index]
-            switch byte {
-            case UInt8(ascii: "&"): xml += "&amp;".utf8
-            case UInt8(ascii: "<"): xml += "&lt;".utf8
-            case UInt8(ascii: ">"): xml += "&gt;".utf8
-            case 0x09, 0x0A: xml.append(byte)
-            case 0x0D: xml += "&#13;".utf8
-            case 0 ..< 0x20: appendCode(UInt32(byte))
-            case UInt8(ascii: "_"):
-                let startsCode = index + 6 < bytes.count && bytes[index + 1] == UInt8(ascii: "x")
-                    && bytes[index + 2 ... index + 5].allSatisfy(isHex) && bytes[index + 6] == UInt8(ascii: "_")
-                if startsCode { appendCode(0x5F) } else { xml.append(byte) }
-            case 0xEF where index + 2 < bytes.count && bytes[index + 1] == 0xBF && bytes[index + 2] >= 0xBE:
-                appendCode(0xFFFE + UInt32(bytes[index + 2] - 0xBE))
-                index += 2
-            default: xml.append(byte)
-            }
-            index += 1
-        }
-    }
 
     /// Whether a sheet shows every digit of the number written as `text`.
     /// Zeros before the first and after the last other digit do not count.
