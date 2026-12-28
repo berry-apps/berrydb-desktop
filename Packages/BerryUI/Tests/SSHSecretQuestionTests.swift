@@ -174,13 +174,7 @@ struct SSHSecretQuestionTests {
         KeyValueRegistry.register(RedisDriver.self)
         let store = TemporaryStoreFile()
         defer { store.remove() }
-        // Nothing listens there. The stand-in for a target would answer Redis
-        // with bytes that are no reply, on which valkey-swift 1.4.0 drops a
-        // promise (`close()` in ValkeyChannelHandler+stateMachine.swift), and
-        // a debug build of SwiftNIO stops the process. Remove the route with
-        // an update to 1.5.0 or later, which has the correction:
-        // https://github.com/valkey-io/valkey-swift/pull/401
-        let server = try await LoopbackSSHServer.start(routes: ["db.test:1": 1])
+        let server = try await LoopbackSSHServer.start()
         let (vm, profile) = try workspace(driver, through: server, store: store)
 
         let config = profile.makeConfig(password: nil, sshPassword: "outdated")

@@ -274,9 +274,12 @@ public extension TableRulesReading {
 
     func tableRules(_ refs: [TableRef]) async throws -> [TableRef: TableRules] {
         guard !refs.isEmpty else { return [:] }
-        var rules = try await rulesWithoutKeys(of: refs)
+        // The keys first: a table dropped between the two reads is then left
+        // out by the second one. Read the other way round, it would stay as a
+        // table without keys, which the schema history records as a change.
+        let keys = Dictionary(grouping: try await foreignKeyConstraints(.from(refs)), by: \.source.name.spelledOut)
         try Task.checkCancellation()
-        let keys = Dictionary(grouping: try await foreignKeyConstraints(.from(Array(rules.keys))), by: \.source.name.spelledOut)
+        var rules = try await rulesWithoutKeys(of: refs)
         for ref in rules.keys {
             // A ref without a database means the current one, which the key
             // names.

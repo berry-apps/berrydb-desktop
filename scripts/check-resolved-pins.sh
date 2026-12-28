@@ -108,7 +108,7 @@ fi
 # their dependents declare, because the committed file does not pin them.
 # old_swift_packages in deploy/upstreams.json lists them with the address each
 # may come from.
-# Removed: swift-configuration, which valkey-swift 1.4.0 depends on only
+# Removed: swift-configuration, which valkey-swift 1.5.0 depends on only
 # under `#if compiler(>=6.2)` in its Package.swift.
 OLD_SWIFT_REMOVED="swift-configuration"
 

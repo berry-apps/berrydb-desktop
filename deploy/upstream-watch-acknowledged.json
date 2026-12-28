@@ -136,8 +136,8 @@
     },
     {
       "id": "GHSA-9556-94c5-c3j8",
-      "pin": "apple/swift-nio-ssl@2.37.2",
-      "reason": "The advisory concerns Linux only, and states the range as \"2.0.0<=2.4.0\", which cannot be read. Its fix, 2.4.1, is an ancestor of the 2.37.2 tag (GitHub's comparison 2.4.1...2.37.2 answers ahead by 329 commits, behind by none)."
+      "pin": "apple/swift-nio-ssl@2.37.8",
+      "reason": "The advisory concerns Linux only, and states the range as \"2.0.0<=2.4.0\", which cannot be read. Its fix, 2.4.1, is an ancestor of the 2.37.8 tag (GitHub's comparison 2.4.1...2.37.8 answers ahead by 344 commits, behind by none)."
     },
     {
       "id": "GHSA-3x7w-j75x-ppq5",

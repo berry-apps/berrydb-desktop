@@ -82,7 +82,14 @@ let package = Package(
         // to the v7.2.4 fork point). Requires macOS 15+ (its own AvailabilityMacro)
         // — BerryDriverRedis is @available(macOS 15, *) throughout; the app's own
  // minimum is macOS 15 as well.
-        .package(url: "https://github.com/valkey-io/valkey-swift.git", from: "1.0.0"),
+        //
+        // Below 1.6.0, which needs Swift 6.2
+        // (https://github.com/valkey-io/valkey-swift/pull/404); CI compiles
+        // with Swift 6.1. Since 1.5.0 a connection that closes before the
+        // server has answered HELLO fails that command. Earlier releases drop
+        // its promise, which ends a debug build
+        // (https://github.com/valkey-io/valkey-swift/pull/401).
+        .package(url: "https://github.com/valkey-io/valkey-swift.git", "1.5.0" ..< "1.6.0"),
         // Already in the graph through the database drivers; named here so
         // BerryDriverTestKit can run a TLS stub server for their tests.
         // Not 2.105.2 to 2.106.0: on macOS 27 they report the end of a TCP
@@ -90,7 +97,10 @@ let package = Package(
         // relies on the other order (taken back by
         // https://github.com/apple/swift-nio/pull/3824).
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.106.1"),
-        .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.30.0"),
+        // Below 2.38.0, which needs Swift 6.2
+        // (https://github.com/apple/swift-nio-ssl/pull/626); CI compiles with
+        // Swift 6.1.
+        .package(url: "https://github.com/apple/swift-nio-ssl.git", "2.37.8" ..< "2.38.0"),
         // Already in the graph through the SSH transport; named here for two
         // products. `_CryptoExtras` has the ChaCha20 keystream that reads
         // private keys encrypted with chacha20-poly1305@openssh.com, and the

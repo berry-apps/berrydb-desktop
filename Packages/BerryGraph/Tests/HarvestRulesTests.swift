@@ -33,9 +33,20 @@ final class RulesIntrospector: TableRulesReading, ColumnTypeReading, CatalogRead
     func foreignKeys(scope: SchemaScope) async throws -> [ForeignKeyRelation] { try await catalog.foreignKeys(scope: scope) }
     func tableDetails(_ refs: [TableRef]) async throws -> [TableDetail] { try await catalog.tableDetails(refs) }
     var bulkIntrospection: Bool { true }
-    func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] { [] }
+    var keys: [ForeignKeyConstraint] = []
+    /// Dropped by somebody else right after the first read, of its rules or
+    /// of its keys.
+    var dropped: TableRef?
+    private var hasRead = false
+    private func isGone(_ ref: TableRef) -> Bool { hasRead && ref == dropped }
+
+    func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        defer { hasRead = true }
+        return keys.filter { !isGone($0.source) }
+    }
 
     func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
+        defer { hasRead = true }
         catalog.record("rules", refs.count)
         await gate.wait()
         try Task.checkCancellation()
@@ -45,7 +56,7 @@ final class RulesIntrospector: TableRulesReading, ColumnTypeReading, CatalogRead
         }
         try onRules?(refs)
         let known = rules
-        return Dictionary(uniqueKeysWithValues: refs.map { ($0, known[$0] ?? TableRules()) })
+        return Dictionary(uniqueKeysWithValues: refs.filter { !isGone($0) }.map { ($0, known[$0] ?? TableRules()) })
     }
 
     func columnTypes(of refs: [TableRef]) async throws -> [TableRef: [TableRules.Column]] { types.filter { refs.contains($0.key) } }
@@ -64,6 +75,25 @@ actor Landings {
 
 @Suite("Harvest of rules")
 struct HarvestRulesTests {
+    /// A table without its keys would be stored as one that lost them, a
+    /// change that nobody made, right before the change that drops it.
+    @Test func aTableDroppedDuringTheReadIsLeftOut() async throws {
+        let reader = RulesIntrospector()
+        await reader.gate.open()
+        let orders = TableRef(database: "shop", name: "orders"), customers = TableRef(database: "shop", name: "customers")
+        reader.keys = [ForeignKeyConstraint(
+            source: orders, target: customers, ordinal: 0, pairs: [.init(column: "customer_id", referencedColumn: "id")],
+            onDelete: nil, onUpdate: nil, isEnforced: nil, isValidated: nil
+        )]
+        #expect(try await reader.tableRules([orders, customers])[orders]?.foreignKeys.count == 1)
+
+        let losing = RulesIntrospector()
+        losing.keys = reader.keys
+        losing.dropped = orders
+        await losing.gate.open()
+        #expect(try await Set(losing.tableRules([orders, customers]).keys) == [customers])
+    }
+
     private let profile = UUID()
     private let checked = TableRules(constraints: [.init(name: "positive", kind: .check, definition: "id > 0")])
     private let first = TableRef(database: "shop", name: "t0")

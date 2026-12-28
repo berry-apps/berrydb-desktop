@@ -149,10 +149,10 @@ MERMAID_REVIEWED_RECORDS = {"GHSA-x3vm-38hw-55wf", "GHSA-p3rp-vmj9-gv6v"}
 # of 2026-12-20: it includes a fix of every Mermaid advisory.
 MERMAID_11_17_2_REVIEW = {gid: pin for gid, pin in DAY_ONE_REVIEW.items() if not pin.startswith("mermaid@")}
 # The versions the acknowledgments of these packages name, with OSV's answer of
-# 2026-12-27 for them, which is empty. They are not read from the repository's
-# Package.resolved: an update of a package then passes, and the acknowledgment
-# it leaves behind has no effect.
-ACKNOWLEDGED_PACKAGES = {"swift-crypto": "4.5.1", "swift-nio": "2.106.1"}
+# 2026-12-27, and of 2026-12-28 for swift-nio-ssl, which is empty for each.
+# They are not read from the repository's Package.resolved: an update of a
+# package then passes, and the acknowledgment it leaves behind has no effect.
+ACKNOWLEDGED_PACKAGES = {"swift-crypto": "4.5.1", "swift-nio": "2.106.1", "swift-nio-ssl": "2.37.8"}
 MERMAID_11_17_2_OSV = ({"package": {"ecosystem": "npm", "name": "mermaid"}, "version": "11.17.2"}, {})
 PACKAGE_OSV = [
     ({"package": {"ecosystem": "SwiftURL", "name": f"github.com/apple/{identity}"}, "version": version}, {})
