@@ -11,7 +11,7 @@ import Testing
 
 private func text(_ values: String...) -> [BerryValue] { values.map { .text($0) } }
 
-private let postgresTableColumns = ["schemaname", "relname", "n_live_tup", "seq_scan", "idx_scan", "size_bytes"]
+private let postgresTableColumns = ["schemaname", "relname", "n_rows", "seq_scan", "idx_scan", "size_bytes"]
 
 private let postgresTables = RecordedConnection.Reply.rows(
     "pg_stat_user_tables",
@@ -55,8 +55,8 @@ struct StatsHarvesterTests {
     @Test func twoTablesOfOneNameInTwoSchemasKeepTheirOwnNumbers() {
         let records = StatsHarvester.postgresRows(
             tables: [
-                ["schemaname": "shop", "relname": "orders", "n_live_tup": "100", "seq_scan": "7", "idx_scan": "40", "size_bytes": "16384"],
-                ["schemaname": "archive", "relname": "orders", "n_live_tup": "5", "seq_scan": "1", "idx_scan": "0", "size_bytes": "8192"],
+                ["schemaname": "shop", "relname": "orders", "n_rows": "100", "seq_scan": "7", "idx_scan": "40", "size_bytes": "16384"],
+                ["schemaname": "archive", "relname": "orders", "n_rows": "5", "seq_scan": "1", "idx_scan": "0", "size_bytes": "8192"],
             ],
             indexes: [], profileID: profile, now: now
         )
@@ -71,9 +71,9 @@ struct StatsHarvesterTests {
     @Test func indexRowsFoldIntoTheirOwnTableOnly() {
         let records = StatsHarvester.postgresRows(
             tables: [
-                ["schemaname": "shop", "relname": "orders", "n_live_tup": "1"],
-                ["schemaname": "archive", "relname": "orders", "n_live_tup": "1"],
-                ["schemaname": "shop", "relname": "customers", "n_live_tup": "1"],
+                ["schemaname": "shop", "relname": "orders", "n_rows": "1"],
+                ["schemaname": "archive", "relname": "orders", "n_rows": "1"],
+                ["schemaname": "shop", "relname": "customers", "n_rows": "1"],
             ],
             indexes: [
                 ["schemaname": "shop", "relname": "orders", "indexrelname": "orders_pkey", "idx_scan": "5"],
@@ -95,9 +95,9 @@ struct StatsHarvesterTests {
     @Test func aRowWithoutAnIdentityIsSkippedAndAnUnreadNumberStaysEmpty() {
         let records = StatsHarvester.postgresRows(
             tables: [
-                ["relname": "no_schema", "n_live_tup": "1"],
-                ["schemaname": "shop", "n_live_tup": "1"],
-                ["schemaname": "shop", "relname": "orders", "n_live_tup": "many", "size_bytes": "4096"],
+                ["relname": "no_schema", "n_rows": "1"],
+                ["schemaname": "shop", "n_rows": "1"],
+                ["schemaname": "shop", "relname": "orders", "n_rows": "many", "size_bytes": "4096"],
             ],
             indexes: [], profileID: profile, now: now
         )
@@ -259,6 +259,53 @@ struct StatsHarvesterConnectionTests {
             profileID: profile, connection: noTables, driver: .postgres, scope: .allUserSchemas, now: now
         ).isEmpty)
         #expect(noTables.statements.count == 1)
+    }
+}
+
+/// Runs against a real PostgreSQL from `BERRYDB_TEST_POSTGRES`; skipped when
+/// the variable is unset.
+@Suite("Statistics on Postgres", .serialized, .enabled(if: TestServer.postgres != nil))
+struct StatsHarvesterOnPostgresTests {
+    /// Without autovacuum, which could analyze a table meanwhile.
+    @Test func rowsThatTheServerDoesNotKnowAreLeftOut() async throws {
+        let server = TestServer.postgres!
+        let connection = try await PostgresDriverConnection(config: ConnectionConfig(
+            driver: .postgres, name: "statistics", host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        ))
+        defer { Task { await connection.close() } }
+        let off = "WITH (autovacuum_enabled = false)"
+        for sql in [
+            "DROP SCHEMA IF EXISTS bd_statistics CASCADE",
+            "CREATE SCHEMA bd_statistics",
+            "CREATE TABLE bd_statistics.empty (id int) \(off)",
+            "CREATE TABLE bd_statistics.analyzed (id int) \(off)",
+            "CREATE TABLE bd_statistics.emptied (id int) \(off)",
+            "CREATE TABLE bd_statistics.uncounted (id int) \(off)",
+            "CREATE TABLE bd_statistics.parted (id int) PARTITION BY RANGE (id)",
+            "CREATE TABLE bd_statistics.part PARTITION OF bd_statistics.parted FOR VALUES FROM (0) TO (100) \(off)",
+            "INSERT INTO bd_statistics.analyzed VALUES (1), (2), (3)",
+            "INSERT INTO bd_statistics.emptied VALUES (1), (2), (3)",
+            "INSERT INTO bd_statistics.uncounted VALUES (1), (2), (3)",
+            "INSERT INTO bd_statistics.parted VALUES (1), (2)",
+            "DELETE FROM bd_statistics.emptied",
+            // What the session has not reported yet would come after the reset.
+            "SELECT pg_stat_force_next_flush()",
+            "SELECT pg_stat_reset_single_table_counters('bd_statistics.uncounted'::regclass)",
+            "ANALYZE bd_statistics.analyzed", "ANALYZE bd_statistics.emptied", "ANALYZE bd_statistics.parted",
+        ] { try await rows(sql, on: connection) }
+
+        let records = await StatsHarvester.harvest(
+            profileID: UUID(), connection: connection, driver: .postgres, scope: .schemas(["bd_statistics"]), now: Date()
+        )
+
+        let found = Dictionary(uniqueKeysWithValues: records.map { ($0.name, $0.rows) })
+        let expected: [String: Int64?] = [
+            "empty": 0, "analyzed": 3, "emptied": 0, "uncounted": nil, "parted": nil, "part": 2,
+        ]
+        #expect(found == expected)
+        #expect(records.allSatisfy { $0.sizeBytes != nil && $0.seqScan != nil })
+        try await rows("DROP SCHEMA IF EXISTS bd_statistics CASCADE", on: connection)
     }
 }
 
