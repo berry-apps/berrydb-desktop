@@ -765,6 +765,7 @@ public struct WorkspaceView: View {
         let importLegacyData: (() -> Void)? = LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
         let subject: DiagramSubject? = viewModel.diagramTarget.map(DiagramSubject.table) ?? viewModel.diagramSchema
         let openDiagram: (() -> Void)? = subject.map { subject in { viewModel.openDiagram(subject) } }
+        let closeConnection: (() -> Void)? = isConnected ? { disconnect() } : nil
         return WorkspaceMenuActions(
             hasSession: viewModel.session != nil,
             // Any SQL or data-source session: `newQueryTab()` opens the
@@ -855,7 +856,7 @@ public struct WorkspaceView: View {
             showUsers: { viewModel.openTool(.users) },
             refreshSchema: { viewModel.refreshSchema() },
             showAbout: { showAbout = true },
-            disconnect: disconnect,
+            disconnect: closeConnection,
             toggleAI: { showAIPanel.toggle() },
             backup: { viewModel.openTool(.backup) },
             restoreDump: { showRestoreDumpSheet = true },
@@ -2023,6 +2024,10 @@ public struct WorkspaceView: View {
         }
     }
 
+    private var isConnected: Bool {
+        viewModel.session != nil || viewModel.dataSourceSession != nil || viewModel.keyValueSession != nil
+    }
+
     private func disconnect() {
         viewModel.confirmingUnsavedWork(before: .disconnecting) { viewModel.disconnect() }
     }
@@ -2214,8 +2219,7 @@ public struct WorkspaceView: View {
             }
             baselineBadge
             headerButton(L("Disconnect"), "bolt.slash",
-                         enabled: viewModel.session != nil || viewModel.dataSourceSession != nil
-                             || viewModel.keyValueSession != nil, action: disconnect)
+                         enabled: isConnected, action: disconnect)
 
             // AI Assistant button sits on its own at the far right — independent
             // block separated by dividers so it's visually distinct from the
