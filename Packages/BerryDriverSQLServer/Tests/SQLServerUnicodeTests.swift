@@ -55,6 +55,30 @@ struct SQLServerUnicodeTests {
         try await Self.expectStored(literal: literal, column: "NVARCHAR(100)", as: Self.utf16LE(Self.sample))
     }
 
+    /// A constant loses a backslash in front of a line break, and the break
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/sql-server-utilities-statements-backslash).
+    @Test(arguments: [
+        "a\\\nb", "a\\\r\nb", "a\\\\\\\nb", "a\\\nb\\\r\nc", "\\\n\\\n", "a\\\n'b", "Ấn\\\nb", "a\\\rb", "a\\",
+    ])
+    func backslashBeforeALineBreakIsStored(text: String) async throws {
+        let stored = Self.utf16LE(text)
+        for literal in [SQLServerDriver.dialect.literal(.text(text)), SQLQuoting.unicode(text)] {
+            try await Self.expectStored(literal: literal, column: "NVARCHAR(100)", as: stored, readBack: text)
+        }
+        // A constant inside a statement that is itself one.
+        let connection = try await SQLServerRepro.connect()
+        let inner = "SELECT CAST(\(SQLQuoting.unicode(text)) AS VARBINARY(400))"
+        var failure: (any Error)?
+        do {
+            let rows = try await SQLServerRepro.run(connection, "EXEC sys.sp_executesql \(SQLQuoting.unicode(inner))").rows
+            #expect(rows.first?.first == .bytes(stored))
+        } catch {
+            failure = error
+        }
+        await connection.close()
+        if let failure { throw failure }
+    }
+
     /// A `VARCHAR` column holds the code page of its collation, which FreeTDS
     /// converts to and from the client charset. Code page 1252 has "é" at
     /// 0xE9 and "€" at 0x80

@@ -47,7 +47,8 @@ struct SchemaScriptSpelling: Sendable {
             guard reference.rest.isEmpty else {
                 // `'app.orders_id_seq'::regclass`
                 // The rest has the quote that ends the text.
-                let name = SQLQuoting.quoted(dialect.quoteIdentifier(targetSchema ?? ""), open: "'", close: "'").dropLast()
+                let schema = dialect.quoteIdentifier(targetSchema ?? "")
+                let name = (engine == .sqlserver ? SQLQuoting.transactSQL(schema) : SQLQuoting.quoted(schema, open: "'", close: "'")).dropLast()
                 return piece.space + "\(name)." + reference.rest.dropFirst()
             }
             let isDatabase = own.ownDatabase.map { reference.name.hasPrefix("\($0).") && !isSchema(piece.text) } ?? false
