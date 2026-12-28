@@ -212,13 +212,18 @@ on:
       - "scripts/check-test-division.py"
       - "scripts/list-warnings.py"
       - "scripts/test_list_warnings.py"
+  # By hand, for any branch. Every job runs; the comment check, which compares
+  # with the base of a pull request, is skipped.
+  workflow_dispatch:
 
 # No job writes to the repository, a release or a pull request.
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The event is part of the group, so a later push to the same ref does not
+  # cancel a run started by hand.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 # The checks run in two macOS jobs that need nothing from each other, and

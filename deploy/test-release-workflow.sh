@@ -254,6 +254,10 @@ end
   check("ci.yml runs #{path}", ci_steps.any? { |s| s["run"].to_s.lines.map(&:strip).include?(path) }, "")
 end
 
+check("ci.yml can be started by hand", ci_triggers.key?("workflow_dispatch"), ci_triggers.keys.inspect)
+check("a push does not cancel a run of ci.yml started by hand",
+      ci.fetch("concurrency").fetch("group").include?("${{ github.event_name }}"), ci["concurrency"].inspect)
+
 # The linkage gates check-size.sh runs at release time also run on the App
 # Store bundle CI builds, after make_app.sh, so a gate that refuses a
 # legitimate bundle fails a pull request first.
