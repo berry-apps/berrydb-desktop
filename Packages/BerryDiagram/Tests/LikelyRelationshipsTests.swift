@@ -79,6 +79,14 @@ struct LikelyRelationshipsTests {
             == ["cities.country_code → countries.code"])
     }
 
+    /// No column of such a key identifies a row by itself.
+    @Test func aKeyOverSeveralColumnsIsNoTargetAndItsColumnsCanRefer() throws {
+        #expect(try find([
+            Self.table("orders", "id*"), Self.table("order_lines", "order_id*", "line_no*"),
+            Self.table("returns", "id*", "order_line_line_no", "order_id"),
+        ]) == ["order_lines.order_id → orders.id", "returns.order_id → orders.id"])
+    }
+
     @Test func aTableCanReferToItself() throws {
         #expect(try find([Self.table("categories", "id*", "parent_category_id")]) == ["categories.parent_category_id → categories.id"])
         #expect(try find([Self.table("customers", "customer_id*", "name text")]).isEmpty)
