@@ -33,6 +33,9 @@ struct WorkspaceScreenModuleTests {
 
         var body: some View {
             VStack {
+                TabNotice("Two tables could not be read.", symbol: "eye.slash") {
+                    Button("Read Again") { Task { await workspace.refreshSchemaAndWait() } }
+                }
                 FilterField(prompt: "Find a table", text: $search, focus: $isSearching)
                 if status.situation == .current {
                     Label(status.line, systemImage: status.symbol)

@@ -83,16 +83,16 @@ struct StatementListView: View {
     @ViewBuilder
     private var notices: some View {
         if case .failed(let message) = model.state, let listing = model.listing {
-            notice(
+            TabNotice(
                 L("This list is from \(ProcessListText.time(listing.readAt)). It could not be read again: \(message)"),
                 symbol: "wifi.exclamationmark", color: .red
             ) {}
         }
         if let listing = model.listing {
             if let privilege = listing.missingPrivilege {
-                notice(
+                TabNotice(
                     L("This list is not complete: your login lacks \(privilege), so the server leaves out the statements of others."),
-                    symbol: "eye.slash", color: .secondary
+                    symbol: "eye.slash"
                 ) {
                     if let grant = grant(privilege, listing.login, listing.request.database) {
                         CopyTextButton(title: L("Copy Statement for the Administrator"), text: grant)
@@ -100,16 +100,16 @@ struct StatementListView: View {
                 }
             }
             if listing.isPaused {
-                notice(
+                TabNotice(
                     StatementListText.paused(source, isFull: listing.isFull),
                     symbol: "pause.circle", color: .orange
                 ) {}
             }
             // An empty list says it in its place.
             if model.hiddenCount > 0, !model.shown.isEmpty || !model.search.trimmingCharacters(in: .whitespaces).isEmpty {
-                notice(
+                TabNotice(
                     StatementListText.hiddenNote(model.hiddenCount, share: model.hiddenShare),
-                    symbol: "line.3.horizontal.decrease.circle", color: .secondary
+                    symbol: "line.3.horizontal.decrease.circle"
                 ) {
                     Button { showsKinds = true } label: { Image(systemName: "info.circle") }
                         .buttonStyle(.borderless)
@@ -126,23 +126,6 @@ struct StatementListView: View {
                 }
             }
         }
-    }
-
-    private func notice<Actions: View>(
-        _ text: String, symbol: String, color: Color, @ViewBuilder actions: () -> Actions
-    ) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: BerryTheme.Space.sm) {
-                Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
-                Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                actions().controlSize(.small)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            Divider()
-        }
-        .accessibilityElement(children: .contain)
     }
 
     private var footer: some View {

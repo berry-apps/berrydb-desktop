@@ -180,7 +180,6 @@ struct ChartTabView: View {
             Divider()
             if let newer = state.newerResult {
                 newerNotice(newer)
-                Divider()
             }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
