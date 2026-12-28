@@ -13,39 +13,46 @@ extension GraphReader {
         public let model: DiagramModel
         /// False when a foreign key over several columns can be in `model` as
         /// several, because it is stored without a name and nothing else
-        /// tells which columns belong together.
+        /// tells which columns belong together. Of a snapshot, false when keys
+        /// can be missing for that reason (`SchemaSnapshot.Object.unrecorded`).
         public let hasWholeKeys: Bool
 
         /// The tables and views of `snapshot`, such as those of an earlier
-        /// version. A table whose rules were not read has no foreign keys.
+        /// version. A table whose rules were not read has no foreign keys, and
+        /// one whose indexes were not recorded has no known `uniqueKeys`.
         public init(of snapshot: SchemaSnapshot) {
             var definitions: [ObjectKey: SchemaDefinition] = [:], rules: [ObjectKey: TableRules] = [:]
+            var unrecorded: [ObjectKey: Set<String>] = [:]
             let objects = snapshot.objects.map { object -> ObjectKey in
                 let key = ObjectKey(database: object.key.database, name: object.key.name)
                 definitions[key] = object.definition
                 rules[key] = object.rules
+                unrecorded[key] = object.unrecorded
                 return key
             }
-            self.init(of: objects, definitions: definitions, relations: nil, rules: rules, on: snapshot.engine)
+            self.init(of: objects, definitions: definitions, relations: nil, rules: rules, unrecorded: unrecorded, on: snapshot.engine)
         }
 
         /// - Parameters:
         ///   - relations: The rows that say which foreign keys there are, or
         ///     nil where the rules say it.
         ///   - rules: Those of the objects and of the tables they refer to.
+        ///   - unrecorded: What `rules` leaves out without saying so, named as
+        ///     in `SchemaSnapshot.Object.unrecorded`.
         init(
             of objects: [ObjectKey], definitions: [ObjectKey: SchemaDefinition], relations: [SchemaRelationRecord]?,
-            rules: [ObjectKey: TableRules], on engine: SchemaSnapshot.Engine?
+            rules: [ObjectKey: TableRules], unrecorded: [ObjectKey: Set<String>], on engine: SchemaSnapshot.Engine?
         ) {
             let details = objects.map { object -> TableDetail in
                 let columns = definitions[object]?.columns ?? [], indexes = definitions[object]?.indexes ?? []
+                let hasIndexes = unrecorded[object]?.contains("indexes") != true
                 let detail = TableDetail(
                     ref: TableRef(database: object.database, name: object.name),
                     columns: columns.map {
                         ColumnInfo(name: $0.name, declaredType: $0.type, isNullable: $0.nullable, defaultValue: nil, isPrimaryKey: $0.primaryKey)
                     },
                     indexes: indexes.map { IndexInfo(name: $0.name, isUnique: $0.unique, columns: $0.columns) },
-                    foreignKeys: [], uniqueKeys: rules[object]?.uniqueKeys(of: columns, on: engine)
+                    foreignKeys: [], uniqueKeys: hasIndexes ? rules[object]?.uniqueKeys(of: columns, on: engine) : nil
                 )
                 return engine == .sqlite ? detail.markingRowID() : detail
             }
@@ -56,7 +63,7 @@ extension GraphReader {
                 if definitions[ObjectKey(database: ref.database, name: ref.name)] == nil { model.tables[index].state = .loading }
             }
             self.model = model
-            hasWholeKeys = keys.areWhole
+            hasWholeKeys = keys.areWhole && !unrecorded.values.contains { $0.contains("foreign_keys") }
         }
     }
 
@@ -107,7 +114,7 @@ extension GraphReader {
 
         return StoredDiagram(
             of: rows.map { ObjectKey($0) }, definitions: definitions, relations: relations, rules: rules,
-            on: driver.flatMap { SchemaSnapshot.Engine(driver: $0) }
+            unrecorded: [:], on: driver.flatMap { SchemaSnapshot.Engine(driver: $0) }
         )
     }
 
