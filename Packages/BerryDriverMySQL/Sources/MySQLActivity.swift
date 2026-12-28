@@ -41,22 +41,9 @@ extension MySQLDialect {
         /// The replacement MySQL names for that table, read without the
         /// global mutex
         /// (https://dev.mysql.com/doc/refman/8.4/en/performance-schema-processlist-table.html).
-        /// It differs in four ways:
+        /// It differs in three ways:
         ///
-        /// - `INFO` ends without a mark after 1,024 bytes (`COL_INFO_SIZE` in
-        ///   https://github.com/mysql/mysql-server/blob/8.4/storage/perfschema/pfs_column_types.h).
-        ///   Of a character that is cut there nothing is left
-        ///   (`Field_blob::store_internal` in
-        ///   https://github.com/mysql/mysql-server/blob/8.4/sql/field.cc), so a
-        ///   cut text has 1,021 bytes or more. The server does not keep how
-        ///   long the statement was, so a whole one of 1,021 to 1,024 bytes
-        ///   gets the mark too. The other way round a cut `DELETE` could pass
-        ///   for a whole one.
-        /// - `INFO` has the bytes the client sent, read as UTF-8
-        ///   (`set_query_for_display` in
-        ///   https://github.com/mysql/mysql-server/blob/8.4/sql/sql_class.h).
-        ///   A statement in another character set, such as latin1, ends at the
-        ///   first byte that is none, and nothing in the table says so.
+        /// - `INFO` is not read as it is, see `statementText`.
         /// - `STATE` is the last stage the thread entered, while the other table
         ///   has none for a session that sleeps (`thread_state_info` in
         ///   https://github.com/mysql/mysql-server/blob/8.4/sql/sql_show.cc).
@@ -64,9 +51,47 @@ extension MySQLDialect {
         ///   the command it had, until its thread is gone.
         static let performanceSchema = SessionTable(name: "performance_schema.processlist", rows: """
             (SELECT ID, USER, HOST, DB, COMMAND, TIME, CASE WHEN COMMAND = 'Sleep' THEN '' ELSE STATE END AS STATE,
-                    CASE WHEN LENGTH(INFO) >= 1021 THEN CONCAT(INFO, '…') ELSE INFO END AS INFO
-             FROM performance_schema.processlist)
+                    CASE WHEN INFO IS NOT NULL THEN \(statementText) END AS INFO
+             FROM performance_schema.processlist s)
             """)
+
+        /// `INFO` holds the first 1,024 bytes the client sent, read as UTF-8
+        /// (`pfs_set_thread_info_vc` in
+        /// https://github.com/mysql/mysql-server/blob/8.4/storage/perfschema/pfs.cc
+        /// and `set_field_blob` in
+        /// https://github.com/mysql/mysql-server/blob/8.4/storage/perfschema/table_helper.cc).
+        /// It ends without a mark there, and also at the first letter with an
+        /// accent of a latin1 client. A `DELETE` without its end can pass for
+        /// a whole one.
+        ///
+        /// `SQL_TEXT` is converted from the character set of the client, and
+        /// one that is cut ends in three dots (`format_sqltext` in the same
+        /// file). The innermost statement that runs is the one `INFO` has;
+        /// steps of a procedure such as IF have no text. It is NULL for a
+        /// statement prepared through the protocol, and for one prepared in
+        /// SQL it says EXECUTE, while `INFO` has the text of either
+        /// (https://bugs.mysql.com/bug.php?id=104121).
+        ///
+        /// For these the character set of the client says whether `INFO` can
+        /// be whole. The server reads all variables of a session for that
+        /// (`do_materialize_session` in
+        /// https://github.com/mysql/mysql-server/blob/8.4/storage/perfschema/pfs_variable.cc),
+        /// so it is asked last. Of a character that is cut nothing is left, so
+        /// a cut text has 1,021 bytes or more. A whole one can get the mark
+        /// too, since the server does not keep how long it was.
+        private static let statementText = """
+            COALESCE(
+                       (SELECT CASE WHEN e.SQL_TEXT NOT LIKE 'EXECUTE%' THEN e.SQL_TEXT END
+                        FROM performance_schema.threads c
+                        STRAIGHT_JOIN performance_schema.events_statements_current e ON e.THREAD_ID = c.THREAD_ID
+                        WHERE c.PROCESSLIST_ID = s.ID AND e.END_EVENT_ID IS NULL AND e.SQL_TEXT IS NOT NULL
+                        ORDER BY e.EVENT_ID DESC LIMIT 1),
+                       CASE WHEN LENGTH(INFO) < 1021
+                                 AND (SELECT v.VARIABLE_VALUE FROM performance_schema.threads c
+                                      STRAIGHT_JOIN performance_schema.variables_by_thread v ON v.THREAD_ID = c.THREAD_ID
+                                      WHERE c.PROCESSLIST_ID = s.ID AND v.VARIABLE_NAME = 'character_set_client') LIKE 'utf8%'
+                            THEN INFO ELSE CONCAT(INFO, '…') END)
+            """
     }
 
     /// `performance_schema.processlist` came with MySQL 8.0.22
@@ -195,6 +220,10 @@ extension MySQLDialect {
                        \(Self.isInstrumented) AS has_current
                 """,
             login: "SELECT CURRENT_USER() AS login",
+            // Everybody may read the table itself. The text of a statement needs
+            // SELECT on the performance schema
+            // (https://dev.mysql.com/doc/refman/8.4/en/performance-schema-table-characteristics.html);
+            // a login without it is refused and gets the older list.
             current: .init(
                 name: SessionTable.performanceSchema.name, sql: Self.sessionList(.performanceSchema),
                 limited: Self.limitedList(.performanceSchema), serves: { Self.listsEverySession(version: $0) }

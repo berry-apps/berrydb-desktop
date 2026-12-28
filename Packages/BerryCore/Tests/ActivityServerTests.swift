@@ -147,6 +147,29 @@ private struct ActivityScene {
         return (listing, try #require(listing.sessions.first { $0.id == id }))
     }
 
+    /// What `information_schema.PROCESSLIST` says, on MySQL and MariaDB.
+    func sessionsOfTheOlderTable(through client: any DriverConnection) async throws -> [SessionSnapshot] {
+        let dialect = setup.session.dialect
+        return try await DialectActivityProvider(dialect: dialect).snapshot(ActivityContext(
+            querying: MonitorQuerying(session: setup.session, connection: client), ownSessions: [:],
+            knownAccess: ActivityAccess(source: dialect.activity?.listName)
+        )).sessions
+    }
+
+    /// The whole characters in the first 1,024 bytes.
+    static func firstKilobyte(of statement: String) -> String {
+        var beginning = statement.prefix(1_024)
+        while beginning.utf8.count > 1_024 { beginning.removeLast() }
+        return String(beginning)
+    }
+
+    func cancel(_ target: SessionSnapshot, listedIn listing: ServerActivityListing) async throws {
+        let outcome = try await setup.monitor.send(
+            .cancelStatement, to: target, listedIn: listing, on: setup.session, presenter: RecordingPrompter(.typeExpectedName)
+        )
+        #expect(outcome == .sent)
+    }
+
     /// The states session `id` goes through until the server lists it no
     /// more, for up to a minute. Every look comes after a pause, as in the
     /// app: MySQL answers reads that follow each other closely with the
@@ -687,7 +710,8 @@ struct ActivityMySQLTests {
 
     /// Of a long statement the list has the beginning, which is enough to ask
     /// for its plan and to cancel it. The 1,024th byte is the second of a
-    /// character, then the first of one, then a character of its own.
+    /// character, then the first of one, then a character of its own. The
+    /// newer table marks the cut itself, in place of the last three characters.
     @Test(arguments: TestServer.mysqlFamily)
     func theBeginningOfALongStatementIsListed(server: TestServer) async throws {
         try await ActivityScene.run(server, .mysql) { scene in
@@ -696,21 +720,16 @@ struct ActivityMySQLTests {
                     let statement = "SELECT id, SLEEP(60), '\(String(repeating: text, count: 6_000 / text.count))' FROM t WHERE v = 0"
                     let running = Task { try await ActivityScene.execute(statement, on: clients[0]) }
                     let (shown, target) = try await scene.listing(scene.id(of: clients[0])) { $0.runsStatement && $0.query.contains("SLEEP(60)") }
-                    var beginning = statement.prefix(4_000)
                     if shown.access.source == "performance_schema.processlist" {
-                        beginning = statement.prefix(1_024)
-                        while beginning.utf8.count > 1_024 { beginning.removeLast() }
+                        #expect(target.query == String(ActivityScene.firstKilobyte(of: statement).dropLast(3)) + "...")
+                    } else {
+                        #expect(target.query == statement.prefix(4_000) + "…")
                     }
-                    #expect(target.query == beginning + "…")
                     let router = PlanRouter()
                     let plan = try? await scene.setup.monitor.plan(of: target, listedIn: shown, on: scene.setup.session, through: router)
                     #expect(plan?.kind == .inUse)
                     await router.closeAll()
-                    let outcome = try await scene.setup.monitor.send(
-                        .cancelStatement, to: target, listedIn: shown, on: scene.setup.session,
-                        presenter: RecordingPrompter(.typeExpectedName)
-                    )
-                    #expect(outcome == .sent)
+                    try await scene.cancel(target, listedIn: shown)
                     _ = await running.result
                 }
             }
@@ -734,23 +753,66 @@ struct ActivityMySQLTests {
                 #expect(shown.access.source == (isNewer ? "performance_schema.processlist" : "information_schema.PROCESSLIST"))
                 #expect(shown.access.missingViewPrivilege == nil && shown.access.listFailure == nil)
 
-                let dialect = scene.setup.session.dialect
-                let querying = MonitorQuerying(session: scene.setup.session, connection: clients[0])
-                let older = try await DialectActivityProvider(dialect: dialect).snapshot(ActivityContext(
-                    querying: querying, ownSessions: [:], knownAccess: ActivityAccess(source: dialect.activity?.listName)
-                )).sessions
+                let older = try await scene.sessionsOfTheOlderTable(through: clients[0])
                 for id in ids.dropFirst() {
                     let new = try #require(shown.sessions.first { $0.id == id }), old = try #require(older.first { $0.id == id })
                     #expect(new.state == old.state && new.rawState == old.rawState && new.query == old.query)
                     #expect(new.user == old.user && new.database == old.database && new.clientAddress == old.clientAddress)
                     #expect((new.transactionAge == nil) == (old.transactionAge == nil))
                 }
-                let outcome = try await scene.setup.monitor.send(
-                    .cancelStatement, to: try #require(shown.sessions.first { $0.id == ids[2] }), listedIn: shown,
-                    on: scene.setup.session, presenter: RecordingPrompter(.typeExpectedName)
-                )
-                #expect(outcome == .sent)
+                try await scene.cancel(try #require(shown.sessions.first { $0.id == ids[2] }), listedIn: shown)
                 _ = await running.result
+            }
+        }
+    }
+
+    /// The server converts the text from the character set of its client. The
+    /// two bytes of "é" are other letters in these, as the older table says.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aStatementReadsAsItsClientMeantIt(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { scene in
+            for characterSet in ["latin1", "gbk"] {
+                try await scene.withClients(2) { clients in
+                    try await ActivityScene.execute("SET SESSION character_set_client = '\(characterSet)'", on: clients[1])
+                    let running = Task { try await ActivityScene.execute("SELECT SLEEP(60), 'Café'", on: clients[1]) }
+                    let id = try scene.id(of: clients[1])
+                    let (shown, target) = try await scene.listing(id) { $0.runsStatement && $0.query.contains("SLEEP(60)") }
+                    let older = try await scene.sessionsOfTheOlderTable(through: clients[0]).first { $0.id == id }
+                    #expect(target.query == older?.query && target.query.hasSuffix("'"), "\(characterSet)")
+                    try await scene.cancel(target, listedIn: shown)
+                    _ = await running.result
+                }
+            }
+        }
+    }
+
+    /// The newer table has only the bytes of a prepared statement. PREPARE
+    /// converts its text to the character set of the connection, in which "é"
+    /// is one byte that UTF-8 does not have.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aPreparedStatementIsMarkedWhereItsEndCanBeMissing(server: TestServer) async throws {
+        guard !server.label.contains("MARIADB") else { return }
+        let short = "SELECT SLEEP(60)", long = "SELECT SLEEP(60), '\(String(repeating: "é", count: 2_000))'"
+        let cases = [
+            ("utf8mb4", "utf8mb4_bin", 0, short), ("utf8mb4", "utf8mb4_bin", 2_000, ActivityScene.firstKilobyte(of: long) + "…"),
+            ("latin1", "latin1_bin", 2_000, "SELECT SLEEP(60), '…"),
+        ]
+        try await ActivityScene.run(server, .mysql) { scene in
+            for (characterSet, collation, count, expected) in cases {
+                try await scene.withClients(1) { clients in
+                    let text = count == 0
+                        ? "'\(short)'" : "CONCAT('\(short), ''', REPEAT(CONVERT(0xC3A9 USING utf8mb4), \(count)), '''')"
+                    let steps = [
+                        "SET SESSION character_set_client = '\(characterSet)', SESSION collation_connection = '\(collation)'",
+                        "SET @berry_text = \(text)", "PREPARE berry_held FROM @berry_text",
+                    ]
+                    for step in steps { try await ActivityScene.execute(step, on: clients[0]) }
+                    let running = Task { try await ActivityScene.execute("EXECUTE berry_held", on: clients[0]) }
+                    let (shown, target) = try await scene.listing(scene.id(of: clients[0])) { $0.runsStatement && $0.query.contains("SLEEP(60)") }
+                    #expect(target.query == expected, "\(characterSet)")
+                    try await scene.cancel(target, listedIn: shown)
+                    _ = await running.result
+                }
             }
         }
     }
@@ -778,6 +840,33 @@ struct ActivityMySQLTests {
         let login = "berry_low_\(UUID().uuidString.prefix(8).lowercased())"
         try await ActivityScene.run(server, .mysql, as: login) {
             try await $0.namesWhatTheLoginLacks(view: "PROCESS", end: nil, grant: "GRANT PROCESS ON *.* TO `\(login)`@`%`;")
+        }
+    }
+
+    /// The newer table is open to everybody, the texts of its statements are
+    /// not. The monitor signs in for its first list, after the privilege is
+    /// gone.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aLoginThatMayNotReadTheTextsGetsTheOlderList(server: TestServer) async throws {
+        let login = "berry_low_\(UUID().uuidString.prefix(8).lowercased())"
+        try await ActivityScene.run(server, .mysql, as: login) { scene in
+            try await scene.withClients(1) { clients in
+                try await ActivityScene.execute("REVOKE SELECT ON *.* FROM '\(login)'@'%'", on: clients[0])
+                let own = try await ActivityScene.connect(scene.setup.config)
+                let statement = "SELECT SLEEP(60), '\(String(repeating: "x", count: 2_000))'"
+                let running = Task { try await ActivityScene.execute(statement, on: own) }
+                do {
+                    let (shown, target) = try await scene.listing(scene.id(of: own)) { $0.runsStatement && $0.query.contains("SLEEP(60)") }
+                    #expect(shown.access.source == "information_schema.PROCESSLIST" && shown.access.listFailure == nil)
+                    #expect(target.query == statement)
+                    try await scene.cancel(target, listedIn: shown)
+                } catch {
+                    Issue.record(error)
+                    own.cancelCurrentQuery()
+                }
+                _ = await running.result
+                await own.close()
+            }
         }
     }
 
