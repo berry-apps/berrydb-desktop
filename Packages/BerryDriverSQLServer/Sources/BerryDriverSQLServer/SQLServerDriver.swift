@@ -129,7 +129,7 @@ public struct SQLServerDialect: SQLDialect {
     /// and so does UTF-8, the encoding of the UTF-8 collations
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/collations/collation-and-unicode-support).
     public func stringLiteral(_ s: String) -> String {
-        let quoted = SQLQuoting.quoted(s, open: "'", close: "'")
+        let quoted = SQLQuoting.transactSQL(s)
         return s.utf8.allSatisfy { $0 < 0x80 } ? quoted : "N" + quoted
     }
 
@@ -204,7 +204,7 @@ public struct SQLServerDialect: SQLDialect {
         }
         guard isComparable else { return nil }
         guard case .text(let text) = value else { return "\(name) = \(literal(value))" }
-        return "\(name) = N\(SQLQuoting.quoted(text, open: "'", close: "'")) COLLATE Latin1_General_100_BIN2"
+        return "\(name) = \(SQLQuoting.unicode(text)) COLLATE Latin1_General_100_BIN2"
     }
 
     /// The `+hh:mm` the driver ends a `datetimeoffset` with, nil for a text
