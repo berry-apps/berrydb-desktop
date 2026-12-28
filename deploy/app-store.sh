@@ -42,7 +42,7 @@ fail() { echo "✗ $*" >&2; exit 1; }
 # Exactly a version and a build number, and no build configuration: the build
 # is always `-c release`. A debug build compiles the app's MCP relay to admit
 # any local process as a peer, which must never reach the store
-# (App/Sources/MCPRelayLaunch.swift).
+# (App/Shell/MCPRelayLaunch.swift).
 [ "$#" -eq 2 ] || fail "usage: deploy/app-store.sh <version> <build> (the build is always the release configuration)"
 VERSION="$1"
 BUILD="$2"
