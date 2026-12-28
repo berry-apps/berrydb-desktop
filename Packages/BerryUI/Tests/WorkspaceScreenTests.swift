@@ -214,9 +214,9 @@ struct WorkspaceScreenTests {
 
     private final class TabWindow: NSWindow {
         var hasKeyboard = false
-        var sheet: NSWindow?
+        var shownSheet: NSWindow?
         override var isKeyWindow: Bool { hasKeyboard }
-        override var sheets: [NSWindow] { sheet.map { [$0] } ?? [] }
+        override var sheets: [NSWindow] { shownSheet.map { [$0] } ?? [] }
     }
 
     private func makeTabWindow(hasKeyboard: Bool) -> TabWindow {
@@ -241,10 +241,10 @@ struct WorkspaceScreenTests {
 
         for (id, window) in zip(ids, windows) {
             // The keyboard is in a sheet of that window.
-            window.sheet = makeTabWindow(hasKeyboard: true)
+            window.shownSheet = makeTabWindow(hasKeyboard: true)
             vm.reveal(gone)
             #expect(vm.quickActionErrorPlace == "tool:\(id)")
-            window.sheet = nil
+            window.shownSheet = nil
         }
         // The main window shows it once the other one is closed.
         vm.closeDetachedTab("tool:\(ids[1])")
