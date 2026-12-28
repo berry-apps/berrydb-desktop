@@ -97,8 +97,11 @@ struct WorkspaceScreenModuleTests {
     }
 
     @Test func aScreenReadsNamesAndTypesAsAComparisonDoes() {
-        let snapshot = SchemaSnapshot(engine: .mysql, version: "8.4", readAt: Date(timeIntervalSince1970: 0), schemas: [], objects: [])
-        #expect(snapshot.columnKey("Id") == snapshot.columnKey("ID"))
+        func takesCasesForOne(_ engine: SchemaSnapshot.Engine) -> Bool {
+            SchemaSnapshot(engine: engine, version: "", readAt: Date(timeIntervalSince1970: 0), schemas: [], objects: []).takesCasesForOne
+        }
+        #expect(takesCasesForOne(.mysql) && !takesCasesForOne(.postgres) && !takesCasesForOne(.sqlserver))
+        #expect(SchemaSnapshot.Engine.mysql.folded("ÉTAT") == "état" && SchemaSnapshot.Engine.sqlite.folded("ÉTAT") == "État")
         #expect(RecordedSchemaReader.isWholeType("int") && !RecordedSchemaReader.isWholeType("nvarchar"))
     }
 }
