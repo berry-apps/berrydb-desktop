@@ -33,6 +33,8 @@ struct TimeMachineView: View {
     let openBaseline: (() -> Void)?
     let onClose: () -> Void
 
+    /// Nil where no version can be named.
+    @State private var points: SchemaPointsModel?
     @State private var model: SchemaHistoryModel
     @State private var isChoosing = false
 
@@ -47,6 +49,7 @@ struct TimeMachineView: View {
         onShow: @escaping @MainActor (ToolScreens.SchemaHistory) -> Void = { _ in },
         target: ScreenTarget? = nil, onArrive: @escaping (Bool) -> Void = { _ in },
         drifts: [SchemaDriftRecord] = [], unchecked: SchemaBaseline.Unchecked? = nil, openBaseline: (() -> Void)? = nil,
+        points: SchemaPointsModel.Work? = nil,
         onClose: @escaping () -> Void
     ) {
         self.schema = schema
@@ -62,6 +65,7 @@ struct TimeMachineView: View {
         self.unchecked = unchecked
         self.openBaseline = openBaseline
         self.onClose = onClose
+        _points = State(initialValue: points.map { SchemaPointsModel(work: $0) })
         _model = State(initialValue: SchemaHistoryModel(
             startID: start?.changeID, object: object.wrappedValue, marks: marks, entries: entries, recorded: recorded,
             origins: origins, onShow: onShow
@@ -70,10 +74,12 @@ struct TimeMachineView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(L("Time Machine")).font(.headline)
-                filter.padding(.leading, BerryTheme.Space.sm)
-                Spacer()
+            WrappingBar(spacing: BerryTheme.Space.sm) {
+                HStack {
+                    Text(L("Time Machine")).font(.headline).fixedSize()
+                    filter.padding(.leading, BerryTheme.Space.sm)
+                }
+                if let points { SchemaPointsMenu(model: points) }
                 if let openBaseline { Button(L("Schema Baseline…")) { openBaseline() } }
                 AskButton(screen: .schemaHistory, isEmpty: model.shown.marks.isEmpty)
                 Button(L("Close")) { onClose() }
@@ -87,6 +93,8 @@ struct TimeMachineView: View {
             }
         }
         .task(id: schema.status.revision) { await model.loadMarks() }
+        .task(id: schema.status.revision) { await points?.load() }
+        .schemaPointsSheet(points)
         .onChange(of: start) { _, start in model.open(at: start?.changeID) }
         .onChange(of: historyClears) { Task { await model.loadOrigins() } }
         .onChange(of: object) { _, object in model.show(only: object) }
@@ -207,7 +215,9 @@ struct TimeMachineView: View {
         return SchemaChangeText.summary(of: mark, isFirstRecord: mark.id == first)
     }
 
-    private func changeMark(_ mark: SchemaChangeRecord, among marks: [SchemaChangeRecord]) -> some View {
+    private func changeMark(
+        _ mark: SchemaChangeRecord, among marks: [SchemaChangeRecord], named: [SchemaPoint]
+    ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: BerryTheme.Space.xs) {
                 Text(mark.at, format: .dateTime.year().month().day().hour().minute())
@@ -223,6 +233,7 @@ struct TimeMachineView: View {
             Text(summary(of: mark, among: marks))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            SchemaPointNames(points: named)
         }
         .accessibilityElement(children: .combine)
     }
@@ -242,12 +253,15 @@ struct TimeMachineView: View {
     }
 
     private func markPicker(_ marks: [SchemaChangeRecord]) -> some View {
-        List(selection: $model.selectedID) {
-            // A drift is of the whole schema, not of one table.
+        let named = SchemaPointsModel.points(points?.points ?? [], in: marks, checkedAt: schema.status.checkedAt)
+        return List(selection: $model.selectedID) {
+            // A drift and a named point are of the whole schema, not of one
+            // table.
             let isWhole = model.shown.object == nil
             ForEach(SchemaTimelineRow.all(model.shown.marks, isWhole ? drifts : [], isWhole ? unchecked : nil)) { row in
                 switch row {
-                case let .mark(mark): changeMark(mark, among: marks).tag(mark.id ?? 0)
+                case let .mark(mark):
+                    changeMark(mark, among: marks, named: isWhole ? named[mark.id ?? 0] ?? [] : []).tag(mark.id ?? 0)
                 case let .drift(moment): driftMoment(moment)
                 }
             }
@@ -267,6 +281,10 @@ struct TimeMachineView: View {
         if let detail = model.detail, let mark = marks.first(where: { $0.id == detail.markID }) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: BerryTheme.Space.lg) {
+                    if let points {
+                        Button(L("Name This Version…")) { points.show(.new(.change(at: mark.at))) }
+                            .help(L("Keeps the whole schema as it was after this change, to compare with it later"))
+                    }
                     if isSample(mark, among: marks) {
                         note(L("Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again."))
                     }

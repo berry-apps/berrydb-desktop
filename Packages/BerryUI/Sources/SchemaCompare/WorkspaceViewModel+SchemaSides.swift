@@ -11,6 +11,7 @@ extension WorkspaceViewModel {
                 guard let store = self?.store else { return nil }
                 return await Task.detached { try? RecordedSchemaReader(store: store).span(profileID: id) }.value
             },
+            points: { [weak self] id in self?.schemaPointsWork(of: id) ?? SchemaPointsModel.Work() },
             saver: SchemaFileSaver(read: { [weak self] side in
                 guard let self else { throw CancellationError() }
                 return try await self.presentSchema(on: side)
@@ -29,9 +30,9 @@ extension WorkspaceViewModel {
     }
 
     /// Reads the sides that are a server, and only those over a connection.
-    /// A file that does not have what was chosen is refused before that. The
-    /// past comes last: a history that does not know whether its server was
-    /// MySQL or MariaDB takes the word of the other side.
+    /// A file or a named point that does not have what was chosen is refused
+    /// before that. The past comes last: a history that does not know whether
+    /// its server was MySQL or MariaDB takes the word of the other side.
     func readSchemas(
         _ sides: [SchemaComparison.Side: SchemaCompareModel.Side], report: @escaping SchemaCompareModel.Report
     ) async throws -> (source: SchemaSnapshot, target: SchemaSnapshot) {
@@ -40,6 +41,17 @@ extension WorkspaceViewModel {
             guard let file = side.origin.file else { continue }
             do { found[place] = try file.snapshot.limited(to: side.schemas) } catch { throw Self.refusal(error, on: place) }
         }
+        for (place, side) in sides {
+            guard let point = side.origin.point else { continue }
+            let schemas = side.schemas
+            found[place] = try await stored(on: place) { store in
+                do {
+                    return try SchemaPoints(store: store).schema(of: point.id).limited(to: schemas)
+                } catch let error as SchemaFile.Failure {
+                    throw SchemaSidesReader.Refusal(errorDescription: SchemaPointText.unreadable(error))
+                }
+            }
+        }
         var live: [SchemaComparison.Side: SchemaSidesReader.Side] = [:]
         for place in SchemaComparison.Side.allCases {
             guard let side = sides[place], side.origin == .now else { continue }
@@ -47,7 +59,7 @@ extension WorkspaceViewModel {
         }
         if !live.isEmpty {
             let reader = SchemaSidesReader(manager: connectionManager)
-            let hasPast = sides.values.contains { $0.origin.date != nil }
+            let hasPast = sides.values.contains { $0.origin.date != nil || $0.origin.point != nil }
             let answers = try await reader.read(live, readsListed: hasPast, report: report)
             for (place, snapshot) in answers { found[place] = snapshot }
         }
@@ -69,14 +81,21 @@ extension WorkspaceViewModel {
         _ side: SchemaCompareModel.Side, as place: SchemaComparison.Side, beside engine: SchemaSnapshot.Engine?
     ) async throws -> SchemaSnapshot {
         guard let profile = side.profile, let driver = profile.driver, let date = side.origin.date else { throw CancellationError() }
+        let (id, schemas) = (profile.id, side.schemas)
+        return try await stored(on: place) { store in
+            try RecordedSchemaReader(store: store).read(profileID: id, driver: driver, at: date, schemas: schemas, counterpart: engine)
+        }
+    }
+
+    /// Reads a side that BerryDB has kept, away from the main actor.
+    private func stored(
+        on place: SchemaComparison.Side, _ read: @escaping @Sendable (BerryStore) throws -> SchemaSnapshot
+    ) async throws -> SchemaSnapshot {
         guard let store else {
             let refusal = SchemaSidesReader.Refusal(errorDescription: L("BerryDB could not open its own database, so the past cannot be read."))
             throw SchemaSidesReader.SideFailure(side: place, error: refusal)
         }
-        let (id, schemas) = (profile.id, side.schemas)
-        let reading = Task.detached {
-            try RecordedSchemaReader(store: store).read(profileID: id, driver: driver, at: date, schemas: schemas, counterpart: engine)
-        }
+        let reading = Task.detached { try read(store) }
         do {
             return try await withTaskCancellationHandler { try await reading.value } onCancel: { reading.cancel() }
         } catch is CancellationError {

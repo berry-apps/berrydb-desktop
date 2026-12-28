@@ -64,14 +64,27 @@ extension TabFacts {
     }
 
     private static func numbers(of tab: ObjectTabState, _ reader: TabReader) -> [String] {
-        guard let stats = tab.stats.value else { return ["The number of rows is not known: it was not counted or could not be read."] }
+        guard let stats = tab.stats.value else { return [rowsWithoutNumbers(of: tab)] }
         var lines: [String] = []
         if let readAt = tab.stats.readAt { lines.append("The numbers were read \(time(readAt)).") }
         if let partitions = stats.partitionCount {
             lines.append("The table is partitioned. Rows and size are those of its \(partitions) partitions together.")
         }
         if let rows = stats.estimatedRowCount {
-            lines.append("Rows: \(rows), " + (ObjectText.countsRows(tab.driver) ? "counted." : "an estimate of the database."))
+            let basis = switch (stats.rowEvidence.count, stats.rowEvidence.source) {
+            case (_, .emptyStorage?): "since no data is stored."
+            case (_, .tableCount?): "a count that the table keeps."
+            case (.exact, _): "counted."
+            default: "an estimate of the database."
+            }
+            lines.append("Rows: \(rows), \(basis)")
+        } else {
+            let reason = switch ObjectText.reasonForNoRows(of: tab.object, on: tab.driver, stats) {
+            case .viewHoldsNoRows: "a view holds no rows of its own."
+            case .noStatistics: "statistics are missing, and ANALYZE collects them."
+            default: "the database gives none."
+            }
+            lines.append("The number of rows is not known: \(reason)")
         }
         if let size = stats.sizeBytes { lines.append("Size: \(size) bytes.") }
         if let engine = stats.engine { lines.append("Engine: \(engine).") }
@@ -79,6 +92,16 @@ extension TabFacts {
         let isRemote = QueryToolExecutor.remoteEngines.contains(stats.engine?.uppercased() ?? "")
         if !isRemote, let comment = ObjectText.comment(of: tab.object, on: tab.driver, stats) { lines.append("Comment: \(reader.words(comment))") }
         return lines
+    }
+
+    /// What the page says of the rows when the numbers were not read.
+    private static func rowsWithoutNumbers(of tab: ObjectTabState) -> String {
+        if tab.uncounted != nil, let passed = tab.passedRows {
+            return passed.isComplete
+                ? "Rows: \(passed.count), counted. The size was not read."
+                : "Rows: at least \(passed.count). The count ended early, so there can be more."
+        }
+        return "The number of rows is not known: it was not counted or could not be read."
     }
 
     private static func key(_ key: ForeignKeyConstraint) -> Entry {

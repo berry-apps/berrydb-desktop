@@ -64,7 +64,9 @@ struct ActivityProviderTests {
         #expect(snapshot.sessions.map(\.id.text) == ["7", "8"])
         #expect(snapshot.sessions.map(\.state) == [.idle, .waiting])
         #expect(snapshot.sessions.map(\.rawState) == ["executing", "executing"])
-        #expect(snapshot.access == ActivityAccess(login: "low@%", missingViewPrivilege: privilege, leavesOutSessions: true))
+        #expect(snapshot.access == ActivityAccess(
+            login: "low@%", missingViewPrivilege: privilege, leavesOutSessions: true, source: activity.listName
+        ))
         #expect(limited.privilege == privilege)
     }
 
@@ -102,6 +104,151 @@ struct ActivityProviderTests {
             await script.answer(dialect.activity?.limited?.sql, columns: Self.listColumns, [Self.listed(7)])
             await #expect(throws: DriverError.self, "\(failure)") { _ = try await Self.snapshot(dialect, script) }
             #expect(await script.asked.last == dialect.processListSQL(), "\(failure)")
+        }
+    }
+
+    // MARK: The newer list
+
+    private static func answerAccess(_ script: ScriptedActivity, version: String, isSetUp: Bool = true) async {
+        await script.answer(
+            MySQLDialect().activity?.access, columns: ["login", "view_needs", "version", "has_current"],
+            [[.text("app@%"), .null, .text(version), .int(isSetUp ? 1 : 0)]]
+        )
+    }
+
+    /// The releases before leave sessions out of the newer table, see
+    /// `MySQLDialect.listsEverySession(version:)`.
+    @Test(arguments: [
+        ("8.4.13", true, true), ("8.4.13-log", true, true), ("8.4.13-13.1", true, true), ("9.2.0", true, true), ("9.7.4", true, true),
+        ("26.10.0", true, true), ("8.4.12", true, false), ("8.4.0", true, false), ("8.0.46", true, false), ("8.0.22", true, false),
+        ("9.0.1", true, false), ("9.1.2", true, false), ("5.7.44-log", true, false), ("11.8.10-MariaDB-ubu2404", true, false),
+        ("5.5.5-10.11.6-MariaDB", true, false), ("unknown", true, false), ("", true, false),
+        // The performance schema is off or too small.
+        ("8.4.13", false, false),
+    ])
+    func theNewerListIsReadWhereItHasEverySession(version: String, isSetUp: Bool, isNewer: Bool) async throws {
+        let dialect = MySQLDialect()
+        let activity = try #require(dialect.activity), current = try #require(activity.current)
+        let older = try #require(dialect.processListSQL())
+        let script = ScriptedActivity()
+        await Self.answerAccess(script, version: version, isSetUp: isSetUp)
+        for list in [current.sql, older] {
+            await script.answer(list, columns: Self.listColumns, [Self.listed(7, phase: "idle")])
+        }
+
+        let snapshot = try await Self.snapshot(dialect, script)
+
+        #expect(snapshot.sessions.map(\.id.text) == ["7"])
+        #expect(snapshot.access.source == (isNewer ? "performance_schema.processlist" : "information_schema.PROCESSLIST"))
+        #expect(await script.asked == [activity.access, isNewer ? current.sql : older])
+    }
+
+    /// A server that does not know one of the settings refuses the question
+    /// that has them. The statement that gives a privilege needs the login.
+    @Test func theLoginIsKnownWhereASettingIsNot() async throws {
+        let dialect = MySQLDialect()
+        let activity = try #require(dialect.activity), login = try #require(activity.login)
+        let older = try #require(dialect.processListSQL())
+        let script = ScriptedActivity()
+        await script.fail(activity.access, with: .queryFailed(message: "Unknown system variable", code: 1193))
+        await script.answer(login, columns: ["login"], [[.text("app@%")]])
+        await script.answer(older, columns: Self.listColumns, [Self.listed(7, phase: "idle")])
+
+        let snapshot = try await Self.snapshot(dialect, script)
+
+        #expect(snapshot.access == ActivityAccess(login: "app@%", source: activity.listName))
+        #expect(await script.asked == [activity.access, login, older])
+    }
+
+    /// A refresh asks for the list alone, whichever it is.
+    @Test(arguments: ["8.4.13", "8.0.46"])
+    func aRefreshReadsTheSameListAndAsksNothingElse(version: String) async throws {
+        let dialect = MySQLDialect()
+        let script = ScriptedActivity()
+        await Self.answerAccess(script, version: version)
+        for list in [dialect.activity?.current?.sql, dialect.processListSQL()] {
+            await script.answer(list, columns: Self.listColumns, [Self.listed(7, phase: "idle")])
+        }
+        let first = try await Self.snapshot(dialect, script)
+        let next = try await DialectActivityProvider(dialect: dialect).snapshot(
+            ActivityContext(querying: script, ownSessions: [:], knownAccess: first.access)
+        )
+        let asked = await script.asked
+        #expect(asked.count == 3 && asked[1] == asked[2] && next.access == first.access)
+    }
+
+    /// Whatever keeps the newer table from answering, the older one has the
+    /// list it had before, and nothing says that something is missing.
+    @Test(arguments: [Int32(1142), 1146, 1054])
+    func whereTheNewerListFailsTheOlderOneIsReadFromThenOn(code: Int32) async throws {
+        let dialect = MySQLDialect()
+        let activity = try #require(dialect.activity), current = try #require(activity.current)
+        let list = try #require(dialect.processListSQL())
+        let script = ScriptedActivity()
+        await Self.answerAccess(script, version: "8.4.13")
+        await script.fail(current.sql, with: .queryFailed(message: "refused", code: code))
+        // An answer that is not the whole list is no reason to stay with it.
+        await script.answer(current.limited.sql, columns: Self.listColumns, [Self.listed(7, phase: "idle")])
+        await script.answer(list, columns: Self.listColumns, [Self.listed(7, phase: "idle"), Self.listed(8, phase: "idle")])
+
+        let first = try await Self.snapshot(dialect, script)
+        #expect(first.sessions.map(\.id.text) == ["7", "8"])
+        #expect(first.access == ActivityAccess(login: "app@%", source: activity.listName))
+
+        let before = await script.asked.count
+        _ = try await DialectActivityProvider(dialect: dialect).snapshot(
+            ActivityContext(querying: script, ownSessions: [:], knownAccess: first.access)
+        )
+        #expect(Array(await script.asked.dropFirst(before)) == [list])
+    }
+
+    /// The table of transactions is refused without PROCESS, not the list. The
+    /// next read asks only for what the login may read.
+    @Test func withoutThePrivilegeTheNewerListIsReadInItsLimitedForm() async throws {
+        let dialect = MySQLDialect()
+        let current = try #require(dialect.activity?.current)
+        let script = ScriptedActivity()
+        await Self.answerAccess(script, version: "8.4.13")
+        await script.fail(current.sql, with: .queryFailed(message: "Access denied", code: 1227))
+        await script.answer(current.limited.sql, columns: Self.listColumns, [Self.listed(7, phase: "idle")])
+
+        let first = try await Self.snapshot(dialect, script)
+        #expect(first.sessions.count == 1)
+        #expect(first.access == ActivityAccess(
+            login: "app@%", missingViewPrivilege: "PROCESS", leavesOutSessions: true, source: current.name
+        ))
+        _ = try await DialectActivityProvider(dialect: dialect).snapshot(
+            ActivityContext(querying: script, ownSessions: [:], knownAccess: first.access)
+        )
+        #expect(Array(await script.asked.suffix(2)) == [current.limited.sql, current.limited.sql])
+    }
+
+    /// The older list would only take as long again.
+    @Test func aNewerListThatTheServerStoppedIsAnError() async throws {
+        let dialect = MySQLDialect()
+        let current = try #require(dialect.activity?.current)
+        var fields = ServerErrorFields()
+        fields.isStop = true
+        for failure in [DriverError.connectionLost("reset"), .queryFailed(message: "stopped", code: 3024, fields: fields)] {
+            let script = ScriptedActivity()
+            await Self.answerAccess(script, version: "8.4.13")
+            await script.fail(current.sql, with: failure)
+            await script.answer(dialect.processListSQL(), columns: Self.listColumns, [Self.listed(7)])
+            await #expect(throws: DriverError.self, "\(failure)") { _ = try await Self.snapshot(dialect, script) }
+            #expect(await script.asked.last == current.sql, "\(failure)")
+        }
+    }
+
+    /// Neither statement reads the other's table: the older one takes a mutex
+    /// of the whole server.
+    @Test func eachListReadsItsOwnTable() throws {
+        let dialect = MySQLDialect()
+        let activity = try #require(dialect.activity), current = try #require(activity.current)
+        for list in [current.sql, current.limited.sql] {
+            #expect(!list.contains("information_schema.PROCESSLIST") && list.contains(current.name))
+        }
+        for list in [try #require(dialect.processListSQL()), try #require(activity.limited?.sql)] {
+            #expect(!list.contains(current.name) && list.contains("information_schema.PROCESSLIST"))
         }
     }
 
@@ -233,14 +380,14 @@ struct ActivityProviderTests {
         }
         await script.answer(sources[1].statements[0], columns: Self.waitColumns, [
             Self.waitRow(80, 76, object: "shop.orders", lock: "table", seconds: nil),
-            [.null, .null, .text("uncovered"), .null, .null, .null, .null, .int(0)],
+            [.null, .null, .text("uncovered"), .text("instrument"), .null, .null, .null, .int(0)],
         ])
 
         let waits = await DialectActivityProvider(dialect: dialect).lockWaits(script)
 
         #expect(waits.waits.map(\.waiter.text) == ["80"])
         #expect(waits.missingPrivilege == "SELECT ON performance_schema.*")
-        #expect(waits.omitsTableLocks && waits.isRead)
+        #expect(waits.omitsTableLocks && waits.isRead && waits.tableLockSwitch == .instrument)
         #expect(await script.asked == sources.flatMap(\.statements))
         // The privilege names its own tables, so the statement adds none.
         #expect(activity.grant("SELECT ON performance_schema.*", "app@10.0.0.%") == "GRANT SELECT ON performance_schema.* TO `app`@`10.0.0.%`;")
@@ -274,14 +421,22 @@ struct ActivityProviderTests {
         let script = ScriptedActivity()
         await script.answer(sources[0].statements[0], columns: Self.waitColumns, [])
         await script.fail(tables.statements[0], with: .queryFailed(message: "SELECT command denied", code: 1142))
-        await script.answer(tables.unrecorded, columns: ["off"], isOff ? [[.int(1)]] : [])
+        await script.answer(tables.unrecorded, columns: ["blocker_name"], isOff ? [[.text("performance_schema")]] : [])
 
         let waits = await DialectActivityProvider(dialect: dialect).lockWaits(script)
 
         #expect(tables.unrecorded != nil)
-        #expect(waits.omitsTableLocks == isOff)
+        #expect(waits.omitsTableLocks == isOff && waits.tableLockSwitch == (isOff ? .performanceSchema : nil))
         #expect(waits.missingPrivilege == (isOff ? nil : "SELECT ON performance_schema.*"))
         #expect(waits.isRead)
+    }
+
+    /// The statements name what is off as `TableLockSwitch` spells it.
+    @Test func whatIsOffIsSpeltAsItIsRead() throws {
+        let tables = try #require(MySQLDialect().activity?.lockWaits.last)
+        let probe = try #require(tables.unrecorded)
+        #expect(probe.contains("'\(TableLockSwitch.performanceSchema.rawValue)' AS blocker_name"))
+        for missing in TableLockSwitch.allCases { #expect(tables.statements[0].contains("'\(missing.rawValue)'")) }
     }
 
     // MARK: What the statements ask
@@ -294,7 +449,8 @@ struct ActivityProviderTests {
         let dialect = MySQLDialect()
         let rows = try #require(dialect.activity?.lockWaits.first)
         let clock = "COALESCE(CONVERT_TZ(NOW(), @@session.time_zone, 'SYSTEM'), NOW())"
-        for statement in [try #require(dialect.processListSQL())] + rows.statements {
+        let lists = [try #require(dialect.processListSQL()), try #require(dialect.activity?.current?.sql)]
+        for statement in lists + rows.statements {
             let ages = statement.components(separatedBy: "TIMESTAMPDIFF(SECOND, ").dropFirst()
             #expect(!ages.isEmpty)
             for age in ages {

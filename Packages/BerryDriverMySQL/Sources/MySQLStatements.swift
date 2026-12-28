@@ -48,6 +48,11 @@ extension MySQLDialect {
     /// length in bytes says nothing (`format_sqltext` in
     /// https://github.com/mysql/mysql-server/blob/8.4/storage/perfschema/table_helper.cc).
     /// MariaDB does not have the column.
+    ///
+    /// Once the table is full, the server counts every further kind of
+    /// statement in one row without a digest
+    /// (https://dev.mysql.com/doc/refman/8.4/en/performance-schema-statement-summary-tables.html).
+    /// It is no statement, so its numbers come beside the list.
     private static func statementLists(_ request: StatementRequest) -> [String] {
         let samples = [
             """
@@ -60,8 +65,12 @@ extension MySQLDialect {
             SELECT DIGEST AS id, DIGEST_TEXT AS statement, SCHEMA_NAME AS db, COUNT_STAR AS runs,
                    SUM_TIMER_WAIT / 1e12 AS seconds, AVG_TIMER_WAIT / 1e12 AS average, SUM_ROWS_SENT + SUM_ROWS_AFFECTED AS row_total,
                    (SELECT COUNT(DIGEST) FROM performance_schema.events_statements_summary_by_digest) AS entries,
-                   (SELECT UNIX_TIMESTAMP(MIN(FIRST_SEEN)) FROM performance_schema.events_statements_summary_by_digest) AS since\(sample)
+                   (SELECT UNIX_TIMESTAMP(MIN(FIRST_SEEN)) FROM performance_schema.events_statements_summary_by_digest) AS since,
+                   rest_runs, rest_seconds, rest_rows\(sample)
             FROM performance_schema.events_statements_summary_by_digest
+            CROSS JOIN (SELECT SUM(COUNT_STAR) AS rest_runs, SUM(SUM_TIMER_WAIT) / 1e12 AS rest_seconds,
+                               SUM(SUM_ROWS_SENT + SUM_ROWS_AFFECTED) AS rest_rows
+                        FROM performance_schema.events_statements_summary_by_digest WHERE DIGEST IS NULL) rest
             WHERE DIGEST IS NOT NULL
             ORDER BY \(request.ordering)
             LIMIT \(request.limit)

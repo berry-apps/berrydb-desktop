@@ -397,7 +397,12 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
 
     // MARK: - Internal query for introspection (synchronous, small results)
 
-    func queryAll(_ sql: String, binds: [String] = []) throws -> [[BerryValue]] {
+    /// - Parameter report: gets the steps of a full scan that an error or an
+    ///   interrupt ended. In the scan of one table each step is a row
+    ///   (https://www.sqlite.org/c3ref/c_stmtstatus_counter.html).
+    func queryAll(
+        _ sql: String, binds: [String] = [], reportingScanTo report: (@Sendable (_ rows: Int64, _ isComplete: Bool) -> Void)? = nil
+    ) throws -> [[BerryValue]] {
         guard !isClosed else { throw DriverError.notConnected }
         try StatementText.requireWhole(sql)
         let db = handle.db
@@ -415,7 +420,11 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
             switch sqlite3_step(stmt) {
             case SQLITE_ROW: rows.append(readRow(stmt, columnCount: columnCount))
             case SQLITE_DONE: return rows
-            default: throw currentError(db)
+            default:
+                let error = currentError(db)
+                let steps = sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_FULLSCAN_STEP, 0)
+                if steps > 0 { report?(Int64(steps), false) }
+                throw error
             }
         }
     }

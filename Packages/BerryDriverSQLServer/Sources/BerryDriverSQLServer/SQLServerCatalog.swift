@@ -199,22 +199,16 @@ struct SQLServerCatalogReader: Sendable {
     /// Only what belongs to these objects; nil reads the whole database.
     let objects: [Int64]?
     private let dialect = SQLServerDialect()
-    /// The major version, or `Int64.max` on Azure, which has every feature
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql).
     private let version: Int64
 
-    init(connection: SQLServerConnection, database: String?, objects: [Int64]? = nil) async throws {
+    /// Refuses a server of unknown version: what only a newer one has would be
+    /// missing in a backup or in the rules of a table, and nothing would say so.
+    init(connection: SQLServerConnection, database: String?, objects: [Int64]? = nil) throws {
+        guard let version = connection.version else { throw DriverError.incompleteCatalogAnswer }
         self.connection = connection
         self.database = database
         self.objects = objects
-        let row = try await connection.readCatalog(
-            """
-            SELECT CONVERT(int, SERVERPROPERTY('EngineEdition')),
-                   CONVERT(int, PARSENAME(CONVERT(varchar(50), SERVERPROPERTY('ProductVersion')), 4))
-            """,
-            in: database
-        ).first
-        version = [5, 8].contains(row?.integer(0) ?? 0) ? .max : row?.integer(1) ?? 0
+        self.version = version
     }
 
     private func queryAll(_ sql: String) async throws -> [[BerryValue]] {

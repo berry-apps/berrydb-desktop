@@ -218,7 +218,9 @@ struct PostgresConformanceTests {
         let ref = TableRef(database: "public", name: name)
         do {
             try await harness.exec(conn, ["CREATE TABLE \(name) (id bigint) WITH (autovacuum_enabled = false)"])
-            #expect(try await conn.introspector.tableStats(ref).estimatedRowCount == 0)
+            let fresh = try await conn.introspector.tableStats(ref)
+            #expect(fresh.estimatedRowCount == 0)
+            #expect(fresh.rowEvidence == Evidence(count: .exact, source: .emptyStorage))
 
             // Filled and never analyzed.
             try await harness.exec(conn, ["INSERT INTO \(name) VALUES (1), (2), (3)"])
@@ -236,6 +238,7 @@ struct PostgresConformanceTests {
             try await harness.exec(conn, ["DELETE FROM \(name)", "ANALYZE \(name)"])
             let emptied = try await conn.introspector.tableStats(ref)
             #expect(emptied.estimatedRowCount == 0)
+            #expect(emptied.rowEvidence.count == .estimate)
             #expect(try #require(emptied.sizeBytes) > 0)
         } catch {
             _ = try? await harness.exec(conn, ["DROP TABLE IF EXISTS \(name)"])
@@ -259,7 +262,9 @@ struct PostgresConformanceTests {
                     "CREATE TABLE \(name)_\(part) PARTITION OF \(name) FOR VALUES \(range) WITH (autovacuum_enabled = false)",
                 ])
             }
-            #expect(try await conn.introspector.tableStats(ref).estimatedRowCount == 0)
+            let empty = try await conn.introspector.tableStats(ref)
+            #expect(empty.estimatedRowCount == 0)
+            #expect(empty.rowEvidence.count == .exact)
 
             try await harness.exec(conn, ["INSERT INTO \(name) VALUES (1), (2), (101)", "ANALYZE \(name)_a"])
             try await loseCounters(of: "\(name)_b", holding: 1, on: conn)
@@ -312,6 +317,7 @@ struct PostgresConformanceTests {
             let empty = try await conn.introspector.tableStats(ref)
             #expect(empty.partitionCount == 0)
             #expect(empty.estimatedRowCount == 0)
+            #expect(empty.rowEvidence == Evidence(count: .exact, source: .emptyStorage))
 
             try await harness.exec(conn, [
                 "CREATE TABLE \(name)_a PARTITION OF \(name) FOR VALUES FROM (0) TO (100)",
@@ -609,5 +615,41 @@ struct PostgresConformanceTests {
             throw error
         }
         await cleanup()
+    }
+
+    /// The time is that of the last ANALYZE or VACUUM. Of a partitioned table
+    /// it is known only when that of every partition with rows is.
+    @Test func theEstimateSaysWhenItWasRefreshed() async throws {
+        let conn = try await harness.makeConnection()
+        let name = "berry_conf_refreshed_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let ref = TableRef(database: "public", name: name)
+        do {
+            try await harness.exec(conn, ["CREATE TABLE \(name) (id bigint) PARTITION BY RANGE (id)"])
+            for (part, range) in [("a", "FROM (0) TO (100)"), ("b", "FROM (100) TO (200)"), ("c", "FROM (200) TO (300)")] {
+                try await harness.exec(conn, [
+                    "CREATE TABLE \(name)_\(part) PARTITION OF \(name) FOR VALUES \(range) WITH (autovacuum_enabled = false)",
+                ])
+            }
+            try await harness.exec(conn, ["INSERT INTO \(name) VALUES (1), (101)", "ANALYZE \(name)_a"])
+            let partly = try await conn.introspector.tableStats(ref).rowEvidence
+            #expect(partly.source == .statistics(.notGiven))
+
+            // Nothing is in the third one.
+            try await harness.exec(conn, ["VACUUM \(name)_b"])
+            let whole = try await conn.introspector.tableStats(ref).rowEvidence
+            #expect(whole.count == .estimate)
+            #expect(whole.refreshCommand == "ANALYZE")
+            guard case .statistics(.refreshed(let refreshed))? = whole.source else {
+                throw DriverError.queryFailed(message: "no time in \(whole)", code: nil)
+            }
+            // The clocks of the two machines need not agree to the second.
+            #expect(abs(refreshed.timeIntervalSinceNow) < 3_600)
+        } catch {
+            _ = try? await harness.exec(conn, ["DROP TABLE IF EXISTS \(name)"])
+            await conn.close()
+            throw error
+        }
+        try await harness.exec(conn, ["DROP TABLE \(name)"])
+        await conn.close()
     }
 }

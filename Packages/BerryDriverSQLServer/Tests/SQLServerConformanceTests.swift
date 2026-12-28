@@ -450,4 +450,38 @@ struct SQLServerConformanceTests {
             _ = try await SQLServerRepro.run(connection, "DROP USER \(user)")
         }
     }
+
+    // MARK: - Numbers of a table
+
+    /// The numbers need no permission but the one to use the table, and a
+    /// table that is hidden from the account has none, not 0.
+    @Test(arguments: ["", ", INDEX store CLUSTERED COLUMNSTORE"])
+    func theNumbersOfATableNeedNoFurtherPermission(index: String) async throws {
+        try await withConnection { connection in
+            let user = "berry_stats_\(UUID().uuidString.prefix(8))"
+            let table = user + "_t", ref = TableRef(database: "dbo", name: table)
+            for sql in [
+                "CREATE TABLE dbo.\(table) (id INT\(index))", "INSERT INTO dbo.\(table) VALUES (1), (2)", "CREATE USER \(user) WITHOUT LOGIN",
+            ] {
+                _ = try await SQLServerRepro.run(connection, sql)
+            }
+            let own = try await connection.introspector.tableStats(ref)
+            #expect(own.estimatedRowCount == 2)
+            #expect(try #require(own.sizeBytes) > 0)
+            #expect(own.rowEvidence == Evidence(count: .estimate, source: .statistics(.approximate)))
+
+            _ = try await SQLServerRepro.run(connection, "EXECUTE AS USER = '\(user)'")
+            let hidden = try await connection.introspector.tableStats(ref)
+            #expect(hidden.estimatedRowCount == nil && hidden.sizeBytes == nil)
+            _ = try await SQLServerRepro.run(connection, "REVERT")
+
+            _ = try await SQLServerRepro.run(connection, "GRANT SELECT ON dbo.\(table) TO \(user)")
+            _ = try await SQLServerRepro.run(connection, "EXECUTE AS USER = '\(user)'")
+            let granted = try await connection.introspector.tableStats(ref)
+            #expect(granted.estimatedRowCount == own.estimatedRowCount && granted.sizeBytes == own.sizeBytes)
+            _ = try await SQLServerRepro.run(connection, "REVERT")
+            _ = try await SQLServerRepro.run(connection, "DROP TABLE dbo.\(table)")
+            _ = try await SQLServerRepro.run(connection, "DROP USER \(user)")
+        }
+    }
 }
