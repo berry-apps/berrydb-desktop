@@ -7,8 +7,9 @@ import Testing
 /// Deterministic analyzers over the DSG.
 @Suite("Schema Analyzer")
 struct SchemaAnalyzerTests {
-    private func table(_ name: String, attrs: [String: String] = [:]) -> GraphNode {
-        GraphNode(id: "tbl:\(name)", kind: .table, name: name, attrs: attrs)
+    private func table(_ name: String, in schema: String? = nil, attrs: [String: String] = [:]) -> GraphNode {
+        let qualified = schema.map { "\($0).\(name)" } ?? name
+        return GraphNode(id: "tbl:\(qualified)", kind: .table, name: name, database: schema, attrs: attrs)
     }
 
     private func column(_ table: String, _ name: String, pk: Bool = false, nullable: Bool = true) -> GraphNode {
@@ -44,6 +45,30 @@ struct SchemaAnalyzerTests {
         let insights = SchemaAnalyzer.analyze(g)
         #expect(ids(insights).contains("schema.missing_pk.logs"))
         #expect(!ids(insights).contains("schema.missing_pk.users"))
+    }
+
+    @Test func tablesOfOneNameInTwoSchemasAreTwoFindings() {
+        var g = SchemaGraph()
+        for schema in ["shop", "archive"] {
+            withColumns(table("logs", in: schema), [column("\(schema).logs", "msg")], into: &g)
+        }
+        let insights = SchemaAnalyzer.analyze(g)
+        #expect(insights.count == 2)
+        #expect(ids(insights) == ["schema.missing_pk.archive.logs", "schema.missing_pk.shop.logs"])
+        #expect(insights.allSatisfy { $0.formerID == "schema.missing_pk.logs" })
+        #expect(Set(insights.map(\.targetSchema)) == ["archive", "shop"])
+    }
+
+    /// The tables of a cycle need not be in one schema.
+    @Test func aCycleNamesTheSchemaOfEachTable() {
+        var g = SchemaGraph()
+        g.addNode(table("b", in: "shop"))
+        g.addNode(table("a", in: "crm"))
+        g.addEdge(GraphEdge(src: "tbl:shop.b", dst: "tbl:crm.a", kind: .references))
+        g.addEdge(GraphEdge(src: "tbl:crm.a", dst: "tbl:shop.b", kind: .references))
+        let insights = SchemaAnalyzer.analyze(g)
+        #expect(insights.map(\.id) == ["schema.cycle.crm.a-shop.b"])
+        #expect(insights.map(\.formerID) == ["schema.cycle.a-b"])
     }
 
     @Test func flagsHiddenForeignKeyWhenParentExists() {
@@ -190,6 +215,66 @@ struct IndexAdvisorTests {
         let flagged = Set(IndexAdvisor.analyze(g, dialect: .postgres).map(\.id))
         #expect(flagged.contains("index.seq_scan.big"))
         #expect(!flagged.contains("index.seq_scan.small"))
+    }
+}
+
+@Suite("Ids of findings")
+struct InsightIDTests {
+    /// What every rule but the one about foreign keys without an index finds
+    /// in one schema.
+    private func findings(in schema: String?) throws -> [Insight] {
+        func ref(_ name: String) -> TableRef { TableRef(database: schema, name: name) }
+        func column(_ name: String, key: Bool = false) -> ColumnInfo {
+            ColumnInfo(name: name, declaredType: "int", isNullable: !key, defaultValue: nil, isPrimaryKey: key)
+        }
+        func index(_ name: String, _ column: String) -> IndexInfo { IndexInfo(name: name, isUnique: false, columns: [column]) }
+        let details = [
+            TableDetail(
+                ref: ref("logs"), columns: [column("msg"), column("at")],
+                indexes: [index("idx_logs_msg", "msg"), index("idx_logs_at", "at"), index("old", "msg")], foreignKeys: []
+            ),
+            TableDetail(ref: ref("customers"), columns: [column("id", key: true)], indexes: [], foreignKeys: []),
+            TableDetail(ref: ref("orders"), columns: [column("id", key: true), column("customer_id")], indexes: [], foreignKeys: []),
+            TableDetail(
+                ref: ref("a"), columns: [column("id", key: true), column("other")], indexes: [],
+                foreignKeys: [ForeignKeyInfo(column: "other", referencedTable: "b", referencedColumn: "id")]
+            ),
+            TableDetail(
+                ref: ref("b"), columns: [column("id", key: true), column("other")], indexes: [],
+                foreignKeys: [ForeignKeyInfo(column: "other", referencedTable: "a", referencedColumn: "id")]
+            ),
+        ]
+        var graph = SchemaGraphBuilder.build(objects: [], details: Dictionary(uniqueKeysWithValues: details.map { ($0.ref, $0) }))
+        var logs = try #require(graph.nodes[GraphID.node(.table, database: schema, name: "logs")])
+        logs.attrs = ["seq_scan": "200", "idx_scan": "1", "rows": "5000"]
+        graph.addNode(logs)
+        var old = try #require(graph.nodes[GraphID.node(.index, database: schema, name: "old", in: "logs")])
+        old.attrs["unused"] = "true"
+        graph.addNode(old)
+        return InsightEngine.analyze(graph, dialect: .postgres) + ConventionMemory.namingMismatches(graph)
+    }
+
+    /// Without a schema the ids are those that earlier versions stored.
+    @Test func everyRuleNamesTheSchemaWhereThereIsOne() throws {
+        let bare = try findings(in: nil), qualified = try findings(in: "shop")
+        #expect(bare.map(\.id).sorted() == [
+            "index.seq_scan.logs", "index.unused.old", "schema.all_nullable.logs", "schema.cycle.a-b",
+            "schema.hidden_fk.orders.customer_id", "schema.missing_pk.logs", "schema.naming_convention.old",
+        ])
+        #expect(bare.allSatisfy { $0.formerID == nil })
+        #expect(qualified.map(\.id).sorted() == [
+            "index.seq_scan.shop.logs", "index.unused.shop.old", "schema.all_nullable.shop.logs", "schema.cycle.shop.a-shop.b",
+            "schema.hidden_fk.shop.orders.customer_id", "schema.missing_pk.shop.logs", "schema.naming_convention.shop.old",
+        ])
+        #expect(qualified.compactMap(\.formerID).sorted() == bare.map(\.id).sorted())
+        #expect(qualified.allSatisfy { $0.targetSchema == "shop" })
+    }
+
+    @Test func aFindingWithoutAFormerIDIsStillRead() throws {
+        let json = #"{"id":"schema.missing_pk.logs","severity":1,"category":"schema","title":"t","detail":"d"}"#
+        let insight = try JSONDecoder().decode(Insight.self, from: Data(json.utf8))
+        #expect(insight == Insight(id: "schema.missing_pk.logs", severity: .warning, category: .schema, title: "t", detail: "d"))
+        #expect(insight.formerID == nil)
     }
 }
 

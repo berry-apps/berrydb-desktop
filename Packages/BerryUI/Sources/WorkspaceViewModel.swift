@@ -3342,12 +3342,31 @@ public final class WorkspaceViewModel {
         }
         if let profileID = activeProfileID, let dismissed = try? store?.dismissedInsightIDs(profileID: profileID),
            !dismissed.isEmpty {
-            result = result.filter { !dismissed.contains(feedbackID(of: $0.id)) }
+            result = withoutDismissed(result, dismissed)
         }
         let sorted = result.sorted {
             $0.severity != $1.severity ? $0.severity > $1.severity : $0.id < $1.id
         }
         return InsightsReport(insights: sorted, workloadSkipped: workloadSkipped)
+    }
+
+    /// All findings of one run without the dismissed ones. A dismissal that an
+    /// earlier version stored under `formerID` counts only while one finding
+    /// has that id: with tables of one name in two schemas, nothing says which
+    /// of them was meant. Nor does it count while the id is that of another
+    /// finding: for a table `shop.logs` the former id is the one that `logs`
+    /// in the schema `shop` has.
+    func withoutDismissed(_ insights: [Insight], _ dismissed: Set<String>) -> [Insight] {
+        var sharers: [String: Set<String>] = [:]
+        for insight in insights {
+            if let former = insight.formerID { sharers[former, default: []].insert(insight.id) }
+        }
+        let ids = Set(insights.map(\.id))
+        return insights.filter { insight in
+            guard !dismissed.contains(feedbackID(of: insight.id)) else { return false }
+            guard let former = insight.formerID, sharers[former]?.count == 1, !ids.contains(former) else { return true }
+            return !dismissed.contains(feedbackID(of: former))
+        }
     }
 
     /// Whether a plan probe may be sent on `session` now. A session this

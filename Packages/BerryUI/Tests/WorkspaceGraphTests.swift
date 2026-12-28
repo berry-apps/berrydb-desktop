@@ -163,6 +163,48 @@ struct WorkspaceGraphTests {
         vm.disconnect()
     }
 
+    /// An earlier version stored a dismissal without the schema. It holds as
+    /// long as one table can be meant.
+    @Test func aDismissalWithoutTheSchemaHoldsForOneTableOnly() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, _) = try await connectedWorkspace(profile)
+        let store = try #require(vm.store)
+        // SQLite lists no schemas, so the stored schema is written here.
+        func findings(ofLogsIn schemas: [String]) async throws -> [String] {
+            let definition = SchemaDefinition(
+                columns: [.init(name: "msg", type: "text", nullable: true, defaultValue: nil, primaryKey: false)], indexes: []
+            )
+            let listing = try store.applySchemaListing(
+                profileID: profile.id,
+                objects: schemas.map { SchemaListedObject(database: $0, name: "logs", kind: "table", fingerprint: nil) },
+                relations: nil, now: Date()
+            )
+            _ = try store.applySchemaDetails(
+                profileID: profile.id,
+                details: schemas.map {
+                    SchemaDetailWrite(
+                        database: $0, name: "logs", kind: "table", fingerprint: nil,
+                        definitionHash: definition.hash, definition: try definition.json()
+                    )
+                },
+                now: Date(), changeID: listing.changeID
+            )
+            return await vm.analyzeInsights().insights.map(\.id)
+        }
+        #expect(try await findings(ofLogsIn: ["shop"]) == ["schema.missing_pk.shop.logs"])
+
+        vm.recordInsightDismissed("schema.missing_pk.logs")
+        #expect(try await findings(ofLogsIn: ["shop"]).isEmpty)
+        let both = ["schema.missing_pk.archive.logs", "schema.missing_pk.shop.logs"]
+        #expect(try await findings(ofLogsIn: ["archive", "shop"]) == both)
+
+        // The other one stays, though it is the only one left to be shown.
+        vm.recordInsightDismissed("schema.missing_pk.shop.logs")
+        #expect(try await findings(ofLogsIn: ["archive", "shop"]) == ["schema.missing_pk.archive.logs"])
+
+        vm.disconnect()
+    }
+
     @Test func graphOverviewReportsDependenciesAndBlastRadius() async throws {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
         let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())

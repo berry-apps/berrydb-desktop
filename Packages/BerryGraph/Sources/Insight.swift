@@ -25,8 +25,14 @@ public struct Insight: Sendable, Equatable, Identifiable, Codable {
  case query // Query Analyzer
     }
 
-    /// Stable across runs (category.rule.target) so the UI can dedupe/track.
+    /// Stable across runs, so the UI can track a finding and remember that it
+    /// was dismissed: the rule, the schema where the database has them, and
+    /// the name.
     public let id: String
+    /// The id without the schema, under which earlier versions stored a
+    /// dismissal. Findings about tables of one name in two schemas share it.
+    /// Nil when `id` is still the same.
+    public let formerID: String?
     public let severity: Severity
     public let category: Category
     public let title: String
@@ -50,12 +56,13 @@ public struct Insight: Sendable, Equatable, Identifiable, Codable {
     public let exampleSQL: String?
 
     public init(
-        id: String, severity: Severity, category: Category,
+        id: String, formerID: String? = nil, severity: Severity, category: Category,
         title: String, detail: String,
         targetNode: String? = nil, targetName: String? = nil, targetSchema: String? = nil, targetIndex: String? = nil,
         suggestedSQL: String? = nil, exampleSQL: String? = nil
     ) {
         self.id = id
+        self.formerID = formerID
         self.severity = severity
         self.category = category
         self.title = title
@@ -66,6 +73,22 @@ public struct Insight: Sendable, Equatable, Identifiable, Codable {
         self.targetIndex = targetIndex
         self.suggestedSQL = suggestedSQL
         self.exampleSQL = exampleSQL
+    }
+
+    /// What `rule` found about `name`, a table or what belongs to one, in
+    /// `schema`.
+    init(
+        rule: String, about name: String, in schema: String?, severity: Severity, category: Category,
+        title: String, detail: String,
+        targetNode: String?, targetName: String?, targetIndex: String? = nil, suggestedSQL: String? = nil
+    ) {
+        let bare = "\(rule).\(name)"
+        self.init(
+            id: schema.map { "\(rule).\($0).\(name)" } ?? bare, formerID: schema == nil ? nil : bare,
+            severity: severity, category: category, title: title, detail: detail,
+            targetNode: targetNode, targetName: targetName, targetSchema: schema, targetIndex: targetIndex,
+            suggestedSQL: suggestedSQL
+        )
     }
 
     /// What `detail` puts before the statement it quotes.
