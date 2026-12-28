@@ -625,7 +625,7 @@ private struct Matching {
 
     // MARK: - What was not read
 
-    private static func gaps(in object: SchemaSnapshot.Object, _ side: Comparison.Side) -> [Comparison.Gap] {
+    fileprivate static func gaps(in object: SchemaSnapshot.Object, _ side: Comparison.Side) -> [Comparison.Gap] {
         func gap(_ part: String?, _ fact: String?) -> Comparison.Gap { .init(side: side, part: part, fact: fact) }
         guard object.unread == nil, object.definition != nil else { return [gap(nil, nil)] }
         guard let rules = object.rules else { return [gap(nil, "rules")] }
@@ -719,6 +719,14 @@ private struct Matching {
         let (first, second) = (pairs(one), pairs(other))
         guard !first.isEmpty, !second.isEmpty else { return 0 }
         return 2 * Double(first.intersection(second).count) / Double(first.count + second.count)
+    }
+}
+
+extension SchemaSnapshot.Object {
+    /// Whether everything of it was read. What its history did not record is
+    /// another matter, see `unrecorded`.
+    var isReadWhole: Bool {
+        Matching.gaps(in: self, .source).allSatisfy { gap in gap.fact.map(unrecorded.contains) == true }
     }
 }
 

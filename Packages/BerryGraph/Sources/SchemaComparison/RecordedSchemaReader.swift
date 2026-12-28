@@ -16,6 +16,12 @@ public struct RecordedSchemaReader: Sendable {
         case schemasNotRecorded([String])
         /// The engine has no rules that can be read, and so no comparison.
         case engineNotCompared
+        /// The pass at that date stopped before it had read everything.
+        case checkNotFinished
+        /// Facts of so many tables and views of that date are not stored.
+        case notAllStored(Int)
+        /// Fewer schemas were chosen since then, which deletes the others.
+        case schemasDeleted
     }
 
     private let store: BerryStore
@@ -37,6 +43,26 @@ public struct RecordedSchemaReader: Sendable {
         guard let recorded = try store.recordedSchema(profileID: profileID, asOf: date) else { throw Refusal.nothingRecorded }
         guard let rows = recorded.rows else { throw Refusal.tooEarly(earliest: recorded.span.from) }
         return try snapshot(of: rows, asOf: recorded.asOf, driver: driver, schemas: schemas, counterpart: counterpart)
+    }
+
+    /// The schema as the pass at `date` found it, for a copy that is kept. It
+    /// is refused where `read` leaves out what is not stored any more, since
+    /// the copy would lack it for good.
+    public func readWhole(profileID: UUID, driver: DriverID, at date: Date) throws -> SchemaSnapshot {
+        guard let recorded = try store.recordedSchema(profileID: profileID, asOf: date) else { throw Refusal.nothingRecorded }
+        guard let rows = recorded.rows else { throw Refusal.tooEarly(earliest: recorded.span.from) }
+        // After a pass that stopped, the state of the check before it is
+        // returned, or a part of the changes that the next one found.
+        guard recorded.asOf == date, rows.unchecked == nil else { throw Refusal.checkNotFinished }
+        // The present scope comes first, then the one of that date.
+        if let left = Self.covered(rows.scopes), rows.scopes.count > 1 {
+            guard let then = Self.covered([rows.scopes[1]]), Set(then).isSubset(of: left) else { throw Refusal.schemasDeleted }
+        }
+        let snapshot = try snapshot(of: rows, asOf: date, driver: driver, schemas: nil, counterpart: nil)
+        // The type of a generated column on SQLite is never recorded.
+        let lacking = snapshot.objects.filter { !$0.unrecorded.subtracting(["generated_type"]).isEmpty }.count
+        guard lacking == 0 else { throw Refusal.notAllStored(lacking) }
+        return snapshot
     }
 
     /// The schema as the last whole pass left it, at a cost that does not grow
