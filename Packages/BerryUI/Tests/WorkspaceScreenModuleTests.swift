@@ -107,5 +107,6 @@ struct WorkspaceScreenModuleTests {
 
     @Test func aScreenSavesAsTheOthersDo() async throws {
         #expect(try await offMainActor { 6 * 7 } == 42)
+        #expect(safeFileName("shop/orders", fileExtension: "csv") == "shop_orders.csv")
     }
 }

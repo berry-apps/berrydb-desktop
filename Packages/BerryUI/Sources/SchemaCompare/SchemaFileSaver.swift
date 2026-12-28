@@ -84,12 +84,7 @@ final class SchemaFileSaver {
         var parts = [profile.database ?? file, schema].compactMap { $0 }.filter { !$0.isEmpty }
         // On MySQL the schema is the database.
         if parts.count == 2, parts[0] == parts[1] { parts.removeLast() }
-        return fileName(parts.isEmpty ? "schema" : parts.joined(separator: "-"))
-    }
-
-    static func fileName(_ name: String) -> String {
-        let safe = name.map { (character: Character) -> Character in "/:\\".contains(character) ? "-" : character }
-        return "\(String(safe)).\(SchemaFile.fileExtension)"
+        return safeFileName(parts.isEmpty ? "schema" : parts.joined(separator: "-"), fileExtension: SchemaFile.fileExtension)
     }
 }
 

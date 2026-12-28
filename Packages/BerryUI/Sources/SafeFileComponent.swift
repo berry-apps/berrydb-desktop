@@ -37,3 +37,16 @@ func safeFileComponent(_ name: String) -> String {
         return component
     }
 }
+
+/// A name to suggest for a new file called after `name`, which can be that of
+/// a table or a database and so comes from the server.
+///
+/// The name has no separator (`safeFileComponent`) and no dot at the start,
+/// which would hide the file, and is no longer than the 255 bytes that every
+/// file system takes. Restore looks a backup up by the name of a collection,
+/// so a file of a backup is named with `safeFileComponent` alone.
+public func safeFileName(_ name: String, fileExtension: String) -> String {
+    var name = safeFileComponent(String(String.UnicodeScalarView(name.unicodeScalars.drop { $0 == "." })))
+    while name.utf8.count > 255 - 1 - fileExtension.utf8.count { name.removeLast() }
+    return "\(name).\(fileExtension)"
+}
