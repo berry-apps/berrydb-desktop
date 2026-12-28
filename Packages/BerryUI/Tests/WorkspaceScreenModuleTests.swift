@@ -112,6 +112,15 @@ struct WorkspaceScreenModuleTests {
         #expect(RecordedSchemaReader.isWholeType("int") && !RecordedSchemaReader.isWholeType("nvarchar"))
     }
 
+    @Test func aScreenDrawsTheSchemaItCompares() {
+        let orders = SchemaSnapshot.Object(
+            key: SchemaObjectKey(database: nil, name: "orders", kind: "table"), definition: SchemaDefinition(columns: [], indexes: []),
+            rules: TableRules()
+        )
+        let snapshot = SchemaSnapshot(engine: .sqlite, version: "", readAt: Date(timeIntervalSince1970: 0), schemas: [], objects: [orders])
+        #expect(GraphReader.StoredDiagram(of: snapshot).model.tables.map(\.ref.name) == ["orders"])
+    }
+
     @Test func aModuleWithoutItsResourcesIsToldSo() {
         #expect(resourceBundle(named: "BerryDB_Missing.bundle") == nil)
     }

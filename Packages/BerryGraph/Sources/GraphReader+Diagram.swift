@@ -4,14 +4,60 @@ import BerryStore
 import Foundation
 
 extension GraphReader {
-    /// Tables of the stored schema as a diagram.
+    /// Tables of the stored schema, or of a snapshot, as a diagram.
+    ///
+    /// Default values, checks and comments can hold data and no diagram shows
+    /// them, so they are left out.
     public struct StoredDiagram: Sendable {
-        /// A table whose columns were not read yet is in it as `.loading`.
+        /// A table whose columns were not read is in it as `.loading`.
         public let model: DiagramModel
         /// False when a foreign key over several columns can be in `model` as
         /// several, because it is stored without a name and nothing else
         /// tells which columns belong together.
         public let hasWholeKeys: Bool
+
+        /// The tables and views of `snapshot`, such as those of an earlier
+        /// version. A table whose rules were not read has no foreign keys.
+        public init(of snapshot: SchemaSnapshot) {
+            var definitions: [ObjectKey: SchemaDefinition] = [:], rules: [ObjectKey: TableRules] = [:]
+            let objects = snapshot.objects.map { object -> ObjectKey in
+                let key = ObjectKey(database: object.key.database, name: object.key.name)
+                definitions[key] = object.definition
+                rules[key] = object.rules
+                return key
+            }
+            self.init(of: objects, definitions: definitions, relations: nil, rules: rules, on: snapshot.engine)
+        }
+
+        /// - Parameters:
+        ///   - relations: The rows that say which foreign keys there are, or
+        ///     nil where the rules say it.
+        ///   - rules: Those of the objects and of the tables they refer to.
+        init(
+            of objects: [ObjectKey], definitions: [ObjectKey: SchemaDefinition], relations: [SchemaRelationRecord]?,
+            rules: [ObjectKey: TableRules], on engine: SchemaSnapshot.Engine?
+        ) {
+            let details = objects.map { object -> TableDetail in
+                let columns = definitions[object]?.columns ?? [], indexes = definitions[object]?.indexes ?? []
+                let detail = TableDetail(
+                    ref: TableRef(database: object.database, name: object.name),
+                    columns: columns.map {
+                        ColumnInfo(name: $0.name, declaredType: $0.type, isNullable: $0.nullable, defaultValue: nil, isPrimaryKey: $0.primaryKey)
+                    },
+                    indexes: indexes.map { IndexInfo(name: $0.name, isUnique: $0.unique, columns: $0.columns) },
+                    foreignKeys: [], uniqueKeys: rules[object]?.uniqueKeys(of: columns, on: engine)
+                )
+                return engine == .sqlite ? detail.markingRowID() : detail
+            }
+            let keys = GraphReader.foreignKeys(relations, of: objects, definitions: definitions, rules: rules)
+            var model = DiagramModel(details: details, constraints: keys.constraints)
+            for index in model.tables.indices {
+                let ref = model.tables[index].ref
+                if definitions[ObjectKey(database: ref.database, name: ref.name)] == nil { model.tables[index].state = .loading }
+            }
+            self.model = model
+            hasWholeKeys = keys.areWhole
+        }
     }
 
     /// Every current table and view by name, ordered by namespace, name and
@@ -28,8 +74,6 @@ extension GraphReader {
     /// Which columns are unique, what a key does on delete and on update and
     /// whether it is enforced come from the stored rules. A table whose rules
     /// were not read has none of it: its `uniqueKeys` are nil.
-    /// Default values, checks and comments can hold data and no diagram shows
-    /// them, so they are left out here.
     public func diagram(profileID: UUID, of objects: [SchemaObjectKey]) throws -> StoredDiagram {
         let wanted = Set(objects)
         // An entry is split at its last dot, so a name with a dot in it is
@@ -60,29 +104,11 @@ extension GraphReader {
             rules[ObjectKey(database: record.database, name: record.name)] = TableRules(json: record.rules)
         }
         let driver = try store.allProfiles().first { $0.id == profileID }?.driver
-        let isSQLite = driver == .sqlite || driver == .libsql
 
-        let details = rows.map { row -> TableDetail in
-            let object = ObjectKey(row)
-            let definition = definitions[object]
-            let columns = definition?.columns ?? [], indexes = definition?.indexes ?? []
-            let detail = TableDetail(
-                ref: TableRef(database: row.database, name: row.name),
-                columns: columns.map {
-                    ColumnInfo(name: $0.name, declaredType: $0.type, isNullable: $0.nullable, defaultValue: nil, isPrimaryKey: $0.primaryKey)
-                },
-                indexes: indexes.map { IndexInfo(name: $0.name, isUnique: $0.unique, columns: $0.columns) },
-                foreignKeys: [], uniqueKeys: rules[object]?.uniqueKeys(of: columns, on: driver)
-            )
-            return isSQLite ? detail.markingRowID() : detail
-        }
-        let keys = Self.foreignKeys(relations, of: rows.map { ObjectKey($0) }, definitions: definitions, rules: rules)
-        var model = DiagramModel(details: details, constraints: keys.constraints)
-        for index in model.tables.indices {
-            let ref = model.tables[index].ref
-            if definitions[ObjectKey(database: ref.database, name: ref.name)] == nil { model.tables[index].state = .loading }
-        }
-        return StoredDiagram(model: model, hasWholeKeys: keys.areWhole)
+        return StoredDiagram(
+            of: rows.map { ObjectKey($0) }, definitions: definitions, relations: relations, rules: rules,
+            on: driver.flatMap { SchemaSnapshot.Engine(driver: $0) }
+        )
     }
 
     /// Puts the stored rows, one for each pair of columns, together to keys.
@@ -100,12 +126,14 @@ extension GraphReader {
     /// rule that says the same of its columns.
     ///
     /// - Parameters:
+    ///   - rows: Nil where none are kept. The rules are then of the same time
+    ///     as the definitions and say by themselves which keys there are.
     ///   - sources: The tables that `rows` were read for.
     ///   - definitions: Those of the tables that were read. The parent of a key
     ///     can be another one.
     ///   - rules: Those of the sources and of the parents.
     static func foreignKeys(
-        _ rows: [SchemaRelationRecord], of sources: [ObjectKey], definitions: [ObjectKey: SchemaDefinition],
+        _ rows: [SchemaRelationRecord]?, of sources: [ObjectKey], definitions: [ObjectKey: SchemaDefinition],
         rules: [ObjectKey: TableRules]
     ) -> (constraints: [ForeignKeyConstraint], areWhole: Bool) {
         struct Ends: Hashable {
@@ -128,7 +156,7 @@ extension GraphReader {
         }
 
         // The rows of one key were written one after the other.
-        for row in rows.sorted(by: { ($0.id ?? 0) < ($1.id ?? 0) }) {
+        for row in (rows ?? []).sorted(by: { ($0.id ?? 0) < ($1.id ?? 0) }) {
             let ends = Ends(
                 source: ObjectKey(database: row.srcDatabase, name: row.srcName),
                 target: ObjectKey(database: row.dstDatabase, name: row.dstName), key: key(of: row)
@@ -162,6 +190,10 @@ extension GraphReader {
             guard let name, taken.insert(source.spelledOut + TableRef.separator + name.spelledOut).inserted else { return nil }
             return name
         }
+        func matchesPeriod(_ rule: TableRules.ForeignKey) -> Bool {
+            guard let parent = rule.referencedTable else { return false }
+            return rules[ObjectKey(database: rule.referencedSchema, name: parent)]?.hasPeriods(in: rule.referencedColumns) ?? false
+        }
         var unused: [ObjectKey: [TableRules.ForeignKey]] = [:]
         for object in sources { unused[object] = rules[object]?.foreignKeys }
         var constraints: [ForeignKeyConstraint] = []
@@ -176,10 +208,8 @@ extension GraphReader {
             if let place = same.first(where: { own[$0].name == name(of: first) }) ?? same.first {
                 let rule = own[place]
                 unused[object]?.remove(at: place)
-                let parent = rules[ObjectKey(database: first.dstDatabase, name: first.dstName)]
                 constraints.append(rule.constraint(
-                    of: source, name: free(rule.name, of: source), ordinal: constraints.count,
-                    matchesPeriod: parent?.hasPeriods(in: rule.referencedColumns) ?? false
+                    of: source, name: free(rule.name, of: source), ordinal: constraints.count, matchesPeriod: matchesPeriod(rule)
                 ))
             } else {
                 unmatched[object, default: []].insert(group.map(\.srcColumn))
@@ -196,12 +226,12 @@ extension GraphReader {
         // the columns of an unmatched key can be that key, stored when the
         // account saw the parent.
         for object in sources {
-            let unpaired = (unused[object] ?? []).filter { !$0.namesItsPairs }
+            let unpaired = (unused[object] ?? []).filter { rows == nil || !$0.namesItsPairs }
             guard !unpaired.isEmpty else { continue }
             let source = TableRef(database: object.database, name: object.name)
             for rule in unpaired where unmatched[object]?.contains(rule.columns) != true {
                 constraints.append(rule.constraint(
-                    of: source, name: free(rule.name, of: source), ordinal: constraints.count, matchesPeriod: false
+                    of: source, name: free(rule.name, of: source), ordinal: constraints.count, matchesPeriod: matchesPeriod(rule)
                 ))
             }
         }
@@ -232,9 +262,9 @@ private extension SchemaDefinition {
 private extension TableRules {
     /// The keys that `TableDetail.uniqueKeys` has for the table: those of the
     /// indexes that keep two rows from agreeing on whole columns.
-    func uniqueKeys(of columns: [SchemaDefinition.Column], on driver: DriverID?) -> [UniqueKey] {
+    func uniqueKeys(of columns: [SchemaDefinition.Column], on engine: SchemaSnapshot.Engine?) -> [UniqueKey] {
         var keys: [UniqueKey] = []
-        if driver == .sqlite || driver == .libsql {
+        if engine == .sqlite {
             // The ID of the row has no index, and that of a table WITHOUT
             // ROWID is not in the catalog. The statement can spell a column
             // in other letters than the table does.
@@ -243,7 +273,7 @@ private extension TableRules {
             let ordered = declared.compactMap { name in marked.first { $0.lowercased() == name.lowercased() } }
             if !marked.isEmpty { keys.append(UniqueKey(name: nil, columns: Set(ordered) == Set(marked) ? ordered : marked)) }
         }
-        for index in indexes where index.isWhole(on: driver) {
+        for index in indexes where index.isWhole(on: engine) {
             // SQLite makes up this name for the index of a constraint
             // (https://www.sqlite.org/fileformat2.html#intschema).
             let isNamed = !index.name.hasPrefix("sqlite_autoindex_")
@@ -266,10 +296,10 @@ private extension TableRules {
 
 private extension TableRules.Index {
     /// Whether it is unique over every row and whole columns.
-    func isWhole(on driver: DriverID?) -> Bool {
+    func isWhole(on engine: SchemaSnapshot.Engine?) -> Bool {
         // MySQL marks an invisible index like this and goes on enforcing it
         // (https://dev.mysql.com/doc/refman/8.4/en/invisible-indexes.html).
-        let isEnforced = isValid != false || driver == .mysql
+        let isEnforced = isValid != false || engine?.family == .mysql
         guard isUnique, isEnforced, filter == nil, unknown == nil, !parts.isEmpty else { return false }
         // MySQL's option for the first characters of a column is `(10)`.
         return parts.allSatisfy { $0.isExpression != true && $0.options?.hasPrefix("(") != true }
