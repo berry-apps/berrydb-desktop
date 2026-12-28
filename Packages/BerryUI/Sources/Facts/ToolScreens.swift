@@ -9,7 +9,7 @@ import Foundation
 struct ToolScreens {
     struct Insights: Equatable {
         var list: [Insight] = []
-        /// A `place`, since two tables of one name have findings with one id.
+        /// A `place`, since an id can stand for more than one finding.
         var selectedPlace: String?
         var workloadSkipped: ProbeSkipReason?
         var isLoading = true
@@ -71,8 +71,8 @@ struct ToolScreens {
 }
 
 extension Insight {
-    /// Tells findings of one rule about tables of one name apart. `id` does
-    /// not, and what the user dismissed is stored under it.
+    /// Tells findings of one rule about indexes of one name on two tables
+    /// apart. `id` does not, and what the user dismissed is stored under it.
     var place: String { "\(id)\u{1F}\(targetNode ?? "")" }
 
     /// The table to open for it.

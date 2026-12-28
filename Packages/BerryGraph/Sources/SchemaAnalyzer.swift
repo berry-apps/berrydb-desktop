@@ -18,10 +18,15 @@ public enum SchemaAnalyzer {
 
     private static func circularDependencies(_ graph: SchemaGraph) -> [Insight] {
         graph.circularDependencies().map { cycle in
-            let names = cycle.compactMap { graph.nodes[$0]?.name }.sorted()
+            let tables = cycle.compactMap { graph.nodes[$0] }
+                .sorted { ($0.name, $0.database ?? "") < ($1.name, $1.database ?? "") }
+            let names = tables.map(\.name)
+            // A cycle can go through several schemas, so each name has its own.
+            let qualified = tables.map { table in table.database.map { "\($0).\(table.name)" } ?? table.name }
             let first = cycle.first.flatMap { graph.nodes[$0] }
             return Insight(
-                id: "schema.cycle.\(names.joined(separator: "-"))",
+                id: "schema.cycle.\(qualified.joined(separator: "-"))",
+                formerID: qualified == names ? nil : "schema.cycle.\(names.joined(separator: "-"))",
                 severity: .warning, category: .schema,
                 title: "Circular foreign-key dependency",
                 detail: "Tables form a reference cycle: \(names.joined(separator: " → ")). "
@@ -36,12 +41,12 @@ public enum SchemaAnalyzer {
             let cols = columns(of: table, in: graph)
             guard !cols.isEmpty, !cols.contains(where: { $0.attrs["primaryKey"] == "true" }) else { return nil }
             return Insight(
-                id: "schema.missing_pk.\(table.name)",
+                rule: "schema.missing_pk", about: table.name, in: table.database,
                 severity: .warning, category: .schema,
                 title: "Table \(table.name) has no primary key",
                 detail: "\(table.name) has no primary-key column. A primary key is needed for reliable "
                     + "row identity, replication, and safe edits.",
-                targetNode: table.id, targetName: table.name, targetSchema: table.database
+                targetNode: table.id, targetName: table.name
             )
         }
     }
@@ -70,12 +75,12 @@ public enum SchemaAnalyzer {
         return ((try? LikelyRelationships.find(in: tables, besides: keys)) ?? []).map(\.constraint).map { key in
             let (table, column) = (key.source, key.pairs[0].column)
             return Insight(
-                id: "schema.hidden_fk.\(table.name).\(column)",
+                rule: "schema.hidden_fk", about: "\(table.name).\(column)", in: table.database,
                 severity: .info, category: .schema,
                 title: "Possible missing foreign key: \(table.name).\(column)",
                 detail: "\(column) looks like it references \(key.target.name), but no foreign key "
                     + "enforces it. An unconstrained relationship allows orphaned rows.",
-                targetNode: ids[table], targetName: table.name, targetSchema: table.database
+                targetNode: ids[table], targetName: table.name
             )
         }
     }
@@ -85,12 +90,12 @@ public enum SchemaAnalyzer {
             let cols = columns(of: table, in: graph)
             guard cols.count >= 2, cols.allSatisfy({ $0.attrs["nullable"] == "true" }) else { return nil }
             return Insight(
-                id: "schema.all_nullable.\(table.name)",
+                rule: "schema.all_nullable", about: table.name, in: table.database,
                 severity: .info, category: .schema,
                 title: "Table \(table.name) has no NOT NULL columns",
                 detail: "Every column in \(table.name) is nullable; required fields left nullable let "
                     + "incomplete rows through.",
-                targetNode: table.id, targetName: table.name, targetSchema: table.database
+                targetNode: table.id, targetName: table.name
             )
         }
     }
