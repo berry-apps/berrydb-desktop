@@ -505,7 +505,7 @@ struct WorkbookExportTests {
         (0, true), (-1.5, true), (9.99999999999999e307, true), (1e308, false), (2.3e-308, true), (.leastNonzeroMagnitude, false),
         (.infinity, false), (.nan, false),
     ] as [(Double, Bool)])
-    func onlyNumbersThatExcelStoresAreWrittenAsNumbers(number: Double, isStored: Bool) {
+    func excelStoresNumbersInItsRangeOnly(number: Double, isStored: Bool) {
         #expect(WorkbookText.isStored(number) == isStored)
     }
 

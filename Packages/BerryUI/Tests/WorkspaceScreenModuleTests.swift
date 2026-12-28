@@ -127,7 +127,8 @@ struct WorkspaceScreenModuleTests {
     @Test func aScreenCopiesAsTheOthersDo() {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        pasteboard.setData(Data(), forType: .png)
+        pasteboard.declareTypes([.png], owner: nil)
+        #expect(pasteboard.setData(Data([1]), forType: .png) && pasteboard.types?.contains(.png) == true)
         pasteboard.copyText("orders")
         #expect(pasteboard.types?.contains(.png) == false && pasteboard.string(forType: .string) == "orders")
     }

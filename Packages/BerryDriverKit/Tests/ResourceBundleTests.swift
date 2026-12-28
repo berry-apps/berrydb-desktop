@@ -22,4 +22,16 @@ struct ResourceBundleTests {
         #expect(found.bundleURL.standardizedFileURL.path == place.standardizedFileURL.path)
         #expect(resourceBundle(named: "Missing.bundle", of: program) == nil)
     }
+
+    @Test func theBundleInTheResourcesOfTheAppComesFirst() throws {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("bundles-\(UUID().uuidString)/Shop.app")
+        defer { try? FileManager.default.removeItem(at: app.deletingLastPathComponent()) }
+        let shipped = app.appendingPathComponent("Contents/Resources/Texts.bundle")
+        for place in [shipped, app.appendingPathComponent("Texts.bundle")] {
+            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        }
+        let program = try #require(Bundle(url: app))
+        let found = try #require(resourceBundle(named: "Texts.bundle", of: program))
+        #expect(found.bundleURL.standardizedFileURL.path == shipped.standardizedFileURL.path)
+    }
 }
