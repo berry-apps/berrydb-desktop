@@ -64,9 +64,9 @@ extension WorkspaceViewModel {
             return self?.pinnedSchema
         }
         work.copy = { baseline in
-            try await Self.away { try SchemaSideFile(name: L("Baseline"), data: baselines.copy(of: baseline)) }
+            try await offMainActor { try SchemaSideFile(name: L("Baseline"), data: baselines.copy(of: baseline)) }
         }
-        work.recorded = { engine in try await Self.away { try baselines.recorded(id, beside: engine) } }
+        work.recorded = { engine in try await offMainActor { try baselines.recorded(id, beside: engine) } }
         work.pin = { [weak self] origin in
             guard let self else { throw CancellationError() }
             return try await self.pinSchema(origin, for: profile, baselines)
@@ -77,7 +77,7 @@ extension WorkspaceViewModel {
         }
         work.decide = { [weak self] baseline, decision, shown in
             let isRecorded = self?.manualBaseline == nil
-            let found = try await Self.away { () throws -> SchemaBaseline? in
+            let found = try await offMainActor { () throws -> SchemaBaseline? in
                 let chosen = decision()
                 guard isRecorded else { return try baselines.check(shown, since: baseline, deciding: chosen, at: Date()) }
                 // What was shown can be older than the last pass by now.
@@ -87,10 +87,10 @@ extension WorkspaceViewModel {
             return found
         }
         work.remove = { [weak self] in
-            try await Self.away { try baselines.remove(of: id, at: Date()) }
+            try await offMainActor { try baselines.remove(of: id, at: Date()) }
             await self?.reloadSchemaBaseline()
         }
-        work.span = { try? await Self.away { try RecordedSchemaReader(store: store).span(profileID: id) } }
+        work.span = { try? await offMainActor { try RecordedSchemaReader(store: store).span(profileID: id) } }
         work.others = { [weak self] in
             let engine = profile.driver.flatMap { SchemaSnapshot.Engine(driver: $0) }
             return (self?.profiles ?? []).filter { other in
@@ -98,12 +98,6 @@ extension WorkspaceViewModel {
             }
         }
         return SchemaBaselineModel(profile: profile, work: work)
-    }
-
-    /// Comparing two schemas and reading a copy take long for a large one.
-    nonisolated static func away<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
-        let running = Task.detached(priority: .userInitiated) { try work() }
-        return try await withTaskCancellationHandler { try await running.value } onCancel: { running.cancel() }
     }
 
     // MARK: Pinning
@@ -124,7 +118,7 @@ extension WorkspaceViewModel {
             source = .now
         case let .recorded(date):
             guard let store, let driver = profile.driver else { throw CancellationError() }
-            snapshot = try await Self.away { try RecordedSchemaReader(store: store).read(profileID: id, driver: driver, at: date, schemas: nil) }
+            snapshot = try await offMainActor { try RecordedSchemaReader(store: store).read(profileID: id, driver: driver, at: date, schemas: nil) }
             source = .recorded
         case let .file(file):
             snapshot = file.snapshot
@@ -141,7 +135,7 @@ extension WorkspaceViewModel {
         if !isRecorded, read == nil { read = try await presentSchema(of: profile) }
         try Task.checkCancellation()
         let present = read
-        let pinned = try await Self.away { () throws -> SchemaBaseline? in
+        let pinned = try await offMainActor { () throws -> SchemaBaseline? in
             let baseline = try baselines.pin(snapshot, from: source, for: id, current: present?.engine, at: Date())
             if let present { return try baselines.check(present, since: baseline, at: Date()) }
             do {
@@ -180,17 +174,17 @@ extension WorkspaceViewModel {
             return SchemaBaselineModel.Answer(baseline: pinnedSchema)
         }
         // As it is now: another window can have checked it since.
-        guard let start = try await Self.away({ try baselines.baseline(of: id) }) else { throw SchemaBaselines.Refusal.replaced }
+        guard let start = try await offMainActor({ try baselines.baseline(of: id) }) else { throw SchemaBaselines.Refusal.replaced }
         let read: SchemaSnapshot
         do {
             read = try await presentSchema(of: profile)
         } catch {
             let cause = (error as? SchemaSidesReader.SideFailure)?.error ?? error
-            if !(error is CancellationError) { try? await Self.away { try baselines.noteFailure(cause, since: start, at: Date()) } }
+            if !(error is CancellationError) { try? await offMainActor { try baselines.noteFailure(cause, since: start, at: Date()) } }
             await reloadSchemaBaseline()
             throw error
         }
-        let found = try await Self.away { try baselines.check(read, since: start, at: Date()) }
+        let found = try await offMainActor { try baselines.check(read, since: start, at: Date()) }
         await reloadSchemaBaseline()
         return SchemaBaselineModel.Answer(baseline: found, read: read)
     }
