@@ -1,5 +1,6 @@
 import AppKit
 import BerryCore
+import BerryDiagram
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryGraph
