@@ -1,7 +1,7 @@
 import Synchronization
 import Testing
 
-@testable import BerryApp
+@testable import BerryAppShell
 
 /// The switch with projects and a relay that only take notes: no socket is
 /// bound and no store is read.

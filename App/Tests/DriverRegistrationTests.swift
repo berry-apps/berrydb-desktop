@@ -1,7 +1,7 @@
 import BerryDriverBootstrap
 import BerryDriverKit
 import Testing
-@testable import BerryApp
+@testable import BerryAppShell
 
 struct DriverRegistrationTests {
     @Test

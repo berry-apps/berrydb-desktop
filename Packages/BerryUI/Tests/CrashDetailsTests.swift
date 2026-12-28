@@ -217,7 +217,7 @@ final class CrashDetailsTests {
     @Test func theAppListensFromItsStart() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let app = try String(contentsOf: root.appendingPathComponent("App/Sources/BerryDBApp.swift"), encoding: .utf8)
+        let app = try String(contentsOf: root.appendingPathComponent("App/Shell/BerryDBApp.swift"), encoding: .utf8)
         let lines = app.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
         #expect(lines.contains("CrashReports.shared.start()"))
     }

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import BerryApp
+@testable import BerryAppShell
 
 @MainActor
 struct RelaunchWatchdogTests {
