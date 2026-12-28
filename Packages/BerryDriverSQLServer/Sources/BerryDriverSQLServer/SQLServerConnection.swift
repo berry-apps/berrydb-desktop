@@ -900,8 +900,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     // MARK: - Control
 
-    /// Stops the statement of `execute` that runs now. A catalog read and the
-    /// app's own questions, such as the one for the open transaction, are not
+    /// Stops the statement of `execute` or `readCatalog` that runs now. The
+    /// app's other questions, such as the one for the open transaction, are not
     /// stopped. While the server sends nothing, the stop takes up to a second
     /// to reach it (see `SQLServerHandle`), and a write that is stopped is
     /// over once the server has undone it.
@@ -1189,6 +1189,58 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         }
     }
 
+    /// As `queryAll`, for every read of the catalog. Such a read can wait for a
+    /// lock without end, and for memory up to 24 hours, until the server gives
+    /// up with error 8645
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/mssqlserver-8645-database-engine-error).
+    /// A limit of the app would also end a slow read of a large database, so
+    /// the read ends on the server when its task is cancelled. Only where that
+    /// would undo an open transaction (see `undoesTransactionOnStop`) does it
+    /// go on.
+    func readCatalog(_ sql: String, in database: String?) async throws -> [[BerryValue]] {
+        let statement = StatementTurn()
+        return try await withTaskCancellationHandler {
+            try await inTurn { dbproc -> [[BerryValue]] in
+                try Self.requireDatabase(database, dbproc)
+                let mustFinish = try undoesTransactionOnStop(dbproc)
+                let stop = mustFinish ? nil : SQLServerStop(turn: statement, endsWhenFull: false)
+                if let stop { handle.begin(stop) }
+                defer {
+                    handle.end()
+                    statement.end()
+                }
+                // Cancelled while it waited for its turn.
+                guard statement.begin() else { throw DriverError.cancelled }
+                do {
+                    return try Self.readResult(dbproc, sql, textSize: textSize, cutsValues: mayCutValues, stop: stop).rows
+                } catch let stopped as ReadStopped {
+                    handle.end()
+                    try Self.end(dbproc, for: stopped.stop)
+                    throw DriverError.cancelled
+                }
+            }
+        } onCancel: {
+            statement.cancel()
+        }
+    }
+
+    /// Whether a transaction is open that the server would roll back with a
+    /// statement that is stopped. Asked only when XACT_ABORT may be on, and
+    /// right before a read of the catalog, which changes `@@ROWCOUNT` anyway.
+    /// An answer that is not two numbers counts as yes.
+    private func undoesTransactionOnStop(_ dbproc: OpaquePointer) throws -> Bool {
+        guard mayAbortTransaction else { return false }
+        let row = try Self.queryAll(dbproc, "SELECT @@TRANCOUNT, @@OPTIONS & 16384").first
+        guard let row, let open = row.integer(0), let aborts = row.integer(1) else { return true }
+        return open > 0 && aborts != 0
+    }
+
+    /// Thrown by `readResult` once `stop` is due. The command still has to be
+    /// ended on the server.
+    private struct ReadStopped: Error {
+        let stop: SQLServerStop
+    }
+
     private static func queryAll(_ dbproc: OpaquePointer, _ sql: String) throws -> [[BerryValue]] {
         try readResult(dbproc, sql).rows
     }
@@ -1196,11 +1248,20 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// The first result set of `sql`. The others are read past.
     private static func readResult(
         _ dbproc: OpaquePointer, _ sql: String, binding: [TypedParameter] = [], textSize: SQLServerTextSize = .whole,
-        cutsValues: Bool = false
+        cutsValues: Bool = false, stop: SQLServerStop? = nil
     ) throws -> (columns: [ColumnMeta], rows: [[BerryValue]]) {
+        // After every call that waits for the server: one that was interrupted
+        // can look like the end of the answer.
+        func checkStop() throws {
+            if let stop, stop.isDue { throw ReadStopped(stop: stop) }
+        }
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
-        guard try SQLServerCall.send(sql, binding: binding, on: dbproc) == SUCCEED else { throw failure(dbproc) }
-        switch dbresults(dbproc) {
+        let sent = try SQLServerCall.send(sql, binding: binding, on: dbproc)
+        try checkStop()
+        guard sent == SUCCEED else { throw failure(dbproc) }
+        let result = dbresults(dbproc)
+        try checkStop()
+        switch result {
         case SUCCEED: break
         case NO_MORE_RESULTS: throw currentError(dbproc)
         default: throw failure(dbproc)
@@ -1212,7 +1273,9 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         }
         var rows: [[BerryValue]] = []
         rowLoop: while true {
-            switch dbnextrow(dbproc) {
+            let rowCode = dbnextrow(dbproc)
+            try checkStop()
+            switch rowCode {
             case Int32(REG_ROW):
                 do {
                     rows.append(try readRow(dbproc, columns, textSize).values)
@@ -1230,7 +1293,9 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         if let error = lateFailure(dbproc) { throw error }
         // DB-Library requires the current command's results to be fully
         // consumed before issuing another.
-        guard drainResults(dbproc) else { throw unreadResults(dbproc) }
+        let isDrained = drainResults(dbproc)
+        try checkStop()
+        guard isDrained else { throw unreadResults(dbproc) }
         return (columns, rows)
     }
 
