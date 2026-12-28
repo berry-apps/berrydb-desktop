@@ -116,14 +116,12 @@ verify_helper_version "$APP" "$VERSION"
 BIN_PATH_ARGS=(--package-path "$PACKAGE_PATH")
 [ -z "${BERRYDB_BUILD_DIR:-}" ] || BIN_PATH_ARGS+=(--scratch-path "$ABSOLUTE_BUILD_DIR")
 FW="$(swift build -c release "${BIN_PATH_ARGS[@]}" --show-bin-path)/Sparkle.framework"
-if [ -d "$FW" ]; then
-  echo "▸ Embedding Sparkle.framework…"
-  mkdir -p "$APP/Contents/Frameworks"
-  rm -rf "$APP/Contents/Frameworks/Sparkle.framework"
-  ditto "$FW" "$APP/Contents/Frameworks/Sparkle.framework"
-else
-  echo "⚠ Sparkle.framework not found in release bin path — updater will be a no-op." >&2
-fi
+# The app links Sparkle strongly, so it does not start without the framework.
+[ -d "$FW" ] || { echo "✗ Sparkle.framework is not in the release bin path: $FW" >&2; exit 1; }
+echo "▸ Embedding Sparkle.framework…"
+mkdir -p "$APP/Contents/Frameworks"
+rm -rf "$APP/Contents/Frameworks/Sparkle.framework"
+ditto "$FW" "$APP/Contents/Frameworks/Sparkle.framework"
 
 echo "▸ Embedding the provisioning profile…"
 embed_profile "$APP" "$BERRYDB_PROVISION_PROFILE"

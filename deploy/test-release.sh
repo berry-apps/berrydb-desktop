@@ -29,6 +29,12 @@ make_sandbox() {
     printf '#!/bin/bash\necho "%s $*" >> "$CALLS"\n' "$name" > "$dir/bin/$name"
   done
   echo 'echo "native libraries for swift: ${BERRYDB_NATIVE_LIBS:-none}" >> "$CALLS"' >> "$dir/bin/swift"
+  # The bin path holds the framework the app links, unless FAKE_NO_SPARKLE.
+  cat >> "$dir/bin/swift" <<'STUB'
+case "$*" in
+  *--show-bin-path*) [ -n "${FAKE_NO_SPARKLE:-}" ] || mkdir -p bin-path/Sparkle.framework; echo "$PWD/bin-path" ;;
+esac
+STUB
   cat > "$dir/deploy/sign.sh" <<'STUB'
 for name in verify_helper_version embed_profile sign_app verify_app verify_profile; do
   eval "$name() { echo \"$name \$*\" >> \"\$CALLS\"; }"
@@ -124,6 +130,15 @@ run_release "$D" BERRYDB_PACKAGE_PATH=.. BERRYDB_APP_PRODUCT=Other -- 1.4.0 \
   && grep -q '^swift build -c release --package-path \.\. --show-bin-path$' "$D/calls.log" \
   && pass "the release builds and reads the package and app product of the variables" \
   || fail "the release builds and reads the package and app product of the variables" "$(cat "$D/calls.log") $(tail -3 "$D/out")"
+D="$TMP/release"
+
+D="$TMP/no-sparkle"; make_sandbox "$D"
+if ! run_release "$D" FAKE_NO_SPARKLE=1 -- 1.4.0 && grep -q "Sparkle.framework" "$D/out" \
+  && ! grep -qE '^(sign_app|xcrun notarytool) ' "$D/calls.log"; then
+  pass "a release without Sparkle.framework stops before it signs"
+else
+  fail "a release without Sparkle.framework stops before it signs" "$(cat "$D/calls.log" "$D/out")"
+fi
 D="$TMP/release"
 
 # How the app is handed to Apple's notary service: twice, the app and the DMG,
