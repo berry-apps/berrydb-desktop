@@ -40,7 +40,9 @@ struct WorkspaceScreenModuleTests {
                     ContentUnavailableView(status.title, systemImage: status.symbol, description: Text(status.explanation))
                         .scrollsWhereLow()
                 }
-                Button("Read") { Task { await workspace.refreshSchemaAndWait() } }
+                StoredSchemaFrame(panel: workspace.schemaPanel, isEmpty: workspace.objects.isEmpty) {
+                    Button("Read") { Task { await workspace.refreshSchemaAndWait() } }
+                }
                 Button("Close", action: close)
             }
             .task(id: [status.revision ?? 0, workspace.rulesRevision]) {}

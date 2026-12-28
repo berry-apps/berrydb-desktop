@@ -143,25 +143,33 @@ public struct StoredSchemaStatus: Equatable, Sendable {
     }
 }
 
-/// The state of the stored schema with what a screen can do about it.
-struct StoredSchemaPanel {
+/// The state of the stored schema with what a screen can do about it
+/// (`WorkspaceViewModel.schemaPanel`).
+public struct StoredSchemaPanel {
     var status: StoredSchemaStatus
     var perform: (StoredSchemaStatus.Action) -> Void = { _ in }
 }
 
 /// The frame of a screen that works from the stored schema: the state in a
 /// line above `content`, or the explanation in its place when it is empty.
-struct StoredSchemaFrame<Content: View>: View {
+public struct StoredSchemaFrame<Content: View>: View {
     let panel: StoredSchemaPanel
-    /// Whether the screen has loaded and has nothing to show.
     let isEmpty: Bool
-    @ViewBuilder let content: Content
+    let content: Content
 
     @State private var isConfirmingDelete = false
 
     private var status: StoredSchemaStatus { panel.status }
 
-    var body: some View {
+    /// - Parameter isEmpty: Whether the screen has loaded and has nothing to
+    ///   show.
+    public init(panel: StoredSchemaPanel, isEmpty: Bool, @ViewBuilder content: () -> Content) {
+        self.panel = panel
+        self.isEmpty = isEmpty
+        self.content = content()
+    }
+
+    public var body: some View {
         Group {
             // With tables in the copy, only the screen itself can say why it
             // has nothing to show.

@@ -27,8 +27,6 @@ public struct WorkspaceView: View {
     @State private var showImportSQLSheet = false
     @State private var showRestoreDumpSheet = false
     @State private var importSQLInitialURL: URL?
-    /// The open "Schemas to Index" sheet's model, nil while it is closed.
-    @State private var schemaScope: SchemaScopeModel?
     @State private var license: LicenseManager
     @State private var aiController: AIPanelController
     /// Forwarded to `AboutSheetView`'s "Check for Updates…" button — kept as
@@ -472,13 +470,7 @@ public struct WorkspaceView: View {
                 }
             )
         }
-        .sheet(item: $schemaScope) { model in
-            SchemaScopeView(
-                model: model,
-                connectionName: viewModel.profiles.first { $0.id == model.id }?.name ?? "",
-                onClose: { schemaScope = nil }
-            )
-        }
+        .modifier(SchemaScopeSheet(viewModel: viewModel, place: nil))
         .modifier(ConnectionForms(viewModel: viewModel, place: nil, target: $connectionSheetTarget))
         .modifier(SSHConnectionAlerts(viewModel: viewModel, place: nil))
     }
@@ -1635,7 +1627,7 @@ public struct WorkspaceView: View {
             Spacer(minLength: 4)
             if viewModel.profilesNeedingSchemaScope.contains(profile.id) {
                 Button {
-                    schemaScope = viewModel.schemaScopeModel(profileID: profile.id)
+                    viewModel.schemaScope = viewModel.schemaScopeModel(profileID: profile.id)
                 } label: {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption)
@@ -1696,7 +1688,7 @@ public struct WorkspaceView: View {
             }
             if viewModel.intelligenceEntitled, Self.harvestsSchema(profile) {
                 Button(L("Schemas to Index…")) {
-                    schemaScope = viewModel.schemaScopeModel(profileID: profile.id)
+                    viewModel.schemaScope = viewModel.schemaScopeModel(profileID: profile.id)
                 }
             }
             Divider()
@@ -2722,7 +2714,7 @@ public struct WorkspaceView: View {
             BackupManagerView(viewModel: viewModel, onClose: close)
         case .insights:
             InsightPanelView(
-                schema: schemaPanel,
+                schema: viewModel.schemaPanel,
                 load: { await viewModel.analyzeInsights() },
                 dailyReview: { viewModel.latestDailyReview() },
                 onReveal: { viewModel.reveal($0) },
@@ -2738,7 +2730,7 @@ public struct WorkspaceView: View {
             .task { await viewModel.reloadSchemaStatus() }
         case .graphExplorer:
             GraphExplorerView(
-                schema: schemaPanel, rulesRevision: viewModel.rulesRevision,
+                schema: viewModel.schemaPanel, rulesRevision: viewModel.rulesRevision,
                 objects: { await viewModel.graphObjects() },
                 overview: { await viewModel.graphOverview(of: $0) },
                 simulateImpact: { await viewModel.simulateImpact(ofNode: $0) },
@@ -2759,7 +2751,7 @@ public struct WorkspaceView: View {
             }
         case .timeline:
             TimeMachineView(
-                schema: schemaPanel,
+                schema: viewModel.schemaPanel,
                 start: viewModel.timelineStart,
                 object: Binding(get: { viewModel.timelineObject }, set: { viewModel.timelineObject = $0 }),
                 marks: { try await viewModel.timelineSnapshots(of: $0) },
@@ -2787,18 +2779,6 @@ public struct WorkspaceView: View {
                 SchemaBaselineBadge(check: nil) { viewModel.openScreen(WorkspaceScreen.schemaBaselineID) }
             } else if let check = viewModel.pinnedSchema?.check, SchemaBaselineBadge.isShown(check) {
                 SchemaBaselineBadge(check: check) { viewModel.openScreen(WorkspaceScreen.schemaBaselineID) }
-            }
-        }
-    }
-
-    /// What Graph Explorer, Time Machine and Insights say about the stored
-    /// schema they work from.
-    private var schemaPanel: StoredSchemaPanel {
-        StoredSchemaPanel(status: viewModel.schemaStatus) { action in
-            switch action {
-            case .read: Task { await viewModel.harvestGraphNow() }
-            case .chooseSchemas: schemaScope = viewModel.schemaProfileID.flatMap(viewModel.schemaScopeModel)
-            case .deleteCopy: Task { await viewModel.deleteStoredSchema() }
             }
         }
     }
