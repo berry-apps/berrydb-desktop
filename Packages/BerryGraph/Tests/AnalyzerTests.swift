@@ -41,6 +41,23 @@ struct SchemaAnalyzerTests {
         #expect(cycle?.detail.contains("a → b") == true)
     }
 
+    /// The keys are in the model of a snapshot and not in the details of its
+    /// tables, so the graph has to come from the model.
+    @Test func findsTheCircleOfASnapshotAndSearchesNoHiddenKeyUnasked() {
+        let id = Compared.column("id", key: true)
+        let snapshot = Compared.snapshot(.postgres, [
+            Compared.table("orders", [id, Compared.column("customer_id")], rules: TableRules(foreignKeys: [Compared.key(to: "customers")])),
+            Compared.table("customers", [id, Compared.column("last_order_id")], rules: TableRules(foreignKeys: [
+                Compared.key("customers_last_order_fkey", ["last_order_id"], to: "orders"),
+            ])),
+            Compared.table("invoices", [id, Compared.column("order_id")]),
+        ])
+        let graph = SchemaGraphBuilder.build(GraphReader.StoredDiagram(of: snapshot).model)
+        let circle = "schema.cycle.public.customers-public.orders"
+        #expect(SchemaAnalyzer.analyze(graph, findsHiddenKeys: false).map(\.id) == [circle])
+        #expect(ids(SchemaAnalyzer.analyze(graph)) == [circle, "schema.hidden_fk.public.invoices.order_id"])
+    }
+
     @Test func flagsTableWithoutPrimaryKey() {
         var g = SchemaGraph()
         withColumns(table("logs"), [column("logs", "msg"), column("logs", "at")], into: &g)

@@ -7,10 +7,13 @@ import Foundation
 /// keys but aren't constrained, and all-nullable tables. Pure — reads only the
 /// harvested graph, no DBMS access.
 public enum SchemaAnalyzer {
-    public static func analyze(_ graph: SchemaGraph) -> [Insight] {
+    /// - Parameter findsHiddenKeys: false for the findings about what is
+    ///   declared alone. It leaves out the search for columns that look like
+    ///   foreign keys, which compares the names of all tables.
+    public static func analyze(_ graph: SchemaGraph, findsHiddenKeys: Bool = true) -> [Insight] {
         circularDependencies(graph)
             + missingPrimaryKeys(graph)
-            + hiddenForeignKeys(graph)
+            + (findsHiddenKeys ? hiddenForeignKeys(graph) : [])
             + allNullableTables(graph)
     }
 
