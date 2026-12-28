@@ -27,7 +27,9 @@
 
 ---
 
-![BerryDB with a schema diagram, the SQL editor and the assistant](webapp/public/images/app-workspace.png)
+![BerryDB with the recorded changes of a schema, the dependencies of a table, and the SQL editor with its result](webapp/public/images/workspace-history.png)
+
+![A schema of 141 tables as a diagram in BerryDB](webapp/public/images/schema-diagram.png)
 
 </div>
 
@@ -229,7 +231,7 @@ Only add connections whose schema and data you are willing to share: what the to
 
 ## ☕ Support the Project (Donate)
 
-BerryDB is completely free and open-source for all local database management capabilities; only the cloud AI service is paid. If BerryDB saves you time, enhances your workflow, or replaces expensive subscription tools, consider buying the creators a coffee:
+BerryDB is free and open source for everyday database work: connecting, browsing, editing, querying, diagrams, schema comparison, query plans and server activity. The cloud AI assistant uses paid credit. If BerryDB saves you time, enhances your workflow, or replaces expensive subscription tools, consider buying the creators a coffee:
 
 <div align="center">
 
