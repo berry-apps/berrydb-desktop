@@ -46,6 +46,20 @@ public struct LikelyRelationships {
         let isPrimary: Bool
     }
 
+    /// The keys that one name can stand for. Many databases call the key of
+    /// every table alike, so what does not depend on the table that refers to
+    /// them is sorted out once and not for each such table.
+    private struct Candidates {
+        /// Those whose column has the name of its table in it.
+        var named: [Key] = []
+        /// The others, by the name of their column.
+        var others: [String: [Key]] = [:]
+
+        mutating func add(_ key: Key, isNamed: Bool) {
+            if isNamed { named.append(key) } else { others[key.column.name, default: []].append(key) }
+        }
+    }
+
     private struct Guess {
         let child: Int
         let column: DiagramColumn
@@ -57,7 +71,9 @@ public struct LikelyRelationships {
     /// The words of the name of each table.
     private var names: [[String]]
     /// The keys by the names a column can have that refers to them.
-    private var keysByName: [String: [Key]] = [:]
+    private var keysByName: [String: Candidates] = [:]
+    /// The same for the keys of each database.
+    private var keysByNameWithin: [String?: [String: Candidates]] = [:]
     private var keysByColumn: [DiagramJoin.Side: Key] = [:]
 
     /// - Parameter joins: how many statements have each of them.
@@ -80,13 +96,19 @@ public struct LikelyRelationships {
             names = names.map { Array($0.dropFirst()) }
         }
         for (index, table) in tables.enumerated() {
+            let forms = Self.forms(of: names[index])
             for key in Self.keys(of: table, at: index) {
                 keysByColumn[.init(table: table.ref, column: key.column.name)] = key
                 let column = Self.words(of: key.column.name)
-                var names = Set(Self.forms(of: self.names[index]).flatMap { [($0 + column).joined(separator: "_"), ($0 + column).joined()] })
+                let isGeneric = Self.isGeneric(column)
+                var names = Set(forms.flatMap { [($0 + column).joined(separator: "_"), ($0 + column).joined()] })
                 // A primary key that says itself what it is the key of.
-                if key.isPrimary, !Self.isGeneric(column) { names.insert(column.joined(separator: "_")) }
-                for name in names { keysByName[name, default: []].append(key) }
+                if key.isPrimary, !isGeneric { names.insert(column.joined(separator: "_")) }
+                let isNamed = isGeneric || forms.contains { column.starts(with: $0) }
+                for name in names {
+                    keysByName[name, default: Candidates()].add(key, isNamed: isNamed)
+                    keysByNameWithin[table.ref.database, default: [:]][name, default: Candidates()].add(key, isNamed: isNamed)
+                }
             }
         }
     }
@@ -156,30 +178,22 @@ public struct LikelyRelationships {
         let words = Self.words(of: column.name)
         let isOwnKey = keysByColumn[.init(table: tables[table].ref, column: column.name)]?.isPrimary == true
         for start in words.indices {
-            guard let named = keysByName[words[start...].joined(separator: "_")] else { continue }
-            let fitting = named.filter { key in
+            let name = words[start...].joined(separator: "_")
+            // Of several, one in the database of the table comes first, and
+            // then one with the name of its own table in it.
+            for candidates in [keysByNameWithin[tables[table].ref.database]?[name], keysByName[name]] {
+                guard let candidates else { continue }
                 // `customer_id` of `customers` is its key and refers to none.
-                if key.table == table { return start > 0 && !isOwnKey && key.column.name != column.name }
+                func fits(_ key: Key) -> Bool { key.table != table || start > 0 && !isOwnKey && key.column.name != column.name }
                 // Two tables with one key of a name of its own do not say
                 // which is the first.
-                return !(isOwnKey && key.column.name == column.name && !isNamed(key))
+                let others = candidates.others.lazy.filter { !isOwnKey || $0.key != column.name }.flatMap(\.value)
+                for fitting in [Array(candidates.named.lazy.filter(fits).prefix(2)), Array(others.filter(fits).prefix(2))] where !fitting.isEmpty {
+                    return fitting.count == 1 ? fitting[0] : nil
+                }
             }
-            guard !fitting.isEmpty else { continue }
-            var candidates = fitting
-            for isBetter in [{ tables[$0.table].ref.database == tables[table].ref.database }, isNamed] as [(Key) -> Bool] {
-                let better = candidates.filter(isBetter)
-                if !better.isEmpty { candidates = better }
-            }
-            return candidates.count == 1 ? candidates[0] : nil
         }
         return nil
-    }
-
-    /// Whether the name that a column has for a key has that of its table in
-    /// it.
-    private func isNamed(_ key: Key) -> Bool {
-        let column = Self.words(of: key.column.name)
-        return Self.isGeneric(column) || Self.forms(of: names[key.table]).contains { column.starts(with: $0) }
     }
 
     /// `OrderItems` and `order_items` are two words.
