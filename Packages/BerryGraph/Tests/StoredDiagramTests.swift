@@ -212,12 +212,16 @@ struct StoredDiagramTests {
 
     // MARK: A snapshot
 
-    private func snapshot(_ rules: TableRules?, parent: TableRules? = nil, isRead: Bool = true) -> GraphReader.StoredDiagram {
-        let objects = [("p", parent), ("t", rules)].map { name, rules in
-            SchemaSnapshot.Object(
+    private func snapshot(
+        _ rules: TableRules?, parent: TableRules? = nil, isRead: Bool = true, unrecorded: Set<String> = []
+    ) -> GraphReader.StoredDiagram {
+        let objects = [("p", parent), ("t", rules)].map { name, rules -> SchemaSnapshot.Object in
+            var object = SchemaSnapshot.Object(
                 key: SchemaObjectKey(database: "s", name: name, kind: "table"), definition: isRead ? definition : nil, rules: rules,
                 unread: isRead ? nil : .noAnswer
             )
+            if name == "t" { object.unrecorded = unrecorded }
+            return object
         }
         return GraphReader.StoredDiagram(of: SchemaSnapshot(
             engine: .postgres, version: "18.1", readAt: Date(timeIntervalSince1970: 1_797_000_000), schemas: ["s"], objects: objects
@@ -236,6 +240,18 @@ struct StoredDiagramTests {
         #expect(try read.model == model(rules, keys: [("t_p", ["b"], ["a"])]))
         #expect(snapshot(nil).model.relationships.isEmpty)
         #expect(snapshot(nil, isRead: false).model.tables.map(\.state) == [.loading, .loading])
+    }
+
+    /// The rules of an earlier version are there and empty where nothing was
+    /// recorded.
+    @Test func whatAnEarlierVersionDoesNotSayIsNotTakenForNone() {
+        let read = snapshot(TableRules(), unrecorded: ["indexes", "foreign_keys"])
+        #expect(!read.hasWholeKeys && uniqueNames(read.model) == nil)
+        // What a key does on delete is not known. The key is.
+        let named = snapshot(TableRules(foreignKeys: [rule("t_p", ["b"], ["a"])]), unrecorded: ["key_rules"])
+        #expect(named.hasWholeKeys && uniqueNames(named.model) == [] && named.model.relationships.count == 1)
+        let whole = snapshot(TableRules())
+        #expect(whole.hasWholeKeys && uniqueNames(whole.model) == [])
     }
 }
 

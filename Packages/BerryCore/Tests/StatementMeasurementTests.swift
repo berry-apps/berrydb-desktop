@@ -169,7 +169,7 @@ struct StatementMeasurementTests {
         #expect(isOffered(Self.write, .postgres, nil) && !isOffered("SELECT 1", .sqlite, "3.50"))
         #expect(isOffered("SELECT 1", .mysql, "8.4.13") && !isOffered("SELECT 1", .mysql, "8.0.40"))
         #expect(!isOffered("SELECT 1", .mysql, nil) && !isOffered(Self.write, .mysql, "8.4.13"))
-        #expect(isOffered(Self.write, .mysql, "11.8.10-MariaDB"))
+        #expect(isOffered(Self.write, .mysql, "11.8.10-MariaDB") && isOffered(Self.write, .mysql, "11.8.10-mariadb"))
     }
 
     /// Two statements without a `;`, which SQL Server runs.

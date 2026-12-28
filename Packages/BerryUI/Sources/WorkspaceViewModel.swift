@@ -2976,11 +2976,12 @@ public final class WorkspaceViewModel {
     /// What a screen that works from the stored schema says about it and can
     /// do, for `StoredSchemaFrame`.
     public var schemaPanel: StoredSchemaPanel {
-        StoredSchemaPanel(status: schemaStatus) { [self] action in
+        StoredSchemaPanel(status: schemaStatus) { [weak self] action in
+            guard let self else { return }
             switch action {
-            case .read: Task { await harvestGraphNow() }
-            case .chooseSchemas: schemaScope = schemaProfileID.flatMap(schemaScopeModel)
-            case .deleteCopy: Task { await deleteStoredSchema() }
+            case .read: Task { await self.harvestGraphNow() }
+            case .chooseSchemas: self.schemaScope = self.schemaProfileID.flatMap(self.schemaScopeModel)
+            case .deleteCopy: Task { await self.deleteStoredSchema() }
             }
         }
     }

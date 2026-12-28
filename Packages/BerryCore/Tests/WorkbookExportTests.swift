@@ -498,7 +498,10 @@ struct WorkbookExportTests {
         let book = try part("xl/workbook.xml", of: workbook)
         #expect(book.elements(forName: "sheets").first?.elements(forName: "sheet").first?.attribute(forName: "name")?.stringValue == name)
         let names = try #require(book.elements(forName: "definedNames").first)
-        #expect(names.elements(forName: "definedName").first?.stringValue == "'a\"\u{301}b''\u{301}c'!$A$1:$A$2")
+        // Not inside #expect, whose expansion does not compile with this text
+        // (Swift 6.4): it does not escape a quote with a combining mark.
+        let range = "'a\"\u{301}b''\u{301}c'!$A$1:$A$2"
+        #expect(names.elements(forName: "definedName").first?.stringValue == range)
     }
 
     @Test(arguments: [

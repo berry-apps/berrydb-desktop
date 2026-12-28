@@ -233,7 +233,7 @@ extension StatementMeasurement {
             return measurement(statement, .sqlServerShowplanXML, setup: ["SET STATISTICS XML ON"])
         case .mysql:
             let version = try await value(of: "SELECT VERSION()", on: session)
-            let isMariaDB = version.contains("MariaDB")
+            let isMariaDB = version.lowercased().contains("mariadb")
             if isMariaDB, !binding.isEmpty { throw MeasurementRefused.parametersOnMariaDB }
             if !isMariaDB { try checkMySQL(statement, version: version) }
             if isWrite { try await checkTables(of: statement, on: session) }
@@ -254,7 +254,7 @@ extension StatementMeasurement {
         guard (try? check(statement, driver: driver)) != nil else { return false }
         guard driver == .mysql else { return true }
         guard let version else { return false }
-        return version.contains("MariaDB") || (try? checkMySQL(statement, version: version)) != nil
+        return version.lowercased().contains("mariadb") || (try? checkMySQL(statement, version: version)) != nil
     }
 
     /// Whether `statement` is anything but a proven read. Told from its text
