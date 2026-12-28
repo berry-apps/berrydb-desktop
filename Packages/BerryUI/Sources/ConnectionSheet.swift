@@ -778,7 +778,6 @@ public struct ConnectionSheet: View {
                     }
                 }
             }
-            .focusable(false)
             .focusEffectDisabled()
  // bordered fields so it's obvious where to type
             .textFieldStyle(.roundedBorder)
