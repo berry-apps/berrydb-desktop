@@ -340,7 +340,11 @@ enum SchemaCompareText {
             var text = constraint.definition ?? "(\((constraint.columns ?? []).joined(separator: ", ")))"
             // PostgreSQL writes the whole constraint out.
             if !text.hasPrefix(word) { text = "\(word) \(text)" }
-            return "CONSTRAINT" + called(constraint.name) + " \(text)" + state(constraint.isEnforced, constraint.isValidated)
+            // PostgreSQL ends it with the state, and with NOT VALID only where
+            // the constraint is enforced (`pg_get_constraintdef_worker` in
+            // https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/utils/adt/ruleutils.c).
+            let saysState = [" NOT ENFORCED", " NOT VALID"].contains(where: text.hasSuffix)
+            return "CONSTRAINT" + called(constraint.name) + " \(text)" + (saysState ? "" : state(constraint.isEnforced, constraint.isValidated))
         }
         parts += rules.foreignKeys.map { key in
             let table = [key.referencedSchema, key.referencedTable ?? "?"].compactMap { $0 }.joined(separator: ".")

@@ -566,6 +566,24 @@ struct SchemaCompareModelTests {
         #expect(SchemaCompareText.definition(of: declared, showsNames: true) == "total numeric NOT NULL\n\nOPTIONS STRICT, WITHOUT ROWID")
     }
 
+    @Test func theStateOfACheckIsSaidOnce() {
+        func line(_ definition: String, isEnforced: Bool?, isValidated: Bool?) -> String {
+            var check = TableRules.Constraint(name: "positive", kind: .check, definition: definition)
+            (check.isEnforced, check.isValidated) = (isEnforced, isValidated)
+            let orders = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(constraints: [check]))
+            return SchemaCompareText.definition(of: orders, showsNames: true).components(separatedBy: "\n").last ?? ""
+        }
+        // PostgreSQL has it in the definition.
+        #expect(line("CHECK ((total > 0)) NOT VALID", isEnforced: true, isValidated: false)
+            == "CONSTRAINT positive CHECK ((total > 0)) NOT VALID")
+        #expect(line("CHECK ((total > 0)) NOT ENFORCED", isEnforced: false, isValidated: false)
+            == "CONSTRAINT positive CHECK ((total > 0)) NOT ENFORCED")
+        #expect(line("CHECK ((total > 0))", isEnforced: true, isValidated: true) == "CONSTRAINT positive CHECK ((total > 0))")
+        // MySQL and SQL Server give the condition alone.
+        #expect(line("(`total` > 0)", isEnforced: false, isValidated: nil) == "CONSTRAINT positive CHECK (`total` > 0) NOT ENFORCED")
+        #expect(line("([total]>(0))", isEnforced: true, isValidated: false) == "CONSTRAINT positive CHECK ([total]>(0)) NOT VALID")
+    }
+
     /// `equatable()` would keep the old marks otherwise.
     @Test func theMarksOfTwoTextsArePartOfTheirView() {
         let inTime = TextComparisonView(before: "a", after: "b")
