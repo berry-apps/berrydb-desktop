@@ -137,7 +137,7 @@ public enum CommandPaletteEntries {
             ),
             CommandPaletteEntry(
                 title: L("Disconnect"), subtitle: L("Close the current connection"),
-                isEnabled: actions.hasSession, action: "disconnect", perform: actions.disconnect
+                isEnabled: actions.disconnect != nil, action: "disconnect", perform: actions.disconnect ?? {}
             ),
         ]
     }

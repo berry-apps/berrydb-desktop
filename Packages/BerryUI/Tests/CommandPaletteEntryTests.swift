@@ -123,6 +123,9 @@ struct CommandPaletteEntryTests {
         #expect(built.first { $0.title == "Insights" }?.isEnabled == false)
         #expect(built.first { $0.title == "Graph Explorer" }?.isEnabled == false)
 
+        // A document or key-value connection has no SQL session, and closes all the same.
+        #expect(built.first { $0.action == "disconnect" }?.isEnabled == true)
+
         // No gating flag -> "New Connection…" is always enabled.
         #expect(built.first { $0.title == "New Connection…" }?.isEnabled == true)
     }
@@ -139,12 +142,13 @@ struct CommandPaletteEntryTests {
             toggleComment: {}, save: {}, splitEditor: {}, showHistory: {},
             showSavedQueries: {}, showInsights: {}, showGraphExplorer: {}, showTimeline: {}, unlockIntelligence: {},
             newTable: {}, importCSV: {}, showProcesses: {}, showUsers: {}, refreshSchema: {}, showAbout: {},
-            disconnect: {}, toggleAI: {}, backup: {}, goToTable: {}, commandPalette: {}
+            disconnect: nil, toggleAI: {}, backup: {}, goToTable: {}, commandPalette: {}
         )
         let entries = CommandPaletteEntries.build(from: actions)
         #expect(entries.first { $0.title == "Open Diagram" }?.isEnabled == false)
         #expect(entries.first { $0.action == "costly_statements" }?.isEnabled == false)
         #expect(entries.first { $0.action == "open_another_database" }?.isEnabled == false)
+        #expect(entries.first { $0.action == "disconnect" }?.isEnabled == false)
         let ids = entries.map(\.action)
         #expect(ids.allSatisfy { !$0.isEmpty })
         #expect(Set(ids).count == ids.count)

@@ -109,7 +109,8 @@ public struct WorkspaceMenuActions {
     public var showUsers: () -> Void
     public var refreshSchema: () -> Void
     public var showAbout: () -> Void
-    public var disconnect: () -> Void
+    /// Nil without a connection of any kind.
+    public var disconnect: (() -> Void)?
     public var toggleAI: () -> Void
     /// Backup manager (feature/04) — enabled for any session (SQL dump, or a
     /// Mongo/Qdrant bundle).
@@ -185,7 +186,7 @@ public struct WorkspaceMenuActions {
         showUsers: @escaping () -> Void,
         refreshSchema: @escaping () -> Void,
         showAbout: @escaping () -> Void,
-        disconnect: @escaping () -> Void,
+        disconnect: (() -> Void)?,
         toggleAI: @escaping () -> Void,
         backup: @escaping () -> Void,
         restoreDump: @escaping () -> Void = {},
@@ -439,8 +440,8 @@ public struct WorkspaceCommands: Commands {
             Button(L("Refresh Schema")) { actions?.refreshSchema() }
                 .keyboardShortcut(combo(.refreshSchema))
                 .disabled(actions?.hasSession != true)
-            Button(L("Disconnect")) { actions?.disconnect() }
-                .disabled(actions?.hasSession != true)
+            Button(L("Disconnect")) { actions?.disconnect?() }
+                .disabled(actions?.disconnect == nil)
         }
 
         CommandMenu(L("Intelligence")) {
