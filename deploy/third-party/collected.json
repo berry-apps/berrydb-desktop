@@ -17,8 +17,8 @@
       ]
     },
     "grdb.swift": {
-      "version": "7.11.1",
-      "revision": "b83108d10f42680d78f23fe4d4d80fc88dab3212",
+      "version": "7.12.1",
+      "revision": "ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d",
       "spdx": "MIT",
       "copyright": [
         "Copyright (C) 2015-2025 Gwendal Roué"
@@ -76,8 +76,8 @@
       ]
     },
     "postgres-nio": {
-      "version": "1.33.0",
-      "revision": "f2188e05ba3546a76e61a5193c071b82c4d69a45",
+      "version": "1.33.3",
+      "revision": "c7320acff7ba4034d8eb7acac2daf200855996d3",
       "spdx": "MIT",
       "copyright": [
         "Copyright (c) 2019 Tanner Nelson",
@@ -436,8 +436,8 @@
       ]
     },
     "swift-nio-ssl": {
-      "version": "2.37.2",
-      "revision": "d930168b86f46ca51a4bc09c5ca45c1833db8067",
+      "version": "2.37.8",
+      "revision": "e6f8ff479955f619238063b7897269997e739fa6",
       "spdx": "Apache-2.0",
       "copyright": [
         "Copyright 2017, 2018 The SwiftNIO Project"
@@ -457,28 +457,26 @@
       "contains": [
         {
           "id": "boringssl",
-          "revision": "817ab07ebb53da35afea409ab9328f578492832d",
+          "revision": "8eb25be6fa18d475291122887a7bccd3762ff236",
           "texts": [
             {
               "file": "LICENSE",
               "role": "license",
-              "url": "https://boringssl.googlesource.com/boringssl/+/817ab07ebb53da35afea409ab9328f578492832d/LICENSE?format=TEXT",
-              "sha256": "a2404b4e98ea3aa6083a009e2a5522a0a18b025de1bb0544818fc53fc41b6e65"
+              "url": "https://boringssl.googlesource.com/boringssl/+/8eb25be6fa18d475291122887a7bccd3762ff236/LICENSE?format=TEXT",
+              "sha256": "aed69b917ccc1dde843f3c7e61756ad50d8adfb2eec593b495a1861451b44d04"
             },
             {
               "file": "third_party/fiat/LICENSE",
               "role": "license",
-              "url": "https://boringssl.googlesource.com/boringssl/+/817ab07ebb53da35afea409ab9328f578492832d/third_party/fiat/LICENSE?format=TEXT",
-              "sha256": "c86c0f590ac954babf892ba6b03c50c00cdf326ddfd0ad31ed0ec16abdaada52"
+              "url": "https://boringssl.googlesource.com/boringssl/+/8eb25be6fa18d475291122887a7bccd3762ff236/third_party/fiat/LICENSE?format=TEXT",
+              "sha256": "f1954d2b51ee6ac825defdc6ee947930241269d40ad6082b9d9e758613ce7b61"
             }
           ],
-          "spdx": "OpenSSL AND ISC AND MIT",
+          "spdx": "Apache-2.0",
           "copyright": [
             "Copyright The OpenSSL Project Authors",
             "Copyright The BoringSSL Authors",
-            "Copyright (c) 1998-2011 The OpenSSL Project",
-            "Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com)",
-            "Copyright (c) 2015-2020 the fiat-crypto authors"
+            "Copyright 2015-2020 the fiat-crypto authors"
           ]
         }
       ]
@@ -584,8 +582,8 @@
       ]
     },
     "valkey-swift": {
-      "version": "1.4.0",
-      "revision": "e93f72554e0961e056243dae0b204d5c7d843f49",
+      "version": "1.5.0",
+      "revision": "59d04ff34b513410e0a6d48d917e95bce7032ae3",
       "spdx": "Apache-2.0",
       "copyright": [
         "Copyright 2025 The valkey-swift Project"

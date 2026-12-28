@@ -205,7 +205,7 @@
     {
       "package": "valkey-swift",
       "name": "BenchmarkPlugin",
-      "reason": "A plugin of package-benchmark that valkey-swift's own benchmark target uses. BerryDB depends on no product that needs the target, so package-benchmark is not resolved."
+      "reason": "A plugin of ordo-one/benchmark that valkey-swift's own benchmark target uses. BerryDB depends on no product that needs the target, so that package is not resolved."
     }
   ],
   "old_swift_packages": [
