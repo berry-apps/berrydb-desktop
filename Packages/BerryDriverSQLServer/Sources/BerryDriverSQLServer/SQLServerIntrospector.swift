@@ -12,7 +12,7 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
     private let dialect = SQLServerDialect()
 
     private func queryAll(_ sql: String) async throws -> [[BerryValue]] {
-        try await connection.queryAll(sql, in: database)
+        try await connection.readCatalog(sql, in: database)
     }
 
     private static let systemDatabases = ["master", "tempdb", "model", "msdb"]

@@ -207,7 +207,7 @@ struct SQLServerCatalogReader: Sendable {
         self.connection = connection
         self.database = database
         self.objects = objects
-        let row = try await connection.queryAll(
+        let row = try await connection.readCatalog(
             """
             SELECT CONVERT(int, SERVERPROPERTY('EngineEdition')),
                    CONVERT(int, PARSENAME(CONVERT(varchar(50), SERVERPROPERTY('ProductVersion')), 4))
@@ -218,7 +218,7 @@ struct SQLServerCatalogReader: Sendable {
     }
 
     private func queryAll(_ sql: String) async throws -> [[BerryValue]] {
-        try await connection.queryAll(sql, in: database)
+        try await connection.readCatalog(sql, in: database)
     }
 
     private func only(_ column: String) -> String {
