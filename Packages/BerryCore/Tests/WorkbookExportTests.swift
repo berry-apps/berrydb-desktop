@@ -468,6 +468,8 @@ struct WorkbookExportTests {
     @Test(arguments: [
         ("orders", "orders"),
         ("a/b\\c?d*e[f]g:h", "a_b_c_d_e_f_g_h"),
+        ("a/\u{301}b", "a_\u{301}b"),
+        ("two\r\nlines", "two lines"),
         ("'quoted'", "quoted"),
         ("it's", "it's"),
         ("", "Sheet1"),

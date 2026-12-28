@@ -21,11 +21,16 @@ public enum WorkbookText {
     /// (https://support.microsoft.com/en-us/office/rename-a-worksheet-3f1f7148-ee83-404d-8ef0-9ff99fbad1f9):
     /// at most 31 UTF-16 units, none of `: \ / ? * [ ]`, no apostrophe at
     /// either end, not empty and not "History", which Excel keeps to itself.
+    /// The characters are replaced by scalar: with a combining mark behind it
+    /// a slash is another `Character`.
     public static func sheetName(_ name: String) -> String {
-        var cleaned = String(name.map { character -> Character in
-            if ":\\/?*[]".contains(character) { return "_" }
-            return character.unicodeScalars.contains { $0.properties.generalCategory == .control } ? " " : character
-        })
+        let refused = ":\\/?*[]".unicodeScalars
+        // One space for the end of a line.
+        let scalars = name.replacing("\r\n", with: "\n").unicodeScalars.map { scalar -> Unicode.Scalar in
+            if refused.contains(scalar) { return "_" }
+            return scalar.properties.generalCategory == .control ? " " : scalar
+        }
+        var cleaned = String(String.UnicodeScalarView(scalars))
         let ends = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "'"))
         cleaned = cleaned.trimmingCharacters(in: ends)
         while cleaned.utf16.count > 31 { cleaned.removeLast() }
