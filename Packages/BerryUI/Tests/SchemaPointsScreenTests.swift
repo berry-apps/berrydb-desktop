@@ -337,7 +337,10 @@ struct SchemaPointsScreenTests {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         let store = try #require(vm.store)
         try store.save(shop)
-        let point = try add("Release", day: 1, in: store)
+        // A version of the whole database would say that there was no "audit".
+        var part = schema([orders], day: 1)
+        part.limitedTo = ["public"]
+        let point = try SchemaPoints(store: store).add(part, for: shop.id, name: "Release", note: "")
         func reason(_ schema: String?) async throws -> String {
             let side = SchemaCompareModel.Side(profile: shop, schema: schema, label: "Shop", origin: .point(point))
             do {
