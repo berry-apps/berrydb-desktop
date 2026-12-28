@@ -110,7 +110,8 @@ struct SchemaPointsScreenTests {
         model.save()
         await model.saving?.value
         #expect(model.savingFailure == nil && model.points.map { $0.coverage?.objects } == [1])
-        #expect(try #require(vm.store).schemaGraphState(profileID: profile.id)?.lastCheckedAt == nil)
+        let store = try #require(vm.store)
+        #expect(try store.schemaGraphState(profileID: profile.id)?.lastCheckedAt == nil)
         vm.disconnect()
     }
 
