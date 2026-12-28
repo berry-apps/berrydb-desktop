@@ -24,12 +24,20 @@ public struct LocalRequest: Sendable {
 /// returns what the model reads. An error ends the answer.
 public typealias LocalToolRunner = @Sendable (_ name: String, _ arguments: String) async throws -> String
 
+/// What a model on this Mac does, in the order it does it.
+public enum LocalPiece: Sendable, Equatable {
+    /// The next part of the text.
+    case text(String)
+    /// A tool is about to run, so the text before it was not the answer.
+    case toolCall
+}
+
 /// A model on this Mac: no API key, no backend, no network.
 public protocol LocalCompletionProvider: Sendable {
     /// Whether this Mac can run the model now.
     static func isAvailable() -> Bool
     /// The answer, piece by piece as it is written.
-    func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<String, Error>
+    func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<LocalPiece, Error>
 }
 
 /// Why the model gave no answer.
@@ -77,7 +85,7 @@ public final class LocalAgentLoop {
         "run_sql": "Run one SQL statement and read its rows. For questions about the data, such as how many.",
         "propose_sql": "Put SQL into the user's editor without running it. For requests to write or change a query. Call get_schema with its tables first, for the names of the columns.",
         "propose_query": "Put a query into the user's editor without running it. For requests to write or change a query.",
-        "read_current_tab": "Read the tab in front of the user. Only for questions about what is on the screen.",
+        "read_current_tab": "Read the tab in front of the user. For questions about the open query, 'this query' or what is on the screen.",
         "get_slow_queries": "List the slowest recent queries.",
         "perform_ui_action": "Open a panel of the app.",
     ]
@@ -93,6 +101,8 @@ public final class LocalAgentLoop {
     private var lastCall: AIToolCall?
     /// Characters left for the results of this turn.
     private var room = 0
+    /// What the tools gave in this turn, each after the name of its tool.
+    private var results: [String] = []
     private var isRunningTool = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
@@ -110,24 +120,56 @@ public final class LocalAgentLoop {
         toolCalls = 0
         lastCall = nil
         room = Self.maxToolResultsChars
+        results = []
         let request = Self.request(message, tools: tools, history: history, dialect: dialect)
-        var isBlank = true
+        // What the model writes before a call of a tool is a note, so only
+        // text after the last one is an answer.
+        var hasNote = false, hasAnswer = false
+        var failure = LocalModelFailure.noAnswer
         do {
             for try await piece in provider.stream(request, runTool: { [self] in try await runTool($0, arguments: $1, of: request) }) {
-                isBlank = isBlank && piece.allSatisfy(\.isWhitespace)
-                onDelta(piece)
+                guard case let .text(text) = piece else {
+                    hasAnswer = false
+                    continue
+                }
+                hasAnswer = hasAnswer || !text.allSatisfy(\.isWhitespace)
+                hasNote = hasNote || hasAnswer
+                onDelta(text)
+            }
+            if hasAnswer || Task.isCancelled { return nil }
+        } catch {
+            guard let reason = stopReason(of: error) else { return nil }
+            // Too many calls, or results that leave no room to go on: what
+            // the model has read can still be enough for an answer.
+            guard !hasAnswer, !results.isEmpty, reason == .tooManySteps || reason == .tooLong else { return reason }
+            failure = reason
+        }
+        // Once more, with what the tools gave and without the tools, so that
+        // all the model can do is write.
+        let last = Self.request(message, tools: [], history: history, dialect: dialect, results: results)
+        do {
+            for try await piece in provider.stream(last, runTool: { name, _ in "There is no tool named \(name)." }) {
+                guard case let .text(text) = piece else { continue }
+                let isFirst = !hasAnswer && !text.allSatisfy(\.isWhitespace)
+                hasAnswer = hasAnswer || isFirst
+                onDelta(isFirst && hasNote ? "\n\n" + text : text)
             }
         } catch {
-            if Task.isCancelled || error is CancellationError { return nil }
-            // The only place that keeps the framework's own words.
-            NSLog("[AILocal] on-device answer failed after %d tool calls: %@", toolCalls, String(describing: error))
-            return error as? LocalModelFailure ?? .other(error.localizedDescription)
+            return stopReason(of: error)
         }
-        return isBlank && !Task.isCancelled ? .noAnswer : nil
+        return hasAnswer || Task.isCancelled ? nil : failure
+    }
+
+    /// Why the model stopped, or nil when the user stopped it.
+    private func stopReason(of error: any Error) -> LocalModelFailure? {
+        if Task.isCancelled || error is CancellationError { return nil }
+        // The only place that keeps the framework's own words.
+        NSLog("[AILocal] on-device answer failed after %d tool calls: %@", toolCalls, String(describing: error))
+        return error as? LocalModelFailure ?? .other(error.localizedDescription)
     }
 
     static func request(
-        _ message: String, tools: [AIToolSpec], history: [LocalMessage], dialect: String
+        _ message: String, tools: [AIToolSpec], history: [LocalMessage], dialect: String, results: [String]? = nil
     ) -> LocalRequest {
         let offered = tools.compactMap { tool in
             descriptions[tool.name].map {
@@ -139,7 +181,7 @@ public final class LocalAgentLoop {
         }
         return LocalRequest(
             instructions: instructions(dialect: dialect, hasTools: !offered.isEmpty),
-            prompt: prompt(message, after: recent(history)), tools: offered
+            prompt: prompt(message, after: recent(history)) + (results.map(answerNow) ?? ""), tools: offered
         )
     }
 
@@ -152,17 +194,25 @@ public final class LocalAgentLoop {
         return "Earlier messages, already answered:\n\(earlier)\n\nMy message now: \(message)"
     }
 
+    /// Asks for the answer after the model wrote none.
+    private static func answerNow(from results: [String]) -> String {
+        guard !results.isEmpty else { return "\n\nWrite the answer to my message now." }
+        return "\n\nWhat you have read for it:\n\(results.joined(separator: "\n"))\n\nWrite the answer to my message now, from this."
+    }
+
     private static func instructions(dialect: String, hasTools: Bool) -> String {
         let role = """
         You are the assistant in BerryDB, a database client for the Mac. The open database is \(dialect).
         Answer the last message of the user, in the language it is written in and in a few sentences.
         """
-        guard hasTools else { return role }
+        let onlyFacts = "Never invent the names of tables and columns, or data."
+        guard hasTools else { return role + "\n" + onlyFacts }
         return role + "\n" + """
         If it is a greeting or small talk, reply to it without a tool.
         If it is a general question about databases or SQL, answer it without a tool.
         Use a tool when the answer depends on the user's database or on what is open in the app. \
-        Never invent the names of tables and columns, or data.
+        Do not offer to look, and do not ask the user for a query that is open: call the tool, then answer. \
+        \(onlyFacts)
         You cannot send a report about a problem of the app.
         """
     }
@@ -205,6 +255,7 @@ public final class LocalAgentLoop {
         try Task.checkCancellation()
         let result = Self.cut(outcome.resultJSON ?? outcome.status, to: min(room, Self.maxToolResultChars))
         room -= result.count
+        results.append("\(name): \(result)")
         return result
     }
 }

@@ -288,8 +288,8 @@ struct ApprovalCardKeyTests {
 
     private struct OnDeviceModel: LocalCompletionProvider {
         static func isAvailable() -> Bool { true }
-        func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<String, Error> {
-            AsyncThrowingStream { $0.yield("Three customers left in November."); $0.finish() }
+        func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<LocalPiece, Error> {
+            AsyncThrowingStream { $0.yield(.text("Three customers left in November.")); $0.finish() }
         }
     }
 

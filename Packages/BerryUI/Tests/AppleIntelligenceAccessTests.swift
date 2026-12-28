@@ -435,8 +435,8 @@ struct AppleIntelligenceAccessTests {
         let reply: String
         var failure: LocalModelFailure?
         static func isAvailable() -> Bool { true }
-        func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<String, Error> {
-            AsyncThrowingStream { $0.yield(reply); $0.finish(throwing: failure) }
+        func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<LocalPiece, Error> {
+            AsyncThrowingStream { $0.yield(.text(reply)); $0.finish(throwing: failure) }
         }
     }
 

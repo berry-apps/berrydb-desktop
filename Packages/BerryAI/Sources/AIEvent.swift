@@ -346,8 +346,9 @@ public enum AIEvent: Equatable, Sendable {
     case protocolError(code: String)
     /// `sellMicros` is the price of the whole turn in millionths of a US
     /// dollar, which the gateway sends with the root agent's completion. Nil
-    /// for a sub-agent's, and from a gateway that predates the field.
-    case complete(totalTokens: Int, sellMicros: Int? = nil)
+    /// for a sub-agent's, and from a gateway that predates the field. `isCut`
+    /// when the answer reached the output limit of the model.
+    case complete(totalTokens: Int, sellMicros: Int? = nil, isCut: Bool = false)
     case error(code: String, message: String)
     /// The turn was stopped before its answer was complete. The gateway sends
     /// it as an `error` event, but a stop is an outcome and not a failure.
@@ -652,7 +653,8 @@ public enum AIEvent: Equatable, Sendable {
             let usage = object?["usage"] as? [String: Any]
             return .complete(
                 totalTokens: usage?["total_tokens"] as? Int ?? 0,
-                sellMicros: (object?["sell_micros"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+                sellMicros: (object?["sell_micros"] as? Int).flatMap { $0 >= 0 ? $0 : nil },
+                isCut: object?["finish"] as? String == "max_tokens"
             )
         case "error":
             let code = object?["code"] as? String ?? "unknown"

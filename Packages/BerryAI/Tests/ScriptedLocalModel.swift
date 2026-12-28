@@ -9,6 +9,10 @@ final class ScriptedLocalModel: LocalCompletionProvider, @unchecked Sendable {
         case call(String, String = "{}")
         case parallel([(String, String)])
         case text(String)
+        /// Written before a call of a tool, so the request goes on.
+        case note(String)
+        /// The request ends with nothing more written.
+        case silence
         case failure(any Error)
     }
 
@@ -28,12 +32,16 @@ final class ScriptedLocalModel: LocalCompletionProvider, @unchecked Sendable {
 
     static func isAvailable() -> Bool { true }
 
-    func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<String, Error> {
+    func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<LocalPiece, Error> {
         lock.withLock {
             asked.append(request)
             ended = false
         }
         return AsyncThrowingStream { continuation in
+            let runTool: LocalToolRunner = { name, arguments in
+                continuation.yield(.toolCall)
+                return try await runTool(name, arguments)
+            }
             let task = Task {
                 do {
                     steps: while let step = take() {
@@ -45,8 +53,10 @@ final class ScriptedLocalModel: LocalCompletionProvider, @unchecked Sendable {
                                 for try await result in group { keep(result) }
                             }
                         case let .text(text):
-                            continuation.yield(text)
+                            continuation.yield(.text(text))
                             break steps
+                        case let .note(text): continuation.yield(.text(text))
+                        case .silence: break steps
                         case let .failure(error): throw error
                         }
                     }

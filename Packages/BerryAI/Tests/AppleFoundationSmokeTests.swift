@@ -46,6 +46,13 @@ struct AppleFoundationSmokeTests {
         #expect(text.contains("orders"))
     }
 
+    /// On macOS 27.3 it calls tools until none is left to call.
+    @Test func aBroadQuestionIsAnsweredAfterTheLastCall() async {
+        let (failure, text, calls) = await ask("explain every table in this database in detail")
+        #expect(failure == nil && !calls.isEmpty)
+        #expect(text.localizedCaseInsensitiveContains("customers"))
+    }
+
     @Test func moreThanTheModelHoldsIsNamedAsSuch() async {
         #expect(await ask(String(repeating: "table orders has a column. ", count: 1500)).failure == .tooLong)
     }

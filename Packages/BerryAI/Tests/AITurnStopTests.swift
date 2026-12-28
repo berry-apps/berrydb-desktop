@@ -485,21 +485,21 @@ struct AITurnStopTests {
     /// nobody reads any more.
     private final class SlowModel: LocalCompletionProvider, @unchecked Sendable {
         private let lock = NSLock()
-        private var stream: AsyncThrowingStream<String, Error>.Continuation?
+        private var stream: AsyncThrowingStream<LocalPiece, Error>.Continuation?
 
         var wasAsked: Bool { lock.withLock { stream != nil } }
 
         static func isAvailable() -> Bool { true }
-        func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<String, Error> {
+        func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<LocalPiece, Error> {
             AsyncThrowingStream { continuation in
                 lock.withLock { stream = continuation }
-                continuation.yield("Two")
+                continuation.yield(.text("Two"))
             }
         }
 
         func finish(with text: String) {
             let stream = lock.withLock { self.stream }
-            stream?.yield(text)
+            stream?.yield(.text(text))
             stream?.finish()
         }
     }

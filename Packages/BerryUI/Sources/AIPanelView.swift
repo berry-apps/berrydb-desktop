@@ -1177,6 +1177,10 @@ struct AIPanelView: View {
                 localized: "The AI service sent more at once than BerryDB takes, so BerryDB stopped reading the answer. Please ask again.",
                 bundle: bundle
             )
+        case AISession.emptyAnswerCode:
+            String(localized: "The assistant ended without an answer. Please ask again.", bundle: bundle)
+        case AISession.answerCutCode:
+            String(localized: "The answer reached its length limit and stops here. Ask the assistant to go on.", bundle: bundle)
         case LocalModelFailure.tooLong.code:
             String(
                 localized: "This is more than the on-device model can hold at once. Ask about fewer tables, or start a new chat.",

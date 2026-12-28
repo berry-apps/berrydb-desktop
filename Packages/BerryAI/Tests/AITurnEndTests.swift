@@ -79,6 +79,49 @@ struct AITurnEndTests {
         #expect(session.transcript.map(\.role) == [.user], "the empty answer of a failed turn is removed")
     }
 
+    /// A turn that completes without text would otherwise end with nothing
+    /// said to the user.
+    ///
+    /// Also when the model used its whole output limit on reasoning: there is
+    /// no answer then that could have been cut.
+    @Test(arguments: [false, true]) func aCompletedTurnWithoutTextSaysSo(isCut: Bool) async throws {
+        let transport = OpenStreamTransport([[.complete(totalTokens: 3, isCut: isCut)]])
+        let session = makeSession(transport)
+        let send = Task { await session.send("go") }
+        try #require(await eventually { session.lastError != nil && !session.isStreaming })
+        #expect(session.lastError == AISession.emptyAnswerCode)
+        transport.close()
+        await send.value
+        #expect(!session.isStreaming)
+    }
+
+    /// The sentence of the gateway is English, so the code is kept for the
+    /// panel to translate.
+    @Test func theGatewaysEmptyAnswerKeepsItsCode() async throws {
+        let transport = OpenStreamTransport([[.error(code: "empty_answer", message: "The AI model ended without an answer.")]])
+        let session = makeSession(transport)
+        let send = Task { await session.send("go") }
+        try #require(await eventually { session.lastError != nil })
+        #expect(session.lastError == AISession.emptyAnswerCode)
+        transport.close()
+        await send.value
+    }
+
+    @Test func anAnswerCutAtItsLimitStaysAndSaysSo() async throws {
+        let data = Data(#"{"usage":{"total_tokens":7},"finish":"max_tokens"}"#.utf8)
+        let cut = try #require(AIEvent.decode(event: "message.complete", data: data))
+        let store = try makeStore()
+        let transport = OpenStreamTransport([[.delta("Three tab"), cut]])
+        let session = makeSession(transport, store: store)
+        let send = Task { await session.send("go") }
+        try #require(await eventually { session.lastError != nil })
+        #expect(session.lastError == AISession.answerCutCode)
+        transport.close()
+        await send.value
+        #expect(session.transcript.last?.text == "Three tab")
+        #expect(try savedTexts(of: session, in: store) == ["go", "Three tab"])
+    }
+
     /// The gateway reports a sub-agent's refused question with an `error` on
     /// the root thread and lets the root agent go on, so an error alone does
     /// not say the turn is over.
@@ -317,6 +360,7 @@ struct AITurnEndTests {
         try #require(await eventually { session.pendingReport != nil })
         #expect(!session.isStreaming)
         #expect(session.pendingReport?.description == draft)
+        #expect(session.lastError == nil, "the draft waits for the user, no answer is missing")
         transport.close()
         await send.value
         #expect(session.pendingReport?.description == draft)
