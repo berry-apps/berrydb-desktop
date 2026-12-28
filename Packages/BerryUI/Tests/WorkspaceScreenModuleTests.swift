@@ -107,6 +107,10 @@ struct WorkspaceScreenModuleTests {
         #expect(RecordedSchemaReader.isWholeType("int") && !RecordedSchemaReader.isWholeType("nvarchar"))
     }
 
+    @Test func aModuleWithoutItsResourcesIsToldSo() {
+        #expect(resourceBundle(named: "BerryDB_Missing.bundle") == nil)
+    }
+
     @Test func aScreenCopiesAsTheOthersDo() {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
