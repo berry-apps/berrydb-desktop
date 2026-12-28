@@ -1956,20 +1956,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         } else {
             nil
         }
-        let form = Self.perStatementForm(version: version)
+        let form = MySQLVersion(version).perStatementForm
         perStatementForm = form
         return form
-    }
-
-    /// `VERSION()` reads `8.4.11` on MySQL and `11.8.9-MariaDB-ubu2404` on
-    /// MariaDB (verified against mysql:8.4 and mariadb:11).
-    static func perStatementForm(version: String?) -> PerStatementForm {
-        guard let version else { return .none }
-        let numbers = version.prefix { $0.isNumber || $0 == "." }.split(separator: ".").compactMap { Int($0) }
-        guard numbers.count >= 3 else { return .none }
-        let release = (numbers[0], numbers[1], numbers[2])
-        if version.contains("MariaDB") { return release >= (10, 1, 2) ? .setStatement : .none }
-        return release >= (8, 0, 3) ? .optimizerHints : .none
     }
 
     /// `sql` with the given settings for itself alone, or as it is when it is

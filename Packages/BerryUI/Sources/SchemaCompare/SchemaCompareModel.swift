@@ -4,7 +4,7 @@ import BerryStore
 import Foundation
 
 /// The comparison of two schemas, each of a connection now, of a connection
-/// at an earlier date or of a file: what is chosen, how far
+/// at an earlier date or a named point, or of a file: what is chosen, how far
 /// the reading is, and what was found. The view model of the workspace keeps
 /// it, so a comparison goes on while another tab is in front.
 @MainActor @Observable
@@ -31,11 +31,15 @@ final class SchemaCompareModel {
         var readAt: Date?
 
         /// Short, for headings: the database is in `Outcome.fullName`. Two
-        /// dates of one connection differ in the date alone.
+        /// dates of one connection differ in the date alone, and so can two
+        /// named points.
         var name: String {
             let name = schema.map { "\(label) · \($0)" } ?? label
-            guard case let .recorded(date) = origin else { return name }
-            return "\(name) (\(SchemaCompareText.text(readAt ?? date)))"
+            return switch origin {
+            case .now, .file: name
+            case let .recorded(date): "\(name) (\(SchemaCompareText.text(readAt ?? date)))"
+            case let .point(point): "\(name) (\(SchemaPointText.title(point)))"
+            }
         }
         var schemas: [String]? { schema.map { [$0] } }
     }
@@ -62,7 +66,9 @@ final class SchemaCompareModel {
             let one = side == .source ? source : target
             let snapshot = side == .source ? snapshots.source : snapshots.target
             guard let profile = one.profile else { return one.name }
-            return SchemaCompareText.fullName(one.label, of: profile, schema: one.schema, current: snapshot.facts?.database)
+            return SchemaCompareText.fullName(
+                one.label, of: profile, schema: one.schema, kept: one.origin.point?.coverage?.database, current: snapshot.facts?.database
+            )
         }
     }
 
@@ -220,6 +226,8 @@ final class SchemaCompareModel {
     /// connection, which need not be the one that is open in the workspace.
     func database(of side: SchemaComparison.Side) -> String? {
         let choice = self.choice(side)
+        // The connection can have been given another one since.
+        if let point = choice.origin.point { return point.coverage?.database.map { L("Database: \($0)") } }
         return profile(choice.profileID).map { SchemaCompareText.database(of: $0, schema: choice.schema) }
     }
 
@@ -447,7 +455,7 @@ final class SchemaCompareModel {
 
     /// Saves what is chosen now under a name, and keeps later decisions there.
     func save(as name: String) {
-        guard let one = source.profileID, let other = target.profileID else { return }
+        guard let one = source.profileID, let other = target.profileID, !hasPoint else { return }
         var settings = self.settings
         settings.sourceSchemas = source.schema.map { [$0] }
         settings.targetSchemas = target.schema.map { [$0] }
@@ -517,6 +525,7 @@ final class SchemaCompareModel {
         guard comparison.sourceProfileID == source.profile?.id, comparison.targetProfileID == target.profile?.id else {
             return false
         }
+        guard source.origin.point == nil, target.origin.point == nil else { return false }
         let settings = Self.settings(of: comparison)
         guard settings?.sourceRecordedAt == source.origin.date, settings?.targetRecordedAt == target.origin.date else { return false }
         return settings?.sourceSchemas == source.schemas && settings?.targetSchemas == target.schemas

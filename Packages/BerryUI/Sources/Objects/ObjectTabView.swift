@@ -124,14 +124,11 @@ struct ObjectTabView: View {
         if state.hasContent {
             switch state.obstacle {
             case .gone:
-                TabNotice(ObjectText.goneReason(keepsContent: true), isWarning: true) { tryAgain }
-                Divider()
+                TabNotice(ObjectText.goneReason(keepsContent: true), symbol: "exclamationmark.triangle.fill", color: .orange) { tryAgain }
             case .waiting(let waiting):
                 TabNotice(ObjectText.reason(for: waiting, keepsContent: true)) { readNow }
-                Divider()
             case .failed(let failure):
-                TabNotice(ObjectText.notReadAgain(failure), isWarning: true) { readAfterFailure }
-                Divider()
+                TabNotice(ObjectText.notReadAgain(failure), symbol: "exclamationmark.triangle.fill", color: .orange) { readAfterFailure }
             case nil:
                 EmptyView()
             }

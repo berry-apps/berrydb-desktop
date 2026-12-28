@@ -104,12 +104,16 @@ struct ConnectionRowsTests {
         let store = try self.store(shop, blog)
         try fill(store, for: shop.id)
         try store.addDiagram(SavedDiagram(profileID: shop.id, name: "a", database: "shop", content: Data()))
+        _ = try store.addSchemaPoint(
+            profileID: shop.id, name: "a", note: "", takenAt: now, coverageJSON: "{}", copy: "schema", limit: 1_000
+        )
 
         var expected = ConnectionContents()
         expected.statements = 1
         expected.results = 1
         expected.plans = 1
         expected.diagrams = 1
+        expected.schemaPoints = 1
         expected.conversations = 2
         expected.savedQueries = 1
         #expect(try store.contents(ofConnection: shop.id) == expected)

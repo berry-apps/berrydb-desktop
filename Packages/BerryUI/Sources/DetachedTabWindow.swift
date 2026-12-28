@@ -57,6 +57,7 @@ public struct DetachedTabWindow: View {
                 .modifier(ConnectionForms(viewModel: viewModel, place: target.tabID, target: $connectionSheetTarget))
                 .modifier(SSHConnectionAlerts(viewModel: viewModel, place: target.tabID))
                 .modifier(ActionErrorAlert(viewModel: viewModel, place: target.tabID))
+                .modifier(SchemaScopeSheet(viewModel: viewModel, place: target.tabID))
                 .environment(viewModel)
                 .connectionWaitBanner(viewModel.session)
                 .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel, place: target.tabID) }

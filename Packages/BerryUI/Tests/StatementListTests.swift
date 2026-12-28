@@ -115,7 +115,7 @@ struct StatementListTests {
     }
 
     /// The narrowest pane has 320 points. The margins, the icon, the button for
-    /// the kinds and the gaps take 84 of them, the edges of the other button 18.
+    /// the kinds and the gaps take 96 of them, the edges of the other button 18.
     @Test(arguments: ["en", "vi"])
     func theNoteTakesThreeLinesAtMost(language: String) throws {
         let bundle = try PlanPicture.bundle(language)
@@ -124,10 +124,10 @@ struct StatementListTests {
             let room = CGSize(width: width, height: 10_000)
             return (words as NSString).boundingRect(with: room, options: .usesLineFragmentOrigin, attributes: [.font: font]).size
         }
-        let font = NSFont.preferredFont(forTextStyle: .callout)
+        let font = NSFont.preferredFont(forTextStyle: .caption1)
         let button = size(text("Show Them"), .systemFont(ofSize: NSFont.smallSystemFontSize), width: 10_000).width
         let note = StatementListText.hiddenNote(100, share: 1, text)
-        let height = size(note, font, width: 320 - 84 - 18 - button).height
+        let height = size(note, font, width: 320 - 96 - 18 - button).height
         #expect(height < size("A", font, width: 10_000).height * 3.5, "\(note)")
     }
 

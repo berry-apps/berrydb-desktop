@@ -244,7 +244,7 @@ struct WriteFailureMessageTests {
     func saysWhatToDoAboutABrokenView(language: String) throws {
         let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
         let bundle = try #require(Bundle(path: path))
-        let advice = language == "vi" ? "hãy sửa hoặc xoá nó rồi thử lại." : "repair or remove it, then try again."
+        let advice = language == "vi" ? "hãy sửa hoặc xóa nó rồi thử lại." : "repair or remove it, then try again."
         for message in ["error in view v: no such table: main.gone", "SQLite error: error in trigger tr: no such column: gone"] {
             let error = DriverError.queryFailed(message: message, code: 1)
             let lines = writeFailureMessage(error, bundle: bundle).components(separatedBy: "\n")

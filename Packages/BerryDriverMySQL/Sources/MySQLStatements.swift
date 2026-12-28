@@ -13,7 +13,7 @@ extension MySQLDialect {
         StatementStatisticsSQL(
             name: "Performance Schema",
             documentation: { version in
-                let page = version?.contains("MariaDB") == true
+                let page = MySQLVersion(version).isMariaDB
                     ? "https://mariadb.com/kb/en/performance-schema-overview/"
                     : "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-statement-summary-tables.html"
                 return URL(string: page)!

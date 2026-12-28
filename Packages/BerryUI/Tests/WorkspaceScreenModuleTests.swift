@@ -1,4 +1,6 @@
+import AppKit
 import BerryCore
+import BerryDiagram
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryGraph
@@ -12,7 +14,7 @@ import Testing
 /// What a module that adds a screen works with. `BerryUI` is imported without
 /// `@testable`, so this compiles only while all of it is public.
 @MainActor
-@Suite("Workspace screens of another module", .serialized)
+@Suite("Workspace screens from public parts", .serialized)
 struct WorkspaceScreenModuleTests {
     @MainActor
     private final class Seen {
@@ -31,6 +33,9 @@ struct WorkspaceScreenModuleTests {
 
         var body: some View {
             VStack {
+                TabNotice("Two tables could not be read.", symbol: "eye.slash") {
+                    Button("Read Again") { Task { await workspace.refreshSchemaAndWait() } }
+                }
                 FilterField(prompt: "Find a table", text: $search, focus: $isSearching)
                 if status.situation == .current {
                     Label(status.line, systemImage: status.symbol)
@@ -38,7 +43,9 @@ struct WorkspaceScreenModuleTests {
                     ContentUnavailableView(status.title, systemImage: status.symbol, description: Text(status.explanation))
                         .scrollsWhereLow()
                 }
-                Button("Read") { Task { await workspace.refreshSchemaAndWait() } }
+                StoredSchemaFrame(panel: workspace.schemaPanel, isEmpty: workspace.objects.isEmpty) {
+                    Button("Read") { Task { await workspace.refreshSchemaAndWait() } }
+                }
                 Button("Close", action: close)
             }
             .task(id: [status.revision ?? 0, workspace.rulesRevision]) {}
@@ -103,5 +110,46 @@ struct WorkspaceScreenModuleTests {
         #expect(takesCasesForOne(.mysql) && !takesCasesForOne(.postgres) && !takesCasesForOne(.sqlserver))
         #expect(SchemaSnapshot.Engine.mysql.folded("ÉTAT") == "état" && SchemaSnapshot.Engine.sqlite.folded("ÉTAT") == "État")
         #expect(RecordedSchemaReader.isWholeType("int") && !RecordedSchemaReader.isWholeType("nvarchar"))
+    }
+
+    @Test func aScreenDrawsTheSchemaItCompares() {
+        let orders = SchemaSnapshot.Object(
+            key: SchemaObjectKey(database: nil, name: "orders", kind: "table"), definition: SchemaDefinition(columns: [], indexes: []),
+            rules: TableRules()
+        )
+        let snapshot = SchemaSnapshot(engine: .sqlite, version: "", readAt: Date(timeIntervalSince1970: 0), schemas: [], objects: [orders])
+        #expect(GraphReader.StoredDiagram(of: snapshot).model.tables.map(\.ref.name) == ["orders"])
+    }
+
+    @Test func aModuleWithoutItsResourcesIsToldSo() {
+        #expect(resourceBundle(named: "BerryDB_Missing.bundle") == nil)
+    }
+
+    @Test func aScreenCopiesAsTheOthersDo() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.declareTypes([.png], owner: nil)
+        #expect(pasteboard.setData(Data([1]), forType: .png) && pasteboard.types?.contains(.png) == true)
+        pasteboard.copyText("orders")
+        #expect(pasteboard.types?.contains(.png) == false && pasteboard.string(forType: .string) == "orders")
+    }
+
+    @Test func aScreenSavesAsTheOthersDo() async throws {
+        #expect(try await offMainActor { 6 * 7 } == 42)
+        #expect(safeFileName("shop/orders", fileExtension: "csv") == "shop_orders.csv")
+        // Not called, since it waits for a person.
+        func ask() async -> URL? { await NSSavePanel().chosenPlace() }
+
+        let place = FileManager.default.temporaryDirectory.appendingPathComponent("module-\(UUID().uuidString).xml")
+        defer { try? FileManager.default.removeItem(at: place) }
+        let file = try ReplacementFile(for: place)
+        defer { file.discard() }
+        try file.handle.write(contentsOf: Data(WorkbookText.attribute("\"R&D\"").utf8))
+        try file.commit()
+        #expect(try String(contentsOf: place, encoding: .utf8) == "&quot;R&amp;D&quot;")
+        #expect(WorkbookText.sheetReference("it's") == "'it''s'" && !WorkbookText.isStored(.infinity))
+        #expect(WorkbookText.maxColumns == 16_384 && WorkbookText.maxCellLength == 32_767)
+        let namespaces = [WorkbookText.mainNamespace, WorkbookText.packageNamespace, WorkbookText.relationshipNamespace]
+        #expect(namespaces.allSatisfy { $0.hasPrefix("http://schemas.openxmlformats.org/") })
     }
 }

@@ -61,7 +61,7 @@ enum SchemaBaselineText {
 
     /// Accepted ones that the list of differences does not show.
     static func unseen(_ keys: [SchemaObjectKey]) -> String {
-        let names = keys.prefix(5).map(\.qualifiedName).joined(separator: ", ") + (keys.count > 5 ? ", …" : "")
+        let names = firstNames(keys.map(\.qualifiedName))
         return L("Accepted differences that cannot be seen at present: \(names).")
     }
 
@@ -90,8 +90,7 @@ enum SchemaBaselineText {
         case let .notRead(count):
             return L("tables and views that could not be read completely: \(count)")
         case let .schemas(names):
-            let listed = names.prefix(5).joined(separator: ", ") + (names.count > 5 ? ", …" : "")
-            return L("these schemas of the baseline are not recorded any more: \(listed)")
+            return L("these schemas of the baseline are not recorded any more: \(firstNames(names))")
         case .rights:
             return L("this account does not see every table and view any more")
         case .engine:
@@ -129,8 +128,7 @@ enum SchemaBaselineText {
         case SchemaBaselines.Refusal.empty:
             return L("No table or view was found in it, so it cannot be a baseline. Nothing was changed.")
         case let SchemaBaselines.Refusal.noSharedSchema(names):
-            let listed = names.prefix(5).joined(separator: ", ") + (names.count > 5 ? ", …" : "")
-            return L("None of its schemas is recorded for this connection: \(listed). Nothing was changed.")
+            return L("None of its schemas is recorded for this connection: \(firstNames(names)). Nothing was changed.")
         case SchemaFile.Failure.tooLarge:
             return L("The schema takes more than 64 MB, the most that BerryDB keeps of one, so it cannot be a baseline. Nothing was changed.")
         case SchemaBaselines.Refusal.replaced:

@@ -561,7 +561,7 @@ enum UnsavedWorkAlert {
             gone += counts(of: contents, bundle: bundle)
         } else {
             gone.append(String(
-                localized: "Statement history, artifacts, saved plans and diagrams, conversations with the assistant", bundle: bundle
+                localized: "Statement history, artifacts, saved plans and diagrams, named points of the schema, conversations with the assistant", bundle: bundle
             ))
         }
         let title = String(localized: "What BerryDB keeps for this connection goes with it:", bundle: bundle)
@@ -591,6 +591,9 @@ enum UnsavedWorkAlert {
         if contents.results > 0 { gone.append(String(localized: "Artifacts: \(contents.results)", bundle: bundle)) }
         if contents.plans > 0 { gone.append(String(localized: "Saved plans: \(contents.plans)", bundle: bundle)) }
         if contents.diagrams > 0 { gone.append(String(localized: "Saved diagrams: \(contents.diagrams)", bundle: bundle)) }
+        if contents.schemaPoints > 0 {
+            gone.append(String(localized: "Named points of the schema: \(contents.schemaPoints)", bundle: bundle))
+        }
         if contents.conversations > 0 {
             gone.append(String(localized: "Conversations with the assistant: \(contents.conversations)", bundle: bundle))
         }

@@ -18,6 +18,9 @@ final class ObjectServer: @unchecked Sendable {
         var isTransactionOpen = false
         /// Why the rows are not counted unless somebody asks for it.
         var countRefusal: ObjectReader.Refusal?
+        /// How many rows a count says it has passed when it ends.
+        var passedRows: Int64?
+        var isCountComplete = false
         /// Nothing but the person's own connection can read.
         var hasOneConnection = false
     }
@@ -81,10 +84,16 @@ final class ObjectServer: @unchecked Sendable {
 
     private func count(_ access: ObjectReader.Access, isAsked: Bool) async throws -> TableStats {
         if let refusal = lock.withLock({ answers.countRefusal }), !isAsked {
-            lock.withLock { refusals += 1 }
+            let given = lock.withLock { () -> Answers in
+                refusals += 1
+                return answers
+            }
+            if let passed = given.passedRows { RowCounting.report?(passed, given.isCountComplete) }
             throw refusal
         }
-        return try await ask(.stats, access).stats
+        let given = try await ask(.stats, access)
+        if let passed = given.passedRows { RowCounting.report?(passed, given.isCountComplete) }
+        return given.stats
     }
 
     var reader: ObjectReader {
@@ -150,6 +159,12 @@ enum ObjectSamples {
 
     static let stats = TableStats(
         estimatedRowCount: 1_284_000, sizeBytes: 268_435_456, engine: "heap", comment: "One row for each order of the shop."
+    )
+
+    /// The same rows from an engine that counts them.
+    static let counted = TableStats(
+        estimatedRowCount: 1_284_000, sizeBytes: 268_435_456, engine: nil, comment: nil,
+        rowEvidence: Evidence(count: .exact, source: .query, rowsRead: 1_284_000)
     )
 
     static let day = Date(timeIntervalSince1970: 1_767_225_600)

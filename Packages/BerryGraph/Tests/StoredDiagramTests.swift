@@ -91,6 +91,11 @@ struct StoredDiagramTests {
 
     // MARK: Rules as each server gives them
 
+    private let definition = SchemaDefinition(columns: [
+        .init(name: "a", type: "int", nullable: false, defaultValue: nil, primaryKey: true),
+        .init(name: "b", type: "int", nullable: true, defaultValue: nil, primaryKey: false),
+    ], indexes: [])
+
     /// `t` with the columns `a` and `b`, `a` its primary key, and the table
     /// `p` of the same shape, that `keys` lead from `t` to.
     private func model(
@@ -112,10 +117,6 @@ struct StoredDiagramTests {
             }
         }
         let listing = try store.applySchemaListing(profileID: profile.id, objects: objects, relations: relations, now: now)
-        let definition = SchemaDefinition(columns: [
-            .init(name: "a", type: "int", nullable: false, defaultValue: nil, primaryKey: true),
-            .init(name: "b", type: "int", nullable: true, defaultValue: nil, primaryKey: false),
-        ], indexes: [])
         let details = try names.map { name in
             SchemaDetailWrite(
                 database: "s", name: name, kind: "table", fingerprint: nil, definitionHash: definition.hash, definition: try definition.json()
@@ -206,6 +207,35 @@ struct StoredDiagramTests {
         #expect(period.relationships.map(\.constraint.matchesPeriod) == [true])
         let plain = try model(rules, parent: parent("UNIQUE (a, b)"), keys: keys)
         #expect(plain.relationships.map(\.constraint.matchesPeriod) == [false])
+        #expect(snapshot(rules, parent: parent("UNIQUE (a, b WITHOUT OVERLAPS)")).model == period)
+    }
+
+    // MARK: A snapshot
+
+    private func snapshot(_ rules: TableRules?, parent: TableRules? = nil, isRead: Bool = true) -> GraphReader.StoredDiagram {
+        let objects = [("p", parent), ("t", rules)].map { name, rules in
+            SchemaSnapshot.Object(
+                key: SchemaObjectKey(database: "s", name: name, kind: "table"), definition: isRead ? definition : nil, rules: rules,
+                unread: isRead ? nil : .noAnswer
+            )
+        }
+        return GraphReader.StoredDiagram(of: SchemaSnapshot(
+            engine: .postgres, version: "18.1", readAt: Date(timeIntervalSince1970: 1_797_000_000), schemas: ["s"], objects: objects
+        ))
+    }
+
+    /// No rows are kept beside a snapshot, so its rules say which keys there
+    /// are.
+    @Test func aSnapshotHasTheDiagramOfTheSameStoredTables() throws {
+        let rules = TableRules(indexes: [index("t_b")], foreignKeys: [
+            rule("t_p", ["b"], ["a"], onDelete: .cascade), rule("hidden", ["a"], nil, onDelete: .restrict),
+        ])
+        let read = snapshot(rules)
+        #expect(read.hasWholeKeys)
+        #expect(read.model.relationships.compactMap(\.constraint.name) == ["t_p", "hidden"])
+        #expect(try read.model == model(rules, keys: [("t_p", ["b"], ["a"])]))
+        #expect(snapshot(nil).model.relationships.isEmpty)
+        #expect(snapshot(nil, isRead: false).model.tables.map(\.state) == [.loading, .loading])
     }
 }
 

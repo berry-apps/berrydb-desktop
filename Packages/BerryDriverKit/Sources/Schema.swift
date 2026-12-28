@@ -283,10 +283,13 @@ public struct TableStats: Sendable {
     /// and size are then those of the partitions together. Nil for a table
     /// that holds its own, and where the driver does not tell them apart.
     public let partitionCount: Int64?
+    /// How `estimatedRowCount` is known, without the time it was read, which
+    /// the reader knows.
+    public let rowEvidence: Evidence
 
     public init(
         estimatedRowCount: Int64?, sizeBytes: Int64?, engine: String?, engineSupportsTransactions: Bool? = nil,
-        comment: String?, partitionCount: Int64? = nil
+        comment: String?, partitionCount: Int64? = nil, rowEvidence: Evidence = Evidence(count: .estimate)
     ) {
         self.estimatedRowCount = estimatedRowCount
         self.sizeBytes = sizeBytes
@@ -294,5 +297,14 @@ public struct TableStats: Sendable {
         self.engineSupportsTransactions = engineSupportsTransactions
         self.comment = comment
         self.partitionCount = partitionCount
+        self.rowEvidence = rowEvidence
     }
+}
+
+/// Hears how many rows the count of a table has passed when it ends, also
+/// when it is stopped. A count that is stopped ends in an error, which has no
+/// place for the number. What is read after the count can be stopped as well,
+/// and the count is then complete.
+public enum RowCounting {
+    @TaskLocal public static var report: (@Sendable (_ rows: Int64, _ isComplete: Bool) -> Void)?
 }

@@ -8,16 +8,17 @@ import Testing
 @Suite("MySQL settings for one statement")
 struct MySQLStatementSettingsTests {
     @Test func theFormFollowsTheServerAndItsVersion() {
-        #expect(MySQLDriverConnection.perStatementForm(version: "8.4.11") == .optimizerHints)
-        #expect(MySQLDriverConnection.perStatementForm(version: "8.0.3") == .optimizerHints)
-        #expect(MySQLDriverConnection.perStatementForm(version: "8.0.36-0ubuntu0.22.04.1") == .optimizerHints)
-        #expect(MySQLDriverConnection.perStatementForm(version: "8.0.2-dmr") == .none)
-        #expect(MySQLDriverConnection.perStatementForm(version: "5.7.44-log") == .none)
-        #expect(MySQLDriverConnection.perStatementForm(version: "11.8.9-MariaDB-ubu2404") == .setStatement)
-        #expect(MySQLDriverConnection.perStatementForm(version: "10.1.2-MariaDB") == .setStatement)
-        #expect(MySQLDriverConnection.perStatementForm(version: "10.1.1-MariaDB") == .none)
-        #expect(MySQLDriverConnection.perStatementForm(version: "unknown") == .none)
-        #expect(MySQLDriverConnection.perStatementForm(version: nil) == .none)
+        #expect(MySQLVersion("8.4.11").perStatementForm == .optimizerHints)
+        #expect(MySQLVersion("8.0.3").perStatementForm == .optimizerHints)
+        #expect(MySQLVersion("8.0.36-0ubuntu0.22.04.1").perStatementForm == .optimizerHints)
+        #expect(MySQLVersion("8.0.2-dmr").perStatementForm == .none)
+        #expect(MySQLVersion("5.7.44-log").perStatementForm == .none)
+        #expect(MySQLVersion("11.8.9-MariaDB-ubu2404").perStatementForm == .setStatement)
+        #expect(MySQLVersion("11.8.9-mariadb").perStatementForm == .setStatement)
+        #expect(MySQLVersion("10.1.2-MariaDB").perStatementForm == .setStatement)
+        #expect(MySQLVersion("10.1.1-MariaDB").perStatementForm == .none)
+        #expect(MySQLVersion("unknown").perStatementForm == .none)
+        #expect(MySQLVersion(nil).perStatementForm == .none)
     }
 
     @Test func aRequestForAPlanIsKnownByItsFirstWord() {

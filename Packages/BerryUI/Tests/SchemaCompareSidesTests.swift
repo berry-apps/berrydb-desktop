@@ -282,7 +282,9 @@ struct SchemaCompareSidesTests {
         // The past has been read by then, and cannot be saved as the present.
         saver.ask(Side(profile: dev, schema: nil, label: "Dev", origin: .recorded(at: day(1))))
         #expect(saver.asked == nil)
-        #expect(SchemaFileSaver.fileName("a/b:c") == "a-b-c.berryschema.json")
+        // A mark after the slash makes one `Character` of both.
+        let odd = SchemaFileSaver.fileName(of: ComparedShops.profile("Dev", database: "a/\u{301}b"), schema: nil)
+        #expect(odd == "a_\u{301}b.berryschema.json" && !odd.unicodeScalars.contains("/"))
         #expect(SchemaFileSaver.fileName(of: dev, schema: "shop") == "shop.berryschema.json")
         let local = ConnectionProfile(driverID: "sqlite", name: "Mine", filePath: "/data/notes.sqlite")
         #expect(SchemaFileSaver.fileName(of: local, schema: nil) == "notes.berryschema.json")

@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 
 // Minimal MCP (Model Context Protocol) client pieces — allowlist manifest,
@@ -44,22 +45,7 @@ public func parseMCPAllowlist(_ data: Data) throws -> [MCPServerManifest] {
     try JSONDecoder().decode([MCPServerManifest].self, from: data)
 }
 
-/// `Bundle.module`'s generated accessor traps if it can't find this
-/// package's resource bundle in a packaged, signed `.app` — see the same
-/// note on `berryModuleBundle` in BerryUI/Sources/Localization.swift, and
-/// for the real crash this caused. Checks the correct
-/// packaged-app and dev-run locations first; `.module` itself is only a last
-/// resort (in practice, `swift test`, where it's already safe).
-private let berryAIModuleBundle: Bundle = {
-    let name = "BerryDB_BerryAI.bundle"
-    if let url = Bundle.main.resourceURL?.appendingPathComponent(name), let bundle = Bundle(url: url) {
-        return bundle
-    }
-    if let bundle = Bundle(url: Bundle.main.bundleURL.appendingPathComponent(name)) {
-        return bundle
-    }
-    return .module
-}()
+private let berryAIModuleBundle: Bundle = resourceBundle(named: "BerryDB_BerryAI.bundle") ?? .module
 
 public enum MCPAllowlist {
  /// The curated server list bundled with BerryAI.

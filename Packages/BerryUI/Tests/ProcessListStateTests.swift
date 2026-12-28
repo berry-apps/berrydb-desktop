@@ -450,6 +450,12 @@ struct ProcessListStateTests {
         #expect(model.arrangement.groups.flatMap(\.entries).count == 2)
     }
 
+    @Test func theTimeOfTheReadStandsLastBelowAList() {
+        let date = Date(timeIntervalSince1970: 1_797_000_000), time = L("Read at \(ProcessListText.time(date))")
+        #expect(ProcessListText.origin(["pg_stat_activity"], readAt: date) == "pg_stat_activity · \(time)")
+        #expect(ProcessListText.origin([nil], readAt: date) == time)
+    }
+
     @Test func hiddenSessionsAreCountedAndOneClickBringsThemBack() async {
         let server = Server()
         server.sessions = [Self.session(1), Self.session(2, state: "idle"), Self.session(3, state: "idle", role: .main)]
