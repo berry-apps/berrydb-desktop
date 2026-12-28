@@ -728,6 +728,10 @@ extension SchemaSnapshot.Object {
     var isReadWhole: Bool {
         Matching.gaps(in: self, .source).allSatisfy { gap in gap.fact.map(unrecorded.contains) == true }
     }
+
+    /// Whether the history holds everything of it that it can. The type of a
+    /// generated column on SQLite is never recorded.
+    var isRecordedWhole: Bool { unrecorded.subtracting(["generated_type"]).isEmpty }
 }
 
 extension SchemaDefinitionDiff {

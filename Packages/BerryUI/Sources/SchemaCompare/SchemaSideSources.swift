@@ -8,7 +8,7 @@ import Foundation
 @MainActor @Observable
 final class SchemaSideSources {
     typealias Span = @MainActor (UUID) async -> RecordedSchemaSpan?
-    typealias Points = @MainActor (UUID) async -> [SchemaPoint]
+    typealias Points = @MainActor (UUID) -> SchemaPointsModel.Work
 
     /// Of the connections that were asked about. Nil where nothing is
     /// recorded.
@@ -21,13 +21,15 @@ final class SchemaSideSources {
     @ObservationIgnored var replaced: [SchemaComparison.Side: SchemaCompareModel.Choice] = [:]
 
     @ObservationIgnored private let span: Span
-    @ObservationIgnored private let readPoints: Points
+    /// The named points of a connection, to read and to manage them.
+    @ObservationIgnored let pointsWork: Points
 
     init(
-        span: @escaping Span = { _ in nil }, points: @escaping Points = { _ in [] }, saver: SchemaFileSaver = SchemaFileSaver()
+        span: @escaping Span = { _ in nil }, points: @escaping Points = { _ in SchemaPointsModel.Work() },
+        saver: SchemaFileSaver = SchemaFileSaver()
     ) {
         self.span = span
-        readPoints = points
+        pointsWork = points
         self.saver = saver
     }
 
@@ -38,8 +40,9 @@ final class SchemaSideSources {
     }
 
     func loadPoints(of id: UUID?) async {
-        guard let id else { return }
-        points[id] = await readPoints(id)
+        // What was read before stays when a reading fails or is cancelled.
+        guard let id, let found = try? await pointsWork(id).load() else { return }
+        points[id] = found
     }
 }
 
@@ -105,6 +108,19 @@ extension SchemaCompareModel {
         choice.origin = .point(point)
         if let schema = choice.schema, point.coverage?.schemas.contains(schema) == false { choice.schema = nil }
         put(choice, on: side)
+    }
+
+    /// Reads the named points of a connection. One that is chosen can have been
+    /// given another name since.
+    func loadPoints(of id: UUID?) async {
+        await sources.loadPoints(of: id)
+        guard let id, !isRunning else { return }
+        for side in SchemaComparison.Side.allCases {
+            guard let chosen = choice(side).origin.point, chosen.profileID == id,
+                  let known = sources.points[id]?.first(where: { $0.id == chosen.id }), known != chosen
+            else { continue }
+            setPoint(known, for: side)
+        }
     }
 
     func open(_ url: URL, as side: SchemaComparison.Side) async {

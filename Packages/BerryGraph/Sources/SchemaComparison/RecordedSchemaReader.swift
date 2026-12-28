@@ -59,8 +59,7 @@ public struct RecordedSchemaReader: Sendable {
             guard let then = Self.covered([rows.scopes[1]]), Set(then).isSubset(of: left) else { throw Refusal.schemasDeleted }
         }
         let snapshot = try snapshot(of: rows, asOf: date, driver: driver, schemas: nil, counterpart: nil)
-        // The type of a generated column on SQLite is never recorded.
-        let lacking = snapshot.objects.filter { !$0.unrecorded.subtracting(["generated_type"]).isEmpty }.count
+        let lacking = snapshot.objects.filter { !$0.isRecordedWhole }.count
         guard lacking == 0 else { throw Refusal.notAllStored(lacking) }
         return snapshot
     }

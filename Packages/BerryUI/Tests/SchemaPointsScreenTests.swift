@@ -1,7 +1,7 @@
 @testable import BerryCore
 import BerryCredentials
 import BerryDriverKit
-import BerryDriverSQLite
+import BerryDriverTestKit
 @testable import BerryStore
 import Foundation
 import Testing
@@ -23,17 +23,6 @@ struct SchemaPointsScreenTests {
 
     private func day(_ number: Double) -> Date { Date(timeIntervalSince1970: number * 86_400) }
 
-    private func wait(_ condition: @MainActor () throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(240)
-        while !(try condition()) {
-            guard ContinuousClock.now < deadline else {
-                Issue.record("the awaited condition never held")
-                return
-            }
-            try await Task.sleep(for: .milliseconds(2))
-        }
-    }
-
     private func makeStore() throws -> BerryStore {
         let store = try BerryStore(path: ":memory:")
         try store.save(shop)
@@ -54,17 +43,9 @@ struct SchemaPointsScreenTests {
     // MARK: In a window
 
     @Test func aVersionIsNamedFromTheHistoryAndComparedAfterItIsGone() async throws {
-        DriverRegistry.register(SQLiteDriver.self)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("points-\(UUID().uuidString).sqlite")
-        try Data().write(to: file)
+        let file = try ComparedShops.makeFile()
         defer { try? FileManager.default.removeItem(at: file) }
-        func run(_ statement: String) async throws {
-            let manager = ConnectionManager()
-            let session = try await manager.open(ConnectionConfig.sqlite(path: file.path))
-            for try await _ in session.connection.execute(statement) {}
-            await manager.close(session.id)
-        }
-        try await run("CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL)")
+        try await ComparedShops.run("CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL)", on: file)
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         let profile = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: file.path)
         vm.save(profile: profile, secrets: ConnectionSecrets())
@@ -77,21 +58,21 @@ struct SchemaPointsScreenTests {
         model.name = " First "
         model.note = "Before the note"
         model.save()
-        try await wait { !model.isSaving }
-        #expect(model.savingFailure == nil && model.screen == nil)
+        await model.saving?.value
+        #expect(model.savingFailure == nil && model.screen == .list, "the list says what the point covers")
         let first = try #require(model.points.first)
         #expect(first.name == "First" && first.note == "Before the note" && first.coverage?.objects == 1)
         #expect(first.coverage?.database == file.lastPathComponent && vm.pinnedSchema == nil)
 
         // The version of a recorded change.
-        try await run("ALTER TABLE orders ADD COLUMN note TEXT")
+        try await ComparedShops.run("ALTER TABLE orders ADD COLUMN note TEXT", on: file)
         await vm.harvestGraphNow(reason: .userAction)
         await vm.harvestCoordinator?.waitUntilIdle(profileID: profile.id)
         let mark = try #require(try await vm.timelineSnapshots().first)
         model.show(.new(.change(at: mark.at)))
         model.name = "Second"
         model.save()
-        try await wait { !model.isSaving }
+        await model.saving?.value
         #expect(model.savingFailure == nil && model.points.map(\.name) == ["Second", "First"])
         #expect(model.points.first?.takenAt == mark.at)
 
@@ -100,16 +81,36 @@ struct SchemaPointsScreenTests {
         let second = try #require(model.points.first)
         model.compare(second, with: first)
         let compare = try #require(vm.schemaCompare)
-        try await wait { !compare.isRunning }
+        try await until { await !compare.isRunning }
         #expect(compare.source.origin == .point(first) && compare.target.origin == .point(second))
         #expect(compare.outcome?.comparison.entries.map(\.outcome) == [.different])
         #expect(compare.outcome?.comparison.entries.first?.definition?.columnsAdded == ["note"])
         #expect(compare.outcome?.writableTarget == nil)
 
         model.compare(second, with: nil)
-        try await wait { !compare.isRunning }
+        try await until { await !compare.isRunning }
         #expect(compare.target.origin == .now && compare.outcome?.comparison.differences == 0)
         #expect(compare.outcome?.writableTarget?.id == profile.id)
+        vm.disconnect()
+    }
+
+    /// Nothing of it is recorded, so the schema is read for the point alone.
+    @Test func aProductionConnectionIsNamedWithoutAHistory() async throws {
+        let file = try ComparedShops.makeFile()
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await ComparedShops.run("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: file)
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        let profile = ConnectionProfile(driverID: "sqlite", name: "Shop", envColor: "production", filePath: file.path)
+        vm.save(profile: profile, secrets: ConnectionSecrets())
+        await vm.connect(profile: profile)
+        let model = SchemaPointsModel(work: vm.schemaPointsWork(of: profile.id))
+        #expect(model.work.refusal() == nil)
+        model.show(.new(.present))
+        model.name = "Release"
+        model.save()
+        await model.saving?.value
+        #expect(model.savingFailure == nil && model.points.map { $0.coverage?.objects } == [1])
+        #expect(try #require(vm.store).schemaGraphState(profileID: profile.id)?.lastCheckedAt == nil)
         vm.disconnect()
     }
 
@@ -141,11 +142,10 @@ struct SchemaPointsScreenTests {
         kept.failure = nil
         model.save()
         await model.saving?.value
-        #expect(model.screen == nil && model.savingFailure == nil)
+        #expect(model.screen == .list && model.savingFailure == nil && model.draft == nil)
         let point = try #require(model.points.first)
 
         // From the list to the form and back.
-        model.show(.list)
         model.show(.edit(point))
         #expect(model.name == "Release")
         model.name = "Release 2"
@@ -154,6 +154,50 @@ struct SchemaPointsScreenTests {
         #expect(model.screen == .list && model.points.map(\.name) == ["Release 2"])
         await model.delete(point)
         #expect(model.points.isEmpty && model.failure == nil)
+    }
+
+    @Test func whatWasTypedWaitsWhileThereIsMadeRoom() async throws {
+        let version = SchemaPointsModel.Version.change(at: day(1))
+        let store = try makeStore()
+        let old = try add("Old", day: 1, in: store)
+        let kept = Kept()
+        kept.failure = SchemaPointsFull(used: 99_000_000, needed: 2_000_000, limit: 100_000_000)
+        var work = SchemaPointsModel.Work()
+        work.load = { try SchemaPoints(store: store).all(of: shop.id) }
+        work.add = { _, name, _ in
+            if let failure = kept.failure { throw failure }
+            _ = try add(name, day: 2, in: store)
+        }
+        work.delete = { try SchemaPoints(store: store).delete($0) }
+        let model = SchemaPointsModel(work: work)
+        let long = String(repeating: "a", count: 300)
+        model.show(.new(version))
+        (model.name, model.note) = (long, "b")
+        model.save()
+        await model.saving?.value
+        model.show(.list)
+        #expect(model.draft == SchemaPointsModel.Draft(version: version, name: long, note: "b") && model.name.isEmpty)
+        model.show(.edit(old))
+        #expect(model.name == "Old")
+        model.back()
+        await model.delete(old)
+        kept.failure = nil
+        model.show(.new(version))
+        #expect(model.name == long && model.note == "b" && model.draft == nil)
+        model.save()
+        await model.saving?.value
+        #expect(model.points.map(\.name.count) == [SchemaPointsModel.longestName])
+
+        // A closed sheet forgets it.
+        kept.failure = CancellationError()
+        model.show(.new(version))
+        model.name = "a"
+        model.save()
+        await model.saving?.value
+        model.show(.list)
+        model.close()
+        model.show(.new(version))
+        #expect(model.name.isEmpty)
     }
 
     @Test func aCancelledFormDoesNotComeBack() async throws {
@@ -196,6 +240,7 @@ struct SchemaPointsScreenTests {
         var part = schema([orders, ComparedShops.table("notes", [], unread: .noAnswer)], day: 1)
         part.limitedTo = ["public"]
         let point = try SchemaPoints(store: store).add(part, for: shop.id, name: "a", note: "")
+        #expect(SchemaPointText.dateAndSize(point).contains(point.storedBytes.formatted(.byteCount(style: .file))))
         let lines = SchemaPointText.coverage(point)
         #expect(lines.count == 2 && lines[0].contains("public") && lines[1].contains("1"))
         #expect(SchemaPointText.otherDatabase(point, now: "SHOP") == nil && SchemaPointText.otherDatabase(point, now: nil) == nil)
@@ -214,14 +259,18 @@ struct SchemaPointsScreenTests {
         let kept = Kept()
         let model = SchemaCompareModel(
             source: shop.id, profiles: { [shop, other] }, storedSchemas: { _ in ["audit"] }, storage: .init(save: { kept.comparisons.append($0) }),
-            sources: SchemaSideSources(points: { id in (try? SchemaPoints(store: store).all(of: id)) ?? [] }),
+            sources: SchemaSideSources(points: { id in
+                var work = SchemaPointsModel.Work()
+                work.load = { try SchemaPoints(store: store).all(of: id) }
+                return work
+            }),
             read: { source, _, _ in (try source.origin.point.map { try SchemaPoints(store: store).schema(of: $0.id) } ?? now, now) }
         )
         model.choose(other.id, for: .target)
         model.save(as: "now")
         #expect(kept.comparisons.count == 1 && model.openSavedID != nil)
 
-        await model.sources.loadPoints(of: shop.id)
+        await model.loadPoints(of: shop.id)
         #expect(model.sources.points[shop.id] == [point])
         model.source.schema = "audit"
         model.setPoint(point, for: .source)
@@ -230,13 +279,48 @@ struct SchemaPointsScreenTests {
         #expect(model.side(of: model.source)?.writable == nil)
         model.compare()
         #expect(model.openSavedID == nil, "it is not the comparison that was saved")
-        try await wait { model.phase == .done }
-        #expect(model.outcome?.name(.source) == "Shop (Release)")
+        try await until { await model.phase == .done }
+        #expect(model.outcome?.name(.source) == "Shop (\(SchemaPointText.title(point)))")
         #expect(model.outcome?.datedName(.source).contains("“Release”") == true)
         model.save(as: "with a point")
         #expect(kept.comparisons.count == 1)
+        try SchemaPoints(store: store).change(point.id, name: "Release 2", note: "")
+        await model.loadPoints(of: shop.id)
+        #expect(model.source.origin.point?.name == "Release 2")
         model.setDate(nil, for: .source)
         #expect(model.source.origin == .now && model.source.profileID == shop.id)
+    }
+
+    @Test func pointsWithOneNameAreToldApart() throws {
+        let store = try makeStore()
+        let names = try [1.0, 2].map { number in
+            let point = try add("Release", day: number, in: store)
+            return SchemaCompareModel.Side(profile: shop, schema: nil, label: "Shop", origin: .point(point)).name
+        }
+        #expect(Set(names).count == 2, "\(names)")
+    }
+
+    /// Its server can be gone.
+    @Test func thePointsOfAConnectionThatIsNotOpenAreRenamedAndDeleted() async throws {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        let store = try #require(vm.store)
+        vm.save(profile: shop, secrets: ConnectionSecrets())
+        let point = try add("Release", day: 1, in: store)
+        let model = SchemaPointsModel(work: vm.makeSchemaSideSources().pointsWork(shop.id))
+        model.show(.list)
+        await model.load()
+        #expect(model.points == [point] && model.work.database() == "shop")
+        #expect(model.work.refusal() == SchemaPointText.notOpen)
+        await #expect(throws: SchemaBaselines.Refusal.notSaved) { try await model.work.add(.present, "a", "") }
+
+        model.show(.edit(point))
+        model.name = "Release 2"
+        model.save()
+        await model.saving?.value
+        #expect(model.screen == .list && model.points.map(\.name) == ["Release 2"])
+        await model.delete(point)
+        #expect(model.points.isEmpty && model.failure == nil)
+        #expect(try store.schemaPoints(profileID: shop.id).isEmpty)
     }
 
     @Test func aPointThatCannotBeUsedSaysWhy() async throws {
@@ -279,7 +363,7 @@ struct SchemaPointsPictures {
         work.database = { "archive" }
         let model = SchemaPointsModel(work: work)
         let size = CGSize(width: 520, height: 520)
-        try await ViewSnapshot.write("points-empty", size: size, SchemaPointsSheet(model: model, screen: .list))
+        try await ViewSnapshot.write("points-empty", size: size, SchemaPointsSheet(model: SchemaPointsModel(), screen: .list))
         await model.load()
         try await ViewSnapshot.write("points-list", size: size, SchemaPointsSheet(model: model, screen: .list))
         let form = SchemaPointsSheet(model: model, screen: .new(.change(at: PinnedShop.day(1))))

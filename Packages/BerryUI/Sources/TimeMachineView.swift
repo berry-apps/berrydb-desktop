@@ -94,9 +94,7 @@ struct TimeMachineView: View {
         }
         .task(id: schema.status.revision) { await model.loadMarks() }
         .task(id: schema.status.revision) { await points?.load() }
-        .sheet(item: Binding(get: { points?.screen }, set: { if $0 == nil { points?.close() } })) { screen in
-            if let points { SchemaPointsSheet(model: points, screen: screen) }
-        }
+        .schemaPointsSheet(points)
         .onChange(of: start) { _, start in model.open(at: start?.changeID) }
         .onChange(of: historyClears) { Task { await model.loadOrigins() } }
         .onChange(of: object) { _, object in model.show(only: object) }

@@ -11,10 +11,7 @@ extension WorkspaceViewModel {
                 guard let store = self?.store else { return nil }
                 return await Task.detached { try? RecordedSchemaReader(store: store).span(profileID: id) }.value
             },
-            points: { [weak self] id in
-                guard let store = self?.store else { return [] }
-                return await Task.detached { (try? SchemaPoints(store: store).all(of: id)) ?? [] }.value
-            },
+            points: { [weak self] id in self?.schemaPointsWork(of: id) ?? SchemaPointsModel.Work() },
             saver: SchemaFileSaver(read: { [weak self] side in
                 guard let self else { throw CancellationError() }
                 return try await self.presentSchema(on: side)

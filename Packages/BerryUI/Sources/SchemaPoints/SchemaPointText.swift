@@ -6,6 +6,9 @@ import Foundation
 enum SchemaPointText {
     static func title(_ point: SchemaPoint) -> String { "\(point.name) · \(SchemaCompareText.text(point.takenAt))" }
 
+    /// With what it takes, to see which one to delete when there is no room.
+    static func dateAndSize(_ point: SchemaPoint) -> String { "\(SchemaCompareText.text(point.takenAt)) · \(size(point.storedBytes))" }
+
     static func version(_ version: SchemaPointsModel.Version) -> String {
         switch version {
         case .present: L("The schema is read again first, and kept as it is now.")
@@ -22,14 +25,14 @@ enum SchemaPointText {
         if coverage.schemas.isEmpty {
             lines.append(count)
         } else {
-            let names = listed(coverage.schemas)
+            let names = firstNames(coverage.schemas)
             lines.append((coverage.isWhole ? L("Covers all schemas: \(names).") : L("Covers only these schemas: \(names).")) + " " + count)
         }
         if coverage.unread > 0 {
             lines.append(L("Tables and views that could not be read completely then: \(coverage.unread). What is missing is not counted as a difference."))
         }
         if coverage.sawEverything == false {
-            lines.append(L("The account may not have seen everything then."))
+            lines.append(L("This account may not have seen every table and view then."))
         }
         return lines
     }
@@ -47,13 +50,11 @@ enum SchemaPointText {
 
     private static func size(_ bytes: Int) -> String { bytes.formatted(.byteCount(style: .file)) }
 
-    private static func listed(_ names: [String]) -> String {
-        names.prefix(5).joined(separator: ", ") + (names.count > 5 ? ", …" : "")
-    }
-
     // MARK: Refusals
 
     static var deleted: String { L("This named point was deleted in the meantime.") }
+
+    static var notOpen: String { L("Open this connection to name its schema.") }
 
     /// Why no schema can be named here, or nil when it can.
     static func refusal(_ manual: SchemaBaselineModel.Manual?) -> String? {

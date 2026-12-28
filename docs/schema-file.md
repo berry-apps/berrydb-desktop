@@ -95,3 +95,7 @@ A key that it does not know in a file of its own version is ignored. A file
 that is cut off, has a value of the wrong type, or lists a table twice is
 refused as damaged, and one of more than 64 MB as too large. BerryDB does not
 save a larger one either.
+
+Files and the copies that BerryDB keeps under a name are compared years later.
+A version that reads a new kind of fact has to take it as not recorded in the
+ones written before it. Otherwise every table would differ from them.

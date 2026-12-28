@@ -31,13 +31,14 @@ final class SchemaCompareModel {
         var readAt: Date?
 
         /// Short, for headings: the database is in `Outcome.fullName`. Two
-        /// dates of one connection differ in the date alone.
+        /// dates of one connection differ in the date alone, and so can two
+        /// named points.
         var name: String {
             let name = schema.map { "\(label) · \($0)" } ?? label
             return switch origin {
             case .now, .file: name
             case let .recorded(date): "\(name) (\(SchemaCompareText.text(readAt ?? date)))"
-            case let .point(point): "\(name) (\(point.name))"
+            case let .point(point): "\(name) (\(SchemaPointText.title(point)))"
             }
         }
         var schemas: [String]? { schema.map { [$0] } }

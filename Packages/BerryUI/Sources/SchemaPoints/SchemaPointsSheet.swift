@@ -5,6 +5,7 @@ import SwiftUI
 /// one.
 struct SchemaPointsSheet: View {
     @Bindable var model: SchemaPointsModel
+    /// What it opened with, which stays while it closes.
     let screen: SchemaPointsModel.Screen
 
     @State private var doomed: SchemaPoint?
@@ -12,7 +13,7 @@ struct SchemaPointsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
-            switch screen {
+            switch model.screen ?? screen {
             case .list: list
             case let .new(version): form(L("Name a Version of the Schema"), SchemaPointText.version(version))
             case let .edit(point): form(L("Edit Named Point"), SchemaCompareText.text(point.takenAt))
@@ -20,6 +21,8 @@ struct SchemaPointsSheet: View {
         }
         .padding()
         .frame(width: 520)
+        // Another window can have changed them.
+        .task { await model.load() }
     }
 
     // MARK: List
@@ -27,11 +30,10 @@ struct SchemaPointsSheet: View {
     @ViewBuilder private var list: some View {
         Text(L("Named Points")).font(.headline)
         if let failure = model.failure { problem(failure) }
+        let refusal = model.work.refusal()
         if model.points.isEmpty {
-            ContentUnavailableView(
-                L("No named points yet"), systemImage: "bookmark",
-                description: Text(L("Name the present schema or an earlier version to compare with it later. It is kept until you delete it, also when old changes are cleaned up."))
-            )
+            // Otherwise it is not known that there are none.
+            if model.failure == nil, refusal == nil { empty }
         } else {
             ScrollView {
                 LazyVStack(spacing: BerryTheme.Space.sm) {
@@ -41,9 +43,13 @@ struct SchemaPointsSheet: View {
             .frame(height: 360)
             caption(SchemaPointText.storage(model.points))
         }
-        if let refusal = model.work.refusal() { caption(refusal) }
+        if let refusal { caption(refusal) }
         HStack {
-            Button(L("Name the Present Schema…")) { model.show(.new(.present)) }.disabled(model.work.refusal() != nil)
+            if let draft = model.draft {
+                Button(L("Continue Naming…")) { model.show(.new(draft.version)) }
+            } else {
+                Button(L("Name the Present Schema…")) { model.show(.new(.present)) }.disabled(refusal != nil)
+            }
             Spacer()
             Button(L("Close")) { model.close() }.keyboardShortcut(.cancelAction)
         }
@@ -58,11 +64,18 @@ struct SchemaPointsSheet: View {
         }
     }
 
+    private var empty: some View {
+        ContentUnavailableView(
+            L("No named points yet"), systemImage: "bookmark",
+            description: Text(L("Name the present schema or an earlier version to compare with it later. It is kept until you delete it, also when old changes are cleaned up."))
+        )
+    }
+
     private func row(_ point: SchemaPoint) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
             VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
                 Text(point.name).font(.callout.weight(.semibold)).textSelection(.enabled)
-                caption(SchemaCompareText.text(point.takenAt))
+                caption(SchemaPointText.dateAndSize(point))
                 if !point.note.isEmpty { Text(point.note).font(.callout).textSelection(.enabled) }
                 ForEach(SchemaPointText.coverage(point), id: \.self) { caption($0) }
                 if let other = SchemaPointText.otherDatabase(point, now: model.work.database()) {
@@ -72,12 +85,14 @@ struct SchemaPointsSheet: View {
             .fixedSize(horizontal: false, vertical: true)
             WrappingBar(spacing: BerryTheme.Space.sm, startsAtLeading: true) {
                 Button(L("Compare with the Present Schema")) { model.compare(point, with: nil) }
+                    .accessibilityLabel(L("Compare the named point “\(point.name)” with the present schema"))
                 let others = model.points.filter { $0.id != point.id }
                 if !others.isEmpty {
                     Menu(L("Compare with")) {
                         ForEach(others) { other in Button(SchemaPointText.title(other)) { model.compare(point, with: other) } }
                     }
                     .fixedSize()
+                    .accessibilityLabel(L("Compare the named point “\(point.name)” with another one"))
                 }
                 HStack(spacing: BerryTheme.Space.sm) {
                     Button(L("Edit…")) { model.show(.edit(point)) }.accessibilityLabel(L("Edit the named point “\(point.name)”"))
@@ -107,6 +122,8 @@ struct SchemaPointsSheet: View {
             if model.isSaving {
                 ProgressView().controlSize(.small)
                 caption(L("Saving the schema…"))
+            } else if model.savingFailure != nil, case .new? = model.screen {
+                Button(L("Show Named Points…")) { model.show(.list) }
             }
             Spacer()
             Button(L("Cancel")) { model.back() }.keyboardShortcut(.cancelAction)
@@ -124,6 +141,17 @@ struct SchemaPointsSheet: View {
 
     private func caption(_ text: String) -> some View {
         Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+extension View {
+    /// Shows what `model` has open of the named points.
+    func schemaPointsSheet(_ model: SchemaPointsModel?, onDismiss: (() -> Void)? = nil) -> some View {
+        // Read here, so that the view around it follows the model.
+        let screen = model?.screen
+        return sheet(item: Binding(get: { screen }, set: { if $0 == nil { model?.close() } }), onDismiss: onDismiss) { screen in
+            if let model { SchemaPointsSheet(model: model, screen: screen) }
+        }
     }
 }
 
@@ -150,6 +178,7 @@ struct SchemaPointNames: View {
     var body: some View {
         ForEach(points) { point in
             Label(point.name, systemImage: "bookmark").font(.caption).lineLimit(2)
+                .accessibilityLabel(L("Named point “\(point.name)”"))
         }
     }
 }

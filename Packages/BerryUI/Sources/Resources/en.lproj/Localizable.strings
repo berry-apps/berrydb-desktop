@@ -1327,7 +1327,7 @@
 "Reset Local Data…" = "Reset Local Data…";
 "Reset local data?" = "Reset local data?";
 "Reset & Quit" = "Reset & Quit";
-"This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay." = "This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay.";
+"This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history with its named points and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay." = "This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history with its named points and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay.";
 
 /* Result tabs */
 "Message" = "Message";
@@ -5359,7 +5359,7 @@
 "Covers all schemas: %@." = "Covers all schemas: %@.";
 "Covers only these schemas: %@." = "Covers only these schemas: %@.";
 "Tables and views that could not be read completely then: %lld. What is missing is not counted as a difference." = "Tables and views that could not be read completely then: %lld. What is missing is not counted as a difference.";
-"The account may not have seen everything then." = "The account may not have seen everything then.";
+"This account may not have seen every table and view then." = "This account may not have seen every table and view then.";
 "This point is of the database “%@”. The connection opens “%@” now." = "This point is of the database “%@”. The connection opens “%@” now.";
 "Named points: %lld. They take %@ of %@." = "Named points: %lld. They take %@ of %@.";
 "This named point was deleted in the meantime." = "This named point was deleted in the meantime.";
@@ -5394,3 +5394,11 @@
 "Name This Version…" = "Name This Version…";
 "Keeps the whole schema as it was after this change, to compare with it later" = "Keeps the whole schema as it was after this change, to compare with it later";
 "Named points of the schema: %lld" = "Named points of the schema: %lld";
+"Named Points…" = "Named Points…";
+"Named points of %@" = "Named points of %@";
+"Rename or delete the named points of this connection. It need not be open." = "Rename or delete the named points of this connection. It need not be open.";
+"Open this connection to name its schema." = "Open this connection to name its schema.";
+"Continue Naming…" = "Continue Naming…";
+"Compare the named point “%@” with the present schema" = "Compare the named point “%@” with the present schema";
+"Compare the named point “%@” with another one" = "Compare the named point “%@” with another one";
+"Named point “%@”" = "Named point “%@”";

@@ -1327,7 +1327,7 @@
 "Reset Local Data…" = "Xóa dữ liệu cục bộ…";
 "Reset local data?" = "Xóa dữ liệu cục bộ?";
 "Reset & Quit" = "Xóa & Thoát";
-"This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay." = "Thao tác này xóa kết nối, truy vấn đã lưu, lịch sử truy vấn, nội dung các tab truy vấn, hội thoại với trợ lý, artifact, lịch sử schema và dự án của AI agent. Không thể hoàn tác. Bản sao lưu, giấy phép, cài đặt và mật khẩu trong Keychain được giữ lại.";
+"This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history with its named points and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay." = "Thao tác này xóa kết nối, truy vấn đã lưu, lịch sử truy vấn, nội dung các tab truy vấn, hội thoại với trợ lý, artifact, lịch sử schema cùng các mốc đã đặt tên và dự án của AI agent. Không thể hoàn tác. Bản sao lưu, giấy phép, cài đặt và mật khẩu trong Keychain được giữ lại.";
 
 /* Result tabs */
 "Message" = "Thông báo";
@@ -5359,7 +5359,7 @@
 "Covers all schemas: %@." = "Gồm mọi schema: %@.";
 "Covers only these schemas: %@." = "Chỉ gồm các schema: %@.";
 "Tables and views that could not be read completely then: %lld. What is missing is not counted as a difference." = "Số bảng và view khi đó không đọc được đầy đủ: %lld. Phần thiếu không bị tính là khác biệt.";
-"The account may not have seen everything then." = "Khi đó tài khoản có thể không thấy hết mọi thứ.";
+"This account may not have seen every table and view then." = "Khi đó tài khoản này có thể không thấy hết mọi bảng và view.";
 "This point is of the database “%@”. The connection opens “%@” now." = "Mốc này thuộc cơ sở dữ liệu “%1$@”. Kết nối hiện mở “%2$@”.";
 "Named points: %lld. They take %@ of %@." = "Số mốc: %1$lld. Đã dùng %2$@ trên %3$@.";
 "This named point was deleted in the meantime." = "Mốc này đã bị xóa trong lúc đó.";
@@ -5394,3 +5394,11 @@
 "Name This Version…" = "Đặt tên cho phiên bản này…";
 "Keeps the whole schema as it was after this change, to compare with it later" = "Lưu toàn bộ schema ngay sau thay đổi này để so sánh về sau";
 "Named points of the schema: %lld" = "Mốc schema đã đặt tên: %lld";
+"Named Points…" = "Các mốc đã đặt tên…";
+"Named points of %@" = "Các mốc đã đặt tên của %@";
+"Rename or delete the named points of this connection. It need not be open." = "Đổi tên hoặc xóa các mốc của kết nối này. Không cần mở kết nối.";
+"Open this connection to name its schema." = "Mở kết nối này để đặt tên cho schema.";
+"Continue Naming…" = "Tiếp tục đặt tên…";
+"Compare the named point “%@” with the present schema" = "So sánh mốc “%@” với schema hiện tại";
+"Compare the named point “%@” with another one" = "So sánh mốc “%@” với một mốc khác";
+"Named point “%@”" = "Mốc “%@”";

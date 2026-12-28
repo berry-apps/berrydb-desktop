@@ -3,19 +3,29 @@ import BerryStore
 import Foundation
 
 extension WorkspaceViewModel {
-    /// The named points of the open connection. In a window of another
-    /// database there are none, since they are of its own.
-    func schemaPointsWork() -> SchemaPointsModel.Work {
+    /// The named points of a saved connection, which need not be open: a
+    /// server can be gone while its points are still there. A schema is named
+    /// only while its connection is open.
+    ///
+    /// - Parameter profileID: nil for the open connection. In a window of
+    ///   another database there are none then, since they are of its own.
+    func schemaPointsWork(of profileID: UUID? = nil) -> SchemaPointsModel.Work {
         var work = SchemaPointsModel.Work()
-        work.refusal = { [weak self] in SchemaPointText.refusal(self?.manualBaseline) }
-        work.database = { [weak self] in self?.ownProfile.flatMap { SchemaCompareText.databaseName(of: $0, schema: nil) } }
+        work.refusal = { [weak self] in
+            if let profileID, profileID != self?.activeProfileID { return SchemaPointText.notOpen }
+            return SchemaPointText.refusal(self?.manualBaseline)
+        }
+        work.database = { [weak self] in
+            let id = profileID ?? self?.schemaProfileID
+            return self?.profiles.first { $0.id == id }.flatMap { SchemaCompareText.databaseName(of: $0, schema: nil) }
+        }
         work.load = { [weak self] in
-            guard let store = self?.store, let id = self?.schemaProfileID else { return [] }
+            guard let store = self?.store, let id = profileID ?? self?.schemaProfileID else { return [] }
             return try await Self.away { try SchemaPoints(store: store).all(of: id) }
         }
         work.add = { [weak self] version, name, note in
             guard let self else { throw CancellationError() }
-            try await self.nameSchema(version, name, note)
+            try await self.nameSchema(version, of: profileID, name, note)
         }
         work.change = { [weak self] id, name, note in
             guard let store = self?.store else { throw CancellationError() }
@@ -29,11 +39,13 @@ extension WorkspaceViewModel {
         return work
     }
 
-    /// The saved connection that is open with its own database.
-    private var ownProfile: ConnectionProfile? { profiles.first { $0.id == schemaProfileID } }
-
-    private func nameSchema(_ version: SchemaPointsModel.Version, _ name: String, _ note: String) async throws {
-        guard let store, let profile = ownProfile else { throw SchemaBaselines.Refusal.notSaved }
+    private func nameSchema(
+        _ version: SchemaPointsModel.Version, of profileID: UUID?, _ name: String, _ note: String
+    ) async throws {
+        // The one that is open with its own database.
+        guard let store, let profile = profiles.first(where: { $0.id == schemaProfileID }), profileID ?? profile.id == profile.id else {
+            throw SchemaBaselines.Refusal.notSaved
+        }
         let points = SchemaPoints(store: store)
         let id = profile.id
         let database = SchemaCompareText.databaseName(of: profile, schema: nil)

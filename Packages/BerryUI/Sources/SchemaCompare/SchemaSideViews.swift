@@ -7,6 +7,9 @@ struct SchemaSideOriginView: View {
     let model: SchemaCompareModel
     let side: SchemaComparison.Side
 
+    /// The named points of the chosen connection, while they are open.
+    @State private var managed: SchemaPointsModel?
+
     private enum Kind: Hashable { case now, date, point, file }
 
     private var choice: SchemaCompareModel.Choice { model.choice(side) }
@@ -44,8 +47,9 @@ struct SchemaSideOriginView: View {
         }
         .task(id: choice.profileID) {
             await model.sources.loadSpan(of: choice.profileID)
-            await model.sources.loadPoints(of: choice.profileID)
+            await model.loadPoints(of: choice.profileID)
         }
+        .schemaPointsSheet(managed) { Task { await model.loadPoints(of: choice.profileID) } }
     }
 
     @ViewBuilder private var details: some View {
@@ -58,6 +62,9 @@ struct SchemaSideOriginView: View {
             }
             .accessibilityLabel(L("Named point of \(title)"))
             ForEach(SchemaPointText.coverage(point), id: \.self) { caption($0) }
+            Button(L("Named Points…")) { manage(point.profileID) }
+                .help(L("Rename or delete the named points of this connection. It need not be open."))
+                .accessibilityLabel(L("Named points of \(title)"))
         case let .file(file):
             caption(SchemaCompareText.file(file.snapshot))
             Button(L("Choose Another File…")) { openFile() }
@@ -98,6 +105,12 @@ struct SchemaSideOriginView: View {
     private func choosePoint(_ id: UUID?) {
         guard let point = points.first(where: { $0.id == id }) else { return }
         model.setPoint(point, for: side)
+    }
+
+    private func manage(_ profileID: UUID) {
+        let opened = SchemaPointsModel(work: model.sources.pointsWork(profileID))
+        opened.show(.list)
+        managed = opened
     }
 
     /// A day before the last check, or the first date there is.

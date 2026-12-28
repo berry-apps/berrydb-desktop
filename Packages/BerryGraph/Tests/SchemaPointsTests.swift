@@ -159,6 +159,16 @@ struct SchemaPointsTests {
         #expect(point.coverage?.schemas == ["public"] && point.coverage?.isWhole == false)
     }
 
+    /// The history can lack the rules of a table that was listed all the same.
+    @Test func aPointCountsWhatItsHistoryDidNotRecord() throws {
+        let (_, points) = try make()
+        var objects = [orders("id"), notes]
+        objects[0].unrecorded = ["constraints", "indexes"]
+        objects[1].unrecorded = ["generated_type"]
+        let point = try points.add(Compared.snapshot(.postgres, objects), for: profile, name: "a", note: "")
+        #expect(point.coverage?.unread == 1)
+    }
+
     @Test func nothingIsKeptOfWhatIsRefused() throws {
         let (store, points) = try make()
         #expect(throws: SchemaPoints.Refusal.empty) {

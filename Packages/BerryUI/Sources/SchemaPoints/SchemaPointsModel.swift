@@ -3,7 +3,7 @@ import BerryStore
 import Foundation
 import Observation
 
-/// The named points of the open connection: the list, and the form that names
+/// The named points of one connection: the list, and the form that names
 /// a version or changes a name.
 @MainActor @Observable
 final class SchemaPointsModel {
@@ -20,6 +20,13 @@ final class SchemaPointsModel {
 
         /// One for all, so that the sheet stays open from one to the next.
         var id: Int { 0 }
+    }
+
+    /// What was typed for a version that could not be saved.
+    struct Draft: Equatable {
+        let version: Version
+        let name: String
+        let note: String
     }
 
     struct Work {
@@ -44,6 +51,8 @@ final class SchemaPointsModel {
     var note = ""
     private(set) var isSaving = false
     private(set) var savingFailure: String?
+    /// Kept while somebody makes room in the list.
+    private(set) var draft: Draft?
 
     @ObservationIgnored let work: Work
     @ObservationIgnored private(set) var saving: Task<Void, Never>?
@@ -63,9 +72,15 @@ final class SchemaPointsModel {
     }
 
     func show(_ next: Screen) {
+        if case let .new(version) = screen, savingFailure != nil { draft = Draft(version: version, name: name, note: note) }
         stop()
         savingFailure = nil
-        if case let .edit(point) = next { (name, note) = (point.name, point.note) } else { (name, note) = ("", "") }
+        switch next {
+        case let .edit(point): (name, note) = (point.name, point.note)
+        case let .new(version) where draft?.version == version: (name, note) = (draft?.name ?? "", draft?.note ?? "")
+        case .list, .new: (name, note) = ("", "")
+        }
+        if case .new = next { draft = nil }
         screen = next
     }
 
@@ -76,6 +91,7 @@ final class SchemaPointsModel {
 
     func close() {
         stop()
+        draft = nil
         screen = nil
     }
 
@@ -85,11 +101,14 @@ final class SchemaPointsModel {
         isSaving = false
     }
 
+    /// Names stand in menus, pickers and headings.
+    static let longestName = 200
+
     var canSave: Bool { !isSaving && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     func save() {
         guard canSave, let screen, screen != .list else { return }
-        let name = self.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = String(self.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.longestName))
         let note = self.note.trimmingCharacters(in: .whitespacesAndNewlines)
         turn += 1
         let turn = self.turn
@@ -112,7 +131,9 @@ final class SchemaPointsModel {
             guard turn == self.turn else { return }
             isSaving = false
             savingFailure = failure
-            if failure == nil { back() }
+            // The list says what the new point covers and what could not be
+            // read.
+            if failure == nil { show(.list) }
         }
     }
 
