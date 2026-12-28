@@ -63,6 +63,9 @@ fi
 [ "$(column import 'c[-2] + " " + c[-1]')" = $'content:certificate A mode:600\ncontent:certificate B mode:600' ] \
   && pass "each certificate is decoded into a file only its owner reads" \
   || fail "each certificate is decoded into a file only its owner reads" "$(cat "$TMP/log")"
+[ -z "$(column import 'c[1]' | grep -vF "$TMP/temp/")" ] \
+  && pass "each certificate is decoded in the temporary folder the caller chose" \
+  || fail "each certificate is decoded in the temporary folder the caller chose" "$(cat "$TMP/log")"
 KEYCHAIN_PASSWORD="$(column create-keychain 'c[c.index("-p") + 1]')"
 [[ "$KEYCHAIN_PASSWORD" =~ ^[0-9a-f]{64}$ ]] \
   && [ "$(column unlock-keychain 'c[c.index("-p") + 1]')" = "$KEYCHAIN_PASSWORD" ] \
