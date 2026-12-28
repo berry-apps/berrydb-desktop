@@ -146,7 +146,9 @@ extension WorkspaceViewModel {
         let (names, driver) = (tableNames(of: session), session.config.driver)
         return { [id = profile.id, database = shownDatabase] in
             let entries = (try? store.history(for: .profile(id), in: database, limit: DiagramText.checkedQueries)) ?? []
-            return DiagramJoin.counts(in: entries.filter { $0.status == "success" }.map(\.sql), among: names, driver: driver)
+            // Each statement counts once, however often it was run.
+            let statements = Set(entries.filter { $0.status == "success" }.map(\.sql))
+            return DiagramJoin.places(in: Array(statements), among: names, driver: driver).mapValues(\.count)
         }
     }
 

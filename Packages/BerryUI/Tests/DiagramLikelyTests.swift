@@ -2,6 +2,7 @@ import AppKit
 import BerryCredentials
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryStore
 import Testing
 
 @testable import BerryCore
@@ -192,13 +193,39 @@ struct DiagramLikelyTests {
         }
     }
 
-    @Test func aConnectionThatLogsNothingHasNoHistory() async throws {
+    /// A workspace on the sample database, whose folder is removed after.
+    private func withSampleDatabase(_ check: @MainActor (WorkspaceViewModel) async throws -> Void) async throws {
         DriverRegistry.register(SQLiteDriver.self)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DiagramLikelyTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         await vm.openSampleDatabase(dataDirectory: folder)
         defer { vm.disconnect() }
+        try await check(vm)
+    }
+
+    @Test func aStatementCountsOnceHoweverOftenItRan() async throws {
+        try await withSampleDatabase { vm in
+            func side(_ name: String, _ column: String) throws -> DiagramJoin.Side {
+                .init(table: try #require(vm.objects.first { $0.name == name }).ref, column: column)
+            }
+            let join = DiagramJoin(try side("order_items", "order_id"), try side("orders", "id"))
+            let session = try #require(vm.session), store = try #require(vm.store)
+            let read = try #require(vm.joinReader(for: session))
+            let before = read()[join] ?? 0
+            let sql = "SELECT 'once' FROM orders o JOIN order_items i ON i.order_id = o.id"
+            for (text, status) in [(sql, "success"), (sql, "success"), (sql + " WHERE o.id = 1", "success"), (sql + " WHERE", "failed")] {
+                try store.record(QueryHistoryEntry(profileID: session.profileID, sql: text, startedAt: Date(), durationMS: 1, status: status))
+            }
+            #expect(read()[join] == before + 2)
+        }
+    }
+
+    @Test func aConnectionThatLogsNothingHasNoHistory() async throws {
+        try await withSampleDatabase(checkLogging)
+    }
+
+    private func checkLogging(_ vm: WorkspaceViewModel) async throws {
         let table = try #require(vm.objects.first { $0.name == "orders" })
         vm.openDiagram(try #require(vm.diagramSchema(of: table)))
         guard case .diagram(let state)? = vm.activeTab else { throw DriverError.notConnected }
