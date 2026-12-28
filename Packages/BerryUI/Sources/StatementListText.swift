@@ -133,14 +133,14 @@ enum StatementListText {
         var numbers: [(StatementOrder, String)] = [(.total, time(remainder.total)), (.runs, count(remainder.runs))]
         if let rows = remainder.rows { numbers.append((.rows, count(rows))) }
         let list = numbers.map { "\(title(of: $0.0)): \($0.1)" }.joined(separator: " · ")
-        return text("Statements the server did not keep apart: \(list)")
+        return text("Other statements, counted only as a total: \(list)")
     }
 
     /// Only MySQL and MariaDB have such statements. The setting is read when
     /// the server starts
     /// (https://dev.mysql.com/doc/refman/8.4/en/performance-schema-system-variables.html#sysvar_performance_schema_digests_size).
     static func remainderReason(_ text: Lookup = { L($0) }) -> String {
-        text("Its record is full, so it counts every new kind of statement together. The owner of the server sets a higher performance_schema_digests_size in the server's configuration and restarts the server.")
+        text("The server's statistics are full, so it counts every new kind of statement together. The owner of the server sets a higher performance_schema_digests_size in the server's configuration and restarts the server.")
     }
 
     static func hidden(_ count: Int, _ text: Lookup = { L($0) }) -> String {

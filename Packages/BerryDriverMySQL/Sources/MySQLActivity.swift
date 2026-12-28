@@ -41,12 +41,22 @@ extension MySQLDialect {
         /// The replacement MySQL names for that table, read without the
         /// global mutex
         /// (https://dev.mysql.com/doc/refman/8.4/en/performance-schema-processlist-table.html).
-        /// It differs in three ways:
+        /// It differs in four ways:
         ///
         /// - `INFO` ends without a mark after 1,024 bytes (`COL_INFO_SIZE` in
-        ///   https://github.com/mysql/mysql-server/blob/8.4/storage/perfschema/pfs_column_types.h),
-        ///   which can be within a character. Three characters less leave
-        ///   out all that can remain of one.
+        ///   https://github.com/mysql/mysql-server/blob/8.4/storage/perfschema/pfs_column_types.h).
+        ///   Of a character that is cut there nothing is left
+        ///   (`Field_blob::store_internal` in
+        ///   https://github.com/mysql/mysql-server/blob/8.4/sql/field.cc), so a
+        ///   cut text has 1,021 bytes or more. The server does not keep how
+        ///   long the statement was, so a whole one of 1,021 to 1,024 bytes
+        ///   gets the mark too. The other way round a cut `DELETE` could pass
+        ///   for a whole one.
+        /// - `INFO` has the bytes the client sent, read as UTF-8
+        ///   (`set_query_for_display` in
+        ///   https://github.com/mysql/mysql-server/blob/8.4/sql/sql_class.h).
+        ///   A statement in another character set, such as latin1, ends at the
+        ///   first byte that is none, and nothing in the table says so.
         /// - `STATE` is the last stage the thread entered, while the other table
         ///   has none for a session that sleeps (`thread_state_info` in
         ///   https://github.com/mysql/mysql-server/blob/8.4/sql/sql_show.cc).
@@ -54,7 +64,7 @@ extension MySQLDialect {
         ///   the command it had, until its thread is gone.
         static let performanceSchema = SessionTable(name: "performance_schema.processlist", rows: """
             (SELECT ID, USER, HOST, DB, COMMAND, TIME, CASE WHEN COMMAND = 'Sleep' THEN '' ELSE STATE END AS STATE,
-                    CASE WHEN LENGTH(INFO) >= 1024 THEN CONCAT(LEFT(INFO, CHAR_LENGTH(INFO) - 3), '…') ELSE INFO END AS INFO
+                    CASE WHEN LENGTH(INFO) >= 1021 THEN CONCAT(INFO, '…') ELSE INFO END AS INFO
              FROM performance_schema.processlist)
             """)
     }
@@ -184,6 +194,7 @@ extension MySQLDialect {
                 SELECT CURRENT_USER() AS login, NULL AS view_needs, VERSION() AS version,
                        \(Self.isInstrumented) AS has_current
                 """,
+            login: "SELECT CURRENT_USER() AS login",
             current: .init(
                 name: SessionTable.performanceSchema.name, sql: Self.sessionList(.performanceSchema),
                 limited: Self.limitedList(.performanceSchema), serves: { Self.listsEverySession(version: $0) }
@@ -288,8 +299,9 @@ extension MySQLDialect {
     /// is how MariaDB comes: its performance schema and this instrument in
     /// it are both off
     /// (https://mariadb.com/kb/en/performance-schema-overview/). It names which
-    /// of the two is off, as `TableLockSwitch` spells it. Where the table is refused to the login, `@@performance_schema` says whether a
-    /// privilege would get it an answer.
+    /// of the two is off, as `TableLockSwitch` spells it. Where the table is
+    /// refused to the login, `@@performance_schema` says whether a privilege
+    /// would get it an answer.
     private static let tableWaits = """
         SELECT wt.PROCESSLIST_ID AS waiter, ht.PROCESSLIST_ID AS blocker, CASE WHEN ht.THREAD_ID IS NULL THEN 'prepared' WHEN ht.PROCESSLIST_ID IS NULL THEN 'other' ELSE 'session' END AS kind,
                NULL AS blocker_name, CONCAT_WS('.', w.OBJECT_SCHEMA, w.OBJECT_NAME) AS object, LOWER(w.OBJECT_TYPE) AS `lock`,

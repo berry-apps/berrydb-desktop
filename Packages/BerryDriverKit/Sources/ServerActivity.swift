@@ -485,6 +485,9 @@ public struct ActivitySQL: Sendable {
     /// with a `current` list also the server's `version` and `has_current`, 1
     /// where the server is set up to fill that list.
     public let access: String
+    /// Asked for `login` alone where the server refuses `access`, for example
+    /// because it does not know a setting in it.
+    public let login: String?
     public let current: CurrentList?
     /// The table of `SQLDialect.processListSQL()`, for a dialect with a
     /// `current` list.
@@ -507,14 +510,15 @@ public struct ActivitySQL: Sendable {
     public let plan: RunningPlanSource?
 
     public init(
-        access: String, current: CurrentList? = nil, listName: String? = nil, limited: LimitedList? = nil, progress: [String] = [],
-        lockWaits: [LockWaitSource] = [], cancel: (@Sendable (_ id: String) -> String?)? = nil,
+        access: String, login: String? = nil, current: CurrentList? = nil, listName: String? = nil, limited: LimitedList? = nil,
+        progress: [String] = [], lockWaits: [LockWaitSource] = [], cancel: (@Sendable (_ id: String) -> String?)? = nil,
         refreshFloor: Duration = .zero, plan: RunningPlanSource? = nil,
         grant: @escaping @Sendable (_ privilege: String, _ login: String) -> String?
     ) {
         self.refreshFloor = refreshFloor
         self.plan = plan
         self.access = access
+        self.login = login
         self.current = current
         self.listName = listName
         self.limited = limited
@@ -553,11 +557,11 @@ public struct DialectActivityProvider: ActivityProvider {
         if let known = context.knownAccess {
             access = known
             access.listFailure = nil
-        } else if let sql = activity?.access, let answer = try? await context.querying.rows(sql).records.first {
+        } else if let activity, let answer = await Self.access(activity, from: context.querying) {
             // A server that does not answer this still has a list to show.
             access.login = answer.text("login")
             access.missingViewPrivilege = answer.text("view_needs")
-            if let current = activity?.current, answer.number("has_current") == 1, answer.text("version").map(current.serves) == true {
+            if let current = activity.current, answer.number("has_current") == 1, answer.text("version").map(current.serves) == true {
                 access.source = current.name
             }
         }
@@ -591,6 +595,13 @@ public struct DialectActivityProvider: ActivityProvider {
             break
         }
         return ActivitySnapshot(sessions: sessions, access: access)
+    }
+
+    private static func access(_ activity: ActivitySQL, from querying: any ActivityQuerying) async -> ActivityRecord? {
+        for question in [activity.access, activity.login].compactMap(\.self) {
+            if let answer = try? await querying.rows(question).records.first { return answer }
+        }
+        return nil
     }
 
     /// Nil when the server refuses the table or does not have it.

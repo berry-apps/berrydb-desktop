@@ -370,8 +370,8 @@ struct ProcessListView: View {
                 Spacer()
                 let readAt = L("Read at \(ProcessListText.time(listing.readAt))")
                 // Where the pane is narrow, the time of the read stays.
-                Text([listing.access.source, readAt].compactMap(\.self).joined(separator: " · "))
-                    .lineLimit(1).truncationMode(.head)
+                let origin = [listing.access.source, readAt].compactMap(\.self).joined(separator: " · ")
+                Text(origin).lineLimit(1).truncationMode(.head).help(origin)
             } else {
                 Spacer()
             }

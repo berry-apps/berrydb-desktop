@@ -143,6 +143,23 @@ struct ActivityProviderTests {
         #expect(await script.asked == [activity.access, isNewer ? current.sql : older])
     }
 
+    /// A server that does not know one of the settings refuses the question
+    /// that has them. The statement that gives a privilege needs the login.
+    @Test func theLoginIsKnownWhereASettingIsNot() async throws {
+        let dialect = MySQLDialect()
+        let activity = try #require(dialect.activity), login = try #require(activity.login)
+        let older = try #require(dialect.processListSQL())
+        let script = ScriptedActivity()
+        await script.fail(activity.access, with: .queryFailed(message: "Unknown system variable", code: 1193))
+        await script.answer(login, columns: ["login"], [[.text("app@%")]])
+        await script.answer(older, columns: Self.listColumns, [Self.listed(7, phase: "idle")])
+
+        let snapshot = try await Self.snapshot(dialect, script)
+
+        #expect(snapshot.access == ActivityAccess(login: "app@%", source: activity.listName))
+        #expect(await script.asked == [activity.access, login, older])
+    }
+
     /// A refresh asks for the list alone, whichever it is.
     @Test(arguments: ["8.4.13", "8.0.46"])
     func aRefreshReadsTheSameListAndAsksNothingElse(version: String) async throws {

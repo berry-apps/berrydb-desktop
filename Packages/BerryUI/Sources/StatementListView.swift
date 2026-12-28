@@ -152,7 +152,7 @@ struct StatementListView: View {
                 if model.hasMore { Button(L("Read More")) { model.readMore() }.buttonStyle(.link).disabled(model.state == .loading) }
                 Spacer()
                 // Where the pane is narrow, the time of the read stays.
-                Text(origin(of: listing)).lineLimit(1).truncationMode(.head)
+                Text(origin(of: listing)).lineLimit(1).truncationMode(.head).help(origin(of: listing))
             } else {
                 Spacer()
             }

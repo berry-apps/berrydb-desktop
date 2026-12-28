@@ -44,6 +44,9 @@ public enum TableLockSwitch: String, Sendable, CaseIterable {
     case performanceSchema = "performance_schema"
     /// Only the instrument for these locks
     /// (https://mariadb.com/kb/en/performance-schema-metadata_locks-table/).
+    /// Turned on, it does not record the locks that sessions already hold
+    /// (`pfs_create_metadata_lock_vc` in
+    /// https://github.com/mysql/mysql-server/blob/8.4/storage/perfschema/pfs.cc).
     case instrument
 
     /// What an administrator runs to turn it on. Nil where no statement does.

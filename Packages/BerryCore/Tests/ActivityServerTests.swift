@@ -344,6 +344,8 @@ private struct ActivityScene {
             )
             #expect(ended == .sent)
             _ = await running.result
+            // MySQL can list the session until its thread is gone.
+            _ = try await ProcessMonitorScenario.listing(of: setup) { !$0.sessions.contains { $0.key == target.key } }
             await #expect(throws: RunningPlanError.finished) {
                 _ = try await setup.monitor.plan(of: target, listedIn: shown, on: session, through: router)
             }
@@ -684,31 +686,33 @@ struct ActivityMySQLTests {
     }
 
     /// Of a long statement the list has the beginning, which is enough to ask
-    /// for its plan and to cancel it.
+    /// for its plan and to cancel it. The 1,024th byte is the second of a
+    /// character, then the first of one, then a character of its own.
     @Test(arguments: TestServer.mysqlFamily)
     func theBeginningOfALongStatementIsListed(server: TestServer) async throws {
         try await ActivityScene.run(server, .mysql) { scene in
-            try await scene.withClients(1) { clients in
-                let statement = "SELECT id, SLEEP(60), '\(String(repeating: "é", count: 6_000))' FROM t WHERE v = 0"
-                let running = Task { try await ActivityScene.execute(statement, on: clients[0]) }
-                let (shown, target) = try await scene.listing(scene.id(of: clients[0])) { $0.runsStatement && $0.query.contains("SLEEP(60)") }
-                if shown.access.source == "performance_schema.processlist" {
-                    // 1,024 bytes without the last three characters.
-                    let end = target.query.dropLast()
-                    #expect(target.query.last == "…" && statement.hasPrefix(end) && (1_000...1_024).contains(end.utf8.count))
-                } else {
-                    #expect(target.query == statement.prefix(4_000) + "…")
+            for text in ["ế", "Giao hàng ở Huế trước buổi tối. ", "x"] {
+                try await scene.withClients(1) { clients in
+                    let statement = "SELECT id, SLEEP(60), '\(String(repeating: text, count: 6_000 / text.count))' FROM t WHERE v = 0"
+                    let running = Task { try await ActivityScene.execute(statement, on: clients[0]) }
+                    let (shown, target) = try await scene.listing(scene.id(of: clients[0])) { $0.runsStatement && $0.query.contains("SLEEP(60)") }
+                    var beginning = statement.prefix(4_000)
+                    if shown.access.source == "performance_schema.processlist" {
+                        beginning = statement.prefix(1_024)
+                        while beginning.utf8.count > 1_024 { beginning.removeLast() }
+                    }
+                    #expect(target.query == beginning + "…")
+                    let router = PlanRouter()
+                    let plan = try? await scene.setup.monitor.plan(of: target, listedIn: shown, on: scene.setup.session, through: router)
+                    #expect(plan?.kind == .inUse)
+                    await router.closeAll()
+                    let outcome = try await scene.setup.monitor.send(
+                        .cancelStatement, to: target, listedIn: shown, on: scene.setup.session,
+                        presenter: RecordingPrompter(.typeExpectedName)
+                    )
+                    #expect(outcome == .sent)
+                    _ = await running.result
                 }
-                let router = PlanRouter()
-                let plan = try? await scene.setup.monitor.plan(of: target, listedIn: shown, on: scene.setup.session, through: router)
-                #expect(plan?.kind == .inUse)
-                await router.closeAll()
-                let outcome = try await scene.setup.monitor.send(
-                    .cancelStatement, to: target, listedIn: shown, on: scene.setup.session,
-                    presenter: RecordingPrompter(.typeExpectedName)
-                )
-                #expect(outcome == .sent)
-                _ = await running.result
             }
         }
     }
@@ -758,7 +762,10 @@ struct ActivityMySQLTests {
             let settings = "SELECT @@performance_schema, (SELECT COUNT(*) FROM performance_schema.setup_instruments WHERE ENABLED = 'YES')"
             let connection = scene.setup.session.connection
             let before = try await ProcessMonitorScenario.rows(connection.execute(settings))
-            let waits = try #require(try await scene.setup.monitor.listing(for: scene.setup.session).lockWaits)
+            // The monitor asks only while a session waits for a lock.
+            let waits = await DialectActivityProvider(dialect: scene.setup.session.dialect)
+                .lockWaits(MonitorQuerying(session: scene.setup.session, connection: connection))
+            #expect(waits.isRead)
             #expect(waits.omitsTableLocks == (waits.tableLockSwitch != nil))
             if before.first?.first?.displayString == "0" { #expect(waits.tableLockSwitch == .performanceSchema) }
             #expect(try await ProcessMonitorScenario.rows(connection.execute(settings)) == before)
