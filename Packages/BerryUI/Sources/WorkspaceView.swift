@@ -1682,6 +1682,9 @@ public struct WorkspaceView: View {
         }
         .contextMenu {
             Button(L("Connect")) { confirmConnect(to: profile) }
+            if isSelected, isConnected {
+                Button(L("Disconnect")) { disconnect() }
+            }
             Button(L("Edit…")) {
                 connectionSheetTarget = .edit(profile, .general)
             }
