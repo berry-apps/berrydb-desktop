@@ -13,8 +13,8 @@ public enum StatsHarvester {
     /// empty for an engine without statistics views.
     ///
     /// Postgres reads `pg_stat_user_tables` and `pg_stat_user_indexes`
-    /// (https://www.postgresql.org/docs/current/monitoring-stats.html), MySQL
-    /// `information_schema.TABLES`
+    /// (https://www.postgresql.org/docs/current/monitoring-stats.html), with
+    /// the rows of a table from `pg_class`, MySQL `information_schema.TABLES`
     /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html),
     /// whose row count is an estimate for InnoDB tables and which has no scan
     /// counters.
@@ -64,7 +64,7 @@ public enum StatsHarvester {
             position[key(schema: schema, name: name)] = records.count
             records.append(SchemaStatsRecord(
                 profileID: profileID, database: schema, name: name,
-                rows: integer(row["n_live_tup"]), sizeBytes: integer(row["size_bytes"]),
+                rows: integer(row["n_rows"]), sizeBytes: integer(row["size_bytes"]),
                 seqScan: integer(row["seq_scan"]), idxScan: integer(row["idx_scan"]), updatedAt: now
             ))
         }
@@ -113,11 +113,18 @@ public enum StatsHarvester {
 
     // MARK: - Statistics queries
 
+    /// The rows are those of `PostgresIntrospector.tableStats`: `n_live_tup` is
+    /// 0 for a table with rows once the counters were reset. A partitioned
+    /// table, which the view lists since version 14, holds no rows of its own,
+    /// so it has no number.
     private static func postgresTablesSQL(_ scope: SchemaScope) -> String {
         """
-        SELECT schemaname, relname, n_live_tup, seq_scan, COALESCE(idx_scan, 0) AS idx_scan,
+        SELECT schemaname, s.relname, seq_scan, COALESCE(idx_scan, 0) AS idx_scan,
+               CASE WHEN c.relkind = 'p' THEN NULL
+                    WHEN c.reltuples > 0 OR (c.reltuples = 0 AND c.relpages > 0) THEN c.reltuples::bigint
+                    WHEN pg_relation_size(relid) = 0 THEN 0 END AS n_rows,
                pg_total_relation_size(relid) AS size_bytes
-        FROM pg_stat_user_tables
+        FROM pg_stat_user_tables s JOIN pg_catalog.pg_class c ON c.oid = relid
         WHERE \(postgresScope(scope))
         """
     }

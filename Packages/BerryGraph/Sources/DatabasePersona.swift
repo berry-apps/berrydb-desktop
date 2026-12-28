@@ -8,17 +8,18 @@ import Foundation
 /// dispatch to the right rule set instead of running one rule set on every
 /// dialect.
 public protocol PersonaAnalyzer: Sendable {
-    func analyze(_ graph: SchemaGraph, dialect: DriverID) -> [Insight]
+    /// `dialect` writes the suggested statements; without one there are none.
+    func analyze(_ graph: SchemaGraph, dialect: (any SQLDialect)?) -> [Insight]
 }
 
 struct RelationalSchemaAnalyzer: PersonaAnalyzer {
-    func analyze(_ graph: SchemaGraph, dialect: DriverID) -> [Insight] {
+    func analyze(_ graph: SchemaGraph, dialect: (any SQLDialect)?) -> [Insight] {
         SchemaAnalyzer.analyze(graph)
     }
 }
 
 struct RelationalIndexAnalyzer: PersonaAnalyzer {
-    func analyze(_ graph: SchemaGraph, dialect: DriverID) -> [Insight] {
+    func analyze(_ graph: SchemaGraph, dialect: (any SQLDialect)?) -> [Insight] {
         IndexAdvisor.analyze(graph, dialect: dialect)
     }
 }

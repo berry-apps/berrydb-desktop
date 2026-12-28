@@ -246,14 +246,16 @@ struct SchemaFactQueries {
 
     /// `reltuples` is -1 for a table that was never analyzed, 0 before
     /// version 14, and that of a partitioned table is not kept up to date
-    /// (https://www.postgresql.org/docs/current/catalog-pg-class.html). Every
+    /// (https://www.postgresql.org/docs/current/catalog-pg-class.html). A 0
+    /// beside `relpages` is the estimate of an analyzed table. Every
     /// session may read `pg_locks`; the start of another role's transaction
     /// needs pg_read_all_stats. Sessions of the server itself, such as
     /// autovacuum, are left out.
     private mutating func readPostgres(_ condition: String, ownID: Int64) {
         sizes = ["""
             SELECT n.nspname::text AS table_schema, c.relname::text AS table_name, pg_total_relation_size(c.oid)::float8 AS bytes,
-                   CASE WHEN c.relkind = 'r' AND (c.reltuples > 0 OR pg_relation_size(c.oid) = 0) THEN GREATEST(c.reltuples, 0)::float8 END AS table_rows
+                   CASE WHEN c.relkind = 'r' AND (c.reltuples > 0 OR (c.reltuples = 0 AND c.relpages > 0) OR pg_relation_size(c.oid) = 0)
+                        THEN GREATEST(c.reltuples, 0)::float8 END AS table_rows
             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind IN ('r', 'p') AND \(condition)
             """]

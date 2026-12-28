@@ -17,7 +17,7 @@ private struct SchemaFactsRun {
     /// A write, which every engine holds until the transaction ends.
     let begin: String
 
-    private func config() -> ConnectionConfig {
+    func config() -> ConnectionConfig {
         ConnectionConfig(
             driver: driver, name: server.label, host: server.host, port: server.port,
             username: server.username, password: server.password, database: server.database
@@ -100,6 +100,31 @@ struct PostgresSchemaFactsTests {
             #expect(server.isAtLeast(12))
             #expect(duplicate == .found)
             #expect(missing == .noneFound)
+        }
+    }
+
+    /// Its file still has the pages of the old rows. Without autovacuum, which
+    /// could take them away.
+    @Test(arguments: TestServer.postgresFamily)
+    func anAnalyzedTableThatWasEmptiedHasNoRows(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let table = TableRef(database: "public", name: AlterationFixture.uniqueName("berry_emptied"))
+        let name = DriverID.postgres.testDialect.qualifiedName(of: table)
+        let run = SchemaFactsRun(driver: .postgres, server: server, schema: "public", begin: "BEGIN")
+        try await AlterationFixture.run(run.config(), setup: [
+            "CREATE TABLE \(name) (id INT) WITH (autovacuum_enabled = false)",
+            "INSERT INTO \(name) VALUES (1), (2)",
+            "DELETE FROM \(name)",
+            "ANALYZE \(name)",
+        ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
+            let router = PlanRouter()
+            let version = await router.serverVersion(of: fixture.session)
+            let facts = await router.schemaFacts(
+                of: [table], on: fixture.session, server: SchemaServer(driver: .postgres, version: version)
+            )
+            await router.closeAll()
+            let read = try #require(facts.tables[table])
+            #expect(read.rows == 0 && (read.bytes ?? 0) > 0)
         }
     }
 }

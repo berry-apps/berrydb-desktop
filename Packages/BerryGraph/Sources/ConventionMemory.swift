@@ -52,7 +52,7 @@ public enum ConventionMemory {
     /// Flags existing indexes that don't follow the canonical template — ONLY
     /// when a convention is established (otherwise there's no established
     /// convention to compare against, so return []). severity .info, category
-    /// .schema, id "schema.naming_convention.<indexName>". `history` is an
+    /// .schema, rule "schema.naming_convention". `history` is an
  /// optional bounded window of prior snapshots
     /// "Database Memory") — when supplied, requires the convention to hold
     /// across most of that history too, not just the current snapshot alone.
@@ -72,14 +72,13 @@ public enum ConventionMemory {
             .map { judged in
                 let expected = suggestedIndexName(table: judged.table, column: judged.firstColumn)
                 return Insight(
-                    id: "schema.naming_convention.\(judged.node.name)",
+                    rule: "schema.naming_convention", about: judged.node.name, in: judged.node.database,
                     severity: .info,
                     category: .schema,
                     title: "Index \(judged.node.name) does not follow naming convention",
                     detail: "Index \(judged.node.name) on table \(judged.table) should be named \(expected) to match the established convention.",
                     targetNode: judged.node.id,
-                    targetName: judged.table,
-                    targetSchema: judged.node.database
+                    targetName: judged.table
                 )
             }
     }

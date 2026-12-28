@@ -56,6 +56,18 @@ struct MigrationPreviewAnalyzerTests {
         #expect(!findings.map(\.id).contains("schema.missing_pk.customers"))
     }
 
+    /// Two schemas can hold a table of the same name, and an old finding about
+    /// one does not hide a new one about the other.
+    @Test func aFindingInAnotherSchemaIsNotTheSame() {
+        func logs(in schema: String) -> TableDesign { TableDesign(name: "logs", database: schema, columns: [column("note")]) }
+        let current = MigrationPreviewAnalyzer.applying(logs(in: "archive"), to: SchemaGraph())
+        func added(in schema: String) -> [String] {
+            MigrationPreviewAnalyzer.preview(current: current, editing: logs(in: schema), dialect: .postgres).map(\.id)
+        }
+        #expect(added(in: "shop") == ["schema.missing_pk.shop.logs"])
+        #expect(added(in: "archive").isEmpty)
+    }
+
     @Test func flagsMissingPrimaryKeyWhenTheEditDropsIt() {
         let current = baseGraph()
         // Dropping the PK column, keeping only a plain one.
