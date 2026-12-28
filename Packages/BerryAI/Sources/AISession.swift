@@ -2337,7 +2337,7 @@ public final class AISession {
                 break
             case let .protocolError(code):
                 throw AITransportError.protocolViolation(code: code)
-            case let .complete(tokens, price):
+            case let .complete(tokens, price, isCut):
                 // A sub-agent's completion only ends its own part.
                 guard isRoot else { break }
                 totalTokens += tokens
@@ -2350,12 +2350,13 @@ public final class AISession {
                 isAnswerComplete = true
                 completedAnswerID = assistantTurnID
                 sellMicros = price
+                if isCut { lastError = lastError ?? Self.answerCutCode }
                 break events
             case let .error(code, message):
                 // Not the end of the turn: the gateway also reports a
                 // sub-agent's refused interaction here, on the root thread,
                 // and the root agent then goes on.
-                if isRoot { lastError = message.isEmpty ? code : message }
+                if isRoot { lastError = message.isEmpty || code == Self.emptyAnswerCode ? code : message }
             case .turnCancelled:
                 guard isRoot else { break }
                 stopTurn()
@@ -2591,6 +2592,10 @@ public final class AISession {
         // leaving `text` empty for `removeEmptyFailedAnswer` to remove the
         // turn outright.
         transcript[assistantIndex].text += transcript[assistantIndex].work.promoteProvisionalText()
+        if completedAnswerID == assistantTurnID, lastError == nil,
+           transcript[assistantIndex].text.allSatisfy(\.isWhitespace) {
+            lastError = Self.emptyAnswerCode
+        }
     }
 
  // MARK: - Working-block action detail
@@ -3934,6 +3939,13 @@ public final class AISession {
     /// The 403 the AI routes give a device that has not confirmed its
     /// account's email with a mailed code.
     public nonisolated static let signInRequiredCode = "signin_required"
+
+    /// The model ended its turn without an answer: the gateway's code, and
+    /// what a turn gets that completes without text.
+    public nonisolated static let emptyAnswerCode = "empty_answer"
+
+    /// The answer is there and ends where the model reached its output limit.
+    public nonisolated static let answerCutCode = "answer_cut"
 
     /// What `describe` gives for a `StreamLimitError`, for the UI to
     /// translate.

@@ -158,6 +158,48 @@ struct LocalAgentLoopTests {
         #expect(await run(ScriptedLocalModel([.failure(other)])).failure == .other("The model is loading."))
     }
 
+    /// A model that reads a result and then writes nothing is asked once more,
+    /// with what it has read and without tools.
+    @Test func aModelThatFallsSilentIsAskedForItsAnswer() async throws {
+        let model = ScriptedLocalModel([.call("get_schema"), .silence, .text("One table.")])
+        let (failure, shown) = await run(model)
+        #expect(failure == nil)
+        #expect(shown == "One table.")
+        #expect(model.requests.count == 2)
+        let last = try #require(model.requests.last)
+        #expect(last.tools.isEmpty)
+        #expect(last.prompt.contains("what tables?") && last.prompt.contains(#"{"ran":true}"#))
+    }
+
+    /// The model of macOS 27.3 went on calling `run_sql` for "explain every
+    /// table in this database in detail". It answers from what it has read.
+    @Test(arguments: [LocalModelFailure.tooManySteps, .tooLong])
+    func aModelThatRunsOutOfStepsOrRoomStillAnswers(_ failure: LocalModelFailure) async {
+        let model = ScriptedLocalModel([.call("get_schema"), .failure(failure), .text("One table.")])
+        let answered = await run(model)
+        #expect(answered.failure == nil && answered.shown == "One table.")
+        #expect(model.requests.last?.prompt.contains(#"{"ran":true}"#) == true)
+
+        // Nothing was read, so there is nothing to answer from.
+        let early = ScriptedLocalModel([.failure(failure), .text("A guess.")])
+        #expect(await run(early).failure == failure)
+        // The second try gives no answer either: the first reason counts.
+        let silent = ScriptedLocalModel([.call("get_schema"), .failure(failure), .silence])
+        #expect(await run(silent).failure == failure)
+    }
+
+    /// What it wrote before the call is a note and not the answer.
+    @Test func aNoteBeforeAToolIsNotTheAnswer() async {
+        let note = ScriptedLocalModel.Step.note("Let me look.")
+        let answered = await run(ScriptedLocalModel([note, .call("get_schema"), .silence, .text("One table.")]))
+        #expect(answered.failure == nil)
+        #expect(answered.shown == "Let me look.\n\nOne table.")
+
+        let silent = ScriptedLocalModel([note, .call("get_schema"), .silence, .silence, .text("Too late.")])
+        #expect(await run(silent).failure == .noAnswer)
+        #expect(silent.requests.count == 2)
+    }
+
     @Test func aStoppedTurnCallsNoFurtherTool() async throws {
         let model = ScriptedLocalModel([.call("get_schema"), .call("run_sql"), .text("One.")])
         var turn: Task<(failure: LocalModelFailure?, shown: String), Never>?

@@ -5281,6 +5281,8 @@
 "Not sent. This Mac cannot run the on-device model. Turn it off in AI settings to use cloud AI." = "Not sent. This Mac cannot run the on-device model. Turn it off in AI settings to use cloud AI.";
 "Not sent. The on-device model is not ready yet. Try again later, or turn it off in AI settings to use cloud AI." = "Not sent. The on-device model is not ready yet. Try again later, or turn it off in AI settings to use cloud AI.";
 "The AI service sent more at once than BerryDB takes, so BerryDB stopped reading the answer. Please ask again." = "The AI service sent more at once than BerryDB takes, so BerryDB stopped reading the answer. Please ask again.";
+"The assistant ended without an answer. Please ask again." = "The assistant ended without an answer. Please ask again.";
+"The answer reached its length limit and stops here. Ask the assistant to go on." = "The answer reached its length limit and stops here. Ask the assistant to go on.";
 "Line %lld: %@ does not run %@ here. Nothing was run. Remove the line, or turn off \"%@\" to import without the command-line client." = "Line %1$lld: %2$@ does not run %3$@ here. Nothing was run. Remove the line, or turn off \"%4$@\" to import without the command-line client.";
 "Line %lld: this USE has no ; at its end, so mysql would read the next line as part of it. Nothing was run. Add the ; and start the import again." = "Line %lld: this USE has no ; at its end, so mysql would read the next line as part of it. Nothing was run. Add the ; and start the import again.";
 "%@ could not use the SSH tunnel: macOS did not show that %@ itself made the connection, so BerryDB closed it." = "%1$@ could not use the SSH tunnel: macOS did not show that %2$@ itself made the connection, so BerryDB closed it.";

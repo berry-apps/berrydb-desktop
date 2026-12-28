@@ -43,13 +43,16 @@ public struct AppleFoundationProvider: LocalCompletionProvider {
         return .unsupported
     }
 
-    public func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<String, Error> {
+    public func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<LocalPiece, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 #if canImport(FoundationModels)
                 if #available(macOS 26.0, iOS 26.0, *) {
                     do {
-                        try await Self.answer(request, runTool: runTool) { continuation.yield($0) }
+                        try await Self.answer(request, runTool: { name, arguments in
+                            continuation.yield(.toolCall)
+                            return try await runTool(name, arguments)
+                        }) { continuation.yield(.text($0)) }
                         continuation.finish()
                     } catch {
                         continuation.finish(throwing: Self.failure(for: error))

@@ -80,6 +80,15 @@ struct AIServerStatusMessageTests {
         #expect(AIPanelView.displayError(for: code, bundle: try languageBundle("vi")).hasPrefix("Dịch vụ AI gửi quá nhiều"))
     }
 
+    @Test func aMissingOrCutAnswerIsExplainedInBothLanguages() throws {
+        let en = try languageBundle("en"), vi = try languageBundle("vi")
+        for code in [AISession.emptyAnswerCode, AISession.answerCutCode] {
+            let english = AIPanelView.displayError(for: code, bundle: en)
+            #expect(english != code)
+            #expect(![code, english].contains(AIPanelView.displayError(for: code, bundle: vi)))
+        }
+    }
+
     @Test func whyTheModelOfThisMacGaveNoAnswerIsExplainedInBothLanguages() throws {
         let en = try languageBundle("en"), vi = try languageBundle("vi")
         let failures: [LocalModelFailure] = [.tooLong, .declined, .language, .tooManySteps, .noAnswer, .unavailable]

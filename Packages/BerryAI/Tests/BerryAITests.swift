@@ -2760,7 +2760,7 @@ private final class VersionedSkillRanker: SkillRanking {
 /// other's refresh either.
 @MainActor
 @Test func sendShowsImmediateFeedbackWhileAnEarlierTurnsSummaryRefreshIsStillInFlight() async throws {
-    let transport = MockTransport(before: [.complete(totalTokens: 0)], after: [])
+    let transport = MockTransport(before: [.delta("Done."), .complete(totalTokens: 0)], after: [])
     let summarizeGate = AsyncGate()
     transport.summarizeGate = summarizeGate
     let store = makeStore()
@@ -3240,7 +3240,7 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
 
     init(finalText: String) { self.finalText = finalText }
 
-    func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<String, Error> {
+    func stream(_ request: LocalRequest, runTool: @escaping LocalToolRunner) -> AsyncThrowingStream<LocalPiece, Error> {
         AsyncThrowingStream { continuation in
             Task {
                 self.hasEntered = true
@@ -3251,7 +3251,7 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
                         self.resumeContinuation = cont
                     }
                 }
-                continuation.yield(self.finalText)
+                continuation.yield(.text(self.finalText))
                 continuation.finish()
             }
         }
