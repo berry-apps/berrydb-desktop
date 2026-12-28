@@ -13,6 +13,7 @@ extension SchemaCompareText {
         switch origin {
         case .now: L("\(name), read on \(text(date))")
         case .recorded: L("\(name), as recorded on \(text(date))")
+        case let .point(point): L("\(name), named point “\(point.name)” of \(text(point.takenAt))")
         case .file: L("\(name), saved on \(text(date))")
         }
     }
@@ -44,6 +45,8 @@ extension SchemaCompareText {
             return L("These schemas were not recorded all the time since that date: \(schemas.joined(separator: ", ")).")
         case RecordedSchemaReader.Refusal.engineNotCompared:
             return L("The schema of this kind of database cannot be compared.")
+        case SchemaPoints.Refusal.deleted:
+            return SchemaPointText.deleted
         case SchemaFile.Failure.tooLarge:
             return L("The schema file is larger than 64 MB, the most that BerryDB opens.")
         case SchemaFile.Failure.notSchemaFile:

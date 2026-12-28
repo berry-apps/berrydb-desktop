@@ -3,23 +3,31 @@ import BerryStore
 import Foundation
 
 /// What the screen knows of the sides that are no server: how far back the
-/// history of each connection goes, and why a file could not be opened.
+/// history of each connection goes, its named points, and why a file could not
+/// be opened.
 @MainActor @Observable
 final class SchemaSideSources {
     typealias Span = @MainActor (UUID) async -> RecordedSchemaSpan?
+    typealias Points = @MainActor (UUID) async -> [SchemaPoint]
 
     /// Of the connections that were asked about. Nil where nothing is
     /// recorded.
     private(set) var spans: [UUID: RecordedSchemaSpan?] = [:]
+    /// The latest first.
+    private(set) var points: [UUID: [SchemaPoint]] = [:]
     var fileFailures: [SchemaComparison.Side: String] = [:]
     let saver: SchemaFileSaver
     /// What a file took the place of, to go back to.
     @ObservationIgnored var replaced: [SchemaComparison.Side: SchemaCompareModel.Choice] = [:]
 
     @ObservationIgnored private let span: Span
+    @ObservationIgnored private let readPoints: Points
 
-    init(span: @escaping Span = { _ in nil }, saver: SchemaFileSaver = SchemaFileSaver()) {
+    init(
+        span: @escaping Span = { _ in nil }, points: @escaping Points = { _ in [] }, saver: SchemaFileSaver = SchemaFileSaver()
+    ) {
         self.span = span
+        readPoints = points
         self.saver = saver
     }
 
@@ -28,11 +36,16 @@ final class SchemaSideSources {
         let found = await span(id)
         spans[id] = .some(found)
     }
+
+    func loadPoints(of id: UUID?) async {
+        guard let id else { return }
+        points[id] = await readPoints(id)
+    }
 }
 
 extension SchemaCompareModel.Side {
     /// The connection that a change of this side can be written to. Nil for a
-    /// past state and for a file: what is found there is not what the server
+    /// past state, a named point and a file: what is found there is not what the server
     /// has now, so nothing made from it may run there.
     var writable: ConnectionProfile? {
         guard case .now = origin else { return nil }
@@ -86,6 +99,14 @@ extension SchemaCompareModel {
         put(choice, on: side)
     }
 
+    /// A named point of the connection that is chosen.
+    func setPoint(_ point: SchemaPoint, for side: SchemaComparison.Side) {
+        var choice = self.choice(side)
+        choice.origin = .point(point)
+        if let schema = choice.schema, point.coverage?.schemas.contains(schema) == false { choice.schema = nil }
+        put(choice, on: side)
+    }
+
     func open(_ url: URL, as side: SchemaComparison.Side) async {
         do {
             let file = try await SchemaSideFile.open(url)
@@ -112,9 +133,13 @@ extension SchemaCompareModel {
 
     func schemas(on side: SchemaComparison.Side) -> [String] {
         let choice = self.choice(side)
-        return choice.origin.file?.snapshot.schemas ?? schemas(of: choice.profileID)
+        return choice.origin.file?.snapshot.schemas ?? choice.origin.point?.coverage?.schemas ?? schemas(of: choice.profileID)
     }
 
     /// A saved comparison names two connections, and a file has none.
     var hasFile: Bool { source.origin.file != nil || target.origin.file != nil }
+
+    /// A saved comparison is also opened by versions of the app that know no
+    /// named points and would take the present schema instead.
+    var hasPoint: Bool { source.origin.point != nil || target.origin.point != nil }
 }

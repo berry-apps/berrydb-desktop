@@ -1,13 +1,13 @@
 import BerryGraph
 import SwiftUI
 
-/// Whether a side is the database now, its recorded state of a date, or a
-/// file.
+/// Whether a side is the database now, its recorded state of a date, a named
+/// point or a file.
 struct SchemaSideOriginView: View {
     let model: SchemaCompareModel
     let side: SchemaComparison.Side
 
-    private enum Kind: Hashable { case now, date, file }
+    private enum Kind: Hashable { case now, date, point, file }
 
     private var choice: SchemaCompareModel.Choice { model.choice(side) }
     private var title: String { side == .source ? L("Source") : L("Target") }
@@ -16,8 +16,16 @@ struct SchemaSideOriginView: View {
         switch choice.origin {
         case .now: .now
         case .recorded: .date
+        case .point: .point
         case .file: .file
         }
+    }
+
+    /// Those of the connection, with the chosen one also after it was deleted.
+    private var points: [SchemaPoint] {
+        let known = choice.profileID.flatMap { model.sources.points[$0] } ?? []
+        guard let chosen = choice.origin.point, !known.contains(where: { $0.id == chosen.id }) else { return known }
+        return [chosen] + known
     }
 
     var body: some View {
@@ -25,6 +33,7 @@ struct SchemaSideOriginView: View {
             Picker(L("As of"), selection: Binding(get: { kind }, set: { choose($0) })) {
                 Text(L("Now")).tag(Kind.now)
                 Text(L("A date in the history")).tag(Kind.date)
+                if !points.isEmpty { Text(L("A named point")).tag(Kind.point) }
                 Text(L("A schema file")).tag(Kind.file)
             }
             .accessibilityLabel(L("Time of \(title)"))
@@ -33,13 +42,22 @@ struct SchemaSideOriginView: View {
                 Label(failure, systemImage: "exclamationmark.triangle").font(.callout).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .task(id: choice.profileID) { await model.sources.loadSpan(of: choice.profileID) }
+        .task(id: choice.profileID) {
+            await model.sources.loadSpan(of: choice.profileID)
+            await model.sources.loadPoints(of: choice.profileID)
+        }
     }
 
     @ViewBuilder private var details: some View {
         switch choice.origin {
         case .now: EmptyView()
         case let .recorded(date): recorded(date)
+        case let .point(point):
+            Picker(L("Named point"), selection: Binding(get: { point.id }, set: { choosePoint($0) })) {
+                ForEach(points) { Text(SchemaPointText.title($0)).tag($0.id) }
+            }
+            .accessibilityLabel(L("Named point of \(title)"))
+            ForEach(SchemaPointText.coverage(point), id: \.self) { caption($0) }
         case let .file(file):
             caption(SchemaCompareText.file(file.snapshot))
             Button(L("Choose Another File…")) { openFile() }
@@ -72,8 +90,14 @@ struct SchemaSideOriginView: View {
         switch kind {
         case .now: model.setDate(nil, for: side)
         case .date: model.setDate(firstDate, for: side)
+        case .point: choosePoint(points.first?.id)
         case .file: openFile()
         }
+    }
+
+    private func choosePoint(_ id: UUID?) {
+        guard let point = points.first(where: { $0.id == id }) else { return }
+        model.setPoint(point, for: side)
     }
 
     /// A day before the last check, or the first date there is.

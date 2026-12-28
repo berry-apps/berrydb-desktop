@@ -857,7 +857,7 @@ struct UnsavedWorkQuestionTests {
     @Test func theQuestionNamesEveryKindWhenNothingCouldBeCounted() throws {
         let work = UnsavedWork(step: .deletingConnection("shop"), items: [], contents: nil)
         let text = UnsavedWorkAlert.make(for: work, bundle: try english()).informativeText
-        #expect(text.contains("• Statement history, artifacts, saved plans and diagrams, conversations with the assistant"))
+        #expect(text.contains("• Statement history, artifacts, saved plans and diagrams, named points of the schema, conversations with the assistant"))
         #expect(text.contains("Saved queries stay"))
     }
 
@@ -1098,7 +1098,7 @@ struct UnsavedWorkQuestionTests {
         }
         var contents = ConnectionContents()
         (contents.statements, contents.results, contents.plans, contents.diagrams) = (1, 2, 3, 4)
-        (contents.conversations, contents.savedQueries) = (5, 6)
+        (contents.conversations, contents.savedQueries, contents.schemaPoints) = (5, 6, 7)
         for contents in [contents, ConnectionContents(), nil] {
             let work = UnsavedWork(step: .deletingConnection("x"), items: [], contents: contents)
             let lines = bundles.map { UnsavedWorkAlert.make(for: work, bundle: $0).informativeText.split(separator: "\n") }

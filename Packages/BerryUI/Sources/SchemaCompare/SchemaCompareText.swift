@@ -49,7 +49,7 @@ enum SchemaCompareText {
 
     /// The database that is read, or nil when the connection names none. On
     /// MySQL and MariaDB that is the chosen schema.
-    private static func databaseName(of profile: ConnectionProfile, schema: String?) -> String? {
+    static func databaseName(of profile: ConnectionProfile, schema: String?) -> String? {
         let name: String? = switch profile.driver {
         case .sqlite, .libsql: profile.filePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? profile.shownHost
         case .mysql: schema ?? profile.database
@@ -60,11 +60,17 @@ enum SchemaCompareText {
 
     /// Connection, database and schema.
     ///
-    /// - Parameter current: the database the server chose, for a connection
-    ///   that names none.
-    static func fullName(_ label: String, of profile: ConnectionProfile, schema: String?, current: String? = nil) -> String {
+    /// - Parameters:
+    ///   - kept: the database a named point is of, which the connection need
+    ///     not lead to any more.
+    ///   - current: the database the server chose, for a connection that names
+    ///     none.
+    static func fullName(
+        _ label: String, of profile: ConnectionProfile, schema: String?, kept: String? = nil, current: String? = nil
+    ) -> String {
         let isMySQL = profile.driver == .mysql
-        let database = databaseName(of: profile, schema: schema) ?? current ?? (isMySQL ? L("all databases") : L("default database"))
+        let chosen = isMySQL ? schema : nil
+        let database = chosen ?? kept ?? databaseName(of: profile, schema: schema) ?? current ?? (isMySQL ? L("all databases") : L("default database"))
         let own = isMySQL ? nil : schema
         return [label, database, own].compactMap { $0 }.joined(separator: " · ")
     }

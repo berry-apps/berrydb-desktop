@@ -101,7 +101,7 @@ extension WorkspaceViewModel {
     }
 
     /// Comparing two schemas and reading a copy take long for a large one.
-    private nonisolated static func away<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    nonisolated static func away<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
         let running = Task.detached(priority: .userInitiated) { try work() }
         return try await withTaskCancellationHandler { try await running.value } onCancel: { running.cancel() }
     }
@@ -118,16 +118,9 @@ extension WorkspaceViewModel {
         // The schema of this connection as it was read for it.
         var read: SchemaSnapshot?
         switch origin {
-        case .now where isRecorded:
-            await readRecordedSchema(of: id)
-            guard let harvestCoordinator else { throw CancellationError() }
-            // Another window can have begun a pass, which writes the schema
-            // step by step.
-            snapshot = try await harvestCoordinator.betweenPasses(of: id) { try baselines.recordedWhole(id) }
-            source = .now
         case .now:
-            snapshot = try await presentSchema(of: profile)
-            read = snapshot
+            snapshot = try await wholePresentSchema(of: profile, baselines)
+            if !isRecorded { read = snapshot }
             source = .now
         case let .recorded(date):
             guard let store, let driver = profile.driver else { throw CancellationError() }
@@ -161,6 +154,18 @@ extension WorkspaceViewModel {
         // Nothing was recorded yet to check it against.
         if isRecorded, pinned?.check == nil { return try await checkSchema(of: profile, baselines) }
         return SchemaBaselineModel.Answer(baseline: pinned, read: read)
+    }
+
+    /// The schema of the open connection for a copy that is kept: after a pass
+    /// that read all of it, or read once where no pass runs.
+    func wholePresentSchema(of profile: ConnectionProfile, _ baselines: SchemaBaselines) async throws -> SchemaSnapshot {
+        guard manualBaseline == nil else { return try await presentSchema(of: profile) }
+        let id = profile.id
+        await readRecordedSchema(of: id)
+        guard let harvestCoordinator else { throw CancellationError() }
+        // Another window can have begun a pass, which writes the schema step by
+        // step.
+        return try await harvestCoordinator.betweenPasses(of: id) { try baselines.recordedWhole(id) }
     }
 
     // MARK: Checking
