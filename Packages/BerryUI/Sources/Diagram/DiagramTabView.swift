@@ -85,42 +85,34 @@ struct DiagramTabView: View {
                 noticeRow(DiagramText.deleted, isWarning: true) {
                     if onKeep != nil { Button(L("Save Diagram…")) { startNaming() } }
                 }
-                Divider()
             }
             if let other = state.otherDatabase {
                 noticeRow(DiagramText.otherDatabase(state.database, now: other), isWarning: true) {
                     Button(L("Read from “\(other)”")) { state.readFromOtherDatabase() }.disabled(state.isReading)
                 }
-                Divider()
                 if let failure = state.reloadFailure {
                     noticeRow(failure, isWarning: true) {}
-                    Divider()
                 }
             } else if let notice = state.reloadFailure {
                 noticeRow(notice, interruption: .failed(notice))
-                Divider()
             } else if let reading = state.reading,
                let notice = DiagramText.notice(for: reading, of: state.name, isGroup: state.subject.isGroup, on: state.driver) {
                 noticeRow(notice, interruption: reading.interruption, hiddenLikely: reading.likely?.hiddenCount ?? 0)
-                Divider()
             }
             if !state.unknownNames.isEmpty {
                 noticeRow(DiagramText.unknownNames(state.unknownNames), interruption: nil)
-                Divider()
             }
             if !state.newTables.isEmpty {
                 noticeRow(DiagramText.newTables(state.newTables), isWarning: false) {
                     Button(state.newTables.count == 1 ? L("Add Table") : L("Add Tables")) { state.addNewTables() }.disabled(!state.canChange || !canReload)
                     Button(L("Not Now")) { state.dismissNewTables() }
                 }
-                Divider()
             }
             if state.keepingHint == true, onKeep != nil {
                 noticeRow(L("Save the diagram to move its tables."), isWarning: false) {
                     Button(L("Save Diagram…")) { startNaming() }.disabled(!state.canKeep)
                     Button(L("Not Now")) { state.keepingHint = false }
                 }
-                Divider()
             }
             if let path = state.path {
                 DiagramPathBar(state: state, path: path) {
@@ -319,21 +311,9 @@ struct DiagramTabView: View {
     }
 
     private func noticeRow(_ text: String, isWarning: Bool, @ViewBuilder buttons: () -> some View) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "info.circle")
-                .foregroundStyle(isWarning ? .orange : .secondary)
-                .accessibilityHidden(true)
-            Text(verbatim: text)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            buttons()
-        }
-        .font(.caption)
-        .controlSize(.small)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(.bar)
+        TabNotice(
+            text, symbol: isWarning ? "exclamationmark.triangle.fill" : "info.circle", color: isWarning ? .orange : .secondary, buttons: buttons
+        )
     }
 
     // MARK: Status
