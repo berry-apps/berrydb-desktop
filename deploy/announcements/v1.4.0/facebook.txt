@@ -1,0 +1,15 @@
+One wrong write to production can ruin a whole day. BerryDB 1.4.0 adds more safeguards against that. 🍓
+
+✋ Read-only connections, and a confirmation before each write, also with Touch ID
+↩️ Undo for the last save in the data grid
+🧩 Table changes straight from the diagram
+🔍 Comparison of two schemas, with the script for the difference
+🔑 SSH sign-in with certificates and one-time codes, and a tunnel that comes back after a lost network
+
+🛡 This version also ships FreeTDS 1.6.7 with security fixes. Updating is recommended for SQL Server and Sybase connections.
+
+BerryDB is a free, open-source database client for the Mac: PostgreSQL, MySQL, SQL Server, MongoDB, Redis and more.
+
+👉 Download: https://db.berryhub.app
+
+#BerryDB #macOS #PostgreSQL #MySQL #MongoDB #OpenSource
