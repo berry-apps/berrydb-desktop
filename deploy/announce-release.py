@@ -14,6 +14,9 @@ The preview writes that digest with --digest-file. The notes can be edited while
 the post waits for approval; what was approved is what the preview showed, so
 changed messages stop the run before anything is posted.
 
+A channel gets the text in deploy/announcements/<tag>/<channel>.txt as it is, or
+the release notes when that file does not exist.
+
 A channel is configured when BOTH of its variables are set: TELEGRAM_BOT_TOKEN
 with TELEGRAM_CHAT_ID, and FACEBOOK_PAGE_ID with FACEBOOK_PAGE_ACCESS_TOKEN.
 One of a pair without the other is a misconfiguration and fails the run before
@@ -31,6 +34,7 @@ import argparse
 import hashlib
 import json
 import os
+import pathlib
 import re
 import sys
 import urllib.error
@@ -61,6 +65,9 @@ FACEBOOK_MAX_CHARS = 5000
 # The channels an announcement can go to, in the order they are shown and posted.
 CHANNELS = ("telegram", "facebook")
 
+# <tag>/<channel>.txt under here is what a channel gets instead of the notes.
+POSTS_ROOT = pathlib.Path(__file__).resolve().parent / "announcements"
+
 ELLIPSIS = "…"
 REQUEST_TIMEOUT = 30  # seconds, per request
 
@@ -71,6 +78,7 @@ class Release(NamedTuple):
     name: str
     body: str  # already plain text
     url: str
+    posts: Mapping[str, str] = {}  # channel -> its own text
 
 
 class ConfigError(Exception):
@@ -242,12 +250,43 @@ def build_message(name: str, body: str, url: str, limit: int) -> str:
     return _fit(name, body, f"\n\n{url}", limit)
 
 
+def channel_posts(tag: str, root: pathlib.Path) -> dict[str, str]:
+    """The texts written for `tag`, by channel. One over the channel's limit is
+    refused: shortening it could drop its link, which stands last."""
+    # The tag of a manual run is free text and becomes part of a path.
+    if not re.fullmatch(r"v[0-9]+(\.[0-9]+){0,2}", tag):
+        return {}
+    posts = {}
+    for channel, limit in (("telegram", TELEGRAM_MAX_CHARS), ("facebook", FACEBOOK_MAX_CHARS)):
+        path = root / tag / f"{channel}.txt"
+        if not path.exists():
+            continue
+        text = visible_text(path.read_text(encoding="utf-8")).strip()
+        if not text:
+            raise ConfigError(f"the {channel} text of {tag} is empty")
+        if utf16_length(text) > limit:
+            raise ConfigError(f"the {channel} text of {tag} has {utf16_length(text)} characters; the limit is {limit}")
+        posts[channel] = text
+    return posts
+
+
+def channel_link(release: Release, channel: str) -> str:
+    """The page a post shows as its card: the last URL of the channel's own
+    text, else the release page."""
+    urls = re.findall(r"https://\S+", release.posts.get(channel, ""))
+    return urls[-1] if urls else release.url
+
+
 def telegram_text(release: Release) -> str:
+    if "telegram" in release.posts:
+        return release.posts["telegram"]
     return build_message(release.name, release.body, release.url, TELEGRAM_MAX_CHARS)
 
 
 def facebook_message(release: Release) -> str:
     """No URL in the text: the post's `link` field attaches the release page."""
+    if "facebook" in release.posts:
+        return release.posts["facebook"]
     return _fit(release.name, release.body, "", FACEBOOK_MAX_CHARS)
 
 
@@ -255,7 +294,7 @@ def announcement_digest(release: Release, channels: Sequence[str]) -> str:
     """SHA-256 of everything the given channels would be sent: each message and
     the page it links to."""
     texts = {"telegram": telegram_text, "facebook": facebook_message}
-    sent = [[channel, texts[channel](release), release.url] for channel in channels]
+    sent = [[channel, texts[channel](release), channel_link(release, channel)] for channel in channels]
     return hashlib.sha256(json.dumps(sent).encode()).hexdigest()
 
 
@@ -435,8 +474,8 @@ def _fence(text: str) -> str:
     return f"{ticks}\n{text}\n{ticks}"
 
 
-def _length_note(text: str, body: str, limit: int) -> str:
-    whole = body in text
+def _length_note(text: str, release: Release, channel: str, limit: int) -> str:
+    whole = channel in release.posts or release.body in text
     return f"{utf16_length(text)} of {limit} characters, {'fits' if whole else 'body truncated to fit'}"
 
 
@@ -445,19 +484,19 @@ def render_summary(release: Release, channels: Sequence[str] = CHANNELS) -> str:
         f"## Release announcement preview\n\n"
         f"Release page: {release.url}\n\n"
         f"Nothing has been posted. In the workflow, the post job waits for approval in the "
-        f"`release-announcement` environment and reads the release notes again. It posts "
-        f"these exact messages or, when the notes have changed, nothing.\n"
+        f"`release-announcement` environment and reads the texts again. It posts "
+        f"these exact messages or, when one has changed, nothing.\n"
     ]
     if "telegram" in channels:
         parts.append(
-            f"### Telegram\n\n{_length_note(telegram_text(release), release.body, TELEGRAM_MAX_CHARS)}\n\n{_fence(telegram_text(release))}\n\n"
-            f"link preview: {release.url}\n"
+            f"### Telegram\n\n{_length_note(telegram_text(release), release, 'telegram', TELEGRAM_MAX_CHARS)}\n\n{_fence(telegram_text(release))}\n\n"
+            f"link preview: {channel_link(release, 'telegram')}\n"
         )
     if "facebook" in channels:
         parts.append(
-            f"### Facebook Page\n\nThe release page is attached as the post's link.\n\n"
-            f"{_length_note(facebook_message(release), release.body, FACEBOOK_MAX_CHARS)}\n\n"
-            f"link: {release.url}\n\n{_fence(facebook_message(release))}\n"
+            f"### Facebook Page\n\nThe page below is attached as the post's link.\n\n"
+            f"{_length_note(facebook_message(release), release, 'facebook', FACEBOOK_MAX_CHARS)}\n\n"
+            f"link: {channel_link(release, 'facebook')}\n\n{_fence(facebook_message(release))}\n"
         )
     return "\n".join(parts)
 
@@ -518,6 +557,7 @@ def main(
     opener: Optional[Opener] = None,
     stdout: Optional[TextIO] = None,
     stderr: Optional[TextIO] = None,
+    posts_root: pathlib.Path = POSTS_ROOT,
 ) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
@@ -535,7 +575,7 @@ def main(
 
     if args.preview:
         try:
-            release = fetch_release(repo, args.tag, token, opener)
+            release = fetch_release(repo, args.tag, token, opener)._replace(posts=channel_posts(args.tag, posts_root))
         except (ConfigError, RequestError) as exc:
             print(f"✗ {exc}", file=err)
             return 1
@@ -563,7 +603,7 @@ def main(
         return 0
 
     try:
-        release = fetch_release(repo, args.tag, token, opener)
+        release = fetch_release(repo, args.tag, token, opener)._replace(posts=channel_posts(args.tag, posts_root))
     except (ConfigError, RequestError) as exc:
         print(f"✗ {exc}", file=err)
         return 1
@@ -576,14 +616,14 @@ def main(
     if telegram:
         print("▸ Posting to Telegram", file=out)
         try:
-            print(f"✓ Telegram: {post_telegram(opener, *telegram, telegram_text(release), release.url)}", file=out)
+            print(f"✓ Telegram: {post_telegram(opener, *telegram, telegram_text(release), channel_link(release, 'telegram'))}", file=out)
         except RequestError as exc:
             print(f"✗ Telegram: {exc}", file=err)
             failed += 1
     if facebook:
         print("▸ Posting to the Facebook Page", file=out)
         try:
-            print(f"✓ Facebook: {post_facebook(opener, *facebook, facebook_message(release), release.url)}", file=out)
+            print(f"✓ Facebook: {post_facebook(opener, *facebook, facebook_message(release), channel_link(release, 'facebook'))}", file=out)
         except RequestError as exc:
             print(f"✗ Facebook: {exc}", file=err)
             failed += 1

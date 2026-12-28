@@ -1,0 +1,13 @@
+🍓 BerryDB 1.4.0 is out
+
+🔑 SSH sign-in with SSH config hosts, certificates, ssh-agent and one-time codes
+🔒 Automatic TLS for new connections
+✋ Read-only mode and write confirmation per connection, also with Touch ID
+🧩 Table changes straight from the diagram
+🔍 Schema comparison with a ready-made script
+↩️ Undo for the last save in the grid
+
+🛡 Ships FreeTDS 1.6.7 with security fixes. Updating is recommended for SQL Server and Sybase connections.
+
+💻 macOS 15 or later, free and open source
+⬇️ https://db.berryhub.app

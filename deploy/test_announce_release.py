@@ -877,5 +877,69 @@ class MainTests(unittest.TestCase):
         self.assertIn(posted, preview_out)
 
 
+class ChannelPostTests(unittest.TestCase):
+    """A text kept in the repository for one release and one channel."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = pathlib.Path(folder.name)
+
+    def write(self, channel, text, tag=TAG):
+        (self.root / tag).mkdir(exist_ok=True)
+        (self.root / tag / f"{channel}.txt").write_text(text, encoding="utf-8")
+
+    def run_main(self, argv, env=None, opener=None):
+        out, err = io.StringIO(), io.StringIO()
+        code = announce.main(argv, {**BASE_ENV, **(env or {})}, opener or FakeOpener(), out, err, posts_root=self.root)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_text_of_a_channel_is_posted_as_it_is_and_links_to_its_last_url(self):
+        text = "🍓 BerryDB\n\n↩️ Undo, `code` and **stars**\nhttps://example.com/a\n⬇️ https://example.com/get"
+        self.write("telegram", text + "\n")
+        with tempfile.TemporaryDirectory() as folder:
+            output = pathlib.Path(folder) / "output"
+            self.assertEqual(self.run_main(["--tag", TAG, "--preview", "--digest-file", str(output)])[0], 0)
+            digest = output.read_text().strip().removeprefix("digest=")
+        opener = FakeOpener()
+        code, _, err = self.run_main(["--tag", TAG, "--expect-digest", digest], {**TELEGRAM_ENV, **FACEBOOK_ENV}, opener)
+        self.assertEqual((code, err), (0, ""))
+        telegram = opener.to("api.telegram.org")[0].form()
+        self.assertEqual(telegram["text"], text)
+        self.assertEqual(json.loads(telegram["link_preview_options"]), {"url": "https://example.com/get"})
+        # The other channel has no text of its own and gets the release notes.
+        facebook = opener.to("graph.facebook.com")[0].form()
+        self.assertEqual(facebook["message"], f"BerryDB 1.0.8\n\n{ANNOUNCED_BODY}")
+        self.assertEqual(facebook["link"], RELEASE_URL)
+
+    def test_a_text_without_a_url_links_to_the_release_page(self):
+        self.write("facebook", "BerryDB is out")
+        self.assertIn(f"link: {RELEASE_URL}", self.run_main(["--tag", TAG, "--preview", "--only", "facebook"])[1])
+
+    def test_a_text_that_changed_after_the_preview_is_not_posted(self):
+        self.write("telegram", "after")
+        opener = FakeOpener()
+        code, _, err = self.run_main(["--tag", TAG, "--expect-digest", "0" * 64], TELEGRAM_ENV, opener)
+        self.assertEqual((code, opener.posts()), (1, []))
+        self.assertIn("changed after its preview", err)
+
+    def test_an_empty_or_too_long_text_stops_the_run_and_is_never_shortened(self):
+        for text, reason in ((" \n", "is empty"), ("🍓" * 2049, "4098 characters")):
+            with self.subTest(reason):
+                self.write("telegram", text)
+                code, out, err = self.run_main(["--tag", TAG, "--preview"])
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(reason, err)
+
+    def test_a_tag_that_is_not_a_version_reads_no_file(self):
+        self.write("telegram", "elsewhere", tag="v1")
+        self.assertNotIn("elsewhere", self.run_main(["--tag", "v1/../v1", "--preview"])[1])
+
+    def test_every_text_in_the_repository_can_be_posted(self):
+        for folder in announce.POSTS_ROOT.iterdir():
+            with self.subTest(folder.name):
+                self.assertTrue(announce.channel_posts(folder.name, announce.POSTS_ROOT))
+
+
 if __name__ == "__main__":
     unittest.main()
