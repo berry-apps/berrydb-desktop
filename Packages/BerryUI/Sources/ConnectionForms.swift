@@ -124,8 +124,8 @@ private struct ServerQuestionAlert: ViewModifier {
     }
 }
 
-/// Shows `quickActionError`: over the main window, or once that is closed over
-/// the tab window that `WorkspaceViewModel.sshPlace` names.
+/// Shows `quickActionError` over the window that
+/// `WorkspaceViewModel.quickActionErrorPlace` names.
 struct ActionErrorAlert: ViewModifier {
     let viewModel: WorkspaceViewModel
     let place: String?
@@ -133,7 +133,7 @@ struct ActionErrorAlert: ViewModifier {
     func body(content: Content) -> some View {
         let shown = viewModel.quickActionError
         // Read with each error, since nothing is told when the window closes.
-        let isHere = viewModel.isClosed ? viewModel.sshPlace == place : place == nil
+        let isHere = viewModel.quickActionErrorPlace == place
         content.alert(
             L("Couldn't complete the action"),
             isPresented: Binding(

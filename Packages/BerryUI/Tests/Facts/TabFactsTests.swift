@@ -515,7 +515,7 @@ struct TabFactsTests {
     /// Nor is a baseline, which can be the schema of such a connection.
     @Test func aSchemaBaselineIsNotGiven() throws {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let answer = try #require(vm.read(TabRequest(), TabAccess(givesRows: true, keepsOwnText: true)))
         #expect(answer.kind == "tool")
         #expect(answer.facts.contains("Neither it nor what differs from it is given here."))

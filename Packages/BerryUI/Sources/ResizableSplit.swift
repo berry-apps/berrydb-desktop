@@ -164,7 +164,7 @@ extension View {
     /// Fills the room there is with a message in its middle, and scrolls it
     /// where the room is too low. A `ContentUnavailableView` asks for its
     /// whole height, which makes its pane cover the one below.
-    func scrollsWhereLow() -> some View {
+    public func scrollsWhereLow() -> some View {
         GeometryReader { room in
             ScrollView {
                 frame(maxWidth: .infinity, minHeight: room.size.height)

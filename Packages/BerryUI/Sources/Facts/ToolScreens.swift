@@ -65,7 +65,7 @@ struct ToolScreens {
         case .graphExplorer: graph = nil
         case .timeline: history = nil
         case .users: accounts = nil
-        case .history, .savedQueries, .artifacts, .newTable, .importCSV, .processes, .statements, .compareSchemas, .schemaBaseline, .backup: break
+        case .history, .savedQueries, .artifacts, .newTable, .importCSV, .processes, .statements, .compareSchemas, .backup: break
         }
     }
 }

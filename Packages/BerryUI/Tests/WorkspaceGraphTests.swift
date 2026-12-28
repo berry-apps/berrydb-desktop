@@ -72,6 +72,38 @@ struct WorkspaceGraphTests {
         vm.disconnect()
     }
 
+    @Test func aRefreshThatIsWaitedForEndsAfterThePassAndItsRules() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+        await vm.connect(profile: ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB()))
+        defer { vm.disconnect() }
+        let session = try #require(vm.session)
+        // The pass that connecting starts is over with this one.
+        await vm.refreshSchemaAndWait()
+        let rules = vm.rulesRevision
+        #expect(vm.objects.isEmpty && vm.schemaStatus.objectCount == 0)
+
+        try await exec("CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL)", on: session)
+        await vm.refreshSchemaAndWait()
+        #expect(vm.objects.map(\.name) == ["customers"])
+        #expect(vm.schemaStatus.objectCount == 1 && vm.schemaStatus.checkedAt != nil)
+        #expect(vm.rulesRevision > rules)
+
+        // The one that is not waited for does the same work.
+        let reads = vm.rulesRevision
+        try await exec("CREATE TABLE orders (id INTEGER PRIMARY KEY, total INTEGER NOT NULL)", on: session)
+        vm.refreshSchema()
+        #expect(vm.objects.count == 1)
+        let deadline = ContinuousClock.now + .seconds(60)
+        while vm.rulesRevision <= reads, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(vm.objects.count == 2 && vm.schemaStatus.objectCount == 2 && vm.rulesRevision > reads)
+    }
+
+    @Test func aRefreshWithoutAConnectionEndsAtOnce() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+        await vm.refreshSchemaAndWait()
+        #expect(vm.objects.isEmpty && vm.schemaStatus.situation == .notConnected && vm.rulesRevision == 0)
+    }
+
     @Test func analyzeInsightsFlagsSchemaProblemsAfterHarvest() async throws {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
         let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())

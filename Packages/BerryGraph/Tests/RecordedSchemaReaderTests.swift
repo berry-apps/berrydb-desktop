@@ -223,6 +223,14 @@ struct RecordedSchemaReaderTests {
         #expect(try SchemaComparison(source: at(2), target: now).entries.map(\.outcome) == [.different])
     }
 
+    @Test("Case 7: a type that needs a length is whole only with it, and one of the database only with its schema", arguments: [
+        ("int", true), ("DateTime", true), ("nvarchar", false), ("nvarchar(40)", true), ("decimal", false), ("decimal(10,2)", true),
+        ("Code", false), ("app.Code", true), ("[app].[Code]", true),
+    ])
+    func aTypeIsWholeOrShort(type: String, isWhole: Bool) {
+        #expect(RecordedSchemaReader.isWholeType(type) == isWhole)
+    }
+
     @Test("Case 7: a type of the database is recorded with its schema, or the recording says that its type is short")
     func aTypeOfTheDatabase() throws {
         for (type, missing) in [(nil, ["type_length"]), ("app.Code", [])] as [(String?, [String])] {

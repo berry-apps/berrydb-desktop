@@ -3,7 +3,9 @@ import Foundation
 /// One action offered in the Command Palette
 /// ⌘K).
 public struct CommandPaletteEntry: Identifiable {
-    public var id: String { title }
+    /// Two entries can have one title. Those without an action are told apart
+    /// by it all the same.
+    public var id: String { action.isEmpty ? title : action }
     public let title: String
     public let subtitle: String
     public let isEnabled: Bool
@@ -33,8 +35,9 @@ public enum CommandPaletteEntries {
     /// v1 is a fixed, curated subset (the ones worth reaching without the
     /// mouse) rather than every menu item — natural-language routing to a
  /// wider action set is a documented v2.
+    @MainActor
     public static func build(from actions: WorkspaceMenuActions) -> [CommandPaletteEntry] {
-        [
+        let first: [CommandPaletteEntry] = [
             CommandPaletteEntry(
                 title: L("New SQL Tab"), subtitle: L("Open a new query editor"),
                 isEnabled: actions.canOpenQueryTab, action: "new_sql_tab", perform: actions.newSQLTab
@@ -111,10 +114,14 @@ public enum CommandPaletteEntries {
                 title: L("Compare Schemas…"), subtitle: L("What differs between two databases"),
                 isEnabled: actions.hasSession, action: "compare_schemas", perform: actions.compareSchemas
             ),
+        ]
+        let screens = WorkspaceScreens.all.map { screen in
             CommandPaletteEntry(
-                title: L("Schema Baseline…"), subtitle: L("What changed since the schema was pinned"),
-                isEnabled: actions.hasSession, action: "schema_baseline", perform: actions.schemaBaseline
-            ),
+                title: screen.menuTitle, subtitle: screen.subtitle,
+                isEnabled: actions.offers(screen), action: screen.action, perform: { actions.openScreen(screen.id) }
+            )
+        }
+        let last: [CommandPaletteEntry] = [
             CommandPaletteEntry(
                 title: L("Import CSV…"), subtitle: L("Load a CSV file into a table"),
                 isEnabled: actions.canImport, action: "import_csv", perform: actions.importCSV
@@ -140,6 +147,7 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.disconnect != nil, action: "disconnect", perform: actions.disconnect ?? {}
             ),
         ]
+        return first + screens + last
     }
 
     /// Case-insensitive substring match on title or subtitle. Empty query

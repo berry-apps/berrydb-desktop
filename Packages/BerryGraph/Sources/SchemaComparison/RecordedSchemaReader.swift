@@ -129,10 +129,16 @@ public struct RecordedSchemaReader: Sendable {
         return objects
     }
 
+    /// Whether the recorded type of a SQL Server column says all of it. Of a
+    /// type with a length or a precision, and of a type of the database, the
+    /// rules have the whole text, with a parenthesis or a schema; without it
+    /// only the name was recorded.
+    public static func isWholeType(_ type: String) -> Bool {
+        type.contains(where: { "([.".contains($0) }) || wholeTypes.contains(type.lowercased())
+    }
+
     /// The types of SQL Server whose name says all of them
     /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-types-transact-sql).
-    /// Of another one, also of a type of the database, the rules have the
-    /// whole text; without it only the name was recorded.
     private static let wholeTypes: Set<String> = [
         "bigint", "bit", "date", "datetime", "float", "geography", "geometry", "hierarchyid", "image", "int", "json", "money", "ntext",
         "real", "smalldatetime", "smallint", "smallmoney", "sql_variant", "sysname", "text", "timestamp", "tinyint", "uniqueidentifier", "xml",
@@ -145,12 +151,7 @@ public struct RecordedSchemaReader: Sendable {
         // The first graph kept the columns in no order and without defaults.
         // Its versions belong to no pass.
         if row.changeID == nil, row.previousID == nil, row.fingerprint == nil { missing.formUnion(["default", "column_order"]) }
-        // What was taken from the rules has a parenthesis or a schema.
-        let isShort = definition.columns.contains { column in
-            let isWhole = column.type.contains(where: { "([.".contains($0) }) || wholeTypes.contains(column.type.lowercased())
-            return !isWhole
-        }
-        if engine == .sqlserver, isShort { missing.insert("type_length") }
+        if engine == .sqlserver, !definition.columns.allSatisfy({ isWholeType($0.type) }) { missing.insert("type_length") }
         return missing
     }
 

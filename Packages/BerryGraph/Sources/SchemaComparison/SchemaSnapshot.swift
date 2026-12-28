@@ -127,6 +127,11 @@ public struct SchemaSnapshot: Sendable, Equatable {
         }
     }
 
+    /// The same text for the names that mean one column in this database:
+    /// folded where two names cannot differ in upper and lower case only, and
+    /// `name` itself where they can.
+    public func columnKey(_ name: String) -> String { takesCasesForOne ? engine.folded(name) : name }
+
     public init(engine: Engine, version: String, readAt: Date, schemas: [String], objects: [Object], facts: CatalogFacts? = nil) {
         self.engine = engine
         self.version = version

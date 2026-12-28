@@ -2,6 +2,7 @@ import Testing
 
 @testable import BerryUI
 
+@MainActor
 @Suite("Command Palette")
 struct CommandPaletteEntryTests {
     private func entries() -> [CommandPaletteEntry] {
