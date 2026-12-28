@@ -134,8 +134,8 @@ struct StatementListView: View {
                 Text(StatementListText.summary(listing)).lineLimit(1).truncationMode(.tail)
                 if model.hasMore { Button(L("Read More")) { model.readMore() }.buttonStyle(.link).disabled(model.state == .loading) }
                 Spacer()
-                // Where the pane is narrow, the time of the read stays.
-                Text(origin(of: listing)).lineLimit(1).truncationMode(.head).help(origin(of: listing))
+                let origin = ProcessListText.origin([source, listing.since.map(StatementListText.since)], readAt: listing.readAt)
+                Text(origin).lineLimit(1).truncationMode(.head).help(origin)
             } else {
                 Spacer()
             }
@@ -144,11 +144,6 @@ struct StatementListView: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .padding(10)
-    }
-
-    private func origin(of listing: StatementListing) -> String {
-        [source, listing.since.map(StatementListText.since), L("Read at \(ProcessListText.time(listing.readAt))")]
-            .compactMap(\.self).joined(separator: " · ")
     }
 
     // MARK: The list

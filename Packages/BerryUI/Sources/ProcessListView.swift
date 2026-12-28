@@ -351,9 +351,7 @@ struct ProcessListView: View {
                     Button(L("Show All")) { model.showAll() }.buttonStyle(.link)
                 }
                 Spacer()
-                let readAt = L("Read at \(ProcessListText.time(listing.readAt))")
-                // Where the pane is narrow, the time of the read stays.
-                let origin = [listing.access.source, readAt].compactMap(\.self).joined(separator: " · ")
+                let origin = ProcessListText.origin([listing.access.source], readAt: listing.readAt)
                 Text(origin).lineLimit(1).truncationMode(.head).help(origin)
             } else {
                 Spacer()
