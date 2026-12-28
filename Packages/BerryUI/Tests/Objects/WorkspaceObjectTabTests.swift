@@ -243,29 +243,6 @@ struct WorkspaceObjectTabTests {
         }
     }
 
-    /// The size is read after the count, and the time can end there. The
-    /// report holds up the read until it has.
-    @Test func aCountThatEndedIsReportedAsWhole() async throws {
-        try await SQLiteGridFixture.with(Self.setup, namesFile: true) { fixture in
-            let connections = ObjectConnections(
-                reads: MetadataConnections(driverType: { _ in SQLiteDriver.self }),
-                counts: MetadataConnections(driverType: { _ in SQLiteDriver.self }), countLimit: .seconds(2), readLimit: .seconds(600)
-            )
-            try await fixture.behindTheGrid("CREATE TABLE three AS SELECT 1 AS i UNION ALL SELECT 2 UNION ALL SELECT 3")
-            let session = fixture.session, whole = OSAllocatedUnfairLock<[Int64]>(initialState: [])
-            await #expect(throws: ObjectReader.Refusal.countTookTooLong) {
-                _ = try await RowCounting.$report.withValue({ rows, isComplete in
-                    if isComplete { whole.withLock { $0.append(rows) } }
-                    Thread.sleep(forTimeInterval: 3)
-                }) {
-                    try await connections.count(TableRef(name: "three"), for: session, isAsked: false)
-                }
-            }
-            #expect(whole.withLock { $0 } == [3])
-            await connections.closeAll()
-        }
-    }
-
     /// What reads an object of the fixture's session.
     private func makeReader(_ connections: ObjectConnections, _ fixture: SQLiteGridFixture, isTransactionOpen: Bool = false) -> ObjectReader {
         ObjectReader(

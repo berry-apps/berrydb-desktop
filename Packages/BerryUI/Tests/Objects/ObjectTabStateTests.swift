@@ -915,17 +915,14 @@ struct ObjectTextTests {
         }
     }
 
-    /// Statistics of today need no refresh.
-    @Test func anOldEstimateSaysWhatRefreshesIt() {
-        let now = ObjectSamples.day
+    /// Also for statistics of today: a large import can have come after them.
+    @Test func anEstimateSaysWhatRefreshesIt() {
         func note(_ age: Evidence.Age, isKept: Bool = false, _ command: String?) -> String? {
             let evidence = Evidence(count: .estimate, source: .statistics(age), isKeptForADay: isKept, refreshCommand: command)
-            return EvidenceText.note(on: evidence, now: now)
+            return EvidenceText.note(on: evidence)
         }
-        #expect(note(.refreshed(now.addingTimeInterval(-3_600)), "ANALYZE") == nil)
-        #expect(note(.refreshed(now.addingTimeInterval(-2 * 86_400)), "ANALYZE") == "ANALYZE refreshes it.")
-        #expect(note(.notGiven, "ANALYZE") == "ANALYZE refreshes it.")
-        #expect(note(.notGiven, isKept: true, "ANALYZE TABLE") == "The server can keep this number for up to a day. ANALYZE TABLE refreshes it.")
+        #expect(note(.refreshed(ObjectSamples.day), "ANALYZE") == "ANALYZE refreshes this number.")
+        #expect(note(.notGiven, isKept: true, "ANALYZE TABLE") == "The server can keep this number for up to a day. ANALYZE TABLE refreshes this number.")
         #expect(note(.approximate, nil) == "The server calls this number approximate and gives no time for it.")
         #expect(note(.aboutSixHours, nil) == nil)
     }

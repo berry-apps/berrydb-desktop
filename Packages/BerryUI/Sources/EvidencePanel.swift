@@ -47,7 +47,7 @@ struct EvidencePanel: View {
                     }
                 }
             }
-            if let note = EvidenceText.note(on: evidence, now: now) { Text(verbatim: note) }
+            if let note = EvidenceText.note(on: evidence) { Text(verbatim: note) }
         }
         .font(.callout)
         .textSelection(.enabled)
@@ -124,16 +124,14 @@ enum EvidenceText {
         }
     }
 
-    /// What else to know, and what helps. Statistics of the last day need no
-    /// refresh.
-    static func note(on evidence: Evidence, now: Date = Date()) -> String? {
-        var parts: [String] = [], isOld = true
-        if case .statistics(let age)? = evidence.source {
-            if case .refreshed(let date) = age { isOld = now.timeIntervalSince(date) > 86_400 }
-            if age == .approximate { parts.append(L("The server calls this number approximate and gives no time for it.")) }
+    /// What else to know, and what helps.
+    static func note(on evidence: Evidence) -> String? {
+        var parts: [String] = []
+        if evidence.source == .statistics(.approximate) {
+            parts.append(L("The server calls this number approximate and gives no time for it."))
         }
         if evidence.isKeptForADay { parts.append(L("The server can keep this number for up to a day.")) }
-        if let command = evidence.refreshCommand, isOld { parts.append(L("\(command) refreshes it.")) }
+        if let command = evidence.refreshCommand { parts.append(L("\(command) refreshes this number.")) }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 

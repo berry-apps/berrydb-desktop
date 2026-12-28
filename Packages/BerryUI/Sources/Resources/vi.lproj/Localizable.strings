@@ -1129,7 +1129,7 @@
 "This count was not made just now, so the number can have changed." = "Số này không phải vừa đếm nên có thể đã thay đổi.";
 "The server calls this number approximate and gives no time for it." = "Máy chủ ghi đây là số gần đúng và không cho biết thời điểm.";
 "The server can keep this number for up to a day." = "Máy chủ có thể giữ số này tới một ngày.";
-"%@ refreshes it." = "Lệnh %@ sẽ cập nhật lại số này.";
+"%@ refreshes this number." = "Lệnh %@ sẽ cập nhật lại số này.";
 "The server does not say" = "Máy chủ không cho biết";
 "A query that counts the rows" = "Câu truy vấn đếm các dòng";
 "Rows read" = "Số dòng đã đọc";

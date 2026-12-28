@@ -184,8 +184,15 @@ struct SQLiteConformanceTests {
         #expect(stats.estimatedRowCount == 2)
         #expect(stats.rowEvidence == Evidence(count: .exact, source: .query, rowsRead: 2))
         // Counted another way when somebody listens, with the same number.
-        let heard = try await RowCounting.$report.withValue({ _, _ in }) { try await conn.introspector.tableStats(TableRef(name: "items")) }
+        let (reports, report) = AsyncStream<(Int64, Bool)>.makeStream()
+        let heard = try await RowCounting.$report.withValue({ report.yield(($0, $1)) }) {
+            try await conn.introspector.tableStats(TableRef(name: "items"))
+        }
+        report.finish()
         #expect(heard.estimatedRowCount == 2)
+        var all: [(Int64, Bool)] = []
+        for await one in reports { all.append(one) }
+        #expect(all.count == 1 && all.first?.0 == 2 && all.first?.1 == true)
         #expect(stats.engine == "SQLite")
         #expect(stats.comment == nil)
         if let size = stats.sizeBytes {

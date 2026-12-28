@@ -1129,7 +1129,7 @@
 "This count was not made just now, so the number can have changed." = "This count was not made just now, so the number can have changed.";
 "The server calls this number approximate and gives no time for it." = "The server calls this number approximate and gives no time for it.";
 "The server can keep this number for up to a day." = "The server can keep this number for up to a day.";
-"%@ refreshes it." = "%@ refreshes it.";
+"%@ refreshes this number." = "%@ refreshes this number.";
 "The server does not say" = "The server does not say";
 "A query that counts the rows" = "A query that counts the rows";
 "Rows read" = "Rows read";
