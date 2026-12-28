@@ -162,4 +162,40 @@ struct SQLiteStopTests {
             #expect(!connection.handle.interrupt())
         }
     }
+
+    /// SQLite gives no number for a count that was stopped.
+    @Test func aStoppedCountSaysHowManyRowsItPassed() async throws {
+        let path = NSTemporaryDirectory() + "berrydb-stop-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let connection = try SQLiteConnection(path: path, registrar: nil), total: Int64 = 2_000_000
+        try await within {
+            _ = try await rows("""
+                CREATE TABLE t (a INTEGER);
+                WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < \(total)) INSERT INTO t SELECT x FROM c
+                """, on: connection)
+        }
+        // A stop can come before the count or after it, so each try waits
+        // for another time.
+        for wait in 1...60 {
+            let (passed, report) = AsyncStream<Int64>.makeStream()
+            let counting = Task {
+                try await RowCounting.$report.withValue({ if !$1 { report.yield($0) } }) {
+                    try await connection.introspector.tableStats(TableRef(name: "t"))
+                }
+            }
+            try await Task.sleep(for: .milliseconds(wait))
+            connection.cancelCurrentQuery()
+            let result = await counting.result
+            report.finish()
+            var numbers: [Int64] = []
+            for await number in passed { numbers.append(number) }
+            guard case .failure = result, let number = numbers.first else { continue }
+            #expect(numbers.count == 1)
+            #expect((1..<total).contains(number))
+            return await connection.close()
+        }
+        Issue.record("no count was stopped on its way")
+        await connection.close()
+    }
 }

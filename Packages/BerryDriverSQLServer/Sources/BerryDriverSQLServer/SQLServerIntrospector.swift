@@ -321,24 +321,43 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         }
     }
 
- /// `sys.dm_db_partition_stats` for an estimated row count (cheap
-    /// no table scan, matches Postgres's own `n_live_tup` estimate
-    /// reasoning), `sys.partitions` reserved-page count × 8KB for size (index
-    /// pages + data, same "table + indexes" scope Postgres's
-    /// `pg_total_relation_size` covers), extended properties for a
-    /// `MS_Description` comment if one was ever set via `sp_addextendedproperty`.
+    /// The rows that `sys.partitions` gives, the pages of the table with its
+    /// indexes, as `pg_total_relation_size` of PostgreSQL has them, and the
+    /// comment that `sp_addextendedproperty` set as `MS_Description`. No row
+    /// is read.
+    ///
+    /// These views show a table to every account that may use it.
+    /// `sys.dm_db_partition_stats` has the same numbers and asks for VIEW
+    /// DATABASE STATE
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-db-partition-stats-transact-sql).
+    /// Compared on SQL Server 2022 and 2025 for a heap, a clustered table with
+    /// long values, an empty, a partitioned and a columnstore table.
+    ///
+    /// Long values belong to the partition and other pages to its heap or
+    /// tree
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-allocation-units-transact-sql).
+    /// What a columnstore index keeps beside its columns is in a view of its
+    /// own since SQL Server 2016, version 13
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-internal-partitions-transact-sql).
+    ///
+    /// The server calls the row count approximate and gives no time for it
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-partitions-transact-sql).
+    /// The time of `STATS_DATE` is that of the statistics for the optimizer,
+    /// which this number does not come from
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/stats-date-transact-sql).
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
-        let schema = ref.database ?? "dbo"
-        let qualifiedLiteral = objectName(schema: schema, name: ref.name)
+        let object = "OBJECT_ID(\(objectName(schema: ref.database ?? "dbo", name: ref.name)))"
+        let columnstore = connection.version >= 13
+            ? "UNION SELECT partition_id, hobt_id FROM sys.internal_partitions WHERE object_id = \(object)" : ""
         let rows = try await queryAll(
             """
             SELECT
-                (SELECT SUM(row_count) FROM sys.dm_db_partition_stats
-                 WHERE object_id = OBJECT_ID(\(qualifiedLiteral)) AND index_id IN (0, 1)),
-                (SELECT SUM(reserved_page_count) * 8192 FROM sys.dm_db_partition_stats
-                 WHERE object_id = OBJECT_ID(\(qualifiedLiteral))),
+                (SELECT SUM(rows) FROM sys.partitions WHERE object_id = \(object) AND index_id IN (0, 1)),
+                (SELECT SUM(au.total_pages) * 8192
+                 FROM (SELECT partition_id, hobt_id FROM sys.partitions WHERE object_id = \(object) \(columnstore)) p
+                 JOIN sys.allocation_units au ON au.container_id = CASE WHEN au.type = 2 THEN p.partition_id ELSE p.hobt_id END),
                 (SELECT CAST(value AS NVARCHAR(MAX)) FROM sys.extended_properties
-                 WHERE major_id = OBJECT_ID(\(qualifiedLiteral)) AND minor_id = 0 AND name = 'MS_Description')
+                 WHERE major_id = \(object) AND minor_id = 0 AND name = 'MS_Description')
             """
         ).requiring(columns: 3)
         guard let row = rows.first else {
@@ -347,7 +366,10 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         let rowCount: Int64? = if case .int(let n) = row[0] { n } else { nil }
         let size: Int64? = if case .int(let n) = row[1] { n } else { nil }
         let comment: String? = if case .text(let c) = row[2] { c } else { nil }
-        return TableStats(estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment)
+        return TableStats(
+            estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment,
+            rowEvidence: Evidence(count: .estimate, source: .statistics(.approximate))
+        )
     }
 
     public func ddl(of object: SchemaObject) async throws -> String {

@@ -116,6 +116,7 @@ struct DynamoDBIntrospectorTests {
         }
         let stats = try await introspector.tableStats(TableRef(name: "Music"))
         #expect(stats.estimatedRowCount == 42)
+        #expect(stats.rowEvidence == Evidence(count: .estimate, source: .statistics(.aboutSixHours)))
         #expect(stats.sizeBytes == 123456)
         #expect(stats.engine == nil)
         #expect(stats.comment == nil)

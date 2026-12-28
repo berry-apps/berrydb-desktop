@@ -182,6 +182,10 @@ struct SQLiteConformanceTests {
         ))
         let stats = try await conn.introspector.tableStats(TableRef(name: "items"))
         #expect(stats.estimatedRowCount == 2)
+        #expect(stats.rowEvidence == Evidence(count: .exact, source: .query, rowsRead: 2))
+        // Counted another way when somebody listens, with the same number.
+        let heard = try await RowCounting.$report.withValue({ _, _ in }) { try await conn.introspector.tableStats(TableRef(name: "items")) }
+        #expect(heard.estimatedRowCount == 2)
         #expect(stats.engine == "SQLite")
         #expect(stats.comment == nil)
         if let size = stats.sizeBytes {
