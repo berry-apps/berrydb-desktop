@@ -378,6 +378,8 @@ struct MySQLDialectTests {
         ("MyISAM", "8.4.3", true, "ANALYZE TABLE"),
         ("MyISAM", "11.8.10-MariaDB", false, nil),
         ("MEMORY", "8.4.3", true, nil),
+        ("InnoDB", "8.0.11-TiDB-v8.5.0", false, "ANALYZE TABLE"),
+        ("InnoDB", "8.0.30-Vitess", false, "ANALYZE TABLE"),
     ] as [(String, String, Bool, String?)])
     func aRowCountSaysHowItIsKnown(engine: String, version: String, isKept: Bool, command: String?) {
         let evidence = MySQLIntrospector.rowEvidence(engine: engine, version: version)
