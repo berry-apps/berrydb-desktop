@@ -90,8 +90,7 @@ extension SchemaCompareText {
     static func unrecorded(in comparison: SchemaComparison, _ source: String, _ target: String) -> [String] {
         var lines = comparison.uncovered.map { part in
             let side = part.side == .source ? source : target
-            let listed = part.schemas.prefix(5).joined(separator: ", ") + (part.schemas.count > 5 ? ", …" : "")
-            return L("“\(side)” does not cover these schemas, so they were left out: \(listed).")
+            return L("“\(side)” does not cover these schemas, so they were left out: \(firstNames(part.schemas)).")
         }
         let count = comparison.unrecordedCount
         if count > 0 {
