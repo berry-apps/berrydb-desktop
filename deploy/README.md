@@ -244,7 +244,7 @@ repository.
 | `BERRYDB_PACKAGE_PATH` | `.` | Root package that is built and whose `Package.resolved` is checked |
 | `BERRYDB_BUILD_DIR` | `.build` in that package | SwiftPM scratch path |
 | `BERRYDB_APP_PRODUCT` | `BerryApp` | The app's executable product |
-| `BERRYDB_FORCE_RESOLVED` | unset | `1` builds with `--force-resolved-versions`, which needs Swift 6.2 or later |
+| `BERRYDB_FORCE_RESOLVED` | unset | `1` resolves and builds with `--force-resolved-versions`, which needs Swift 6.2 or later |
 
 `scripts/build-products.sh <debug|release>` builds the app product and the two
 helpers, and `scripts/make_app.sh` packages them. `deploy/app-store.sh` ignores
