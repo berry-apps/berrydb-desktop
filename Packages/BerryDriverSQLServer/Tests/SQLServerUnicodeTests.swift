@@ -56,9 +56,10 @@ struct SQLServerUnicodeTests {
     }
 
     /// A constant loses a backslash in front of a line break, and the break
+    /// unless it is a carriage return alone
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/sql-server-utilities-statements-backslash).
     @Test(arguments: [
-        "a\\\nb", "a\\\r\nb", "a\\\\\\\nb", "a\\\nb\\\r\nc", "\\\n\\\n", "a\\\n'b", "Ấn\\\nb", "a\\\rb", "a\\",
+        "a\\\nb", "a\\\r\nb", "a\\\\\\\nb", "a\\\nb\\\r\nc", "\\\n\\\n", "a\\\n'b", "Ấn\\\nb", "a\\\rb", "a\\\r\r\nb", "a\\",
     ])
     func backslashBeforeALineBreakIsStored(text: String) async throws {
         let stored = Self.utf16LE(text)

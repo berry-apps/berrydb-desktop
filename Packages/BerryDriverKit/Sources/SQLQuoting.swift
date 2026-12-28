@@ -49,9 +49,10 @@ public enum SQLQuoting {
     /// feed, or of a carriage return and a line feed, together with that
     /// break
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/sql-server-utilities-statements-backslash).
-    /// So one more backslash and line feed go in between, for the server to
-    /// leave out. A carriage return alone and a backslash at the end of the
-    /// text are kept (SQL Server 2022 and 2025).
+    /// In front of a carriage return alone it leaves out the backslash and
+    /// keeps the return (SQL Server 2022 and 2025). So one more backslash and
+    /// line feed go in between, for the server to leave out. A backslash at
+    /// the end of the text is kept.
     public static func transactSQL(_ text: String) -> String {
         let quote = UInt8(ascii: "'")
         let backslash = UInt8(ascii: "\\")
@@ -65,10 +66,9 @@ public enum SQLQuoting {
         for (place, byte) in source.enumerated() {
             bytes.append(byte)
             if byte == quote { bytes.append(quote) }
-            guard byte == backslash else { continue }
-            var next = place + 1
-            if next < source.count, source[next] == carriageReturn { next += 1 }
-            if next < source.count, source[next] == lineFeed { bytes += [backslash, lineFeed] }
+            guard byte == backslash, place + 1 < source.count else { continue }
+            let next = source[place + 1]
+            if next == lineFeed || next == carriageReturn { bytes += [backslash, lineFeed] }
         }
         bytes.append(quote)
         return String(decoding: bytes, as: UTF8.self)
