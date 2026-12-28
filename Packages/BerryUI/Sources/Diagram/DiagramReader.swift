@@ -6,9 +6,9 @@ import Foundation
 /// one read at a time, on a connection that nothing else uses.
 ///
 /// A read that is cancelled or takes too long is given up at once, whether or
-/// not the server stops: the drivers for SQL Server and MySQL do not cancel
-/// the statement of an introspector. The connection is then dropped, so the
-/// next read opens another instead of waiting behind the abandoned statement.
+/// not the server stops: the driver for MySQL does not cancel the statement of
+/// an introspector. The connection is then dropped, so the next read opens
+/// another instead of waiting behind the abandoned statement.
 actor DiagramReader {
     enum Failure: Error, Equatable {
         case tookTooLong(Duration)

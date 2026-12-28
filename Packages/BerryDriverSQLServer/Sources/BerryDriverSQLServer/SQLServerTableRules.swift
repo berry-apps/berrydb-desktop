@@ -84,7 +84,7 @@ extension SQLServerIntrospector: TableRulesReading {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql).
     public func indexProperties(of table: TableRef) async throws -> [String: [String]]? {
         let object = "OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))"
-        let rows = try await connection.queryAll(
+        let rows = try await connection.readCatalog(
             """
             SELECT i.name, CASE WHEN i.data_space_id <> t.data_space_id THEN 'ON ' + d.name END,
                    CASE WHEN s.no_recompute = 1 THEN 'STATISTICS_NORECOMPUTE = ON' END,
@@ -109,7 +109,7 @@ extension SQLServerIntrospector: TableRulesReading {
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/extended-properties-catalog-views-sys-extended-properties).
     public func foreignKeyProperties(of table: TableRef) async throws -> [String: [String]]? {
         let object = "OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))"
-        let rows = try await connection.queryAll(
+        let rows = try await connection.readCatalog(
             """
             SELECT k.name, p.name FROM sys.foreign_keys k
             JOIN sys.extended_properties p ON p.class = 1 AND p.major_id = k.object_id AND p.minor_id = 0
@@ -132,7 +132,7 @@ extension SQLServerIntrospector: TableRulesReading {
         var ids: [Int64] = []
         for start in stride(from: 0, to: names.count, by: 1_000) {
             let some = names[start..<min(start + 1_000, names.count)].joined(separator: ", ")
-            ids += try await connection.queryAll("SELECT id FROM (VALUES \(some)) v(id) WHERE id IS NOT NULL", in: database)
+            ids += try await connection.readCatalog("SELECT id FROM (VALUES \(some)) v(id) WHERE id IS NOT NULL", in: database)
                 .compactMap { $0.integer(0) }
         }
         guard !ids.isEmpty else { return nil }
@@ -203,7 +203,7 @@ extension SQLServerIntrospector: TableCheckReading {
         let checks = rules.constraints.filter { $0.kind == .check }
         guard !checks.isEmpty else { return [] }
         let object = "OBJECT_ID(\(objectName(schema: table.database ?? "dbo", name: table.name)))"
-        let rows = try await connection.queryAll(
+        let rows = try await connection.readCatalog(
             "SELECT name FROM sys.check_constraints WHERE parent_object_id = \(object) AND is_not_for_replication = 1", in: database
         )
         let notReplicated = Set(rows.compactMap { $0.text(0) })

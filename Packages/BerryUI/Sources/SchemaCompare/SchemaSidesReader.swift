@@ -37,9 +37,9 @@ struct SchemaSidesReader: Sendable {
     let manager: ConnectionManager
 
     /// Returns as soon as one side fails or the task is cancelled, whether or
-    /// not a server stops its statement: the drivers for SQL Server and MySQL
-    /// do not cancel the statement of an introspector. The connections are
-    /// then closed in the background.
+    /// not a server stops its statement: the driver for MySQL does not
+    /// cancel the statement of an introspector. The connections are then closed
+    /// in the background.
     func read(source: Side, target: Side, report: @escaping Report) async throws -> (source: SchemaSnapshot, target: SchemaSnapshot) {
         let answers = try await read([.source: source, .target: target], report: report)
         guard let one = answers[.source], let other = answers[.target] else { throw CancellationError() }

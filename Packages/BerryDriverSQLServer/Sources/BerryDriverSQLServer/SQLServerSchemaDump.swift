@@ -517,7 +517,7 @@ extension SQLServerIntrospector: SchemaDumping {
     /// `objectName`, so that a name with a dot finds its object.
     func table(_ ref: TableRef) async throws -> (catalog: SQLServerCatalog, object: SQLServerCatalog.Object) {
         let name = objectName(schema: ref.database ?? "dbo", name: ref.name)
-        guard let id = try await connection.queryAll("SELECT OBJECT_ID(\(name))", in: database).first?.integer(0) else {
+        guard let id = try await connection.readCatalog("SELECT OBJECT_ID(\(name))", in: database).first?.integer(0) else {
             throw DriverError.queryFailed(message: "Cannot fetch definition for \(ref.name)", code: nil)
         }
         let catalog = try await SQLServerCatalogReader(connection: connection, database: database, objects: [id]).table()
@@ -535,7 +535,7 @@ extension SQLServerIntrospector: SchemaDumping {
     public func positions(of dump: SchemaDump, emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry] {
         let dialect = SQLServerDialect()
         var entries: [SchemaDump.Entry] = []
-        let identities = try await connection.queryAll(
+        let identities = try await connection.readCatalog(
             """
             SELECT v.schema_name, v.name, CONVERT(varchar(40), ISNULL(v.last, v.now)), CONVERT(varchar(40), ISNULL(v.last + v.step, v.now))
             FROM (
@@ -565,10 +565,10 @@ extension SQLServerIntrospector: SchemaDumping {
         // Before SQL Server 2017 nothing says whether the current value was
         // handed out, so one number may be skipped there, but none comes
         // twice.
-        let unused = try await connection.queryAll(
+        let unused = try await connection.readCatalog(
             "SELECT CASE WHEN COL_LENGTH('sys.sequences', 'last_used_value') IS NULL THEN 0 ELSE 1 END", in: database
         ).first?.integer(0) == 1 ? "q.last_used_value IS NULL" : "1 = 0"
-        let sequences = try await connection.queryAll(
+        let sequences = try await connection.readCatalog(
             """
             SELECT SCHEMA_NAME(q.schema_id), q.name,
                    CONVERT(varchar(40), CASE
