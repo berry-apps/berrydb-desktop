@@ -596,12 +596,9 @@ let package = Package(
                 ]),
             ]
         ),
-        // BerryAppShell has no other consumer to exercise its launch-time
-        // scheduling logic (UpdaterAutoStart) against — Sparkle itself can't
-        // be driven in a test, but the decision of *when* to call
-        // `startIfNeeded()` can via an injected scheduler + a recording
-        // UpdaterControlling double. It lives beside the shell rather than in a
-        // Packages/*/Tests directory.
+        // The app shell's tests. Sparkle itself can't be driven in a test, but
+        // the decision of *when* to call `startIfNeeded()` can, via an injected
+        // scheduler and a recording UpdaterControlling double (UpdaterAutoStart).
         .testTarget(
             name: "BerryAppTests",
             dependencies: ["TestBrokenPipeGuard", "BerryAppShell", "BerryDriverBootstrap", "BerryUI", "BerryCore"],
