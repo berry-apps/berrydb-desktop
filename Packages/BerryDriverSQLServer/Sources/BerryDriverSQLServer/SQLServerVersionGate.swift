@@ -63,7 +63,7 @@ enum SQLServerVersionGate {
 
         let versionText = productVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let parts = versionText.split(separator: ".", omittingEmptySubsequences: false)
-        guard let majorPart = parts.first, isDigits(majorPart), let major = Int(majorPart) else {
+        guard let major = majorVersion(of: productVersion) else {
             return .undetermined("ProductVersion is \(describe(productVersion))")
         }
         guard major < minimumMajorVersion else { return .supported }
@@ -74,6 +74,20 @@ enum SQLServerVersionGate {
         return .unsupported(
             "The server runs SQL Server \(found). BerryDB requires SQL Server 2012 (version 11.0) or later. "
                 + "Upgrade the server, or connect to one that runs SQL Server 2012 or later.")
+    }
+
+    /// The major version, or `Int64.max` on Azure, which has every feature
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql).
+    /// 0 when it cannot be read.
+    static func featureVersion(productVersion: String?, engineEdition: String?) -> Int64 {
+        let edition = Int(engineEdition?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
+        return [5, 8].contains(edition) ? .max : Int64(majorVersion(of: productVersion) ?? 0)
+    }
+
+    /// The number before the first dot. Nil when it cannot be read.
+    private static func majorVersion(of productVersion: String?) -> Int? {
+        let text = productVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", major = text.prefix { $0 != "." }
+        return isDigits(major) ? Int(major) : nil
     }
 
     /// Release names of the versions this gate refuses, from Microsoft's

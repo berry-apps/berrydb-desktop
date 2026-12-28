@@ -197,25 +197,9 @@ struct SQLServerCatalogReader: Sendable {
     let connection: SQLServerConnection
     let database: String?
     /// Only what belongs to these objects; nil reads the whole database.
-    let objects: [Int64]?
+    var objects: [Int64]?
     private let dialect = SQLServerDialect()
-    /// The major version, or `Int64.max` on Azure, which has every feature
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql).
-    private let version: Int64
-
-    init(connection: SQLServerConnection, database: String?, objects: [Int64]? = nil) async throws {
-        self.connection = connection
-        self.database = database
-        self.objects = objects
-        let row = try await connection.queryAll(
-            """
-            SELECT CONVERT(int, SERVERPROPERTY('EngineEdition')),
-                   CONVERT(int, PARSENAME(CONVERT(varchar(50), SERVERPROPERTY('ProductVersion')), 4))
-            """,
-            in: database
-        ).first
-        version = [5, 8].contains(row?.integer(0) ?? 0) ? .max : row?.integer(1) ?? 0
-    }
+    private var version: Int64 { connection.version }
 
     private func queryAll(_ sql: String) async throws -> [[BerryValue]] {
         try await connection.queryAll(sql, in: database)

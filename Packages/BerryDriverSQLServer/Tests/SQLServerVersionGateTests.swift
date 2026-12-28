@@ -77,4 +77,13 @@ struct SQLServerVersionGateTests {
         #expect(refusal(" 10.50.6000.34 \n", edition: " 3 ") != nil)
         #expect(decide("11.0.2100.60 ", edition: "3\n") == .supported)
     }
+
+    /// Azure has version 12 and the features of the newest server.
+    @Test(arguments: [
+        ("16.0.4135.4", "3", 16), (" 12.0.2000.8 ", "2", 12), ("12.0.2000.8", "5", .max), ("12.0.2000.8", "8", .max),
+        ("x.1", "3", 0), (nil, nil, 0),
+    ] as [(String?, String?, Int64)])
+    func theVersionSaysWhatTheServerCanDo(version: String?, edition: String?, expected: Int64) {
+        #expect(SQLServerVersionGate.featureVersion(productVersion: version, engineEdition: edition) == expected)
+    }
 }

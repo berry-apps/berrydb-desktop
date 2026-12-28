@@ -100,6 +100,9 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
     private nonisolated let sessionBox = SQLServerSessionBox()
+    /// What the server can do, read once at the start:
+    /// `SQLServerVersionGate.featureVersion`.
+    nonisolated let version: Int64
     private let config: ConnectionConfig
     private var isClosed = false
 
@@ -173,7 +176,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         // selected, frees the handle here. The error is built from the
         // handle's messages before `dbclose` runs.
         do {
-            try Self.checkServerVersion(dbproc)
+            version = try Self.checkServerVersion(dbproc)
             try Self.turnOn(sessionSettings, dbproc)
             if let database = config.database, !database.isEmpty {
                 try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
@@ -1244,7 +1247,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// that fails without breaking the connection, or values the gate cannot
     /// read, are logged and the connection goes ahead: refusing on them
     /// would lock out servers that may work.
-    private static func checkServerVersion(_ dbproc: OpaquePointer) throws {
+    /// - Returns: `SQLServerVersionGate.featureVersion`.
+    private static func checkServerVersion(_ dbproc: OpaquePointer) throws -> Int64 {
         let row: [BerryValue]
         do {
             row = try queryAll(dbproc, SQLServerVersionGate.probeSQL).first ?? []
@@ -1252,18 +1256,19 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             throw unread
         } catch {
             log.notice("SQL Server version probe failed: \(error.localizedDescription, privacy: .public)")
-            return
+            return 0
         }
         let version = row.first?.displayString
         let edition = row.dropFirst().first?.displayString
         switch SQLServerVersionGate.decide(productVersion: version, engineEdition: edition) {
         case .supported:
-            return
+            break
         case .unsupported(let message):
             throw DriverError.connectionFailed(message)
         case .undetermined(let reason):
             log.notice("SQL Server version not checked: \(reason, privacy: .public)")
         }
+        return SQLServerVersionGate.featureVersion(productVersion: version, engineEdition: edition)
     }
 
     private static let log = Logger(subsystem: "dev.berrydb", category: "sqlserver")
