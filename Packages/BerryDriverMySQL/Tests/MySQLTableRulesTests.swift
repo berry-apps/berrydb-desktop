@@ -301,6 +301,40 @@ struct MySQLTableRulesTests {
         await owner.close()
     }
 
+    /// A MERGE table cannot be opened once a table that it is made of has
+    /// other columns. From version 8.0 on MySQL is asked only of MyISAM, which
+    /// needs damaged files.
+    @Test(arguments: TestServer.mysqlFamily.filter { $0.label.contains("MARIADB") })
+    func aTableThatCannotBeOpenedHasNoNumbers(server: TestServer) async throws {
+        let connection = try await MySQLDriverConnection(config: ConnectionConfig(
+            driver: .mysql, name: "unopened", host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        ))
+        func exec(_ statements: [String]) async throws {
+            for sql in statements { for try await _ in connection.execute(sql) {} }
+        }
+        let drop = "DROP DATABASE IF EXISTS \(Self.database)"
+        do {
+            try await exec([
+                drop, "CREATE DATABASE \(Self.database)", "USE \(Self.database)", "CREATE TABLE part (id int) ENGINE = MyISAM",
+                "CREATE TABLE whole (id int) ENGINE = MERGE UNION = (part) COMMENT = 'stock'",
+            ])
+            let opened = try await connection.introspector.tableStats(ref("whole"))
+            #expect(opened.estimatedRowCount == 0 && opened.comment == "stock")
+            try await exec(["ALTER TABLE part ADD extra int"])
+            let found = try await connection.introspector.tableStats(ref("whole"))
+            #expect(found.estimatedRowCount == nil && found.sizeBytes == nil && found.comment == nil)
+            guard case .failed(let words)? = found.rowEvidence.reason else { throw ConformanceFailure("\(found.rowEvidence)") }
+            #expect(!words.isEmpty && words != "stock")
+        } catch {
+            try? await exec([drop])
+            await connection.close()
+            throw error
+        }
+        try await exec([drop])
+        await connection.close()
+    }
+
     @Test(arguments: TestServer.mysqlFamily)
     func aDefaultIsReadAsSQL(server: TestServer) async throws {
         let connection = try await MySQLDriverConnection(config: ConnectionConfig(
