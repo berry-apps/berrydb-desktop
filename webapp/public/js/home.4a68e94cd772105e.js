@@ -33,9 +33,14 @@ function toggleExplode() {
 
 const HERO_SHOTS = [
   {
-    src: '/public/images/app-workspace.png',
-    winTitle: 'BerryDB — PostgreSQL · Diagram, Editor & Assistant',
-    cap: 'Schema diagram and SQL editor in split panes, with the BerryDB Assistant beside them'
+    src: '/public/images/workspace-history.png',
+    winTitle: 'BerryDB — PostgreSQL · Schema History, Dependencies & Editor',
+    cap: 'Schema history and table dependencies in split panes, above the SQL editor and its result'
+  },
+  {
+    src: '/public/images/schema-diagram.png',
+    winTitle: 'BerryDB — PostgreSQL · Schema Diagram',
+    cap: 'A schema of 141 tables as a diagram, with keys, references and an overview map'
   },
   {
     src: '/public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png',
@@ -63,15 +68,16 @@ function selectHeroShot(idx) {
 
 const TOUR_DATA = [
   {
-    src: '/public/images/app-workspace.png',
+    src: '/public/images/workspace-history.png',
     tag: 'Split Panes',
-    title: 'Diagram, SQL Editor & Assistant',
-    summary: 'Connections on the left, a schema diagram above the SQL editor, and the assistant on the right, whose auto-run queries use a separate read-only connection.',
+    title: 'Schema History, Dependencies & SQL Editor',
+    summary: 'The objects of the schema on the left, its recorded changes beside the dependencies of a table, and the SQL editor with its result below.',
     pins: [
-      { x: '8%', y: '20%', title: 'Connections & Objects', desc: 'Saved connections in groups; the Objects tab lists the tables, views and functions of the open one.' },
-      { x: '40%', y: '36%', title: 'Schema Diagram', desc: 'Tables with their keys and references. Selecting a table highlights the ones it is linked to.' },
-      { x: '40%', y: '88%', title: 'SQL Editor', desc: 'Native AppKit editor with ⌘↩ run, ⌘E EXPLAIN, formatting, and 1,000-row cap.' },
-      { x: '83%', y: '44%', title: 'BerryDB Assistant', desc: 'Switch between macOS Apple Intelligence on-device or Cloud AI SQL reasoning.' }
+      { x: '6%', y: '26%', title: 'Objects', desc: 'The tables, views and functions of the open database, with a filter.' },
+      { x: '21%', y: '24%', title: 'Time Machine', desc: 'Each change of the schema that BerryDB found, with the tables, columns and foreign keys it touched.' },
+      { x: '62%', y: '34%', title: 'Graph Explorer', desc: 'What a table depends on, what depends on it, and its constraints.' },
+      { x: '31%', y: '62%', title: 'SQL Editor', desc: 'Native AppKit editor with ⌘↩ run, ⌘E EXPLAIN, formatting, and 1,000-row cap.' },
+      { x: '44%', y: '78%', title: 'Results', desc: 'The rows of the statement, with export and charts in the same bar.' }
     ]
   },
   {
@@ -439,7 +445,8 @@ function filterEngineCat(cat, btn) {
 }
 
 const GALLERY_ITEMS = [
-  { cat: 'studio', src: '/public/images/app-workspace.png', tag: 'Workspace', title: 'Diagram, Editor & Assistant', desc: 'Schema diagram and SQL editor in split panes, with the assistant beside them.' },
+  { cat: 'studio', src: '/public/images/workspace-history.png', tag: 'Workspace', title: 'History, Dependencies & Editor', desc: 'Schema history and table dependencies in split panes, above the SQL editor and its result.' },
+  { cat: 'studio', src: '/public/images/schema-diagram.png', tag: 'Diagram', title: 'Schema Diagram', desc: 'Tables with their keys and references, with search, export and print.' },
   { cat: 'studio', src: '/public/images/Screenshot-FDADEF7C-75A2-479E-832F-386FA3974B33.png', tag: 'DataGrid', title: 'Streaming Grid & Inline Edit', desc: 'Virtualized NSTableView with staged transactional edits and WHERE bar.' },
   { cat: 'ai', src: '/public/images/Screenshot-9E1F8A3F-0E70-4F56-90AD-E3B6CC9DA071.png', tag: 'On-Device AI', title: 'Apple Intelligence SQL Copilot', desc: 'Free local SQL generation with zero cloud egress and isolated RO connection.' },
   { cat: 'ai', src: '/public/images/Screenshot-MCP-Agents.png', tag: 'MCP Settings', title: 'AI Agents & Live Reads Guard', desc: 'Per-connection RO policy, timed expiry windows, and keyed activity logs.' },

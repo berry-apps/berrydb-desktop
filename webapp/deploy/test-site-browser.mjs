@@ -140,8 +140,12 @@ async function home(page, expect) {
   await page.press('Escape', 'Escape');
   expect('Escape closes the picture', !await page.evaluate(visible('#lightboxModal')));
 
-  await page.evaluate(click('.hero-tab[data-arg="1"]'));
-  expect('a workspace tab changes the picture', await page.evaluate(`document.getElementById('heroShotImg').src.includes('FDADEF7C')`));
+  // Each tab against the others, so a new screenshot needs no change here.
+  const shots = await page.evaluate(`[...document.querySelectorAll('.hero-tab')].map((tab) => {
+    tab.click();
+    return document.getElementById('heroShotImg').src;
+  })`);
+  expect('each workspace tab has its own picture', shots.length > 1 && new Set(shots).size === shots.length);
   await page.evaluate(click('.tour-tab[data-arg="0"]'));
   await page.evaluate(click('#tItem-2'));
   expect('a tour item marks its pin', await page.evaluate(`document.getElementById('tPin-2').classList.contains('is-active')`));
