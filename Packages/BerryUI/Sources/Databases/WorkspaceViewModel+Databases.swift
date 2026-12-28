@@ -31,7 +31,7 @@ extension WorkspaceViewModel {
     /// the window of another database: read there, the stored schema would be
     /// that of other tables, and written there, it would record a change of
     /// every table.
-    var schemaProfileID: UUID? { databaseWorkspaceTarget == nil ? activeProfileID : nil }
+    public var schemaProfileID: UUID? { databaseWorkspaceTarget == nil ? activeProfileID : nil }
 
     /// Only a saved connection opens another window without asking for the
     /// server and the password again.

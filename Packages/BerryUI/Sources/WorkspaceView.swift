@@ -154,6 +154,7 @@ public struct WorkspaceView: View {
             aiController.useFix = { viewModel.use($0) }
             aiController.openScreenItem = { viewModel.go(to: $0, from: $1) }
             viewModel.assistant = aiController
+            viewModel.license = license
             viewModel.showAssistant = { showAIPanel = true }
             viewModel.showDetachedTabs(with: openWindow)
             aiController.onRefreshSchema = { viewModel.refreshSchema(harvestReason: .ownDDL) }
@@ -760,6 +761,7 @@ public struct WorkspaceView: View {
         // the compiler works out in one expression.
         let newItemQuery: (() -> Void)? = viewModel.hasItemAPI ? { viewModel.newDynamoDBQueryTab() } : nil
         let showStatements: (() -> Void)? = viewModel.statementListSupported ? { viewModel.openTool(.statements) } : nil
+        let enabledScreens = Set(WorkspaceScreens.all.filter { $0.isEnabled(viewModel) }.map(\.id))
         let openDatabaseList: (() -> Void)? = viewModel.hasDatabaseList ? { showDatabaseList() } : nil
         let askAboutScreen: (() -> Void)? = viewModel.hasAskableTab ? { viewModel.askAboutScreen() } : nil
         let importLegacyData: (() -> Void)? = LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
@@ -846,7 +848,8 @@ public struct WorkspaceView: View {
             showGraphExplorer: { viewModel.openTool(.graphExplorer) },
             showTimeline: { viewModel.openTool(.timeline) },
             compareSchemas: { viewModel.openTool(.compareSchemas) },
-            schemaBaseline: { viewModel.openTool(.schemaBaseline) },
+            enabledScreens: enabledScreens,
+            openScreen: { viewModel.openScreen($0) },
             unlockIntelligence: { showLicense = true },
             newTable: { viewModel.openTool(.newTable) },
             importCSV: { viewModel.openTool(.importCSV) },
@@ -2464,9 +2467,7 @@ public struct WorkspaceView: View {
         .contentShape(Rectangle())
         .onTapGesture { viewModel.focusTab(tab.id, inGroup: group.id) }
         .contextMenu {
-            // A tab can live in its own window; tools stay in the main
-            // window (singleton chrome).
-            if case .tool = tab {} else {
+            if !tab.staysInMainWindow {
                 Button(L("Move to New Window")) {
                     let window = viewModel.detachTab(tab.id)
                     openWindow(id: "detached-tab", value: viewModel.detachedTarget(window))
@@ -2541,6 +2542,11 @@ public struct WorkspaceView: View {
             )
         case .tool(let kind):
             toolTabView(kind, groupID: groupID)
+        case .screen(let id):
+            if let screen = WorkspaceScreens.screen(id) {
+                screen.content(viewModel, license) { viewModel.closeTab(id: WorkspaceTab.screen(id).id, inGroup: groupID) }
+                    .id(id)
+            }
         case .alterTable(let draft):
             AlterTableTabView(viewModel: viewModel, draft: draft, onClose: {
                 viewModel.closeTab(id: WorkspaceTab.alterTable(draft).id, inGroup: groupID)
@@ -2751,10 +2757,6 @@ public struct WorkspaceView: View {
             if let model = viewModel.schemaCompare {
                 SchemaCompareView(model: model, onClose: close)
             }
-        case .schemaBaseline:
-            if let model = viewModel.schemaBaselineScreen {
-                SchemaBaselineView(model: model, onClose: close)
-            }
         case .timeline:
             TimeMachineView(
                 schema: schemaPanel,
@@ -2770,7 +2772,7 @@ public struct WorkspaceView: View {
                 onShow: { viewModel.toolScreens.history = $0 },
                 target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
                 drifts: viewModel.schemaDrifts, unchecked: viewModel.pinnedSchema?.check?.unchecked,
-                openBaseline: { viewModel.openTool(.schemaBaseline) },
+                openBaseline: { viewModel.openScreen(WorkspaceScreen.schemaBaselineID) },
                 onClose: close
             )
             .task { await viewModel.reloadSchemaStatus() }
@@ -2781,9 +2783,9 @@ public struct WorkspaceView: View {
     @ViewBuilder private var baselineBadge: some View {
         if viewModel.session != nil {
             if viewModel.isBaselineUnreadable {
-                SchemaBaselineBadge(check: nil) { viewModel.openTool(.schemaBaseline) }
+                SchemaBaselineBadge(check: nil) { viewModel.openScreen(WorkspaceScreen.schemaBaselineID) }
             } else if let check = viewModel.pinnedSchema?.check, SchemaBaselineBadge.isShown(check) {
-                SchemaBaselineBadge(check: check) { viewModel.openTool(.schemaBaseline) }
+                SchemaBaselineBadge(check: check) { viewModel.openScreen(WorkspaceScreen.schemaBaselineID) }
             }
         }
     }

@@ -310,6 +310,7 @@ struct WindowFitTests {
             vm.openChart(of: try #require(charted.results.first), in: charted)
             // SQLite has no sessions and no users.
             for kind in WorkspaceToolKind.allCases where kind != .processes && kind != .users { vm.openTool(kind) }
+            vm.openScreen("schemaBaseline")
             for tab in vm.tabs {
                 switch tab {
                 case .table: names[tab.id] = "table"
@@ -319,6 +320,7 @@ struct WindowFitTests {
                 case .object(let state): names[tab.id] = "object-\(state.section.rawValue)"
                 case .chart: names[tab.id] = "chart"
                 case .tool(let kind): names[tab.id] = "tool-\(kind.rawValue)"
+                case .screen(let id): names[tab.id] = "tool-\(id)"
                 default: break
                 }
             }

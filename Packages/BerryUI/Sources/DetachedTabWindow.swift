@@ -138,6 +138,10 @@ public struct DetachedTabWindow: View {
                 L("This tab can't be detached"),
                 systemImage: "rectangle.on.rectangle.slash"
             )
+        case .screen(let id):
+            if let screen = WorkspaceScreens.screen(id), let license = viewModel.license {
+                screen.content(viewModel, license) { viewModel.closeDetachedTab(tab.id) }
+            }
         case .collection(let state):
             CollectionTabView(
                 state: state,
@@ -213,6 +217,14 @@ final class DetachedWindows {
     }
 
     func window(of tabID: String) -> NSWindow? { windows[tabID]?.window }
+
+    /// The tab whose window has the keyboard, or a sheet or popover of it.
+    var keyTabID: String? {
+        func hasKeyboard(_ window: NSWindow) -> Bool {
+            window.isKeyWindow || (window.sheets + (window.childWindows ?? [])).contains { hasKeyboard($0) }
+        }
+        return windows.first { _, entry in entry.window.map { hasKeyboard($0) } ?? false }?.key
+    }
 }
 
 /// Names the connection of a window that has no sidebar, once the connection

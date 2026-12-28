@@ -7,6 +7,7 @@ import BerryDataSourceKit
 import BerryDriverKit
 import BerryGraph
 import BerryKeyValueKit
+import BerryLicense
 import BerryStore
 import BerryTunnel
 import CryptoKit
@@ -38,8 +39,6 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
     case timeline
     /// The schemas of two connections side by side.
     case compareSchemas
-    /// The schema the open connection should have, and what differs from it.
-    case schemaBaseline
  /// User & permission management — a tab,
     /// not a modal, same reasoning as `.insights`.
     case users
@@ -58,7 +57,6 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .graphExplorer: "point.3.connected.trianglepath.dotted"
         case .timeline: "clock.arrow.2.circlepath"
         case .compareSchemas: "square.split.2x1"
-        case .schemaBaseline: "pin"
         case .users: "person.2"
         }
     }
@@ -77,7 +75,6 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .graphExplorer: L("Graph Explorer")
         case .timeline: L("Time Machine")
         case .compareSchemas: L("Compare Schemas")
-        case .schemaBaseline: L("Schema Baseline")
         case .users: L("Users")
         }
     }
@@ -106,6 +103,8 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
     case table(TableTabState)
     case editor(EditorDocument)
     case tool(WorkspaceToolKind)
+    /// One of `WorkspaceScreens`, by its id.
+    case screen(String)
     /// ALTER designer for an existing table, a tab and not a modal, with what
     /// was edited in it.
     case alterTable(TableDesignDraft)
@@ -135,6 +134,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .table(let state): Self.tableID(of: state.object)
         case .editor(let document): "editor:\(document.id.uuidString)"
         case .tool(let kind): "tool:\(kind.rawValue)"
+        case .screen(let screen): "tool:\(screen)"
         case .alterTable(let draft):
             draft.windowID ?? (draft.createsTable ? "newTable:\(draft.original.id)" : Self.alterID(of: draft.original))
         case .collection(let state): "collection:\(state.ref.id)"
@@ -188,6 +188,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
             }
         case .editor(let document): document.title
         case .tool(let kind): kind.title
+        case .screen(let screen): WorkspaceScreens.screen(screen)?.title ?? screen
         case .alterTable(let draft) where draft.createsTable: L("New Table")
         case .alterTable(let draft):
             if let db = draft.original.database, !db.isEmpty, db != "public" && db != "dbo" {
@@ -218,6 +219,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .table: "tablecells"
         case .editor: "curlybraces.square"
         case .tool(let kind): kind.systemImage
+        case .screen(let screen): WorkspaceScreens.screen(screen)?.systemImage ?? "macwindow"
         case .alterTable: "tablecells.badge.ellipsis"
         case .collection(let state): state.kind == .vector ? "point.3.filled.connected.trianglepath.dotted" : "tray.full"
         case .mongoShell: "curlybraces.square"
@@ -228,6 +230,15 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .diagram: DiagramText.systemImage
         case .object: ObjectText.systemImage
         case .chart: "chart.bar"
+        }
+    }
+
+    /// Whether the tab cannot have a window of its own.
+    var staysInMainWindow: Bool {
+        switch self {
+        case .tool: true
+        case .screen(let screen): WorkspaceScreens.screen(screen)?.staysInMainWindow == true
+        default: false
         }
     }
 }
@@ -522,7 +533,7 @@ public final class WorkspaceViewModel {
     private var editorCounter = 0
     private var mermaidDiagramCounter = 0
 
-    private(set) var store: BerryStore?
+    public private(set) var store: BerryStore?
     private var snapshotSink: (any SchemaSnapshotSink)?
 
     // MARK: Schema graph
@@ -958,7 +969,7 @@ public final class WorkspaceViewModel {
             case .object(let state): state.close()
             case .tool(.importCSV): csvImport?.stop()
             // A chart draws from rows it holds, without the connection.
-            case .tool, .alterTable, .mermaidDiagram, .chart: break
+            case .tool, .screen, .alterTable, .mermaidDiagram, .chart: break
             }
         }
     }
@@ -2440,7 +2451,17 @@ public final class WorkspaceViewModel {
     /// fails — drives a one-off alert. Separate from `errorMessage` (a whole
     /// detail-pane replacement for connection failures, not a transient
     /// action result).
-    public var quickActionError: String?
+    public var quickActionError: String? {
+        didSet { quickActionErrorOrigin = openingTabID }
+    }
+    /// The tab in a window of its own in which the failed action was asked for.
+    private var quickActionErrorOrigin: String?
+    /// The tab whose window shows `quickActionError`, or nil for the main one,
+    /// which can be behind the window of that tab or closed.
+    var quickActionErrorPlace: String? {
+        if let quickActionErrorOrigin, detachedTabIDs.contains(quickActionErrorOrigin) { return quickActionErrorOrigin }
+        return isClosed ? sshPlace : nil
+    }
 
     public struct LargeFileWarning: Equatable, Sendable {
         public let url: URL
@@ -2620,6 +2641,9 @@ public final class WorkspaceViewModel {
     /// the panel of that and a tab's own window.
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored weak var assistant: AIPanelController?
+    /// The license of that window. A tab in a window of its own needs it also
+    /// when that one is closed.
+    @ObservationIgnored var license: LicenseManager?
     /// The last statement the assistant put into a tab.
     @ObservationIgnored var proposal: AssistantProposal?
     @ObservationIgnored var showAssistant: (() -> Void)?
@@ -3383,8 +3407,13 @@ public final class WorkspaceViewModel {
     }
 
     /// Opens the table or view that a finding, the graph or an answer of the
-    /// assistant names, or says why it cannot.
-    func reveal(_ key: SchemaObjectKey) {
+    /// assistant names, or says why it cannot. Asked for in a tab with a window
+    /// of its own, both happen there, since the main window can be closed.
+    public func reveal(_ key: SchemaObjectKey) {
+        open(from: detachedWindows.keyTabID ?? "") { show(key) }
+    }
+
+    private func show(_ key: SchemaObjectKey) {
         let named = objects.filter { $0.name == key.name && isOfProfileDatabase($0) }
         if let object = named.first(where: { $0.database == key.database }) {
             select(object)
@@ -4652,6 +4681,10 @@ public final class WorkspaceViewModel {
     /// The baseline of the open connection, while its tab is open.
     private(set) var schemaBaselineScreen: SchemaBaselineModel?
 
+    func openSchemaBaseline() {
+        schemaBaselineScreen = makeSchemaBaselineScreen()
+    }
+
     private func closeSchemaBaseline() {
         schemaBaselineScreen?.close()
         schemaBaselineScreen = nil
@@ -5057,8 +5090,7 @@ public final class WorkspaceViewModel {
         }
         guard let openingTabID else { return false }
         let isInMainWindow = groups.contains { $0.tabIDs.contains(id) }
-        // A tool stays with the main window.
-        if case .tool? = tab(for: id) {
+        if tab(for: id)?.staysInMainWindow == true {
             window?.makeKeyAndOrderFront(nil)
             return false
         }
@@ -5168,12 +5200,23 @@ public final class WorkspaceViewModel {
             if kind == .importCSV { csvImport = makeCSVImport() }
             if kind == .processes { processes = makeProcessList() }
             if kind == .compareSchemas { schemaCompare = makeSchemaCompare() }
-            if kind == .schemaBaseline { schemaBaselineScreen = makeSchemaBaselineScreen() }
             if kind == .statements { statements = session.map(makeStatementList) }
             tabs.append(.tool(kind))
         }
         // In a pane as well, it would be two views with a selection each.
         if detachedTabIDs.contains(tabID) { showDetachedTab?(tabID) } else { activeTabID = tabID }
+    }
+
+    /// Opens one of `WorkspaceScreens`, or shows its tab when that is open.
+    /// Nothing happens when no screen has that id.
+    public func openScreen(_ id: String) {
+        guard let screen = WorkspaceScreens.screen(id) else { return }
+        let opened = WorkspaceTab.screen(id)
+        if tab(for: opened.id) == nil {
+            screen.onOpen(self)
+            tabs.append(opened)
+        }
+        activeTabID = opened.id
     }
 
     private func makeCSVImport() -> ImportCSVModel {
@@ -5376,7 +5419,7 @@ public final class WorkspaceViewModel {
             closeProcessList()
         case .tool(.compareSchemas):
             closeSchemaCompare()
-        case .tool(.schemaBaseline):
+        case .screen(WorkspaceScreen.schemaBaselineID):
             closeSchemaBaseline()
         case .tool(.statements):
             closeStatementList()
@@ -5393,7 +5436,7 @@ public final class WorkspaceViewModel {
             forgetUnlessHeld(draft)
         case .tool(let kind):
             toolScreens.forget(kind)
-        case .mermaidDiagram:
+        case .screen, .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
             state.cancel()
@@ -5709,7 +5752,7 @@ public final class WorkspaceViewModel {
         case .mongoShell(let state): state.initialText = state.text
         case .qdrantQuery(let state): state.markSaved()
         case .elasticsearchQuery(let state): state.initialText = state.rawJSON
-        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection, .dynamoDBQuery: break
+        case .table, .tool, .screen, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection, .dynamoDBQuery: break
         }
     }
 
@@ -6343,7 +6386,7 @@ public final class WorkspaceViewModel {
             linked = (state.rawJSON, state.title, state.savedQueryID)
         case .elasticsearchQuery(let state):
             linked = (state.rawJSON, state.title, state.savedQueryID)
-        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection, .dynamoDBQuery:
+        case .table, .tool, .screen, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection, .dynamoDBQuery:
             return nil
         }
         guard let linkedID = linked.savedQueryID,

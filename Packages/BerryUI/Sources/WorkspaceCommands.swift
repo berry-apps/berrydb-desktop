@@ -98,7 +98,9 @@ public struct WorkspaceMenuActions {
  /// Time Machine Timeline.
     public var showTimeline: () -> Void
     public var compareSchemas: () -> Void
-    public var schemaBaseline: () -> Void
+    /// The ids of those of `WorkspaceScreens` that can be opened now.
+    public var enabledScreens: Set<String>
+    public var openScreen: (String) -> Void
     public var unlockIntelligence: () -> Void
     public var newTable: () -> Void
     public var importCSV: () -> Void
@@ -146,6 +148,11 @@ public struct WorkspaceMenuActions {
     /// there is nothing to import from, outside the sandbox.
     public var importLegacyData: (() -> Void)?
 
+    /// Whether the menu and the palette offer `screen` now.
+    func offers(_ screen: WorkspaceScreen) -> Bool {
+        enabledScreens.contains(screen.id) && (screen.menu != .intelligence || hasIntelligence)
+    }
+
     public init(
         hasSession: Bool,
         canOpenQueryTab: Bool,
@@ -176,7 +183,8 @@ public struct WorkspaceMenuActions {
         showGraphExplorer: @escaping () -> Void,
         showTimeline: @escaping () -> Void,
         compareSchemas: @escaping () -> Void = {},
-        schemaBaseline: @escaping () -> Void = {},
+        enabledScreens: Set<String> = [],
+        openScreen: @escaping (String) -> Void = { _ in },
         unlockIntelligence: @escaping () -> Void,
         newTable: @escaping () -> Void,
         importCSV: @escaping () -> Void,
@@ -231,7 +239,8 @@ public struct WorkspaceMenuActions {
         self.showGraphExplorer = showGraphExplorer
         self.showTimeline = showTimeline
         self.compareSchemas = compareSchemas
-        self.schemaBaseline = schemaBaseline
+        self.enabledScreens = enabledScreens
+        self.openScreen = openScreen
         self.unlockIntelligence = unlockIntelligence
         self.newTable = newTable
         self.importCSV = importCSV
@@ -310,6 +319,14 @@ public struct WorkspaceCommands: Commands {
         return ForEach(commands) { command in
             Button(command.title) { command.send() }
                 .keyboardShortcut(command.keyboardShortcut)
+        }
+    }
+
+    @MainActor
+    private func screenItems(in menu: WorkspaceScreen.Menu) -> some View {
+        ForEach(WorkspaceScreens.listed(in: menu)) { screen in
+            Button(screen.menuTitle) { actions?.openScreen(screen.id) }
+                .disabled(actions?.offers(screen) != true)
         }
     }
 
@@ -435,8 +452,7 @@ public struct WorkspaceCommands: Commands {
             Divider()
             Button(L("Compare Schemas…")) { actions?.compareSchemas() }
                 .disabled(actions?.hasSession != true)
-            Button(L("Schema Baseline…")) { actions?.schemaBaseline() }
-                .disabled(actions?.hasSession != true)
+            screenItems(in: .database)
             Button(L("Refresh Schema")) { actions?.refreshSchema() }
                 .keyboardShortcut(combo(.refreshSchema))
                 .disabled(actions?.hasSession != true)
@@ -449,6 +465,7 @@ public struct WorkspaceCommands: Commands {
                 Button(L("Insights")) { actions?.showInsights() }
                 Button(L("Graph Explorer")) { actions?.showGraphExplorer() }
                 Button(L("Time Machine")) { actions?.showTimeline() }
+                screenItems(in: .intelligence)
                 Divider()
                 Button(LicenseWording.sheetMenuItem()) { actions?.unlockIntelligence() }
             } else {

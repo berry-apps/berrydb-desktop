@@ -150,7 +150,7 @@ struct SchemaBaselineScreenTests {
         let profile = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: file.path)
         vm.save(profile: profile, secrets: ConnectionSecrets())
         await vm.connect(profile: profile)
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let screen = try #require(vm.schemaBaselineScreen)
         await screen.refresh()
         #expect(screen.canPin && screen.manual == nil && screen.baseline == nil && vm.pinnedSchema == nil)
@@ -196,7 +196,7 @@ struct SchemaBaselineScreenTests {
         vm.save(profile: profile, secrets: ConnectionSecrets())
         await vm.connect(profile: profile)
         defer { vm.disconnect() }
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let screen = try #require(vm.schemaBaselineScreen)
         await screen.refresh()
         await vm.harvestCoordinator?.waitUntilIdle(profileID: profile.id)
@@ -242,7 +242,7 @@ struct SchemaBaselineScreenTests {
         let profile = ConnectionProfile(driverID: "sqlite", name: "Shop", envColor: "production", filePath: file.path)
         vm.save(profile: profile, secrets: ConnectionSecrets())
         await vm.connect(profile: profile)
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let screen = try #require(vm.schemaBaselineScreen)
         #expect(screen.manual == .production && screen.canPin)
         screen.pin(.now)
@@ -261,7 +261,7 @@ struct SchemaBaselineScreenTests {
 
         // Opened again, there is no schema to list the differences from.
         vm.closeTab(id: "tool:schemaBaseline")
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let again = try #require(vm.schemaBaselineScreen)
         await again.refresh()
         #expect(again.baseline?.check?.counted == 1 && again.compare == nil)
@@ -273,9 +273,9 @@ struct SchemaBaselineScreenTests {
     @Test("Case 14: a connection that is not saved has no baseline, and the window says why")
     func withoutAConnectionThereIsNothingToPin() async throws {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let screen = try #require(vm.schemaBaselineScreen)
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         #expect(vm.schemaBaselineScreen === screen && vm.tabs.count == 1)
         await screen.refresh()
         #expect(!screen.canPin && screen.isLoaded)
@@ -566,7 +566,7 @@ struct SchemaBaselineScreenTests {
         let profiles = files.map { ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: $0.path) }
         for profile in profiles { vm.save(profile: profile, secrets: ConnectionSecrets()) }
         await vm.connect(profile: profiles[0])
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let screen = try #require(vm.schemaBaselineScreen)
         await screen.refresh()
         screen.pin(.connection(profiles[1].id))

@@ -70,7 +70,7 @@ extension WorkspaceViewModel {
         switch activeTab {
         case .tool(let kind)?: Self.askScreen(of: kind) != nil
         case .editor(let document)?: document.results.contains { $0.plan != nil }
-        case .table?, .alterTable?, .collection?, .mongoShell?, .qdrantQuery?, .elasticsearchQuery?, .dynamoDBQuery?, .mermaidDiagram?, .diagram?,
+        case .screen?, .table?, .alterTable?, .collection?, .mongoShell?, .qdrantQuery?, .elasticsearchQuery?, .dynamoDBQuery?, .mermaidDiagram?, .diagram?,
              .object?, .chart?, nil: false
         }
     }
@@ -84,7 +84,7 @@ extension WorkspaceViewModel {
             else { return nil }
             document.pane.isCollapsed = false
             return .plan(id)
-        case .table?, .alterTable?, .collection?, .mongoShell?, .qdrantQuery?, .elasticsearchQuery?, .dynamoDBQuery?, .mermaidDiagram?, .diagram?,
+        case .screen?, .table?, .alterTable?, .collection?, .mongoShell?, .qdrantQuery?, .elasticsearchQuery?, .dynamoDBQuery?, .mermaidDiagram?, .diagram?,
              .object?, .chart?, nil: return nil
         }
     }
@@ -95,7 +95,7 @@ extension WorkspaceViewModel {
         case .graphExplorer: .graphExplorer
         case .timeline: .schemaHistory
         case .processes: .activity
-        case .history, .savedQueries, .artifacts, .newTable, .importCSV, .statements, .compareSchemas, .schemaBaseline, .users, .backup: nil
+        case .history, .savedQueries, .artifacts, .newTable, .importCSV, .statements, .compareSchemas, .users, .backup: nil
         }
     }
 

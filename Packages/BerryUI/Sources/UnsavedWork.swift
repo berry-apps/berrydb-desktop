@@ -207,7 +207,7 @@ extension WorkspaceViewModel {
             if case .replacingResults = step { return [] }
             let item: [UnsavedWork.Item] = state.editor?.isDirty == true ? [.document(in: tab.title)] : []
             return item + (state.hasUnsentText ? [.text(of: tab.title)] : [])
-        case .tool, .mermaidDiagram, .diagram, .object, .chart:
+        case .tool, .screen, .mermaidDiagram, .diagram, .object, .chart:
             return []
         }
     }
