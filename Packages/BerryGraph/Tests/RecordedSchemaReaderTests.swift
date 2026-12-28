@@ -6,17 +6,12 @@ import Testing
 @testable import BerryGraph
 @testable import BerryStore
 
-@Suite("Comparison with the recorded past")
-struct RecordedSchemaReaderTests {
-    private typealias Object = SchemaSnapshot.Object
-    private let profile = UUID()
-
-    private func day(_ number: Double) -> Date { Date(timeIntervalSince1970: number * 86_400) }
+extension Compared {
+    static let shopFacts = CatalogFacts(database: "shop", collation: "C", seesEverything: true, version: "17.2")
 
     /// Writes what a pass at `date` finds, in the way the harvest does.
-    private func pass(
-        _ objects: [Object], at date: Date, facts: CatalogFacts? = CatalogFacts(database: "shop", collation: "C", seesEverything: true, version: "17.2"),
-        in store: BerryStore
+    static func record(
+        _ objects: [SchemaSnapshot.Object], of profile: UUID, at date: Date, facts: CatalogFacts? = shopFacts, in store: BerryStore
     ) throws {
         let listed = try objects.map { object in
             SchemaListedObject(
@@ -57,6 +52,20 @@ struct RecordedSchemaReaderTests {
             profileID: profile, rules: rules, scope: nil, history: .init(now: date, readAt: date) { _, _ in .none }
         )
         if let facts { try store.recordCatalogFacts(try facts.json(), profileID: profile, at: date) }
+    }
+}
+
+@Suite("Comparison with the recorded past")
+struct RecordedSchemaReaderTests {
+    private typealias Object = SchemaSnapshot.Object
+    private let profile = UUID()
+
+    private func day(_ number: Double) -> Date { Date(timeIntervalSince1970: number * 86_400) }
+
+    private func pass(
+        _ objects: [Object], at date: Date, facts: CatalogFacts? = Compared.shopFacts, in store: BerryStore
+    ) throws {
+        try Compared.record(objects, of: profile, at: date, facts: facts, in: store)
     }
 
     private func past(

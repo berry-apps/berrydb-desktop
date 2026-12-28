@@ -2773,6 +2773,7 @@ public struct WorkspaceView: View {
                 target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
                 drifts: viewModel.schemaDrifts, unchecked: viewModel.pinnedSchema?.check?.unchecked,
                 openBaseline: { viewModel.openScreen(WorkspaceScreen.schemaBaselineID) },
+                points: viewModel.schemaPointsWork(),
                 onClose: close
             )
             .task { await viewModel.reloadSchemaStatus() }
