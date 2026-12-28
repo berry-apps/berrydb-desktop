@@ -202,15 +202,7 @@ struct SchemaScriptSpelling: Sendable {
 
     /// MySQL and SQL Server give the condition in parentheses.
     private static func unwrapped(_ condition: String, _ engine: SchemaSnapshot.Engine) -> String {
-        let tokens = CatalogToken.all(in: condition, readsBackslashes: engine.readsBackslashes)
-        guard tokens.count > 2, tokens.first?.text == "(", tokens.last?.text == ")" else { return condition }
-        var depth = 0
-        for (place, token) in tokens.enumerated() {
-            if token.text == "(" { depth += 1 }
-            if token.text == ")" { depth -= 1 }
-            if depth == 0, place < tokens.count - 1 { return condition }
-        }
-        return tokens[1..<(tokens.count - 1)].sourceText
+        CatalogToken.all(in: condition, readsBackslashes: engine.readsBackslashes).insideParentheses?.sourceText ?? condition
     }
 
     func foreignKey(_ key: TableRules.ForeignKey, made: Set<String>? = nil) -> ForeignKeyDesign {

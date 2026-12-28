@@ -557,6 +557,10 @@ struct SchemaCompareModelTests {
         let referring = ComparedShops.table("orders", [("customer_id", "integer")], rules: TableRules(foreignKeys: [.init(key)]))
         #expect(SchemaCompareText.definition(of: referring, showsNames: true)
             .hasSuffix("\nFOREIGN KEY orders_customer (customer_id) → shop.customers (id) ON DELETE CASCADE NOT VALID"))
+        var check = TableRules.Constraint(name: "positive", kind: .check, definition: "CHECK ((total > 0)) NOT VALID")
+        check.isValidated = false
+        let checked = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(constraints: [check]))
+        #expect(SchemaCompareText.definition(of: checked, showsNames: true).hasSuffix("\nCONSTRAINT positive CHECK ((total > 0)) NOT VALID"))
         index.isValid = false
         let unused = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(indexes: [index]))
         #expect(SchemaCompareText.definition(of: unused, showsNames: true).hasSuffix("WHERE (total > 0) NOT USED"))
@@ -571,24 +575,6 @@ struct SchemaCompareModelTests {
         strict.options = ["STRICT", "WITHOUT ROWID"]
         let declared = ComparedShops.table("orders", [("total", "numeric")], rules: strict)
         #expect(SchemaCompareText.definition(of: declared, showsNames: true) == "total numeric NOT NULL\n\nOPTIONS STRICT, WITHOUT ROWID")
-    }
-
-    @Test func theStateOfACheckIsSaidOnce() {
-        func line(_ definition: String, isEnforced: Bool?, isValidated: Bool?) -> String {
-            var check = TableRules.Constraint(name: "positive", kind: .check, definition: definition)
-            (check.isEnforced, check.isValidated) = (isEnforced, isValidated)
-            let orders = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(constraints: [check]))
-            return SchemaCompareText.definition(of: orders, showsNames: true).components(separatedBy: "\n").last ?? ""
-        }
-        // PostgreSQL has it in the definition.
-        #expect(line("CHECK ((total > 0)) NOT VALID", isEnforced: true, isValidated: false)
-            == "CONSTRAINT positive CHECK ((total > 0)) NOT VALID")
-        #expect(line("CHECK ((total > 0)) NOT ENFORCED", isEnforced: false, isValidated: false)
-            == "CONSTRAINT positive CHECK ((total > 0)) NOT ENFORCED")
-        #expect(line("CHECK ((total > 0))", isEnforced: true, isValidated: true) == "CONSTRAINT positive CHECK ((total > 0))")
-        // MySQL and SQL Server give the condition alone.
-        #expect(line("(`total` > 0)", isEnforced: false, isValidated: nil) == "CONSTRAINT positive CHECK (`total` > 0) NOT ENFORCED")
-        #expect(line("([total]>(0))", isEnforced: true, isValidated: false) == "CONSTRAINT positive CHECK ([total]>(0)) NOT VALID")
     }
 
     /// `equatable()` would keep the old marks otherwise.

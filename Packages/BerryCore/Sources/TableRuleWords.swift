@@ -24,7 +24,10 @@ extension TableRules.Constraint {
         guard let definition else { return kind.wording + (columns.map { " \(TableRules.list($0))" } ?? "") }
         // Some servers give the condition of a check without the word.
         guard kind == .check, !definition.uppercased().hasPrefix("CHECK") else { return definition }
-        return "CHECK " + (definition.hasPrefix("(") ? definition : "(\(definition))")
+        // MySQL and MariaDB alone write a backslash before a quote, and the
+        // constraint does not say which server it is from.
+        let isWhole = [false, true].contains { CatalogToken.all(in: definition, readsBackslashes: $0).insideParentheses != nil }
+        return "CHECK " + (isWhole ? definition : "(\(definition))")
     }
 
     /// PostgreSQL ends the definition with the state, and with NOT VALID only

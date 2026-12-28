@@ -26,6 +26,10 @@ struct TableRuleWordsTests {
         #expect(check("check (a > 0)").wording == "check (a > 0)")
         #expect(check("(`a` > 0)").wording == "CHECK (`a` > 0)")
         #expect(check("`a` > 0").wording == "CHECK (`a` > 0)")
+        #expect(check("(`a` = 1 or `b` = 1) and (`c` = 1)").wording == "CHECK ((`a` = 1 or `b` = 1) and (`c` = 1))")
+        #expect(check("(`a` <> ')' and `b` <> '(')").wording == "CHECK (`a` <> ')' and `b` <> '(')")
+        #expect(check(#"(`a` <> 'it\'s')"#).wording == #"CHECK (`a` <> 'it\'s')"#)
+        #expect(check(#"([a]<>'\')"#).wording == #"CHECK ([a]<>'\')"#)
     }
 
     @Test func aStateIsSaidOnce() {
