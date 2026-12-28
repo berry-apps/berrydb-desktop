@@ -251,6 +251,30 @@ struct WorkspaceScreenTests {
         #expect(vm.quickActionErrorPlace == nil)
     }
 
+    @Test func theSheetForTheSchemasOpensOverTheWindowItWasAskedIn() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("screens-\(UUID().uuidString).sqlite")
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        let profile = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: file.path)
+        await vm.connect(profile: profile)
+        defer { vm.disconnect() }
+        vm.schemaPanel.perform(.chooseSchemas)
+        #expect(vm.schemaScope?.id == profile.id && vm.schemaScopePlace == nil)
+
+        let id = UUID().uuidString
+        WorkspaceScreens.register(sample(id: id))
+        vm.openScreen(id)
+        let window = makeTabWindow(hasKeyboard: true)
+        vm.detachedWindows.add(window, of: vm.detachTab("tool:\(id)"))
+        vm.schemaPanel.perform(.chooseSchemas)
+        #expect(vm.schemaScope?.id == profile.id && vm.schemaScopePlace == "tool:\(id)")
+        // The main window shows it once the other one is closed.
+        vm.closeDetachedTab("tool:\(id)")
+        #expect(vm.schemaScopePlace == nil)
+    }
+
     @Test func aTableRevealedFromAWindowOfItsOwnOpensBesideIt() async throws {
         DriverRegistry.register(SQLiteDriver.self)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("screens-\(UUID().uuidString).sqlite")

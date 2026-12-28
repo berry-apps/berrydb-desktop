@@ -22,15 +22,11 @@ enum DiagramFileFormat: String, CaseIterable, Sendable {
     }
     var type: UTType { UTType(filenameExtension: fileExtension) ?? .data }
 
-    /// The name of a file for `name`, which can be that of a table and so
-    /// comes from the server. A dot at the start would hide the file. Some
-    /// file systems take 255 bytes at most, and the format can still change
-    /// to one with a longer extension.
+    /// The name of a file for `name`. It leaves room for the longest
+    /// extension, since the format can still change in the dialog.
     func fileName(_ name: String) -> String {
-        var name = safeFileComponent(String(String.UnicodeScalarView(name.unicodeScalars.drop { $0 == "." })))
-        let longest = Self.allCases.map(\.fileExtension.utf8.count).max() ?? 0
-        while name.utf8.count > 255 - 1 - longest { name.removeLast() }
-        return "\(name).\(fileExtension)"
+        let longest = Self.allCases.map(\.fileExtension).max { $0.utf8.count < $1.utf8.count } ?? fileExtension
+        return String(safeFileName(name, fileExtension: longest).dropLast(longest.count)) + fileExtension
     }
 }
 

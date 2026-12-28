@@ -63,6 +63,17 @@ struct ObjectFactsTests {
         #expect(said.contains("The number of rows is not known: \(reason)"), "\(said)")
     }
 
+    /// The words of the server can hold the path of a file.
+    @Test func whatTheServerSaysOfATableItCannotOpenIsLeftOut() async {
+        let stats = TableStats(
+            estimatedRowCount: nil, sizeBytes: nil, engine: "MyISAM", comment: nil,
+            rowEvidence: Evidence(count: .notCounted, reason: .failed("Can't find file: './d/gone.MYI'"))
+        )
+        let tab = await state(of: ObjectSamples.object(), at: .overview, driver: .mysql, definition: "", stats: stats)
+        let said = text(TabFacts(tab, everything))
+        #expect(said.contains("The number of rows is not known: it could not be read.") && !said.contains("gone.MYI"), "\(said)")
+    }
+
     /// The page shows the same.
     @Test(arguments: [
         (false, "Rows: at least 41000. The count ended early, so there can be more."), (true, "Rows: 41000, counted. The size was not read."),

@@ -82,6 +82,8 @@ extension TabFacts {
             let reason = switch ObjectText.reasonForNoRows(of: tab.object, on: tab.driver, stats) {
             case .viewHoldsNoRows: "a view holds no rows of its own."
             case .noStatistics: "statistics are missing, and ANALYZE collects them."
+            // The words of the server can hold the path of a file.
+            case .failed: "it could not be read."
             default: "the database gives none."
             }
             lines.append("The number of rows is not known: \(reason)")

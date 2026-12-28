@@ -468,6 +468,8 @@ struct WorkbookExportTests {
     @Test(arguments: [
         ("orders", "orders"),
         ("a/b\\c?d*e[f]g:h", "a_b_c_d_e_f_g_h"),
+        ("a/\u{301}b", "a_\u{301}b"),
+        ("two\r\nlines", "two lines"),
         ("'quoted'", "quoted"),
         ("it's", "it's"),
         ("", "Sheet1"),
@@ -486,6 +488,28 @@ struct WorkbookExportTests {
         let (workbook, _) = try await exported(["id"], [[.int(1)]], sheetName: given)
         let book = try part("xl/workbook.xml", of: workbook)
         #expect(book.elements(forName: "sheets").first?.elements(forName: "sheet").first?.attribute(forName: "name")?.stringValue == expected)
+    }
+
+    /// U+0301 behind a quote makes one `Character` of the two, and a parser
+    /// sees the quote all the same.
+    @Test func quotesWithACombiningMarkInTheNameOfASheetAreEscaped() async throws {
+        let name = "a\"\u{301}b'\u{301}c"
+        let (workbook, _) = try await exported(["id"], [[.int(1)]], sheetName: name)
+        let book = try part("xl/workbook.xml", of: workbook)
+        #expect(book.elements(forName: "sheets").first?.elements(forName: "sheet").first?.attribute(forName: "name")?.stringValue == name)
+        let names = try #require(book.elements(forName: "definedNames").first)
+        // Not inside #expect, whose expansion does not compile with this text
+        // (Swift 6.4): it does not escape a quote with a combining mark.
+        let range = "'a\"\u{301}b''\u{301}c'!$A$1:$A$2"
+        #expect(names.elements(forName: "definedName").first?.stringValue == range)
+    }
+
+    @Test(arguments: [
+        (0, true), (-1.5, true), (9.99999999999999e307, true), (1e308, false), (2.3e-308, true), (.leastNonzeroMagnitude, false),
+        (.infinity, false), (.nan, false),
+    ] as [(Double, Bool)])
+    func excelStoresNumbersInItsRangeOnly(number: Double, isStored: Bool) {
+        #expect(WorkbookText.isStored(number) == isStored)
     }
 
     @Test func aLaterResultSetReplacesTheEarlierOne() async throws {

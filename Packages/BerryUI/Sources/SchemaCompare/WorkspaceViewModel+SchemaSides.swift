@@ -95,9 +95,8 @@ extension WorkspaceViewModel {
             let refusal = SchemaSidesReader.Refusal(errorDescription: L("BerryDB could not open its own database, so the past cannot be read."))
             throw SchemaSidesReader.SideFailure(side: place, error: refusal)
         }
-        let reading = Task.detached { try read(store) }
         do {
-            return try await withTaskCancellationHandler { try await reading.value } onCancel: { reading.cancel() }
+            return try await offMainActor { try read(store) }
         } catch is CancellationError {
             throw CancellationError()
         } catch {

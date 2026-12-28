@@ -255,7 +255,7 @@ cp deploy/container-migration.plist "$APP/Contents/Resources/container-migration
 # generated Bundle.module looks in the .app folder itself
 # (Bundle.main.bundleURL), not in Contents/Resources, so the app's own
 # packages look their bundles up under Bundle.main.resourceURL instead
-# (Localization.swift in BerryUI).
+# (ResourceBundle.swift in BerryDriverKit).
 for bundle in "$BIN_DIR"/*.bundle "${BUILD_ROOT}/${CONFIG}"/*.bundle; do
     [ -d "$bundle" ] && cp -R "$bundle" "$APP/Contents/Resources/" 2>/dev/null || true
 done
@@ -284,7 +284,7 @@ done
 # keeps swift-crypto_Crypto and swift-crypto__CryptoExtras distinct;
 # check-app-store-bundle.sh fails on any identifier two bundles share. The
 # app finds these bundles by path (Bundle(url:) under Bundle.main.resourceURL,
-# see Localization.swift in BerryUI), never by identifier, so lookup is
+# see ResourceBundle.swift in BerryDriverKit), never by identifier, so lookup is
 # unaffected. This runs before any signing, so the app's signature seals the
 # edited files. It can go once the App Store workflow builds with Swift
 # Build, which writes the identifier itself; check-app-store-bundle.sh then

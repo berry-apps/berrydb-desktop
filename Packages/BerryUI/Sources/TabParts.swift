@@ -3,34 +3,41 @@ import Observation
 import SwiftUI
 
 /// A line under the bar of a tab for what is out of the ordinary, with what
-/// can be done about it.
-struct TabNotice<Buttons: View>: View {
+/// can be done about it. Several of them stand one below the other.
+public struct TabNotice<Buttons: View>: View {
     private let text: String
-    private let isWarning: Bool
+    private let symbol: String
+    private let color: Color
     private let buttons: Buttons
 
-    init(_ text: String, isWarning: Bool = false, @ViewBuilder buttons: () -> Buttons) {
+    public init(
+        _ text: String, symbol: String = "info.circle", color: Color = .secondary, @ViewBuilder buttons: () -> Buttons
+    ) {
         self.text = text
-        self.isWarning = isWarning
+        self.symbol = symbol
+        self.color = color
         self.buttons = buttons()
     }
 
-    var body: some View {
-        HStack(spacing: BerryTheme.Space.sm) {
-            Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "info.circle")
-                .foregroundStyle(isWarning ? .orange : .secondary)
-                .accessibilityHidden(true)
-            Text(verbatim: text)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: BerryTheme.Space.sm)
-            buttons
+    public var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: BerryTheme.Space.sm) {
+                Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
+                Text(verbatim: text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: BerryTheme.Space.sm)
+                buttons
+            }
+            .font(.caption)
+            .controlSize(.small)
+            .padding(.horizontal, BerryTheme.Space.md)
+            // Low, since a pane with several of them can be low as well.
+            .padding(.vertical, BerryTheme.Space.xs)
+            .background(.bar)
+            Divider()
         }
-        .font(.caption)
-        .controlSize(.small)
-        .padding(.horizontal, BerryTheme.Space.md)
-        .padding(.vertical, 6)
-        .background(.bar)
+        .accessibilityElement(children: .contain)
     }
 }
 

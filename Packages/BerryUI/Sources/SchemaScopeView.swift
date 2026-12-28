@@ -102,6 +102,27 @@ final class SchemaScopeModel: Identifiable {
     }
 }
 
+/// Shows the sheet over the window that `WorkspaceViewModel.schemaScopePlace`
+/// names.
+struct SchemaScopeSheet: ViewModifier {
+    let viewModel: WorkspaceViewModel
+    let place: String?
+
+    func body(content: Content) -> some View {
+        let isHere = viewModel.schemaScopePlace == place
+        content.sheet(item: Binding(
+            get: { isHere ? viewModel.schemaScope : nil },
+            set: { if $0 == nil { viewModel.schemaScope = nil } }
+        )) { model in
+            SchemaScopeView(
+                model: model,
+                connectionName: viewModel.profiles.first { $0.id == model.id }?.name ?? "",
+                onClose: { viewModel.schemaScope = nil }
+            )
+        }
+    }
+}
+
 /// The sheet behind a connection's "Schemas to Index…" menu item.
 struct SchemaScopeView: View {
     @Bindable var model: SchemaScopeModel

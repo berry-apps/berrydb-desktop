@@ -106,8 +106,7 @@ enum BackupReadingText {
     }
 
     static func exceptions(_ tables: [String]) -> String {
-        let shown = tables.prefix(5).joined(separator: ", ") + (tables.count > 5 ? ", …" : "")
-        return L("Except \(tables.count) table(s) whose storage engine has no transactions: \(shown)")
+        L("Except \(tables.count) table(s) whose storage engine has no transactions: \(firstNames(tables))")
     }
 
     /// A reader of SQL Server without a snapshot waits for a row that a

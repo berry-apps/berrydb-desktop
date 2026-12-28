@@ -51,7 +51,12 @@ final class SchemaFileSaver {
             do {
                 let snapshot = try await read(side)
                 try Task.checkCancellation()
-                try await Task.detached { try SchemaFile.data(of: snapshot).write(to: place, options: .atomic) }.value
+                try await offMainActor {
+                    let data = try SchemaFile.data(of: snapshot)
+                    // A large schema takes a while to encode.
+                    try Task.checkCancellation()
+                    try data.write(to: place, options: .atomic)
+                }
                 guard !Task.isCancelled else { return }
                 phase = .saved(name: place.lastPathComponent, unread: snapshot.objects.filter { $0.unread != nil }.count)
             } catch {
@@ -79,12 +84,7 @@ final class SchemaFileSaver {
         var parts = [profile.database ?? file, schema].compactMap { $0 }.filter { !$0.isEmpty }
         // On MySQL the schema is the database.
         if parts.count == 2, parts[0] == parts[1] { parts.removeLast() }
-        return fileName(parts.isEmpty ? "schema" : parts.joined(separator: "-"))
-    }
-
-    static func fileName(_ name: String) -> String {
-        let safe = name.map { (character: Character) -> Character in "/:\\".contains(character) ? "-" : character }
-        return "\(String(safe)).\(SchemaFile.fileExtension)"
+        return safeFileName(parts.isEmpty ? "schema" : parts.joined(separator: "-"), fileExtension: SchemaFile.fileExtension)
     }
 }
 
@@ -95,15 +95,13 @@ enum SchemaFilePanel {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = name
-        let answer = if let window = NSApp.keyWindow { await panel.beginSheetModal(for: window) } else { await panel.begin() }
-        return answer == .OK ? panel.url : nil
+        return await panel.chosenPlace()
     }
 
     static func chooseFile() async -> URL? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.message = L("Choose a schema file that BerryDB saved.")
-        let answer = if let window = NSApp.keyWindow { await panel.beginSheetModal(for: window) } else { await panel.begin() }
-        return answer == .OK ? panel.url : nil
+        return await panel.chosenPlace()
     }
 }

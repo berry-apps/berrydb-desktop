@@ -62,34 +62,14 @@ public enum ExportEngine {
         format: ExportFormat,
         onProgress: (@Sendable (Int) -> Void)? = nil
     ) async throws -> ExportOutcome {
-        // The folder the system makes for an item that is to replace
-        // another one, on the volume of `url`
-        // (https://developer.apple.com/documentation/foundation/filemanager/searchpathdirectory/itemreplacementdirectory).
-        // A sandboxed app has access to the file picked in the save panel
-        // but not to the folder it is in, so the part cannot stand beside
-        // it. Tried on macOS 27.3 under `sandbox-exec` with a profile that
-        // allows writing to that one file only: the part took the place of
-        // an existing file and of a missing one, and a file beside it was
-        // refused.
-        let files = FileManager.default
-        let folder = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
-        defer { try? files.removeItem(at: folder) }
-        let part = folder.appendingPathComponent(url.lastPathComponent)
-        // A result with nothing to write is still an exported file.
-        files.createFile(atPath: part.path, contents: nil)
-        let file = try FileHandle(forWritingTo: part)
-        defer { try? file.close() }
+        let file = try ReplacementFile(for: url)
+        defer { file.discard() }
         let outcome = try await encode(
             stream, format: format, onProgress: onProgress,
-            write: { try file.write(contentsOf: $0) },
-            startOver: { try file.truncate(atOffset: 0) }
+            write: { try file.handle.write(contentsOf: $0) },
+            startOver: { try file.handle.truncate(atOffset: 0) }
         )
-        try file.close()
-        if files.fileExists(atPath: url.path) {
-            _ = try files.replaceItemAt(url, withItemAt: part)
-        } else {
-            try files.moveItem(at: part, to: url)
-        }
+        try file.commit()
         return outcome
     }
 

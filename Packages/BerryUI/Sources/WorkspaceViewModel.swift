@@ -2973,6 +2973,19 @@ public final class WorkspaceViewModel {
         )
     }
 
+    /// What a screen that works from the stored schema says about it and can
+    /// do, for `StoredSchemaFrame`.
+    public var schemaPanel: StoredSchemaPanel {
+        StoredSchemaPanel(status: schemaStatus) { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case .read: Task { await self.harvestGraphNow() }
+            case .chooseSchemas: self.schemaScope = self.schemaProfileID.flatMap(self.schemaScopeModel)
+            case .deleteCopy: Task { await self.deleteStoredSchema() }
+            }
+        }
+    }
+
     /// Reads what is stored again, for a screen that opens: another window
     /// can have read the schema since.
     func reloadSchemaStatus() async {
@@ -3192,6 +3205,16 @@ public final class WorkspaceViewModel {
             if replaced { self?.loadedGraphs = [:] }
         }
     }
+
+    /// What the open "Schemas to Index" sheet shows, nil while it is closed.
+    var schemaScope: SchemaScopeModel? {
+        didSet { schemaScopeOrigin = detachedWindows.keyTabID }
+    }
+    /// The tab in a window of its own in which the sheet was asked for.
+    private var schemaScopeOrigin: String?
+    /// The tab whose window shows the sheet, or nil for the main one, which
+    /// can be behind the window of that tab.
+    var schemaScopePlace: String? { schemaScopeOrigin.flatMap { detachedTabIDs.contains($0) ? $0 : nil } }
 
     /// The schema scope sheet's model for a saved profile, or nil without a
     /// store. Saving stops the profile's passes first; for the active profile

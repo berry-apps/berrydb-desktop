@@ -99,25 +99,6 @@ extension MySQLDialect {
             """
     }
 
-    /// `performance_schema.processlist` came with MySQL 8.0.22
-    /// (https://dev.mysql.com/doc/relnotes/mysql/8.0/en/news-8-0-22.html) and
-    /// leaves out every thread without a user name, such as those of a
-    /// replica after a restart (https://bugs.mysql.com/bug.php?id=113202). It
-    /// also lists others of them under the name of whoever started the
-    /// replica, so that they look like a session one can end. The changes
-    /// that list both as "system user"
-    /// (https://github.com/mysql/mysql-server/commit/fa11f592c7185de8b25396cec1121227c907d8c5,
-    /// https://github.com/mysql/mysql-server/commit/174795e959cd1ec765254dacd1d925853e4afde2)
-    /// are in the source of 8.4.13 and of 9.2.0, and not in that of 8.0.46,
-    /// 8.4.11 and 9.1.2. MariaDB does not have the table.
-    static func listsEverySession(version: String) -> Bool {
-        guard !version.contains("MariaDB") else { return false }
-        let numbers = version.split(separator: ".").prefix(3).compactMap { part in Int(part.prefix { $0.isNumber }) }
-        guard numbers.count == 3 else { return false }
-        if (numbers[0], numbers[1]) == (8, 4) { return numbers[2] >= 13 }
-        return (numbers[0], numbers[1]) >= (9, 2)
-    }
-
     /// Whether `performance_schema.processlist` has all sessions as the server
     /// is set up. Where it has not, it answers without an error and with
     /// fewer rows, or without the states that tell a wait for a table. The
@@ -231,7 +212,7 @@ extension MySQLDialect {
             // a login without it is refused and gets the older list.
             current: .init(
                 name: SessionTable.performanceSchema.name, sql: Self.sessionList(.performanceSchema),
-                limited: Self.limitedList(.performanceSchema), serves: { Self.listsEverySession(version: $0) }
+                limited: Self.limitedList(.performanceSchema), serves: { MySQLVersion($0).listsEverySession }
             ),
             listName: SessionTable.informationSchema.name,
             limited: Self.limitedList(.informationSchema),

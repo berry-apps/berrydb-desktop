@@ -115,6 +115,12 @@ enum ProcessListText {
         date.formatted(date: .omitted, time: .standard)
     }
 
+    /// Below a list: where it is from and when it was read. The time is last,
+    /// since a narrow pane cuts off the beginning.
+    static func origin(_ parts: [String?], readAt: Date) -> String {
+        (parts + [L("Read at \(time(readAt))")]).compactMap(\.self).joined(separator: " · ")
+    }
+
     /// What a moment of the chart shows, for VoiceOver.
     static func spoken(_ moment: SessionHistory.Moment, ofOperations: Bool = false) -> String {
         let counts = moment.counts

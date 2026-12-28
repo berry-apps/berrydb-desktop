@@ -22,7 +22,7 @@ extension WorkspaceViewModel {
         }
         work.load = { [weak self] in
             guard let store = self?.store, let id = profileID ?? self?.schemaProfileID else { return [] }
-            return try await Self.away { try SchemaPoints(store: store).all(of: id) }
+            return try await offMainActor { try SchemaPoints(store: store).all(of: id) }
         }
         work.add = { [weak self] version, name, note in
             guard let self else { throw CancellationError() }
@@ -30,11 +30,11 @@ extension WorkspaceViewModel {
         }
         work.change = { [weak self] id, name, note in
             guard let store = self?.store else { throw CancellationError() }
-            try await Self.away { try SchemaPoints(store: store).change(id, name: name, note: note) }
+            try await offMainActor { try SchemaPoints(store: store).change(id, name: name, note: note) }
         }
         work.delete = { [weak self] id in
             guard let store = self?.store else { throw CancellationError() }
-            try await Self.away { try SchemaPoints(store: store).delete(id) }
+            try await offMainActor { try SchemaPoints(store: store).delete(id) }
         }
         work.compare = { [weak self] point, other in self?.compareSchemas(point, with: other) }
         return work
@@ -55,9 +55,9 @@ extension WorkspaceViewModel {
         let snapshot: SchemaSnapshot
         switch version {
         case .present: snapshot = try await wholePresentSchema(of: profile, SchemaBaselines(store: store))
-        case let .change(date): snapshot = try await Self.away { try points.recorded(id, at: date) }
+        case let .change(date): snapshot = try await offMainActor { try points.recorded(id, at: date) }
         }
-        try await Self.away {
+        try await offMainActor {
             try Task.checkCancellation()
             try points.add(snapshot, for: id, name: name, note: note, database: database)
         }
