@@ -3048,6 +3048,8 @@
 "Your login lacks %@, so the server does not say who blocks whom." = "Your login lacks %@, so the server does not say who blocks whom.";
 "The server did not say who blocks whom. Reload to ask again." = "The server did not say who blocks whom. Reload to ask again.";
 "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause." = "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause.";
+"To have it reported, the owner of the server sets performance_schema=ON and performance-schema-instrument='wait/lock/metadata/sql/mdl=ON' in the server's configuration and restarts the server." = "To have it reported, the owner of the server sets performance_schema=ON and performance-schema-instrument='wait/lock/metadata/sql/mdl=ON' in the server's configuration and restarts the server.";
+"An administrator can have it reported until the server restarts, by turning on wait/lock/metadata/sql/mdl in performance_schema.setup_instruments." = "An administrator can have it reported until the server restarts, by turning on wait/lock/metadata/sql/mdl in performance_schema.setup_instruments.";
 "No session is blocked" = "No session is blocked";
 "No other session is listed" = "No other session is listed";
 "Blocked sessions may be hidden" = "Blocked sessions may be hidden";
@@ -4264,6 +4266,8 @@
 "%lld system statements hidden" = "%lld system statements hidden";
 "1 system statement hidden" = "1 system statement hidden";
 "Counted since %@" = "Counted since %@";
+"Statements the server did not keep apart: %@" = "Statements the server did not keep apart: %@";
+"Its record is full, so it counts every new kind of statement together. The owner of the server sets a higher performance_schema_digests_size in the server's configuration and restarts the server." = "Its record is full, so it counts every new kind of statement together. The owner of the server sets a higher performance_schema_digests_size in the server's configuration and restarts the server.";
 "Search the statements read" = "Search the statements read";
 "Hide System Statements" = "Hide System Statements";
 "These kinds are hidden, whoever sent them: reads of the server's own tables, SHOW, questions without a table such as SELECT 1, changes of a setting, requests for a plan or for the columns of a query that do not run it, preparing a statement, stopping another one, and steps of a transaction without work of their own. BerryDB sends such statements in the background, and so do other programs." = "These kinds are hidden, whoever sent them: reads of the server's own tables, SHOW, questions without a table such as SELECT 1, changes of a setting, requests for a plan or for the columns of a query that do not run it, preparing a statement, stopping another one, and steps of a transaction without work of their own. BerryDB sends such statements in the background, and so do other programs.";

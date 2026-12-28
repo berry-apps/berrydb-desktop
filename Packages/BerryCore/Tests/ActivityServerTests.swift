@@ -692,7 +692,13 @@ struct ActivityMySQLTests {
                 let statement = "SELECT id, SLEEP(60), '\(String(repeating: "é", count: 6_000))' FROM t WHERE v = 0"
                 let running = Task { try await ActivityScene.execute(statement, on: clients[0]) }
                 let (shown, target) = try await scene.listing(scene.id(of: clients[0])) { $0.runsStatement && $0.query.contains("SLEEP(60)") }
-                #expect(target.query == statement.prefix(4_000) + "…")
+                if shown.access.source == "performance_schema.processlist" {
+                    // 1,024 bytes without the last three characters.
+                    let end = target.query.dropLast()
+                    #expect(target.query.last == "…" && statement.hasPrefix(end) && (1_000...1_024).contains(end.utf8.count))
+                } else {
+                    #expect(target.query == statement.prefix(4_000) + "…")
+                }
                 let router = PlanRouter()
                 let plan = try? await scene.setup.monitor.plan(of: target, listedIn: shown, on: scene.setup.session, through: router)
                 #expect(plan?.kind == .inUse)
@@ -704,6 +710,58 @@ struct ActivityMySQLTests {
                 #expect(outcome == .sent)
                 _ = await running.result
             }
+        }
+    }
+
+    /// Both tables have the sessions of the clients, and say the same of them.
+    /// What else runs on the server changes between the two reads.
+    @Test(arguments: TestServer.mysqlFamily)
+    func bothTablesListTheSameSessions(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { scene in
+            try await scene.withClients(3) { clients in
+                try await ActivityScene.execute(scene.begin(), on: clients[1])
+                try await ActivityScene.execute("UPDATE t SET v = 1 WHERE id = 1", on: clients[1])
+                let running = Task { try await ActivityScene.execute("SELECT SLEEP(60)", on: clients[2]) }
+                let ids = try clients.map { try scene.id(of: $0) }
+                // A read of the transactions can be answered with an earlier one.
+                _ = try await scene.listing(ids[1]) { $0.transactionAge != nil }
+                let (shown, _) = try await scene.listing(ids[2]) { $0.runsStatement && $0.query.contains("SLEEP(60)") }
+                let isNewer = !server.label.contains("MARIADB")
+                #expect(shown.access.source == (isNewer ? "performance_schema.processlist" : "information_schema.PROCESSLIST"))
+                #expect(shown.access.missingViewPrivilege == nil && shown.access.listFailure == nil)
+
+                let dialect = scene.setup.session.dialect
+                let querying = MonitorQuerying(session: scene.setup.session, connection: clients[0])
+                let older = try await DialectActivityProvider(dialect: dialect).snapshot(ActivityContext(
+                    querying: querying, ownSessions: [:], knownAccess: ActivityAccess(source: dialect.activity?.listName)
+                )).sessions
+                for id in ids.dropFirst() {
+                    let new = try #require(shown.sessions.first { $0.id == id }), old = try #require(older.first { $0.id == id })
+                    #expect(new.state == old.state && new.rawState == old.rawState && new.query == old.query)
+                    #expect(new.user == old.user && new.database == old.database && new.clientAddress == old.clientAddress)
+                    #expect((new.transactionAge == nil) == (old.transactionAge == nil))
+                }
+                let outcome = try await scene.setup.monitor.send(
+                    .cancelStatement, to: try #require(shown.sessions.first { $0.id == ids[2] }), listedIn: shown,
+                    on: scene.setup.session, presenter: RecordingPrompter(.typeExpectedName)
+                )
+                #expect(outcome == .sent)
+                _ = await running.result
+            }
+        }
+    }
+
+    /// What is off is named, and reading it turned nothing on.
+    @Test(arguments: TestServer.mysqlFamily)
+    func whatKeepsTheLocksOnTablesUnknownIsNamed(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { scene in
+            let settings = "SELECT @@performance_schema, (SELECT COUNT(*) FROM performance_schema.setup_instruments WHERE ENABLED = 'YES')"
+            let connection = scene.setup.session.connection
+            let before = try await ProcessMonitorScenario.rows(connection.execute(settings))
+            let waits = try #require(try await scene.setup.monitor.listing(for: scene.setup.session).lockWaits)
+            #expect(waits.omitsTableLocks == (waits.tableLockSwitch != nil))
+            if before.first?.first?.displayString == "0" { #expect(waits.tableLockSwitch == .performanceSchema) }
+            #expect(try await ProcessMonitorScenario.rows(connection.execute(settings)) == before)
         }
     }
 

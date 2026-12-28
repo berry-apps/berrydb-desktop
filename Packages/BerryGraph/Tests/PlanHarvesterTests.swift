@@ -184,7 +184,7 @@ struct PlanHarvesterTests {
             let list = try #require(dialect.processListSQL())
             let kill = try #require(dialect.killSessionSQL(id: "42"))
 
-            _ = await recorded.harvest([list, kill])
+            _ = await recorded.harvest([list, kill] + [dialect.activity?.current?.sql].compactMap(\.self))
 
             #expect(recorded.main.calls.isEmpty, "\(driver)")
             #expect(recorded.side.calls.isEmpty, "\(driver)")

@@ -127,6 +127,22 @@ enum StatementListText {
         return L("First \(read) of \(listing.available) statements, sorted by \(title(of: listing.request.order))")
     }
 
+    /// The numbers of the statements the server did not keep apart, named as in
+    /// the head of the table.
+    static func remainder(_ remainder: StatementRemainder, _ text: Lookup = { L($0) }) -> String {
+        var numbers: [(StatementOrder, String)] = [(.total, time(remainder.total)), (.runs, count(remainder.runs))]
+        if let rows = remainder.rows { numbers.append((.rows, count(rows))) }
+        let list = numbers.map { "\(title(of: $0.0)): \($0.1)" }.joined(separator: " · ")
+        return text("Statements the server did not keep apart: \(list)")
+    }
+
+    /// Only MySQL and MariaDB have such statements. The setting is read when
+    /// the server starts
+    /// (https://dev.mysql.com/doc/refman/8.4/en/performance-schema-system-variables.html#sysvar_performance_schema_digests_size).
+    static func remainderReason(_ text: Lookup = { L($0) }) -> String {
+        text("Its record is full, so it counts every new kind of statement together. The owner of the server sets a higher performance_schema_digests_size in the server's configuration and restarts the server.")
+    }
+
     static func hidden(_ count: Int, _ text: Lookup = { L($0) }) -> String {
         count == 1 ? text("1 system statement hidden") : text("\(count) system statements hidden")
     }

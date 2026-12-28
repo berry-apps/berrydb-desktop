@@ -292,10 +292,15 @@ public struct ActivityAccess: Sendable, Equatable {
     /// True when, for want of the privilege, sessions of others are not in
     /// the list at all. PostgreSQL lists them without what they do.
     public var leavesOutSessions: Bool
+    /// The table the server lists its sessions in, where an engine has more
+    /// than one and the dialect names them.
+    public var source: String?
 
     public init(
-        login: String? = nil, missingViewPrivilege: String? = nil, listFailure: String? = nil, leavesOutSessions: Bool = false
+        login: String? = nil, missingViewPrivilege: String? = nil, listFailure: String? = nil, leavesOutSessions: Bool = false,
+        source: String? = nil
     ) {
+        self.source = source
         self.login = login
         self.missingViewPrivilege = missingViewPrivilege
         self.listFailure = listFailure
@@ -458,8 +463,32 @@ public struct ActivitySQL: Sendable {
         }
     }
 
-    /// One row: `login` and `view_needs`, see `ActivityAccess`.
+    /// The list of an engine that has a newer table for it than the one
+    /// `SQLDialect.processListSQL()` reads. That one is read where this one
+    /// does not serve or fails.
+    public struct CurrentList: Sendable {
+        public let name: String
+        public let sql: String
+        public let limited: LimitedList
+        /// Whether a server of this version lists every session in it.
+        public let serves: @Sendable (_ version: String) -> Bool
+
+        public init(name: String, sql: String, limited: LimitedList, serves: @escaping @Sendable (_ version: String) -> Bool) {
+            self.name = name
+            self.sql = sql
+            self.limited = limited
+            self.serves = serves
+        }
+    }
+
+    /// One row: `login` and `view_needs`, see `ActivityAccess`. For a dialect
+    /// with a `current` list also the server's `version` and `has_current`, 1
+    /// where the server is set up to fill that list.
     public let access: String
+    public let current: CurrentList?
+    /// The table of `SQLDialect.processListSQL()`, for a dialect with a
+    /// `current` list.
+    public let listName: String?
     public let limited: LimitedList?
     /// Statements with the columns `pid`, `progress` in percent and `step`.
     /// They are tried in order until the server knows one, since the
@@ -478,7 +507,7 @@ public struct ActivitySQL: Sendable {
     public let plan: RunningPlanSource?
 
     public init(
-        access: String, limited: LimitedList? = nil, progress: [String] = [],
+        access: String, current: CurrentList? = nil, listName: String? = nil, limited: LimitedList? = nil, progress: [String] = [],
         lockWaits: [LockWaitSource] = [], cancel: (@Sendable (_ id: String) -> String?)? = nil,
         refreshFloor: Duration = .zero, plan: RunningPlanSource? = nil,
         grant: @escaping @Sendable (_ privilege: String, _ login: String) -> String?
@@ -486,6 +515,8 @@ public struct ActivitySQL: Sendable {
         self.refreshFloor = refreshFloor
         self.plan = plan
         self.access = access
+        self.current = current
+        self.listName = listName
         self.limited = limited
         self.progress = progress
         self.lockWaits = lockWaits
@@ -518,29 +549,29 @@ public struct DialectActivityProvider: ActivityProvider {
             throw DriverError.unsupported("This connection has no process list")
         }
         let activity = dialect.activity
-        var access = ActivityAccess()
+        var access = ActivityAccess(source: activity?.listName)
         if let known = context.knownAccess {
             access = known
             access.listFailure = nil
         } else if let sql = activity?.access, let answer = try? await context.querying.rows(sql).records.first {
             // A server that does not answer this still has a list to show.
-            access = ActivityAccess(login: answer.text("login"), missingViewPrivilege: answer.text("view_needs"))
+            access.login = answer.text("login")
+            access.missingViewPrivilege = answer.text("view_needs")
+            if let current = activity?.current, answer.number("has_current") == 1, answer.text("version").map(current.serves) == true {
+                access.source = current.name
+            }
+        }
+        var newer: ActivityRows?
+        if let current = activity?.current, access.source == current.name {
+            newer = try await Self.rows(of: current, access: &access, from: context.querying)
+            // The next read does not ask in vain again.
+            if newer == nil { access.source = activity?.listName }
         }
         let result: ActivityRows
-        do {
-            // A list that was refused would be refused again.
-            let short = access.leavesOutSessions ? activity?.limited?.sql : nil
-            result = try await context.querying.rows(short ?? statement)
-        } catch let error as DriverError {
-            guard case .queryFailed(let message, let code, _) = error, !error.isStopByServer, let limited = activity?.limited,
-                  let rows = try? await context.querying.rows(limited.sql) else { throw error }
-            result = rows
-            if let code, limited.refusals.contains(code) {
-                access.missingViewPrivilege = limited.privilege
-                access.leavesOutSessions = true
-            } else {
-                access.listFailure = message
-            }
+        if let newer {
+            result = newer
+        } else {
+            result = try await Self.rows(of: statement, limited: activity?.limited, access: &access, from: context.querying)
         }
         var sessions = Self.sessions(in: result, context: context)
         // An idle session's age is that of its last statement.
@@ -560,6 +591,43 @@ public struct DialectActivityProvider: ActivityProvider {
             break
         }
         return ActivitySnapshot(sessions: sessions, access: access)
+    }
+
+    /// Nil when the server refuses the table or does not have it.
+    private static func rows(
+        of current: ActivitySQL.CurrentList, access: inout ActivityAccess, from querying: any ActivityQuerying
+    ) async throws -> ActivityRows? {
+        var found = access
+        do {
+            let rows = try await Self.rows(of: current.sql, limited: current.limited, access: &found, from: querying)
+            // The older table can still have the full list.
+            guard found.listFailure == nil else { return nil }
+            access = found
+            return rows
+        } catch let error as DriverError {
+            guard case .queryFailed = error, !error.isStopByServer else { throw error }
+            return nil
+        }
+    }
+
+    private static func rows(
+        of statement: String, limited: ActivitySQL.LimitedList?, access: inout ActivityAccess, from querying: any ActivityQuerying
+    ) async throws -> ActivityRows {
+        do {
+            // A list that was refused would be refused again.
+            let short = access.leavesOutSessions ? limited?.sql : nil
+            return try await querying.rows(short ?? statement)
+        } catch let error as DriverError {
+            guard case .queryFailed(let message, let code, _) = error, !error.isStopByServer, let limited,
+                  let rows = try? await querying.rows(limited.sql) else { throw error }
+            if let code, limited.refusals.contains(code) {
+                access.missingViewPrivilege = limited.privilege
+                access.leavesOutSessions = true
+            } else {
+                access.listFailure = message
+            }
+            return rows
+        }
     }
 
     public func statement(for action: SessionAction, on session: SessionSnapshot) -> String? {

@@ -35,6 +35,24 @@ public struct LockWait: Sendable, Equatable {
     }
 }
 
+/// What is off on a server of the MySQL family that does not report who holds
+/// a table. BerryDB turns neither on.
+public enum TableLockSwitch: String, Sendable, CaseIterable {
+    /// The performance schema, which only a start of the server turns on, and
+    /// with it the instrument
+    /// (https://mariadb.com/kb/en/performance-schema-overview/).
+    case performanceSchema = "performance_schema"
+    /// Only the instrument for these locks
+    /// (https://mariadb.com/kb/en/performance-schema-metadata_locks-table/).
+    case instrument
+
+    /// What an administrator runs to turn it on. Nil where no statement does.
+    public var remedy: String? {
+        self == .instrument
+            ? "UPDATE performance_schema.setup_instruments SET ENABLED = 'YES' WHERE NAME = 'wait/lock/metadata/sql/mdl';" : nil
+    }
+}
+
 /// Who waits for whom, as far as the server told.
 public struct LockWaits: Sendable, Equatable {
     public var waits: [LockWait]
@@ -43,10 +61,16 @@ public struct LockWaits: Sendable, Equatable {
     /// True when the server does not report who holds a table that others
     /// want to read or change.
     public var omitsTableLocks: Bool
+    /// What would have to be turned on for that, when the server told.
+    public var tableLockSwitch: TableLockSwitch?
     /// False when the server refused the read, or did not answer in time.
     public var isRead: Bool
 
-    public init(_ waits: [LockWait] = [], missingPrivilege: String? = nil, omitsTableLocks: Bool = false, isRead: Bool = true) {
+    public init(
+        _ waits: [LockWait] = [], missingPrivilege: String? = nil, omitsTableLocks: Bool = false,
+        tableLockSwitch: TableLockSwitch? = nil, isRead: Bool = true
+    ) {
+        self.tableLockSwitch = tableLockSwitch
         self.waits = waits
         self.missingPrivilege = missingPrivilege
         self.omitsTableLocks = omitsTableLocks
@@ -66,7 +90,8 @@ public struct LockWaits: Sendable, Equatable {
 /// The statements have the columns `waiter`, `blocker`, `kind` ("session",
 /// "prepared", "other"), `blocker_name`, `object`, `lock`, `wait_seconds` and
 /// `queued`, see `LockWait`. A row of the kind "uncovered" says that the
-/// server does not record these waits.
+/// server does not record these waits, and its `blocker_name` is the
+/// `TableLockSwitch` that is off.
 public struct LockWaitSource: Sendable {
     /// Tried in order until the server knows one.
     public let statements: [String]
@@ -74,7 +99,8 @@ public struct LockWaitSource: Sendable {
     public let privilege: String?
     public let refusals: Set<Int32>
     /// Asked after a refusal. A row in its answer says that the server
-    /// records none of these waits, so that no privilege would show them.
+    /// records none of these waits, so that no privilege would show them. Its
+    /// `blocker_name` is the `TableLockSwitch` that is off.
     public let unrecorded: String?
 
     public init(_ statements: [String], privilege: String? = nil, refusals: Set<Int32> = [], unrecorded: String? = nil) {
@@ -99,6 +125,7 @@ extension DialectActivityProvider {
                     for row in try await querying.rows(statement).records {
                         if row.text("kind") == "uncovered" {
                             result.omitsTableLocks = true
+                            result.tableLockSwitch = row.text("blocker_name").flatMap(TableLockSwitch.init)
                         } else if let wait = Self.lockWait(row) {
                             result.waits.append(wait)
                         }
@@ -115,6 +142,7 @@ extension DialectActivityProvider {
             guard isRefused else { continue }
             if let probe = source.unrecorded, let answer = try? await querying.rows(probe), !answer.rows.isEmpty {
                 result.omitsTableLocks = true
+                result.tableLockSwitch = answer.records.first?.text("blocker_name").flatMap(TableLockSwitch.init)
                 result.isRead = true
             } else {
                 result.missingPrivilege = source.privilege

@@ -243,10 +243,11 @@ struct ProcessListView: View {
         } else if !waits.isRead {
             notice(L("The server did not say who blocks whom. Reload to ask again."), symbol: "clock.badge.exclamationmark", color: .orange) {}
         } else if waits.omitsTableLocks {
-            notice(
-                L("This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause."),
-                symbol: "info.circle", color: .secondary
-            ) {}
+            notice(ProcessListText.omittedTableLocks(waits.tableLockSwitch), symbol: "info.circle", color: .secondary) {
+                if let remedy = waits.tableLockSwitch?.remedy {
+                    CopyTextButton(title: L("Copy Statement for the Administrator"), text: remedy)
+                }
+            }
         }
     }
 
@@ -367,7 +368,10 @@ struct ProcessListView: View {
                     Button(L("Show All")) { model.showAll() }.buttonStyle(.link)
                 }
                 Spacer()
-                Text(L("Read at \(ProcessListText.time(listing.readAt))"))
+                let readAt = L("Read at \(ProcessListText.time(listing.readAt))")
+                // Where the pane is narrow, the time of the read stays.
+                Text([listing.access.source, readAt].compactMap(\.self).joined(separator: " · "))
+                    .lineLimit(1).truncationMode(.head)
             } else {
                 Spacer()
             }

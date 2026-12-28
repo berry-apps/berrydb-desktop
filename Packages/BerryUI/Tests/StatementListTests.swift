@@ -131,6 +131,21 @@ struct StatementListTests {
         #expect(height < size("A", font, width: 10_000).height * 3.5, "\(note)")
     }
 
+    /// It has no text, so it stays out of what can be selected, opened and
+    /// planned, whatever is searched for or hidden.
+    @Test func theRemainderIsNoRowOfTheList() async throws {
+        let record = Record()
+        var listing = Self.listing()
+        listing.remainder = StatementRemainder(runs: 1_200, total: 3.5, rows: nil)
+        record.reading = .listing(listing)
+        let model = await loaded(record)
+        model.hidesSystem = false
+        #expect(model.shown == listing.statements && model.listing?.remainder?.runs == 1_200)
+        let words = StatementListText.remainder(try #require(model.listing?.remainder))
+        #expect(words.contains(StatementListText.count(1_200)) && words.contains(StatementListText.time(3.5)))
+        #expect(!words.contains(StatementListText.title(of: .rows)))
+    }
+
     @Test func anEmptyListSaysWhetherStatementsAreHidden() {
         let none = StatementListText.empty(hidden: 0, source: "Query Store")
         let one = StatementListText.empty(hidden: 1, source: "Query Store")
@@ -372,11 +387,13 @@ struct StatementListTests {
             words.append(StatementListText.paused("SOURCE", isFull: false, text))
             words.append(StatementListText.paused("SOURCE", isFull: true, text))
             words += [StatementListText.hiddenNote(1, share: 0.2, text), StatementListText.hiddenNote(2, share: 0.2, text)]
+            words.append(StatementListText.remainder(StatementRemainder(runs: 5, total: 2, rows: 3), text))
+            words.append(StatementListText.remainderReason(text))
             words += [StatementListText.system(text), text("Which statements are hidden"), text("Show Them")]
             return words + refusals.compactMap { StatementListText.refusal($0, text) }
         }
         let first = words(english), second = words(vietnamese)
-        #expect(first.count == second.count && first.count == 72)
+        #expect(first.count == second.count && first.count == 74)
         for (first, second) in zip(first, second) { #expect(first != second, "\(first)") }
         #expect(first.contains("It lacks P. An administrator can grant it."))
     }
@@ -399,6 +416,17 @@ struct StatementListTests {
         model.search = "nothing like it"
         try await ViewSnapshot.write("statements-no-match", size: CGSize(width: 700, height: 320), looks: [.light], view(model))
         model.search = ""
+
+        var full = Self.listing()
+        full.remainder = StatementRemainder(runs: 812_400, total: 96.3, rows: 40_110)
+        let crowded = Record()
+        crowded.reading = .listing(full)
+        let rest = crowded.model(MySQLDialect(), driver: .mysql)
+        rest.reload()
+        await rest.waitForLoad()
+        for width in [1_100, 420, 320] {
+            try await ViewSnapshot.write("statements-remainder-\(width)", size: CGSize(width: width, height: 420), view(rest, .mysql))
+        }
 
         record.plan = .success(Self.rawPlan)
         model.showPlan(of: model.shown[2])

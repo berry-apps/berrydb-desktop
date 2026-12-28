@@ -201,6 +201,37 @@ struct CostlyStatementsTests {
         #expect(await script.asked.count == 4)
     }
 
+    /// Its numbers come in every row and are no statement of the list.
+    @Test func whatTheServerDidNotKeepApartIsNoStatement() async throws {
+        let rest: [String: BerryValue] = ["rest_runs": .decimal("1200"), "rest_seconds": .double(3.5), "rest_rows": .decimal("40")]
+        let rows = ["a", "b"].map { id in
+            rest.merging(["id": .text(id), "statement": .text("SELECT ?"), "runs": .int(1)]) { $1 }
+        }
+        let isRecording: [[String: BerryValue]] = [["state": .text("recording")]]
+        guard case .listing(let listing) = try await Self.read(
+            .mysql, ScriptedRecord(.success(isRecording), .success(isRecording), .success(rows))
+        ) else {
+            Issue.record("no list")
+            return
+        }
+        #expect(listing.statements.map(\.key) == ["a", "b"])
+        #expect(listing.remainder == StatementRemainder(runs: 1_200, total: 3.5, rows: 40))
+    }
+
+    /// The sum of no rows is NULL, and an emptied record keeps its row.
+    @Test(arguments: [BerryValue.null, .decimal("0")])
+    func aServerThatKeptAllApartHasNoRemainder(runs: BerryValue) async throws {
+        let isRecording: [[String: BerryValue]] = [["state": .text("recording")]]
+        let script = ScriptedRecord(.success(isRecording), .success(isRecording), .success([
+            ["id": .text("a"), "statement": .text("SELECT ?"), "runs": .int(1), "rest_runs": runs, "rest_seconds": .null, "rest_rows": .null],
+        ]))
+        guard case .listing(let listing) = try await Self.read(.mysql, script) else {
+            Issue.record("no list")
+            return
+        }
+        #expect(listing.statements.count == 1 && listing.remainder == nil)
+    }
+
     /// A server before SQL Server 2016 has no such view.
     @Test func aServerWithoutTheRecordIsTooOld() async throws {
         guard case .missing(let missing) = try await Self.read(.sqlserver, ScriptedRecord(.failure(Self.refusal(208)))) else {
@@ -310,6 +341,15 @@ struct CostlyStatementsTests {
         let statistics = try #require(Self.dialect(driver).statementStatistics)
         for statement in statistics.checks("shop") + statistics.lists(StatementRequest(database: "shop")) {
             #expect(ListedStatementText.isSystem(ListedStatementText.withoutValues(statement, driver: driver), driver: driver), "\(statement)")
+        }
+    }
+
+    /// The reads of the list of sessions are hidden as well.
+    @Test func theReadsOfTheSessionsAreTheServersOwn() throws {
+        let dialect = MySQLDialect()
+        let activity = try #require(dialect.activity), current = try #require(activity.current)
+        for statement in [activity.access, current.sql, current.limited.sql] {
+            #expect(ListedStatementText.isSystem(ListedStatementText.withoutValues(statement, driver: .mysql), driver: .mysql), "\(statement)")
         }
     }
 
