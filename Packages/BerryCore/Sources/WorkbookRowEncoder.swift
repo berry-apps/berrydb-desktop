@@ -35,11 +35,8 @@ public enum WorkbookExportError: Error, Equatable, Sendable {
 ///   (https://support.microsoft.com/en-us/office/excel-specifications-and-limits-1672b34d-7043-467e-8e27-269d656771c3).
 ///   A value is never shortened to fit, so a longer cell ends the export.
 struct WorkbookRowEncoder: RowEncoder {
-    static let maxColumns = 16_384
     /// Without the row of column names.
     static let maxRows = 1_048_575
-    /// Counted in UTF-16 code units, as Excel counts them.
-    static let maxCellLength = 32_767
     /// The digits a sheet keeps of a number.
     static let significantDigits = 15
 
@@ -89,14 +86,14 @@ struct WorkbookRowEncoder: RowEncoder {
     static func sheetName(_ name: String) -> String { WorkbookText.sheetName(name) }
 
     static func checkFits(columnCount: Int, rowCount: Int) throws {
-        guard columnCount <= maxColumns else { throw WorkbookExportError.tooManyColumns(columnCount) }
+        guard columnCount <= WorkbookText.maxColumns else { throw WorkbookExportError.tooManyColumns(columnCount) }
         guard rowCount <= maxRows else { throw WorkbookExportError.tooManyRows }
     }
 
     mutating func begin(columns: [ColumnMeta]) throws -> Data? {
         try Self.checkFits(columnCount: columns.count, rowCount: 0)
         names = columns.map(\.name)
-        for name in names where name.utf16.count > Self.maxCellLength {
+        for name in names where name.utf16.count > WorkbookText.maxCellLength {
             throw WorkbookExportError.cellTooLong(column: name, row: 0, length: name.utf16.count)
         }
         isWrittenAsText = Array(repeating: false, count: names.count)
@@ -120,7 +117,7 @@ struct WorkbookRowEncoder: RowEncoder {
     private mutating func beginSheet(into output: inout Data) throws {
         isBegun = true
         try archive.begin("xl/worksheets/sheet1.xml", into: &output)
-        var sheet = Array("\(Self.declaration)<worksheet xmlns=\"\(Self.mainNamespace)\">".utf8)
+        var sheet = Array("\(Self.declaration)<worksheet xmlns=\"\(WorkbookText.mainNamespace)\">".utf8)
         if !names.isEmpty {
             sheet += #"<sheetViews><sheetView workbookViewId="0">"#.utf8
             sheet += #"<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>"#.utf8
@@ -150,7 +147,7 @@ struct WorkbookRowEncoder: RowEncoder {
 
     mutating func encode(row: [BerryValue]) throws -> Data {
         guard rowCount < Self.maxRows else { throw WorkbookExportError.tooManyRows }
-        guard row.count <= Self.maxColumns else { throw WorkbookExportError.tooManyColumns(row.count) }
+        guard row.count <= WorkbookText.maxColumns else { throw WorkbookExportError.tooManyColumns(row.count) }
         rowCount += 1
         // The column names take the first row of the sheet.
         rowDigits = Array(String(names.isEmpty ? rowCount : rowCount + 1).utf8)
@@ -198,15 +195,10 @@ struct WorkbookRowEncoder: RowEncoder {
     /// name beside the `autoFilter` of the sheet, and the row to repeat on
     /// each printed page under another (ECMA-376 part 1, 18.2.5).
     private var workbook: String {
-        func escaped(_ text: String) -> String {
-            var bytes: [UInt8] = []
-            WorkbookText.appendEscaped(text, to: &bytes)
-            return String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: "\"", with: "&quot;")
-        }
-        var text = #"<workbook xmlns="\#(Self.mainNamespace)" xmlns:r="\#(Self.relationshipNamespace)"><bookViews><workbookView/></bookViews>"#
-        text += #"<sheets><sheet name="\#(escaped(sheetName))" sheetId="1" r:id="rId1"/></sheets>"#
+        var text = #"<workbook xmlns="\#(WorkbookText.mainNamespace)" xmlns:r="\#(WorkbookText.relationshipNamespace)"><bookViews><workbookView/></bookViews>"#
+        text += #"<sheets><sheet name="\#(WorkbookText.attribute(sheetName))" sheetId="1" r:id="rId1"/></sheets>"#
         if !names.isEmpty {
-            let sheet = "'\(escaped(sheetName.replacingOccurrences(of: "'", with: "''")))'"
+            let sheet = WorkbookText.attribute(WorkbookText.sheetReference(sheetName))
             text += #"<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">"#
             text += "\(sheet)!$A$1:$\(lastColumn)$\(rowCount + 1)</definedName>"
             text += #"<definedName name="_xlnm.Print_Titles" localSheetId="0">\#(sheet)!$1:$1</definedName></definedNames>"#
@@ -247,7 +239,7 @@ struct WorkbookRowEncoder: RowEncoder {
                 try appendUnfitting(text, column: column, to: &xml)
             }
         case .double(let number):
-            if Self.fitsRange(number) {
+            if WorkbookText.isStored(number) {
                 appendCell(String(number), style: Self.style(ofNumber: String(number)), column: column, to: &xml)
             } else {
                 try appendUnfitting(String(number), column: column, to: &xml)
@@ -316,7 +308,7 @@ struct WorkbookRowEncoder: RowEncoder {
 
     private mutating func appendText(_ text: String, style: Style? = nil, column: Int, to xml: inout [UInt8]) throws {
         let length = text.utf16.count
-        guard length <= Self.maxCellLength else {
+        guard length <= WorkbookText.maxCellLength else {
             throw WorkbookExportError.cellTooLong(
                 column: column < names.count ? names[column] : String(decoding: WorkbookText.letters(ofColumn: column), as: UTF8.self),
                 row: rowCount, length: length
@@ -344,19 +336,13 @@ struct WorkbookRowEncoder: RowEncoder {
         return last - first < significantDigits
     }
 
-    /// The numbers Excel stores: no infinity, no NaN, nothing above
-    /// 9.99999999999999E+307 and nothing nearer to zero than 2.2251E-308.
-    static func fitsRange(_ number: Double) -> Bool {
-        number == 0 || (number.isNormal && abs(number) <= 9.999_999_999_999_99e307)
-    }
-
     /// A decimal as a sheet reads it, or nil when it has to stay text: not a
     /// number, more digits than a sheet keeps, or out of its range. The
     /// digits are the driver's own; only what a strict reader of
     /// `xsd:double` could trip over goes: a plus sign, a bare point at
     /// either end and zeros in front.
     static func number(_ text: String) -> String? {
-        guard SQLNumericLiteral.isValid(text), fitsDigits(of: text), let value = Double(text), fitsRange(value) else { return nil }
+        guard SQLNumericLiteral.isValid(text), fitsDigits(of: text), let value = Double(text), WorkbookText.isStored(value) else { return nil }
         // A number too small for a `Double` reads as zero.
         if value == 0, text.utf8.prefix(while: { $0 != UInt8(ascii: "e") && $0 != UInt8(ascii: "E") })
             .contains(where: { $0 >= UInt8(ascii: "1") && $0 <= UInt8(ascii: "9") }) { return nil }
@@ -400,9 +386,6 @@ struct WorkbookRowEncoder: RowEncoder {
     // MARK: Fixed parts
 
     private static let declaration = #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"# + "\n"
-    private static let mainNamespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    private static let packageNamespace = "http://schemas.openxmlformats.org/package/2006"
-    private static let relationshipNamespace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     private static let contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml"
 
     /// Everything but the sheet and the workbook, in the order of the
@@ -415,7 +398,7 @@ struct WorkbookRowEncoder: RowEncoder {
         (
             "[Content_Types].xml",
             [
-                #"<Types xmlns="\#(packageNamespace)/content-types">"#,
+                #"<Types xmlns="\#(WorkbookText.packageNamespace)/content-types">"#,
                 #"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
                 #"<Default Extension="xml" ContentType="application/xml"/>"#,
                 #"<Override PartName="/xl/workbook.xml" ContentType="\#(contentType).sheet.main+xml"/>"#,
@@ -426,22 +409,22 @@ struct WorkbookRowEncoder: RowEncoder {
         (
             "_rels/.rels",
             [
-                #"<Relationships xmlns="\#(packageNamespace)/relationships">"#,
-                #"<Relationship Id="rId1" Type="\#(relationshipNamespace)/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
+                #"<Relationships xmlns="\#(WorkbookText.packageNamespace)/relationships">"#,
+                #"<Relationship Id="rId1" Type="\#(WorkbookText.relationshipNamespace)/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
             ].joined()
         ),
         (
             "xl/_rels/workbook.xml.rels",
             [
-                #"<Relationships xmlns="\#(packageNamespace)/relationships">"#,
-                #"<Relationship Id="rId1" Type="\#(relationshipNamespace)/worksheet" Target="worksheets/sheet1.xml"/>"#,
-                #"<Relationship Id="rId2" Type="\#(relationshipNamespace)/styles" Target="styles.xml"/></Relationships>"#,
+                #"<Relationships xmlns="\#(WorkbookText.packageNamespace)/relationships">"#,
+                #"<Relationship Id="rId1" Type="\#(WorkbookText.relationshipNamespace)/worksheet" Target="worksheets/sheet1.xml"/>"#,
+                #"<Relationship Id="rId2" Type="\#(WorkbookText.relationshipNamespace)/styles" Target="styles.xml"/></Relationships>"#,
             ].joined()
         ),
         (
             "xl/styles.xml",
             [
-                #"<styleSheet xmlns="\#(mainNamespace)">"#,
+                #"<styleSheet xmlns="\#(WorkbookText.mainNamespace)">"#,
                 #"<numFmts count="3"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/>"#,
                 #"<numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm:ss"/>"#,
                 #"<numFmt numFmtId="166" formatCode="yyyy-mm-dd hh:mm:ss&quot;Z&quot;"/></numFmts>"#,

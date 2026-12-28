@@ -111,5 +111,17 @@ struct WorkspaceScreenModuleTests {
         #expect(safeFileName("shop/orders", fileExtension: "csv") == "shop_orders.csv")
         // Not called, since it waits for a person.
         let _: @MainActor (String, UTType) async -> URL? = chooseSavePlace(named:type:)
+
+        let place = FileManager.default.temporaryDirectory.appendingPathComponent("module-\(UUID().uuidString).xml")
+        defer { try? FileManager.default.removeItem(at: place) }
+        let file = try ReplacementFile(for: place)
+        defer { file.discard() }
+        try file.handle.write(contentsOf: Data(WorkbookText.attribute("\"R&D\"").utf8))
+        try file.commit()
+        #expect(try String(contentsOf: place, encoding: .utf8) == "&quot;R&amp;D&quot;")
+        #expect(WorkbookText.sheetReference("it's") == "'it''s'" && !WorkbookText.isStored(.infinity))
+        #expect(WorkbookText.maxColumns == 16_384 && WorkbookText.maxCellLength == 32_767)
+        let namespaces = [WorkbookText.mainNamespace, WorkbookText.packageNamespace, WorkbookText.relationshipNamespace]
+        #expect(namespaces.allSatisfy { $0.hasPrefix("http://schemas.openxmlformats.org/") })
     }
 }
