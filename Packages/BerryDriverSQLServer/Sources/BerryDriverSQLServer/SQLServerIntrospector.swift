@@ -354,9 +354,8 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
         let schema = object.database ?? "dbo"
         switch object.kind {
         case .view, .function, .procedure, .trigger:
-            // `OBJECT_DEFINITION` returns the text as one `nvarchar(max)`
-            // value, which the session's TEXTSIZE cuts, so the catalog
-            // reader puts it together from pieces.
+            // The catalog reader compares the length of the text with the
+            // one it has on the server, which cuts a long value silently.
             let module = try await table(TableRef(database: schema, name: object.name)).object
             guard let definition = module.definition else {
                 throw DriverError.queryFailed(message: "Cannot fetch definition for \(object.name)", code: nil)
@@ -675,13 +674,16 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
                        SELECT 1 FROM sys.index_columns ic
                        JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
                        WHERE i.is_primary_key = 1 AND ic.object_id = c.object_id AND ic.column_id = c.column_id
-                   ) THEN 1 ELSE 0 END, \(Self.typeColumns)
+                   ) THEN 1 ELSE 0 END, \(Self.typeColumns), c.column_id
             FROM sys.columns c
             JOIN sys.types t ON t.user_type_id = c.user_type_id
             WHERE c.object_id IN (\(ids))
-            ORDER BY c.object_id, c.column_id
             """
-        ).requiring(columns: 11)
+        ).requiring(columns: 12)
+            // Not by the server, which reserves memory to sort the texts of the
+            // defaults (see `textsSQL`): 13 MB for the columns of 600 tables,
+            // and 3 MB without the sort (SQL Server 2022 and 2025).
+            .sorted { ($0.integer(11) ?? 0) < ($1.integer(11) ?? 0) }
         let hasVectors = columnRows.contains { $0.text(2) == Self.vector }
         let vectors = try await hasVectors ? vectorTypes("c.object_id IN (\(ids))") : [:]
         var columnsById: [Int64: [ColumnInfo]] = [:]
