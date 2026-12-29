@@ -253,7 +253,7 @@ struct TypedTextField: View {
     let onCancel: () -> Void
     /// Goes on to the next text. Nil where there is none.
     var onTab: (() -> Void)?
-    @FocusState private var isFocused: Bool
+    @State private var hand = KeyboardHand()
 
     var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
@@ -263,7 +263,6 @@ struct TypedTextField: View {
                 .lineLimit(lines)
                 .textFieldStyle(.roundedBorder)
                 .font(font)
-                .focused($isFocused)
                 .accessibilityLabel(label)
                 .onSubmit(onSave)
                 .onExitCommand(perform: onCancel)
@@ -274,22 +273,13 @@ struct TypedTextField: View {
                     return .handled
                 }
                 .disabled(isDisabled)
-                // A new line of a list appears before it is in the window, and
-                // asking for the keyboard until then does nothing.
-                .background(WindowEntryObserver { window in
-                    let last = keyboard?.wrappedValue
-                    guard last != .elsewhere else { return }
-                    // An editor of AppKit can take it without `isFocused`
-                    // hearing of it, or before. The window that has the
-                    // keyboard can be another one.
-                    if last == .here, window.isTyping(inList: false) { return }
-                    takeKeyboard()
-                })
-                .onChange(of: timesAskedFor) { takeKeyboard() }
-                .onChange(of: isFocused) { _, isFocused in keyboard?.wrappedValue = isFocused ? .here : .elsewhere }
+                .background(KeyboardGiver(hand: hand, keyboard: keyboard))
+                // Out of sight in a list it is in no window, and is given the
+                // keyboard when it comes into one.
+                .onChange(of: timesAskedFor) { Task { hand.giver?.give() } }
                 // A field that is disabled loses the keyboard, and stays when
-                // the save failed.
-                .onChange(of: isSaving) { _, isSaving in if !isSaving, !isDisabled { isFocused = true } }
+                // the save failed. It can be enabled a moment after this.
+                .onChange(of: isSaving) { _, isSaving in if !isSaving, !isDisabled { Task { hand.giver?.giveBack() } } }
             if let failure { ProblemLabel(failure) }
             HStack(spacing: BerryTheme.Space.sm) {
                 Button(saveTitle, action: onSave).disabled(!canSave)
@@ -305,35 +295,91 @@ struct TypedTextField: View {
             if let failure { NSAccessibility.announce(failure) }
         }
     }
-
-    /// Being asked for counts once. `isFocused` does not change where the field
-    /// has the keyboard already, or where SwiftUI has not heard yet that
-    /// another text took it.
-    private func takeKeyboard() {
-        isFocused = true
-        if keyboard?.wrappedValue == .askedFor { keyboard?.wrappedValue = .here }
-    }
 }
 
-/// Hears when the view it is behind has come into a window.
-private struct WindowEntryObserver: NSViewRepresentable {
-    let onEntry: @MainActor (NSWindow) -> Void
+/// Reaches the view behind a field from its view in SwiftUI.
+@MainActor
+private final class KeyboardHand {
+    weak var giver: KeyboardGiver.GiverView?
+}
 
-    func makeNSView(context: Context) -> ObserverView { ObserverView() }
+/// Gives the keyboard to the field it is behind, and hears where it goes.
+///
+/// Both by AppKit: a `FocusState` can stay true when the keyboard has left the
+/// field. It takes `true` for no change then, and nobody has the keyboard.
+private struct KeyboardGiver: NSViewRepresentable {
+    let hand: KeyboardHand
+    let keyboard: Binding<TypedTextField.Keyboard>?
 
-    func updateNSView(_ view: ObserverView, context: Context) { view.onEntry = onEntry }
+    func makeNSView(context: Context) -> GiverView { GiverView() }
 
-    final class ObserverView: NSView {
-        var onEntry: (@MainActor (NSWindow) -> Void)?
+    func updateNSView(_ view: GiverView, context: Context) {
+        view.keyboard = keyboard
+        hand.giver = view
+    }
+
+    final class GiverView: NSView {
+        fileprivate var keyboard: Binding<TypedTextField.Keyboard>?
+        private var observation: NSKeyValueObservation?
+        private var hadKeyboard = false
+
+        /// The nearest one, by its place: SwiftUI puts it beside this view.
+        private var field: NSTextField? {
+            let place = convert(bounds, to: nil)
+            for near in sequence(first: self as NSView, next: \.superview) {
+                let found = near.firstView { view in
+                    (view as? NSTextField)?.isEditable == true && view.convert(view.bounds, to: nil).intersects(place)
+                }
+                if let found { return found as? NSTextField }
+            }
+            return nil
+        }
+
+        private var hasKeyboard: Bool {
+            guard let text = window?.firstResponder as? NSTextView, text.isFieldEditor, let field else { return false }
+            return text.delegate === field
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            // A field that the person clicks does not have the editor of the
+            // window yet, and the line of the field can be on its way out.
+            observation = window?.observe(\.firstResponder) { [weak self] _, _ in
+                DispatchQueue.main.async { [weak self] in self?.keyboardMoved() }
+            }
             guard window != nil else { return }
-            // The views beside this one are on their way into the window too,
-            // and SwiftUI takes no change while it puts them there.
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let window = self.window else { return }
-                onEntry?(window)
+            // The field is on its way into the window too, and takes no
+            // keyboard before it is there.
+            DispatchQueue.main.async { [weak self] in self?.giveBack() }
+        }
+
+        /// Unless the person has gone elsewhere since.
+        func giveBack() {
+            let last = keyboard?.wrappedValue
+            // The window that has the keyboard can be another one.
+            if last == .elsewhere || (last == .here && window?.isTyping(inList: false) == true) { return }
+            give()
+        }
+
+        func give() {
+            guard let window, let field else { return }
+            if !hasKeyboard, window.makeFirstResponder(field), let editor = field.currentEditor() {
+                // All of it is selected now, and the next letter would replace
+                // what is typed already.
+                editor.selectedRange = NSRange(location: (editor.string as NSString).length, length: 0)
+            }
+            keyboardMoved()
+        }
+
+        private func keyboardMoved() {
+            guard let window else { return }
+            if hasKeyboard {
+                hadKeyboard = true
+                keyboard?.wrappedValue = .here
+            } else if hadKeyboard {
+                hadKeyboard = false
+                // No person gives the keyboard to the window.
+                if window.firstResponder !== window, keyboard?.wrappedValue == .here { keyboard?.wrappedValue = .elsewhere }
             }
         }
     }

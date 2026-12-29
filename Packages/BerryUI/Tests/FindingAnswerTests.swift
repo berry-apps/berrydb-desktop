@@ -231,7 +231,12 @@ struct FindingAnswerTests {
             return views(in: window.contentView)
         }
 
-        var hasKeyboardInText: Bool { window.firstResponder is NSTextView }
+        /// Whether the field has it. The editor beside the list is a text too,
+        /// and has the keyboard of a new window.
+        var fieldHasKeyboard: Bool { (window.firstResponder as? NSTextView)?.isFieldEditor == true && model.answers.keyboard == .here }
+
+        /// What the model says of the keyboard, and who has it.
+        var keyboard: String { "\(model.answers.keyboard), \(window.firstResponder.map { "\(type(of: $0))" } ?? "nothing")" }
 
         func settle() async throws {
             for _ in 0..<10 {
@@ -248,8 +253,8 @@ struct FindingAnswerTests {
         }
 
         /// A machine with much to do needs longer.
-        func waitForTheKeyboard(until isThere: (() -> Bool)? = nil) async throws {
-            for _ in 0..<10 where !(isThere?() ?? hasKeyboardInText) { try await settle() }
+        func waitForTheKeyboard() async throws {
+            for _ in 0..<10 where !fieldHasKeyboard { try await settle() }
         }
     }
 
@@ -272,7 +277,7 @@ struct FindingAnswerTests {
             list.scrollRowToVisible(item.id == items[0].id ? list.numberOfRows - 1 : 0)
             try await screen.pressReturnInTheList()
             try await screen.waitForTheKeyboard()
-            #expect(model.answers.draft?.row == row && screen.hasKeyboardInText, "\(name)")
+            #expect(model.answers.draft?.row == row && screen.fieldHasKeyboard, "\(name), \(screen.keyboard)")
             // With what is below the field, "Save" too.
             let line = list.row(for: try #require(screen.window.firstResponder as? NSView))
             #expect(line >= 0 && list.visibleRect.insetBy(dx: 0, dy: -1).contains(list.rect(ofRow: line)), "\(name)")
@@ -293,7 +298,7 @@ struct FindingAnswerTests {
             try await screen.waitForTheKeyboard()
             #expect(model.answers.draft?.row == row && model.answers.timesAskedFor == asked + (isThere ? 1 : 0), "Return, \(time)")
             let responder = window.firstResponder.map { "\(type(of: $0))" } ?? "nothing"
-            #expect(screen.hasKeyboardInText, "The keyboard, \(time): \(responder)")
+            #expect(screen.fieldHasKeyboard, "The keyboard, \(time): \(responder)")
         }
         try await screen.settle()
         model.selection = row
@@ -339,8 +344,8 @@ struct FindingAnswerTests {
         }
         // "Answer" in the menu of the row, while its field is in sight.
         model.write(about: [item], setsAside: false)
-        try await screen.waitForTheKeyboard { window.firstResponder !== editor }
-        #expect(window.firstResponder !== editor && screen.hasKeyboardInText, "the menu, after an editor")
+        try await screen.waitForTheKeyboard()
+        #expect(screen.fieldHasKeyboard, "the menu, after an editor")
         window.makeFirstResponder(editor)
         try await screen.settle()
         model.selection = row
@@ -367,7 +372,7 @@ struct FindingAnswerTests {
         try await screen.settle()
         model.write(about: [item], setsAside: false)
         try await screen.waitForTheKeyboard()
-        #expect(screen.hasKeyboardInText)
+        #expect(screen.fieldHasKeyboard)
         model.answers.text = "It is replaced in May"
         let editor = try #require(screen.views.compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor })
         window.makeFirstResponder(editor)
@@ -390,8 +395,8 @@ struct FindingAnswerTests {
         try await screen.settle()
         for asked in 0...1 {
             model.write(about: [item], setsAside: false)
-            try await screen.waitForTheKeyboard { screen.hasKeyboardInText && model.answers.keyboard == .here }
-            #expect(screen.hasKeyboardInText && model.answers.timesAskedFor == asked && model.answers.keyboard == .here)
+            try await screen.waitForTheKeyboard()
+            #expect(screen.fieldHasKeyboard && model.answers.timesAskedFor == asked)
         }
         model.answers.text = "It is replaced in May"
         let editor = try #require(screen.views.compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor })
@@ -403,6 +408,164 @@ struct FindingAnswerTests {
             let state = "search: \(search), \(model.answers.keyboard), \(String(describing: window.firstResponder))"
             #expect((model.strayDraft == nil) == search.isEmpty && window.firstResponder === editor, "\(state)")
         }
+    }
+
+    /// The row goes with a search and comes back with the end of it. Nobody has
+    /// the keyboard in between, so it stays with what is being typed.
+    @Test func theKeyboardGoesAlongWithTheField() async throws {
+        let item = Self.open(FoundThings.nearLimit("orders")), report = FoundThings.report([item]), model = await Kept().model(report)
+        let screen = Screen(model, report, height: 600), window = screen.window
+        defer { window.close() }
+        try await screen.settle()
+        model.write(about: [item], setsAside: false)
+        try await screen.waitForTheKeyboard()
+        #expect(screen.fieldHasKeyboard, "\(screen.keyboard)")
+        model.answers.text = "It is replaced in May"
+        for search in ["bills", "", "bills", ""] {
+            model.search = search
+            try await screen.settle()
+            try await screen.waitForTheKeyboard()
+            #expect((model.strayDraft == nil) == search.isEmpty && screen.fieldHasKeyboard, "search: \(search), \(screen.keyboard)")
+        }
+    }
+
+    /// The row goes before SwiftUI can hear that the editor took the keyboard.
+    @Test func anEditorKeepsTheKeyboardWhenTheRowGoesAtOnce() async throws {
+        let item = Self.open(FoundThings.nearLimit("orders")), report = FoundThings.report([item]), model = await Kept().model(report)
+        let screen = Screen(model, report, height: 600), window = screen.window
+        defer { window.close() }
+        try await screen.settle()
+        model.write(about: [item], setsAside: false)
+        try await screen.waitForTheKeyboard()
+        #expect(screen.fieldHasKeyboard, "\(screen.keyboard)")
+        model.answers.text = "It is replaced in May"
+        let editor = try #require(screen.views.compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor })
+        window.makeFirstResponder(editor)
+        for search in ["bills", "", "bills", ""] {
+            model.search = search
+            try await screen.settle()
+            #expect((model.strayDraft == nil) == search.isEmpty && window.firstResponder === editor, "search: \(search), \(screen.keyboard)")
+        }
+    }
+
+    /// To where no text is typed, and back by a click.
+    @Test func theFieldKnowsWhereAPersonPutTheKeyboard() async throws {
+        let item = Self.open(FoundThings.nearLimit("orders")), report = FoundThings.report([item]), model = await Kept().model(report)
+        let screen = Screen(model, report, height: 600), window = screen.window
+        defer { window.close() }
+        try await screen.settle()
+        model.write(about: [item], setsAside: false)
+        try await screen.waitForTheKeyboard()
+        #expect(screen.fieldHasKeyboard, "\(screen.keyboard)")
+        model.answers.text = "It is replaced in May"
+        window.makeFirstResponder(try #require(screen.views.first { $0 is NSTableView }))
+        for search in ["bills", ""] {
+            try await screen.settle()
+            #expect(!(window.firstResponder is NSTextView) && model.answers.keyboard == .elsewhere, "\(search), \(screen.keyboard)")
+            model.search = search
+        }
+        try await screen.settle()
+        #expect(!(window.firstResponder is NSTextView), "\(screen.keyboard)")
+        let field = screen.views.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.stringValue == model.answers.text }
+        window.makeFirstResponder(try #require(field))
+        try await screen.settle()
+        #expect(screen.fieldHasKeyboard, "\(screen.keyboard)")
+    }
+
+    /// A field that gets the keyboard selects all of its text, and the next
+    /// letter would replace the answer.
+    @Test func typingGoesOnBehindWhatIsThereWhenTheFieldComesBack() async throws {
+        let item = Self.open(FoundThings.nearLimit("orders")), report = FoundThings.report([item]), model = await Kept().model(report)
+        let screen = Screen(model, report, height: 600), window = screen.window
+        defer { window.close() }
+        func type(_ letters: String) async throws {
+            try await screen.waitForTheKeyboard()
+            let editor = try #require(window.firstResponder as? NSTextView)
+            editor.insertText(letters, replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await screen.settle()
+        }
+        try await screen.settle()
+        model.write(about: [item], setsAside: false)
+        try await screen.settle()
+        try await type("In")
+        for (search, letters) in [("bills", " M"), ("", "ay")] {
+            model.search = search
+            try await screen.settle()
+            try await type(letters)
+        }
+        #expect(model.answers.text == "In May")
+    }
+
+    @MainActor @Observable
+    fileprivate final class Typed {
+        var text = ""
+        var isSaving = false
+        @ObservationIgnored var keys: [String] = []
+    }
+
+    fileprivate struct TypedView: View {
+        @Bindable var typed: Typed
+        var body: some View {
+            TypedTextField(
+                title: "Name", label: "Name", text: $typed.text, font: .callout, isDisabled: typed.isSaving, isSaving: typed.isSaving,
+                failure: nil, onSave: { typed.keys.append("save") }, onCancel: { typed.keys.append("cancel") },
+                onTab: { typed.keys.append("next") }
+            )
+        }
+    }
+
+    @Test func theKeysReachTheFieldThatWasGivenTheKeyboard() async throws {
+        let typed = Typed(), window = WorkspacePanes.openWindow(TypedView(typed: typed), size: CGSize(width: 400, height: 200))
+        defer { window.close() }
+        func settle() async throws {
+            for _ in 0..<20 {
+                window.contentView?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        try await settle()
+        // It is disabled while a save runs that fails.
+        for isAfterSave in [false, true] {
+            if isAfterSave {
+                typed.isSaving = true
+                try await settle()
+                #expect(!(window.firstResponder is NSTextView))
+                typed.isSaving = false
+                try await settle()
+            }
+            #expect(window.firstResponder is NSTextView, "after a save: \(isAfterSave), \(String(describing: window.firstResponder))")
+            typed.keys = []
+            for (characters, code) in [("\t", 48), ("\r", 36), ("\u{1b}", 53)] as [(String, UInt16)] {
+                try WorkspacePanes.press(characters, code: code, in: window)
+                try await settle()
+            }
+            #expect(typed.keys == ["next", "save", "cancel"], "after a save: \(isAfterSave)")
+        }
+    }
+
+    /// Out of sight the line is in no window, and nothing can have the keyboard
+    /// there. The person who asks for the field typed in an editor before.
+    @Test func aFieldOutOfSightGetsTheKeyboardOnceItIsThere() async throws {
+        let items = (10..<40).map { Self.open(FoundThings.withoutKey("t\($0)")) }, report = FoundThings.report(items)
+        let model = await Kept().model(report), screen = Screen(model, report, height: 300), window = screen.window
+        defer { window.close() }
+        model.setOpen(.check(.noPrimaryKey), true)
+        try await screen.settle()
+        model.write(about: [items[0]], setsAside: false)
+        try await screen.waitForTheKeyboard()
+        #expect(screen.fieldHasKeyboard, "\(screen.keyboard)")
+        model.answers.text = "A log"
+        let editor = try #require(screen.views.compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor })
+        window.makeFirstResponder(editor)
+        try await screen.settle()
+        let list = try #require(screen.views.lazy.compactMap { $0 as? NSTableView }.first)
+        list.scrollRowToVisible(list.numberOfRows - 1)
+        try await screen.settle()
+        #expect(window.firstResponder === editor, "\(screen.keyboard)")
+        model.write(about: [items[0]], setsAside: false)
+        try await screen.waitForTheKeyboard()
+        #expect(screen.fieldHasKeyboard, "\(screen.keyboard)")
+        #expect(model.answers.text == "A log")
     }
 
     /// The filter, a closed row and a reading without the finding all take its
