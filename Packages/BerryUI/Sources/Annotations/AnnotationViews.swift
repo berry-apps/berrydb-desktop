@@ -283,9 +283,9 @@ struct TypedTextField: View {
                     // hearing of it, or before. The window that has the
                     // keyboard can be another one.
                     if last == .here, window.isTyping(inList: false) { return }
-                    isFocused = true
+                    takeKeyboard()
                 })
-                .onChange(of: timesAskedFor) { isFocused = true }
+                .onChange(of: timesAskedFor) { takeKeyboard() }
                 .onChange(of: isFocused) { _, isFocused in keyboard?.wrappedValue = isFocused ? .here : .elsewhere }
                 // A field that is disabled loses the keyboard, and stays when
                 // the save failed.
@@ -304,6 +304,14 @@ struct TypedTextField: View {
         .onChange(of: failure) { _, failure in
             if let failure { NSAccessibility.announce(failure) }
         }
+    }
+
+    /// Being asked for counts once. `isFocused` does not change where the field
+    /// has the keyboard already, or where SwiftUI has not heard yet that
+    /// another text took it.
+    private func takeKeyboard() {
+        isFocused = true
+        if keyboard?.wrappedValue == .askedFor { keyboard?.wrappedValue = .here }
     }
 }
 

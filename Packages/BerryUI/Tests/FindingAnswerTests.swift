@@ -334,7 +334,8 @@ struct FindingAnswerTests {
         for search in ["bills", ""] {
             model.search = search
             try await screen.settle()
-            #expect((model.strayDraft == nil) == search.isEmpty && window.firstResponder === editor, "search: \(search)")
+            let state = "search: \(search), \(model.answers.keyboard), \(String(describing: window.firstResponder))"
+            #expect((model.strayDraft == nil) == search.isEmpty && window.firstResponder === editor, "\(state)")
         }
         // "Answer" in the menu of the row, while its field is in sight.
         model.write(about: [item], setsAside: false)
@@ -375,7 +376,32 @@ struct FindingAnswerTests {
             model.answers.keyboard = .here
             model.search = search
             try await screen.settle()
-            #expect((model.strayDraft == nil) == search.isEmpty && window.firstResponder === editor, "search: \(search)")
+            let state = "search: \(search), \(model.answers.keyboard), \(String(describing: window.firstResponder))"
+            #expect((model.strayDraft == nil) == search.isEmpty && window.firstResponder === editor, "\(state)")
+        }
+    }
+
+    /// The field has the keyboard already when it is asked for once more, and
+    /// comes back later while the person types in an editor.
+    @Test func aFieldThatWasAskedForTwiceLeavesTheKeyboardToAnEditor() async throws {
+        let item = Self.open(FoundThings.nearLimit("orders")), report = FoundThings.report([item]), model = await Kept().model(report)
+        let screen = Screen(model, report, height: 600), window = screen.window
+        defer { window.close() }
+        try await screen.settle()
+        for asked in 0...1 {
+            model.write(about: [item], setsAside: false)
+            try await screen.waitForTheKeyboard { screen.hasKeyboardInText && model.answers.keyboard == .here }
+            #expect(screen.hasKeyboardInText && model.answers.timesAskedFor == asked && model.answers.keyboard == .here)
+        }
+        model.answers.text = "It is replaced in May"
+        let editor = try #require(screen.views.compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor })
+        window.makeFirstResponder(editor)
+        try await screen.settle()
+        for search in ["bills", ""] {
+            model.search = search
+            try await screen.settle()
+            let state = "search: \(search), \(model.answers.keyboard), \(String(describing: window.firstResponder))"
+            #expect((model.strayDraft == nil) == search.isEmpty && window.firstResponder === editor, "\(state)")
         }
     }
 
