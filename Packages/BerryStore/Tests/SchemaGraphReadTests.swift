@@ -608,6 +608,7 @@ struct SchemaGraphReadTests {
         try store.replaceSchemaStats(profileID: profile, place: nil, rows: [stat(profile, "a", rows: 1), stat(profile, "b", rows: 2)])
         try store.replaceSchemaStats(profileID: other, place: nil, rows: [stat(other, "x", rows: 9)])
         try store.replaceSchemaStats(profileID: profile, place: nil, rows: [stat(profile, "b", rows: 3)])
+        #expect(try store.schemaStatsReadAt(profileID: profile) == t1 && store.schemaStatsReadAt(profileID: UUID()) == nil)
         let mine = try store.schemaStats(profileID: profile)
         #expect(mine.map(\.name) == ["b"])
         #expect(mine.map(\.rows) == [3])

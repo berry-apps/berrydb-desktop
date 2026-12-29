@@ -569,7 +569,8 @@ extension WorkspaceViewModel {
 private extension ForeignKeyConstraint {
     func isTo(_ table: TableRef, column: String?) -> Bool {
         guard target.name == table.name, target.database == table.database else { return false }
-        guard let column else { return true }
+        // One with hidden columns can refer to any.
+        guard let column, isWhole else { return true }
         return pairs.contains { $0.referencedColumn == nil || $0.referencedColumn == column }
     }
 }

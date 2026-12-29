@@ -767,38 +767,24 @@ struct DatabaseWindowTests {
         }
     }
 
-    @Test("A finding dismissed in the window of another database is hidden there alone, also under its former id")
-    func aDismissedFinding() async throws {
+    @Test("What is dismissed in the window of another database is hidden there alone")
+    func aDismissedPlan() async throws {
         try await with { fixture in
             let other = try await fixture.window(on: "archive")
-            func finding(_ table: String) -> Insight {
-                Insight(
-                    id: "schema.missing_pk.public.\(table)", formerID: "schema.missing_pk.\(table)", severity: .warning,
-                    category: .schema, title: table, detail: ""
-                )
+            let plans = ["logs", "jobs"].map {
+                Insight(id: "query.full_scan.\($0)", severity: .info, category: .query, title: $0, detail: "")
             }
-            let findings = [finding("logs"), finding("events"), finding("jobs")]
-            other.recordInsightDismissed("schema.missing_pk.logs")
-            other.recordInsightDismissed("schema.missing_pk.public.events")
+            other.recordInsightDismissed("query.full_scan.logs")
             let dismissed = try fixture.store.dismissedInsightIDs(profileID: fixture.profile.id)
-            #expect(dismissed == ["archive/schema.missing_pk.logs", "archive/schema.missing_pk.public.events"])
-            #expect(other.withoutDismissed(findings, dismissed) == [finding("jobs")])
-            #expect(fixture.own.withoutDismissed(findings, dismissed) == findings)
+            #expect(dismissed == ["archive/query.full_scan.logs"])
+            #expect(other.withoutDismissed(plans, dismissed) == [plans[1]])
+            #expect(fixture.own.withoutDismissed(plans, dismissed) == plans)
+            // The way back in this window leaves that one alone.
+            fixture.own.takeBackInsightDismissal("query.full_scan.logs")
+            #expect(try fixture.store.dismissedInsightIDs(profileID: fixture.profile.id) == dismissed)
+            other.takeBackInsightDismissal("query.full_scan.logs")
+            #expect(try fixture.store.dismissedInsightIDs(profileID: fixture.profile.id).isEmpty)
         }
-    }
-
-    @Test("A dismissed finding does not hide the one about a table with a dot in its name")
-    func aFormerIDThatAnotherFindingHas() throws {
-        func finding(_ schema: String, _ table: String) -> Insight {
-            Insight(
-                id: "schema.missing_pk.\(schema).\(table)", formerID: "schema.missing_pk.\(table)", severity: .warning,
-                category: .schema, title: table, detail: ""
-            )
-        }
-        let window = try WorkspaceViewModel(storePath: ":memory:")
-        let dotted = finding("crm", "shop.logs")
-        #expect(window.withoutDismissed([finding("shop", "logs"), dotted], ["schema.missing_pk.shop.logs"]) == [dotted])
-        #expect(window.withoutDismissed([dotted], ["schema.missing_pk.shop.logs"]).isEmpty)
     }
 
     @Test("The baseline of a connection is not shown for another database")

@@ -1,0 +1,155 @@
+import BerryGraph
+import BerryStore
+import SwiftUI
+
+/// A line that opens what stands below it.
+struct FindingDisclosure: View {
+    /// Nil where the words are about the check and not about what it found.
+    var mark: EvidenceMark?
+    let title: String
+    /// Beside the title, such as the schema of the table.
+    var note: String?
+    let isOpen: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.sm) {
+                if let mark { Image(systemName: mark.symbolName).imageScale(.small).help(mark.spoken) }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(databaseText: title).fixedSize(horizontal: false, vertical: true)
+                    if let note { AnnotationCaption(note) }
+                }
+                Spacer(minLength: BerryTheme.Space.sm)
+                Image(systemName: isOpen ? "chevron.down" : "chevron.right").imageScale(.small).foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel([mark?.spoken, title, note].compactMap(\.self).joined(separator: ". "))
+        .accessibilityValue(isOpen ? L("Expanded") : L("Collapsed"))
+    }
+}
+
+/// The line of a finding, which opens what `FindingDetail` says.
+struct FindingRow: View {
+    let item: FindingsReport.Item
+    /// Nil where all tables are in one schema.
+    let schema: String?
+    let isOpen: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        FindingDisclosure(
+            mark: item.finding.evidence.mark, title: FindingWords.title(item.finding), note: note, isOpen: isOpen, toggle: toggle
+        )
+    }
+
+    /// An open row says beside the answer what has changed.
+    private var note: String? {
+        let parts = [schema.map { L("Schema: \($0)") }, isOpen ? nil : FindingsText.knownChange(item.answer)].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// What a finding means, how it is known, what to ask, and what can be done.
+struct FindingDetail: View {
+    let item: FindingsReport.Item
+    let model: FindingsModel
+    let onReveal: (SchemaObjectKey) -> Void
+    let onOpenSQL: (String) -> Void
+    /// Asks before the text goes.
+    let onRemove: () -> Void
+
+    private var finding: Finding { item.finding }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
+            Text(databaseText: FindingWords.explanation(finding))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            EvidenceButton(
+                evidence: finding.evidence, text: L("How is this known?"), spoken: L("How is this known?") + " " + FindingWords.title(finding)
+            )
+            FindingAnswerView(item: item, model: model, onRemove: onRemove)
+            FindingButtons { FindingTableButtons(item: item, onReveal: onReveal, onOpenSQL: onOpenSQL) }
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, BerryTheme.Space.lg)
+    }
+}
+
+/// What can be done with the table of a finding.
+struct FindingTableButtons: View {
+    let item: FindingsReport.Item
+    let onReveal: (SchemaObjectKey) -> Void
+    let onOpenSQL: (String) -> Void
+
+    var body: some View {
+        FindingButton(L("Open Table"), about: item.finding) { onReveal(item.finding.table) }
+        // Whoever answered it said what the index is for.
+        if item.state == .open, let sql = item.finding.suggestedSQL {
+            FindingButton(L("Open DROP INDEX in Editor"), about: item.finding) { onOpenSQL(sql) }
+        }
+    }
+}
+
+/// What the plan of a query that ran lately shows.
+struct RecentQueryRow: View {
+    let insight: Insight
+    let onReveal: (SchemaObjectKey) -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
+            Text(databaseText: insight.title)
+            Text(databaseText: insight.detail).font(.callout).foregroundStyle(.secondary)
+            FindingButtons { RecentQueryButtons(insight: insight, onReveal: onReveal, onDismiss: onDismiss) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct RecentQueryButtons: View {
+    let insight: Insight
+    let onReveal: (SchemaObjectKey) -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        if let table = insight.target {
+            Button(L("Open Table")) { onReveal(table) }.accessibilityLabel(L("Open Table") + ": " + insight.title)
+        }
+        Button(L("Don't Show Again"), action: onDismiss).accessibilityLabel(L("Don't Show Again") + ": " + insight.title)
+    }
+}
+
+/// Many findings can be open at once, so each button says which it is for.
+struct FindingButton: View {
+    let title: String
+    let finding: Finding
+    let action: () -> Void
+
+    init(_ title: String, about finding: Finding, action: @escaping () -> Void) {
+        self.title = title
+        self.finding = finding
+        self.action = action
+    }
+
+    var body: some View {
+        Button(title, action: action).accessibilityLabel(title + ": " + FindingWords.title(finding))
+    }
+}
+
+/// Beside each other, or one below the other where the pane is narrow.
+struct FindingButtons<Buttons: View>: View {
+    @ViewBuilder let buttons: Buttons
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: BerryTheme.Space.sm) { buttons }.fixedSize()
+            VStack(alignment: .leading, spacing: BerryTheme.Space.xs) { buttons }
+        }
+        .controlSize(.small)
+    }
+}

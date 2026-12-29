@@ -1,7 +1,7 @@
 import Foundation
 
-/// How a number is known: where it comes from, how old it is, and why there
-/// is none.
+/// How a number or a finding is known: where it comes from, how old it is, and
+/// why there is none.
 public struct Evidence: Sendable, Hashable {
     /// What the number says about the real one.
     public enum Count: Sendable, Hashable {
@@ -24,6 +24,13 @@ public struct Evidence: Sendable, Hashable {
         /// The space that the stored data takes. With an age it is from
         /// statistics, and without one the server measured it just now.
         case storedSize(Age?)
+        /// What the server stores about its tables, columns and keys.
+        case catalog
+        /// What the server counts while it works. `since` is nil when it does
+        /// not say since when, or may have cleared the counters after that.
+        case counters(since: Date?)
+        /// The names and types of columns, without a look at their values.
+        case names
     }
 
     /// How old the statistics are.
@@ -36,7 +43,9 @@ public struct Evidence: Sendable, Hashable {
         case approximate
     }
 
-    public enum Reason: Sendable, Hashable {
+    /// It is stored as JSON with what was not read, under the names of the
+    /// cases, so these and their values do not change.
+    public enum Reason: Codable, Sendable, Hashable {
         /// The count would hold up the person's own statements.
         case onlyWhenAsked
         /// The server would read the whole table, which can cost money.
@@ -51,6 +60,19 @@ public struct Evidence: Sendable, Hashable {
         case notGiven
         /// With the words of the server.
         case failed(String)
+        /// The right that the account lacks, in the words of the server.
+        case missingRight(String)
+        /// The setting that keeps the server from counting, with its value,
+        /// such as `track_counts = off`.
+        case serverDoesNotCount(String)
+        /// The kind of database does not record it.
+        case engineHasNone
+        /// It takes a statement for each table, and the reading had used the
+        /// most that it runs. That number is the value.
+        case overLimit(Int)
+        /// A later version of the app stored one that this version cannot
+        /// read.
+        case unknown
     }
 
     public let count: Count

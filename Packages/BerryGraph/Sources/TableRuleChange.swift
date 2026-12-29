@@ -83,8 +83,12 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         if !hidden.contains("constraints") {
             changes += compare(constraints(old, made.old), constraints(new, made.new), names: names, nameCase, folded)
         }
-        changes += compare(keys(old, made.old), keys(new, made.new), names: names, nameCase, folded)
-        changes += compare(indexes(old, made.old), indexes(new, made.new), names: names, nameCase, folded)
+        if !hidden.contains("foreign_keys") {
+            changes += compare(keys(old, made.old), keys(new, made.new), names: names, nameCase, folded)
+        }
+        if !hidden.contains("indexes") {
+            changes += compare(indexes(old, made.old), indexes(new, made.new), names: names, nameCase, folded)
+        }
         if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments, declared: options) }
         changes += compareQueries(old, new, readsBackslashes: readsBackslashes)
         var facts: [Fact] = []

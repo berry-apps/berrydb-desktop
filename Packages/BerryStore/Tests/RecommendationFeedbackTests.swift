@@ -93,6 +93,38 @@ struct RecommendationFeedbackTests {
         #expect(dismissedP2 == ["insight-profile2-dismissed"])
     }
 
+    @Test func reopeningADismissalDeletesOnlyThatOne() throws {
+        let store = try makeStore()
+        let (profile, other) = (UUID(), UUID())
+        let responses: [(profile: UUID, insight: String, action: RecommendationAction)] = [
+            (profile, "a", .dismissed), (profile, "a", .dismissed), (profile, "a", .applied), (profile, "b", .dismissed),
+            (other, "a", .dismissed),
+        ]
+        for response in responses {
+            try store.recordRecommendationFeedback(RecommendationFeedbackRecord(
+                profileID: response.profile, insightID: response.insight, action: response.action, ts: Date()
+            ))
+        }
+
+        try store.deleteRecommendationFeedback(profileID: profile, insightIDs: [])
+        #expect(try store.dismissedInsightIDs(profileID: profile) == ["a", "b"])
+
+        try store.deleteRecommendationFeedback(profileID: profile, insightIDs: ["a", "gone"])
+        #expect(try store.dismissedInsightIDs(profileID: profile) == ["b"])
+        #expect(try store.recommendationFeedback(profileID: profile, insightID: "a").map(\.action) == ["applied"])
+        #expect(try store.dismissedInsightIDs(profileID: other) == ["a"])
+    }
+
+    @Test func dismissedTwiceHasTheLaterDate() throws {
+        let store = try makeStore(), profile = UUID()
+        for (seconds, action) in [(2_000, .dismissed), (1_000, .dismissed), (3_000, .applied)] as [(Int, RecommendationAction)] {
+            try store.recordRecommendationFeedback(RecommendationFeedbackRecord(
+                profileID: profile, insightID: "a", action: action, ts: Date(timeIntervalSince1970: TimeInterval(seconds))
+            ))
+        }
+        #expect(try store.dismissedInsights(profileID: profile) == ["a": Date(timeIntervalSince1970: 2_000)])
+    }
+
     @Test func returnsMultipleFeedbackNewestFirst() throws {
         let store = try makeStore()
         let profileID = UUID()

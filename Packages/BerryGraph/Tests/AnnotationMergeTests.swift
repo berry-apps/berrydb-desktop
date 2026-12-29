@@ -72,6 +72,22 @@ struct AnnotationMergeTests {
         }
     }
 
+    @Test func dismissedAndConfirmedAreAConflict() throws {
+        func answer(_ value: String, _ state: SchemaAnnotation.State, date: Date = Annotated.now) -> SchemaAnnotation {
+            Annotated.entry(value, field: .finding(.noPrimaryKey), state: state, date: date)
+        }
+        let answered = answer("A log", .confirmed), dismissed = answer("A log", .dismissed, date: Annotated.later)
+        #expect(try merge(answered, dismissed) == (.conflict, answered))
+        #expect(try merge(dismissed, answered) == (.conflict, dismissed))
+        #expect(try merge(dismissed, answer("Dropped soon", .dismissed)) == (.conflict, dismissed))
+
+        // Among those of one state the later stays, and none gives way to a
+        // suggestion.
+        #expect(try merge(answer("A log", .dismissed), dismissed) == (.updated, dismissed))
+        #expect(try merge(dismissed, answer("Other", .suggested, date: Annotated.later)) == (.unchanged, dismissed))
+        #expect(try merge(answer("Other", .suggested, date: Annotated.later), dismissed) == (.updated, dismissed))
+    }
+
     @Test func aStateOfALaterVersionReplacesNothing() throws {
         let rejected = Annotated.entry("Sales", state: .init(rawValue: "rejected"), date: Annotated.later)
         for mine in [Annotated.entry("Orders"), Annotated.entry("Orders", state: .suggested)] {
@@ -184,6 +200,32 @@ struct AnnotationMergeTests {
         let mapped = try shop.annotations.merge(Annotated.file(entries), schemas: ["dev": "public"]).added
         #expect(mapped.map(\.seen) == [nil, AnnotationFacts(comment: "af63dc4c8601ec8c"), AnnotationFacts(type: "integer")])
         #expect(try shop.annotations.merge(Annotated.file(entries)).added.map(\.seen) == entries.map(\.seen))
+    }
+
+    @Test func anAnswerKeepsItsKindAndIsNotComparedInAnotherSchema() throws {
+        let seen = AnnotationFacts(evidence: "cbf29ce484222325")
+        let theirs = Annotated.answer("For the audit", to: .indexIdle, at: Annotated.index("ORDERS_NOTE", of: "Orders", in: "dev"), seen: seen)
+        let gone = Annotated.answer("Dropped", to: .indexIdle, at: Annotated.index("gone", of: "Orders", in: "dev"))
+        let rules = TableRules(indexes: [TableRules.Index(name: "orders_note", method: nil, isUnique: false)])
+        let now = Compared.snapshot(.mysql, [Compared.table("orders", in: "prod", [Compared.column("note")], rules: rules)])
+        let merge = try Annotated(.mysql).annotations.merge(Annotated.file([theirs, gone], engine: .mysql), in: now)
+        #expect(merge.schemas == ["dev": "prod"])
+        #expect(merge.added.map(\.place) == [
+            Annotated.index("orders_note", in: "prod"), Annotated.index("gone", of: "Orders", in: "prod"),
+        ])
+        #expect(merge.added.map(\.seen) == [nil, nil])
+        // It is not among the entries that can be given another table.
+        #expect(merge.withoutObject == 0)
+    }
+
+    @Test func onlyTheTextsWithoutAPlaceAreCounted() throws {
+        let gone = Annotated.place("orders", "legacy_code")
+        let file = Annotated.file([
+            Annotated.entry("Code of the old shop", at: gone, field: .description), Annotated.answer("An import", to: .keyTypeDiffers, at: gone),
+        ])
+        let now = Compared.snapshot(.postgres, [Compared.table("orders", [Compared.column("id")])])
+        let merge = try Annotated().annotations.merge(file, in: now)
+        #expect(merge.added.count == 2 && merge.withoutObject == 1 && merge.addedWithoutObject == 1)
     }
 
     @Test func twoSchemasThatBecomeOneDoNotOverwriteEachOther() throws {

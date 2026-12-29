@@ -51,6 +51,37 @@ struct DiagramModelTests {
         #expect(foreignKeys == ["customer_id", "shipping_address_id", "billing_address_id"])
     }
 
+    /// Of a key over two columns the server listed one. The line, the way
+    /// between the tables and a guess would each claim a key of one column.
+    @Test func aKeyWithHiddenColumnsIsNotDrawn() throws {
+        func table(_ name: String, _ columns: String...) -> TableDetail {
+            TableDetail(
+                ref: TableRef(name: name),
+                columns: columns.map {
+                    ColumnInfo(name: $0, declaredType: "int", isNullable: false, defaultValue: nil, isPrimaryKey: $0 == "id")
+                },
+                indexes: [], foreignKeys: []
+            )
+        }
+        func key(isWhole: Bool) -> ForeignKeyConstraint {
+            ForeignKeyConstraint(
+                source: TableRef(name: "orders"), target: TableRef(name: "customers"), name: "k", ordinal: 0,
+                pairs: [.init(column: "customer_id", referencedColumn: "id")], isWhole: isWhole, isEnforced: true, isValidated: nil
+            )
+        }
+        let details = [table("customers", "id"), table("orders", "customer_id")]
+        var model = DiagramModel(details: details, constraints: [key(isWhole: false)])
+        #expect(model.relationships.isEmpty && model.tablesWithHiddenKeys == [DiagramNodeID(TableRef(name: "orders"))])
+        #expect(model.tables.allSatisfy { !$0.columns.contains { $0.isForeignKey } })
+        #expect(try LikelyRelationships.find(in: model).isEmpty)
+        #expect(try LikelyRelationships.find(in: DiagramModel(details: details, constraints: [])).count == 1)
+        let ends = (TableRef(name: "orders"), TableRef(name: "customers"))
+        #expect(try DiagramPaths(from: ends.0, to: ends.1, in: [key(isWhole: false)]).paths.isEmpty)
+        #expect(try DiagramPaths(from: ends.0, to: ends.1, in: [key(isWhole: true)]).paths.count == 1)
+        model.remove(DiagramNodeID(ends.0))
+        #expect(model.tablesWithHiddenKeys.isEmpty)
+    }
+
     @Test func theSampleDatabaseHasEveryKindOfRelationship() throws {
         let relationships = DiagramSample.sampleDatabase.model.relationships
         func cardinality(_ child: String, _ column: String) throws -> DiagramCardinality {

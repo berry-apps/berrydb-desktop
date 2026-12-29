@@ -178,6 +178,22 @@ public struct TableRules: Codable, Sendable, Hashable {
         }
     }
 
+    /// What sort of table SQL Server has under a name, where that decides what
+    /// can be done with it. A new case has to raise `SchemaFile.version`: a
+    /// version of the app that does not know it cannot read the rules of the
+    /// table.
+    public enum TableKind: String, Codable, Sendable, CaseIterable {
+        case ordinary
+        /// The server keeps the earlier rows of another table in it. It can
+        /// have no constraint
+        /// (https://learn.microsoft.com/en-us/sql/relational-databases/tables/temporal-table-considerations-and-limitations).
+        case history
+        /// Its rows are somewhere else, and only its columns are declared
+        /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-external-table-transact-sql).
+        case external
+        case memoryOptimized = "memory_optimized"
+    }
+
     /// Columns that have more to tell than `TableDetail` holds.
     public var columns: [Column]
     public var constraints: [Constraint]
@@ -199,6 +215,11 @@ public struct TableRules: Codable, Sendable, Hashable {
     /// `ROW LEVEL SECURITY`, `WITH CASCADED CHECK OPTION`. In one order, so
     /// equal options are equal lists.
     public var options: [String]?
+    /// Nil for a view, on the engines other than SQL Server, and in the rules
+    /// of an earlier version of the app, which did not read it. It is no
+    /// difference, and so not one of the `options`: with those, every table
+    /// would look changed when it is read for the first time.
+    public var tableKind: TableKind?
     /// The names of constraints and indexes that the server chose. Nil when
     /// it does not say. It is not written to the JSON.
     public var systemNames: Set<String>?
@@ -212,11 +233,24 @@ public struct TableRules: Codable, Sendable, Hashable {
     public var comment: String?
     /// `checks` where the server gave the other constraints, as MariaDB does
     /// to an account with rights on single tables. Rules stored by an earlier
-    /// version of the app have `constraints` there.
+    /// version of the app have `constraints` there. `indexes`, `constraints`
+    /// and `foreign_keys` where the account may read only some of the columns
+    /// and the server leaves out what has another one: those that are listed
+    /// are not all.
     public var unknown: [String]?
+    /// True where `unknown` names parts that nobody asked for, since the
+    /// reading had no more `TableLooks`, and nil otherwise. It says nothing
+    /// about the table, so it is no difference.
+    public var isBeyondLooks: Bool?
 
     /// False when the table can have a check that is not in `constraints`.
     public var hasEveryCheck: Bool { Set(unknown ?? []).isDisjoint(with: ["constraints", "checks"]) }
+
+    /// Adds `parts` to `unknown`, each once.
+    public mutating func leaveOpen(_ parts: [String]) {
+        let known = unknown ?? []
+        unknown = known + parts.filter { !known.contains($0) }
+    }
 
     public init(
         columns: [Column] = [], constraints: [Constraint] = [], indexes: [Index] = [], foreignKeys: [ForeignKey] = [],
@@ -245,7 +279,8 @@ public struct TableRules: Codable, Sendable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case columns, constraints, indexes, options, collation, comment, unknown
-        case foreignKeys = "foreign_keys", viewText = "view_text", viewRelease = "view_release"
+        case foreignKeys = "foreign_keys", viewText = "view_text", viewRelease = "view_release", tableKind = "table_kind"
+        case isBeyondLooks = "beyond_looks"
     }
 }
 
@@ -255,6 +290,10 @@ public protocol TableRulesReading: Introspector {
     /// The rules of `refs`, all but their foreign keys, in a few queries
     /// whatever their number. A table that is gone is left out.
     func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules]
+
+    /// The same for a part of a reading. Only an engine that has to ask for
+    /// some tables one by one takes from `looks`.
+    func rulesWithoutKeys(of refs: [TableRef], looks: TableLooks) async throws -> [TableRef: TableRules]
 
     /// What the indexes of one table have, by their names, that
     /// `rulesWithoutKeys` leaves out because it would slow the read of a
@@ -282,6 +321,10 @@ public protocol ColumnTypeReading: Sendable {
 }
 
 public extension TableRulesReading {
+    func rulesWithoutKeys(of refs: [TableRef], looks: TableLooks) async throws -> [TableRef: TableRules] {
+        try await rulesWithoutKeys(of: refs)
+    }
+
     func indexProperties(of table: TableRef) async throws -> [String: [String]]? { [:] }
 
     func foreignKeyProperties(of table: TableRef) async throws -> [String: [String]]? { [:] }
@@ -291,21 +334,25 @@ public extension TableRulesReading {
         return rules.dependents(of: columns)
     }
 
-    func tableRules(_ refs: [TableRef]) async throws -> [TableRef: TableRules] {
+    /// - Parameter looks: those of the whole reading, where `refs` are a part
+    ///   of it.
+    func tableRules(_ refs: [TableRef], looks: TableLooks = TableLooks()) async throws -> [TableRef: TableRules] {
         guard !refs.isEmpty else { return [:] }
         // The keys first: a table dropped between the two reads is then left
         // out by the second one. Read the other way round, it would stay as a
         // table without keys, which the schema history records as a change.
         let keys = Dictionary(grouping: try await foreignKeyConstraints(.from(refs)), by: \.source.name.spelledOut)
         try Task.checkCancellation()
-        var rules = try await rulesWithoutKeys(of: refs)
+        var rules = try await rulesWithoutKeys(of: refs, looks: looks)
         for ref in rules.keys {
             // A ref without a database means the current one, which the key
             // names.
             let own = (keys[ref.name.spelledOut] ?? []).filter { key in
                 ref.database == nil || key.source.database?.spelledOut == ref.database?.spelledOut
             }
-            rules[ref]?.foreignKeys = own.map(TableRules.ForeignKey.init)
+            // A key without all of its columns would be read as another one.
+            rules[ref]?.foreignKeys = own.filter(\.isWhole).map(TableRules.ForeignKey.init)
+            if own.contains(where: { !$0.isWhole }) { rules[ref]?.leaveOpen(["foreign_keys"]) }
         }
         return rules
     }

@@ -72,6 +72,9 @@ struct WorkspaceScreenModuleTests {
             field: .description, value: "How far it is", state: .confirmed, source: .person, author: "An", changedAt: Date(timeIntervalSince1970: 0)
         )
         #expect(AnnotationScreenText.byline(entry).contains("An"))
+        var dismissed = entry
+        dismissed.state = .dismissed
+        #expect(AnnotationScreenText.byline(dismissed).contains("An") && AnnotationScreenText.byline(dismissed) != AnnotationScreenText.byline(entry))
         _ = ConfirmationMark(entry, of: "orders.status", note: nil)
         let changed = AnnotationScreenText.changed([.type], from: [AnnotationFacts(type: "text")], to: AnnotationFacts(type: "integer"))
         #expect(changed.contains("text") && changed.contains("integer"))

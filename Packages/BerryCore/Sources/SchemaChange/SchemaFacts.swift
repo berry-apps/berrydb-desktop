@@ -177,14 +177,18 @@ extension PlanRouter {
 }
 
 extension SchemaFacts.Table {
-    fileprivate mutating func take(_ record: ActivityRecord, isCounted: Bool) {
+    mutating func take(_ record: ActivityRecord, isCounted: Bool) {
+        func whole(_ column: String) -> Int64? { record.number(column).flatMap { Int64(wholePartOf: $0) } }
+        if let name = record.text("storage") { storage = name }
+        let count = whole("table_rows")
+        if let version = record.text("version"),
+           MySQLVersion(version).isUnopenedTable(engine: storage, rows: count, largestSize: whole("largest_size")) { return }
         // SQLite answers in two rows.
-        if let count = record.number("table_rows").flatMap({ Int64(wholePartOf: $0) }) {
+        if let count {
             rows = count
             self.isCounted = isCounted
         }
-        if let size = record.number("bytes").flatMap({ Int64(wholePartOf: $0) }) { bytes = size }
-        if let name = record.text("storage") { storage = name }
+        if let size = whole("bytes") { bytes = size }
     }
 }
 
@@ -226,7 +230,7 @@ struct SchemaFactQueries {
                     "\(name), COUNT(*) AS table_rows FROM \(dialect.qualifiedName(of: table))",
                 ]
             }
-        case .postgres where !named.isEmpty: readPostgres(condition("n.nspname", "c.relname"), ownID: ownID)
+        case .postgres where !named.isEmpty: readPostgres(condition("n.nspname", "c.relname"), ownID: ownID, session: session)
         case .mysql where !named.isEmpty: readMySQL(condition, ownID: ownID)
         case .mariadb where !named.isEmpty:
             readMySQL(condition, ownID: ownID)
@@ -244,21 +248,17 @@ struct SchemaFactQueries {
         return tables[Self.key(record.text("table_schema"), name)]
     }
 
-    /// `reltuples` is -1 for a table that was never analyzed, 0 before
-    /// version 14, and that of a partitioned table is not kept up to date
-    /// (https://www.postgresql.org/docs/current/catalog-pg-class.html). A 0
-    /// beside `relpages` is the estimate of an analyzed table. Every
-    /// session may read `pg_locks`; the start of another role's transaction
-    /// needs pg_read_all_stats. Sessions of the server itself, such as
-    /// autovacuum, are left out.
-    private mutating func readPostgres(_ condition: String, ownID: Int64) {
-        sizes = ["""
-            SELECT n.nspname::text AS table_schema, c.relname::text AS table_name, pg_total_relation_size(c.oid)::float8 AS bytes,
-                   CASE WHEN c.relkind = 'r' AND (c.reltuples > 0 OR (c.reltuples = 0 AND c.relpages > 0) OR pg_relation_size(c.oid) = 0)
-                        THEN GREATEST(c.reltuples, 0)::float8 END AS table_rows
-            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p') AND \(condition)
-            """]
+    /// Every session may read `pg_locks`; the start of another role's
+    /// transaction needs pg_read_all_stats. Sessions of the server itself, such
+    /// as autovacuum, are left out.
+    private mutating func readPostgres(_ condition: String, ownID: Int64, session: Session) {
+        if let size = (session.connection as? any TableSizeExpressing)?.tableSizeSQL(of: "c.oid", in: "pg_catalog") {
+            sizes = ["""
+                SELECT n.nspname::text AS table_schema, c.relname::text AS table_name, \(size.rows) AS table_rows, \(size.bytes) AS bytes
+                FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relkind IN ('r', 'p') AND \(condition)
+                """]
+        }
         use = """
             SELECT n.nspname::text AS table_schema, c.relname::text AS table_name, COUNT(DISTINCT l.pid)::float8 AS sessions,
                    MAX(EXTRACT(EPOCH FROM (now() - a.xact_start)))::float8 AS oldest
@@ -272,6 +272,7 @@ struct SchemaFactQueries {
         replicas = "SELECT pid FROM pg_stat_replication"
     }
 
+    /// The version and the largest size are for `MySQLVersion.isUnopenedTable`.
     /// The names come back under the names given here: MySQL 8 answers with
     /// the column's own in capitals. Without the instrument the table of
     /// locks is empty, whoever holds one
@@ -280,7 +281,7 @@ struct SchemaFactQueries {
     private mutating func readMySQL(_ condition: (String, String) -> String, ownID: Int64) {
         sizes = ["""
             SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name, TABLE_ROWS AS table_rows, DATA_LENGTH + INDEX_LENGTH AS bytes,
-                   ENGINE AS storage
+                   ENGINE AS storage, MAX_DATA_LENGTH AS largest_size, VERSION() AS version
             FROM information_schema.TABLES WHERE TABLE_TYPE = 'BASE TABLE' AND \(condition("TABLE_SCHEMA", "TABLE_NAME"))
             """]
         isUseRecorded = """

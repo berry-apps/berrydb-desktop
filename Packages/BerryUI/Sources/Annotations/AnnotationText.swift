@@ -10,7 +10,7 @@ public enum AnnotationScreenText {
         case .displayName: L("Name")
         case .description: L("Description")
         // Of a later version of the app, in its own word.
-        default: field.rawValue
+        default: field.check.map { FindingWords.name($0) } ?? field.rawValue
         }
     }
 
@@ -45,14 +45,16 @@ public enum AnnotationScreenText {
         let day = date(entry.changedAt)
         switch entry.state {
         case .confirmed: return entry.author.map { L("Confirmed by \($0) on \(day)") } ?? L("Confirmed on \(day)")
+        case .dismissed: return entry.author.map { L("Set aside by \($0) on \(day)") } ?? L("Set aside on \(day)")
         case .suggested: return L("Suggested on \(day)")
         default: return day
         }
     }
 
-    /// Who wrote it, beside the other text of a conflict.
+    /// Who wrote it, beside the other text of a conflict. Two answers to a
+    /// finding can have the same words and differ in what they mean.
     static func person(_ entry: SchemaAnnotation) -> String {
-        [entry.author ?? L("No name given"), date(entry.changedAt)].joined(separator: ", ")
+        entry.field.isFinding ? byline(entry) : [entry.author ?? L("No name given"), date(entry.changedAt)].joined(separator: ", ")
     }
 
     /// Of a query and of a comment only the mark is known, not what they were.
@@ -92,7 +94,7 @@ public enum AnnotationScreenText {
     }
 
     /// What was typed and not saved, as much of it as tells which text it is.
-    static func setAside(_ text: String) -> String { L("What you typed, not saved: “\(linesJoined(text, limit: 80))”") }
+    static func setAside(_ text: String) -> String { L("Typed text, not saved: “\(linesJoined(text, limit: 80))”") }
 
     /// One of several lines, such as a list of codes, starts below its title,
     /// so that its lines stand in line.
@@ -116,20 +118,21 @@ public enum AnnotationScreenText {
     static let standingNotKnown = L("Not checked whether it still fits: what it was confirmed for is not known.")
 
     static let waiting = L(
-        "The table or a column was renamed in a transaction that is still open. Its names and descriptions come back when the transaction ends, and can be changed then."
+        "The table or a column was renamed in a transaction that is still open. Its names and descriptions can be changed when the transaction ends."
     )
 
-    /// Who sees the names, and in whose name they are confirmed.
+    /// Who sees names, descriptions and answers, and in whose name they are
+    /// confirmed.
     static func reach(_ name: String??) -> String {
-        [L("Kept in BerryDB on this Mac. Others get them with Export Names and Descriptions…"), author(name)]
+        [L("Kept in BerryDB on this Mac. Others get names, descriptions and answers with Export Names and Descriptions…"), author(name)]
             .compactMap { $0 }.joined(separator: " ")
     }
 
     private static func author(_ name: String??) -> String? {
         switch name {
         case nil: nil
-        case .some(nil): L("You confirm without a name.")
-        case .some(.some(let name)): L("You confirm as “\(name)”.")
+        case .some(nil): L("Confirming without a name.")
+        case .some(.some(let name)): L("Confirming as “\(name)”.")
         }
     }
 
@@ -214,6 +217,8 @@ public enum AnnotationScreenText {
         case SchemaAnnotations.Refusal.tooLong(let limit): L("The text is too long. It can have \(limit) characters.")
         case SchemaAnnotations.Refusal.notOneLine: L("A name has one line. Write the rest as a description.")
         case SchemaAnnotations.Refusal.unnamed: L("A column without a name can have no text.")
+        case SchemaAnnotations.Refusal.otherState: L("Only a finding can be set aside.")
+        case NotKept.empty: L("Write the text first.")
         case NotKept.connection: L("Names are kept only for a saved connection.")
         case NotKept.tables: noTables
         case SchemaFile.Failure.tooLarge: L("The file is larger than 64 MB, the most that BerryDB opens.")
@@ -231,5 +236,6 @@ public enum AnnotationScreenText {
         case connection
         /// The window lists the tables of another database, or none yet.
         case tables
+        case empty
     }
 }

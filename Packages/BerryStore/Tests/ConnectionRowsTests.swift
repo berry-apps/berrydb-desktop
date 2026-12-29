@@ -31,7 +31,7 @@ struct ConnectionRowsTests {
         try store.saveQueryReplaySnapshot(
             QueryReplaySnapshotRecord(profileID: id, queryHash: "h", sql: "SELECT 1", ts: now, durationMS: 1)
         )
-        try store.saveDailyReview(DailyReviewRecord(profileID: id, generatedAt: now, summaryJSON: "{}"))
+        try store.saveDailyReview(DailyReviewRecord(profileID: id, generatedAt: now, summaryJSON: "{}", place: "a"))
         try store.saveRuntimeMetrics([RuntimeMetricRecord(profileID: id, ts: now, metric: "m", value: 1)])
         let artifact = Artifact(profileID: id, kind: .editorTab, title: "a")
         try store.saveArtifact(artifact)

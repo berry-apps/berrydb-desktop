@@ -58,6 +58,8 @@ extension DiagramReading {
         reading.model.tables = model.tables.map { current[$0.id] ?? $0 }
         reading.model.relationships = now.model.relationships.filter { tables.contains($0.child) }
             + model.relationships.filter { current[$0.child] == nil }
+        reading.model.tablesWithHiddenKeys = now.model.tablesWithHiddenKeys.intersection(tables)
+            .union(model.tablesWithHiddenKeys.filter { current[$0] == nil })
         return reading
     }
 }

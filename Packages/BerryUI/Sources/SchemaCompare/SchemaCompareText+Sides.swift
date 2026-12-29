@@ -146,7 +146,6 @@ extension SchemaCompareText {
         case "rules": L("Constraints, indexes and foreign keys")
         case "columns": L("Collation, comment, identity and expression of columns")
         case "indexes": L("Details of indexes")
-        case "foreign_keys": L("Foreign keys")
         case "key_rules": L("ON DELETE, ON UPDATE and state of foreign keys")
         case "column_order": L("Order of columns")
         case "type_length": L("Length and precision of types")

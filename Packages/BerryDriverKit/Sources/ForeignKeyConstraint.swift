@@ -32,6 +32,11 @@ public struct ForeignKeyConstraint: Sendable, Hashable {
     public let ordinal: Int
     /// In the key's own column order.
     public let pairs: [Pair]
+    /// False when the key can have more columns than `pairs`: MySQL lists of a
+    /// key only the columns that the account may read. Such a key says that
+    /// the two tables are related and not by which columns, so nothing may
+    /// compare, join or make it again by its pairs.
+    public let isWhole: Bool
     /// Nil when the catalog's answer is missing or not a known action, as in
     /// `ForeignKeyInfo`.
     public let onDelete: ForeignKeyAction?
@@ -69,7 +74,7 @@ public struct ForeignKeyConstraint: Sendable, Hashable {
     /// that forgets the first makes one key of two, and one that forgets the
     /// others claims something about the rows that it did not read.
     public init(
-        source: TableRef, target: TableRef, name: String? = nil, ordinal: Int, pairs: [Pair],
+        source: TableRef, target: TableRef, name: String? = nil, ordinal: Int, pairs: [Pair], isWhole: Bool = true,
         onDelete: ForeignKeyAction? = nil, onDeleteColumns: [String]? = nil, onUpdate: ForeignKeyAction? = nil,
         isEnforced: Bool?, isValidated: Bool?, matchesPeriod: Bool = false, match: String? = nil, attributes: String? = nil
     ) {
@@ -78,6 +83,7 @@ public struct ForeignKeyConstraint: Sendable, Hashable {
         self.name = name
         self.ordinal = ordinal
         self.pairs = pairs
+        self.isWhole = isWhole
         self.onDelete = onDelete
         self.onDeleteColumns = onDeleteColumns
         self.onUpdate = onUpdate

@@ -6,12 +6,14 @@ import Foundation
 /// `SchemaAnnotations.apply`. It has no public initializer: it carries what it
 /// was compared with, and without that a text could be overwritten unseen.
 ///
-/// A confirmed text wins over a suggested one. Of two suggestions, or of two
-/// confirmations of one value, the later stays. Two people who confirmed
-/// different values are a conflict, whichever is later: the clocks of two
-/// computers do not say who is right. An entry in a state of a later version
-/// is added, and never replaces one or is replaced. Where both have the same
-/// value, the one that stays also gets what a later version added to the other.
+/// A text that a person confirmed, or dismissed a finding with, wins over a
+/// suggested one. Of two suggestions, or of two texts of people with one value
+/// and one state, the later stays. Two people who wrote different values, or of
+/// whom one confirmed and one dismissed, are a conflict, whichever is later:
+/// the clocks of two computers do not say who is right. An entry in a state of
+/// a later version is added, and never replaces one or is replaced. Where both
+/// have the same value, the one that stays also gets what a later version added
+/// to the other.
 public struct AnnotationMerge: Sendable {
     public struct Conflict: Sendable, Identifiable {
         public struct ID: Sendable, Hashable {
@@ -57,10 +59,10 @@ public struct AnnotationMerge: Sendable {
     private let before: [SchemaAnnotation]
 
     /// - Parameter theirs: one for each field of a place, by `rule`.
-    /// - Parameter lost: the places that the schema does not have.
+    /// - Parameter lost: those whose place the schema does not have.
     init(
         mine: [SchemaAnnotation], theirs: [SchemaAnnotation], rule: NameRule, schemas: [String: String], withoutObject: Int?,
-        lost: Set<SchemaAnnotation.Place>, leftOut: AnnotationFile.LeftOut
+        lost: Set<Conflict.ID>, leftOut: AnnotationFile.LeftOut
     ) {
         var index = PlaceIndex<Int>(rule)
         for (place, entry) in mine.enumerated() { index.insert(place, at: entry.parts) }
@@ -92,18 +94,18 @@ public struct AnnotationMerge: Sendable {
         self.conflicts = conflicts
         self.schemas = schemas
         self.withoutObject = withoutObject
-        addedWithoutObject = added.count(where: { lost.contains($0.place) })
+        addedWithoutObject = added.count(where: { lost.contains(.init(place: $0.place, field: $0.field)) })
         self.leftOut = leftOut
     }
 
     private enum Decision { case keep, take, ask }
 
-    private static func isKnown(_ entry: SchemaAnnotation) -> Bool { entry.state == .suggested || entry.state == .confirmed }
+    private static func isKnown(_ entry: SchemaAnnotation) -> Bool { entry.state == .suggested || entry.state.isOfAPerson }
 
     private static func decision(_ mine: SchemaAnnotation, _ theirs: SchemaAnnotation) -> Decision {
         guard isKnown(mine), isKnown(theirs) else { return .keep }
-        guard mine.state == theirs.state else { return theirs.state == .confirmed ? .take : .keep }
-        if mine.state == .confirmed, mine.value != theirs.value { return .ask }
+        guard mine.state.isOfAPerson == theirs.state.isOfAPerson else { return theirs.state.isOfAPerson ? .take : .keep }
+        if mine.state.isOfAPerson, mine.value != theirs.value || mine.state != theirs.state { return .ask }
         return theirs.changedAt > mine.changedAt ? .take : .keep
     }
 

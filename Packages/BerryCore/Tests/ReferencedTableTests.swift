@@ -51,6 +51,11 @@ struct ReferencedTableTests {
         #expect(ReferencedTable.key(of: "note", in: [both, tenant]) == nil)
         let hidden = Self.key("hidden", [("customer_id", nil)], to: ForeignKeyConstraint.unknownTarget)
         #expect(ReferencedTable.key(of: "customer_id", in: [hidden]) == nil)
+        let cut = ForeignKeyConstraint(
+            source: both.source, target: both.target, name: "cut", ordinal: 0, pairs: tenant.pairs, isWhole: false,
+            isEnforced: true, isValidated: nil
+        )
+        #expect(ReferencedTable.key(of: "tenant", in: [both, cut]) == both)
     }
 
     @Test(arguments: [

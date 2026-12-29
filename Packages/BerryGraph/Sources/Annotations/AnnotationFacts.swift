@@ -8,7 +8,7 @@ import Foundation
 /// fact that is taken in another way needs a key of its own, or everything
 /// that was confirmed would look changed.
 public struct AnnotationFacts: Codable, Sendable, Equatable {
-    public enum Fact: Sendable, Hashable { case type, primaryKey, query, comment }
+    public enum Fact: Sendable, Hashable { case type, primaryKey, query, comment, evidence }
 
     /// Of a column.
     public var type: String?
@@ -23,20 +23,28 @@ public struct AnnotationFacts: Codable, Sendable, Equatable {
     public var queryVersion: String?
     /// A `ContentHash` of the comment in the database, also of the empty one.
     public var comment: String?
+    /// A `ContentHash` of `Finding.mark`.
+    public var evidence: String?
+    /// How much of its limit a number had used that rises until work stops, see
+    /// `Finding.usedPercent`. That it is higher now is no change by itself.
+    public var usedPercent: Int?
 
     public init(
-        type: String? = nil, primaryKey: [String]? = nil, query: String? = nil, queryVersion: String? = nil, comment: String? = nil
+        type: String? = nil, primaryKey: [String]? = nil, query: String? = nil, queryVersion: String? = nil, comment: String? = nil,
+        evidence: String? = nil, usedPercent: Int? = nil
     ) {
         self.type = type
         self.primaryKey = primaryKey?.sorted()
         self.query = query
         self.queryVersion = queryVersion
         self.comment = comment
+        self.evidence = evidence
+        self.usedPercent = usedPercent
     }
 
     enum CodingKeys: String, CodingKey {
-        case type, query, comment
-        case primaryKey = "primary_key", queryVersion = "query_version"
+        case type, query, comment, evidence
+        case primaryKey = "primary_key", queryVersion = "query_version", usedPercent = "used_percent"
     }
 
     public init(_ object: SchemaSnapshot.Object, column: String?, on engine: SchemaSnapshot.Engine) {
@@ -65,6 +73,15 @@ public struct AnnotationFacts: Codable, Sendable, Equatable {
         }
         let listed = detail.columns.first { $0.name == column }
         self.init(type: listed.map { $0.exactType ?? $0.declaredType }, of: column, isListed: listed != nil, rules: rules)
+    }
+
+    /// What an answer to `finding` is given for. A definition can have a
+    /// password in it, so a mark of it is kept, as of a comment.
+    ///
+    /// `SchemaAnnotations.confirm` takes these facts by place, and two findings
+    /// can have one place, so answer one check in each call.
+    public init(_ finding: Finding) {
+        self.init(evidence: finding.mark.map { ContentHash.fnv1a64(Self.withoutPasswords($0)) }, usedPercent: finding.usedPercent)
     }
 
     private init(primaryKey: [String]?, rules: TableRules?, on engine: SchemaSnapshot.Engine) {
@@ -103,6 +120,7 @@ public struct AnnotationFacts: Codable, Sendable, Equatable {
         compare(primaryKey, seen.primaryKey, .primaryKey, by: ==)
         if queryVersion == seen.queryVersion { compare(query, seen.query, .query, by: ==) }
         compare(comment, seen.comment, .comment, by: ==)
+        compare(evidence, seen.evidence, .evidence, by: ==)
         return isCompared ? changed : nil
     }
 
@@ -152,6 +170,8 @@ public struct AnnotationFacts: Codable, Sendable, Equatable {
         json[CodingKeys.query.rawValue] = query.map(JSONValue.string)
         json[CodingKeys.queryVersion.rawValue] = queryVersion.map(JSONValue.string)
         json[CodingKeys.comment.rawValue] = comment.map(JSONValue.string)
+        json[CodingKeys.evidence.rawValue] = evidence.map(JSONValue.string)
+        json[CodingKeys.usedPercent.rawValue] = usedPercent.map { JSONValue.number(Decimal($0)) }
         return json
     }
 
@@ -167,6 +187,9 @@ public struct AnnotationFacts: Codable, Sendable, Equatable {
             case (.query?, .string(let text)) where isMark(text): facts.query = text
             case (.queryVersion?, .string(let text)) where isRelease(text): facts.queryVersion = text
             case (.comment?, .string(let text)) where isMark(text): facts.comment = text
+            case (.evidence?, .string(let text)) where isMark(text): facts.evidence = text
+            case (.usedPercent?, .number(let number)):
+                if let percent = (0...100).first(where: { Decimal($0) == number }) { facts.usedPercent = percent } else { others[key] = value }
             case (.primaryKey?, .array(let values)):
                 let names = values.compactMap { value -> String? in
                     guard case .string(let name) = value else { return nil }

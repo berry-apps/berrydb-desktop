@@ -1288,8 +1288,9 @@ struct MCPToolCatalogTests {
             foreignKeys: [key("k", onUpdate: .cascade), key("l", onUpdate: nil)], viewText: "x", unknown: ["x"]
         )
         (rules.options, rules.collation, rules.comment) = (["x"], "x", "x")
-        // Only the app needs it, so the schema of the answer does not have it.
-        rules.viewRelease = "16"
+        // Only the app needs these, so the schema of the answer does not have
+        // them.
+        (rules.viewRelease, rules.tableKind, rules.isBeyondLooks) = ("16", .ordinary, true)
         return rules
     }
 

@@ -156,7 +156,9 @@ struct SchemaCheckNoteTests {
         // The connection the passes read through dies; the next pass fails.
         let dead = try await vm.metadataConnections.connection(for: session)
         await dead.close()
-        await vm.harvestGraphNow()
+        // No digest is made after one that did not complete.
+        let isComplete = await vm.harvestGraph(reason: .userAction)
+        #expect(!isComplete)
 
         guard case let .notChecked(.failed(code))? = vm.schemaCheck else {
             Issue.record("a failed pass must not read as a schema without changes: \(String(describing: vm.schemaCheck))")

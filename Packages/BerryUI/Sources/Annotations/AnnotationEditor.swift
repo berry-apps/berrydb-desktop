@@ -92,7 +92,7 @@ final class AnnotationEditor {
     /// Whether every text that is missing can be added.
     private(set) var isNaming = false
     var draft: Draft? {
-        didSet { if draft?.text != oldValue?.text { savingFailure = nil } }
+        didSet { if draft?.text != oldValue?.text { refusal = nil } }
     }
     /// The page may close with what is being done to the table, or its names
     /// are still on their way, so nothing can be typed.
@@ -102,7 +102,10 @@ final class AnnotationEditor {
     /// Counted, as two runs can be about one table.
     private var holds = 0
     private(set) var isSaving = false
-    private(set) var savingFailure: String?
+    /// Why the last text was not saved. That the names wait is said no longer
+    /// than they do.
+    var savingFailure: String? { refusal == AnnotationScreenText.waiting && !isWaiting ? nil : refusal }
+    private var refusal: String?
     /// What another window made of the text that is being changed, with the
     /// text that was typed.
     private(set) var conflict: AnnotationMerge.Conflict?
@@ -294,7 +297,7 @@ final class AnnotationEditor {
     }
 
     private func open(_ spot: Spot?) {
-        savingFailure = nil
+        refusal = nil
         conflict = nil
         draft = spot.map { spot in
             let value = entry(spot)?.value
@@ -318,15 +321,15 @@ final class AnnotationEditor {
         guard let draft, !isSaving else { return }
         guard hasUnsavedText else { return open(next) }
         guard !isWaiting else {
-            savingFailure = AnnotationScreenText.waiting
+            refusal = AnnotationScreenText.waiting
             return
         }
         if draft.spot.isGone, let column = draft.spot.column {
-            savingFailure = AnnotationScreenText.removed(column)
+            refusal = AnnotationScreenText.removed(column)
             return
         }
         isSaving = true
-        savingFailure = nil
+        refusal = nil
         saving = Task {
             defer { isSaving = false }
             do {
@@ -340,7 +343,7 @@ final class AnnotationEditor {
             } catch is CancellationError {
                 // Discarded.
             } catch {
-                savingFailure = AnnotationScreenText.failure(error)
+                refusal = AnnotationScreenText.failure(error)
             }
         }
     }

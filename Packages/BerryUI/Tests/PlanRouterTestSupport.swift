@@ -38,14 +38,19 @@ struct SplitPlans {
 
     init(main: any DriverConnection, side: RecordedConnection, isProduction: Bool = false) {
         let name = UUID().uuidString
-        SidePlanDriver.connections.withLock { $0[name] = side }
         session = Session(
             id: UUID(), profileID: nil, isProduction: isProduction,
             config: ConnectionConfig(driver: .postgres, name: name, database: "shop"),
             connection: main, capabilities: Capabilities(transactions: true, explain: true),
             dialect: PostgresDialect(), driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
         )
-        router = PlanRouter(
+        router = Self.router(to: side, of: name)
+    }
+
+    /// - Parameter name: of the connection whose plans go to `side`.
+    static func router(to side: RecordedConnection, of name: String) -> PlanRouter {
+        SidePlanDriver.connections.withLock { $0[name] = side }
+        return PlanRouter(
             readOnly: ReadOnlyConnections(purpose: .plan, driverType: { _ in SidePlanDriver.self }, clock: .unhurried),
             plain: PlanConnections(driverType: { _ in SidePlanDriver.self })
         )

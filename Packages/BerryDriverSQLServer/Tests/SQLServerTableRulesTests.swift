@@ -26,6 +26,17 @@ struct SQLServerIndexRulesTests {
         #expect(SQLServerIntrospector.rules(of: [view], in: catalog)[view]?.viewText == "SELECT 1")
     }
 
+    @Test func theKindIsThatOfTheTable() {
+        var catalog = SQLServerCatalog()
+        catalog.objects = [
+            .init(id: 7, schema: "dbo", name: "orders_history", type: "U", kind: .history),
+            .init(id: 8, schema: "dbo", name: "latest", type: "V", definition: "SELECT 1"),
+        ]
+        let refs = ["orders_history", "latest"].map { TableRef(database: "dbo", name: $0) }
+        let rules = SQLServerIntrospector.rules(of: refs, in: catalog)
+        #expect(refs.map { rules[$0]?.tableKind } == [.history, nil] && refs.map { rules[$0]?.options } == [nil, nil])
+    }
+
     @Test func aDescriptionBelongsToTheTableOrToItsColumn() {
         var catalog = SQLServerCatalog()
         catalog.objects = [
@@ -109,6 +120,7 @@ struct SQLServerTableRulesTests {
             let divided = try await introspector.tableRules([ref("heap"), ref("keyed"), ref("plain")])
             #expect(divided[ref("heap")]?.options == ["ON [by_year] ([at])"] && divided[ref("keyed")]?.options == ["ON [by_year] ([at])"])
             #expect(divided[ref("plain")]?.options == nil && all[ref("t")]?.options == nil)
+            #expect(all[ref("t")]?.tableKind == .ordinary && all[ref("v")]?.tableKind == nil)
 
             let table = try #require(all[ref("t")])
             let columns = Dictionary(uniqueKeysWithValues: table.columns.map { ($0.name, $0) })
@@ -152,6 +164,36 @@ struct SQLServerTableRulesTests {
             #expect(twice?.expression == nil && twice?.unknown == ["expression"])
             let filtered = hidden[ref("t")]?.indexes.first { $0.name == "parts" }
             #expect(filtered?.filter == nil && filtered?.unknown == ["filter"])
+        } catch {
+            try? await exec(drops, on: connection)
+            await connection.close()
+            throw error
+        }
+        try await exec(drops, on: connection)
+        await connection.close()
+    }
+
+    /// The history of a table with periods came with SQL Server 2016.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func theKindOfATableIsRead(server: TestServer) async throws {
+        let connection = try await connect(server)
+        guard let version = connection.version, version >= 13 else { return await connection.close() }
+        let drops = [
+            "IF OBJECT_ID('dbo.bd_kind') IS NOT NULL ALTER TABLE dbo.bd_kind SET (SYSTEM_VERSIONING = OFF)",
+            "DROP TABLE IF EXISTS dbo.bd_kind, dbo.bd_kind_past",
+        ]
+        do {
+            try await exec(drops + [
+                """
+                CREATE TABLE dbo.bd_kind (
+                    id int PRIMARY KEY, since datetime2 GENERATED ALWAYS AS ROW START, until datetime2 GENERATED ALWAYS AS ROW END,
+                    PERIOD FOR SYSTEM_TIME (since, until)
+                ) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.bd_kind_past))
+                """,
+            ], on: connection)
+            let refs = [ref("bd_kind"), ref("bd_kind_past")]
+            let rules = try await #require(connection.introspector as? any TableRulesReading).tableRules(refs)
+            #expect(refs.map { rules[$0]?.tableKind } == [.ordinary, .history])
         } catch {
             try? await exec(drops, on: connection)
             await connection.close()

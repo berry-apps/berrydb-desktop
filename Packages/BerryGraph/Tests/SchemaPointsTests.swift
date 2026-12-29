@@ -95,6 +95,25 @@ struct SchemaPointsTests {
         #expect(try SchemaFile.snapshot(from: SchemaFile.data(of: shop("16"))).objects.first?.rules?.viewRelease == "16")
     }
 
+    /// The same for the kind of a table.
+    @Test func theKindOfATableIsNoDifference() throws {
+        let (store, points) = try make()
+        func shop(_ kind: TableRules.TableKind?) -> SchemaSnapshot {
+            var rules = TableRules()
+            rules.tableKind = kind
+            return Compared.snapshot(.sqlserver, [Compared.table("orders", in: "dbo", [Compared.column("id", "int")], rules: rules)])
+        }
+        let point = try points.add(shop(nil), for: profile, name: "Before", note: "")
+        #expect(try #require(try store.schemaPointCopy(id: point.id)).contains("table_kind") == false)
+        for old in [try points.schema(of: point.id), try SchemaFile.snapshot(from: SchemaFile.data(of: shop(nil)))] {
+            for (source, target) in [(old, shop(.ordinary)), (shop(.history), old)] {
+                let result = try SchemaComparison(source: source, target: target)
+                #expect(result.entries.map(\.outcome) == [.equal] && result.isClean)
+            }
+        }
+        #expect(try SchemaFile.snapshot(from: SchemaFile.data(of: shop(.external))).objects.first?.rules?.tableKind == .external)
+    }
+
     @Test func whatCouldNotBeReadIsSaidAndNotTakenForDropped() throws {
         let (_, points) = try make()
         var hidden = TableRules()

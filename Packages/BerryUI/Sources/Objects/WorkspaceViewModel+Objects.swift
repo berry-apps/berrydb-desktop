@@ -12,6 +12,8 @@ enum ObjectAction {
     /// Of a column, or of the object itself when that is nil.
     case editComment(column: String?)
     case openDefinitionInQueryTab
+    /// Those about the object.
+    case showFindings
 }
 
 extension WorkspaceViewModel {
@@ -135,6 +137,8 @@ extension WorkspaceViewModel {
         case .openDefinitionInQueryTab:
             guard let text = state.definition.value else { return }
             newEditorTab(text: text, title: object.name)
+        case .showFindings:
+            showFindings(about: object)
         }
     }
 

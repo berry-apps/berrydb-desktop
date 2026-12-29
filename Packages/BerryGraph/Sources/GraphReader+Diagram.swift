@@ -45,7 +45,8 @@ extension GraphReader {
         ) {
             let details = objects.map { object -> TableDetail in
                 let columns = definitions[object]?.columns ?? [], indexes = definitions[object]?.indexes ?? []
-                let hasIndexes = unrecorded[object]?.contains("indexes") != true
+                let hidden = (unrecorded[object] ?? []).union(rules[object]?.unknown ?? [])
+                let hasIndexes = !hidden.contains("indexes")
                 let detail = TableDetail(
                     ref: TableRef(database: object.database, name: object.name),
                     columns: columns.map {
@@ -61,6 +62,9 @@ extension GraphReader {
             for index in model.tables.indices {
                 let ref = model.tables[index].ref
                 if definitions[ObjectKey(database: ref.database, name: ref.name)] == nil { model.tables[index].state = .loading }
+            }
+            for object in objects where rules[object]?.unknown?.contains("foreign_keys") == true {
+                model.tablesWithHiddenKeys.insert(DiagramNodeID(TableRef(database: object.database, name: object.name)))
             }
             self.model = model
             hasWholeKeys = keys.areWhole && !unrecorded.values.contains { $0.contains("foreign_keys") }
@@ -266,7 +270,7 @@ private extension SchemaDefinition {
     }
 }
 
-private extension TableRules {
+extension TableRules {
     /// The keys that `TableDetail.uniqueKeys` has for the table: those of the
     /// indexes that keep two rows from agreeing on whole columns.
     func uniqueKeys(of columns: [SchemaDefinition.Column], on engine: SchemaSnapshot.Engine?) -> [UniqueKey] {
@@ -288,7 +292,9 @@ private extension TableRules {
         }
         return keys
     }
+}
 
+private extension TableRules {
     /// Whether the key over `columns` is WITHOUT OVERLAPS. PostgreSQL takes a
     /// foreign key to it with PERIOD only, and such a foreign key to no other
     /// (https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/commands/tablecmds.c,

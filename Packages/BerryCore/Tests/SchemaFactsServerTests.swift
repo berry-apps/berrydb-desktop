@@ -127,6 +127,33 @@ struct PostgresSchemaFactsTests {
             #expect(read.rows == 0 && (read.bytes ?? 0) > 0)
         }
     }
+
+    /// The rows are in a partition of a partition.
+    @Test(arguments: TestServer.postgresFamily)
+    func aPartitionedTableHasTheSizeOfItsPartitions(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let table = TableRef(database: "public", name: AlterationFixture.uniqueName("berry_parts"))
+        func name(_ suffix: String) -> String {
+            DriverID.postgres.testDialect.qualifiedName(of: TableRef(database: "public", name: table.name + suffix))
+        }
+        let run = SchemaFactsRun(driver: .postgres, server: server, schema: "public", begin: "BEGIN")
+        try await AlterationFixture.run(run.config(), setup: [
+            "CREATE TABLE \(name("")) (id INT, part INT) PARTITION BY RANGE (id)",
+            "CREATE TABLE \(name("_a")) PARTITION OF \(name("")) FOR VALUES FROM (0) TO (100) PARTITION BY LIST (part)",
+            "CREATE TABLE \(name("_a1")) PARTITION OF \(name("_a")) FOR VALUES IN (1)",
+            "INSERT INTO \(name("")) VALUES (1, 1), (2, 1)",
+        ], cleanup: ["DROP TABLE IF EXISTS \(name(""))"]) { fixture in
+            let router = PlanRouter()
+            let version = await router.serverVersion(of: fixture.session)
+            let partition = TableRef(database: "public", name: table.name + "_a1")
+            let facts = await router.schemaFacts(
+                of: [table, partition], on: fixture.session, server: SchemaServer(driver: .postgres, version: version)
+            )
+            await router.closeAll()
+            let whole = try #require(facts.tables[table]), part = try #require(facts.tables[partition])
+            #expect((part.bytes ?? 0) > 0 && whole.bytes == part.bytes && whole.rows == nil)
+        }
+    }
 }
 
 @Suite("Schema facts on SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))

@@ -714,6 +714,45 @@ struct HarvestCoordinatorTests {
         #expect(fake.calls.map(\.name) == ["token", "summaries", "relations", "details", "token", "summaries", "relations"])
     }
 
+    /// The connection was edited and opened anew while a pass still ran.
+    @Test func aFollowUpRecordsThePlaceOfTheLastRequest() async throws {
+        let fake = ScriptedIntrospector(); fake.seed(tables: 2)
+        fake.onCall = { [weak fake] name, nth in
+            if name == "token", nth == 2 { fake?.seed(tables: 3) }
+        }
+        let log = ProviderLog(), gate = Gate(), store = try BerryStore(path: ":memory:")
+        let coordinator = HarvestCoordinator(store: store, introspector: { profileID in
+            log.append(profileID)
+            await gate.wait()
+            return fake
+        })
+        let running = Task { await coordinator.request(.userAction, for: profile, place: "first") }
+        try await waitUntil { log.profiles.count == 1 }
+        let earlier = Task { await coordinator.request(.userAction, for: profile, place: "first") }
+        try await waitUntil { await coordinator.waitingCount == 1 }
+        let last = Task { await coordinator.request(.ownDDL, for: profile, place: "second") }
+        try await waitUntil { await coordinator.waitingCount == 2 }
+        await gate.open()
+        _ = await (running.value, earlier.value, last.value)
+        #expect(try store.schemaChangeMarks(profileID: profile).map(\.place) == ["second", "first"])
+    }
+
+    /// The listing of the first pass is refused, so the change is one of the
+    /// pass that follows it.
+    @Test func aPassOverAChangedScopeKeepsThePlace() async throws {
+        let fake = ScriptedIntrospector(); fake.seed(tables: 2)
+        let (store, coordinator) = try make(fake)
+        let profile = profile
+        fake.onCall = { name, nth in
+            if name == "summaries", nth == 1 {
+                try? store.updateSchemaGraphState(profileID: profile) { $0.selectedSchemas = #"["shop"]"# }
+            }
+        }
+        _ = await coordinator.request(.userAction, for: profile, place: "here")
+        #expect(fake.scopes == [.allUserSchemas, .schemas(["shop"])])
+        #expect(try store.schemaChangeMarks(profileID: profile).map(\.place) == ["here"])
+    }
+
     @Test func atMostTwoPassesRunConcurrentlyByPriority() async throws {
         let fake = ScriptedIntrospector(); fake.seed(tables: 20); fake.detailDelay = .milliseconds(150)
         let store = try BerryStore(path: ":memory:")

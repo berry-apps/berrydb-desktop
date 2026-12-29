@@ -1224,7 +1224,9 @@ struct GraphReaderTests {
         )
         let json = String(decoding: try JSONEncoder().encode(["orders_customer_idx": counters]), as: UTF8.self)
         try store.replaceSchemaStats(profileID: profile, place: place, rows: [
-            SchemaStatsRecord(profileID: profile, database: "shop", name: "orders", rows: rows, indexStats: json, updatedAt: time),
+            SchemaStatsRecord(
+                profileID: profile, database: "shop", name: "orders", rows: rows, indexStats: json, updatedAt: time, health: SchemaTableHealth()
+            ),
         ], countedAt: time)
     }
 
@@ -1265,6 +1267,26 @@ struct GraphReaderTests {
         #expect(use(since: nil) == IndexUse(scans: 0, watchedSince: seen, watchedUntil: seen))
         #expect(use(scans: 1).watchedSince == nil && use(since: 1_790_000_001).watchedSince == nil)
         #expect(use(oid: 8).watchedSince == nil && use(oid: nil).watchedSince == nil)
+    }
+
+    /// The start of such a server moves by a second between two readings.
+    @Test func looseStartNeverMakesAnIndexUnused() throws {
+        let start: Int64 = 1_790_000_000, seen = Date(timeIntervalSince1970: 1_790_086_400), until = seen + 40 * 86_400
+        let watch = SchemaIndexWatch(
+            database: "shop", table: "orders", index: "i", watchedSince: seen, countsSince: Date(timeIntervalSince1970: TimeInterval(start)),
+            scans: 0, lastReadAt: until, oid: 0
+        )
+        func use(since: Int64, isStartLoose: Bool?) -> IndexUse {
+            IndexUse(SchemaIndexCounters(idxScan: 0, countsSince: since, oid: 0, isStartLoose: isStartLoose), watch: watch)
+        }
+        let loose = use(since: start + 1, isStartLoose: true)
+        #expect(loose.watchedSince == seen && !loose.isUnused && loose.isIdle(at: until) && loose.period == .watched(since: seen))
+        #expect(use(since: start, isStartLoose: nil).isUnused && use(since: start + 1, isStartLoose: nil).watchedSince == nil)
+        #expect(use(since: start + 3_600, isStartLoose: true).period == .unknown)
+        // The nodes of a graph hold it as texts.
+        #expect(IndexUse(attributes: loose.attributes) == loose)
+        let used = IndexUse(SchemaIndexCounters(idxScan: 4, countsSince: start, lastScan: start + 60))
+        #expect(used.lastScan == Date(timeIntervalSince1970: TimeInterval(start + 60)) && IndexUse(attributes: used.attributes) == used)
     }
 
     @Test func theHistoryOfATableIsOfThePlaceThatWasOpened() throws {

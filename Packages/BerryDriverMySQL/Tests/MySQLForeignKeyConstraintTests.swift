@@ -90,6 +90,26 @@ struct MySQLForeignKeysTests {
         #expect(keys.constraints.map(\.target) == [table("Customers"), table("gone")])
         #expect(!MySQLForeignKeys(columns: [column("a", "k", "x", to: "customers", "id")]).mayMisspellParents)
     }
+
+    /// `a` of the first table is in an index and not among its columns.
+    @Test func aKeyBesideAHiddenColumnIsNotWhole() {
+        var hidden = MySQLHiddenColumns()
+        for (name, columns) in [("cut", ["b", "c"]), ("whole", ["a", "b"])] {
+            for column in columns { hidden.list(column, of: table(name).spelledOut) }
+            hidden.addIndex(["b", "a"], of: table(name).spelledOut)
+            hidden.addIndex(["c"], of: table(name).spelledOut)
+        }
+        #expect(hidden.tables == [table("cut").spelledOut, table("whole").spelledOut])
+        hidden.list("c", of: table("whole").spelledOut)
+        #expect(hidden.tables == [table("cut").spelledOut])
+
+        var keys = MySQLForeignKeys(columns: [
+            column("cut", "k", "b", to: "p", "y"), column("cut", "l", "c", to: "p", "z"), column("whole", "k", "b", to: "p", "y"),
+        ])
+        #expect(keys.constraints.allSatisfy { $0.isWhole })
+        keys.markCut(by: hidden)
+        #expect(keys.constraints.map(\.isWhole) == [false, true, true])
+    }
 }
 
 /// Runs on every MySQL and MariaDB server that is set, each test in
@@ -352,7 +372,7 @@ struct MySQLForeignKeyConstraintTests {
         }
     }
 
-    /// Nothing in the catalog tells such a part of a key from a whole one.
+    /// The index of the key tells that it has another column.
     @Test(arguments: TestServer.mysqlFamily)
     func anAccountWithOneColumnGetsThatPartOfAKey(server: TestServer) async throws {
         try await withSchema(server, [
@@ -365,6 +385,13 @@ struct MySQLForeignKeyConstraintTests {
             do {
                 let keys = try await reader.introspector.foreignKeyConstraints(.touching([table("child")]))
                 #expect(keys.map { $0.pairs.map(\.column) } == (isMariaDB(server) ? [] : [["x"]]))
+                #expect(keys.allSatisfy { !$0.isWhole })
+                let listed = try await reader.introspector.foreignKeys(scope: .schemas([Self.shop]))
+                #expect(listed.isEmpty)
+                let introspector = try #require(reader.introspector as? any TableRulesReading)
+                let read = try await introspector.tableRules([table("child")])
+                let rules = try #require(read[table("child")])
+                #expect(rules.foreignKeys.isEmpty && rules.unknown?.contains("foreign_keys") == true)
             } catch {
                 await reader.close()
                 throw error

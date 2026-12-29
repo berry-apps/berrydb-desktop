@@ -72,6 +72,7 @@ enum DiagramText {
 
     private static func hasNoKeys(_ reading: DiagramReading) -> Bool {
         reading.interruption == nil && reading.choice.removed.isEmpty && reading.model.relationships.isEmpty
+            && reading.model.tablesWithHiddenKeys.isEmpty
             && reading.model.tables.allSatisfy { $0.state == .loaded }
     }
 
@@ -162,6 +163,13 @@ enum DiagramText {
             "This server lists a foreign key only for accounts that may see the table it belongs to. Other tables may refer to these without a sign of it here.",
             bundle
         )
+        let partial = reading.model.tablesWithHiddenKeys.count
+        if partial > 0 {
+            let label = partial == 1
+                ? localized("Keys of 1 table not drawn: some of their columns are hidden", bundle)
+                : localized("Keys of \(partial) tables not drawn: some of their columns are hidden", bundle)
+            return (label, explanation)
+        }
         let count = reading.unnamedParentCount
         guard count > 0 else { return (localized("Only keys this account can see", bundle), explanation) }
         let unnamed = count == 1

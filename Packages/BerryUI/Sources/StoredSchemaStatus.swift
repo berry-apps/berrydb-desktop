@@ -116,7 +116,7 @@ public struct StoredSchemaStatus: Equatable, Sendable {
         case .reading: L("A large database can take a while.")
         case .current: L("The last check found no table or view that this account can see.")
         case .stopped(let code): L("The reason: \(SchemaCheckNote.reason(.failed(code))).")
-        case .tooManyTables: L("This database has more than 20,000 tables. Choose which schemas to read.")
+        case .tooManyTables: L("This database has more than 20,000 tables and views. Choose which schemas to read.")
         case .production: L("BerryDB does not read or update the stored schema of a production connection.")
         case .unsaved: L("Save the connection to use this screen.")
         case .otherDatabase:
@@ -132,7 +132,8 @@ public struct StoredSchemaStatus: Equatable, Sendable {
     /// The name of the system image beside the title or the line.
     public var symbol: String {
         switch situation {
-        case .current: "checkmark.circle"
+        // Nothing to look at is no success.
+        case .current: objectCount == 0 ? "tablecells" : "checkmark.circle"
         case .reading: "arrow.clockwise"
         case .neverRead: "tray"
         case .stopped, .tooManyTables: "exclamationmark.triangle"
@@ -157,8 +158,6 @@ public struct StoredSchemaFrame<Content: View>: View {
     let isEmpty: Bool
     let content: Content
 
-    @State private var isConfirmingDelete = false
-
     private var status: StoredSchemaStatus { panel.status }
 
     /// - Parameter isEmpty: Whether the screen has loaded and has nothing to
@@ -182,12 +181,6 @@ public struct StoredSchemaFrame<Content: View>: View {
                     content
                 }
             }
-        }
-        .alert(L("Delete the stored schema of this connection?"), isPresented: $isConfirmingDelete) {
-            Button(L("Delete"), role: .destructive) { panel.perform(.deleteCopy) }
-            Button(L("Cancel"), role: .cancel) {}
-        } message: {
-            Text(L("The recorded schema changes are deleted with it. A pinned schema baseline stays, with the definitions of the differences accepted in it, until it is removed in its own tab. Named points stay too. Nothing changes in the database."))
         }
     }
 
@@ -222,17 +215,27 @@ public struct StoredSchemaFrame<Content: View>: View {
 
     private var buttons: some View {
         ForEach(status.actions, id: \.self) { action in
-            Button(name(of: action)) {
-                if action == .deleteCopy { isConfirmingDelete = true } else { panel.perform(action) }
+            switch action {
+            case .read: Button(status.situation == .neverRead ? L("Read the Schema") : L("Try Again")) { panel.perform(action) }
+            case .chooseSchemas: Button(L("Schemas to Index…")) { panel.perform(action) }
+            case .deleteCopy: DeleteCopyButton(panel: panel)
             }
         }
     }
+}
 
-    private func name(of action: StoredSchemaStatus.Action) -> String {
-        switch action {
-        case .read: status.situation == .neverRead ? L("Read the Schema") : L("Try Again")
-        case .chooseSchemas: L("Schemas to Index…")
-        case .deleteCopy: L("Delete the Copy…")
-        }
+/// Deletes the stored schema after a question that says what goes with it.
+struct DeleteCopyButton: View {
+    let panel: StoredSchemaPanel
+    @State private var isAsking = false
+
+    var body: some View {
+        Button(L("Delete the Copy…")) { isAsking = true }
+            .alert(L("Delete the stored schema of this connection?"), isPresented: $isAsking) {
+                Button(L("Delete"), role: .destructive) { panel.perform(.deleteCopy) }
+                Button(L("Cancel"), role: .cancel) {}
+            } message: {
+                Text(L("The recorded schema changes are deleted with it. A pinned schema baseline stays, with the definitions of the differences accepted in it, until it is removed in its own tab. Named points stay too. Nothing changes in the database."))
+            }
     }
 }

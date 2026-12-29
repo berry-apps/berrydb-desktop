@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Testing
 
 @testable import BerryDriverMySQL
@@ -44,13 +45,13 @@ struct MySQLAccountRightsTests {
     /// table is not among those that are read.
     @Test func theChecksOfMariaDBNeedARightToTheDatabase() {
         let version = "11.8.2-MariaDB"
-        #expect(rights(version, ["SELECT"]).listsChecks(in: "shop"))
-        #expect(rights(version, ["USAGE"], ["shop": ["SELECT"]]).listsChecks(in: "shop"))
-        #expect(rights(version, [], [#"shop\_dev"#: ["TRIGGER"]]).listsChecks(in: "shop_dev"))
-        #expect(!rights(version, ["USAGE"]).listsChecks(in: "shop"))
-        #expect(!rights(version, ["PROCESS"], ["other": ["SELECT"]]).listsChecks(in: "shop"))
-        #expect(!rights(version, [], ["shop": ["EXECUTE", "LOCK TABLES"]]).listsChecks(in: "shop"))
-        #expect(!rights(version, [], ["shop": ["SELECT"], "sho%": ["EXECUTE"]]).listsChecks(in: "shop"))
+        #expect(rights(version, ["SELECT"]).listsChecksAndIndexes(in: "shop"))
+        #expect(rights(version, ["USAGE"], ["shop": ["SELECT"]]).listsChecksAndIndexes(in: "shop"))
+        #expect(rights(version, [], [#"shop\_dev"#: ["TRIGGER"]]).listsChecksAndIndexes(in: "shop_dev"))
+        #expect(!rights(version, ["USAGE"]).listsChecksAndIndexes(in: "shop"))
+        #expect(!rights(version, ["PROCESS"], ["other": ["SELECT"]]).listsChecksAndIndexes(in: "shop"))
+        #expect(!rights(version, [], ["shop": ["EXECUTE", "LOCK TABLES"]]).listsChecksAndIndexes(in: "shop"))
+        #expect(!rights(version, [], ["shop": ["SELECT"], "sho%": ["EXECUTE"]]).listsChecksAndIndexes(in: "shop"))
     }
 
     @Test(arguments: [

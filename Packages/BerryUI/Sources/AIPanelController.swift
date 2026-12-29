@@ -605,9 +605,8 @@ public final class AIPanelController {
     /// `WorkspaceViewModel.simulateImpact`, same as Graph Explorer uses.
     public var simulateImpact: ((String) async -> ImpactSimulator.Report?)?
  /// Daily Review digest (`get_daily_review`)
-    /// `WorkspaceViewModel.maybeGenerateDailyReview`/`latestDailyReview`, same
-    /// as the Insight Panel's "Today's Summary" uses.
-    public var maybeGenerateDailyReview: (() async -> Void)?
+    /// `WorkspaceViewModel.maybeGenerateDailyReview`/`latestDailyReview`.
+    public var maybeGenerateDailyReview: (() async -> DailyReviewAbsence?)?
     public var latestDailyReview: (() -> DailyReviewSummary?)?
  /// Slow-query ranking (`get_slow_queries`)
     /// `WorkspaceViewModel.slowestQueries`, base "ai" tier like History

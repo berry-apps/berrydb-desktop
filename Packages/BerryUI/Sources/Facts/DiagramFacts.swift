@@ -44,6 +44,10 @@ extension TabFacts {
         if reading.unnamedParentCount > 0 {
             lines.append("Of \(Kind.key.count(reading.unnamedParentCount)) this account may not see the table referred to.")
         }
+        if !model.tablesWithHiddenKeys.isEmpty {
+            let tables = Kind.table.count(model.tablesWithHiddenKeys.count)
+            lines.append("Foreign keys of \(tables) are not drawn, because this account cannot see all of their columns.")
+        }
         let absent = model.absentParents(of: model.relationships)
         if !absent.isEmpty {
             let names = absent.prefix(50).map { PlainTextWriter.name(of: $0) }.joined(separator: ", ")

@@ -67,7 +67,7 @@ struct CommentSheet: View {
             HStack(spacing: BerryTheme.Space.sm) {
                 Button(L("Use the Other Text")) { draft.useNewer() }
                     .help(L("Replaces the text in the field."))
-                Button(L("Use What I Typed")) { draft.keepText() }
+                Button(L("Use the Typed Text")) { draft.keepText() }
                     .help(L("Leaves the text in the field. The review shows the statement that replaces the comment."))
             }
         }

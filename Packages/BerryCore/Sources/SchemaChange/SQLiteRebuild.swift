@@ -60,10 +60,10 @@ public struct TableRebuild: Sendable, Hashable {
 
 /// Which values a column prefers, by the name of its type
 /// (https://www.sqlite.org/datatype3.html#determination_of_column_affinity).
-enum ColumnAffinity {
+package enum ColumnAffinity {
     case number, real, text, blob
 
-    init(_ type: String) {
+    package init(_ type: String) {
         let type = type.uppercased()
         func has(_ words: String...) -> Bool { words.contains { type.contains($0) } }
         // INTEGER and NUMERIC store the same values

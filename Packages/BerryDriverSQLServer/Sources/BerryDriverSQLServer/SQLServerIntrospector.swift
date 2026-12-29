@@ -832,35 +832,110 @@ extension SQLServerIntrospector: ColumnTypeReading {
     }
 }
 
-extension SQLServerConnection: TableSizeExpressing {
-    /// The rows that `sys.partitions` gives and the pages of the table with
-    /// its indexes, as `pg_total_relation_size` of PostgreSQL has them.
-    ///
-    /// These views show a table to every account that may use it.
-    /// `sys.dm_db_partition_stats` has the same numbers and asks for VIEW
-    /// DATABASE STATE
-    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-db-partition-stats-transact-sql).
-    /// Compared on SQL Server 2022 and 2025 for a heap, a clustered table with
-    /// long values, an empty, a partitioned and a columnstore table.
-    ///
+extension SQLServerConnection: AllTableSizesExpressing {
+    public nonisolated func tableSizeSQL(of objectID: String, in catalog: String) -> (rows: String, bytes: String) {
+        SQLServerTableSizes(version: version).ofOne(objectID, in: catalog)
+    }
+
+    public nonisolated func tableSizesSQL(leavingOut objectIDs: [Int64]) -> String {
+        SQLServerTableSizes(version: version).ofAll(leavingOut: objectIDs)
+    }
+}
+
+/// The rows that `sys.partitions` gives and the pages of a table with its
+/// indexes, as `pg_total_relation_size` of PostgreSQL has them.
+///
+/// These views show a table to every account that may use it.
+/// `sys.dm_db_partition_stats` has the same numbers and asks for VIEW DATABASE
+/// STATE
+/// (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-db-partition-stats-transact-sql).
+/// Compared on SQL Server 2022 and 2025 for a heap, a clustered table with
+/// long values, an empty, a partitioned and a columnstore table.
+package struct SQLServerTableSizes {
+    /// `SQLServerVersionGate.featureVersion`. Without it nobody knows whether
+    /// the view of internal partitions is there, and a size could come out too
+    /// small, so there is none.
+    let version: Int64?
+
+    package init(version: Int64?) { self.version = version }
+
     /// Long values belong to the partition and other pages to its heap or
     /// tree
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-allocation-units-transact-sql).
     /// What a columnstore index keeps beside its columns is in a view of its
     /// own since SQL Server 2016, version 13
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-internal-partitions-transact-sql).
-    /// Without the version nobody knows whether that view is there, and the
-    /// size could come out too small.
-    public nonisolated func tableSizeSQL(of objectID: String, in catalog: String) -> (rows: String, bytes: String) {
+    private func pagesSQL(_ columns: String, in catalog: String, _ hint: String = "", where condition: String, version: Int64) -> String {
+        func parts(_ view: String) -> String {
+            "SELECT object_id, index_id, partition_id, hobt_id FROM \(catalog).\(view)\(hint)\(condition)"
+        }
+        let all = version >= 13 ? parts("partitions") + " UNION ALL " + parts("internal_partitions") : parts("partitions")
+        return [("partition_id", "= 2"), ("hobt_id", "<> 2")].map { owner, type in
+            """
+            SELECT \(columns)
+            FROM (\(all)) p JOIN \(catalog).allocation_units au\(hint) ON au.container_id = p.\(owner) AND au.type \(type)
+            """
+        }.joined(separator: "\nUNION ALL\n")
+    }
+
+    /// The tables that have no pages, and 0 would be said of them. They came
+    /// with SQL Server 2014, version 12
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-tables-transact-sql).
+    private func memoryOptimizedSQL(in catalog: String, _ hint: String = "", version: Int64) -> String? {
+        version >= 12 ? "SELECT object_id FROM \(catalog).tables\(hint) WHERE is_memory_optimized = 1" : nil
+    }
+
+    /// See `TableSizeExpressing.tableSizeSQL(of:in:)`.
+    func ofOne(_ objectID: String, in catalog: String) -> (rows: String, bytes: String) {
         let rows = "(SELECT SUM(rows) FROM \(catalog).partitions WHERE object_id = \(objectID) AND index_id IN (0, 1))"
         guard let version else { return (rows, "NULL") }
-        let columnstore = version >= 13
-            ? "UNION SELECT partition_id, hobt_id FROM \(catalog).internal_partitions WHERE object_id = \(objectID)" : ""
-        let bytes = """
-            (SELECT SUM(au.total_pages) * 8192
-             FROM (SELECT partition_id, hobt_id FROM \(catalog).partitions WHERE object_id = \(objectID) \(columnstore)) p
-             JOIN \(catalog).allocation_units au ON au.container_id = CASE WHEN au.type = 2 THEN p.partition_id ELSE p.hobt_id END)
+        let pages = pagesSQL("au.total_pages AS pages", in: catalog, where: " WHERE object_id = \(objectID)", version: version)
+        let bytes = "(SELECT SUM(x.pages) * 8192 FROM (\(pages)) x)"
+        guard let inMemory = memoryOptimizedSQL(in: catalog, version: version) else { return (rows, bytes) }
+        return (rows, "CASE WHEN \(objectID) NOT IN (\(inMemory)) THEN \(bytes) END")
+    }
+
+    /// See `AllTableSizesExpressing.tableSizesSQL(leavingOut:)`.
+    ///
+    /// A schema change locks the rows of its table in the catalog until its
+    /// transaction ends. READPAST leaves such rows out
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table#readpast),
+    /// also in catalog views (observed on SQL Server 2019 and 2022), and a size
+    /// without them would be too small. NOLOCK sees them, so the rows of both
+    /// are counted against each other. No number is taken from it. It does not
+    /// see a row that is being deleted, as by DROP INDEX, so nothing may say
+    /// that this one is missing.
+    ///
+    /// The expressions for one table took 44 ms for each in a database with
+    /// 5,000 (SQL Server 2022).
+    package func ofAll(leavingOut objectIDs: [Int64]) -> String {
+        let committed = " WITH (READPAST)", all = " WITH (NOLOCK)"
+        // An aggregate over a NULL makes the server send a warning, so what
+        // has no number of its own has the highest there is.
+        let noNumber = "9223372036854775807"
+        let condition = objectIDs.isEmpty ? "" : " WHERE object_id NOT IN (\(objectIDs.map(String.init).joined(separator: ", ")))"
+        func parts(_ numbers: String, _ hint: String) -> String {
+            "SELECT object_id, index_id, \(numbers) FROM sys.partitions\(hint)\(condition)"
+        }
+        var sets = [parts("partition_id AS first_id, rows AS n_rows, 0 AS pages, 1 AS seen", committed)]
+        if let version {
+            sets.append(pagesSQL(
+                "p.object_id, p.index_id, \(noNumber), 0, au.total_pages, 1", in: "sys", committed, where: condition, version: version
+            ))
+        }
+        sets.append(parts("\(noNumber), 0, 0, -1", all))
+        if let version {
+            sets.append(pagesSQL("p.object_id, p.index_id, \(noNumber), 0, 0, -1", in: "sys", all, where: condition, version: version))
+        }
+        let inMemory = version.flatMap { memoryOptimizedSQL(in: "sys", all, version: $0) }
+        let size = version == nil ? "NULL" : inMemory == nil ? "SUM(x.pages) * 8192" : "CASE WHEN m.object_id IS NULL THEN SUM(x.pages) * 8192 END"
+        return """
+            SELECT x.object_id, x.index_id, MIN(x.first_id) AS partition_id, SUM(x.n_rows) AS n_rows, \(size) AS size_bytes,
+                   CASE WHEN SUM(x.seen) = 0 THEN 0 ELSE 1 END AS in_change
+            FROM (
+            \(sets.joined(separator: "\nUNION ALL\n"))
+            ) x\(inMemory.map { " LEFT JOIN (\($0)) m ON m.object_id = x.object_id" } ?? "")
+            GROUP BY x.object_id, x.index_id\(inMemory == nil ? "" : ", m.object_id")
             """
-        return (rows, bytes)
     }
 }

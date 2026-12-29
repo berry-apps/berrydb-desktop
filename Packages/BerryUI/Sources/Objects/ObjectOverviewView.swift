@@ -1,6 +1,7 @@
 import AppKit
 import BerryCore
 import BerryDriverKit
+import BerryGraph
 import SwiftUI
 
 /// The page of a table or view: what it is, its numbers, and its columns,
@@ -15,6 +16,8 @@ struct ObjectOverviewView<Missing: View>: View {
     let detail: TableDetail?
     /// Whether another tab can be opened from here.
     let isUsable: Bool
+    /// See `ObjectTabView.openFindings`.
+    var openFindings: Int?
     let onAction: (ObjectAction) -> Void
     @ViewBuilder let missing: Missing
     @Environment(\.isReadOnlyConnection) private var isReadOnly
@@ -93,7 +96,12 @@ struct ObjectOverviewView<Missing: View>: View {
                     .fontDesign(.monospaced)
                     .accessibilityAddTraits(.isHeader)
                 if let names { AnnotationValueView(editor: names, spot: .init(column: nil, field: .displayName), name: object.name, font: .title3) }
-                placeLine
+                // Beside it, since the number can come later and would push the
+                // columns down on a line of its own.
+                HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.md) {
+                    placeLine
+                    if let openFindings { findingsButton(openFindings) }
+                }
                 if let names {
                     AnnotationValueView(editor: names, spot: .init(column: nil, field: .description), name: object.name, font: .callout)
                 }
@@ -138,6 +146,15 @@ struct ObjectOverviewView<Missing: View>: View {
     private var names: AnnotationEditor? {
         guard detail != nil || (state.detail.failure != nil && !state.isGone), let names = state.names, names.isAvailable else { return nil }
         return names
+    }
+
+    private func findingsButton(_ count: Int) -> some View {
+        Button(count == 1 ? L("1 open finding") : L("\(count) open findings")) { onAction(.showFindings) }
+            .buttonStyle(.link)
+            .font(.callout)
+            .fixedSize()
+            .disabled(!isUsable)
+            .help(L("Show what the checks found about this table"))
     }
 
     private var placeLine: some View {
@@ -295,8 +312,9 @@ struct ObjectOverviewView<Missing: View>: View {
                 )
                 .objectRow(row.place)
             }
+            if list.contains(where: { !$0.isWhole }) { MarkedNote(mark: .notChecked, text: ObjectText.hiddenKeyColumns()) }
         } else if let failure = state.keys.failure {
-            EvidenceLabel(mark: .notChecked, text: L("Not read: \(failure.message)"))
+            EvidenceLabel(mark: .notChecked, text: FindingWords.reason(.failed(failure.message)))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
@@ -638,7 +656,7 @@ private struct ObjectKeyRow: View {
 
     private var other: TableRef { isIncoming ? key.source : key.target }
     private var name: String { ObjectText.name(of: other, besides: object) }
-    private var ownColumns: String { ObjectText.columns(key.pairs.map(\.column)) }
+    private var ownColumns: String { ObjectText.columns(key.pairs.map(\.column), of: key) }
     /// SQL Server does not name a table that the login may not see.
     private var isOtherKnown: Bool { isIncoming || key.isTargetKnown }
 

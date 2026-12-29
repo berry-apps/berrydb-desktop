@@ -38,11 +38,36 @@ struct SchemaSnapshotReaderTests {
         #expect(fake.catalog.openedScopes.count == 4 && fake.catalog.endedScopes.map(\.commit) == [true, true, true, true])
     }
 
+    /// However many parts the tables are read in.
+    @Test func aReadingLooksAtNoMoreThanFiftyTablesOneByOne() async throws {
+        let fake = await catalog(tables: 130)
+        fake.asksOneByOne = true
+        let snapshot = try await reader(fake, chunk: 40).read(schemas: nil)
+        #expect(fake.looks == [40, 10, 0, 0])
+        #expect(snapshot.objects.count { $0.rules?.isBeyondLooks == true } == 80)
+        #expect(try await reader(fake, chunk: 40).read(named: nil).count == 130)
+        #expect(fake.looks == [40, 10, 0, 0, 40, 10, 0, 0])
+    }
+
     @Test func onlyTheChosenSchemasAreRead() async throws {
         let fake = await catalog(tables: 1)
         let snapshot = try await reader(fake).read(schemas: ["other"])
         #expect(snapshot.objects.isEmpty && snapshot.schemas == ["other"])
         #expect(fake.catalog.scopes == [.schemas(["other"])])
+    }
+
+    /// Nothing but the list was asked for then. With one schema there is
+    /// nothing to choose, and what was chosen is read whatever its size.
+    @Test func tooManyTablesAskForSchemasBeforeOneIsRead() async throws {
+        let fake = await catalog(tables: 3)
+        fake.catalog.summaries.append(SchemaObjectSummary(ref: TableRef(database: "audit", name: "log"), kind: .table, fingerprint: "fp"))
+        let error = await #expect(throws: SchemaSnapshotReader.TooMany.self) { try await reader(fake).read(schemas: nil, most: 3) }
+        #expect(error?.schemas == [.init(name: "audit", count: 1), .init(name: "shop", count: 3)])
+        #expect(fake.catalog.calls.map(\.name) == ["summaries"])
+        #expect(try await reader(fake).read(schemas: nil, most: 4).objects.count == 4)
+        #expect(try await reader(fake).read(schemas: ["shop"], most: 1).schemas == ["shop"])
+        let alone = await catalog(tables: 3)
+        #expect(try await reader(alone).read(schemas: nil, most: 1).objects.count == 3)
     }
 
     /// Its name has the object id, so two databases of one script differ in it.

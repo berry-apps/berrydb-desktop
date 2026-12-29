@@ -232,13 +232,8 @@ public struct MySQLIntrospector: TableTriggerReading {
     ///
     /// Of a table that it cannot open the server gives the error as the
     /// comment
-    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html).
-    /// MariaDB, and MySQL before 8.0, then give no number of rows, which every
-    /// other table has (`get_schema_tables_record` in
-    /// https://github.com/MariaDB/server/blob/11.8/sql/sql_show.cc). MySQL
-    /// from 8.0 on answers 0 for every number. Only for MyISAM does that tell
-    /// the two apart: the largest size of a table that opens is never 0 there
-    /// (observed on 8.4.13 and 26.10.0), as it is for MEMORY or CSV.
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html),
+    /// here of this one table alone.
     static func tableStats(from row: [BerryValue]) -> TableStats {
         let rowCount: Int64? = if case .int(let n) = row[0] { n } else { nil }
         let size: Int64? = if case .int(let n) = row[1] { n } else { nil }
@@ -247,9 +242,8 @@ public struct MySQLIntrospector: TableTriggerReading {
         let supportsTransactions: Bool? = if case .text(let answer) = row[4] { answer.uppercased() == "YES" } else { nil }
         let version = MySQLVersion(row[5].displayString)
         let isView = row[6].displayString?.hasSuffix("VIEW") == true
-        let givesZeros = version.major >= 8 && !version.isMariaDB
-        let isUnopened = givesZeros ? engine == "MyISAM" && row[7] == .int(0) : rowCount == nil
-        if isUnopened, !isView, !version.isOther {
+        let largest: Int64? = if case .int(let n) = row[7] { n } else { nil }
+        if !isView, version.isUnopenedTable(engine: engine, rows: rowCount, largestSize: largest) {
             return TableStats(
                 estimatedRowCount: nil, sizeBytes: nil, engine: engine, engineSupportsTransactions: supportsTransactions, comment: nil,
                 rowEvidence: Evidence(count: .notCounted, reason: comment.map(Evidence.Reason.failed) ?? .notGiven)
@@ -401,18 +395,20 @@ public struct MySQLIntrospector: TableTriggerReading {
     }
 
     /// One element per column pair, in key order, for keys whose own table is
-    /// in scope; the referenced table may lie in any schema.
+    /// in scope; the referenced table may lie in any schema. A key of which a
+    /// column is hidden is left out: its pairs would make a shorter one.
     public func foreignKeys(scope: SchemaScope) async throws -> [ForeignKeyRelation] {
+        let filter = try await scopeFilter(scope, schemaColumn: "TABLE_SCHEMA")
         let rows = try await connection.queryAll(
             """
             SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME,
                    REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME, CONSTRAINT_NAME
             FROM information_schema.KEY_COLUMN_USAGE
-            WHERE REFERENCED_TABLE_NAME IS NOT NULL AND \(try await scopeFilter(scope, schemaColumn: "TABLE_SCHEMA"))
+            WHERE REFERENCED_TABLE_NAME IS NOT NULL AND \(filter)
             ORDER BY TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION
             """
         ).requiring(columns: 7)
-        return rows.compactMap { row in
+        let relations = rows.compactMap { row -> ForeignKeyRelation? in
             guard case .text(let sourceSchema) = row[0],
                   case .text(let sourceTable) = row[1],
                   case .text(let column) = row[2],
@@ -428,6 +424,49 @@ public struct MySQLIntrospector: TableTriggerReading {
                 constraintName: constraintName
             )
         }
+        let schemas = Array(Set(relations.compactMap(\.source.database)))
+        guard let hidden = try await hiddenColumns(where: filter, in: schemas) else { return relations }
+        // A name is unique within its table.
+        let keys = Dictionary(grouping: relations) { [$0.source.spelledOut, ($0.constraintName ?? "").spelledOut] }
+        let cut = Set(keys.filter { hidden.canCut($0.value.map(\.column), of: $0.key[0]) }.keys)
+        return relations.filter { !cut.contains([$0.source.spelledOut, ($0.constraintName ?? "").spelledOut]) }
+    }
+
+    /// Nil where the server lists every key whole: for an account that may
+    /// read all of `schemas`, and on MariaDB, which leaves out a key with a
+    /// hidden column. `condition` is one on TABLE_SCHEMA and TABLE_NAME.
+    ///
+    /// Two statements put together here, for the reason given at `checks`.
+    private func hiddenColumns(where condition: String, in schemas: [String]) async throws -> MySQLHiddenColumns? {
+        guard !schemas.isEmpty else { return nil }
+        let version = try await connection.queryAll("SELECT VERSION()").first?.text(0) ?? ""
+        guard !MySQLVersion(version).isMariaDB else { return nil }
+        guard try await !rightsWithExceptions(version: version).seeEverything(in: schemas) else { return nil }
+        var hidden = MySQLHiddenColumns()
+        var index: (id: [String], table: String, columns: [String])?
+        for row in try await connection.queryAll(
+            """
+            SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, COLUMN_NAME FROM information_schema.STATISTICS
+            WHERE \(condition) AND COLUMN_NAME IS NOT NULL ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
+            """
+        ) {
+            guard let schema = row.text(0), let table = row.text(1), let name = row.text(2), let column = row.text(3) else { continue }
+            let id = [schema, table, name].map(\.spelledOut)
+            if index?.id == id {
+                index?.columns.append(column)
+            } else {
+                if let index { hidden.addIndex(index.columns, of: index.table) }
+                index = (id, TableRef(database: schema, name: table).spelledOut, [column])
+            }
+        }
+        if let index { hidden.addIndex(index.columns, of: index.table) }
+        for row in try await connection.queryAll(
+            "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE \(condition)"
+        ) {
+            guard let schema = row.text(0), let table = row.text(1), let column = row.text(2) else { continue }
+            hidden.list(column, of: TableRef(database: schema, name: table).spelledOut)
+        }
+        return hidden
     }
 
     /// Read from the text of each view, which both servers have. It is empty
@@ -470,8 +509,8 @@ public struct MySQLIntrospector: TableTriggerReading {
     /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-introduction.html#information-schema-privileges).
     /// A key pointing at a table the account may read, from one it may not,
     /// is missing from the answer without a sign that it is. With privileges
-    /// on single columns MySQL lists only those columns of a key, and MariaDB
-    /// lists no key.
+    /// on single columns MySQL lists only those columns of a key, which is
+    /// then not `isWhole`, and MariaDB lists no key.
     public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
         let columnCondition: String
         var tables: [TableRef] = []
@@ -513,6 +552,13 @@ public struct MySQLIntrospector: TableTriggerReading {
             actionCondition = try await scopeFilter(scope, schemaColumn: "CONSTRAINT_SCHEMA")
         }
         guard !keys.isEmpty else { return [] }
+        let sources: String = switch reach {
+        case .touching, .from: Self.condition(keys.sources, "TABLE_SCHEMA", "TABLE_NAME")
+        case .inScope: columnCondition
+        }
+        if let hidden = try await hiddenColumns(where: sources, in: Array(Set(keys.sources.compactMap(\.database)))) {
+            keys.markCut(by: hidden)
+        }
         keys.addActions(try await connection.queryAll(
             """
             SELECT CONSTRAINT_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, DELETE_RULE, UPDATE_RULE

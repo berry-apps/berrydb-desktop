@@ -2,9 +2,14 @@ import BerryDriverKit
 import Foundation
 
 extension MySQLIntrospector: TableRulesReading {
-    /// `information_schema` for all of `refs` at once. SHOW CREATE TABLE has
-    /// more, but takes one statement per table.
     public func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
+        try await rulesWithoutKeys(of: refs, looks: TableLooks())
+    }
+
+    /// `information_schema` for all of `refs` at once. SHOW CREATE TABLE has
+    /// more, but takes one statement per table, so only a few tables are asked
+    /// for with it, see `tablesWithHiddenIndexes`.
+    public func rulesWithoutKeys(of refs: [TableRef], looks: TableLooks) async throws -> [TableRef: TableRules] {
         let resolved = try await resolvedPairs(refs)
         guard !resolved.isEmpty else { return [:] }
         let tables = resolved.map(\.table)
@@ -12,6 +17,7 @@ extension MySQLIntrospector: TableRulesReading {
         var rules: [String: TableRules] = [:]
         var collations: [String: String] = [:]
         var partitioned: [TableRef] = []
+        var hidden = MySQLHiddenColumns()
 
         let condition = Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME")
         for row in try await connection.queryAll(
@@ -67,6 +73,7 @@ extension MySQLIntrospector: TableRulesReading {
             """
         ) {
             guard let table = Self.table(row), let name = row.text(2) else { continue }
+            hidden.list(name, of: table)
             let facts = Self.column(
                 name, collation: row.text(3) == collations[table] ? nil : row.text(3), comment: row.text(4),
                 extra: row.text(5) ?? "", expression: row.text(6).map(shape.expression)
@@ -82,15 +89,31 @@ extension MySQLIntrospector: TableRulesReading {
                 )
             }
             rules[table]?.indexes.append(index)
+            hidden.addIndex(index.parts.filter { $0.isExpression != true }.map(\.text), of: table)
         }
         for (table, check) in try await checks(tables, condition, shape: shape) { rules[table]?.constraints.append(check) }
-        // A table with a check that is listed has all of them listed.
-        let unchecked = tables.filter { table in
-            guard let facts = rules[table.spelledOut], facts.viewText == nil, facts.unknown == nil else { return false }
-            return !facts.constraints.contains { $0.kind == .check }
+        // A table with a check, or a primary key, that is listed has all of
+        // its checks, or that key, listed.
+        func tablesWithout(_ kind: TableRules.Constraint.Kind) -> [TableRef] {
+            tables.filter { table in
+                guard let facts = rules[table.spelledOut], facts.viewText == nil, facts.unknown == nil else { return false }
+                return !facts.constraints.contains { $0.kind == kind }
+            }
         }
+        let unchecked = tablesWithout(.check)
+        let keyless = tablesWithout(.primaryKey)
         for table in try await tablesWithHiddenChecks(among: unchecked, shape: shape) {
-            rules[table.spelledOut]?.unknown = ["checks"]
+            rules[table.spelledOut]?.leaveOpen(["checks"])
+        }
+        if shape.isMariaDB {
+            let parts = ["indexes", "constraints", "foreign_keys"]
+            let open = try await tablesWithHiddenIndexes(among: keyless, looks)
+            for table in open.hidden + open.unasked { rules[table.spelledOut]?.leaveOpen(parts) }
+            for table in open.unasked { rules[table.spelledOut]?.isBeyondLooks = true }
+        } else {
+            // The indexes are whole there, and a key over such a column is
+            // left out or cut.
+            for table in hidden.tables { rules[table]?.leaveOpen(["foreign_keys"]) }
         }
         // By a statement of its own. MariaDB opens a table to answer
         // CREATE_OPTIONS or a number such as TABLE_ROWS, and MySQL asks its
@@ -243,10 +266,50 @@ extension MySQLIntrospector: TableRulesReading {
         if shape.contains("CHECK_CONSTRAINTS.CHECK_CLAUSE") {
             guard shape.isMariaDB else { return [] }
             let rights = try await ownRights(version: "")
-            return tables.filter { !rights.listsChecks(in: $0.database ?? "") }
+            return tables.filter { !rights.listsChecksAndIndexes(in: $0.database ?? "") }
         }
         let version = try await connection.queryAll("SELECT VERSION()").first?.text(0)
         return MySQLVersion(version).hasChecksWithoutAView ? tables : []
+    }
+
+    /// Those of `tables`, for which MariaDB lists no primary key, that can
+    /// have one all the same: `hidden`, and `unasked` where `looks` ended.
+    ///
+    /// Without a right to the whole table STATISTICS leaves out every index
+    /// over a column that the account may not read, without an error, and
+    /// TABLE_PRIVILEGES does not tell of a right that comes from a role. SHOW
+    /// CREATE TABLE is refused in just that case: it takes a right to the
+    /// whole table too, wherever it was granted (`get_schema_stat_record` and
+    /// `mysqld_show_create_get_fields` in
+    /// https://github.com/MariaDB/server/blob/11.8/sql/sql_show.cc).
+    ///
+    /// One statement per table, and only for a table in a database for which
+    /// the account has no right of its own.
+    private func tablesWithHiddenIndexes(
+        among tables: [TableRef], _ looks: TableLooks
+    ) async throws -> (hidden: [TableRef], unasked: [TableRef]) {
+        guard !tables.isEmpty else { return ([], []) }
+        let rights = try await ownRights(version: "")
+        let open = tables.filter { !rights.listsChecksAndIndexes(in: $0.database ?? "") }
+        let asked = looks.take(open.count)
+        var hidden: [TableRef] = []
+        for table in open.prefix(asked) {
+            do {
+                let shown = try await definition(of: SchemaObject(kind: .table, name: table.name, database: table.database))
+                if Self.canHavePrimaryKey(shown.sql) { hidden.append(table) }
+            } catch DriverError.queryFailed(_, _, let fields) where fields?.isStop != true {
+                // Refused, or the table cannot be opened, and then its
+                // indexes are not listed either.
+                hidden.append(table)
+            }
+        }
+        return (hidden, Array(open.dropFirst(asked)))
+    }
+
+    /// True also for a text that is not understood.
+    static func canHavePrimaryKey(_ sql: String) -> Bool {
+        guard let table = CreateTableText(sql, quotesNames: true) else { return true }
+        return table.items.contains { if case .other(_, "PRIMARY", _) = $0 { true } else { false } }
     }
 
     private static func table(_ row: [BerryValue]) -> String? {
@@ -370,7 +433,8 @@ extension MySQLIntrospector: TableRulesReading {
     /// can only read, without an error. CHECK_CONSTRAINTS has them, beside
     /// their table, for an account that may read the whole database, so that
     /// view alone is asked there. It leaves out those of a table on which
-    /// alone the account has rights, see `MySQLAccountRights.listsChecks`
+    /// alone the account has rights, see
+    /// `MySQLAccountRights.listsChecksAndIndexes`
     /// (`get_schema_constraints_record` and `get_check_constraints_record` in
     /// https://github.com/MariaDB/server/blob/11.8/sql/sql_show.cc).
     /// `condition` is that of `tables` on TABLE_SCHEMA and TABLE_NAME.

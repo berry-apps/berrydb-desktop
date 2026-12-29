@@ -26,7 +26,7 @@ public struct SchemaPoint: Identifiable, Equatable, Sendable {
             isWhole = snapshot.limitedTo == nil
             objects = snapshot.objects.count
             unread = snapshot.objects.filter { !$0.isReadWhole || !$0.isRecordedWhole }.count
-            sawEverything = snapshot.engine.hidesObjectsWithoutRights ? snapshot.facts?.seesEverything == true : nil
+            sawEverything = snapshot.seesEverything
         }
     }
 

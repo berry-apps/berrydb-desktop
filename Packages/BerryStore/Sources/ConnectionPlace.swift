@@ -1,5 +1,6 @@
 import BerryDriverKit
 import Foundation
+import GRDB
 
 extension ConnectionProfile {
     /// Tells whether what was kept for `database` of the connection is of
@@ -80,5 +81,36 @@ extension ConnectionProfile {
             host = host[..<colon]
         }
         return (scheme, ConnectionConfig.unbracketed(String(host)).lowercased(), port, String(path))
+    }
+}
+
+extension BerryStore {
+    /// What was kept for where `before` led is now of where `after` leads: the
+    /// same file, at another path. What is kept for that place already stays
+    /// as it is.
+    static func movePlace(from before: ConnectionProfile, to after: ConnectionProfile, _ db: Database) throws {
+        let old = before.placeFingerprint(database: before.database), new = after.placeFingerprint(database: after.database)
+        guard old != new else { return }
+        let columns = [
+            ("schema_stats_series", "place"), ("schema_stats_failure", "place"), ("schema_change", "place"), ("daily_review", "place"),
+            ("schema_graph_state", "statsPlace"),
+        ]
+        for (table, column) in columns {
+            // The first two have one row for each place.
+            try db.execute(
+                sql: "UPDATE OR IGNORE \(table) SET \(column) = ? WHERE profileID = ? AND \(column) = ?", arguments: [new, after.id, old]
+            )
+        }
+        // A text has the place of its own database.
+        let catalogs = try String.fetchAll(
+            db, sql: "SELECT DISTINCT catalog FROM schema_annotation WHERE profileID = ?", arguments: [after.id]
+        )
+        for catalog in catalogs {
+            let name = SchemaNamespace.read(catalog)
+            try db.execute(
+                sql: "UPDATE schema_annotation SET place = ? WHERE profileID = ? AND catalog = ? AND place = ?",
+                arguments: [after.placeFingerprint(database: name), after.id, catalog, before.placeFingerprint(database: name)]
+            )
+        }
     }
 }

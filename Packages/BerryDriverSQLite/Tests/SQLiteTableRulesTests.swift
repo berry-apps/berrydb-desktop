@@ -53,6 +53,17 @@ struct SQLiteTableRulesTests {
         #expect(key.onDelete == "CASCADE" && key.isEnforced == nil && key.referencedTable == "p")
     }
 
+    /// The catalog keeps the statement as it was written, with its comments.
+    @Test func anIndexThatLeavesRowsOutIsKnownAsOne() async throws {
+        let all = try await rules([
+            "CREATE TABLE t (x INT, done INT)", "CREATE INDEX a ON t (x) /* open */ WHERE done = 0",
+            "CREATE INDEX b ON t (x) -- WHERE done = 0", "CREATE INDEX c ON t (x)",
+        ], of: ["t"])
+        let indexes = try #require(all[TableRef(name: "t")]?.indexes)
+        #expect(indexes.map(\.name) == ["a", "b", "c"] && indexes.map(\.filter) == ["done = 0", nil, nil])
+        #expect(indexes.map(\.unknown) == [nil, nil, nil])
+    }
+
     /// `TableDetail` has no generated column.
     @Test func theTypeOfAGeneratedColumnIsTold() async throws {
         let all = try await rules(

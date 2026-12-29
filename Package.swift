@@ -454,7 +454,8 @@ let package = Package(
         .target(
             name: "BerryGraph",
             dependencies: ["BerryDriverKit", "BerryStore", "BerryCore", "BerryDiagram"],
-            path: "Packages/BerryGraph/Sources"
+            path: "Packages/BerryGraph/Sources",
+            resources: [.process("Resources")]
         ),
 
         // MARK: Entity relationship diagram

@@ -6,9 +6,14 @@ import GRDB
 /// writes.
 public struct PassScope: Sendable, Equatable {
     public let selectedSchemas: String?
+    /// `ConnectionProfile.placeFingerprint(database:)` of the connection as it
+    /// was opened, for what the pass records in the history. The saved one can
+    /// have been edited since. Nil for where that leads.
+    public let place: String?
 
-    public init(selectedSchemas: String?) {
+    public init(selectedSchemas: String?, place: String? = nil) {
         self.selectedSchemas = selectedSchemas
+        self.place = place
     }
 }
 
@@ -43,7 +48,7 @@ extension BerryStore {
     ) throws -> SchemaListingOutcome {
         try write { db in
             try Self.requireScope(scope, profileID: profileID, db)
-            var change = SchemaChangeStamp(profileID: profileID, now: now)
+            var change = SchemaChangeStamp(profileID: profileID, now: now, place: scope?.place)
 
             var currentObjects: [String: CurrentObject] = [:]
             let objectRows = try Row.fetchCursor(db, sql: """
@@ -148,7 +153,7 @@ extension BerryStore {
     ) throws -> SchemaDetailOutcome {
         try write { db in
             try Self.requireScope(scope, profileID: profileID, db)
-            var change = SchemaChangeStamp(profileID: profileID, now: now, id: changeID)
+            var change = SchemaChangeStamp(profileID: profileID, now: now, place: scope?.place, id: changeID)
             // The stored definition is read, and decompressed, only for a row
             // the upgrade wrote, the one case that compares it.
             let lookup = try db.cachedStatement(sql: """
@@ -246,7 +251,7 @@ extension BerryStore {
     ) throws -> SchemaRelationOutcome {
         try write { db in
             try Self.requireScope(scope, profileID: profileID, db)
-            var change = SchemaChangeStamp(profileID: profileID, now: now, id: changeID)
+            var change = SchemaChangeStamp(profileID: profileID, now: now, place: scope?.place, id: changeID)
             let diff = try Self.applyRelationSet(relations, profileID: profileID, now: now, change: &change, db)
             if diff.changedGraph {
                 try Self.upsertState(db, profileID: profileID) { $0.revision += 1 }
@@ -438,7 +443,10 @@ extension BerryStore {
     /// Schemas compare as stored, so an object with no namespace has the
     /// empty string as its schema and is kept only when the selection
     /// contains `""`.
-    public func saveSchemaScope(profileID: UUID, selectedSchemas: [String]?, now: Date) throws {
+    ///
+    /// `place` is where the connection led when it was opened, as in
+    /// `PassScope`: the kept days of the statistics are deleted there alone.
+    public func saveSchemaScope(profileID: UUID, selectedSchemas: [String]?, now: Date, place: String? = nil) throws {
         let json = try selectedSchemas.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
         try write { db in
             try Self.recordScopeChange(profileID: profileID, to: json, db)
@@ -469,7 +477,7 @@ extension BerryStore {
                 .filter(Column("profileID") == profileID)
                 .filter(!keep.contains(Column("database")))
                 .deleteAll(db)
-            try Self.deleteStatsSeries(profileID: profileID, outside: keep, db)
+            try Self.deleteStatsSeries(profileID: profileID, place: place, outside: keep, db)
             // Read once rather than per removed name, since a shrink can drop
             // thousands of objects at a time.
             let currentNames = try String.fetchSet(db, sql: """
@@ -932,7 +940,7 @@ extension BerryStore {
         let source = "AND srcDatabase = ?2 AND srcName = ?3 AND ?4 = 'table'"
         return """
             SELECT * FROM (
-                SELECT c.id, c.profileID, c.at, c.previousCheckAt, c.finishedAt,
+                SELECT c.id, c.profileID, c.at, c.previousCheckAt, c.finishedAt, c.place,
                     (SELECT COUNT(*) FROM \(introduced) AND previousID IS NULL) AS added,
                     (SELECT COUNT(*) FROM \(introduced) AND previousID IS NOT NULL) AS changed,
                     (SELECT COUNT(*) FROM schema_object INDEXED BY schema_object_dropped_change
@@ -1176,6 +1184,14 @@ extension BerryStore {
         }
     }
 
+    /// When the stored statistics were read, or nil without any. All rows are of
+    /// one reading.
+    public func schemaStatsReadAt(profileID: UUID) throws -> Date? {
+        try read { db in
+            try Date.fetchOne(db, sql: "SELECT updatedAt FROM schema_stats WHERE profileID = ? LIMIT 1", arguments: [profileID])
+        }
+    }
+
     /// The statistics of those of `objects` that have a row, as plain values,
     /// in no particular order. Each object is a lookup by the table's primary
     /// key, at most 500 to a statement, so a caller that keeps a few hundred
@@ -1196,7 +1212,7 @@ extension BerryStore {
                 while let row = try rows.next() {
                     values.append(SchemaStatsValues(
                         database: SchemaNamespace.read(row[0]), name: row[1], rows: row[2], sizeBytes: row[3],
-                        seqScan: row[4], idxScan: row[5], indexStats: row[6]
+                        seqScan: row[4], idxScan: row[5], indexStats: row[6], sizeReadAt: row[7]
                     ))
                 }
             }
@@ -1213,9 +1229,14 @@ extension BerryStore {
 
     /// A row-value `IN` over a `VALUES` list, which SQLite plans as one search
     /// of the primary key per listed pair, as `relationsFromSourcesSQL` is.
+    ///
+    /// A text that is no JSON is an error for `json_extract`
+    /// (https://www.sqlite.org/json1.html#jex), and would cost all the rows.
     static func statsValuesSQL(count: Int) -> String {
         return """
-            SELECT database, name, rows, sizeBytes, seqScan, idxScan, indexStats FROM schema_stats
+            SELECT database, name, rows, sizeBytes, seqScan, idxScan, indexStats,
+                CASE WHEN json_valid(healthJSON) THEN CAST(json_extract(healthJSON, '$.sizeReadAt') AS INTEGER) END
+            FROM schema_stats
             WHERE profileID = ? AND (database, name) IN (VALUES \(pairs(count)))
             """
     }
@@ -1238,15 +1259,26 @@ extension BerryStore {
     ///   - place: the `ConnectionProfile.placeFingerprint(database:)` of the
     ///     connection as it was opened. The saved one can have been edited
     ///     since, and would put the numbers of one server among those of
-    ///     another. Without a place nothing is kept.
+    ///     another. Without a place nothing is kept, and
+    ///     `lastStatistics(profileID:place:object:)` does not give the rows.
     ///   - countedAt: the time of the server's clock when it gave the counters
     ///     of the indexes. Nil when it did not say since when it counts. The
     ///     watched indexes are then left as they are, and also when the time
     ///     is more than an hour from that of `rows`: a clock that was behind
     ///     for one reading would let a period begin before the index was
     ///     watched.
+    ///   - gaps: what `statisticsGaps(profileID:)` gives from now on. A
+    ///     reading that missed nothing says so with `[]`.
+    ///   - keepsSizes: whether the server refused the sizes and numbers of
+    ///     rows. Those of the last day that has them then stay, with their time
+    ///     in `SchemaTableHealth.sizeReadAt`. The day of `rows` does not get
+    ///     them.
+    ///   - isPartial: whether there are tables that the reading left out. The
+    ///     indexes of a table that is not in `rows` then stay watched, as the
+    ///     reading before left them.
     public func replaceSchemaStats(
-        profileID: UUID, place: String?, rows: [SchemaStatsRecord], countedAt: Date? = nil
+        profileID: UUID, place: String?, rows: [SchemaStatsRecord], countedAt: Date? = nil, gaps: String? = nil,
+        keepsSizes: Bool = false, isPartial: Bool = false
     ) throws {
         // The store has one writer at a time, so what others would wait for is
         // done before the transaction, and in one of its own where it can be.
@@ -1257,15 +1289,113 @@ extension BerryStore {
             watched = nil
         }
         let isFirstOfDay = try write { db -> Bool in
+            let last = try keepsSizes ? Self.withEarlierSizes(rows, profileID: profileID, place: place, db) : rows
             try db.execute(sql: "DELETE FROM schema_stats WHERE profileID = ?", arguments: [profileID])
-            for row in rows { try row.insert(db) }
+            for row in last { try row.insert(db) }
+            // Without a stored schema there is no row, and none is made: it
+            // was deleted while the reading ran.
+            try db.execute(
+                sql: "UPDATE schema_graph_state SET statsGapsJSON = ?, statsPlace = ? WHERE profileID = ?", arguments: [gaps, place, profileID]
+            )
             guard let place else { return false }
-            return try Self.keepStatsOfDay(profileID: profileID, place: place, rows: rows, watched: watched, db)
+            if let time = rows.first?.updatedAt { try Self.forgetStatisticsFailure(profileID: profileID, place: place, upTo: time, db) }
+            return try Self.keepStatsOfDay(profileID: profileID, place: place, rows: rows, watched: watched, isPartial: isPartial, db)
         }
         // The numbers are stored by now. Old days that stay go with the next
         // day.
         if isFirstOfDay, let time = rows.first?.updatedAt {
             try? write { try Self.thinOutDays(profileID: profileID, at: time, $0) }
+        }
+    }
+
+    /// The last statistics reading, when it was of `place`: its rows, or the
+    /// one of `object`, and what `statisticsGaps(profileID:)` gives. The
+    /// statistics are kept once for a connection, which can have been edited to
+    /// lead elsewhere since. No rows and nil when they are of another place,
+    /// and when nobody said of which: a version that does not keep the place
+    /// leaves that of an earlier reading beside its own rows, which have no
+    /// `SchemaStatsRecord.health`.
+    ///
+    /// - Parameter place: the `ConnectionProfile.placeFingerprint(database:)`
+    ///   of the connection as it was opened.
+    public func lastStatistics(
+        profileID: UUID, place: String, object: (database: String?, name: String)? = nil
+    ) throws -> (rows: [SchemaStatsRecord], gaps: String?) {
+        try read { db in
+            let state = try Row.fetchOne(
+                db, sql: "SELECT statsGapsJSON FROM schema_graph_state WHERE profileID = ? AND statsPlace = ?", arguments: [profileID, place]
+            )
+            guard let state else { return ([], nil) }
+            let gaps: String? = state[0]
+            var arguments: StatementArguments = [profileID]
+            if let object { arguments += [SchemaNamespace.stored(object.database), object.name] }
+            let rows = try SchemaStatsRecord.fetchAll(db, sql: """
+                SELECT * FROM schema_stats WHERE profileID = ?\(object == nil ? "" : " AND database = ? AND name = ?")
+                    AND healthJSON IS NOT NULL
+                ORDER BY database, name
+                """, arguments: arguments)
+            return (rows, rows.isEmpty ? nil : gaps)
+        }
+    }
+
+    /// Notes that the server gave no statistics of `place`. Those that are
+    /// stored stay, and a reading that gives some forgets the note.
+    ///
+    /// - Parameters:
+    ///   - time: when the reading began.
+    ///   - gaps: why, as in `replaceSchemaStats`. Nil when the server answered
+    ///     and has no table there, which is no failure and forgets one.
+    public func noteStatisticsFailure(profileID: UUID, place: String, at time: Date, gaps: String?) throws {
+        try write { db in
+            guard let gaps else { return try Self.forgetStatisticsFailure(profileID: profileID, place: place, upTo: time, db) }
+            // Nothing is noted for a stored schema that was deleted meanwhile.
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO schema_stats_failure (profileID, place, failedAt, gapsJSON)
+                SELECT profileID, ?, ?, ? FROM schema_graph_state WHERE profileID = ?
+                """, arguments: [place, time, gaps, profileID])
+        }
+    }
+
+    /// Another window can have failed since the reading of `time` began.
+    private static func forgetStatisticsFailure(profileID: UUID, place: String, upTo time: Date, _ db: Database) throws {
+        try db.execute(
+            sql: "DELETE FROM schema_stats_failure WHERE profileID = ? AND place = ? AND failedAt <= ?", arguments: [profileID, place, time]
+        )
+    }
+
+    /// When the last reading of `place` failed and why, if there was no better
+    /// one since. A version that does not know of failures leaves the note
+    /// beside its own rows, which have no `SchemaStatsRecord.health`.
+    public func statisticsFailure(profileID: UUID, place: String) throws -> (at: Date, gaps: String)? {
+        try read { db in
+            let note = try Row.fetchOne(
+                db, sql: "SELECT failedAt, gapsJSON FROM schema_stats_failure WHERE profileID = ? AND place = ?", arguments: [profileID, place]
+            )
+            guard let note else { return nil }
+            // All rows are of one reading.
+            let last = try Row.fetchOne(db, sql: """
+                SELECT s.updatedAt, s.healthJSON IS NULL OR g.statsPlace IS ?
+                FROM schema_stats s LEFT JOIN schema_graph_state g ON g.profileID = s.profileID
+                WHERE s.profileID = ? LIMIT 1
+                """, arguments: [place, profileID])
+            let failedAt: Date = note[0], gaps: String = note[1]
+            if let last {
+                let readAt: Date = last[0], isBetter: Bool = last[1]
+                if isBetter, readAt >= failedAt { return nil }
+            }
+            return (failedAt, gaps)
+        }
+    }
+
+    /// What was not read at the last statistics reading, as JSON of the layer
+    /// above. `[]` means that nothing was missed. Nil means that nobody said:
+    /// there was no reading yet, or it was one of a version that did not ask
+    /// for `SchemaStatsRecord.health`. Such a version leaves the text of the
+    /// reading before when it stores its own, so a text says nothing either
+    /// while no row has `health`.
+    public func statisticsGaps(profileID: UUID) throws -> String? {
+        try read { db in
+            try String.fetchOne(db, sql: "SELECT statsGapsJSON FROM schema_graph_state WHERE profileID = ?", arguments: [profileID])
         }
     }
 
@@ -1311,10 +1441,12 @@ extension BerryStore {
     /// reader that follows it must expect the link to end.
     public func pruneSchemaHistory(profileID: UUID, olderThan: Date, keepingAtMost cap: Int) throws {
         try write { db in
+            let drops = try Self.knownDrops(profileID: profileID, db)
             let ends = [
                 try Self.pruneClosedRows(db, table: "schema_object", profileID: profileID, olderThan: olderThan, cap: cap),
                 try Self.pruneClosedRows(db, table: "schema_relation", profileID: profileID, olderThan: olderThan, cap: cap),
             ]
+            try Self.deleteDays(beforeForgotten: drops, profileID: profileID, db)
             if let last = ends.compactMap({ $0 }).max() { try Self.recordDeletion(profileID: profileID, upTo: last, db) }
             // Without them the rules of that time are not known, which the
             // reader of the past says.
@@ -1347,7 +1479,7 @@ extension BerryStore {
     static let schemaTables = [
         "schema_object", "schema_object_rules", "schema_rules_change", "schema_relation", "schema_view_sources", "schema_stats",
         "schema_change", "schema_graph_state", "schema_rules_version", "schema_catalog_facts", "schema_scope_change",
-        "schema_stats_series",
+        "schema_stats_series", "schema_stats_failure",
     ]
 
     /// Removes everything the store holds about a profile's schema: versions,
@@ -1366,7 +1498,7 @@ extension BerryStore {
     static func deleteOrphanedSchemaRows(_ db: Database) throws {
         for table in [
             "schema_object_rules", "schema_rules_change", "schema_view_sources", "schema_rules_version", "schema_catalog_facts",
-            "schema_scope_change", "schema_stats_series",
+            "schema_scope_change", "schema_stats_series", "schema_stats_failure",
         ] {
             let orphaned = "FROM \(table) WHERE profileID NOT IN (SELECT profileID FROM schema_graph_state)"
             guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 \(orphaned))") == true else { continue }
@@ -1416,6 +1548,8 @@ extension BerryStore {
 struct SchemaChangeStamp {
     let profileID: UUID
     let now: Date
+    /// As in `PassScope`.
+    let place: String?
     var id: Int64?
 
     mutating func resolve(_ db: Database) throws -> Int64 {
@@ -1424,7 +1558,8 @@ struct SchemaChangeStamp {
             profileID: profileID, at: now, added: 0, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0,
             previousCheckAt: try Date.fetchOne(
                 db, sql: "SELECT lastCheckedAt FROM schema_graph_state WHERE profileID = ?", arguments: [profileID]
-            )
+            ),
+            place: try place ?? BerryStore.presentPlace(of: profileID, db)
         )
         try record.insert(db)
         let inserted = db.lastInsertedRowID

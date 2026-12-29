@@ -65,8 +65,9 @@ struct UnsavedWork {
     enum Item: Equatable, Sendable {
         case rowChanges(count: Int, in: String)
         case text(of: String)
-        /// A name or a description that is typed on the page of a table, or a
-        /// text of a `WorkspaceScreen`, in the words of the page.
+        /// A name or a description that is typed on the page of a table, an
+        /// answer to a finding, or a text of a `WorkspaceScreen`, in the words
+        /// of the page.
         case annotation(String)
         case tableDesign(of: String)
         case newTable
@@ -242,6 +243,8 @@ extension WorkspaceViewModel {
             guard let names = state.names, names.hasUnsavedText, let spot = names.draft?.spot else { return [] }
             let name = [state.object.name, spot.column].compactMap(\.self).joined(separator: ".")
             return [.annotation(AnnotationScreenText.label(spot.field, of: name))]
+        case .tool(.insights):
+            return findingsModel.answers.unsaved.map { [.annotation($0)] } ?? []
         case .screen(let id):
             return WorkspaceScreens.screen(id)?.unsaved(self)?.labels.map(UnsavedWork.Item.annotation) ?? []
         case .tool, .mermaidDiagram, .diagram, .chart:
@@ -304,6 +307,7 @@ extension WorkspaceViewModel {
                 await state.names?.saving?.value
                 return true
             }
+        case .tool(.insights): return { [answers = findingsModel.answers] in await answers.saveAndWait() }
         case .screen(let id): return WorkspaceScreens.screen(id)?.unsaved(self)?.save
         default: return nil
         }
@@ -372,6 +376,7 @@ extension WorkspaceViewModel {
         for tab in tabs ?? tabsEnding(with: step) {
             switch tab {
             case .object(let state) where state.names?.hasUnsavedText == true: state.names?.discard()
+            case .tool(.insights): findingsModel.answers.discard()
             case .screen(let id): WorkspaceScreens.screen(id)?.unsaved(self)?.discard()
             default: break
             }
@@ -726,7 +731,7 @@ enum UnsavedWorkAlert {
             gone += counts(of: contents, bundle: bundle)
         } else {
             gone.append(String(
-                localized: "Statement history, artifacts, saved plans and diagrams, named points of the schema, names and descriptions of tables and columns, conversations with the assistant", bundle: bundle
+                localized: "Statement history, artifacts, saved plans and diagrams, named points of the schema, names, descriptions and answers to findings, conversations with the assistant", bundle: bundle
             ))
         }
         let title = String(localized: "What BerryDB keeps for this connection goes with it:", bundle: bundle)
@@ -760,7 +765,7 @@ enum UnsavedWorkAlert {
             gone.append(String(localized: "Named points of the schema: \(contents.schemaPoints)", bundle: bundle))
         }
         if contents.annotations > 0 {
-            gone.append(String(localized: "Names and descriptions of tables and columns: \(contents.annotations)", bundle: bundle))
+            gone.append(String(localized: "Names, descriptions and answers to findings: \(contents.annotations)", bundle: bundle))
         }
         if contents.conversations > 0 {
             gone.append(String(localized: "Conversations with the assistant: \(contents.conversations)", bundle: bundle))

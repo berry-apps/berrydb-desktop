@@ -455,9 +455,12 @@ public struct SchemaStatsValues: Sendable, Equatable {
     public let idxScan: Int64?
     /// JSON object of per-index counters, as `SchemaStatsRecord.indexStats`.
     public let indexStats: String?
+    /// As `SchemaTableHealth.sizeReadAt`.
+    public let sizeReadAt: Int64?
 
     public init(
-        database: String?, name: String, rows: Int64?, sizeBytes: Int64?, seqScan: Int64?, idxScan: Int64?, indexStats: String?
+        database: String?, name: String, rows: Int64?, sizeBytes: Int64?, seqScan: Int64?, idxScan: Int64?, indexStats: String?,
+        sizeReadAt: Int64? = nil
     ) {
         self.database = database
         self.name = name
@@ -466,6 +469,7 @@ public struct SchemaStatsValues: Sendable, Equatable {
         self.seqScan = seqScan
         self.idxScan = idxScan
         self.indexStats = indexStats
+        self.sizeReadAt = sizeReadAt
     }
 }
 
@@ -497,11 +501,20 @@ public struct SchemaStatsRecord: Codable, FetchableRecord, PersistableRecord, Se
     /// Since when the server has counted, in whole seconds. Nil when it does
     /// not say.
     public var countsSince: Date?
+    /// Decoded each time it is read, because most readers of the statistics do
+    /// not need it: take it once for each table. Nil also for a text of a later
+    /// version that this one cannot read, so that it does not make the other
+    /// numbers unreadable.
+    public var health: SchemaTableHealth? {
+        get { storedHealth.flatMap { try? JSONDecoder().decode(SchemaTableHealth.self, from: Data($0.utf8)) } }
+        set { storedHealth = Self.healthText(newValue) }
+    }
+    private var storedHealth: String?
 
     public init(
         profileID: UUID, database: String?, name: String,
         rows: Int64? = nil, sizeBytes: Int64? = nil, seqScan: Int64? = nil, idxScan: Int64? = nil,
-        indexStats: String? = nil, updatedAt: Date, countsSince: Date? = nil
+        indexStats: String? = nil, updatedAt: Date, countsSince: Date? = nil, health: SchemaTableHealth? = nil
     ) {
         self.profileID = profileID
         self.storedDatabase = SchemaNamespace.stored(database)
@@ -513,11 +526,20 @@ public struct SchemaStatsRecord: Codable, FetchableRecord, PersistableRecord, Se
         self.indexStats = indexStats
         self.updatedAt = updatedAt
         self.countsSince = countsSince
+        self.storedHealth = Self.healthText(health)
+    }
+
+    /// Texts and whole numbers alone, which always encode.
+    private static func healthText(_ health: SchemaTableHealth?) -> String? {
+        guard let health else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(health)).map { String(decoding: $0, as: UTF8.self) }
     }
 
     private enum CodingKeys: String, CodingKey {
         case profileID, storedDatabase = "database", name, rows, sizeBytes, seqScan, idxScan, indexStats, updatedAt
-        case countsSince
+        case countsSince, storedHealth = "healthJSON"
     }
 }
 
@@ -528,7 +550,8 @@ public struct SchemaIndexCounters: Codable, Sendable, Equatable {
     /// does not say.
     public let countsSince: Int64?
     /// What the server knows the index by. An index that is made again under
-    /// the same name has another one.
+    /// the same name has another one. 0 when the server gives an index nothing
+    /// but its name: what is said then holds for the name.
     public let oid: Int64?
     /// False while the server counts no scans, so that `idxScan` is an old
     /// number. Nil otherwise.
@@ -539,10 +562,15 @@ public struct SchemaIndexCounters: Codable, Sendable, Equatable {
     public let wasReset: Bool?
     /// True when the server was a standby. Nil otherwise.
     public let isOnStandby: Bool?
+    /// The last scan, in seconds since 1970. Nil when the server does not say.
+    public let lastScan: Int64?
+    /// True when the counters can have been cleared after `countsSince`, which
+    /// is then only the start of the server. Nil otherwise.
+    public let isStartLoose: Bool?
 
     public init(
         idxScan: Int64, countsSince: Int64? = nil, oid: Int64? = nil, isCounted: Bool? = nil, wasReset: Bool? = nil,
-        isOnStandby: Bool? = nil
+        isOnStandby: Bool? = nil, lastScan: Int64? = nil, isStartLoose: Bool? = nil
     ) {
         self.idxScan = idxScan
         self.countsSince = countsSince
@@ -550,6 +578,157 @@ public struct SchemaIndexCounters: Codable, Sendable, Equatable {
         self.isCounted = isCounted
         self.wasReset = wasReset
         self.isOnStandby = isOnStandby
+        self.lastScan = lastScan
+        self.isStartLoose = isStartLoose
+    }
+
+    /// Whether the counting period that began at `start`, in seconds since
+    /// 1970, is the one of these counters. The start of a MySQL server is its
+    /// clock less `Uptime`, which is in whole seconds
+    /// (https://dev.mysql.com/doc/refman/8.4/en/server-status-variables.html#statvar_Uptime),
+    /// so it moves by a second between two readings. A server that was started
+    /// again has a start that is later by at least the time it ran.
+    public func isOfPeriod(from start: Int64) -> Bool {
+        guard let countsSince else { return false }
+        return isStartLoose == true ? abs(countsSince - start) <= 5 : countsSince == start
+    }
+}
+
+/// How far the counter behind a key has come.
+public struct SchemaKeyUse: Codable, Sendable, Equatable {
+    /// Why the last number is not known.
+    public enum Unknown: String, Codable, Sendable {
+        case neverUsed, noRight, onStandby
+    }
+
+    public let column: String
+    public let type: String
+    /// Nil when it is not known.
+    public let last: Decimal?
+    /// Where the counter begins and where it ends. One that counts down has
+    /// the lower number as `limit`.
+    public let first, limit: Decimal
+    /// True only when the counter itself ends at `limit` and then starts again.
+    /// A `bigint` sequence with CYCLE behind an `integer` column does not: the
+    /// column is full first, and the insert fails.
+    public let isCycling: Bool
+    /// Why `last` is not known. Nil beside a `last` of nil when a later version
+    /// of the app stored a reason that this one does not have.
+    public let unknown: Unknown?
+    /// Whether the server looked the counter up for this reading, where it can
+    /// otherwise answer with a number that it keeps.
+    public let isLookedUp: Bool
+
+    /// How much of the way from `first` to `limit` is used, from 0 to 1. A
+    /// counter can stand outside of it: one that was set back, or a sequence
+    /// that goes on past the numbers its column can hold.
+    public var share: Double? {
+        guard let last else { return nil }
+        guard limit != first else { return 1 }
+        return min(max(NSDecimalNumber(decimal: (last - first) / (limit - first)).doubleValue, 0), 1)
+    }
+
+    public init(
+        column: String, type: String, last: Decimal? = nil, first: Decimal, limit: Decimal, isCycling: Bool, unknown: Unknown? = nil,
+        isLookedUp: Bool = false
+    ) {
+        self.column = column
+        self.type = type
+        self.last = last
+        self.first = first
+        self.limit = limit
+        self.isCycling = isCycling
+        self.unknown = unknown
+        self.isLookedUp = isLookedUp
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case column, type, last, first, limit, isCycling, unknown, isLookedUp
+    }
+
+    // The numbers are texts in JSON. `JSONEncoder` writes a `Decimal` as a
+    // number, which a reader may take for a `Double`, and the limit of
+    // BIGINT UNSIGNED does not fit one.
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        func number(_ key: CodingKeys) throws -> Decimal {
+            let text = try values.decode(String.self, forKey: key)
+            guard let number = Decimal(string: text, locale: Self.numberLocale) else {
+                throw DecodingError.dataCorruptedError(forKey: key, in: values, debugDescription: "Not a number")
+            }
+            return number
+        }
+        column = try values.decode(String.self, forKey: .column)
+        type = try values.decode(String.self, forKey: .type)
+        last = try values.contains(.last) ? number(.last) : nil
+        first = try number(.first)
+        limit = try number(.limit)
+        isCycling = try values.decode(Bool.self, forKey: .isCycling)
+        // A reason of a later version costs neither the key nor the other
+        // numbers of its table.
+        unknown = try values.decodeIfPresent(String.self, forKey: .unknown).flatMap(Unknown.init(rawValue:))
+        isLookedUp = try values.decodeIfPresent(Bool.self, forKey: .isLookedUp) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        func text(_ number: Decimal) -> String { number.description }
+        try values.encode(column, forKey: .column)
+        try values.encode(type, forKey: .type)
+        try values.encodeIfPresent(last.map(text), forKey: .last)
+        try values.encode(text(first), forKey: .first)
+        try values.encode(text(limit), forKey: .limit)
+        try values.encode(isCycling, forKey: .isCycling)
+        try values.encodeIfPresent(unknown, forKey: .unknown)
+        if isLookedUp { try values.encode(true, forKey: .isLookedUp) }
+    }
+
+    private static let numberLocale = Locale(identifier: "en_US_POSIX")
+}
+
+/// What the server says about the keys of a table and its upkeep. A number
+/// that was not known is nil. A date is nil for two reasons, since PostgreSQL
+/// has none also for what has not happened since its counters began
+/// (https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ALL-TABLES-VIEW):
+/// - `lastVacuum` was read when `deadRows` is there, and `lastAnalyze` when
+///   `changedSinceAnalyze` is. Nil then means that there was none.
+/// - `lastRead` of nil means that nothing read the table only when
+///   `SchemaStatsRecord.seqScan` and `idxScan` say 0 as well. Otherwise the
+///   server does not keep that date.
+///
+/// `deadRows` and `changedSinceAnalyze` begin with 0 whenever the counters do
+/// (`SchemaStatsRecord.countsSince`), which a crash causes too, whatever the
+/// table holds. A VACUUM or an ANALYZE after that sets the first anew, and an
+/// ANALYZE the second. Before that a low number says nothing.
+public struct SchemaTableHealth: Codable, Sendable, Equatable {
+    /// Nil when they were not read, empty when the server counts none.
+    public var keys: [SchemaKeyUse]?
+    public var deadRows, changedSinceAnalyze, transactionAge: Int64?
+    /// Seconds since 1970.
+    public var lastVacuum, lastAnalyze, lastRead: Int64?
+    /// When `SchemaStatsRecord.rows` and `sizeBytes` were read, in seconds
+    /// since 1970, where the last reading was refused them and they are of an
+    /// earlier one. Nil when they are of the last.
+    public var sizeReadAt: Int64?
+    /// True for a partition of a PostgreSQL table that has the size of all its
+    /// partitions in a row of its own. Nil otherwise.
+    public var isPartition: Bool?
+
+    public init(
+        keys: [SchemaKeyUse]? = nil, deadRows: Int64? = nil, changedSinceAnalyze: Int64? = nil, transactionAge: Int64? = nil,
+        lastVacuum: Int64? = nil, lastAnalyze: Int64? = nil, lastRead: Int64? = nil, sizeReadAt: Int64? = nil,
+        isPartition: Bool? = nil
+    ) {
+        self.keys = keys
+        self.deadRows = deadRows
+        self.changedSinceAnalyze = changedSinceAnalyze
+        self.transactionAge = transactionAge
+        self.lastVacuum = lastVacuum
+        self.lastAnalyze = lastAnalyze
+        self.lastRead = lastRead
+        self.sizeReadAt = sizeReadAt
+        self.isPartition = isPartition
     }
 }
 
@@ -576,11 +755,15 @@ public struct SchemaChangeRecord: Codable, FetchableRecord, MutablePersistableRe
     /// end of that one. Nil in a change that an earlier version recorded.
     public var previousCheckAt: Date?
     public var finishedAt: Date?
+    /// Where the connection led, as `ConnectionProfile.placeFingerprint(database:)`
+    /// has it. Tables that only an earlier place has count as removed here. Nil
+    /// in a change that an earlier version recorded.
+    public var place: String?
 
     public init(
         id: Int64? = nil, profileID: UUID, at: Date,
         added: Int, changed: Int, removed: Int, relationsAdded: Int, relationsRemoved: Int, rulesChanged: Int = 0,
-        previousCheckAt: Date? = nil, finishedAt: Date? = nil
+        previousCheckAt: Date? = nil, finishedAt: Date? = nil, place: String? = nil
     ) {
         self.id = id
         self.profileID = profileID
@@ -593,6 +776,7 @@ public struct SchemaChangeRecord: Codable, FetchableRecord, MutablePersistableRe
         self.rulesChanged = rulesChanged
         self.previousCheckAt = previousCheckAt
         self.finishedAt = finishedAt
+        self.place = place
     }
 
     public mutating func didInsert(_ inserted: InsertionSuccess) {

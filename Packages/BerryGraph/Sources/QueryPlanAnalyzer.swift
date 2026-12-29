@@ -8,8 +8,8 @@ import Foundation
 ///
 /// Pure and offline: it reasons over already-parsed `AnalyzedQuery` values, so
 /// the rules are deterministic and unit-tested without a database. The fix
-/// (which columns to index) needs human/AI judgement, so no `suggestedSQL` is
-/// emitted — the finding points at the table and tells the user to verify with
+/// (which columns to index) needs human/AI judgement, so no statement is
+/// suggested — the finding points at the table and tells the user to verify with
 /// EXPLAIN.
 public enum QueryPlanAnalyzer {
     public static func analyze(_ queries: [AnalyzedQuery]) -> [Insight] {

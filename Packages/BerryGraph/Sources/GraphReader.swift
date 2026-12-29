@@ -124,13 +124,6 @@ public struct GraphReader: Sendable {
         return result
     }
 
-    /// The rules of every current table and view, by namespace and name.
-    public func rules(profileID: UUID) throws -> [(ref: TableRef, rules: TableRules)] {
-        try storedRules(profileID: profileID, names: nil).map { key, entry in
-            (TableRef(database: key.database, name: key.name), entry.rules)
-        }
-    }
-
     /// The rules of one table or view, nil when they have not been read.
     public func rules(profileID: UUID, of ref: TableRef) throws -> TableRules? {
         try storedRules(profileID: profileID, names: [ref.name])[ObjectKey(database: ref.database, name: ref.name)]?.rules
@@ -419,22 +412,24 @@ public struct GraphReader: Sendable {
     }
 
     /// The table counters of a statistics row that are known, as node
-    /// attributes.
+    /// attributes. `size_read_at` is there when the rows and the size are of an
+    /// earlier reading than the scans.
     static func counterAttributes(of stats: SchemaStatsRecord) -> [String: String] {
         counterAttributes([
             ("rows", stats.rows), ("size_bytes", stats.sizeBytes), ("seq_scan", stats.seqScan), ("idx_scan", stats.idxScan),
-        ])
+        ], sizeReadAt: stats.health?.sizeReadAt)
     }
 
     static func counterAttributes(of stats: SchemaStatsValues) -> [String: String] {
         counterAttributes([
             ("rows", stats.rows), ("size_bytes", stats.sizeBytes), ("seq_scan", stats.seqScan), ("idx_scan", stats.idxScan),
-        ])
+        ], sizeReadAt: stats.sizeReadAt)
     }
 
-    private static func counterAttributes(_ counters: [(String, Int64?)]) -> [String: String] {
+    private static func counterAttributes(_ counters: [(String, Int64?)], sizeReadAt: Int64?) -> [String: String] {
         var attributes: [String: String] = [:]
         for case let (key, value?) in counters { attributes[key] = String(value) }
+        attributes["size_read_at"] = sizeReadAt.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted(.iso8601) }
         return attributes
     }
 

@@ -1,7 +1,7 @@
 import BerryStore
 
-/// The entries of one table or view with its columns. A column is found as the
-/// server compares names.
+/// The names and descriptions of one table or view with its columns, without
+/// the answers to findings. A column is found as the server compares names.
 package struct ObjectAnnotations: Sendable {
     package let isEmpty: Bool
     private let entries: PlaceIndex<SchemaAnnotation>

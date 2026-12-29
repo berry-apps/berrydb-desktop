@@ -960,6 +960,11 @@ struct DiagramTabTests {
         unnamed.unnamedParentCount = 2
         #expect(DiagramText.limit(of: unnamed, on: .sqlserver)?.label == "2 keys lead to tables this account cannot see")
 
+        var partial = reading
+        partial.model.tablesWithHiddenKeys = [table.tables[0].id]
+        #expect(DiagramText.limit(of: partial, on: .mysql)?.label == "Keys of 1 table not drawn: some of their columns are hidden")
+        #expect(DiagramText.notice(for: partial, of: "t", on: .mysql) == nil)
+
         // Nothing is known about the keys of a reading that did not end.
         var broken = reading
         broken.interruption = .failed("timeout")

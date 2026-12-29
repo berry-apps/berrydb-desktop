@@ -69,9 +69,12 @@ extension ObjectText {
     }
 
     /// The last reading of at least thirty days before, or else the first. A
-    /// longer time says less about how the table changes now.
+    /// longer time says less about how the table changes now. One without a
+    /// number to compare is taken only when no other is there.
     private static func compared(with last: SchemaStatsDay, in days: [SchemaStatsDay]) -> SchemaStatsDay? {
-        let earlier = days.dropLast()
+        let all = Array(days.dropLast())
+        let known = all.filter { ($0.rows != nil && last.rows != nil) || ($0.sizeBytes != nil && last.sizeBytes != nil) }
+        let earlier = known.isEmpty ? all : known
         return earlier.last { last.readAt.timeIntervalSince($0.readAt) >= 30 * 86_400 } ?? earlier.first
     }
 
@@ -79,13 +82,15 @@ extension ObjectText {
     /// whenever it is known for both. The rows are an estimate: where the
     /// numbers differ by no more than their error, only the size is told, and
     /// without one the words say why there is no change to tell. Nil when
-    /// nothing is known for both. Only the size of PostgreSQL is measured.
+    /// nothing is known for both. `sizeNote` says whether the size is
+    /// measured.
     static func change(
         of latest: SchemaStatsDay, since earlier: SchemaStatsDay, on driver: DriverID, now: Date = Date(), locale: Locale = .current
     ) -> (words: String, isMeasured: Bool)? {
         var parts: [String] = []
         var rows: (count: String, grew: Bool)?
-        var isMeasured = driver == .postgres
+        let isSizeMeasured = sizeNote(on: driver).isMeasured
+        var isMeasured = isSizeMeasured
         var doubt: String?
         if let before = earlier.rows, let after = latest.rows {
             if isClear(rows: before, after, on: driver) {
@@ -95,19 +100,21 @@ extension ObjectText {
                 parts.append(after > before ? L("about \(count) more rows") : L("about \(count) fewer rows"))
                 isMeasured = false
             } else {
-                doubt = driver == .mysql
-                    ? L("The number of rows is an estimate that can be off by about half, too much to show a change")
-                    : L("The number of rows is an estimate that can be off by about a tenth, too much to show a change")
+                doubt = switch driver {
+                case .mysql: L("The number of rows is an estimate that can be off by about half, too much to show a change")
+                case .sqlserver: L("The number of rows is approximate, and it differs too little to show a change")
+                default: L("The number of rows is an estimate that can be off by about a tenth, too much to show a change")
+                }
             }
         }
         if let before = earlier.sizeBytes, let after = latest.sizeBytes {
-            let measured = ByteCountFormatter.string(fromByteCount: abs(after - before), countStyle: .binary)
-            let size = driver == .postgres ? measured : L("about \(measured)"), grew = after > before
+            let measured = ObjectText.bytes(abs(after - before))
+            let size = isSizeMeasured ? measured : L("about \(measured)"), grew = after > before
             if after == before {
                 // InnoDB counts its pages anew only once a tenth of the rows
                 // has changed
                 // (https://dev.mysql.com/doc/refman/8.4/en/innodb-persistent-stats.html).
-                parts.append(driver == .postgres ? L("no change in size") : L("no change in the estimated size"))
+                parts.append(isSizeMeasured ? L("no change in size") : L("no change in the estimated size"))
             } else if let rows, rows.grew == grew {
                 // One text, since a language can say "more" once for both.
                 parts = [grew ? L("about \(rows.count) more rows, \(size) larger") : L("about \(rows.count) fewer rows, \(size) smaller")]
@@ -131,7 +138,10 @@ extension ObjectText {
     /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html).
     /// Each of the two numbers can be off, and the other way than the other
     /// one: a table of InnoDB that has not changed can be read as half its
-    /// rows and then as one and a half times as many.
+    /// rows and then as one and a half times as many. SQL Server calls its
+    /// number approximate and names no error
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-partitions-transact-sql),
+    /// so it is treated with the care that PostgreSQL needs.
     private static func isClear(rows before: Int64, _ after: Int64, on driver: DriverID) -> Bool {
         let less = Double(min(before, after)), more = Double(max(before, after))
         if driver == .mysql { return more > 3 * less && more - less > 50 }
@@ -157,9 +167,9 @@ extension ObjectText {
                 : L("0 scans on this server since the counters began on \(since); the index may be newer")
             return watchedSince.map { counted + " · " + L("0 scans in every reading since \(day($0, locale))") } ?? counted
         case .watched(let since):
-            return L("0 scans on this server in every reading since \(day(since, locale))")
+            return L("0 uses counted on this server in every reading since \(day(since, locale))")
         case .unknown:
-            return L("0 scans on this server, which does not say since when it counts")
+            return L("0 uses counted on this server, which does not say since when it counts")
         }
     }
 
@@ -168,12 +178,16 @@ extension ObjectText {
     static func useNote(for indexes: [IndexInfo], in history: ObjectHistory) -> String? {
         guard case .recorded(let recorded) = history else { return nil }
         let uses = indexes.compactMap { index in recorded.indexes[index.name].map { (use: $0, isUnique: index.isUnique) } }
-        if uses.contains(where: { !$0.use.isCounted }) { return L("This server does not count scans: track_counts is off.") }
+        // Of one server, so all are alike.
+        let isStartLoose = uses.contains { $0.use.isStartLoose }
+        if uses.contains(where: { !$0.use.isCounted }) { return FindingWords.indexUseNotCounted(recorded.notCounted) }
         guard uses.contains(where: { $0.use.hasNoScans(isUnique: $0.isUnique) }) else { return nil }
         let isOnStandby = uses.contains { $0.use.isOnStandby }
         let need = isOnStandby
             ? L("An index without scans can still be needed: by a job at the end of a month or a year, or by queries on the primary, whose scans this standby does not count.")
             : L("An index without scans can still be needed: by a job at the end of a month or a year, or by queries on a standby, whose scans this server does not count.")
-        return need + " " + L("A crash resets the counters, and a server that takes over has its own.")
+        return need + " " + (isStartLoose
+            ? L("A restart and some other changes clear the counters, and a server that takes over has its own.")
+            : L("A crash resets the counters, and a server that takes over has its own."))
     }
 }

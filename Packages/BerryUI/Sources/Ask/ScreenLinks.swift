@@ -1,11 +1,13 @@
 import BerryDriverKit
+import BerryGraph
 import BerryStore
 import Foundation
 
 /// Something on a screen that an answer can name.
 enum ScreenItem: Hashable, Sendable {
-    /// A finding of the insights, by its `place`.
-    case finding(String)
+    case finding(Finding.ID)
+    /// What the plan of a recent query shows, by the `place` of the insight.
+    case query(String)
     case table(SchemaObjectKey)
     /// What a recorded change did to a table or view.
     case change(Int64, SchemaObjectKey)

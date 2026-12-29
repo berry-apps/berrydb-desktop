@@ -964,7 +964,7 @@ struct AnnotationScreenTests {
             #expect(await workspace.transaction.commit(session: session))
             #expect(try await places(in: workspace) == ["people", "people.name"])
             await page.load()
-            #expect(!page.isWaiting && page.entry(Self.title)?.value == "People")
+            #expect(!page.isWaiting && page.savingFailure == nil && page.entry(Self.title)?.value == "People")
             page.save()
             await page.saving?.value
             #expect(page.conflict == nil && page.entry(Self.title)?.value == "Customers")
@@ -1020,14 +1020,17 @@ struct AnnotationScreenTests {
         try store.save(profile)
         let place = SchemaAnnotation.Place(object: SchemaObjectKey(database: "dbo", name: "orders", kind: "table"))
         let edit = SchemaAnnotations.Edit(place: place, field: .displayName, value: "Purchases", former: nil)
+        let index = SchemaAnnotation.Place(object: SchemaObjectKey(database: "dbo", name: "orders", kind: "index"), column: "orders_day")
+        let answer = SchemaAnnotations.Edit(place: index, field: .finding(.indexIdle), value: "For the audit", former: nil)
         _ = try SchemaAnnotations(store: store, profileID: profile.id, catalog: "archive", engine: .postgres)
-            .confirm([edit], by: "An", seen: [:], at: ObjectSamples.day)
+            .confirm([edit, answer], by: "An", seen: [:], at: ObjectSamples.day)
 
         for takesThem in [false, true] {
             let window = try server.window(on: file.path)
             await window.connect(profile: profile)
             defer { window.disconnect() }
             let editor = try await editor(in: window, "orders")
+            // The answer is no name, and is about the other database.
             #expect(editor.hasNone && editor.work.offer() == AnnotationEditor.Offer(database: "archive", count: 1))
             guard takesThem else {
                 editor.work.declineOffer()
@@ -1088,6 +1091,50 @@ struct AnnotationScreenTests {
         model.delete(invoices)
         await model.working?.value
         #expect(try model.rows.isEmpty && archive.all().isEmpty)
+    }
+
+    /// MySQL gives a check that is named after its table a new name with the
+    /// table, and MariaDB does not. The two share a driver.
+    @Test(arguments: [("8.4.13", true), ("11.8.10-MariaDB", false)])
+    func anAnswerFollowsAsTheServerRenames(_ version: String, _ renamesChecks: Bool) async throws {
+        let file = TemporaryStoreFile(), server = StubDatabaseServer()
+        defer { file.remove() }
+        let profile = ConnectionProfile(driverID: "mysql", name: server.name, host: "127.0.0.1", port: 1, username: "app", database: "shop")
+        try BerryStore(path: file.path).save(profile)
+        let window = try server.window(on: file.path)
+        let side = RecordedConnection(matching: .contains, replies: [
+            .rows("SELECT VERSION()", columns: ["VERSION()"], rows: [[.text(version)]]),
+        ])
+        window.planRouter = SplitPlans.router(to: side, of: server.name)
+        await window.connect(profile: profile)
+        defer { window.disconnect() }
+        func check(_ name: String, of table: String) -> SchemaAnnotation.Place {
+            .constraint(name, columns: [], of: SchemaObjectKey(database: "dbo", name: table, kind: "table"))
+        }
+        func answer(_ place: SchemaAnnotation.Place) async throws {
+            let edit = SchemaAnnotations.Edit(place: place, field: .finding(.constraintOff), value: "Old rows", former: nil)
+            let conflicts = try await window.changeAnnotations { try $0.confirm([edit], by: nil, seen: [:], at: ObjectSamples.day) }
+            #expect(conflicts?.isEmpty == true)
+        }
+
+        // Renamed elsewhere, and moved by a person.
+        try await answer(check("bills_chk_total", of: "bills"))
+        let model = try await unattached(in: window)
+        let row = try #require(model.rows.first)
+        #expect(model.rows.count == 1 && row.place.object.name == "bills")
+        model.choose(SchemaAnnotation.Place(object: SchemaObjectKey(database: "dbo", name: "customers", kind: "table")), for: row)
+        model.move(try #require(model.rows.first))
+        await model.working?.value
+        let moved = check(renamesChecks ? "customers_chk_total" : "bills_chk_total", of: "customers")
+        #expect(try await all(window).map(\.place) == [moved])
+
+        // Renamed from here.
+        try await answer(check("orders_chk_total", of: "orders"))
+        let target = try #require(window.annotationTarget(in: nil))
+        await window.followInAnnotations([.renameTable(TableRef(database: "dbo", name: "orders"), to: "sales")], target, undoable: nil)
+        #expect(window.quickActionError == nil)
+        let followed = check(renamesChecks ? "sales_chk_total" : "orders_chk_total", of: "sales")
+        #expect(try await Set(all(window).map(\.place)) == [moved, followed])
     }
 
     /// They are in no row, since a row has a button to delete it.

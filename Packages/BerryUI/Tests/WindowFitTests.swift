@@ -4,6 +4,7 @@ import BerryDriverKit
 import BerryDriverPostgres
 import BerryDriverSQLite
 import BerryDriverTestKit
+import BerryGraph
 import BerryKeyValueKit
 import BerryStore
 import BerryTunnel
@@ -366,6 +367,29 @@ struct WindowFitTests {
                 if case .tool(let kind) = tab { names[tab.id] = "failed-reading-\(kind.rawValue)" }
             }
             try await withLostTunnel(vm) { try await expectEachTabFits(vm, layout, names) }
+        }
+    }
+
+    /// Names of tables are the longest thing that a finding shows.
+    @Test(arguments: Layout.allCases)
+    func findingsAboutLongNamesFit(layout: Layout) async throws {
+        try await withSample { vm, session in
+            for name in ["a", "b"].map({ "\($0)_\(FoundThings.longName)" }) {
+                for sql in ["CREATE TABLE \(name) (code TEXT)", "CREATE INDEX i_\(name) ON \(name) (code)", "CREATE INDEX j_\(name) ON \(name) (code)"] {
+                    for try await _ in session.connection.execute(sql) {}
+                }
+            }
+            await vm.harvestGraphNow()
+            let model = vm.findingsModel
+            await model.load { try await vm.findings(isWhole: $0) }
+            let found = try #require(model.report).items.map(\.finding)
+            #expect(Set(found.map(\.check)).isSuperset(of: [.noPrimaryKey, .indexRepeated]))
+            for finding in found {
+                model.setOpen(.check(finding.check), true)
+                model.setOpen(.finding(finding.id), true)
+            }
+            vm.openTool(.insights)
+            try await expectEachTabFits(vm, layout, ["tool:insights": "long-findings"])
         }
     }
 

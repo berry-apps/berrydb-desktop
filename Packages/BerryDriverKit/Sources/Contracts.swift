@@ -187,8 +187,9 @@ public struct CatalogReadScope: Hashable, Sendable {
 }
 
 /// A connection that writes the SQL for the numbers of a table, because it
-/// depends on the version of the server. Found with
-/// `as? any TableSizeExpressing`, like `StatementBoundingConnection`.
+/// depends on the version of the server or takes more than one call of a
+/// function. Found with `as? any TableSizeExpressing`, like
+/// `StatementBoundingConnection`.
 public protocol TableSizeExpressing: DriverConnection {
     /// Two expressions, for the rows that the server gives without counting
     /// and for the bytes of the table with its indexes. NULL where they are
@@ -199,6 +200,28 @@ public protocol TableSizeExpressing: DriverConnection {
     ///   - catalog: the schema of the catalog views, with its database where
     ///     that is not the current one.
     nonisolated func tableSizeSQL(of objectID: String, in catalog: String) -> (rows: String, bytes: String)
+}
+
+/// A connection where the expressions of `TableSizeExpressing` cost too much to
+/// be asked for every table.
+public protocol AllTableSizesExpressing: TableSizeExpressing {
+    /// A statement for the same numbers of all tables of the current database
+    /// at once.
+    ///
+    /// It does not wait for a table that another session is changing: the
+    /// numbers of a row with `in_change` = 1 are not whole and say nothing.
+    ///
+    /// The columns, with one row for each index or heap:
+    /// - `object_id`, `index_id`: 0 is a heap and 1 a clustered index, and
+    ///   these hold the rows of their table.
+    /// - `partition_id`: of its first partition. It is another one once the
+    ///   index is made anew.
+    /// - `n_rows`, `size_bytes`: NULL where it is not known.
+    /// - `in_change`: 1 or 0.
+    ///
+    /// - Parameter objectIDs: tables that are known to be in change. The
+    ///   server can wait for one that is not named.
+    nonisolated func tableSizesSQL(leavingOut objectIDs: [Int64]) -> String
 }
 
 /// A connection, or an introspector reading through one, whose catalog

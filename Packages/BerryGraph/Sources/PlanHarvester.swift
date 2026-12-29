@@ -9,10 +9,15 @@ public struct PlanHarvestResult: Sendable {
     /// send one on, before the first probe or part way through; the insights
     /// then cover only the statements probed before.
     public let skipped: ProbeSkipReason?
+    /// The statements that a plan was wanted for, and those whose plan was
+    /// read. No insight says something only about the latter.
+    public let queries: Int, queriesRead: Int
 
-    public init(insights: [Insight], skipped: ProbeSkipReason?) {
+    public init(insights: [Insight], skipped: ProbeSkipReason?, queries: Int, queriesRead: Int) {
         self.insights = insights
         self.skipped = skipped
+        self.queries = queries
+        self.queriesRead = queriesRead
     }
 }
 
@@ -43,15 +48,22 @@ public enum PlanHarvester {
         shouldProbe: @Sendable () async -> ProbeDecision
     ) async -> PlanHarvestResult {
         let candidates = candidates(statements, dialect: session.dialect, limit: limit)
-        guard !candidates.isEmpty else { return PlanHarvestResult(insights: [], skipped: nil) }
-        guard session.capabilities.explain else {
-            return PlanHarvestResult(insights: [], skipped: .planUnsupported)
-        }
-        guard PlanProbePolicy.canRead(plansOf: session.config.driver) else {
-            return PlanHarvestResult(insights: [], skipped: .engineDeferred)
-        }
         var analyzed: [AnalyzedQuery] = []
         var skipped: ProbeSkipReason?
+        func result() -> PlanHarvestResult {
+            PlanHarvestResult(
+                insights: QueryPlanAnalyzer.analyze(analyzed), skipped: skipped, queries: candidates.count, queriesRead: analyzed.count
+            )
+        }
+        guard !candidates.isEmpty else { return result() }
+        guard session.capabilities.explain else {
+            skipped = .planUnsupported
+            return result()
+        }
+        guard PlanProbePolicy.canRead(plansOf: session.config.driver) else {
+            skipped = .engineDeferred
+            return result()
+        }
         for sql in candidates {
             if case let .skip(reason) = await shouldProbe() {
                 skipped = reason
@@ -64,7 +76,7 @@ public enum PlanHarvester {
             }
             if skipped != nil { break }
         }
-        return PlanHarvestResult(insights: QueryPlanAnalyzer.analyze(analyzed), skipped: skipped)
+        return result()
     }
 
     // MARK: - Candidate selection

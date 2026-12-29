@@ -27,9 +27,8 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
     case processes
     case statements
     case backup
- /// Database Insights, Architecture Score,
- /// Database Memory, Daily Review — a tab, not a modal
- /// same as every other former-sheet tool here.
+    /// The findings about the database — a tab, not a modal, same as every
+    /// other former-sheet tool here.
     case insights
  /// Graph Explorer + Impact Simulator — a tab, not
     /// a modal, same reasoning as `.insights`.
@@ -259,11 +258,27 @@ public struct EditorLayoutRow: Identifiable, Sendable {
     public var groupIDs: [String]
 }
 
-/// The Insight Panel's findings, and why the recent workload was not planned
-/// when it was not, so the panel can say its list is incomplete.
+/// What the plans of the recent statements show, and why there are no plans
+/// when there are none.
 public struct InsightsReport: Sendable {
     public let insights: [Insight]
     public let workloadSkipped: ProbeSkipReason?
+    /// See `PlanHarvestResult.queries`.
+    let queries: Int, queriesRead: Int
+    /// Why the recent statements themselves could not be read.
+    var historyFailure: String?
+
+    /// The same reading with other insights, the most severe first.
+    func with(_ insights: [Insight]) -> InsightsReport {
+        InsightsReport(
+            insights: Self.ordered(insights), workloadSkipped: workloadSkipped, queries: queries, queriesRead: queriesRead,
+            historyFailure: historyFailure
+        )
+    }
+
+    static func ordered(_ insights: [Insight]) -> [Insight] {
+        insights.sorted { $0.severity != $1.severity ? $0.severity > $1.severity : $0.id < $1.id }
+    }
 }
 
 /// ViewModel for one workspace (1 window)
@@ -611,13 +626,28 @@ public final class WorkspaceViewModel {
     /// When the active profile's stored schema last changed. Views that show
     /// the graph reload when it moves.
     public private(set) var graphChangedAt: Date?
-    /// Moves when a pass of the active profile stored rules, which come after
-    /// the schema and leave `graphChangedAt` as it was.
+    /// Moves when a pass of the active profile stored rules or facts of the
+    /// database, which come after the schema and leave `graphChangedAt` as it
+    /// was.
     public private(set) var rulesRevision = 0
     /// Moves with every change of a name or a description, in any window.
     public internal(set) var annotationsRevision = 0 {
         didSet { readGivenNames(again: true) }
     }
+    /// When the stored statistics of the active profile were read. Views that
+    /// show them read them again when it moves.
+    private(set) var statisticsReadAt: Date?
+    /// When a later reading of them failed, nil where none did.
+    private(set) var statisticsFailedAt: Date?
+    /// What the checks found, kept as long as `loadedGraphs`.
+    @ObservationIgnored var findingChecks: FindingChecks? {
+        didSet { if oldValue?.key != findingChecks?.key { oldValue?.cancel() } }
+    }
+    /// How many of them are open for each table, for its page.
+    var tableFindings: TableFindings?
+    /// How often the checks ran, so a test can tell kept findings from new
+    /// ones.
+    @ObservationIgnored var findingRuns = 0
     /// Asks the person about names and descriptions; a test answers here
     /// instead.
     @ObservationIgnored var annotationQuestions = AnnotationQuestions()
@@ -670,6 +700,9 @@ public final class WorkspaceViewModel {
     private var storedSchema: GraphReader.State?
     /// Passes this workspace waits for, by session.
     private var schemaReads: [UUID: Int] = [:]
+    /// Calls of `harvestGraphNow` that are not over. Each starts to read the
+    /// statistics before it ends.
+    @ObservationIgnored private var graphHarvests = 0
     /// The session the line is about and the last check before it began,
     /// which is nil on a connection never checked before.
     @ObservationIgnored private var schemaBaseline: (sessionID: UUID, checkedAt: Date?)?
@@ -693,7 +726,7 @@ public final class WorkspaceViewModel {
     @ObservationIgnored private var loadedGraphs: [GraphDepth: GraphLoad] = [:]
     /// Open views that show the graph. The graph is cached only while
     /// one is open, so a large schema's graph is not held for the session.
-    @ObservationIgnored private var graphViewers = 0
+    @ObservationIgnored private(set) var graphViewers = 0
     /// Graph loads started, so a test can tell a cached graph from a
     /// reloaded one.
     @ObservationIgnored private(set) var graphLoads = 0
@@ -706,8 +739,13 @@ public final class WorkspaceViewModel {
     /// work stops, before its metadata connection closes, so a pass still
     /// asking for an introspector can no longer resolve the closing session.
     @ObservationIgnored private var graphSession: Session?
-    /// Where `graphSession` leads. The saved connection can be edited while it
-    /// is open. Nil for a connection that is not saved.
+    /// The connection as it was when the SQL session was opened. The saved one
+    /// can be edited since, so where this window reads and writes is taken from
+    /// here. Nil without a session and for a connection that is not saved.
+    @ObservationIgnored private(set) var openedProfile: ConnectionProfile?
+    /// Where the open SQL session leads, also after its graph work stopped
+    /// with the window. Nil for a connection that is not saved, and in a window
+    /// on another database than the connection's own.
     @ObservationIgnored private(set) var graphPlace: String?
     /// Profiles whose graph work stopped with their session and which have
     /// not been opened again.
@@ -817,7 +855,7 @@ public final class WorkspaceViewModel {
         guard let store else { return }
         // The pressure source calls back on a utility queue.
         storeMemory = StoreMemoryManager(store: store, onPressure: { [weak self] in
-            Task { @MainActor in self?.loadedGraphs = [:] }
+            Task { @MainActor in self?.dropLoadedGraphs() }
         })
         let connections = metadataConnections
         let introspector: HarvestCoordinator.IntrospectorProvider = { [weak self] profileID in
@@ -854,6 +892,8 @@ public final class WorkspaceViewModel {
     private func noteRulesRead(_ profileID: UUID) async {
         guard activeProfileID == profileID, let session else { return }
         rulesRevision += 1
+        // The pass is of this window, and the others show the same schema.
+        for other in windowsOnTheStore where other !== self && other.schemaProfileID == profileID { other.rulesRevision += 1 }
         await reloadSchemaStatus()
         // The line about the check was written before the rules were read.
         switch schemaCheck {
@@ -905,10 +945,12 @@ public final class WorkspaceViewModel {
         cancelRunningWork(on: session, in: isLast ? nil : tabsEnding(with: .closingWindow).filter {
             unsavedItems(of: $0, before: .closingWindow).contains(where: \.isRunning)
         })
-        (graphSession, graphPlace) = (nil, nil)
+        // A tab in a window of its own still reads what is stored of
+        // `graphPlace`.
+        graphSession = nil
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
-        loadedGraphs = [:]
+        dropLoadedGraphs()
         graphViewers = 0
         embeddingDrains.cancelAll(ownedBy: workspaceID)
         storeMemory?.stop()
@@ -948,6 +990,7 @@ public final class WorkspaceViewModel {
     /// undo or remove what they leave half done.
     private func endOfSession() -> @Sendable () async -> Void {
         closeTunnel()
+        productionCheck.forget()
         guard let session else { return { [runningWork] in await runningWork.stopAndWait() } }
         // What it refreshes is off the screen, over closed connections.
         transaction.onRollback = nil
@@ -1747,7 +1790,7 @@ public final class WorkspaceViewModel {
         let profileID = schemaProfileID
         try? await refreshCollections()
         guard let pass else { return }
-        await pass.value
+        _ = await pass.value
         if let profileID { await harvestCoordinator?.waitUntilIdle(profileID: profileID) }
     }
 
@@ -1827,6 +1870,8 @@ public final class WorkspaceViewModel {
     /// long as the connection does.
     private struct OpenedFiles {
         let profile: ConnectionProfile
+        /// As it is saved now, with the new path of a file that was moved.
+        let stored: ConnectionProfile
         let tokens: [AccessToken]
     }
 
@@ -1840,12 +1885,14 @@ public final class WorkspaceViewModel {
     private func openFiles(of profile: ConnectionProfile) -> OpenedFiles? {
         switch ProfileFileAccess.open(profile) {
         case let .success(access):
+            var stored = access.stored
             if access.needsSaving {
                 do {
                     // Another window can have saved the connection since
                     // `profile` was read, as a stricter one for example, so
-                    // only the files go into what is stored now.
-                    try store?.updateConnection(id: profile.id, key: try sealKey()) { saved in
+                    // only the files go into what is stored now. A bookmark
+                    // leads to the file that was opened before.
+                    try store?.updateConnection(id: profile.id, key: try sealKey(), isSamePlace: true) { saved in
                         for field in ProfileFileField.fields(of: profile)
                         where saved[keyPath: field.path] == profile[keyPath: field.path] {
                             saved[keyPath: field.path] = access.stored[keyPath: field.path]
@@ -1853,8 +1900,14 @@ public final class WorkspaceViewModel {
                         }
                     }
                     reloadProfiles()
+                    let path = access.stored.filePath
+                    if path != profile.filePath, profiles.first(where: { $0.id == profile.id })?.filePath == path {
+                        for window in windowsOnTheStore { window.followFile(of: profile, to: path) }
+                    }
                 } catch {
                     storeError = error.localizedDescription
+                    // What is kept for the connection stayed at the old path.
+                    stored = profile
                 }
             }
             if let missing = SSHConfigAccess.missing(for: access.effective) {
@@ -1862,7 +1915,7 @@ public final class WorkspaceViewModel {
                 ask(for: missing, of: access.effective)
                 return nil
             }
-            return OpenedFiles(profile: access.effective, tokens: access.tokens)
+            return OpenedFiles(profile: access.effective, stored: stored, tokens: access.tokens)
         case let .failure(needed):
             // The error view replaces the workspace, so the connection behind
             // it goes too, as it does for any other failed connect.
@@ -1871,6 +1924,18 @@ public final class WorkspaceViewModel {
             errorMessage = L("BerryDB needs permission to open \(needed.lastPath). Choose the file again.")
             return nil
         }
+    }
+
+    /// The file that this window has open got another path, and what is kept
+    /// for it is kept for that path now.
+    private func followFile(of profile: ConnectionProfile, to path: String?) {
+        guard openedProfile?.id == profile.id, openedProfile?.filePath == profile.filePath else { return }
+        openedProfile?.filePath = path
+        if graphPlace != nil { graphPlace = openedProfile.map { $0.placeFingerprint(database: $0.database) } }
+        // All three are of the path before.
+        findingsModel.answers.forgetDone()
+        findingChecks = nil
+        annotationsRevision += 1
     }
 
     /// Reports what a connection linked to the SSH config file needs. A key
@@ -2003,6 +2068,7 @@ public final class WorkspaceViewModel {
         await recordSampleHistory(for: profile, in: dataDirectory)
         let secrets = await savedSecrets(for: checked)
         guard let opened = openFiles(of: profile) else { return }
+        connectingProfile = opened.stored
         let previousTokens = fileAccessTokens
         let config = secrets.config(for: opened.profile.opening(target?.database))
         await open(
@@ -2350,9 +2416,9 @@ public final class WorkspaceViewModel {
             // macOS may ask for the Keychain. "Cancel" pressed meanwhile counts.
             let key = try await waiting { await self.textKey() } closing: { _ in }
             openedNotice = ConnectionTLSText.openNotice(for: newSession.config)
-            changeSession(to: newSession)
+            changeSession(to: newSession, of: profile)
             graphSession = databaseTarget == nil ? newSession : nil
-            graphPlace = databaseTarget == nil ? profile.map { $0.placeFingerprint(database: $0.database) } : nil
+            graphPlace = databaseTarget == nil ? openedProfile.map { $0.placeFingerprint(database: $0.database) } : nil
             watchTunnel(of: newSession)
             useServer = { [newSession] in newSession.recognise($0) }
             if let profileID { leftGraphProfiles.remove(profileID) }
@@ -2973,9 +3039,9 @@ public final class WorkspaceViewModel {
         _ = try await listObjectsAndStartPass(harvestReason: harvestReason)
     }
 
-    /// The pass runs in the task it returns. Nil without a connection that
-    /// lists objects.
-    private func listObjectsAndStartPass(harvestReason: HarvestReason) async throws -> Task<Void, Never>? {
+    /// The pass runs in the task it returns, which says whether it completed.
+    /// Nil without a connection that lists objects.
+    private func listObjectsAndStartPass(harvestReason: HarvestReason) async throws -> Task<Bool, Never>? {
         guard let catalog else { return nil }
         if harvestReason == .ownDDL {
             noteOwnSchemaChange()
@@ -2988,11 +3054,30 @@ public final class WorkspaceViewModel {
             throw error
         }
         // Never blocks or fails the refresh.
-        let pass = Task { await harvestGraphNow(reason: harvestReason) }
- // Daily Review digest — same off-UI-path pattern; only does
-        // real work when due, so this is a cheap no-op most of the time.
-        Task { await maybeGenerateDailyReview() }
+        let pass = Task { await harvestGraph(reason: harvestReason) }
+        Task { await generateDailyReview(after: pass) }
         return pass
+    }
+
+    /// The digest is made from everything that a refresh reads: the schema,
+    /// the rules that come after it, and the statistics. After a pass that did
+    /// not complete there is none: the stored schema can be weeks old, and the
+    /// digest would stand for today.
+    private func generateDailyReview(after pass: Task<Bool, Never>) async {
+        guard await pass.value else { return }
+        if let profileID = schemaProfileID { await harvestCoordinator?.waitUntilIdle(profileID: profileID) }
+        await statisticsRefresh?.value
+        await maybeGenerateDailyReview()
+    }
+
+    /// Whether some window reads the schema of the profile, its rules or its
+    /// statistics.
+    func isBeingRead(_ profileID: UUID) async -> Bool {
+        for window in windowsOnTheStore where window.schemaProfileID == profileID {
+            if window.graphHarvests > 0 || window.statisticsRefresh != nil { return true }
+            if await window.harvestCoordinator?.isIdle(profileID: profileID) == false { return true }
+        }
+        return false
     }
 
     private func readObjects(of catalog: SchemaCatalog) async throws {
@@ -3062,9 +3147,24 @@ public final class WorkspaceViewModel {
     /// Reads what is stored again, for a screen that opens: another window
     /// can have read the schema since.
     func reloadSchemaStatus() async {
-        guard let profileID = schemaProfileID else { return }
+        guard let profileID = schemaProfileID, let store else { return }
         let state = await storedGraphState(profileID: profileID)
-        if schemaProfileID == profileID { storedSchema = state }
+        let place = graphPlace
+        let readAt = try? await offMainActor { try store.schemaStatsReadAt(profileID: profileID) }
+        let failedAt = try? await offMainActor { try place.flatMap { try store.statisticsFailure(profileID: profileID, place: $0) }?.at }
+        guard schemaProfileID == profileID else { return }
+        if storedSchema != state { storedSchema = state }
+        if statisticsReadAt != readAt { statisticsReadAt = readAt }
+        if graphPlace == place, statisticsFailedAt != failedAt { statisticsFailedAt = failedAt }
+    }
+
+    /// Every window on this connection shows the new numbers, or that there are
+    /// none. The full graph carries them, so one loaded before is stale.
+    private func noteStatisticsRead(profileID: UUID, replaced: Bool) async {
+        for workspace in windowsOnTheStore where workspace.schemaProfileID == profileID {
+            if replaced { workspace.loadedGraphs = [:] }
+            await workspace.reloadSchemaStatus()
+        }
     }
 
     /// Deletes the stored schema of a connection that is no longer read, with
@@ -3090,11 +3190,17 @@ public final class WorkspaceViewModel {
     /// completed starts an embedding drain for any queued names, since a drain
     /// cut short by a closed connection or by quitting resumes only here, and,
     /// after a user action, a statistics refresh.
-    public func harvestGraphNow(reason: HarvestReason = .userAction) async {
+    public func harvestGraphNow(reason: HarvestReason = .userAction) async { _ = await harvestGraph(reason: reason) }
+
+    /// Whether the pass completed, with or without a change, and its session is
+    /// still open.
+    func harvestGraph(reason: HarvestReason) async -> Bool {
         guard intelligenceEntitled, !isClosed, let session, !isSchemaReadOff, let profileID = schemaProfileID,
-              let harvestCoordinator else { return }
+              let harvestCoordinator else { return false }
+        graphHarvests += 1
+        defer { graphHarvests -= 1 }
         schemaReads[session.id, default: 0] += 1
-        let outcome = await harvestCoordinator.request(reason, for: profileID)
+        let outcome = await harvestCoordinator.request(reason, for: profileID, place: graphPlace)
         // What this reading found can have been done by statements that were
         // not logged.
         if !session.recordHistory, let store { await Self.noteHistoryGap(of: profileID, in: store) }
@@ -3102,9 +3208,9 @@ public final class WorkspaceViewModel {
         schemaReads[session.id] = schemaReads[session.id].flatMap { $0 > 1 ? $0 - 1 : nil }
         // The session or the window may have closed while the pass ran; its
         // work stopped then.
-        guard !isClosed, self.session?.id == session.id else { return }
+        guard !isClosed, self.session?.id == session.id else { return false }
         await noteSchemaCheck(outcome, session: session, profileID: profileID)
-        guard !isClosed, self.session?.id == session.id else { return }
+        guard !isClosed, self.session?.id == session.id else { return false }
         switch outcome {
         case .updated, .unchanged:
             if case .updated = outcome {
@@ -3114,13 +3220,14 @@ public final class WorkspaceViewModel {
                 // scope saved meanwhile can have moved the hint.
                 noteSchemaScopeHint(state, profileID: profileID)
             }
-            guard self.session?.id == session.id else { return }
+            guard self.session?.id == session.id else { return false }
             drainSchemaEmbeddings(profileID: profileID)
             if reason == .userAction { refreshStatistics(session: session, profileID: profileID) }
+            return true
         case .partial, .failed, .backingOff:
             // Rows such a pass wrote moved the stored schema's revision, which
             // the kept graph is keyed on.
-            break
+            return false
         }
     }
 
@@ -3218,13 +3325,18 @@ public final class WorkspaceViewModel {
 
     /// Reads the profile's change time and hint off the main actor and
     /// publishes them, dropping a graph cached under the previous change time.
+    /// The other windows on the profile hear of the change too: a table that
+    /// was only dropped has no rules or statistics that would tell them.
     private func publishGraphChange(profileID: UUID) async {
         let state = await storedGraphState(profileID: profileID)
-        guard schemaProfileID == profileID else { return }
-        loadedGraphs = [:]
-        storedSchema = state
-        graphChangedAt = state?.changedAt
-        if let state { noteSchemaScopeHint(state, profileID: profileID) }
+        if schemaProfileID == profileID {
+            loadedGraphs = [:]
+            storedSchema = state
+            graphChangedAt = state?.changedAt
+            if let state { noteSchemaScopeHint(state, profileID: profileID) }
+        }
+        // After this one, in which the person works.
+        for other in windowsOnTheStore where other !== self && other.schemaProfileID == profileID { await other.reloadSchemaStatus() }
     }
 
     private func storedGraphState(profileID: UUID) async -> GraphReader.State? {
@@ -3290,9 +3402,7 @@ public final class WorkspaceViewModel {
             }
             guard !Task.isCancelled else { return }
             self?.statisticsRefresh = nil
-            // The full graph carries the statistics, so one cached before new
-            // numbers were written is stale.
-            if replaced { self?.loadedGraphs = [:] }
+            await self?.noteStatisticsRead(profileID: profileID, replaced: replaced)
         }
     }
 
@@ -3314,7 +3424,7 @@ public final class WorkspaceViewModel {
         guard let store else { return nil }
         let coordinator = harvestCoordinator
         return SchemaScopeModel(
-            profileID: profileID, store: store,
+            profileID: profileID, store: store, place: schemaProfileID == profileID ? graphPlace : nil,
             stopPasses: { await coordinator?.cancel(profileID: profileID) },
             didSave: { [weak self] in await self?.schemaScopeSaved(profileID: profileID) }
         )
@@ -3366,9 +3476,11 @@ public final class WorkspaceViewModel {
         if let profileID { leftGraphProfiles.insert(profileID) }
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
-        loadedGraphs = [:]
+        dropLoadedGraphs()
+        tableFindings = nil
+        productionCheck.forget()
         graphChangedAt = nil
-        storedSchema = nil
+        (storedSchema, statisticsReadAt, statisticsFailedAt) = (nil, nil, nil)
         schemaCheck = nil
         schemaBaseline = nil
         (pinnedSchema, isBaselineUnreadable, schemaDrifts) = (nil, false, [])
@@ -3406,34 +3518,51 @@ public final class WorkspaceViewModel {
     /// profile refreshes, never in the background. Best-effort, never
     /// surfaces an error to the session.
     ///
-    /// When the plan probes were skipped for a reason that lasts (production,
-    /// no EXPLAIN), the digest is stored with the offline findings and the
-    /// reason. When they were skipped only because the session holds a
-    /// transaction or other session state, or because no separate
-    /// connection could be had for the plans, nothing is stored: a stored
-    /// digest is not due again for 20 hours, so the full one would be lost
-    /// for the day, while storing nothing lets the next refresh try again.
-    public func maybeGenerateDailyReview(now: Date = Date()) async {
-        guard intelligenceEntitled, let profileID = schemaProfileID, let store else { return } // license tier gate
-        let last = try? store.latestDailyReview(profileID: profileID)
-        guard DailyReviewBuilder.isDue(lastGeneratedAt: last?.generatedAt, now: now) else { return }
+    /// Without a report of findings, as on production and before the schema was
+    /// read, nothing is stored, and neither where the account sees no table:
+    /// three zeros would read as a database in which nothing was found. While
+    /// the schema or its statistics are being read nothing is stored either: a
+    /// digest of what was there before would stand for the whole day.
+    ///
+    /// When the plan probes were skipped for a reason that lasts (no EXPLAIN),
+    /// the digest is stored with the findings and the reason. When they were
+    /// skipped only because the session holds a transaction or other session
+    /// state, or because no separate connection could be had for the plans,
+    /// nothing is stored: a stored digest is not due again for 20 hours, so the
+    /// full one would be lost for the day, while storing nothing lets the next
+    /// refresh try again.
+    ///
+    /// Returns why there is no digest of today, or nil when there is one.
+    @discardableResult
+    public func maybeGenerateDailyReview(now: Date = Date()) async -> DailyReviewAbsence? {
+        if isSchemaReadOff { return .production }
+        guard intelligenceEntitled, let profileID = schemaProfileID, let store else { return .notForThisConnection } // license tier gate
+        guard let place = graphPlace else { return .notForThisConnection }
+        if latestDailyReview(now: now) != nil { return nil }
         // Checked before the analysis too, so a refresh inside a transaction
-        // does not load and analyse the graph only to store nothing.
-        if let session, case let .skip(reason) = probeDecision(for: session), reason.isTransient { return }
-        let report = await analyzeInsights()
-        if report.workloadSkipped?.isTransient == true { return }
-        let summary = DailyReviewBuilder.summarize(report.insights, workloadSkipped: report.workloadSkipped)
+        // does not run the checks only to store nothing.
+        if let session, case let .skip(reason) = probeDecision(for: session), reason.isTransient { return .plansNotPossible }
+        if await isBeingRead(profileID) { return .beingRead }
+        guard let report = try? await findings() else { return .schemaNotRead }
+        guard !report.isWithoutTables else { return .noTables }
+        let queries = await recentQueryInsights()
+        guard schemaProfileID == profileID, graphPlace == place else { return .schemaNotRead }
+        guard queries.workloadSkipped?.isTransient != true else { return .plansNotPossible }
+        let summary = DailyReviewBuilder.summarize(report, queries: queries.insights, workloadSkipped: queries.workloadSkipped)
         try? store.saveDailyReview(DailyReviewRecord(
-            profileID: profileID, generatedAt: now, summaryJSON: DailyReviewBuilder.encode(summary)
+            profileID: profileID, generatedAt: now, summaryJSON: DailyReviewBuilder.encode(summary), place: place
         ))
+        return nil
     }
 
-    /// The most recent Daily Review digest for the active profile, decoded —
- /// nil if none exists yet.
-    public func latestDailyReview() -> DailyReviewSummary? {
-        guard let profileID = schemaProfileID, let store,
-              let record = try? store.latestDailyReview(profileID: profileID) else { return nil }
-        return DailyReviewBuilder.decode(record.summaryJSON)
+    /// The Daily Review digest of the active profile, decoded. Nil when there is
+    /// none or a new one is due, since an old one is not that of today, when it
+    /// is of another server or database, and on production, where nothing keeps
+    /// it up to date.
+    public func latestDailyReview(now: Date = Date()) -> DailyReviewSummary? {
+        guard !isSchemaReadOff, let profileID = schemaProfileID, let place = graphPlace, let store,
+              let record = try? store.latestDailyReview(profileID: profileID, place: place) else { return nil }
+        return DailyReviewBuilder.current(record, now: now)
     }
 
     /// The `graph_query` and `get_stats` executor for the AI panel, or nil
@@ -3443,84 +3572,6 @@ public final class WorkspaceViewModel {
     public func graphExecutor(profileID: UUID) -> (any AIToolExecutor)? {
         guard databaseWorkspaceTarget == nil else { return nil }
         return store.map { GraphToolExecutor(reader: GraphReader(store: $0), profileID: profileID) }
-    }
-
-    /// Runs the analyzers for the active profile.
-    /// Three sources, merged severity-first:
-    /// - the offline graph analyzers (Schema, Index) over the latest
-    ///   harvested schema graph, with no database access;
-    /// - Convention Memory, naming mismatches against the schema's own
-    ///   established convention;
-    /// - the Query Analyzer, which sends a plain EXPLAIN for each statement
-    ///   of the recent workload, and only when `PlanProbePolicy` allows it.
-    ///
-    /// The offline findings do not depend on the policy: they read the graph
-    /// already stored, so they are returned on production, on a session in a
-    /// transaction and on an engine without EXPLAIN alike.
-    /// Insights the user has dismissed are filtered out.
-    ///
-    /// The graphs are loaded and analysed in detached tasks, so the main actor
-    /// only receives the insights.
-    public func analyzeInsights() async -> InsightsReport {
-        guard intelligenceEntitled, let session else { return InsightsReport(insights: [], workloadSkipped: nil) }
-        var result: [Insight] = []
-        if let profileID = schemaProfileID, let store, let graph = await latestGraph() {
-            let dialect = session.config.driver, sql = session.dialect
-            result += await Task.detached(priority: .userInitiated) {
-                let reader = GraphReader(store: store)
-                let marks = ((try? reader.changeMarks(profileID: profileID)) ?? []).dropFirst().prefix(Self.conventionHistoryLimit)
-                let history = Self.conventionHeld(
-                    at: marks.map(\.at), load: { try? reader.fullGraph(profileID: profileID, asOf: $0) },
-                    judge: ConventionMemory.hasIndexNamingConvention
-                )
-                let rules = (try? reader.rules(profileID: profileID)) ?? []
-                return InsightEngine.analyze(graph, dialect: dialect, sql: sql) + InsightEngine.analyze(rules: rules, dialect: dialect)
-                    + ConventionMemory.namingMismatches(graph, historyHeldConvention: history)
-            }.value
-        }
-        var workloadSkipped: ProbeSkipReason?
-        if case let .skip(reason) = probeDecision(for: session) {
-            workloadSkipped = reason
-        } else {
-            let workload = session.profileID.flatMap { try? store?.history(for: .profile($0), in: workloadDatabase) }?
-                .filter { $0.status == "success" }.map(\.sql) ?? []
-            let harvest = await PlanHarvester.analyze(
-                statements: workload, session: session, through: planRouter
-            ) { [weak self] in
-                // A workspace that is gone cannot say what its connection
-                // holds; a transient reason stores no partial digest.
-                await self?.probeDecision(for: session) ?? .skip(.sessionHoldsHiddenState)
-            }
-            result += harvest.insights
-            workloadSkipped = harvest.skipped
-        }
-        if let profileID = activeProfileID, let dismissed = try? store?.dismissedInsightIDs(profileID: profileID),
-           !dismissed.isEmpty {
-            result = withoutDismissed(result, dismissed)
-        }
-        let sorted = result.sorted {
-            $0.severity != $1.severity ? $0.severity > $1.severity : $0.id < $1.id
-        }
-        return InsightsReport(insights: sorted, workloadSkipped: workloadSkipped)
-    }
-
-    /// All findings of one run without the dismissed ones. A dismissal that an
-    /// earlier version stored under `formerID` counts only while one finding
-    /// has that id: with tables of one name in two schemas, nothing says which
-    /// of them was meant. Nor does it count while the id is that of another
-    /// finding: for a table `shop.logs` the former id is the one that `logs`
-    /// in the schema `shop` has.
-    func withoutDismissed(_ insights: [Insight], _ dismissed: Set<String>) -> [Insight] {
-        var sharers: [String: Set<String>] = [:]
-        for insight in insights {
-            if let former = insight.formerID { sharers[former, default: []].insert(insight.id) }
-        }
-        let ids = Set(insights.map(\.id))
-        return insights.filter { insight in
-            guard !dismissed.contains(feedbackID(of: insight.id)) else { return false }
-            guard let former = insight.formerID, sharers[former]?.count == 1, !ids.contains(former) else { return true }
-            return !dismissed.contains(feedbackID(of: former))
-        }
     }
 
     /// Whether a plan probe may be sent on `session` now. A session this
@@ -3538,21 +3589,19 @@ public final class WorkspaceViewModel {
         ))
     }
 
- /// Records that the user applied an insight's suggested fix.
-    public func recordInsightApplied(_ insightID: String) {
-        guard let profileID = activeProfileID else { return }
-        try? store?.recordRecommendationFeedback(
-            RecommendationFeedbackRecord(profileID: profileID, insightID: feedbackID(of: insightID), action: .applied, ts: Date())
-        )
-    }
-
     /// Records that the user dismissed an insight — it won't be shown again
- /// by `analyzeInsights()`.
+    /// by `recentQueryInsights()`.
     public func recordInsightDismissed(_ insightID: String) {
         guard let profileID = activeProfileID else { return }
         try? store?.recordRecommendationFeedback(
             RecommendationFeedbackRecord(profileID: profileID, insightID: feedbackID(of: insightID), action: .dismissed, ts: Date())
         )
+    }
+
+    /// Undoes `recordInsightDismissed`.
+    func takeBackInsightDismissal(_ insightID: String) {
+        guard let profileID = activeProfileID else { return }
+        try? store?.deleteRecommendationFeedback(profileID: profileID, insightIDs: [feedbackID(of: insightID)])
     }
 
     /// Opens the table or view that a finding, the graph or an answer of the
@@ -3793,25 +3842,12 @@ public final class WorkspaceViewModel {
     /// cached graph is dropped once no such view is open.
     public func closeGraphView() {
         graphViewers = max(0, graphViewers - 1)
-        if graphViewers == 0 { loadedGraphs = [:] }
+        if graphViewers == 0 { dropLoadedGraphs() }
     }
 
-    /// How many earlier graphs the convention-consistency check ("Database
-    /// Memory") compares against: the graphs at the newest marks before the
-    /// current one, which is the newest mark. Each is a full graph, so a
-    /// long-lived, frequently changed profile must not make every insight
-    /// refresh load many of them.
-    nonisolated private static let conventionHistoryLimit = 2
-
-    /// Whether each of the graphs at `marks` held the index-naming
-    /// convention, judged one graph at a time: each is released before the
-    /// next one loads, so with the current graph the analysis never holds
-    /// more than two full graphs. A full graph of 20,000 tables takes
-    /// hundreds of megabytes.
-    nonisolated static func conventionHeld<Graph>(
-        at marks: [Date], load: (Date) -> Graph?, judge: (Graph) -> Bool
-    ) -> [Bool] {
-        marks.compactMap { load($0).map(judge) }
+    private func dropLoadedGraphs() {
+        loadedGraphs = [:]
+        findingChecks = nil
     }
 
     /// The schema history's marks: the passes that changed the stored schema,
@@ -4035,7 +4071,7 @@ public final class WorkspaceViewModel {
     }
 
  /// AI Schema Review for an in-progress edit
- /// runs the same analyzer rules Insight Panel uses against a
+    /// runs the rules of `InsightEngine` against a
     /// hypothetical graph with `edited`'s columns/indexes/foreign keys, before
     /// any DDL runs. Empty when nothing is harvested yet — nothing to compare
     /// the edit against. `oldName` is the name of the table before the edit,
@@ -5291,6 +5327,9 @@ public final class WorkspaceViewModel {
     private(set) var newTableDraft: TableDesignDraft?
     /// What the Users tab lists.
     let usersModel = DatabaseUsersModel()
+    @ObservationIgnored private(set) lazy var findingsModel = FindingsModel(answers: FindingAnswerEditor(work: findingAnswerWork))
+    /// The one reading of a production database.
+    @ObservationIgnored private(set) lazy var productionCheck = ProductionCheck { [weak self] in _ = try await self?.checkOnce() }
     /// What the other tools have on the screen.
     @ObservationIgnored var toolScreens = ToolScreens()
     /// Asks before unsaved work is lost; a test answers here instead.
@@ -5603,6 +5642,8 @@ public final class WorkspaceViewModel {
             forgetUnlessHeld(draft)
         case .tool(let kind):
             toolScreens.forget(kind)
+            // Nobody could stop it or see that it goes on.
+            if kind == .insights { productionCheck.stop() }
         case .screen, .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
@@ -5627,9 +5668,10 @@ public final class WorkspaceViewModel {
     /// Saves the editors' texts and then goes on with `next`. The engine of the
     /// connection they belong to decides which of them hold a password, so
     /// this runs while `session` and `activeProfileID` are still of it.
-    private func changeSession(to next: Session?) {
+    private func changeSession(to next: Session?, of profile: ConnectionProfile? = nil) {
         saveEditorTexts()
         session = next
+        openedProfile = profile
     }
 
     /// Closes every tab for a change of connection, after `changeSession(to:)`
@@ -5651,6 +5693,7 @@ public final class WorkspaceViewModel {
         // Until the tab loads again, it would show the accounts of the
         // connection before.
         usersModel.load(from: nil)
+        findingsModel.reset()
         closeProcessList()
         closeSchemaCompare()
         closeSchemaBaseline()

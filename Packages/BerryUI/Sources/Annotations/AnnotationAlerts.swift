@@ -1,4 +1,5 @@
 import AppKit
+import BerryDriverKit
 
 /// The questions about names that stop everything else for a moment.
 @MainActor
@@ -19,7 +20,7 @@ enum AnnotationAlerts {
         let alert = NSAlert()
         alert.messageText = String(localized: "Which name should stand beside what you confirm?", bundle: bundle)
         alert.informativeText = String(
-            localized: "Others see it when they get a file of these names from you. It is asked once. You can change it on the page of a table while you edit names.",
+            localized: "Others see it in a file of names, descriptions and answers. BerryDB asks only once. It can be changed where these texts are written.",
             bundle: bundle
         )
         field.setAccessibilityLabel(String(localized: "Your name", bundle: bundle))
@@ -44,7 +45,7 @@ enum AnnotationAlerts {
         alert.messageText = String(localized: "Export names and descriptions?", bundle: bundle)
         alert.informativeText = [
             String(
-                localized: "The file has the names, the descriptions, who confirmed them and when. BerryDB adds no host, user or connection name.",
+                localized: "The file has the names, the descriptions, the answers to findings, who confirmed them and when. BerryDB adds no host, user or connection name.",
                 bundle: bundle
             ),
             String(localized: "Confirmed by: \(firstNames(people))", bundle: bundle),

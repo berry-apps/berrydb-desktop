@@ -62,6 +62,16 @@ struct SchemaRulesHistoryTests {
         #expect(try marks(store).first?.rulesChanged == 1)
     }
 
+    @Test func aChangeOfTheRulesSaysWhereItWasRead() throws {
+        let store = try store()
+        try read(["a": "x"], at: t1, in: store)
+        try store.applySchemaRules(
+            profileID: profile, rules: [SchemaRulesRecord(database: "shop", name: "a", kind: "table", rules: "z")],
+            scope: PassScope(selectedSchemas: nil, place: "here"), history: .init(now: t2, readAt: t2) { _, _ in .rules }
+        )
+        #expect(try marks(store).map(\.place) == ["here", nil])
+    }
+
     /// A table that got a column and another key rule in one migration.
     @Test func rulesThatChangeWithTheDefinitionAreComparedWithThoseBefore() throws {
         let store = try store()
@@ -108,6 +118,26 @@ struct SchemaRulesHistoryTests {
         // Nothing was left open: the change is one of this pass.
         try readLate("w", openSince: nil)
         #expect(try marks(store).map(\.at) == [t3, t2, t1])
+    }
+
+    /// Another window can have recorded one for where it leads meanwhile.
+    @Test func rulesReadLaterBelongToAChangeOfTheirPlace() throws {
+        let store = try store()
+        try read(["a": "x", "b": "y"], at: t1, in: store)
+        for (names, place, time) in [(["a", "b", "c"], "here", t2), (["a", "b", "c", "d"], "there", t3)] {
+            let objects = names.map { SchemaListedObject(database: "shop", name: $0, kind: "table", fingerprint: "f") }
+            _ = try store.applySchemaListing(
+                profileID: profile, objects: objects, relations: [], now: time, scope: PassScope(selectedSchemas: nil, place: place)
+            )
+        }
+        #expect(try marks(store).map(\.place) == ["there", "here", nil])
+        let later = t3.addingTimeInterval(1_000)
+        try store.applySchemaRules(
+            profileID: profile, rules: [SchemaRulesRecord(database: "shop", name: "a", kind: "table", rules: "z")],
+            scope: PassScope(selectedSchemas: nil, place: "here"),
+            history: .init(now: later, readAt: later, openSince: t2) { _, _ in .rules }
+        )
+        #expect(try marks(store).map(\.rulesChanged) == [0, 1, 0])
     }
 
     @Test func theStatementsOfAPeriodAreReadFromTheirIndex() throws {

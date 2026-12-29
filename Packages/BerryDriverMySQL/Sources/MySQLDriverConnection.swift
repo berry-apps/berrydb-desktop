@@ -1267,6 +1267,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         switch data.type {
         case .tiny, .short, .long, .int24, .longlong, .year:
             if let value = data.int { return .int(Int64(value)) }
+            // `BIGINT UNSIGNED` goes on to 18446744073709551615.
+            if let value = data.uint64 { return .decimal(String(value)) }
         case .bit:
             // The bytes of the number, the highest first, in both protocols.
             // MySQLNIO 1.9.1 reads one byte of them, or the digits they spell.
@@ -2341,5 +2343,14 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
 
     func holdAfterReadOnlyPreamble(_ hold: @escaping @Sendable () async -> Void) {
         afterReadOnlyPreamble = hold
+    }
+}
+
+extension MySQLVersion {
+    /// How the server sets a variable for one statement.
+    var perStatementForm: MySQLDriverConnection.PerStatementForm {
+        guard let release else { return .none }
+        if isMariaDB { return release >= (10, 1, 2) ? .setStatement : .none }
+        return release >= (8, 0, 3) ? .optimizerHints : .none
     }
 }

@@ -54,6 +54,12 @@ struct ObjectTabPictures {
         try await write("object-overview-medium", state, size: CGSize(width: 640, height: 720))
         try await write("object-overview-wide", state, size: CGSize(width: 1_600, height: 900))
         try await write("object-overview-connection-lost", state, isConnectionLost: true)
+        for (suffix, size) in [("", Self.size), ("-narrow", Self.narrowest)] {
+            try await ViewSnapshot.write(
+                "object-overview-findings\(suffix)", size: size, settle: .milliseconds(400),
+                ObjectTabView(state: state, isConnectionLost: false, openFindings: 3) { _ in }
+            )
+        }
     }
 
     /// Letters larger than the ordinary ones, as chosen in System Settings.

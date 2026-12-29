@@ -357,13 +357,16 @@ struct PostgresConformanceTests {
                 "CREATE TABLE \(name) (id bigint)",
                 "CREATE TABLE \(name)_child () INHERITS (\(name))",
                 "INSERT INTO \(name) VALUES (1)",
-                "INSERT INTO \(name)_child VALUES (2), (3)",
+                "INSERT INTO \(name)_child SELECT i FROM generate_series(2, 2000) i",
                 "ANALYZE \(name)",
                 "ANALYZE \(name)_child",
             ])
             let stats = try await conn.introspector.tableStats(TableRef(database: "public", name: name))
+            let child = try await conn.introspector.tableStats(TableRef(database: "public", name: name + "_child"))
             #expect(stats.partitionCount == nil)
             #expect(stats.estimatedRowCount == 1)
+            let size = try #require(stats.sizeBytes), childSize = try #require(child.sizeBytes)
+            #expect(size > 0 && size < childSize)
         } catch {
             _ = try? await harness.exec(conn, ["DROP TABLE IF EXISTS \(name) CASCADE"])
             await conn.close()

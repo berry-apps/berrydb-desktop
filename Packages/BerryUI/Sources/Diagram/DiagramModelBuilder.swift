@@ -18,18 +18,19 @@ enum DiagramModelBuilder {
     /// The tables that a key of `keys` joins to `root`, each once: those it
     /// refers to first, then those that refer to it, by name. A parent that
     /// the server does not name is none of them: the keys that lead to such
-    /// tables look alike, and one card for all would join strangers.
+    /// tables look alike, and one card for all would join strangers. Nor is
+    /// one whose only key is not whole, since no line would lead to its card.
     static func neighbours(of root: TableRef, in keys: [ForeignKeyConstraint]) -> [TableRef] {
         let rootID = DiagramNodeID(root)
         let parents = tables(
-            keys.filter { $0.isTargetKnown && DiagramNodeID($0.source) == rootID }.map(\.target), besides: [root]
+            keys.filter { $0.isTargetKnown && $0.isWhole && DiagramNodeID($0.source) == rootID }.map(\.target), besides: [root]
         )
         return parents + tables(children(of: root, in: keys), besides: parents)
     }
 
-    /// The tables with a key of `keys` that refers to `table`, by name.
+    /// The tables with a whole key of `keys` that refers to `table`, by name.
     static func children(of table: TableRef, in keys: [ForeignKeyConstraint]) -> [TableRef] {
-        tables(keys.filter { DiagramNodeID($0.target) == DiagramNodeID(table) }.map(\.source), besides: [table])
+        tables(keys.filter { $0.isWhole && DiagramNodeID($0.target) == DiagramNodeID(table) }.map(\.source), besides: [table])
     }
 
     /// Each of `tables` once and by name, without those in `others`.

@@ -28,6 +28,11 @@ struct StoredSchemaStatusTests {
 
     private func status(_ panel: StoredSchemaPanel) -> StoredSchemaStatus { panel.status }
 
+    @Test func anEmptyDatabaseIsNotShownAsASuccess() {
+        #expect(status(.showing(checked: Self.day)).symbol == "tablecells")
+        #expect(status(.checked).symbol == "checkmark.circle")
+    }
+
     @Test func eachSituationHasItsOwnWordsAndOnlyActionsThatCanSucceed() {
         let day = Self.day
         let all: [(StoredSchemaPanel, StoredSchemaStatus.Situation, [StoredSchemaStatus.Action])] = [
@@ -176,9 +181,11 @@ struct StoredSchemaPictures {
                 try await ViewSnapshot.write("schema-history-\(name)\(suffix)", size: size, settle: .milliseconds(250), TimeMachineView(
                     schema: panel, marks: { _ in hasCopy ? marks : [] }, entries: { _, _, _ in ([], nil) }, reveal: { _ in nil }, onClose: {}
                 ))
-                try await ViewSnapshot.write("schema-insights-\(name)\(suffix)", size: size, settle: .milliseconds(250), InsightPanelView(
-                    schema: panel, load: { InsightsReport(insights: [], workloadSkipped: nil) }, dailyReview: { nil }, onReveal: { _ in },
-                    onOpenSQL: { _ in }, onApply: { _ in }, onDismissInsight: { _ in }, onClose: {}
+                try await ViewSnapshot.write("schema-insights-\(name)\(suffix)", size: size, settle: .milliseconds(250), FindingsView(
+                    model: FindingsModel(), schema: panel, key: 0,
+                    load: { _ in hasCopy ? FoundThings.report([FoundThings.withoutKey("a")]) : nil },
+                    loadQueries: { InsightsReport(insights: [], workloadSkipped: nil, queries: 0, queriesRead: 0) }, onReveal: { _ in },
+                    onOpenSQL: { _ in }, onDismissQuery: { _ in }, onBringBackQuery: { _ in }, onClose: {}
                 ))
             }
         }

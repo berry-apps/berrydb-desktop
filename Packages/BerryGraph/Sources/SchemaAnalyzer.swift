@@ -24,19 +24,24 @@ public enum SchemaAnalyzer {
             let tables = cycle.compactMap { graph.nodes[$0] }
                 .sorted { ($0.name, $0.database ?? "") < ($1.name, $1.database ?? "") }
             let names = tables.map(\.name)
-            // A cycle can go through several schemas, so each name has its own.
-            let qualified = tables.map { table in table.database.map { "\($0).\(table.name)" } ?? table.name }
+            let ids = cycleIDs(of: tables.map { TableRef(database: $0.database, name: $0.name) })
             let first = cycle.first.flatMap { graph.nodes[$0] }
             return Insight(
-                id: "schema.cycle.\(qualified.joined(separator: "-"))",
-                formerID: qualified == names ? nil : "schema.cycle.\(names.joined(separator: "-"))",
-                severity: .warning, category: .schema,
+                id: ids[0], severity: .warning, category: .schema,
                 title: "Circular foreign-key dependency",
                 detail: "Tables form a reference cycle: \(names.joined(separator: " → ")). "
                     + "Cycles complicate inserts, deletes, and migration ordering.",
                 targetNode: cycle.first, targetName: first?.name, targetSchema: first?.database
             )
         }
+    }
+
+    /// Those of `Insight.ids(rule:about:in:)` for tables in the order of their
+    /// names. A cycle can go through several schemas, so each name has its own.
+    static func cycleIDs(of tables: [TableRef]) -> [String] {
+        let qualified = tables.map { table in table.database.map { "\($0).\(table.name)" } ?? table.name }
+        let ids = [qualified, tables.map(\.name)].map { "schema.cycle.\($0.joined(separator: "-"))" }
+        return ids[0] == ids[1] ? [ids[0]] : ids
     }
 
     private static func missingPrimaryKeys(_ graph: SchemaGraph) -> [Insight] {

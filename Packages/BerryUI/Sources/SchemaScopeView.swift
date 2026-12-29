@@ -33,19 +33,22 @@ final class SchemaScopeModel: Identifiable {
     var canSave: Bool { isLoaded && (allSchemas || !selected.isEmpty) }
 
     @ObservationIgnored private let store: BerryStore
+    @ObservationIgnored private let place: String?
     @ObservationIgnored private let stopPasses: () async -> Void
     @ObservationIgnored private let didSave: () async -> Void
     @ObservationIgnored private let now: () -> Date
 
     /// `stopPasses` cancels the profile's harvest passes before a narrower
-    /// scope deletes rows; `didSave` runs once the scope is stored.
+    /// scope deletes rows; `didSave` runs once the scope is stored. `place` is
+    /// where the window leads that shows the profile, nil in any other.
     init(
-        profileID: UUID, store: BerryStore,
+        profileID: UUID, store: BerryStore, place: String? = nil,
         stopPasses: @escaping () async -> Void, didSave: @escaping () async -> Void,
         now: @escaping () -> Date = Date.init
     ) {
         self.id = profileID
         self.store = store
+        self.place = place
         self.stopPasses = stopPasses
         self.didSave = didSave
         self.now = now
@@ -86,11 +89,11 @@ final class SchemaScopeModel: Identifiable {
         let selection: [String]? = allSchemas || schemas.isEmpty ? nil : selected.sorted()
         await stopPasses()
         let store = store
-        let profileID = id
+        let (profileID, place) = (id, place)
         let changedAt = now()
         do {
             try await Task.detached(priority: .userInitiated) {
-                try store.saveSchemaScope(profileID: profileID, selectedSchemas: selection, now: changedAt)
+                try store.saveSchemaScope(profileID: profileID, selectedSchemas: selection, now: changedAt, place: place)
             }.value
         } catch {
             saveError = error.localizedDescription
@@ -120,6 +123,26 @@ struct SchemaScopeSheet: ViewModifier {
                 onClose: { viewModel.schemaScope = nil }
             )
         }
+    }
+}
+
+/// A schema to choose, with how many tables and views it has.
+struct SchemaToggle: View {
+    let name: String
+    let count: Int
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            HStack {
+                Text(databaseText: name)
+                Spacer()
+                Text(count, format: .number)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
+        .toggleStyle(.checkbox)
     }
 }
 
@@ -170,16 +193,7 @@ struct SchemaScopeView: View {
                     .toggleStyle(.checkbox)
                     .padding()
                 List(model.schemas) { schema in
-                    Toggle(isOn: binding(for: schema.name)) {
-                        HStack {
-                            Text(schema.name)
-                            Spacer()
-                            Text(schema.count, format: .number)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                    }
-                    .toggleStyle(.checkbox)
+                    SchemaToggle(name: schema.name, count: schema.count, isOn: binding(for: schema.name))
                 }
                 .disabled(model.allSchemas)
             }

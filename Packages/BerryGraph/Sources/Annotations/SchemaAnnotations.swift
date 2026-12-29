@@ -4,8 +4,8 @@ import BerryStore
 import Foundation
 
 /// Reads and changes the names and descriptions of one database of a
-/// connection. It opens no connection. The store is read and written on the
-/// thread of the caller.
+/// connection, and the answers to what was found in it. It opens no
+/// connection. The store is read and written on the thread of the caller.
 public struct SchemaAnnotations: Sendable {
     public enum Refusal: Error, Equatable {
         /// More Unicode code points than a text of its kind can have.
@@ -14,6 +14,9 @@ public struct SchemaAnnotations: Sendable {
         /// SQLite allows a column whose name is empty. The store has no place
         /// for it beside its table.
         case unnamed
+        /// A person confirms a text, or dismisses a finding with it. A name or
+        /// a description cannot be dismissed.
+        case otherState
     }
 
     private let store: BerryStore
@@ -21,6 +24,7 @@ public struct SchemaAnnotations: Sendable {
     private let catalog: String?
     private let engine: SchemaSnapshot.Engine
     private let rule: NameRule
+    private let opened: ConnectionProfile?
 
     /// - Parameter catalog: nil where the names carry the database, as on
     ///   MySQL, and for a file. Pass it as the server writes it: the collation
@@ -28,14 +32,23 @@ public struct SchemaAnnotations: Sendable {
     ///   case alone, is not known here.
     /// - Parameter collation: of the database. On SQL Server it says whether
     ///   the case of a name counts, which it does when this is nil.
-    public init(store: BerryStore, profileID: UUID, catalog: String?, engine: SchemaSnapshot.Engine, collation: String? = nil) {
+    /// - Parameter opened: the connection as a window has it open. The texts
+    ///   are read and written for where it leads, also after the saved one was
+    ///   edited to lead elsewhere. Nil without a window, for the saved one.
+    public init(
+        store: BerryStore, profileID: UUID, catalog: String?, engine: SchemaSnapshot.Engine, collation: String? = nil,
+        opened: ConnectionProfile? = nil
+    ) {
         self.store = store
         self.profileID = profileID
         self.catalog = catalog
         self.engine = engine
+        self.opened = opened
         rule = NameRule(engine: engine, takesCasesForOne: engine.takesCasesForOne(collation: collation))
     }
 
+    /// Also the answers to findings. A list of names and descriptions leaves
+    /// them out by `SchemaAnnotation.Field.isFinding`.
     public func all() throws -> [SchemaAnnotation] {
         let catalog = try storedCatalog()
         return try entries(store.schemaAnnotations(profileID: profileID, catalog: catalog), of: catalog)
@@ -43,34 +56,45 @@ public struct SchemaAnnotations: Sendable {
 
     /// - Parameter catalog: the database that `records` are kept under.
     private func entries(_ records: [SchemaAnnotationRecord], of catalog: String?) throws -> [SchemaAnnotation] {
-        let place = try store.connectionProfile(id: profileID)?.placeFingerprint(database: catalog)
+        let place = try store.annotationPlace(profileID: profileID, catalog: catalog, opened: opened)
         return records.map { SchemaAnnotation($0, now: place) }
     }
 
-    /// Those of one table or view with its columns, found as the server
-    /// compares names. The others are not read.
+    /// The names and descriptions of one table or view with its columns, found
+    /// as the server compares names. The others are not read.
     package func annotations(of object: SchemaObjectKey) throws -> ObjectAnnotations {
         let catalog = try storedCatalog()
-        var records = try store.schemaAnnotations(profileID: profileID, catalog: catalog, of: object)
+        func names(of object: SchemaObjectKey) throws -> [SchemaAnnotationRecord] {
+            try store.schemaAnnotations(profileID: profileID, catalog: catalog, of: object)
+                .filter { !SchemaAnnotation.Field(rawValue: $0.field).isFinding }
+        }
+        var records = try names(of: object)
         if records.isEmpty, rule.takesTableCasesForOne {
+            // What stands under this very name are answers, if anything, and
+            // would be found before the names in another spelling.
             var objects = PlaceIndex<SchemaObjectKey>(rule)
-            for known in try store.annotatedObjects(profileID: profileID, catalog: catalog) { objects.insert(known, at: known.parts) }
-            if let known = objects[object.parts] { records = try store.schemaAnnotations(profileID: profileID, catalog: catalog, of: known) }
+            for known in try store.annotatedObjects(profileID: profileID, catalog: catalog) where known != object {
+                objects.insert(known, at: known.parts)
+            }
+            if let known = objects[object.parts] { records = try names(of: known) }
         }
         return ObjectAnnotations(try entries(records, of: catalog), rule: rule)
     }
 
     /// What other databases of the connection have for `objects`, as after the
     /// connection was changed to open another database. Nothing once this one
-    /// has entries of its own: a server can hold several databases with the
-    /// same tables, each with its own names.
+    /// has names of its own: a server can hold several databases with the same
+    /// tables, each with its own names.
+    ///
+    /// Answers to findings are left out. Names are about the structure, which
+    /// the two can share. An answer is about the state of one database: a
+    /// counter that may run out in a test database may not in production.
     package func keptElsewhere(for objects: [SchemaObjectKey]) throws -> [(catalog: String, annotations: [SchemaAnnotation])] {
-        let own = try storedCatalog()
-        guard try !store.annotatedCatalogs(profileID: profileID).contains(where: { $0.catalog == own }) else { return [] }
+        guard try all().allSatisfy({ $0.field.isFinding }) else { return [] }
         var here = PlaceIndex<SchemaObjectKey>(rule)
         for object in objects { here.insert(object, at: object.parts) }
         return try ofOtherDatabases().compactMap { other -> (catalog: String, annotations: [SchemaAnnotation])? in
-            let entries = other.annotations.filter { here[$0.place.object.parts] != nil }
+            let entries = other.annotations.filter { !$0.field.isFinding && here[$0.place.object.parts] != nil }
             return entries.isEmpty ? nil : (catalog: other.catalog, annotations: entries)
         }
     }
@@ -106,16 +130,26 @@ public struct SchemaAnnotations: Sendable {
         public let value: String
         /// The value the person had before them, nil for none.
         public let former: String?
+        /// `confirmed`, or `dismissed` for a finding.
+        public let state: SchemaAnnotation.State
+        /// The state of `former`. Nil when it does not matter.
+        public let formerState: SchemaAnnotation.State?
 
-        public init(place: SchemaAnnotation.Place, field: SchemaAnnotation.Field, value: String, former: String?) {
+        public init(
+            place: SchemaAnnotation.Place, field: SchemaAnnotation.Field, value: String, former: String?,
+            state: SchemaAnnotation.State = .confirmed, formerState: SchemaAnnotation.State? = nil
+        ) {
             self.place = place
             self.field = field
             self.value = value
             self.former = former
+            self.state = state
+            self.formerState = formerState
         }
     }
 
-    /// A person's own words. Nothing is saved when one of them is refused.
+    /// A person's own words. Nothing is saved when one of them is refused. The
+    /// same words with another state are a change too.
     ///
     /// A text that was changed since the person saw it, as in another window,
     /// is not overwritten. It is returned, and the others are saved. `mine` is
@@ -141,9 +175,10 @@ public struct SchemaAnnotations: Sendable {
         let author = try AnnotationText.checked(author: author)
         let texts = try edits.map { edit -> (value: String, former: String) in
             guard !edit.place.object.name.isEmpty, edit.place.column?.isEmpty != true else { throw Refusal.unnamed }
+            guard edit.state == .confirmed || (edit.state == .dismissed && edit.field.isFinding) else { throw Refusal.otherState }
             return (value: try AnnotationText.checked(edit.value, as: edit.field), former: edit.former ?? "")
         }
-        return try store.changeSchemaAnnotations(profileID: profileID, catalog: storedCatalog()) {
+        return try write {
             entries -> (save: [SchemaAnnotationRecord], delete: [Int64], result: (conflicts: [AnnotationMerge.Conflict], steps: [Reversal])) in
             var records: [SchemaAnnotationRecord?] = entries
             var places: [(spot: Int, edit: Edit)] = []
@@ -157,11 +192,15 @@ public struct SchemaAnnotations: Sendable {
                 let stored = known.flatMap { records[$0] }
                 // The entry stays under the name it has. Both are one here.
                 var annotation = SchemaAnnotation(
-                    place: stored?.subject ?? edit.place, field: edit.field, value: text.value, state: .confirmed, source: .person,
+                    place: stored?.subject ?? edit.place, field: edit.field, value: text.value, state: edit.state, source: .person,
                     author: author, changedAt: date, seen: seen[edit.place]
                 )
                 let value = stored?.value ?? ""
-                guard value == text.former || value == text.value else {
+                // Somebody else can have written the same and meant the other.
+                let state = stored.map { SchemaAnnotation.State(rawValue: $0.state) }
+                let isOpposed = state.map { $0.isOfAPerson && $0 != edit.state } ?? false
+                let isAsSeen = value == text.former && (state == nil || edit.formerState == nil || state == edit.formerState)
+                guard isAsSeen || (value == text.value && !isOpposed) else {
                     conflicts.append(AnnotationMerge.Conflict(mine: stored.map { SchemaAnnotation($0) }, theirs: annotation))
                     continue
                 }
@@ -213,8 +252,9 @@ public struct SchemaAnnotations: Sendable {
     }
 
     /// Undoes changes: each text is again as it was, with its state, source,
-    /// author and date. `confirm` cannot do that, since it makes every text a
-    /// person's own, and `apply` lets no suggestion replace a confirmation.
+    /// author, date and the server it was written for. `confirm` cannot do
+    /// that, since it makes every text a person's own, and `apply` lets no
+    /// suggestion replace a confirmation.
     ///
     /// All of it is saved at once or nothing. A text that is not as the change
     /// left it, since another window has changed it, stays and is returned. A
@@ -223,7 +263,7 @@ public struct SchemaAnnotations: Sendable {
     /// can be in the spelling of a schema, as `placing(_:)` gives them.
     public func putBack(_ steps: [Reversal]) throws -> [Reversal] {
         guard steps.allSatisfy({ !$0.place.object.name.isEmpty && $0.place.column?.isEmpty != true }) else { throw Refusal.unnamed }
-        return try store.changeSchemaAnnotations(profileID: profileID, catalog: storedCatalog()) {
+        return try write(keepsPlaces: true) {
             entries -> (save: [SchemaAnnotationRecord], delete: [Int64], result: [Reversal]) in
             let index = entryIndex(entries)
             var save: [SchemaAnnotationRecord] = [], gone: [Int64] = [], staying: [Reversal] = []
@@ -239,6 +279,7 @@ public struct SchemaAnnotations: Sendable {
                     if let noted = now?.seen?.comment, noted != step.left?.seen?.comment { former.seen?.comment = noted }
                     var record = stored ?? former.record(of: profileID)
                     record.take(former)
+                    record.place = former.writtenAt
                     save.append(record)
                 } else if let id = stored?.id {
                     gone.append(id)
@@ -248,9 +289,10 @@ public struct SchemaAnnotations: Sendable {
         }
     }
 
-    /// Gives the entries of a table with all its columns, or those of one
-    /// column, another place. An entry whose new place has one already stays
-    /// where it is, and nothing is overwritten. Returns how many stay.
+    /// Gives the entries of a table with all its columns, indexes and
+    /// constraints, or those of one column, another place. An entry whose new
+    /// place has one already stays where it is, and nothing is overwritten.
+    /// Returns how many stay.
     ///
     /// - Parameter texts: only these of them, where the others belong to what
     ///   is at `old` now. Nil for all.
@@ -259,12 +301,12 @@ public struct SchemaAnnotations: Sendable {
         guard !new.object.name.isEmpty, new.column?.isEmpty != true else { throw Refusal.unnamed }
         let meant = texts.map { Set($0.map { AnnotationMerge.Conflict.ID(place: $0.place, field: $0.field) }) }
         return try change { records in
-            let object = rule.folded(old.object.parts)
+            let objects = folded(old.column == nil ? old.object.withParts : [old.object])
             return relocate(&records) { record in
                 let place = record.subject
                 if let meant, !meant.contains(.init(place: place, field: SchemaAnnotation.Field(rawValue: record.field))) { return nil }
-                guard rule.folded(place.object.parts) == object else { return nil }
-                guard let column = old.column else { return SchemaAnnotation.Place(object: new.object, column: place.column) }
+                guard objects.contains(rule.folded(place.object.parts)) else { return nil }
+                guard let column = old.column else { return self.place(place, movedTo: new.object) }
                 return place.column != nil && rule.isSame(.column(place.column), .column(column)) ? new : nil
             }.staying
         }
@@ -275,8 +317,8 @@ public struct SchemaAnnotations: Sendable {
     package func texts(at places: [SchemaAnnotation.Place]) throws -> [[SchemaAnnotation]] {
         let ofObject = Dictionary(grouping: try all()) { rule.folded($0.place.object.parts) }
         return places.map { place in
+            guard let column = place.column else { return place.object.withParts.flatMap { ofObject[rule.folded($0.parts)] ?? [] } }
             let texts = ofObject[rule.folded(place.object.parts)] ?? []
-            guard let column = place.column else { return texts }
             return texts.filter { $0.place.column != nil && rule.isSame(.column($0.place.column), .column(column)) }
         }
     }
@@ -286,12 +328,12 @@ public struct SchemaAnnotations: Sendable {
     /// already stays there, as with `move`. Returns how many stay.
     package func take(_ texts: [SchemaAnnotation], from other: String, to new: SchemaAnnotation.Place) throws -> Int {
         guard !new.object.name.isEmpty, new.column?.isEmpty != true else { throw Refusal.unnamed }
-        let taken = try store.changeSchemaAnnotations(profileID: profileID, catalog: storedCatalog()) {
+        let taken = try write {
             entries -> (save: [SchemaAnnotationRecord], delete: [Int64], result: [SchemaAnnotation]) in
             var index = entryIndex(entries)
             var save: [SchemaAnnotationRecord] = [], taken: [SchemaAnnotation] = []
             for text in texts {
-                let moved = text.moved(to: SchemaAnnotation.Place(object: new.object, column: new.column ?? text.place.column))
+                let moved = text.moved(to: new.column == nil ? place(text.place, movedTo: new.object) : new)
                 guard index[moved.parts] == nil else { continue }
                 index.insert(entries.count + save.count, at: moved.parts)
                 save.append(moved.record(of: profileID))
@@ -312,7 +354,7 @@ public struct SchemaAnnotations: Sendable {
         let seen = Dictionary(
             texts.map { (AnnotationMerge.Conflict.ID(place: $0.place, field: $0.field), $0) }, uniquingKeysWith: { first, _ in first }
         )
-        return try store.changeSchemaAnnotations(profileID: profileID, catalog: other ?? storedCatalog()) {
+        return try write(to: other) {
             entries -> (save: [SchemaAnnotationRecord], delete: [Int64], result: Int) in
             var gone: [Int64] = [], staying = 0
             for record in entries {
@@ -334,6 +376,9 @@ public struct SchemaAnnotations: Sendable {
     /// nothing to compare, and its place is returned, so that a person can
     /// look at it.
     ///
+    /// What an answer to a finding was given for is kept as a mark, in which a
+    /// new name cannot be put, so such an answer can look out of date.
+    ///
     /// - Parameter changes: whose tables name the schema that the entries
     ///   have, nil only where those have none.
     public func follow(_ changes: [SchemaChange]) throws -> [SchemaAnnotation.Place] {
@@ -343,10 +388,11 @@ public struct SchemaAnnotations: Sendable {
             var inTheWay: [SchemaAnnotation.Place] = []
             for step in steps {
                 let table = SchemaObjectKey(database: step.table.database, name: step.table.name, kind: SchemaObjectKind.table.rawValue)
-                if let name = step.name {
-                    inTheWay += rename(table, to: name, in: &records)
-                } else {
-                    inTheWay += rename(step.columns, of: table, in: &records)
+                switch step.what {
+                case .table(let name): inTheWay += rename(table, to: name, in: &records)
+                case .columns(let columns): inTheWay += rename(columns, of: table, in: &records)
+                case .parts(let kinds, let old, let new):
+                    for kind in kinds { inTheWay += rename(old, to: new, of: table.of(kind: kind), in: &records) }
                 }
             }
             var known: Set<SchemaAnnotation.Place> = []
@@ -354,27 +400,68 @@ public struct SchemaAnnotations: Sendable {
         }
     }
 
+    /// Whether `follow` has anything to do for `changes`.
+    package static func hasRenames(in changes: [SchemaChange]) -> Bool { !renames(in: changes).isEmpty }
+
+    private func folded(_ objects: [SchemaObjectKey]) -> Set<String> { Set(objects.map { rule.folded($0.parts) }) }
+
     private func rename(
         _ table: SchemaObjectKey, to name: String, in records: inout [SchemaAnnotationRecord]
     ) -> [SchemaAnnotation.Place] {
-        let old = rule.folded(table.parts)
-        let new = rule.folded(SchemaObjectKey(database: table.database, name: name, kind: table.kind).parts)
+        let old = folded(table.withParts)
+        let new = folded(SchemaObjectKey(database: table.database, name: name, kind: table.kind).withParts)
         let moved = relocate(&records) { record in
             let place = record.subject
-            guard rule.folded(place.object.parts) == old else { return nil }
+            guard old.contains(rule.folded(place.object.parts)) else { return nil }
             let renamed = SchemaObjectKey(database: place.object.database, name: name, kind: place.object.kind)
-            return SchemaAnnotation.Place(object: renamed, column: place.column)
+            return self.place(place, movedTo: renamed)
         }.moved
-        return doubt(&records, besides: moved) { rule.folded($0.object.parts) == new }
+        return doubt(&records, besides: moved) { new.contains(rule.folded($0.object.parts)) }
+    }
+
+    /// The same column, index or constraint of `table`.
+    ///
+    /// MySQL gives a constraint whose name begins with that of the table and
+    /// `_ibfk_` or `_chk_` a new name with the table
+    /// (https://dev.mysql.com/doc/refman/8.4/en/rename-table.html). MariaDB
+    /// does so for `_ibfk_` alone. Both tell upper from lower case there.
+    /// Verified with RENAME TABLE and ALTER TABLE on MySQL 8.4.13 and MariaDB
+    /// 11.8.10.
+    private func place(_ place: SchemaAnnotation.Place, movedTo table: SchemaObjectKey) -> SchemaAnnotation.Place {
+        let moved = place.moved(to: table), old = place.object.name
+        let followed: [String] = switch engine {
+        case .mysql: ["_ibfk_", "_chk_"]
+        case .mariadb: ["_ibfk_"]
+        case .postgres, .sqlserver, .sqlite: []
+        }
+        guard place.object.kind == SchemaAnnotation.Place.constraintKind, let name = place.column,
+              followed.contains(where: { name.hasPrefix(old + $0) })
+        else { return moved }
+        return SchemaAnnotation.Place(object: moved.object, column: table.name + name.dropFirst(old.count))
+    }
+
+    /// Of an index or a constraint, which `object` has the kind of.
+    private func rename(
+        _ old: String, to new: String, of object: SchemaObjectKey, in records: inout [SchemaAnnotationRecord]
+    ) -> [SchemaAnnotation.Place] {
+        let key = rule.folded(object.parts)
+        func isNamed(_ name: String, _ place: SchemaAnnotation.Place) -> Bool {
+            place.column != nil && rule.isSame(.column(place.column), .column(name)) && rule.folded(place.object.parts) == key
+        }
+        let moved = relocate(&records) { record in
+            isNamed(old, record.subject) ? SchemaAnnotation.Place(object: record.subject.object, column: new) : nil
+        }.moved
+        return doubt(&records, besides: moved) { isNamed(new, $0) }
     }
 
     private func rename(
         _ columns: [(from: String, to: String)], of table: SchemaObjectKey, in records: inout [SchemaAnnotationRecord]
     ) -> [SchemaAnnotation.Place] {
-        let object = rule.folded(table.parts)
+        let object = rule.folded(table.parts), constraints = rule.folded(table.of(kind: SchemaAnnotation.Place.constraintKind).parts)
         func newName(_ column: String) -> String? { columns.first { rule.isSame(.column($0.from), .column(column)) }?.to }
         let moved = relocate(&records) { record in
             let place = record.subject
+            if rule.folded(place.object.parts) == constraints { return place.renamingColumns(newName) }
             guard rule.folded(place.object.parts) == object, let name = place.column.flatMap(newName) else { return nil }
             return SchemaAnnotation.Place(object: place.object, column: name)
         }.moved
@@ -386,8 +473,13 @@ public struct SchemaAnnotations: Sendable {
             records[index].take(annotation)
         }
         let names = Set(columns.map { rule.folded(.column($0.to)) })
+        func isNew(_ column: String) -> Bool { names.contains(rule.folded(.column(column))) }
         return doubt(&records, besides: moved) { place in
-            place.column != nil && names.contains(rule.folded(.column(place.column))) && rule.folded(place.object.parts) == object
+            let key = rule.folded(place.object.parts)
+            // One without a name goes by its columns, and is of a column that
+            // is gone when it has one of the new names already.
+            if key == constraints { return place.renamingColumns { isNew($0) ? $0 : nil } != nil }
+            return key == object && place.column.map(isNew) == true
         }
     }
 
@@ -399,7 +491,7 @@ public struct SchemaAnnotations: Sendable {
         var places: [SchemaAnnotation.Place] = []
         for index in records.indices where !moved.contains(index) && isThere(records[index].subject) {
             var annotation = SchemaAnnotation(records[index])
-            if annotation.state == .confirmed { annotation.state = .suggested }
+            if annotation.state.isOfAPerson { annotation.state = .suggested }
             annotation.forgetSeen()
             records[index].take(annotation)
             places.append(annotation.place)
@@ -419,16 +511,29 @@ public struct SchemaAnnotations: Sendable {
             for index in records.indices {
                 guard let mark = marks[rule.folded(records[index].subject.parts)] else { continue }
                 var annotation = SchemaAnnotation(records[index])
-                guard annotation.seen != nil else { continue }
+                guard annotation.seen != nil, !annotation.field.isFinding else { continue }
                 annotation.seen?.comment = mark
                 records[index].take(annotation)
             }
         }
     }
 
+    /// Every change goes through here, so that each is written for where the
+    /// connection leads.
+    ///
+    /// - Parameter other: another database of the connection than this one.
+    private func write<Result>(
+        to other: String? = nil, keepsPlaces: Bool = false,
+        _ change: ([SchemaAnnotationRecord]) throws -> (save: [SchemaAnnotationRecord], delete: [Int64], result: Result)
+    ) throws -> Result {
+        try store.changeSchemaAnnotations(
+            profileID: profileID, catalog: other ?? storedCatalog(), keepsPlaces: keepsPlaces, opened: opened, change
+        )
+    }
+
     /// Saves the records that `edit` changes.
     private func change<Result>(_ edit: (inout [SchemaAnnotationRecord]) throws -> Result) throws -> Result {
-        try store.changeSchemaAnnotations(profileID: profileID, catalog: storedCatalog()) {
+        try write {
             entries -> (save: [SchemaAnnotationRecord], delete: [Int64], result: Result) in
             var records = entries
             let result = try edit(&records)
@@ -466,10 +571,15 @@ public struct SchemaAnnotations: Sendable {
     }
 
     private struct Rename {
+        enum What {
+            case table(to: String)
+            case columns([(from: String, to: String)])
+            /// By the kinds that their entries have.
+            case parts([String], from: String, to: String)
+        }
+
         let table: TableRef
-        /// Of the table. Nil when columns are renamed.
-        var name: String?
-        var columns: [(from: String, to: String)] = []
+        var what: What
     }
 
     /// The columns of a table are renamed together: MySQL swaps two names in
@@ -478,24 +588,31 @@ public struct SchemaAnnotations: Sendable {
         var renames: [Rename] = []
         func rename(_ table: TableRef, _ old: String, _ new: String) {
             guard old != new else { return }
-            if let last = renames.last, last.name == nil, last.table == table {
-                renames[renames.count - 1].columns.append((from: old, to: new))
+            if let last = renames.last, case .columns(let columns) = last.what, last.table == table {
+                renames[renames.count - 1].what = .columns(columns + [(from: old, to: new)])
             } else {
-                renames.append(Rename(table: table, columns: [(from: old, to: new)]))
+                renames.append(Rename(table: table, what: .columns([(from: old, to: new)])))
             }
         }
         for change in changes {
             switch change {
-            case .renameTable(let table, let name): renames.append(Rename(table: table, name: name))
+            case .renameTable(let table, let name): renames.append(Rename(table: table, what: .table(to: name)))
             case .renameColumn(let table, let old, let new): rename(table, old, new)
             // MySQL and MariaDB rename a column with it
             // (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html).
             case .alterColumn(let table, let old, let new): rename(table, old.name, new.name)
+            case .renameIndex(let table, let old, let new):
+                renames.append(Rename(table: table, what: .parts([SchemaAnnotation.Place.indexKind], from: old, to: new)))
+            // The index of a unique constraint gets the new name with it
+            // (https://www.postgresql.org/docs/current/sql-altertable.html).
+            case .renameConstraint(let table, let old, let new):
+                let kinds = [SchemaAnnotation.Place.constraintKind, SchemaAnnotation.Place.indexKind]
+                renames.append(Rename(table: table, what: .parts(kinds, from: old, to: new)))
             // A copy of a table on SQLite is made under the names of before.
             // Those that change are changes of their own.
             case .rebuildTable: break
-            case .createTable, .dropTable, .addColumn, .dropColumn, .createIndex, .dropIndex, .renameIndex, .addForeignKey, .dropForeignKey,
-                 .addKey, .dropKey, .addCheck, .dropCheck, .renameConstraint:
+            case .createTable, .dropTable, .addColumn, .dropColumn, .createIndex, .dropIndex, .addForeignKey, .dropForeignKey,
+                 .addKey, .dropKey, .addCheck, .dropCheck:
                 break
             }
         }
@@ -506,24 +623,32 @@ public struct SchemaAnnotations: Sendable {
 
     /// Entries whose object or column `snapshot` does not have, with the place
     /// they may have moved to and what speaks for it, nil without a candidate.
-    /// A table or view that is gone is one place, with all its columns. What a
-    /// snapshot does not cover, or could not read, is not listed; a table that
-    /// the account may not see is.
+    /// A table or view that is gone is one place, with all its columns, indexes
+    /// and constraints. What a snapshot does not cover, or could not read, is
+    /// not listed; a table that the account may not see is.
+    ///
+    /// Of a table that is there, the answers to findings are not listed:
+    /// `FindingAnswers.withoutFinding` has them. A table that has nothing but
+    /// answers can still be the one that a name moved to.
     public func unattached(
         in snapshot: SchemaSnapshot
     ) throws -> [(place: SchemaAnnotation.Place, candidate: SchemaAnnotation.Place?, reason: PlaceReason?)] {
         var known = AnnotatedSchema(snapshot)
         var gone: [SchemaObjectKey: Set<String>] = [:]
+        var ownersOfParts: Set<SchemaObjectKey> = []
         var used: Set<SchemaObjectKey> = []
         var lost: [SchemaObjectKey: [String: String?]] = [:]
         var described: [SchemaObjectKey: Set<String>] = [:]
         for entry in try all() {
             let key = entry.place.object
             switch known.find(entry.place) {
+            case .noObject where entry.place.isPart: ownersOfParts.insert(entry.place.owner)
+            case .noObject: gone[key, default: []].formUnion(entry.place.column.map { [$0] } ?? [])
+            case _ where entry.field.isFinding: break
             case .here(let place):
                 used.insert(place.object)
                 if let column = place.column { described[place.object, default: []].insert(column) }
-            case .noObject: gone[key, default: []].formUnion(entry.place.column.map { [$0] } ?? [])
+            case .noPart(let object): used.insert(object)
             case .noColumn(let object):
                 used.insert(object)
                 guard let column = entry.place.column else { continue }
@@ -531,6 +656,11 @@ public struct SchemaAnnotations: Sendable {
                 lost[object, default: [:]].updateValue(type, forKey: column)
             case .unknown(let object): if let object { used.insert(object) }
             }
+        }
+        // The indexes of a materialized view go with the view, where that has a
+        // name of its own.
+        for owner in ownersOfParts where gone[owner] == nil && gone[owner.of(kind: SchemaObjectKind.view.rawValue)] == nil {
+            gone[owner] = []
         }
         var found: [(place: SchemaAnnotation.Place, candidate: SchemaAnnotation.Place?, reason: PlaceReason?)] = []
         var free = known.candidates(besides: used)
@@ -575,7 +705,7 @@ public struct SchemaAnnotations: Sendable {
         let mine = try all()
         var known = snapshot.map { AnnotatedSchema($0, takesAnyCase: true) }
         let mapped = schemas.isEmpty ? Self.onlySchemas(of: file, in: snapshot) : schemas
-        var withoutObject = 0, lost: Set<SchemaAnnotation.Place> = []
+        var withoutObject = 0, lost: Set<AnnotationMerge.Conflict.ID> = []
         var theirs = file.annotations.map { entry -> SchemaAnnotation in
             let object = entry.place.object
             let schema = object.database.map { mapped[$0] ?? $0 }
@@ -584,10 +714,12 @@ public struct SchemaAnnotations: Sendable {
             )
             switch known?.find(place) {
             case .here(let found)?: place = found
+            // As `unattached` lists them.
+            case .noColumn? where entry.field.isFinding: break
             case .noObject?, .noColumn?:
                 withoutObject += 1
-                lost.insert(place)
-            case .unknown?, nil: break
+                lost.insert(.init(place: place, field: entry.field))
+            case .noPart?, .unknown?, nil: break
             }
             var moved = entry.moved(to: place)
             if place.object.database != object.database { moved.forgetSchema(object.database) }
@@ -616,7 +748,7 @@ public struct SchemaAnnotations: Sendable {
     /// it is left as it is; merging the file again shows it. Returns how many
     /// were saved, which is then less than `merge.saves`.
     public func apply(_ merge: AnnotationMerge) throws -> Int {
-        try store.changeSchemaAnnotations(profileID: profileID, catalog: storedCatalog()) {
+        try write {
             entries -> (save: [SchemaAnnotationRecord], delete: [Int64], result: Int) in
             let index = entryIndex(entries)
             var save = merge.added.filter { index[$0.parts] == nil }.map { $0.record(of: profileID) }

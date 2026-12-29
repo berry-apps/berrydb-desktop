@@ -46,11 +46,11 @@ struct ViewStatement {
 }
 
 extension SchemaSnapshot.Object {
-    /// For the question whether it changed, so also without the release that
-    /// wrote the query.
+    /// For the question whether it changed, so also without what is no
+    /// difference.
     var withoutViewHead: Self {
-        guard var known = rules, known.viewText != nil else { return self }
-        known.viewRelease = nil
+        guard var known = rules else { return self }
+        known.leaveOutWhatIsNoDifference()
         if let statement = ViewStatement(known.viewText) { known.viewText = statement.text(head: "") }
         var object = Self(key: key, definition: definition, rules: known, unread: unread)
         object.unrecorded = unrecorded

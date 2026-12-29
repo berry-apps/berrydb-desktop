@@ -327,7 +327,9 @@ private struct AnnotationPlacingRow: View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
             Text(databaseText: name).font(.callout).fontDesign(.monospaced)
             ForEach(Array(row.texts.prefix(Self.listed).enumerated()), id: \.offset) { _, text in
-                Text(databaseText: text.value).font(.caption).lineLimit(2).help(text.value)
+                // What is no name of the table has to say what it is.
+                let kind = text.field.isFinding ? AnnotationScreenText.field(text.field) + ": " : ""
+                Text(databaseText: kind + text.value).font(.caption).lineLimit(2).help(text.value)
             }
             if row.texts.count > Self.listed { AnnotationCaption(L("And \(row.texts.count - Self.listed) more")) }
             if let reason = row.whyProposed { AnnotationCaption(reason) }

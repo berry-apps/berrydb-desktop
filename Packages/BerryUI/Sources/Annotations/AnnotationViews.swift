@@ -138,9 +138,24 @@ private struct AnnotationSetAsideLine: View {
     let typed: AnnotationEditor.Draft
 
     var body: some View {
-        AnnotationLine(AnnotationScreenText.setAside(typed.text)) {
-            Button(L("Bring It Back")) { editor.bringBack(typed) }.disabled(!editor.canBringBack)
-            Button(L("Dismiss")) { editor.forgetTyped(at: typed.spot) }
+        TypedTextLine(
+            text: typed.text, canBringBack: editor.canBringBack, bringBack: { editor.bringBack(typed) },
+            dismiss: { editor.forgetTyped(at: typed.spot) }
+        )
+    }
+}
+
+/// What was typed and not saved, with the way back to it.
+struct TypedTextLine: View {
+    let text: String
+    let canBringBack: Bool
+    let bringBack: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        AnnotationLine(AnnotationScreenText.setAside(text)) {
+            Button(L("Bring It Back"), action: bringBack).disabled(!canBringBack)
+            Button(L("Dismiss"), action: dismiss)
         }
     }
 }
@@ -199,12 +214,164 @@ struct AnnotationLine<Buttons: View>: View {
     }
 }
 
-/// The field for one text. Return saves and Escape drops what was typed.
+/// The field for one text of a person. Return saves and Escape drops what was
+/// typed.
+struct TypedTextField: View {
+    /// Where the keyboard goes when the field comes back at another place on
+    /// the screen.
+    enum Keyboard {
+        /// It had left the field.
+        case elsewhere
+        /// The field had it last, and gets it unless the person types in
+        /// another text by now.
+        case here
+        /// A person asked for the field, which gets it in any case.
+        case askedFor
+    }
+
+    let title: String
+    /// Whether the title stands above the field, where what is typed can be
+    /// meant as one of two things. A field with a text shows no placeholder.
+    var showsTitle = false
+    /// For VoiceOver, with what the text is about.
+    let label: String
+    @Binding var text: String
+    var lines = 1...8
+    let font: Font
+    var canSave = true
+    /// While it is being saved, or nothing may be typed.
+    let isDisabled: Bool
+    let isSaving: Bool
+    /// Without this it always takes the keyboard.
+    var keyboard: Binding<Keyboard>?
+    /// Moves when a field that is there already is to get it.
+    var timesAskedFor = 0
+    /// Why it was not saved.
+    let failure: String?
+    var saveTitle = L("Save")
+    let onSave: () -> Void
+    let onCancel: () -> Void
+    /// Goes on to the next text. Nil where there is none.
+    var onTab: (() -> Void)?
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+            // VoiceOver has it in the label of the field.
+            if showsTitle { Text(verbatim: title).font(font).fontWeight(.medium).accessibilityHidden(true) }
+            TextField(showsTitle ? "" : title, text: $text, axis: lines == 1...1 ? .horizontal : .vertical)
+                .lineLimit(lines)
+                .textFieldStyle(.roundedBorder)
+                .font(font)
+                .focused($isFocused)
+                .accessibilityLabel(label)
+                .onSubmit(onSave)
+                .onExitCommand(perform: onCancel)
+                .onKeyPress(.tab) {
+                    // The last syllable is not in the text yet.
+                    guard let onTab, NSApp.keyWindow?.isComposingText != true else { return .ignored }
+                    onTab()
+                    return .handled
+                }
+                .disabled(isDisabled)
+                // A new line of a list appears before it is in the window, and
+                // asking for the keyboard until then does nothing.
+                .background(WindowEntryObserver {
+                    let last = keyboard?.wrappedValue
+                    guard last != .elsewhere else { return }
+                    // An editor of AppKit can take it without `isFocused`
+                    // hearing of it.
+                    if last == .here, NSApp.keyWindow?.isTyping(inList: false) == true { return }
+                    isFocused = true
+                })
+                .onChange(of: timesAskedFor) { isFocused = true }
+                .onChange(of: isFocused) { _, isFocused in keyboard?.wrappedValue = isFocused ? .here : .elsewhere }
+                // A field that is disabled loses the keyboard, and stays when
+                // the save failed.
+                .onChange(of: isSaving) { _, isSaving in if !isSaving, !isDisabled { isFocused = true } }
+            if let failure { ProblemLabel(failure) }
+            HStack(spacing: BerryTheme.Space.sm) {
+                Button(saveTitle, action: onSave).disabled(!canSave)
+                Button(L("Cancel"), action: onCancel)
+            }
+            .controlSize(.small)
+            .disabled(isDisabled)
+        }
+        .frame(maxWidth: 480, alignment: .leading)
+        .padding(.vertical, 2)
+        // It appears away from the keyboard focus.
+        .onChange(of: failure) { _, failure in
+            if let failure { NSAccessibility.announce(failure) }
+        }
+    }
+}
+
+/// Hears when the view it is behind has come into a window.
+private struct WindowEntryObserver: NSViewRepresentable {
+    let onEntry: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> ObserverView { ObserverView() }
+
+    func updateNSView(_ view: ObserverView, context: Context) { view.onEntry = onEntry }
+
+    final class ObserverView: NSView {
+        var onEntry: (@MainActor () -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            // The views beside this one are on their way into the window too,
+            // and SwiftUI takes no change while it puts them there.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, window != nil else { return }
+                onEntry?()
+            }
+        }
+    }
+}
+
+/// What another window made of a text while it was typed here, and which of
+/// the two stays.
+struct TypedTextConflict: View {
+    /// Which text it is, where that can be one of two.
+    var title: String?
+    let conflict: AnnotationMerge.Conflict
+    let typed: String
+    let font: Font
+    let takeOther: () -> Void
+    let replaceOther: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+            if let title { Text(verbatim: title).font(font).fontWeight(.medium) }
+            Text(verbatim: AnnotationScreenText.changedElsewhere(conflict))
+            Text(L("Typed text:")).foregroundStyle(.secondary)
+            // Emptied to remove the text.
+            Text(databaseText: typed.isEmpty ? L("None") : typed).font(font).textSelection(.enabled)
+            if let other = conflict.mine {
+                Text(L("The text now:")).foregroundStyle(.secondary)
+                Text(databaseText: other.value).font(font).textSelection(.enabled)
+                Text(verbatim: AnnotationScreenText.person(other)).foregroundStyle(.secondary)
+            }
+            HStack(spacing: BerryTheme.Space.sm) {
+                Button(conflict.mine == nil ? L("Leave It Removed") : L("Use the Other Text"), action: takeOther)
+                Button(L("Use the Typed Text"), action: replaceOther)
+            }
+            .controlSize(.small)
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 480, alignment: .leading)
+        .padding(.vertical, 2)
+        .onAppear { NSAccessibility.announce(AnnotationScreenText.changedElsewhere(conflict)) }
+    }
+}
+
+/// The field for a name or a description, where it stands.
 private struct AnnotationField: View {
     let editor: AnnotationEditor
     let name: String
     let font: Font
-    @FocusState private var isFocused: Bool
 
     private var field: SchemaAnnotation.Field { editor.draft?.spot.field ?? .displayName }
 
@@ -213,68 +380,19 @@ private struct AnnotationField: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-            if let conflict = editor.conflict {
-                changedElsewhere(conflict)
-            } else {
-                TextField(AnnotationScreenText.field(field), text: text, axis: field == .displayName ? .horizontal : .vertical)
-                    .lineLimit(field == .displayName ? 1...1 : 1...8)
-                    .textFieldStyle(.roundedBorder)
-                    .font(font)
-                    .focused($isFocused)
-                    .accessibilityLabel(AnnotationScreenText.label(field, of: name))
-                    .onSubmit { editor.save() }
-                    .onExitCommand { editor.drop() }
-                    .onKeyPress(.tab) {
-                        // The last syllable is not in the text yet.
-                        guard NSApp.keyWindow?.isComposingText != true else { return .ignored }
-                        editor.goOn()
-                        return .handled
-                    }
-                    .disabled(editor.isSaving || editor.isHeld)
-                    .onAppear { isFocused = true }
-                    // A field that is disabled loses the keyboard, and stays
-                    // when the save failed.
-                    .onChange(of: editor.isSaving) { _, isSaving in if !isSaving { isFocused = true } }
-                if let failure = editor.savingFailure { ProblemLabel(failure) }
-                HStack(spacing: BerryTheme.Space.sm) {
-                    Button(L("Save")) { editor.save() }
-                    Button(L("Cancel")) { editor.drop() }
-                }
-                .controlSize(.small)
-                .disabled(editor.isSaving || editor.isHeld)
-            }
+        if let conflict = editor.conflict {
+            TypedTextConflict(
+                conflict: conflict, typed: text.wrappedValue, font: font, takeOther: { editor.takeOther() },
+                replaceOther: { editor.replaceOther() }
+            )
+        } else {
+            TypedTextField(
+                title: AnnotationScreenText.field(field), label: AnnotationScreenText.label(field, of: name), text: text,
+                lines: field == .displayName ? 1...1 : 1...8, font: font, isDisabled: editor.isSaving || editor.isHeld,
+                isSaving: editor.isSaving, failure: editor.savingFailure, onSave: { editor.save() }, onCancel: { editor.drop() },
+                onTab: { editor.goOn() }
+            )
         }
-        .frame(maxWidth: 480, alignment: .leading)
-        .padding(.vertical, 2)
-        // Both appear away from the keyboard focus.
-        .onChange(of: editor.savingFailure) { _, failure in
-            if let failure { NSAccessibility.announce(failure) }
-        }
-        .onChange(of: editor.conflict != nil) { _, isThere in
-            if isThere, let conflict = editor.conflict { NSAccessibility.announce(AnnotationScreenText.changedElsewhere(conflict)) }
-        }
-    }
-
-    private func changedElsewhere(_ conflict: AnnotationMerge.Conflict) -> some View {
-        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-            Text(verbatim: AnnotationScreenText.changedElsewhere(conflict))
-            Text(L("What you typed:")).foregroundStyle(.secondary)
-            // Emptied to remove the text.
-            Text(databaseText: text.wrappedValue.isEmpty ? L("None") : text.wrappedValue).font(font).textSelection(.enabled)
-            if let other = conflict.mine {
-                Text(L("The text now:")).foregroundStyle(.secondary)
-                Text(databaseText: other.value).font(font).textSelection(.enabled)
-                Text(verbatim: AnnotationScreenText.person(other)).foregroundStyle(.secondary)
-            }
-            HStack(spacing: BerryTheme.Space.sm) {
-                Button(conflict.mine == nil ? L("Leave It Removed") : L("Use the Other Text")) { editor.takeOther() }
-                Button(L("Use What I Typed")) { editor.replaceOther() }
-            }
-            .controlSize(.small)
-        }
-        .font(.caption)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -306,11 +424,19 @@ struct AnnotationReachLine: View {
     let editor: AnnotationEditor
 
     var body: some View {
-        if editor.isNaming {
-            let author = editor.work.author()
-            AnnotationLine(AnnotationScreenText.reach(author)) {
-                if author != nil { Button(L("Change…")) { editor.work.changeAuthor() } }
-            }
+        if editor.isNaming { TypedTextReach(author: editor.work.author(), change: { editor.work.changeAuthor() }) }
+    }
+}
+
+/// Who sees what is typed, and in whose name it is saved.
+struct TypedTextReach: View {
+    /// The outer nil says that nobody was asked for it yet.
+    let author: String??
+    let change: () -> Void
+
+    var body: some View {
+        AnnotationLine(AnnotationScreenText.reach(author)) {
+            if author != nil { Button(L("Change…"), action: change) }
         }
     }
 }

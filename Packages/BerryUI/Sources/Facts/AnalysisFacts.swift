@@ -7,33 +7,139 @@ import Foundation
 extension TabFacts {
     // MARK: Insights
 
-    /// The words of a finding are the app's own and name tables, columns and
-    /// indexes, and no value.
+    /// The words of a finding are the app's own. They name tables, columns and
+    /// indexes, and have numbers and dates that the server keeps about them,
+    /// such as the last number of a key. Of the answers only their number is
+    /// given, without the text and without who wrote it.
     init(_ insights: ToolScreens.Insights?, _ reader: TabReader) {
-        var lines = ["The insights: what the app finds in the stored schema and in recent queries, without asking the database."]
-        guard let insights, !(insights.isLoading && insights.list.isEmpty) else {
+        var lines = ["The insights: what the app finds in the schema, in the statistics of the server and in recent queries."]
+        guard let insights, insights.coverage != nil || !insights.isLoading || !insights.isEmpty else {
             self.init(lines + ["Nothing is loaded yet."])
             return
         }
-        if insights.list.isEmpty { lines.append("Nothing was found.") }
-        let counts = [Insight.Severity.critical, .warning, .info].map { severity in
-            (severity.label, insights.list.count { $0.severity == severity })
+        if let coverage = insights.coverage {
+            lines += Self.words(for: coverage)
+            lines.append("Open findings: \(insights.findings.count). Answered by a person: \(insights.answered). Set aside by a person: \(insights.setAside).")
+            lines.append("What people wrote about them is not given here.")
+        } else {
+            lines.append("The schema was not checked.")
         }
-        lines.append("Findings: " + counts.map { "\($0.1) \($0.0)" }.joined(separator: ", ") + ".")
+        if !insights.isLoading, !insights.isHistoryUnread {
+            let counts = [Insight.Severity.critical, .warning, .info].map { severity in
+                "\(insights.list.count { $0.severity == severity }) \(severity.label)"
+            }
+            lines.append("Findings about recent queries: " + counts.joined(separator: ", ") + ".")
+        }
+        if insights.isHistoryUnread { lines.append("Recent queries were not looked at: the stored history could not be read.") }
+        if insights.queriesWithoutPlan > 0 {
+            lines.append("Recent queries that were not looked at, as no plan of them was read: \(insights.queriesWithoutPlan).")
+        }
         if let reason = insights.workloadSkipped { lines.append("Recent queries were not looked at: \(Self.words(reason)).") }
-        if let selected = insights.selected { lines.append("Selected: \(selected.title).") }
+        if let selected = insights.selected { lines.append("Selected: \(Self.title(selected)).") }
         let ordered = insights.ordered
-        self.init(lines, (ordered.near + ordered.others).map { insight in
-            Entry(.finding, [insight.targetName, insight.title].compactMap(\.self).joined(separator: " ")) {
-                var text = "Finding (\(insight.severity.label), \(insight.category.rawValue)): \(insight.title). \(insight.reason)"
-                if let table = insight.target { text += "\n  about the table \(Self.name(table.database, table.name))" }
-                if let example = insight.exampleSQL { text += "\n  one of those statements: \(reader.own(example, limit: 1_000))" }
-                // The app wrote it, of names alone.
-                if let fix = insight.suggestedSQL { text += "\n  suggested statement, not run: \(fix)" }
-                return text
+        self.init(lines, (ordered.near + ordered.others).map { item in
+            Entry(.finding, Self.name(of: item)) {
+                switch item {
+                case .finding(let finding): Self.words(for: finding)
+                case .query(let insight): Self.words(for: insight, reader)
+                }
             }
         })
         near = ordered.near.isEmpty ? nil : ordered.near.count
+    }
+
+    /// For the tool that reads a tab, which the assistant can use whenever it
+    /// wants to: what was found in a production database is only given with a
+    /// question that a person asks on the screen.
+    static let insightsOfProduction = TabFacts([
+        "The insights of a production database.",
+        "They are not given here. The user can ask about them with the Ask button on that screen.",
+    ])
+
+    /// What was looked at and what was not, in the words of the screen. A
+    /// number of findings says nothing without it.
+    private static func words(for coverage: FindingsReport.Coverage) -> [String] {
+        let schemaRead = time(coverage.schemaReadAt)
+        var lines = [
+            coverage.isOneReading
+                ? "The user had the database read once for this, at \(schemaRead). The result is not in the stored schema."
+                : "The checks go by the stored schema, which was read at \(schemaRead).",
+        ]
+        if coverage.needsStatistics {
+            lines.append(coverage.statisticsReadAt.map { "The statistics were read at \(time($0))." } ?? "No statistics were read.")
+        }
+        lines += FindingWords.coverage(coverage, in: .english)
+        if let failure = coverage.statisticsFailure {
+            let sentences = ["A later reading of the statistics failed at \(time(failure.at)).", FindingWords.why(failure, in: .english)]
+            lines.append(sentences.filter { !$0.isEmpty }.joined(separator: " "))
+        }
+        if !coverage.unchecked.isEmpty {
+            lines.append(FindingWords.unchecked(coverage, in: .english) + " These have to be told with the number of findings.")
+            lines += coverage.unchecked.map { unchecked in
+                "  \(FindingWords.name(unchecked.check, in: .english)): "
+                    + unchecked.gaps.map { FindingWords.notChecked($0, in: .english) }.joined(separator: " ")
+            }
+        }
+        if !coverage.notForEngine.isEmpty {
+            lines.append(FindingWords.notForEngine(coverage.notForEngine.count, in: .english))
+            lines += coverage.notForEngine.map { "  " + FindingWords.name($0, in: .english) }
+        }
+        return lines
+    }
+
+    /// Made for every entry, so without the sentence of the finding.
+    private static func name(of item: ToolScreens.Insights.Item) -> String {
+        switch item {
+        case .finding(let finding): [finding.table.name, finding.place.column, finding.check.rawValue].compactMap(\.self).joined(separator: " ")
+        case .query(let insight): [insight.targetName, insight.title].compactMap(\.self).joined(separator: " ")
+        }
+    }
+
+    private static func title(_ item: ToolScreens.Insights.Item) -> String {
+        switch item {
+        case .finding(let finding): FindingWords.title(finding, in: .english)
+        case .query(let insight): insight.title
+        }
+    }
+
+    private static func words(for finding: Finding) -> String {
+        """
+        Finding: \(FindingWords.title(finding, in: .english)).
+          about the table \(name(finding.table.database, finding.table.name))
+          evidence: \(words(for: finding.evidence))
+          what it means, and what to know before acting on it: \(FindingWords.explanation(finding, in: .english))
+          question for the people who know the database: \(FindingWords.question(finding.check, in: .english))
+        """
+    }
+
+    private static func words(for insight: Insight, _ reader: TabReader) -> String {
+        var text = "Finding (\(insight.severity.label), \(insight.category.rawValue)): \(insight.title). \(insight.reason)"
+        if let table = insight.target { text += "\n  about the table \(name(table.database, table.name))" }
+        if let example = insight.exampleSQL { text += "\n  one of those statements: \(reader.own(example, limit: 1_000))" }
+        return text
+    }
+
+    private static func words(for evidence: Evidence) -> String {
+        let count = switch evidence.count {
+        case .exact: "exact"
+        case .estimate: "estimated"
+        case .atLeast: "at least this much, since the count ended early"
+        case .notCounted: evidence.reason.map { FindingWords.reason($0, in: .english) } ?? "not read"
+        }
+        let source: String? = evidence.source.map { source in
+            switch source {
+            case .statistics: "statistics that the server keeps"
+            case .tableCount: "a count that the table keeps"
+            case .emptyStorage: "the size of the stored data, which is none"
+            case .query: "a query that counted the rows"
+            case .storedSize: "the space that the stored data takes"
+            case .catalog: "the catalog of the server"
+            case .counters(let since?): "counters that the server keeps since \(time(since))"
+            case .counters(nil): "counters of the server, which does not say for certain since when it counts"
+            case .names: "names and types alone, no values were compared"
+            }
+        }
+        return [count, source.map { "from \($0)" }, evidence.readAt.map { "read at \(time($0))" }].compactMap(\.self).joined(separator: ", ")
     }
 
     private static func words(_ reason: ProbeSkipReason) -> String {

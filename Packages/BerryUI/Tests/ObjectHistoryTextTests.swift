@@ -52,6 +52,9 @@ struct ObjectHistoryTextTests {
         #expect(change(from: reading(25, rows: 5_000), to: reading(0, rows: 15_000), on: .mysql) == half)
         #expect(change(from: reading(25, rows: 5_000), to: reading(0, rows: 25_000), on: .mysql)
             == "About 20,000 more rows since 3 Dec 2026")
+        // SQL Server names no error.
+        #expect(change(from: reading(25, rows: 1_000), to: reading(0, rows: 1_251), on: .sqlserver)
+            == "The number of rows is approximate, and it differs too little to show a change")
     }
 
     @Test func theSizeIsToldWheneverItIsKnown() {
@@ -82,10 +85,13 @@ struct ObjectHistoryTextTests {
         #expect(change(from: reading(25, rows: 0, size: 0), to: reading(0, rows: 0, size: 0)) == "No change in size since 3 Dec 2026")
     }
 
-    @Test func onlyTheSizeOfPostgresIsMeasured() {
+    /// As the size on the same page.
+    @Test func theSizeOfPostgresAndSQLServerIsMeasured() {
         let days = [reading(25, size: 100), reading(0, size: 200)]
         #expect(fact(.recorded(TableHistory(days: days)))?.mark == .measured)
         #expect(fact(.recorded(TableHistory(days: days)), on: .mysql)?.mark == .estimated)
+        let onSQLServer = fact(.recorded(TableHistory(days: days)), on: .sqlserver)
+        #expect(onSQLServer?.mark == .measured && onSQLServer?.note?.contains("about") == false)
         func mark(_ rows: Int64) -> EvidenceMark? {
             fact(.recorded(TableHistory(days: [reading(25, rows: 1_000, size: 100), reading(0, rows: rows, size: 200)])))?.mark
         }
@@ -119,7 +125,7 @@ struct ObjectHistoryTextTests {
         (.unsaved, "Not recorded for a connection that is not saved"),
         (.schemaNotRead, "This schema is not read. “Schemas to Index…” sets which are"),
         (.otherDatabase, "Recorded only for the database of the saved connection"),
-        (.notCovered(engine: "SQL Server"), "BerryDB does not record this on SQL Server"),
+        (.notCovered(engine: "DynamoDB"), "BerryDB does not record this on DynamoDB"),
         (.unreadable, "The recorded numbers could not be read"),
         (.recorded(TableHistory(days: [])), "No reading of this table yet. The change shows after readings on two days."),
         (
@@ -137,6 +143,9 @@ struct ObjectHistoryTextTests {
     @Test func numbersThatAreMissingAreNotZero() {
         let shown = fact(.recorded(TableHistory(days: [reading(25), reading(0, rows: 5)])))
         #expect(shown?.note == "The database gave no numbers to compare" && shown?.mark == .notChecked)
+        // A later one that has them says more than the first.
+        let later = fact(.recorded(TableHistory(days: [reading(40), reading(25, size: 8_192), reading(0, size: 8_192)])))
+        #expect(later?.note == "No change in size since 3 Dec 2026")
     }
 
     /// The rows and the size say then why they are missing. For SQLite it
@@ -159,8 +168,8 @@ struct ObjectHistoryTextTests {
         #expect(line(IndexUse(scans: 0, countsSince: first, watchedSince: third), of: index)
             == "0 scans on this server since the counters began on 1 Dec 2026; the index may be newer · "
             + "0 scans in every reading since 3 Dec 2026")
-        #expect(line(IndexUse(scans: 0, watchedSince: third), of: index) == "0 scans on this server in every reading since 3 Dec 2026")
-        #expect(line(IndexUse(scans: 0), of: index) == "0 scans on this server, which does not say since when it counts")
+        #expect(line(IndexUse(scans: 0, watchedSince: third), of: index) == "0 uses counted on this server in every reading since 3 Dec 2026")
+        #expect(line(IndexUse(scans: 0), of: index) == "0 uses counted on this server, which does not say since when it counts")
 
         let unused = history(IndexUse(scans: 0, countsSince: first))
         let note = try #require(ObjectText.useNote(for: [index], in: unused))
@@ -168,6 +177,16 @@ struct ObjectHistoryTextTests {
         #expect(note.contains("A crash resets the counters"))
         let onStandby = ObjectText.useNote(for: [index], in: history(IndexUse(scans: 0, countsSince: first, isOnStandby: true)))
         #expect(onStandby?.contains("queries on the primary, whose scans this standby does not count") == true)
+    }
+
+    /// The start of a server that can clear its counters is no time since when
+    /// it counts, and what it counts need not be scans.
+    @Test func aLooseStartIsNotNamed() {
+        let index = IndexInfo(name: "i", isUnique: false, columns: ["a"]), third = reading(25).readAt
+        func history(_ use: IndexUse) -> ObjectHistory { .recorded(TableHistory(days: [], indexes: ["i": use])) }
+        let watched = history(IndexUse(scans: 0, countsSince: reading(27).readAt, watchedSince: third, isStartLoose: true))
+        #expect(ObjectText.use(of: index, in: watched, locale: british) == "0 uses counted on this server in every reading since 3 Dec 2026")
+        #expect(ObjectText.useNote(for: [index], in: watched)?.contains("A restart and some other changes clear the counters") == true)
     }
 
     @Test func anIndexInUseOrWithoutCountersHasNoLine() {
@@ -178,9 +197,16 @@ struct ObjectHistoryTextTests {
         #expect(ObjectText.use(of: key, in: history(IndexUse(scans: 0))) == nil)
         #expect(ObjectText.useNote(for: [key], in: history(IndexUse(scans: 0))) == nil)
 
-        let uncounted = history(IndexUse(scans: 0, isCounted: false))
-        #expect(ObjectText.use(of: index, in: uncounted) == nil)
-        #expect(ObjectText.useNote(for: [index], in: uncounted) == "This server does not count scans: track_counts is off.")
+        #expect(ObjectText.use(of: index, in: history(IndexUse(scans: 0, isCounted: false))) == nil)
+        for setting in ["track_counts = off", "AUTO_CLOSE = ON"] {
+            let uncounted = ObjectHistory.recorded(TableHistory(
+                days: [], indexes: ["i": IndexUse(scans: 0, isCounted: false)], notCounted: .serverDoesNotCount(setting)
+            ))
+            #expect(ObjectText.useNote(for: [index], in: uncounted) == "This server keeps no count of how often an index is used: \(setting).")
+        }
+        // Stored by a version that kept no reason.
+        #expect(ObjectText.useNote(for: [index], in: history(IndexUse(scans: 0, isCounted: false)))
+            == "This server keeps no count of how often an index is used.")
     }
 
     // MARK: Workspace
@@ -194,12 +220,15 @@ struct ObjectHistoryTextTests {
                 id: UUID(), profileID: saved ? UUID() : nil, isProduction: production,
                 config: ConnectionConfig(driver: driver, name: "Shop", database: "shop"),
                 connection: RecordedConnection(matching: .contains, replies: []), capabilities: Capabilities(),
-                dialect: PostgresDialect(), driverDisplayName: driver == .sqlserver ? "SQL Server" : "PostgreSQL", tunnel: nil,
+                dialect: PostgresDialect(), driverDisplayName: driver == .sqlite ? "SQLite" : "PostgreSQL", tunnel: nil,
                 recordHistory: false
             )
             return await vm.history(of: table)
         }
-        #expect(await history(.sqlserver) == .notCovered(engine: "SQL Server"))
+        #expect(await history(.sqlite) == .notCovered(engine: "SQLite"))
+        #expect(await history(.sqlserver, production: true) == .production)
+        #expect(await history(.sqlserver, saved: false) == .unsaved)
+        #expect(await history(.dynamodb) == .notCovered(engine: "PostgreSQL"))
         #expect(await history(.postgres, production: true) == .production)
         #expect(await history(.postgres, saved: false) == .unsaved)
         // The connection was not opened from its profile.
@@ -286,7 +315,7 @@ struct ObjectHistoryTextTests {
             "about %@ more rows, %@ larger", "about %@ fewer rows, %@ smaller",
             "no change in size", "no change in the estimated size", "%@ since %@", "%@ from %@ to %@",
             "Recorded once, on %@", "BerryDB does not record this on %@", "0 scans in every reading since %@",
-            "0 scans on this server in every reading since %@",
+            "0 uses counted on this server in every reading since %@",
             "0 scans on this server since the counters were reset on %@; the index may be newer",
             "0 scans on this server since the counters began on %@; the index may be newer",
         ] {

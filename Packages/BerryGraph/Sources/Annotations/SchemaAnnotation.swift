@@ -2,12 +2,14 @@ import BerryDriverKit
 import BerryStore
 import Foundation
 
-/// One text that a person or a rule gave a table, a view or a column, such as
-/// its display name, and how far it can be relied on.
+/// One text that a person or a rule gave a table, a view or a part of one, such
+/// as the display name of a column or the answer to what was found about an
+/// index, and how far it can be relied on.
 public struct SchemaAnnotation: Sendable, Equatable {
     public struct Place: Sendable, Hashable {
         public let object: SchemaObjectKey
-        /// Nil for the table or view itself.
+        /// Nil for the table or view itself. An index and a constraint have
+        /// their own name here, and `object` the kind that says so.
         public let column: String?
 
         public init(object: SchemaObjectKey, column: String? = nil) {
@@ -26,6 +28,20 @@ public struct SchemaAnnotation: Sendable, Equatable {
         public let rawValue: String
         public init(rawValue: String) { self.rawValue = rawValue }
 
+        /// The answer of a person to what `check` found.
+        public static func finding(_ check: Finding.Check) -> Field { Field(rawValue: findingPrefix + check.rawValue) }
+
+        private static let findingPrefix = "finding_"
+
+        /// Whether it is such an answer, also to a check of a later version. It
+        /// has no place in a list of names and descriptions.
+        public var isFinding: Bool { rawValue.hasPrefix(Self.findingPrefix) }
+
+        /// The check that an answer is for.
+        package var check: Finding.Check? {
+            isFinding ? Finding.Check(rawValue: String(rawValue.dropFirst(Self.findingPrefix.count))) : nil
+        }
+
         /// The most Unicode code points a value can have.
         public var longest: Int { self == .displayName ? 200 : 10_000 }
     }
@@ -33,9 +49,15 @@ public struct SchemaAnnotation: Sendable, Equatable {
     public struct State: RawRepresentable, Sendable, Hashable {
         public static let suggested = State(rawValue: "suggested")
         public static let confirmed = State(rawValue: "confirmed")
+        /// A person says that what was found needs nothing done here. The value
+        /// is their reason.
+        public static let dismissed = State(rawValue: "dismissed")
 
         public let rawValue: String
         public init(rawValue: String) { self.rawValue = rawValue }
+
+        /// Whether it is one that nobody but a person gives.
+        var isOfAPerson: Bool { self == .confirmed || self == .dismissed }
     }
 
     public struct Source: RawRepresentable, Sendable, Hashable {
@@ -65,9 +87,12 @@ public struct SchemaAnnotation: Sendable, Equatable {
     /// it was written. It is about the connection and not about the text, so
     /// neither a file nor `==` has it.
     public var isFromElsewhere: Bool { origin.isElsewhere }
+    /// Where it was written, as the store has it. Nil when that is not known.
+    var writtenAt: String? { origin.place }
     private var origin = Origin()
 
     private struct Origin: Sendable, Equatable {
+        var place: String?
         var isElsewhere = false
         static func == (_: Origin, _: Origin) -> Bool { true }
     }
@@ -124,9 +149,10 @@ extension SchemaAnnotation {
         (more?.utf8.count ?? 0) + (seen.flatMap { JSONValue.text(of: $0.json) }?.utf8.count ?? 0)
     }
 
-    /// A mark of a query and a type can name the schema, so after it got
-    /// another name here they cannot be compared.
+    /// A mark of a query or of what was found, and a type, can name the schema,
+    /// so after it got another name here they cannot be compared.
     mutating func forgetSchema(_ schema: String?) {
+        seen?.evidence = nil
         seen?.query = nil
         seen?.queryVersion = nil
         if let schema, let type = seen?.type, AnnotationFacts.names(schema, in: type) { seen?.type = nil }
@@ -145,17 +171,18 @@ extension SchemaAnnotation {
     /// - Parameter place: where the connection leads now, as the store writes
     ///   it. Nil when that is not known.
     init(_ record: SchemaAnnotationRecord, now place: String? = nil) {
-        // A later version knows more facts and keeps them with the others.
-        let (seen, others) = AnnotationFacts.read(JSONValue.object(in: record.seenJSON, level: 4))
+        // A later version knows more facts and keeps them with the others. An
+        // earlier one kept with `more` what it did not know and this one does.
         var more = JSONValue.object(in: record.moreJSON)
-        if !others.isEmpty {
-            more[Self.seenKey] = .object((more[Self.seenKey]?.object ?? [:]).merging(others) { $1 })
-        }
+        let kept = more.removeValue(forKey: Self.seenKey)?.object ?? [:]
+        let (seen, others) = AnnotationFacts.read(kept.merging(JSONValue.object(in: record.seenJSON, level: 4)) { $1 })
+        if !others.isEmpty { more[Self.seenKey] = .object(others) }
         self.init(
             place: record.subject, field: Field(rawValue: record.field), value: record.value, state: State(rawValue: record.state),
             source: Source(rawValue: record.source), author: record.author, changedAt: record.changedAt, seen: seen,
             more: JSONValue.text(of: more)
         )
+        origin.place = record.place
         // One that does not say where it was written says nothing.
         origin.isElsewhere = record.place != nil && place != nil && record.place != place
     }
@@ -172,16 +199,62 @@ extension SchemaAnnotation {
 }
 
 extension SchemaAnnotation.Place {
+    // An index and a constraint stand with their table, since on MySQL and
+    // SQL Server two tables can have an index of one name. The kind of its
+    // own keeps them apart from a column of the same name.
+    static let indexKind = "index", constraintKind = "constraint"
+
+    static func index(_ name: String, of table: SchemaObjectKey) -> Self {
+        Self(object: SchemaObjectKey(database: table.database, name: table.name, kind: indexKind), column: name)
+    }
+
+    /// One without a name goes by its columns.
+    static func constraint(_ name: String?, columns: [String], of table: SchemaObjectKey) -> Self {
+        Self(
+            object: SchemaObjectKey(database: table.database, name: table.name, kind: constraintKind),
+            column: name ?? "(" + columns.joined(separator: ", ") + ")"
+        )
+    }
+
+    /// The place of a constraint without a name after its columns got new ones.
+    /// Nil for any other, and where none of them did. A column with a comma in
+    /// its name is not found.
+    func renamingColumns(_ newName: (String) -> String?) -> Self? {
+        guard object.kind == Self.constraintKind, let column, column.hasPrefix("("), column.hasSuffix(")") else { return nil }
+        let columns = column.dropFirst().dropLast().components(separatedBy: ", ")
+        guard columns.contains(where: { newName($0) != nil }) else { return nil }
+        return .constraint(nil, columns: columns.map { newName($0) ?? $0 }, of: owner)
+    }
+
+    /// Whether it is an index or a constraint.
+    var isPart: Bool { object.kind == Self.indexKind || object.kind == Self.constraintKind }
+
+    /// The table that an index or a constraint belongs to, or the object
+    /// itself. An index of a materialized view gives a table here too: the
+    /// place does not say what it is of.
+    public var owner: SchemaObjectKey { isPart ? object.of(kind: SchemaObjectKind.table.rawValue) : object }
+
+    /// The same column, index or constraint of another table.
+    func moved(to table: SchemaObjectKey) -> Self { Self(object: isPart ? table.of(kind: object.kind) : table, column: column) }
+
     /// False for something that only a later version can look up. Nobody can
     /// say here that it is gone, so its entries are kept and not offered to be
     /// moved or deleted.
-    package var isOfKnownKind: Bool { [SchemaObjectKind.table, .view].contains { $0.rawValue == object.kind } }
+    package var isOfKnownKind: Bool { isPart || [SchemaObjectKind.table, .view].contains { $0.rawValue == object.kind } }
 
     var parts: [NamePart] { object.parts + [.column(column)] }
 }
 
 extension SchemaObjectKey {
     var parts: [NamePart] { [.object(database), .object(name), .word(kind)] }
+
+    func of(kind: String) -> SchemaObjectKey { SchemaObjectKey(database: database, name: name, kind: kind) }
+
+    /// Itself, and what the entries of its indexes and constraints have in its
+    /// place.
+    var withParts: [SchemaObjectKey] {
+        [self, of(kind: SchemaAnnotation.Place.indexKind), of(kind: SchemaAnnotation.Place.constraintKind)]
+    }
 }
 
 extension SchemaAnnotationRecord {
