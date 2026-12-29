@@ -500,6 +500,9 @@ struct FindingAnswerTests {
     fileprivate final class Typed {
         var text = ""
         var isSaving = false
+        var timesAskedFor = 0
+        /// Without one the field always takes the keyboard.
+        @ObservationIgnored var keyboard: TypedTextField.Keyboard?
         @ObservationIgnored var keys: [String] = []
     }
 
@@ -508,9 +511,30 @@ struct FindingAnswerTests {
         var body: some View {
             TypedTextField(
                 title: "Name", label: "Name", text: $typed.text, font: .callout, isDisabled: typed.isSaving, isSaving: typed.isSaving,
-                failure: nil, onSave: { typed.keys.append("save") }, onCancel: { typed.keys.append("cancel") },
+                keyboard: typed.keyboard.map { last in Binding(get: { typed.keyboard ?? last }, set: { typed.keyboard = $0 }) },
+                timesAskedFor: typed.timesAskedFor, failure: nil, onSave: { typed.keys.append("save") }, onCancel: { typed.keys.append("cancel") },
                 onTab: { typed.keys.append("next") }
             )
+        }
+    }
+
+    /// A line that a list uses again can hear of a request late, when the
+    /// person types elsewhere already.
+    @Test func aRequestThatWasServedGivesNoKeyboard() async throws {
+        let typed = Typed()
+        typed.keyboard = .elsewhere
+        let window = WorkspacePanes.openWindow(TypedView(typed: typed), size: CGSize(width: 400, height: 200))
+        defer { window.close() }
+        for (keyboard, isGiven) in [(TypedTextField.Keyboard.elsewhere, false), (.askedFor, true)] {
+            window.makeFirstResponder(nil)
+            for _ in 0..<20 { try await Task.sleep(for: .milliseconds(20)) }
+            typed.keyboard = keyboard
+            typed.timesAskedFor += 1
+            for _ in 0..<20 {
+                window.contentView?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect((window.firstResponder is NSTextView) == isGiven && typed.keyboard == (isGiven ? .here : .elsewhere))
         }
     }
 

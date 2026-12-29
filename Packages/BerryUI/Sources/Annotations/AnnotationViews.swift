@@ -276,10 +276,12 @@ struct TypedTextField: View {
                 .background(KeyboardGiver(hand: hand, keyboard: keyboard))
                 // Out of sight in a list it is in no window, and is given the
                 // keyboard when it comes into one.
-                .onChange(of: timesAskedFor) { Task { hand.giver?.give() } }
+                // A list uses a line again that it made before, which then
+                // sees a request that another one has served.
+                .onChange(of: timesAskedFor) { Task { hand.giver?.giveIfWanted() } }
                 // A field that is disabled loses the keyboard, and stays when
                 // the save failed. It can be enabled a moment after this.
-                .onChange(of: isSaving) { _, isSaving in if !isSaving, !isDisabled { Task { hand.giver?.giveBack() } } }
+                .onChange(of: isSaving) { _, isSaving in if !isSaving, !isDisabled { Task { hand.giver?.giveIfWanted() } } }
             if let failure { ProblemLabel(failure) }
             HStack(spacing: BerryTheme.Space.sm) {
                 Button(saveTitle, action: onSave).disabled(!canSave)
@@ -350,18 +352,14 @@ private struct KeyboardGiver: NSViewRepresentable {
             guard window != nil else { return }
             // The field is on its way into the window too, and takes no
             // keyboard before it is there.
-            DispatchQueue.main.async { [weak self] in self?.giveBack() }
+            DispatchQueue.main.async { [weak self] in self?.giveIfWanted() }
         }
 
-        /// Unless the person has gone elsewhere since.
-        func giveBack() {
+        /// Gives the field the keyboard, unless the person has gone elsewhere.
+        func giveIfWanted() {
             let last = keyboard?.wrappedValue
             // The window that has the keyboard can be another one.
             if last == .elsewhere || (last == .here && window?.isTyping(inList: false) == true) { return }
-            give()
-        }
-
-        func give() {
             guard let window, let field else { return }
             if !hasKeyboard, window.makeFirstResponder(field), let editor = field.currentEditor() {
                 // All of it is selected now, and the next letter would replace
