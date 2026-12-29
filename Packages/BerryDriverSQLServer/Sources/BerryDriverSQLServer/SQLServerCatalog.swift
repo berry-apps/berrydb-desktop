@@ -242,10 +242,8 @@ struct SQLServerCatalogReader: Sendable {
 
     func everything(withOthers: Bool) async throws -> SQLServerCatalog {
         var catalog = try await table()
-        // The ids of the server's own schemas and of the fixed roles' ones,
-        // from sys.schemas of SQL Server 2022.
         catalog.schemas = try await queryAll(
-            "SELECT name FROM sys.schemas WHERE schema_id BETWEEN 5 AND 16383 ORDER BY name"
+            "SELECT name FROM sys.schemas WHERE \(SQLServerIntrospector.isMadeSchema) ORDER BY name"
         ).compactMap { $0.text(0) }
         catalog.types = try await types()
         catalog.sequences = try await sequences()

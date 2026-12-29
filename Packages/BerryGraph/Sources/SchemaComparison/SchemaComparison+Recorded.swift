@@ -166,7 +166,7 @@ extension SchemaSnapshot.Object {
 
 /// PostgreSQL leaves out the schema of a type, a function or a sequence that
 /// the search path of the account finds: `status` for `app.status`.
-private enum SearchPath {
+enum SearchPath {
     /// Whether two texts differ in nothing but schemas that one of them leaves
     /// out. Two schemas that are both written are a difference.
     static func isSame(_ one: String, _ other: String) -> Bool {

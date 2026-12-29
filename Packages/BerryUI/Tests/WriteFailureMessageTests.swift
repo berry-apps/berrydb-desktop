@@ -88,6 +88,39 @@ struct WriteFailureMessageTests {
         #expect(second.last?.contains(language == "vi" ? "đã được hoàn lại" : "were rolled back") == true)
     }
 
+    /// The statements before it stay, so nothing may say otherwise.
+    @Test(arguments: ["en", "vi"])
+    func aTableThatChangedDuringARunIsNoReasonToSayThatNothingWasApplied(language: String) throws {
+        let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        let changed = TableChangedError(table: TableRef(name: "orders"))
+        let error = PartialApplyError(
+            applied: ["ALTER TABLE a"], failedStatement: "ALTER TABLE orders", notRun: [], total: 2,
+            failedAt: StatementFailure(index: 1, line: nil, error: changed), failedMayBeApplied: false
+        )
+        for message in [writeFailureMessage(error, bundle: bundle), reviewFailureMessage(error, bundle: bundle)] {
+            #expect(message.contains("“orders”") && message.contains(language == "vi" ? "1 trên 2" : "1 of 2"))
+            #expect(message.contains(language == "vi" ? "câu lệnh này chưa chạy" : "this statement was not run"))
+            #expect(!message.contains(language == "vi" ? "chưa có gì được áp dụng" : "nothing was applied"))
+        }
+        // Before the first statement it is true.
+        #expect(reviewFailureMessage(changed, bundle: bundle).contains(language == "vi" ? "chưa có gì được áp dụng" : "nothing was applied"))
+        #expect(reviewFailureMessage(changed, isDesigner: true, bundle: bundle) == writeFailureMessage(changed, bundle: bundle))
+    }
+
+    @Test func aReviewNamesTheStatementWhereItShowedSeveral() {
+        func undone(_ total: Int, mayBeApplied: Bool = false) -> UndoneApplyError {
+            UndoneApplyError(
+                failedStatement: "FAILED STATEMENT", failedAt: StatementFailure(index: total - 1, line: nil, error: refused), total: total,
+                failedMayBeApplied: mayBeApplied
+            )
+        }
+        #expect(reviewFailureMessage(undone(1)) == writeFailureMessage(refused))
+        #expect(reviewFailureMessage(undone(2)) == writeFailureMessage(undone(2)))
+        #expect(reviewFailureMessage(undone(2), isDesigner: true) == writeFailureMessage(refused))
+        #expect(reviewFailureMessage(undone(1, mayBeApplied: true)).contains("FAILED STATEMENT"))
+    }
+
     /// What was dropped to be made again is not always a key.
     @Test func saysWhereALostIndexComesBackFrom() throws {
         var error = partial(applied: ["DROP INDEX CONCURRENTLY i"], total: 2)

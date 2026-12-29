@@ -104,6 +104,8 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
         return text("The server computes column \"\(name)\", so its type, NULL rule and default can't be changed here.")
     case .columnUnreadable:
         return text("The server did not give the whole definition of column \"\(name)\", so a change could lose a part of it.")
+    case .columnHas(let attribute) where edit.sqlMode != nil:
+        return text("Column \"\(name)\" can't be changed here without changing more than its definition: \(attribute). Take the mode out of the session in the editor, then open the table again.")
     case .columnHas(let attribute):
         return text("Column \"\(name)\" can't be changed here without changing more than its definition: \(attribute).")
     case .checkNamesColumn:
@@ -158,6 +160,9 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
         return text("The server did not give the text of the check \"\(name)\", so it can't be changed or removed here.")
     case .checkOfColumn:
         return text("The check of column \"\(name)\" is a part of the column and can't be changed here.")
+    case .checkHas(let properties) where edit.sqlMode != nil:
+        let list = properties.joined(separator: ", ")
+        return text("The check \"\(name)\" can't be made again here as it is: \(list). It can be removed. To change it, take the mode out of the session in the editor, then open the table again.")
     case .checkHas(let properties):
         let list = properties.joined(separator: ", ")
         return text("The check \"\(name)\" can't be made again here as it is: \(list). It can be removed.")

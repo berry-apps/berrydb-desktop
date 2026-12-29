@@ -18,20 +18,20 @@ public struct DiagramSearch: Sendable {
 
     private struct Name: Sendable {
         let match: Match
-        let text: String
+        let text: SearchText
         /// With what it belongs to, for a search with a dot.
-        let path: String
+        let path: SearchText
     }
 
     private let names: [Name]
 
     public init(_ tables: [DiagramTable]) {
         names = tables.flatMap { table in
-            let name = Self.folded(table.ref.name)
-            let path = table.ref.database.map { Self.folded($0) + "." + name } ?? name
+            let name = SearchText(table.ref.name)
+            let path = table.ref.database.map { SearchText(name, of: SearchText($0)) } ?? name
             return [Name(match: Match(table: table.id), text: name, path: path)] + table.columns.map { column in
-                let text = Self.folded(column.name)
-                return Name(match: Match(table: table.id, column: column.name), text: text, path: name + "." + text)
+                let text = SearchText(column.name)
+                return Name(match: Match(table: table.id, column: column.name), text: text, path: SearchText(text, of: name))
             }
         }
     }
@@ -41,27 +41,24 @@ public struct DiagramSearch: Sendable {
         self.init(tables.map { DiagramTable(id: DiagramNodeID($0), ref: $0, state: .loaded) })
     }
 
-    /// Names that are what was typed come first, then those that start with
-    /// it, and tables before columns. Within these the order is that of the
-    /// tables.
+    /// Names with the letters that were typed come first, before those that
+    /// have them with other accents. Within both, names that are what was typed
+    /// come first, then those that start with it, and tables before columns.
+    /// The order is else that of the tables.
     /// - Throws: `CancellationError` when nobody waits for the answer.
     public func matches(for typed: String, limit: Int = .max) throws -> (found: [Match], total: Int) {
-        let text = Self.folded(typed.trimmingCharacters(in: .whitespaces))
-        guard !text.isEmpty else { return ([], 0) }
-        let hasPath = text.contains(".")
-        var ranked = [[Match]](repeating: [], count: 6)
+        let text = SearchText(typed.trimmingCharacters(in: .whitespaces))
+        guard !text.folded.isEmpty else { return ([], 0) }
+        let hasPath = text.folded.contains(".")
+        var ranked = [[Match]](repeating: [], count: 12)
         for (index, name) in names.enumerated() {
             if index.isMultiple(of: 1024) { try Task.checkCancellation() }
             let searched = hasPath ? name.path : name.text
-            guard searched.contains(text) else { continue }
-            let closeness = searched == text ? 0 : searched.hasPrefix(text) ? 1 : 2
-            ranked[closeness * 2 + (name.match.column == nil ? 0 : 1)].append(name.match)
+            guard let likeness = searched.likeness(to: text) else { continue }
+            let closeness = searched.folded == text.folded ? 0 : searched.folded.hasPrefix(text.folded) ? 1 : 2
+            ranked[likeness.rawValue * 6 + closeness * 2 + (name.match.column == nil ? 0 : 1)].append(name.match)
         }
         let all = ranked.joined()
         return (Array(all.prefix(limit)), all.count)
-    }
-
-    private static func folded(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
     }
 }

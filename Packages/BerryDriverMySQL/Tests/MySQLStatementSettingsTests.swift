@@ -21,6 +21,15 @@ struct MySQLStatementSettingsTests {
         #expect(MySQLVersion(nil).perStatementForm == .none)
     }
 
+    @Test(arguments: [
+        ("8.0.46", "8.0"), ("8.4.11-log", "8.4"), ("8.0.mysql_aurora.3.05.2", "8.0"), ("11.8.2-MariaDB-ubu2404", "11.8"),
+        ("5.5.5-10.11.6-MariaDB-1:10.11.6+maria~ubu2204", "10.11"), ("5.5.5-log", "5.5"),
+        ("8.0.11-TiDB-v7.5.1", nil), ("8.0.30-Vitess", nil), ("unknown", nil), (nil, nil),
+    ] as [(String?, String?)])
+    func aReleaseIsTheFirstTwoNumbers(version: String?, release: String?) {
+        #expect(MySQLVersion.release(version) == release)
+    }
+
     @Test func aRequestForAPlanIsKnownByItsFirstWord() {
         for sql in [
             "EXPLAIN SELECT ?", " explain analyze select ?", "-- plan\nEXPLAIN SELECT ?", "/* a */ # b\n DESC SELECT ?",
@@ -90,6 +99,19 @@ struct MySQLStatementSettingsTests {
         #expect(MySQLDriverConnection.statement(
             "SET SESSION sql_mode = ''", form: .setStatement, timeout: .seconds(15), groupConcatMaxLength: nil
         ) == "SET SESSION sql_mode = ''")
+    }
+
+    /// In no mode, so that none hides a part of the definition.
+    @Test func aDefinitionIsReadInNoModeWhereTheServerCanSetOne() {
+        func sent(_ form: MySQLDriverConnection.PerStatementForm, _ timeout: Duration?) -> String {
+            MySQLDriverConnection.statement(
+                "SHOW CREATE TABLE `a`", form: form, timeout: timeout, groupConcatMaxLength: nil, withoutMode: true
+            )
+        }
+        #expect(sent(.setStatement, nil) == "SET STATEMENT sql_mode=0 FOR SHOW CREATE TABLE `a`")
+        #expect(sent(.setStatement, .seconds(15)) == "SET STATEMENT max_statement_time=15, sql_mode=0 FOR SHOW CREATE TABLE `a`")
+        #expect(sent(.optimizerHints, .seconds(15)) == "SHOW CREATE TABLE `a`")
+        #expect(sent(.none, .seconds(15)) == "SHOW CREATE TABLE `a`")
     }
 
     @Test func anOlderServerGetsTheStatementAsItIs() {

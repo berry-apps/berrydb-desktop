@@ -251,12 +251,16 @@ struct WorkspaceGraphTests {
         try storeLogs(
             in: ["Sales"], indexes: [.init(name: "Logs_idx", unique: false, columns: ["msg"])], of: profile.id, to: store
         )
-        try store.replaceSchemaStats(profileID: profile.id, rows: [
-            SchemaStatsRecord(
-                profileID: profile.id, database: "Sales", name: "logs", rows: 1,
-                indexStats: #"{"Logs_idx":{"idxScan":0}}"#, updatedAt: Date()
-            ),
-        ])
+        try store.save(profile)
+        // Without a scan for 30 days.
+        for time in [Date() - 30 * 86_400, Date()] {
+            try store.replaceSchemaStats(profileID: profile.id, place: profile.placeFingerprint(database: profile.database), rows: [
+                SchemaStatsRecord(
+                    profileID: profile.id, database: "Sales", name: "logs", rows: 1,
+                    indexStats: #"{"Logs_idx":{"countsSince":1700000000,"idxScan":0,"oid":7}}"#, updatedAt: time
+                ),
+            ], countedAt: time)
+        }
 
         let unused = await vm.analyzeInsights().insights.first { $0.id == "index.unused.Sales.Logs_idx" }
         #expect(unused?.suggestedSQL == #"DROP INDEX "Sales"."Logs_idx";"#)
@@ -1068,6 +1072,10 @@ struct WorkspaceGraphTests {
         #expect(first.embeddingDrains === second.embeddingDrains)
         #expect(first.passGate !== elsewhere.passGate)
         #expect(first.embeddingDrains !== elsewhere.embeddingDrains)
+
+        // What one of them changes is shown in the other.
+        first.noteAnnotationsChanged()
+        #expect([first, second, elsewhere].map(\.annotationsRevision) == [1, 1, 0])
     }
 
     /// The full graph is cached only while a view that shows it is open, and

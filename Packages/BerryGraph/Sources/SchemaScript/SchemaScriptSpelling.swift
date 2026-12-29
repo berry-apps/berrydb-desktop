@@ -89,14 +89,14 @@ struct SchemaScriptSpelling: Sendable {
     }
 
     /// The column with everything in its type that a new one states there,
-    /// but for NULL and the default.
+    /// but for NULL and the default. What is kept back of it is left out.
     func design(of column: SchemaDefinition.Column, in table: String, _ facts: TableRules.Column?) -> ColumnDesign {
         var type = text(column.type)
         var isNullable = column.nullable
-        var value = column.defaultValue.map { written(default: $0) ?? $0 }
+        var value = column.givenDefault.map { written(default: $0) ?? $0 }
         if let serial = sequence(of: column, in: table)?.serial { (type, value) = (serial, nil) }
         if let collation = facts?.collation, engine != .sqlite || facts?.expression == nil { type += " COLLATE \(text(collation))" }
-        if let expression = facts?.expression.map(text) {
+        if let expression = facts?.expression.map(text), !TableRules.isKeptBack(facts?.expression) {
             let isStored = facts?.generation == .stored
             value = nil
             switch engine {
@@ -111,7 +111,7 @@ struct SchemaScriptSpelling: Sendable {
         if engine.hasColumnComments {
             if let update = facts?.onUpdate { type += " ON UPDATE \(update)" }
             if facts?.isInvisible == true { type += " INVISIBLE" }
-            if let comment = facts?.comment { type += " COMMENT \(dialect.plainQuotedString(comment))" }
+            if let comment = facts?.givenComment { type += " COMMENT \(dialect.plainQuotedString(comment))" }
         }
         return ColumnDesign(name: column.name, type: type, isNullable: isNullable, defaultValue: value)
     }
@@ -148,9 +148,13 @@ struct SchemaScriptSpelling: Sendable {
         return kind == nil && definition == plain ? nil : IndexWording(kind: kind, definition: definition)
     }
 
-    /// The properties of an index that CREATE INDEX takes.
-    private static func written(_ properties: [String]?) -> [String] {
-        (properties ?? []).filter { $0 == "NULLS NOT DISTINCT" || $0.hasPrefix("WITH (") || $0.hasPrefix("TABLESPACE ") || $0.contains(" = ") }
+    /// The properties of an index that CREATE INDEX takes, and those that are
+    /// kept back: they can have been any of these.
+    static func written(_ properties: [String]?) -> [String] {
+        (properties ?? []).filter { property in
+            property == "NULLS NOT DISTINCT" || property.hasPrefix("WITH (") || property.hasPrefix("TABLESPACE ") || property.contains(" = ")
+                || property == TableRules.keptBack
+        }
     }
 
     /// What `wording` says, in the words `IndexDesign.extras` has for it.
@@ -219,8 +223,13 @@ struct SchemaScriptSpelling: Sendable {
 
     // MARK: - Whole tables
 
+    /// Without the parts whose text is kept back. A table that has one is not
+    /// made for the target, only on the way back, which says so.
     func table(_ object: SchemaSnapshot.Object) -> TableDesign {
-        let rules = object.rules ?? TableRules()
+        var rules = object.rules ?? TableRules()
+        rules.constraints.removeAll { TableRules.isKeptBack($0.definition) }
+        rules.indexes.removeAll(where: \.isKeptBack)
+        rules.options?.removeAll { TableRules.isKeptBack($0) }
         let name = object.key.name
         let facts = Dictionary(rules.columns.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         var design = TableDesign(name: name, database: schema(object.key.database))
@@ -337,8 +346,11 @@ struct SchemaScriptSpelling: Sendable {
         design.checks = checks
         for column in rules.columns where !design.columns.contains(where: { $0.name == column.name }) {
             guard let expression = column.expression, let declared = column.declared else { continue }
+            // A plain one where the expression is kept back, as `design(of:)`
+            // has it: an index or a constraint can name the column.
             let kind = column.generation == .stored ? "STORED" : "VIRTUAL"
-            design.columns.append(ColumnDesign(name: column.name, type: "\(declared) GENERATED ALWAYS AS \(expression) \(kind)"))
+            let generated = TableRules.isKeptBack(expression) ? "" : " GENERATED ALWAYS AS \(expression) \(kind)"
+            design.columns.append(ColumnDesign(name: column.name, type: declared + generated))
         }
     }
 }

@@ -46,11 +46,12 @@ struct ViewStatement {
 }
 
 extension SchemaSnapshot.Object {
-    /// For the question whether it changed.
+    /// For the question whether it changed, so also without the release that
+    /// wrote the query.
     var withoutViewHead: Self {
-        guard let statement = ViewStatement(rules?.viewText) else { return self }
-        var known = rules
-        known?.viewText = statement.text(head: "")
+        guard var known = rules, known.viewText != nil else { return self }
+        known.viewRelease = nil
+        if let statement = ViewStatement(known.viewText) { known.viewText = statement.text(head: "") }
         var object = Self(key: key, definition: definition, rules: known, unread: unread)
         object.unrecorded = unrecorded
         object.listed = listed

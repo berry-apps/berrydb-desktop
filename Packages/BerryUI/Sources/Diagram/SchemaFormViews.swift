@@ -49,17 +49,6 @@ private struct SchemaFormFrame<Fields: View>: View {
     }
 }
 
-private struct SchemaFormProblem: View {
-    let text: String
-
-    var body: some View {
-        Label(text, systemImage: "exclamationmark.triangle")
-            .font(.caption)
-            .foregroundStyle(.orange)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
 private struct SchemaTableFormView: View {
     @Bindable var form: SchemaTableForm
 
@@ -78,7 +67,7 @@ private struct SchemaTableFormView: View {
                 Text(L("The table starts with a primary key column “id”. Columns are added on its card or in Edit Table."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if !form.design.name.isEmpty, let problem = form.problem { SchemaFormProblem(text: problem) }
+            if !form.design.name.isEmpty, let problem = form.problem { ProblemLabel(problem) }
         }
     }
 }
@@ -111,7 +100,7 @@ private struct SchemaColumnFormView: View {
                 .font(.system(.body, design: .monospaced))
             Toggle(L("Allow NULL"), isOn: $form.column.isNullable)
             Toggle(L("Primary key"), isOn: $form.column.isPrimaryKey)
-            if !form.column.name.isEmpty, let problem = form.problem { SchemaFormProblem(text: problem) }
+            if !form.column.name.isEmpty, let problem = form.problem { ProblemLabel(problem) }
         }
     }
 }
@@ -141,10 +130,10 @@ private struct SchemaKeyFormView: View {
             if form.isReading {
                 ProgressView().controlSize(.small).accessibilityLabel(L("Reading columns…"))
             } else if form.parent == nil, form.target != nil {
-                SchemaFormProblem(text: L("The columns of this table could not be read, so nothing about the key was checked."))
+                ProblemLabel(L("The columns of this table could not be read, so nothing about the key was checked."))
             }
             // An empty field says by itself that it is to be filled in.
-            ForEach(form.problems.filter { $0 != .incomplete }, id: \.self) { SchemaFormProblem(text: foreignKeyProblemText($0)) }
+            ForEach(form.problems.filter { $0 != .incomplete }, id: \.self) { ProblemLabel(foreignKeyProblemText($0)) }
         }
         .task(id: form.target) { await form.loadParent() }
     }

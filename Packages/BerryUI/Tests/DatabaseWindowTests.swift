@@ -9,6 +9,7 @@ import BerryLicense
 import BerryStore
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
 
 @testable import BerryCore
@@ -221,6 +222,105 @@ struct DatabaseWindowTests {
             try await fixture.own.refreshObjects()
             #expect(fixture.own.shownDatabaseName == "archive")
             #expect(try await fixture.own.databasesOfServer().map(\.name) == ["archive", "maintenance", "shop"])
+        }
+    }
+
+    @Test("After a USE the names of the database that the connection opened are still to be had")
+    func namesAfterUse() async throws {
+        try await with { fixture in
+            let window = fixture.own
+            let object = SchemaObjectKey(database: "public", name: "orders", kind: "table")
+            func edit(_ value: String, over former: String? = nil) -> SchemaAnnotations.Edit {
+                SchemaAnnotations.Edit(place: SchemaAnnotation.Place(object: object), field: .displayName, value: value, former: former)
+            }
+            func values(in database: String? = nil) async throws -> [String] {
+                try #require(try await window.annotations(in: database)).all().map(\.value)
+            }
+            let first = edit("Sales")
+            _ = try await window.changeAnnotations { try $0.confirm([first], by: nil, seen: [:], at: Date()) }
+            #expect(try await values() == ["Sales"])
+
+            let connection = try #require(window.session?.connection as? SwitchingConnection)
+            await connection.use("archive")
+            try await window.refreshObjects()
+            #expect(window.session?.openedIn.name == "shop" && window.shownDatabaseName == "archive")
+            #expect(try await values().isEmpty)
+            #expect(try await values(in: "shop") == ["Sales"])
+
+            let here = edit("Old sales"), there = edit("Purchases", over: "Sales")
+            _ = try await window.changeAnnotations { try $0.confirm([here], by: nil, seen: [:], at: Date()) }
+            _ = try await window.changeAnnotations(in: "shop") { try $0.confirm([there], by: nil, seen: [:], at: Date()) }
+            #expect(try await values() == ["Old sales"])
+            #expect(try await values(in: "archive") == ["Old sales"])
+            #expect(try await values(in: "shop") == ["Purchases"])
+        }
+    }
+
+    @Test("After a USE the lists show the names of the database that the connection is in")
+    func listedNamesAfterUse() async throws {
+        try await with { fixture in
+            let window = fixture.own
+            @MainActor func shown() async throws -> [String] {
+                await window.givenNamesReading?.value
+                return window.objects.compactMap { window.nameSearch.givenName(of: $0) }
+            }
+            let listed = try #require(window.objects.first { $0.kind.isRelational })
+            let place = SchemaAnnotation.Place(object: SchemaObjectKey(listed))
+            let edit = SchemaAnnotations.Edit(place: place, field: .displayName, value: "Sales", former: nil)
+            _ = try await window.changeAnnotations { try $0.confirm([edit], by: nil, seen: [:], at: Date()) }
+            #expect(try await shown() == ["Sales"])
+
+            let connection = try #require(window.session?.connection as? SwitchingConnection)
+            for (database, names) in [("archive", []), ("shop", ["Sales"])] as [(String, [String])] {
+                await connection.use(database)
+                try await window.refreshObjects()
+                #expect(try await shown() == names)
+            }
+        }
+    }
+
+    /// The stub with transactions, which a connection beside the session needs.
+    private struct SideReadingDriver: DatabaseDriver {
+        static let id = DriverID.sqlserver
+        static let displayName = "Stub"
+        static let capabilities = Capabilities(transactions: true, multipleDatabases: true)
+        static let dialect: any SQLDialect = StubDatabaseDriver.dialect
+
+        func connect(_ config: ConnectionConfig) async throws -> any DriverConnection { try await StubDatabaseDriver().connect(config) }
+    }
+
+    private final class Count: Sendable {
+        private let value = Mutex(0)
+        var current: Int { value.withLock { $0 } }
+        func add() { value.withLock { $0 += 1 } }
+    }
+
+    @Test("A server in production is not asked how it compares names, only to show them", arguments: [true, false])
+    func collationInProduction(isProduction: Bool) async throws {
+        try await with({
+            $0.driverID = "sqlserver"
+            if isProduction { $0.environment = .production }
+        }) { fixture in
+            let window = fixture.own, opened = Count()
+            window.disconnect()
+            window.connectionManager = ConnectionManager(driverType: { _ in SideReadingDriver.self })
+            window.objectConnections = ObjectConnections(reads: MetadataConnections(driverType: { _ in
+                opened.add()
+                return SideReadingDriver.self
+            }))
+            await window.connect(profile: fixture.profile)
+            await window.givenNamesReading?.value
+            #expect(window.session?.isProduction == isProduction && opened.current == 0)
+
+            // In another case, so the collation decides.
+            let listed = try #require(window.objects.first)
+            let table = SchemaObjectKey(database: listed.database, name: listed.name.uppercased(), kind: "table")
+            let edit = SchemaAnnotations.Edit(place: SchemaAnnotation.Place(object: table), field: .displayName, value: "Sales", former: nil)
+            let names = SchemaAnnotations(store: fixture.store, profileID: fixture.profile.id, catalog: "shop", engine: .sqlserver)
+            #expect(try names.confirm([edit], by: nil, seen: [:], at: Date()).isEmpty)
+            window.readGivenNames(again: true)
+            await window.givenNamesReading?.value
+            #expect((opened.current > 0) == !isProduction)
         }
     }
 

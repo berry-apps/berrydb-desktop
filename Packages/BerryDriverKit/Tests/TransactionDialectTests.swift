@@ -13,6 +13,7 @@ struct TransactionDialectTests {
         #expect(transactions.support == .sql)
         #expect(transactions.ddl == .transactional)
         #expect(transactions.begin == "BEGIN")
+        #expect(transactions.beginWriting == "BEGIN IMMEDIATE")
         #expect(transactions.commit == "COMMIT")
         #expect(transactions.rollback == "ROLLBACK")
         #expect(transactions.savepoint("s") == "SAVEPOINT s")
@@ -28,11 +29,11 @@ struct TransactionDialectTests {
     @Test func libSQLStatementsStartWithWordsTheDriverTracks() {
         let transactions = SQLiteDialect().transactions
         let statements: [String?] = [
-            transactions.begin, transactions.commit, transactions.rollback, transactions.savepoint("s"),
-            transactions.rollbackToSavepoint("s"), transactions.releaseSavepoint("s"),
+            transactions.begin, transactions.beginWriting, transactions.commit, transactions.rollback,
+            transactions.savepoint("s"), transactions.rollbackToSavepoint("s"), transactions.releaseSavepoint("s"),
         ]
         let firstWords: [Substring?] = statements.map { $0?.split(separator: " ").first }
-        #expect(firstWords == ["BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "ROLLBACK", "RELEASE"])
+        #expect(firstWords == ["BEGIN", "BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "ROLLBACK", "RELEASE"])
     }
 
     /// An engine without transactions has no statement to send at all, so a
@@ -42,6 +43,7 @@ struct TransactionDialectTests {
         #expect(transactions.support == .none)
         #expect(transactions.ddl == .notApplicable)
         #expect(transactions.begin == nil)
+        #expect(transactions.beginWriting == nil)
         #expect(transactions.commit == nil)
         #expect(transactions.rollback == nil)
         #expect(transactions.savepoint("s") == nil)

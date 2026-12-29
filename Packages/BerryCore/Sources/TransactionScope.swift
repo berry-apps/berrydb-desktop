@@ -92,8 +92,11 @@ public enum TransactionScope {
         /// Opens no transaction and refuses to run in one that is open, for
         /// statements that have to be saved one by one.
         var standsAlone = false
-        /// Opens the transaction in place of the dialect's own statement.
-        var begin: String?
+        /// The work is going to write, so its transaction takes the lock for
+        /// writing as it begins (`TransactionDialect.beginWriting`). Off for
+        /// work that may only read, which would keep other writers waiting for
+        /// nothing, and so for a script. A joined transaction stays as it is.
+        var writes = false
         /// Asks a driver for the rows each statement of the body changed,
         /// where it does not say so by itself (`AffectedRowCounting`).
         var countsRows = false
@@ -149,6 +152,9 @@ public enum TransactionScope {
     /// run without the failed statement, so every engine is rolled back
     /// alike. Inside a transaction that was already open the failure itself is
     /// thrown instead, since that transaction was not rolled back.
+    ///
+    /// Throws `DatabaseLockedError` when the wait for a lock of SQLite ran out
+    /// as the scope began or committed.
     public static func run<Value: Sendable>(
         on session: Session, options: Options = Options(), isolation: isolated (any Actor)? = #isolation,
         _ body: (TransactionScopeRunner) async throws -> (Value, End)
@@ -181,7 +187,8 @@ public enum TransactionScope {
 
     /// Runs `statements` in order and stops at the first failure. Returns how
     /// many ran. The failure is thrown as it came when nothing stays applied,
-    /// and as a `PartialApplyError` otherwise.
+    /// and as a `PartialApplyError` otherwise. A statement on its own that is
+    /// refused for a lock of SQLite throws `DatabaseLockedError`.
     ///
     /// `onSaved` gets the number of statements saved so far after each one
     /// that stands on its own. Inside a transaction it is not called: there
@@ -220,6 +227,7 @@ public enum TransactionScope {
         )
         options.joinsOnly = joinsOnly
         options.standsAlone = standsAlone
+        options.writes = true
         /// Set once every statement ran.
         let finished = OSAllocatedUnfairLock<TransactionScopeRunner?>(initialState: nil)
         let outcome: Outcome<StatementFailure?>
@@ -246,7 +254,11 @@ public enum TransactionScope {
             throw UnconfirmedApplyError(cause: error, total: statements.count)
         }
         guard let stopped = outcome.value else { return statements.count }
-        guard outcome.kept > 0 || namesFailure else { throw stopped.error }
+        guard outcome.kept > 0 || namesFailure else {
+            // In the user's transaction the server's own words stay: what was
+            // done there before is not saved yet, and not undone either.
+            throw outcome.isAtomic ? stopped.error : stopped.error.savingNothing
+        }
         // One that failed before it was sent is not among the failures.
         let failure = outcome.failures.first ?? stopped
         let mayHaveRun = !outcome.failures.isEmpty && session.mayHaveApplied(failure.error)
@@ -405,7 +417,9 @@ public actor TransactionScopeRunner {
     // MARK: Opening and ending
 
     func open() async throws {
-        guard options.opensTransaction, session.supportsTransactions, let begin = options.begin ?? transactions.begin else { return }
+        guard options.opensTransaction, session.supportsTransactions,
+              let begin = (options.writes ? transactions.beginWriting : nil) ?? transactions.begin
+        else { return }
         try Task.checkCancellation()
         let savepoint = "berrydb_apply_\(tracker.nextSavepointNumber(for: session.id))"
         let found = try await openTransaction(probedWith: savepoint)
@@ -431,7 +445,7 @@ public actor TransactionScopeRunner {
             // PostgreSQL refuses BEGIN in a failed transaction, which is
             // still the user's to roll back.
             tracker.setTransactionOrigin(origin ?? .statement, sessionID: session.id)
-            throw error
+            throw error.savingNothing
         }
         phase = .open
     }
@@ -565,7 +579,7 @@ public actor TransactionScopeRunner {
                 // A refused COMMIT leaves SQLite's transaction open
                 // (https://www.sqlite.org/lang_transaction.html).
                 await rollBack()
-                throw error
+                throw error.savingNothing
             }
             phase = .ended(committed: true)
         }

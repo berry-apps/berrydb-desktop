@@ -23,4 +23,17 @@ public enum StatementText {
             bundle: driverKitModuleBundle
         ), code: nil, fields: fields)
     }
+
+    /// Gets every statement a driver hands on in this task, its own ones
+    /// around a read included. A test sets it to see all that a read of the
+    /// catalog sends, which a connection put in front of the driver's cannot:
+    /// an introspector works on the driver's own. Not told: what the MySQL
+    /// driver asks for its own state, and libSQL's statements.
+    @TaskLocal package static var listener: (@Sendable (_ sql: String) -> Void)?
+
+    /// `requireWhole` right before the statement goes out.
+    package static func handOver(_ sql: String) throws {
+        try requireWhole(sql)
+        listener?(sql)
+    }
 }

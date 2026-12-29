@@ -28,11 +28,16 @@ struct ObjectReader: Sendable {
 
     var detail: @Sendable (TableRef, Access) async throws -> TableDetail
     var foreignKeys: @Sendable (TableRef, Access) async throws -> [ForeignKeyConstraint]
+    /// Nil when the server had nothing to tell.
+    var rules: @Sendable (TableRef, Access) async throws -> TableRules? = { _, _ in nil }
     /// The last argument says whether somebody asked for the rows to be
     /// counted, on an engine that has no other number of them.
     var stats: @Sendable (TableRef, Access, Bool) async throws -> TableStats
     var definition: @Sendable (SchemaObject, Access) async throws -> String
     var isListed: @Sendable (SchemaObject, Access) async throws -> Bool
+    /// What BerryDB recorded about a table. It is read from its own store, so
+    /// no server is asked. Nil where nothing is said about it.
+    var history: @Sendable (SchemaObject) async -> ObjectHistory? = { _ in nil }
 }
 
 /// The connections that the object tabs of a workspace read on, apart from
@@ -241,6 +246,24 @@ extension ObjectReader {
                     try await $0.foreignKeyConstraints(.touching([named]))
                 } shared: {
                     try await $0.foreignKeys(touching: table)
+                }
+            },
+            rules: { table, access in
+                try await source.read(in: table.catalog, access) {
+                    try await SchemaCatalog.rules(of: table, by: $0)
+                } shared: {
+                    var rules = try await $0.rules(of: table)
+                    // PostgreSQL writes the query of a view for the search
+                    // path of the connection. The other connection reads with
+                    // an empty one, as the schema history does; this query
+                    // would differ from both without any change.
+                    if session.config.driver == .postgres, rules?.viewText != nil {
+                        let unknown = rules?.unknown ?? []
+                        rules?.unknown = unknown + ["view_text"]
+                        rules?.viewText = nil
+                        rules?.viewRelease = nil
+                    }
+                    return rules
                 }
             },
             stats: { table, access, isAsked in

@@ -104,6 +104,14 @@ struct TableExportTests {
         #expect(definition.target(for: TableRef(database: "shop", name: "people"), driver: driver).database == database)
     }
 
+    @Test(arguments: [
+        ("-- The engine is left out.\nCREATE TABLE people (id int);", "The engine is left out."),
+        ("CREATE TABLE people (id int) COMMENT = '-- none';", nil), (nil, nil),
+    ] as [(String?, String?)])
+    func aDefinitionWithoutAPartIsTold(ddl: String?, warning: String?) {
+        #expect(SQLExportSheet.Definition(ddl: ddl).warning == warning)
+    }
+
     /// The rows of a view go into a table, since most views take no INSERT.
     @Test func aViewIsExportedAsATable() async throws {
         let (session, path) = try await sqliteSession(rows: 1)

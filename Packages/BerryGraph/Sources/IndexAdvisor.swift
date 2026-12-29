@@ -18,6 +18,9 @@ public enum IndexAdvisor {
 
     // MARK: - Rules
 
+    /// The statement to drop an index comes only once it was watched for long
+    /// enough (`IndexUse.isUnused`), which is never so on a standby.
+    ///
     /// An index that begins with the columns of a foreign key is left out: the
     /// server may need it to find the rows of the key when a row of the parent
     /// is deleted or its key changes, which may just not have happened yet.
@@ -26,32 +29,75 @@ public enum IndexAdvisor {
     /// left out too.
     private static func unusedIndexes(_ graph: SchemaGraph, dialect: (any SQLDialect)?) -> [Insight] {
         graph.nodes.values
-            .filter { $0.kind == .index && $0.attrs["unused"] == "true" && $0.attrs["unique"] != "true" }
+            .filter { $0.kind == .index }
             .sorted { $0.name < $1.name }
             .compactMap { index -> Insight? in
+                guard let use = IndexUse(attributes: index.attrs), use.hasNoScans else { return nil }
                 let table = graph.neighbors(of: index.id, direction: .incoming, kinds: [.hasIndex])
                     .compactMap { graph.nodes[$0] }.first
-                guard !servesForeignKey(index, of: table, in: graph) else { return nil }
+                let keys = table.map { graph.edges(of: $0.id, direction: .outgoing, kinds: [.references]) } ?? []
+                let columns = index.attrs["columns"].map { [$0] } ?? []
+                guard isSpare(use, isUnique: index.attrs["unique"] == "true", columns: columns, keys: keys) else { return nil }
                 let place = table.map { " on \($0.name)" } ?? ""
+                let idle = use.isOnStandby ? "No scans counted on this standby" : "No scans counted yet"
                 return Insight(
                     rule: "index.unused", about: index.name, in: index.database,
-                    severity: .warning, category: .index,
-                    title: "Unused index \(index.name)",
-                    detail: "\(index.name)\(place) has 0 scans in the counters of the server. BerryDB does not "
-                        + "know since when they count, so confirm that no rare job needs the index before "
-                        + "dropping it. An index that nothing uses only adds write overhead.",
+                    severity: use.isUnused ? .warning : .info, category: .index,
+                    title: use.isUnused ? "Unused index \(index.name)" : "\(idle): \(index.name)",
+                    detail: "\(index.name)\(place) has \(words(for: use)). \(use.isUnused || use.isOnStandby ? "" : tooEarly)"
+                        + advice(isOnStandby: use.isOnStandby),
                     targetNode: index.id, targetName: table?.name, targetIndex: index.name,
-                    suggestedSQL: dialect?.dropObjectSQL(kind: .index, ref: TableRef(database: index.database, name: index.name))
+                    suggestedSQL: use.isUnused
+                        ? dialect?.dropObjectSQL(kind: .index, ref: TableRef(database: index.database, name: index.name)) : nil
                 )
             }
     }
 
-    private static func servesForeignKey(_ index: GraphNode, of table: GraphNode?, in graph: SchemaGraph) -> Bool {
-        guard let table, let columns = index.attrs["columns"]?.components(separatedBy: ",") else { return false }
-        return graph.edges(of: table.id, direction: .outgoing, kinds: [.references]).contains { key in
-            // Split as those of the index are, so a name with a comma matches.
-            !key.pairs.isEmpty && begins(columns, with: key.pairs.flatMap { $0.column.components(separatedBy: ",") })
+    /// Whether an index has no scan and nothing is known that needs it all the
+    /// same. `keys` are the foreign keys of its table.
+    static func isSpare(_ use: IndexUse, isUnique: Bool, columns: [String], keys: [GraphEdge]) -> Bool {
+        // Split as the attribute of a node joins them, so that a name with a
+        // comma matches.
+        func split(_ names: [String]) -> [String] { names.flatMap { $0.components(separatedBy: ",") } }
+        let own = split(columns)
+        return use.hasNoScans(isUnique: isUnique) && !keys.contains { key in
+            !key.pairs.isEmpty && begins(own, with: split(key.pairs.map(\.column)))
         }
+    }
+
+    /// The scans of an index without one, in the words of a finding. No more
+    /// is claimed than was read: a server can have counted nothing for one
+    /// role or database between two readings.
+    static func words(for use: IndexUse) -> String {
+        switch use.period {
+        case .counted(let since, let wasReset, let watchedSince):
+            let counted = "0 scans on this server since the counters \(wasReset ? "were reset" : "began") on \(day(since)) "
+                + "(the index may be newer)"
+            return watchedSince.map { "\(counted), and in every reading since \(day($0))" } ?? counted
+        case .watched(let since):
+            return "0 scans on this server in every reading since \(day(since))"
+        case .unknown:
+            return "0 scans in the counters of this server, and BerryDB does not know since when they count"
+        }
+    }
+
+    private static let tooEarly = "BerryDB calls an index unused only after \(IndexUse.daysToWatch) days without a scan in "
+        + "one counting period. "
+
+    /// What to look at before an index without scans is dropped, whatever the
+    /// period. Each server counts the scans of its own queries alone
+    /// (https://www.postgresql.org/docs/current/hot-standby.html).
+    static func advice(isOnStandby: Bool) -> String {
+        "A crash resets the counters, and a server that takes over has its own. Before dropping an index, confirm that "
+            + "nothing rare needs it, such as a job at the end of a month or a year, or queries on "
+            + (isOnStandby ? "the primary, whose scans this standby does not count." : "a standby, whose scans this server does not count.")
+            + " An index that nothing uses only adds write overhead."
+    }
+
+    /// Findings are in English, whatever the language of the Mac.
+    private static func day(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle(locale: Locale(identifier: "en_GB"), calendar: Calendar(identifier: .gregorian))
+            .day().month(.abbreviated).year())
     }
 
     /// Whether the first columns of an index are `columns`, in any order.

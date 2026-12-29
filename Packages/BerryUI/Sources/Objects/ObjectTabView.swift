@@ -14,6 +14,7 @@ struct WorkspaceObjectTab: View {
             // Also when the schema was listed again, or a transaction ended,
             // while another tab was shown here.
             .task(id: state.readingKey) { state.readIfNeeded() }
+            .task(id: state.names?.work.revision()) { await state.names?.load() }
     }
 }
 
@@ -132,6 +133,7 @@ struct ObjectTabView: View {
             case nil:
                 EmptyView()
             }
+            if state.section == .overview, let names = state.names { AnnotationNotices(editor: names, driver: state.driver) }
         }
     }
 
@@ -172,7 +174,7 @@ struct ObjectTabView: View {
     private var noDefinition: some View {
         ContentUnavailableView(
             L("No definition"), systemImage: "curlybraces",
-            description: Text(L("The database lists “\(state.object.name)” and gives no text for its definition."))
+            description: Text(databaseText: L("The database lists “\(state.object.name)” and gives no text for its definition."))
         )
     }
 
@@ -182,7 +184,11 @@ struct ObjectTabView: View {
         switch state.obstacle {
         case .gone:
             ContentUnavailableView {
-                Label(ObjectText.gone(state.object), systemImage: "questionmark.square.dashed")
+                Label {
+                    Text(databaseText: ObjectText.gone(state.object))
+                } icon: {
+                    Image(systemName: "questionmark.square.dashed")
+                }
             } description: {
                 Text(verbatim: ObjectText.goneReason(keepsContent: false))
             } actions: {

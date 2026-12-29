@@ -38,6 +38,10 @@ public struct SchemaSnapshotReader: Sendable {
         self.readsListed = readsListed
     }
 
+    package init(_ catalog: SessionCatalog, readsListed: Bool = false) {
+        self.init(introspector: catalog.introspector, engine: catalog.engine, version: catalog.version, readsListed: readsListed)
+    }
+
     /// The tables and views of `schemas`, or of all with nil. Throws when the
     /// list cannot be read, the connection is lost or the task is cancelled;
     /// what the server refuses after that is marked in the result.
@@ -46,7 +50,7 @@ public struct SchemaSnapshotReader: Sendable {
     ) async throws -> SchemaSnapshot {
         let scope: SchemaScope = schemas.map(SchemaScope.schemas) ?? .allUserSchemas
         let readAt = now()
-        let summaries = try await scoped { try await introspector.objectSummaries(scope: scope) }
+        let summaries = try await withCatalogReads(on: introspector) { try await introspector.objectSummaries(scope: scope) }
         let listed = engine == .sqlserver ? summaries.filter { !Self.isUnnamedHistory($0.ref.name) } : summaries
         let facts = try await self.facts(scope)
         progress(Progress(done: 0, total: listed.count))
@@ -74,7 +78,7 @@ public struct SchemaSnapshotReader: Sendable {
         let schemas = Set((keys ?? []).compactMap(\.database)).sorted()
         let scope: SchemaScope = schemas.isEmpty ? .allUserSchemas : .schemas(schemas)
         let names = keys.map { keys in Set(keys.map { [$0.database, $0.name] }) }
-        let summaries = try await scoped { try await introspector.objectSummaries(scope: scope) }
+        let summaries = try await withCatalogReads(on: introspector) { try await introspector.objectSummaries(scope: scope) }
         let listed = summaries.filter { names?.contains([$0.ref.database, $0.ref.name]) ?? true }
         var objects: [SchemaSnapshot.Object] = []
         for start in stride(from: 0, to: listed.count, by: chunkSize) {
@@ -96,17 +100,12 @@ public struct SchemaSnapshotReader: Sendable {
     private func facts(_ scope: SchemaScope) async throws -> CatalogFacts? {
         guard let reading = introspector as? any CatalogFactsReading else { return nil }
         do {
-            return try await scoped { try await reading.catalogFacts(scope: scope) }
+            return try await withCatalogReads(on: introspector) { try await reading.catalogFacts(scope: scope) }
         } catch {
             try Task.checkCancellation()
             if Self.endsTheReading(error) { throw error }
             return nil
         }
-    }
-
-    private func scoped<T: Sendable>(_ body: () async throws -> T) async throws -> T {
-        guard let scoping = introspector as? any CatalogReadScoping else { return try await body() }
-        return try await scoping.withCatalogReads(body)
     }
 
     private func read(_ chunk: [SchemaObjectSummary]) async throws -> [SchemaSnapshot.Object] {
@@ -132,7 +131,9 @@ public struct SchemaSnapshotReader: Sendable {
         let refs = chunk.map(\.ref)
         // A harvest reads them under the search path of the account.
         let readsTwice = readsListed && engine == .postgres
-        let (listed, rules, details) = try await scoped { () async throws -> ([TableDetail], [TableRef: TableRules], [TableDetail]) in
+        let (listed, rules, details) = try await withCatalogReads(
+            on: introspector
+        ) { () async throws -> ([TableDetail], [TableRef: TableRules], [TableDetail]) in
             var listed: [TableDetail] = []
             if readsTwice { listed = try await introspector.tableDetails(refs) }
             try Task.checkCancellation()

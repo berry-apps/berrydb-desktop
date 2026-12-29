@@ -211,7 +211,40 @@ extension DriverError {
     }
 }
 
+/// Something that a server can leave out of a definition it shows.
+package enum HiddenPart: Sendable, CaseIterable {
+    case engine, autoIncrement, onUpdate, keyBlockSize, dataDirectory, definer
+
+    fileprivate var text: String {
+        switch self {
+        case .engine: String(localized: "the engine and the character set of a table", bundle: driverKitModuleBundle)
+        case .autoIncrement: String(localized: "AUTO_INCREMENT of a column", bundle: driverKitModuleBundle)
+        case .onUpdate: String(localized: "ON UPDATE of a column", bundle: driverKitModuleBundle)
+        case .keyBlockSize: String(localized: "KEY_BLOCK_SIZE of an index", bundle: driverKitModuleBundle)
+        case .dataDirectory: String(localized: "DATA DIRECTORY of a table", bundle: driverKitModuleBundle)
+        case .definer: String(localized: "the definer of a view", bundle: driverKitModuleBundle)
+        }
+    }
+}
+
 extension DriverError {
+    /// MySQL and MariaDB: that definitions read in these modes can lack
+    /// something. One line.
+    package static func partsLeftOut(by modes: [String], such example: HiddenPart) -> String {
+        let names = modes.joined(separator: ", ")
+        return String(
+            localized: "In the sql_mode \(names) of this session the server leaves parts out of definitions, such as \(example.text).",
+            bundle: driverKitModuleBundle
+        )
+    }
+
+    /// For a file that has to hold the whole definitions.
+    package static func definitionsNotWhole(by modes: [String], such example: HiddenPart) -> DriverError {
+        let names = modes.joined(separator: ", ")
+        let advice = String(localized: "Take \(names) out of the sql_mode of the session and try again.", bundle: driverKitModuleBundle)
+        return .unsupported(partsLeftOut(by: modes, such: example) + " " + advice)
+    }
+
     /// A write whose answer never came. The server may have carried it out,
     /// and sent again it could be there twice, so the user decides.
     public static var writeOutcomeUnknown: DriverError { .connectionLost(writeOutcomeUnknownDetail) }

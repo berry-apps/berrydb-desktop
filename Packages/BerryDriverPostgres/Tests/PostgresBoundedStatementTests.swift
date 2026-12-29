@@ -138,6 +138,165 @@ struct PostgresBoundedStatementTests {
         #expect(Set(starts).count == 8)
     }
 
+    /// Waiting for the turn would never end inside a scope. The inner one
+    /// shares the transaction, and neither its failure nor its settings reach
+    /// what follows.
+    @Test func aScopeInsideAnotherLeavesItUsable() async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+        #expect(await connection.boundEachStatement(by: .seconds(15)))
+        let sql = """
+            SELECT transaction_timestamp()::text, current_setting('statement_timeout'), current_setting('search_path')
+            """
+
+        let (first, inner, last) = try await within {
+            try await connection.withCatalogReads {
+                let first = try await connection.queryAll(sql)
+                await #expect(throws: DriverError.self) {
+                    _ = try await connection.withCatalogReads { try await connection.queryAll("SELECT 1 / 0") }
+                }
+                let inner = try await connection.withCatalogReads {
+                    _ = try await connection.queryAll("SET LOCAL search_path = ''")
+                    return try await connection.withCatalogReads { try await connection.queryAll(sql) }
+                }
+                return (first, inner, try await connection.queryAll(sql))
+            }
+        }
+
+        #expect(first == last && first.first?[1] == .text("15s"))
+        #expect(inner.first?.prefix(2) == first.first?.prefix(2) && inner.first?[2] != first.first?[2])
+        // The transaction is over, and the turn was given back.
+        #expect(try await within { try await connection.queryAll("SELECT current_setting('statement_timeout')") } == [[.text("0")]])
+    }
+
+    /// One scope after the other inside another: what one is refused or sets
+    /// does not reach the one beside it, nor a read of the outer one.
+    @Test func scopesAtOnceInsideAnotherLeaveEachOtherAlone() async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+        #expect(await connection.boundEachStatement(by: .seconds(15)))
+        let path = "SELECT current_setting('search_path')"
+        let before = try await connection.queryAll(path)
+
+        try await within {
+            try await connection.withCatalogReads {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    for _ in 0..<5 {
+                        group.addTask {
+                            await #expect(throws: DriverError.self) {
+                                try await connection.withCatalogReads {
+                                    _ = try await connection.queryAll("SELECT pg_sleep(0.01)::text")
+                                    _ = try await connection.queryAll("SELECT 1 / 0")
+                                }
+                            }
+                        }
+                        group.addTask {
+                            let paths = try await connection.withCatalogReads {
+                                let first = try await connection.queryAll(path)
+                                _ = try await connection.queryAll("SET LOCAL search_path = ''")
+                                _ = try await connection.queryAll("SELECT pg_sleep(0.01)::text")
+                                // One inside the one that has the turn.
+                                let inner = try await connection.withCatalogReads { try await connection.queryAll(path) }
+                                return (first, inner)
+                            }
+                            #expect(paths.0 == before && paths.1 != before)
+                        }
+                        group.addTask {
+                            let after = try await connection.queryAll(path)
+                            #expect(after == before)
+                        }
+                    }
+                    try await group.waitForAll()
+                }
+            }
+        }
+        #expect(try await within { try await connection.queryAll(path) } == before)
+    }
+
+    /// A scope that has the turn here and sends nothing keeps the others
+    /// waiting, until they are cancelled or the connection is gone.
+    @Test(arguments: [false, true])
+    func aScopeThatWaitsForAnotherEndsAtOnce(isDropped: Bool) async throws {
+        let connection = try await openConnection()
+        let admin = try await openConnection()
+        defer { Task { await connection.close(); await admin.close() } }
+        #expect(await connection.boundEachStatement(by: .seconds(15)))
+        let pid = try #require(connection.debugBackendPID)
+        let holds = Reading(), isOver = Reading()
+
+        try await within {
+            try await connection.withCatalogReads {
+                let holder = Task { try await connection.withCatalogReads { await holds.mark(); await isOver.wait() } }
+                await holds.wait()
+                let scope = Task { try await connection.withCatalogReads { try await connection.queryAll("SELECT 1") } }
+                let read = Task { try await connection.queryAll("SELECT 1") }
+                if isDropped {
+                    _ = try await admin.queryAll("SELECT pg_terminate_backend(\(pid), 10000)")
+                } else {
+                    scope.cancel()
+                    read.cancel()
+                }
+                let errors = [
+                    await #expect(throws: DriverError.self) { try await scope.value },
+                    await #expect(throws: DriverError.self) { try await read.value },
+                ]
+                for error in errors {
+                    switch error {
+                    case .connectionLost?: #expect(isDropped)
+                    case .cancelled?: #expect(!isDropped)
+                    default: Issue.record("\(String(describing: error))")
+                    }
+                }
+                await isOver.mark()
+                _ = try await holder.value
+                guard !isDropped else { return }
+                // The turn went to none of those that left.
+                #expect(try await connection.withCatalogReads { try await connection.queryAll("SELECT 1") } == [[.int(1)]])
+            }
+        }
+    }
+
+    /// It would wait for the end of the scope, which waits for it.
+    @Test func aReadOnlyStatementInsideAScopeIsRefused() async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+        // Without a bound no scope is opened.
+        #expect(await connection.boundEachStatement(by: .seconds(15)))
+        @Sendable func one() async throws { for try await _ in connection.executeReadOnly("SELECT 1", timeout: .seconds(5)) {} }
+        try await within {
+            try await connection.withCatalogReads {
+                let error = await #expect(throws: DriverError.self) { try await one() }
+                guard case .unsupported? = error else { Issue.record("\(String(describing: error))"); return }
+                // Nothing was sent, so the scope goes on.
+                let next = try await connection.queryAll("SELECT 1")
+                #expect(next == [[.int(1)]])
+            }
+            try await one()
+        }
+    }
+
+    /// Each has a savepoint of its own, one after the other.
+    @Test func scopesAtOnceInsideAnotherAllAnswer() async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+        #expect(await connection.boundEachStatement(by: .seconds(15)))
+        let starts = try await within {
+            try await connection.withCatalogReads {
+                try await withThrowingTaskGroup(of: [[BerryValue]].self) { group in
+                    for _ in 0..<4 {
+                        group.addTask {
+                            try await connection.withCatalogReads { try await connection.queryAll("SELECT transaction_timestamp()::text") }
+                        }
+                    }
+                    var seen: [[[BerryValue]]] = []
+                    for try await rows in group { seen.append(rows) }
+                    return seen
+                }
+            }
+        }
+        #expect(starts.count == 4 && Set(starts).count == 1)
+    }
+
     /// A server can refuse the scope: PgBouncer in statement pooling mode
     /// refuses transactions of more than one statement
     /// (https://www.pgbouncer.org/features.html). The bound is a safeguard,

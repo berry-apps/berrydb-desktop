@@ -366,6 +366,10 @@ struct QueryToolExecutorTests {
         ("CREATE DEFINER=\"ann \"\"x\"@\"%\" VIEW v AS select 1", "CREATE VIEW v AS select 1"),
         ("CREATE DEFINER=`a``b c`@`%` TRIGGER t", "CREATE TRIGGER t"),
         ("CREATE DEFINER=`admins` SQL SECURITY INVOKER VIEW v", "CREATE SQL SECURITY INVOKER VIEW v"),
+        (
+            "-- Parts are left out.\n-- CREATE DEFINER=x\n\nCREATE DEFINER=`root`@`10.0.0.1` VIEW v AS select 1",
+            "-- Parts are left out.\n-- CREATE DEFINER=x\n\nCREATE VIEW v AS select 1"
+        ),
         ("CREATE TABLE t (a int) COMMENT 'DEFINER=`a`@`b` '", "CREATE TABLE t (a int) COMMENT 'DEFINER=`a`@`b` '"),
         ("CREATE VIEW v AS SELECT 1", "CREATE VIEW v AS SELECT 1"),
         (

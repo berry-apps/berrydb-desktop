@@ -206,22 +206,50 @@ public struct BerryGraphQueryService: Sendable {
         public let fields: [String: String]
     }
 
-    /// Statistics of one table and of each of its indexes.
+    /// Statistics of one table and of each of its indexes. An index has
+    /// `idx_scan`, `scans` with words for a number that needs them, and
+    /// `unused` where the finding about unused indexes would say the same.
     public struct TableStatistics: Equatable, Sendable, Codable {
         public let table: String
         public let fields: [String: String]
         public let indexes: [NodeStatistics]
+        /// What is to be known about an index without scans. Nil when there is
+        /// none.
+        public let indexNote: String?
     }
 
-    /// Statistics of every table plus the names of indexes marked unused.
+    /// An index that its server counted no scan of and that nothing else is
+    /// known to need.
+    public struct IndexWithoutScans: Equatable, Sendable, Codable {
+        public let database: String?
+        public let table: String
+        public let name: String
+        /// Since when, in the words of the finding.
+        public let scans: String
+        /// True where the finding calls it unused, and nil otherwise.
+        public let unused: Bool?
+    }
+
+    /// Statistics of every table, and the indexes without scans.
     public struct StatisticsSummary: Equatable, Sendable, Codable {
         public let tables: [NodeStatistics]
+        /// The names alone of those of `indexesWithoutScans` that are `unused`.
+        /// Two tables can have an index of one name.
         public let unusedIndexes: [String]
+        /// Those watched longest first, and no more than 100. `indexNote` says
+        /// how many others have no scan.
+        public let indexesWithoutScans: [IndexWithoutScans]
+        /// What is to be known about them. Nil when there is none.
+        public let indexNote: String?
 
-        /// Creates a summary from already-ordered tables and unused index names.
-        public init(tables: [NodeStatistics], unusedIndexes: [String]) {
+        /// Creates a summary from already-ordered tables and indexes.
+        public init(
+            tables: [NodeStatistics], unusedIndexes: [String], indexesWithoutScans: [IndexWithoutScans] = [], indexNote: String? = nil
+        ) {
             self.tables = tables
             self.unusedIndexes = unusedIndexes
+            self.indexesWithoutScans = indexesWithoutScans
+            self.indexNote = indexNote
         }
     }
 
@@ -246,7 +274,8 @@ public struct BerryGraphQueryService: Sendable {
             public let primaryKey: Bool
             /// The default as the server gives it, without a password in it:
             /// `TableRules.keptBack` where the name of the column says that
-            /// it holds a secret. Nil also for a listing without the rules.
+            /// it holds a secret and there can be one. Nil also for a listing
+            /// without the rules.
             public var defaultValue: String?
 
             public init(name: String, type: String, nullable: Bool, primaryKey: Bool, defaultValue: String? = nil) {
@@ -450,8 +479,8 @@ public struct BerryGraphQueryService: Sendable {
     }
 
     /// Harvested statistics of every table, sorted by name then stable id, or
-    /// of the first `limit` of them, and the indexes of those tables that
-    /// were never scanned, sorted by name.
+    /// of the first `limit` of them, and the indexes of those tables without
+    /// a scan.
     ///
     /// The tables are taken from the graph before any statistics are read,
     /// and only their rows are then read, as plain values; their index
@@ -466,15 +495,41 @@ public struct BerryGraphQueryService: Sendable {
             rows.map { (ObjectKey(database: $0.database, name: $0.name), $0) }, uniquingKeysWith: { first, _ in first }
         )
         let decoder = JSONDecoder()
-        var unusedIndexes: [String] = []
+        var counted: [(table: GraphNode, counters: [String: SchemaIndexCounters])] = []
         let entries = tables.map { node -> NodeStatistics in
             let row = rowsByObject[ObjectKey(database: node.database, name: node.name)]
-            if let row {
-                unusedIndexes += GraphReader.indexCounters(of: row.indexStats, decoder: decoder).filter { $0.value == 0 }.map(\.key)
-            }
+            if let row { counted.append((node, GraphReader.indexCounters(of: row.indexStats, decoder: decoder))) }
             return NodeStatistics(name: node.name, fields: counters(of: node, row: row.map(GraphReader.counterAttributes(of:))))
         }
-        return StatisticsSummary(tables: entries, unusedIndexes: unusedIndexes.sorted())
+        let indexes = try reader?.spareIndexes(
+            profileID: profileID, of: counted, in: graph, limit: Self.maximumIndexesWithoutScans
+        ) ?? (found: [], unread: 0)
+        return StatisticsSummary(
+            tables: entries, unusedIndexes: indexes.found.filter(\.use.isUnused).map(\.name),
+            indexesWithoutScans: indexes.found.map {
+                IndexWithoutScans(
+                    database: $0.table.database, table: $0.table.name, name: $0.name, scans: IndexAdvisor.words(for: $0.use),
+                    unused: $0.use.isUnused ? true : nil
+                )
+            },
+            indexNote: indexes.found.isEmpty ? nil : Self.indexNote(indexes.found.map(\.use), unread: indexes.unread)
+        )
+    }
+
+    /// The day after a crash no index has a scan.
+    static let maximumIndexesWithoutScans = 100
+
+    /// `unread` is how many more have no scan and are not in the list.
+    private static func indexNote(_ uses: [IndexUse], unread: Int = 0) -> String {
+        let isOnStandby = uses.contains(where: \.isOnStandby)
+        let more = unread == 0 ? "" : "The list has the \(uses.count) that were watched longest. \(unread) more have no scans and were "
+            + "not looked at; some of them can be needed all the same. "
+        let rule = isOnStandby
+            ? "No index is called unused on a standby, since the primary has the same index and counts its own scans. "
+            : "Unused are only indexes that BerryDB watched for \(IndexUse.daysToWatch) days without a scan in one counting period. "
+        return more + rule
+            + "Primary keys, unique indexes and those that begin with the columns of a foreign key are needed without scans "
+            + "and never called unused. " + IndexAdvisor.advice(isOnStandby: isOnStandby)
     }
 
     /// The first `limit` of `nodes` in `order`, sorted, or every node when
@@ -508,12 +563,35 @@ public struct BerryGraphQueryService: Sendable {
         let graph = try loadedGraph(profileID: profileID)
         let table = try resolve(name, in: graph, policy: resolution)
         let row = try objectStats(profileID, table.database, table.name)
-        let indexes = (row.map(GraphReader.indexCounters(of:)) ?? [:])
-            .sorted { $0.key < $1.key }
-            .map { NodeStatistics(name: $0.key, fields: GraphReader.indexAttributes(scans: $0.value)) }
+        let counted = row.map(GraphReader.indexCounters(of:)) ?? [:]
+        let spare = try reader?.spareIndexes(profileID: profileID, of: [(table, counted)], in: graph).found ?? []
+        let spareUses = Dictionary(spare.map { ($0.name, $0.use) }, uniquingKeysWith: { first, _ in first })
+        let uses = counted.mapValues { IndexUse($0) }
+        let indexes = uses.sorted { $0.key < $1.key }.map { name, use in
+            NodeStatistics(name: name, fields: Self.fields(of: use, spare: spareUses[name]))
+        }
+        let withoutScans = uses.values.filter(\.hasNoScans)
         return TableStatistics(
-            table: table.name, fields: counters(of: table, row: row.map(GraphReader.counterAttributes(of:))), indexes: indexes
+            table: table.name, fields: counters(of: table, row: row.map(GraphReader.counterAttributes(of:))), indexes: indexes,
+            indexNote: withoutScans.isEmpty ? nil : Self.indexNote(withoutScans)
         )
+    }
+
+    /// `spare` is the same use with what was watched, for an index that
+    /// nothing is known to need.
+    private static func fields(of use: IndexUse, spare: IndexUse?) -> [String: String] {
+        var fields = ["idx_scan": String(use.scans)]
+        if !use.isCounted {
+            fields["scans"] = "An old number: this server does not count scans, track_counts is off"
+        } else if !use.hasNoScans {
+            fields["unused"] = "false"
+        } else if let spare {
+            fields["scans"] = IndexAdvisor.words(for: spare)
+            if spare.isUnused { fields["unused"] = "true" }
+        } else {
+            fields["scans"] = "0 scans on this server. The index is needed without them, or its definition was not read"
+        }
+        return fields
     }
 
     /// A table's counters. A service that reads a store takes them from the

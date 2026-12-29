@@ -84,7 +84,8 @@ extension SchemaScript {
                 // (https://www.sqlite.org/pragma.html#pragma_foreign_keys).
                 let settings = statements.filter { $0.sql.hasPrefix("PRAGMA foreign_keys") }
                 moved = Set(settings.map(\.id))
-                first = settings.prefix(1).map { $0.sql + ";" } + ["BEGIN IMMEDIATE;"]
+                let begin = [TransactionDialect.sqlite.beginWriting].compactMap(\.self)
+                first = (settings.prefix(1).map(\.sql) + begin).map { $0 + ";" }
                 last = ["COMMIT;"]
                 if statements.contains(where: { $0.sql.hasPrefix("PRAGMA legacy_alter_table") }) { last.append("PRAGMA legacy_alter_table = OFF;") }
                 if !settings.isEmpty { last.append("PRAGMA foreign_keys = ON;") }

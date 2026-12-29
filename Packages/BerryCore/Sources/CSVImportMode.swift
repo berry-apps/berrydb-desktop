@@ -481,6 +481,7 @@ extension Session {
     func runCountingApart(_ sql: String, authorization: WriteAuthorization) async throws -> Int? {
         var options = TransactionScope.Options(recordHistory: false, authorization: authorization, work: .csvImport)
         options.countsRows = true
+        options.writes = true
         do {
             return try await TransactionScope.run(on: self, options: options) { runner -> (Int?, TransactionScope.End) in
                 (try await runner.runCounting(sql).map(Int.init), .commit)

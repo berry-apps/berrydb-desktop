@@ -45,7 +45,7 @@ struct GraphToolExecutorTests {
         _ = try store.applySchemaListing(
             profileID: profile, objects: objects, relations: relations, now: Date(timeIntervalSince1970: 1000)
         )
-        try store.replaceSchemaStats(profileID: profile, rows: stats)
+        try store.replaceSchemaStats(profileID: profile, place: nil, rows: stats)
         return GraphReader(store: store)
     }
 
@@ -138,9 +138,11 @@ struct GraphToolExecutorTests {
         )
         _ = try store.applySchemaDetails(profileID: profile, details: [detail], now: Date(), changeID: nil)
         var rules = TableRules(viewText: "SELECT 'secretq'")
+        rules.comment = "zqbob made it"
         rules.constraints = [.init(name: "vip", kind: .check, definition: "note <> 'secretq'")]
         rules.columns = [.init(name: "note"), .init(name: "source")]
         rules.columns[1].comment = "password=hunter2"
+        rules.columns[1].exactType = "nvarchar(50)"
         rules.columns[0].expression = "concat('secretq')"
         rules.columns[0].comment = "zqann asked for it"
         rules.indexes = [.init(name: "part", method: nil, isUnique: false, parts: [.init("(note = 'secretq')", isExpression: true)])]
@@ -152,13 +154,13 @@ struct GraphToolExecutorTests {
         try store.applySchemaRules(profileID: profile, rules: [record], scope: nil)
         let executor = GraphToolExecutor(reader: GraphReader(store: store), profileID: profile)
         let open = try #require(await executor.execute(call(["op": "rules", "table": "orders"])).resultJSON)
-        #expect(open.contains("zqann asked for it"))
+        #expect(open.contains("zqann asked for it") && open.contains("zqbob made it"))
         #expect(!open.contains("hunter") && open.contains("(kept back)"), "\(open)")
-        #expect(open.contains("zqindex"), "\(open)")
+        #expect(open.contains("zqindex") && open.contains(#""exact_type":"nvarchar(50)""#), "\(open)")
 
         executor.withoutValues = { _ in "'VALUE_1'" }
         let kept = try #require(await executor.execute(call(["op": "rules", "table": "orders"])).resultJSON)
-        #expect(!kept.contains("secretq") && !kept.contains("zqann") && kept.contains("VALUE_1") && kept.contains("vip"), "\(kept)")
+        #expect(!kept.contains("secretq") && !kept.contains("zqann") && !kept.contains("zqbob") && kept.contains("VALUE_1") && kept.contains("vip"), "\(kept)")
     }
 
     /// The tool declares its argument as `table`.
@@ -323,15 +325,33 @@ struct GraphToolExecutorTests {
 
  // MARK: - get_stats
 
-    /// `orders` with its counters and two indexes, one of them never scanned.
+    /// `orders` with its counters, a key and an index, neither scanned in two
+    /// readings of 30 days.
     private func statsReader() throws -> GraphReader {
-        try reader([table("orders")], stats: [
-            SchemaStatsRecord(
-                profileID: profile, database: nil, name: "orders", rows: 1000, sizeBytes: 40960,
-                indexStats: #"{"orders_pk":{"idxScan":50},"orders_dead_idx":{"idxScan":0}}"#,
-                updatedAt: Date(timeIntervalSince1970: 1000)
-            ),
+        let store = try BerryStore(path: ":memory:")
+        let connection = ConnectionProfile(id: profile, driverID: "postgres", name: "Shop", host: "db.example.com", database: "shop")
+        try store.save(connection)
+        let listing = try store.applySchemaListing(
+            profileID: profile, objects: [table("orders")], relations: [], now: Date(timeIntervalSince1970: 1000)
+        )
+        let definition = SchemaDefinition(columns: [], indexes: [
+            .init(name: "orders_pk", unique: true, columns: ["id"]), .init(name: "orders_dead_idx", unique: false, columns: ["note"]),
         ])
+        _ = try store.applySchemaDetails(profileID: profile, details: [SchemaDetailWrite(
+            database: nil, name: "orders", kind: "table", fingerprint: nil, definitionHash: definition.hash,
+            definition: try definition.json(), columnText: definition.columnText, indexText: definition.indexText
+        )], now: Date(timeIntervalSince1970: 1000), changeID: listing.changeID)
+        for time in [1_790_000_000, 1_790_000_000 + 30 * 86_400].map(Date.init(timeIntervalSince1970:)) {
+            try store.replaceSchemaStats(
+                profileID: profile, place: connection.placeFingerprint(database: "shop"), rows: [SchemaStatsRecord(
+                    profileID: profile, database: nil, name: "orders", rows: 1000, sizeBytes: 40960, indexStats: #"""
+                        {"orders_pk":{"countsSince":1789000000,"idxScan":0,"oid":1},
+                        "orders_dead_idx":{"countsSince":1789000000,"idxScan":0,"oid":2}}
+                        """#, updatedAt: time
+                )], countedAt: time
+            )
+        }
+        return GraphReader(store: store)
     }
 
     @Test func getStatsSummaryListsTablesAndUnusedIndexes() async throws {
@@ -342,6 +362,10 @@ struct GraphToolExecutorTests {
         #expect(tables.first?["name"] as? String == "orders")
         #expect(tables.first?["rows"] as? String == "1000")
         #expect(decode(outcome)["unused_indexes"] as? [String] == ["orders_dead_idx"])
+        let withoutScans = decode(outcome)["indexes_without_scans"] as? [[String: Any]] ?? []
+        #expect(withoutScans.map { $0["name"] as? String } == ["orders_dead_idx"] && withoutScans.first?["unused"] as? Bool == true)
+        #expect((withoutScans.first?["scans"] as? String)?.hasPrefix("0 scans on this server since the counters began on ") == true)
+        #expect((decode(outcome)["index_note"] as? String)?.contains("queries on a standby") == true)
     }
 
     @Test func getStatsForTableIncludesItsIndexes() async throws {
@@ -356,6 +380,8 @@ struct GraphToolExecutorTests {
         #expect(indexes.contains {
             ($0["name"] as? String) == "orders_dead_idx" && ($0["unused"] as? String) == "true"
         })
+        #expect(indexes.contains { ($0["name"] as? String) == "orders_pk" && $0["unused"] == nil })
+        #expect(decode(outcome)["index_note"] != nil)
     }
 }
 

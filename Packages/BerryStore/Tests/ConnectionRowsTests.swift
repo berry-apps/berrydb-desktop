@@ -107,6 +107,11 @@ struct ConnectionRowsTests {
         _ = try store.addSchemaPoint(
             profileID: shop.id, name: "a", note: "", takenAt: now, coverageJSON: "{}", copy: "schema", limit: 1_000
         )
+        let name = SchemaAnnotationRecord(
+            profileID: shop.id, name: "orders", kind: "table", field: "displayName", value: "Orders", state: "confirmed", source: "person",
+            changedAt: now
+        )
+        try store.changeSchemaAnnotations(profileID: shop.id, catalog: nil) { _ in (save: [name], delete: [], result: ()) }
 
         var expected = ConnectionContents()
         expected.statements = 1
@@ -114,6 +119,7 @@ struct ConnectionRowsTests {
         expected.plans = 1
         expected.diagrams = 1
         expected.schemaPoints = 1
+        expected.annotations = 1
         expected.conversations = 2
         expected.savedQueries = 1
         #expect(try store.contents(ofConnection: shop.id) == expected)

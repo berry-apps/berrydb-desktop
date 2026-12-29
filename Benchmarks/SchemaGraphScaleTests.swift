@@ -441,15 +441,26 @@ struct SchemaGraphScaleTests {
 
         // Statistics as a refresh on PostgreSQL leaves them: counters for
         // every table, whose primary key was scanned and whose secondary
-        // index never was, so every table has one unused index.
-        try bench.store.replaceSchemaStats(profileID: bench.profile.id, rows: bench.catalog.tables.map { table in
+        // index never was, so every table has one unused index. They are also
+        // the first reading of the day in the history.
+        let readAt = Date()
+        let statsRows = bench.catalog.tables.map { table in
             let name = SyntheticCatalog.name(table.id)
+            let indexes = #"{"\#(name)_col_1_idx":{"countsSince":1700000000,"idxScan":0},"#
+                + #""\#(name)_pkey":{"countsSince":1700000000,"idxScan":40}}"#
             return SchemaStatsRecord(
                 profileID: bench.profile.id, database: SyntheticCatalog.schema, name: name, rows: 1_000, sizeBytes: 65_536,
-                seqScan: 3, idxScan: 40, indexStats: #"{"\#(name)_col_1_idx":{"idxScan":0},"\#(name)_pkey":{"idxScan":40}}"#,
-                updatedAt: Date()
+                seqScan: 3, idxScan: 40, indexStats: indexes, updatedAt: readAt
             )
-        })
+        }
+        let (_, statisticsTime) = try await measure {
+            try bench.store.replaceSchemaStats(
+                profileID: bench.profile.id, place: bench.profile.placeFingerprint(database: bench.profile.database), rows: statsRows,
+                countedAt: readAt
+            )
+        }
+        report("\(scale) statistics with their history: \(milliseconds(statisticsTime))")
+        #expect(try bench.store.schemaIndexWatches(profileID: bench.profile.id).count == 2 * tableCount)
 
         // Hands back the memory the harvest freed, which the allocator keeps
         // cached and the footprint counts: `malloc_zone_pressure_relief`
@@ -594,7 +605,8 @@ struct SchemaGraphScaleTests {
 
         // The statistics summary takes its tables from the table graph the
         // neighbors calls left cached, keeps the first 500 by name, and reads
-        // and decodes the statistics of those alone.
+        // and decodes the statistics of those alone, and the definitions of
+        // those with an index without scans: here all of them.
         let (summary, summaryTimes) = try await sample {
             try service.graphStats(in: project, connectionID: connection, object: nil)
         }
@@ -603,7 +615,7 @@ struct SchemaGraphScaleTests {
             return
         }
         report("\(label) graphStats summary: \(statistics.tables.count) tables in \(summaryTimes.summary)")
-        #expect(statistics.tables.count == min(500, tableCount) && statistics.unusedIndexes.count == min(500, tableCount))
+        #expect(statistics.tables.count == min(500, tableCount) && statistics.indexesWithoutScans.count == min(500, tableCount))
         #expect(summaryTimes.median < Budget.pageRead, "graphStats summary took \(summaryTimes.summary)")
 
         let after = try #require(footprintBytes())

@@ -217,7 +217,7 @@ struct SchemaScriptView: View {
             Button(L("Save as Migration…")) { Task { await model.saveMigration() } }
                 .help(L("Writes two files with the time in their names: V… for the changes and U… for the way back."))
                 .disabled(model.migrationReason != nil)
-            if let reason = model.migrationReason {
+            if let reason = model.migrationReason ?? model.migrationRemark {
                 Text(reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Text(L("BerryDB only writes this script and does not run it.")).font(.caption).foregroundStyle(.secondary)

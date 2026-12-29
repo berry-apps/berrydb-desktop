@@ -155,7 +155,7 @@ struct SchemaScriptModelTests {
         try await wait { model.phase == .done }
         model.showsWayBack = true
         let row = try #require(model.rows.first { $0.sql.hasPrefix("CREATE TABLE") })
-        let note = L("Brings back the columns, keys and indexes. The data, the triggers, the rights and the comment of the table are not restored.")
+        let note = L("Brings back the columns, keys and indexes. The data, the triggers and the rights to the table are not restored.")
         #expect(row.notes.map(\.text).contains(note))
         #expect(model.text(ofWayBack: true).contains("-- \(note)"))
         // It is about undoing each difference and not about making it.
@@ -188,6 +188,58 @@ struct SchemaScriptModelTests {
         #expect(model.script?.wayBack.count == 1)
         #expect(model.remarks.contains(L("On the way back PostgreSQL refuses to turn text into another type until a conversion is added by hand.")))
         #expect(!model.remarks.contains(L("The way back is not complete: BerryDB has no statement for a part of it.")))
+    }
+
+    @Test("Case 5: a default that is kept back is named beside the script") func aDefaultThatIsKeptBack() async throws {
+        let column = ComparedShops.Column(
+            name: "smtp_password", type: "text", nullable: false, defaultValue: TableRules.keptBack, primaryKey: false
+        )
+        let mail = SchemaSnapshot.Object(
+            key: SchemaObjectKey(database: "public", name: "mail", kind: "table"), definition: SchemaDefinition(columns: [column], indexes: []),
+            rules: TableRules()
+        )
+        let model = try await ready(ScriptTarget([mail], []))
+        #expect(model.rows.count == 1 && model.rows.first?.sql.contains("kept back") == false)
+        let name = "public.mail.smtp_password"
+        #expect(model.remarks.contains(L("The default of these columns can hold a password and is not known here. A new column is made without it, and an existing one stays as it is: \(name)")))
+
+        let same = try SchemaComparison(source: ComparedShops.snapshot([mail]), target: ComparedShops.snapshot([mail]))
+        #expect(same.isClean && SchemaCompareText.unrecorded(in: same, "Dev", "Staging").first
+            == L("What is known of these defaults is the same. A part that can hold a password was not compared: \(name)."))
+
+        // The default was recorded, so it is not among the facts that were not.
+        let known = SchemaSnapshot.Object(
+            key: mail.key, definition: SchemaDefinition(columns: [.init(
+                name: "smtp_password", type: "text", nullable: false, defaultValue: "'x7Kq'::text", primaryKey: false
+            )], indexes: []), rules: TableRules()
+        )
+        var file = ComparedShops.snapshot([mail])
+        file.origin = .file
+        let half = try SchemaComparison(source: file, target: ComparedShops.snapshot([known]))
+        let lines = SchemaCompareText.unrecorded(in: half, "Dev", "Staging")
+        #expect(!half.isClean && half.unrecordedCount == 1)
+        #expect(lines.first == L("These defaults can hold a password and are not kept, so they were not compared: \(name)."))
+        let facts = L("Tables and views with facts that were not recorded: \(1). Those facts are left out and not counted as differences.")
+        #expect(!lines.contains { $0.hasPrefix(facts) }, "\(lines)")
+
+        let gap = SchemaComparison.Gap(side: .source, part: "smtp_password", fact: "default")
+        let said = L("\("Dev"): the default of “\("smtp_password")” can hold a password and is not kept, so it is not compared.")
+        #expect(SchemaCompareText.gap(gap, of: mail, in: "Dev") == said && SchemaCompareText.unrecorded(gap, of: mail, in: "Dev") == said)
+    }
+
+    @Test("Case 8: a real default in the files is told beside the button") func aDefaultInTheFiles() async throws {
+        func mail(_ value: String?, _ name: String = "smtp_password") -> SchemaSnapshot.Object {
+            let column = ComparedShops.Column(name: name, type: "text", nullable: false, defaultValue: value, primaryKey: false)
+            return SchemaSnapshot.Object(
+                key: SchemaObjectKey(database: "public", name: "mail", kind: "table"),
+                definition: SchemaDefinition(columns: [column], indexes: []), rules: TableRules()
+            )
+        }
+        let model = try await ready(ScriptTarget([mail(nil)], [mail("'x7Kq'::text")]))
+        #expect(model.text(ofWayBack: true, isMigration: true).contains("DEFAULT 'x7Kq'::text"))
+        #expect(model.migrationReason == nil && model.migrationRemark == SchemaScriptText.defaultsInFiles(["public.mail.smtp_password"]))
+        // Of a column that holds no secret nothing is said.
+        #expect(try await ready(ScriptTarget([mail(nil, "host")], [mail("'db'::text", "host")])).migrationRemark == nil)
     }
 
     @Test("Case 9: a target that changed holds the script back") func aTargetThatChanged() async throws {
@@ -383,7 +435,7 @@ struct SchemaScriptModelTests {
         let all: [SchemaScriptObstacle] = [
             .notRead(nil), .notRead("by_id"), .sourceHides, .schemaNotRead(.source, "audit"),
             .schemaNotRead(.target, "audit"), .notRecorded, .password, .columnOrder, .generatedColumn, .identity, .sequence("ids"), .requiredColumn,
-            .defaultWorkedOut, .columnCheck, .tableOfFile, .exclusion, .unfinishedIndex, .stillReferenced("lines"), .notEnforced, .option("UNLOGGED"), .partitioned,
+            .defaultWorkedOut, .columnCheck, .tableOfFile, .exclusion, .unfinishedIndex, .stillReferenced("lines"), .notEnforced, .option("UNLOGGED"), .otherMeaning(mode: "ORACLE"), .partitioned,
             .materializedView, .indexedView, .needs(some),
             .noStatement, .tableNotRead,
         ]

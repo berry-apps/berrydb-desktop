@@ -52,8 +52,8 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     ///
     /// Two databases can differ in what one database does not count as a
     /// change: with `names`, that a constraint or an index of the same shape
-    /// has another name, with `comments`, the comment of a column, with
-    /// `validity`, that the server does not use an index, and with `options`,
+    /// has another name, with `comments`, the comment of a column or of the
+    /// table or view itself, with `validity`, that the server does not use an index, and with `options`,
     /// those of the table or view. In one database an unused index is mostly
     /// one that is being built, and rules stored by an earlier version of the
     /// app have no options. `made` has the names each server chose: two of
@@ -87,13 +87,18 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
         changes += compare(indexes(old, made.old), indexes(new, made.new), names: names, nameCase, folded)
         if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments, declared: options) }
         changes += compareQueries(old, new, readsBackslashes: readsBackslashes)
+        var facts: [Fact] = []
         if options, !hidden.contains("options"), old.options != new.options {
-            let fact = Fact(
+            facts.append(Fact(
                 name: "options", before: old.options?.joined(separator: ", "), after: new.options?.joined(separator: ", "),
                 isUnreadable: nil
-            )
-            changes.append(TableRuleChange(part: .table, kind: .changed, name: nil, relation: nil, facts: [fact]))
+            ))
         }
+        if comments, !hidden.contains("comment"), let was = old.comment, let now = new.comment, was != now {
+            func given(_ text: String) -> String? { text.isEmpty ? nil : text }
+            facts.append(Fact(name: "comment", before: given(was), after: given(now), isUnreadable: nil))
+        }
+        if !facts.isEmpty { changes.append(TableRuleChange(part: .table, kind: .changed, name: nil, relation: nil, facts: facts)) }
         return changes.contains(where: \.isChange) ? changes : []
     }
 

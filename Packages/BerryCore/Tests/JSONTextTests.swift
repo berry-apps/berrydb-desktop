@@ -85,6 +85,15 @@ struct JSONTextTests {
         }
     }
 
+    @Test func theExtentCountsLevelsAndValues() {
+        func extent(_ text: String) -> [Int]? { JSONText.extent(of: Data(text.utf8)).map { [$0.levels, $0.values] } }
+        #expect(extent("7") == [0, 1] && extent("[]") == [1, 1])
+        #expect(extent(#"{"a": [1, "[[", {"b": null}], "c": {}}"#) == [3, 7])
+        #expect(extent("") == nil && extent("[1") == nil && extent("[1,]") == nil)
+        let deep = String(repeating: "[", count: 100_000) + String(repeating: "]", count: 100_000)
+        #expect(extent(deep) == [100_000, 100_000])
+    }
+
     @Test func aDeepDocumentIsCheckedAndLeftAsItIs() {
         let deep = String(repeating: "[", count: 100_000) + String(repeating: "]", count: 100_000)
         #expect(JSONText.problem(in: deep) == nil)

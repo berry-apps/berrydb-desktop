@@ -29,6 +29,7 @@ struct ObjectFactsTests {
         server.change { answers in
             answers.definition = definition
             if let stats { answers.stats = stats }
+            answers.rules?.comment = answers.stats.comment ?? ""
         }
         let state = ObjectTabState(object, at: section, driver: driver, database: "shop", reader: server.reader, now: { ObjectSamples.day })
         state.show(section)

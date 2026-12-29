@@ -370,6 +370,21 @@ struct TransactionControllerRefusedEndTests {
         #expect(controller.lastError == DriverError.cancelled.localizedDescription)
     }
 
+    @Test(arguments: ["COMMIT", "ROLLBACK"])
+    func theEndIsToldHoweverItCame(statement: String) async {
+        let session = session(on: RecordedConnection(replies: [.completes("BEGIN"), .completes(statement)]))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = await openTransaction(on: session)
+        let (ended, continuation) = AsyncStream<Bool>.makeStream()
+        controller.onEnd = { [weak controller] in continuation.yield(controller?.isActive == false) }
+
+        let isDone = statement == "COMMIT"
+            ? await controller.commit(session: session) : await controller.rollback(session: session)
+        #expect(isDone)
+        var told = ended.makeAsyncIterator()
+        #expect(await told.next() == true)
+    }
+
     /// An error can end the transaction on the server between runs. Were
     /// the next run not to open a new one, its statements would commit one
     /// by one while the toolbar still offered Rollback.

@@ -5,7 +5,7 @@ import Foundation
 /// One row in the composer's `@{...}` mention autocomplete
 /// an artifact or a relational schema object
 /// (table/view/…) this connection has. Mirrors `QuickOpenItem`'s shape and
-/// matching rule — case-insensitive substring, no extra ranking — deliberately
+/// matching rule — deliberately
 /// not deduped across the two: an artifact and a table can share a name, and
 /// each stays addressable by its own `id` (kind-prefixed), not merged by name.
 public enum ArtifactMentionItem: Identifiable, Equatable {
@@ -65,7 +65,7 @@ public enum ArtifactMentionItem: Identifiable, Equatable {
     /// and every table/view into a 200pt-tall list with no way to browse it.
     static let maxResults = 20
 
-    /// Case-insensitive substring match over both lists (same rule as
+    /// Substring match over both lists (same rule as
     /// `QuickOpenItem.filter`). Artifacts sort before schema objects — they're
     /// usually what the user just did something with, so more likely to be
     /// what "@{" was reaching for. Bounded by `maxResults`; narrowing the
@@ -75,12 +75,13 @@ public enum ArtifactMentionItem: Identifiable, Equatable {
     /// that opens what it names, so an artifact of a kind this build cannot
     /// open is left out.
     public static func filter(artifacts: [Artifact], objects: [SchemaObject], query: String) -> [ArtifactMentionItem] {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
         let artifactItems = artifacts
-            .filter { $0.kind.isKnown && (trimmed.isEmpty || $0.title.localizedCaseInsensitiveContains(trimmed)) }
+            .filter(\.kind.isKnown)
+            .found(by: query) { [SearchText($0.title)] }
             .map { ArtifactMentionItem.artifact($0) }
         let objectItems = objects
-            .filter { ($0.kind == .table || $0.kind == .view) && (trimmed.isEmpty || $0.name.localizedCaseInsensitiveContains(trimmed)) }
+            .filter(\.kind.isRelational)
+            .found(by: query) { [SearchText($0.name)] }
             .map { ArtifactMentionItem.object($0) }
         return Array((artifactItems + objectItems).prefix(maxResults))
     }

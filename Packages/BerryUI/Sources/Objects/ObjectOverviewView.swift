@@ -17,6 +17,7 @@ struct ObjectOverviewView<Missing: View>: View {
     let isUsable: Bool
     let onAction: (ObjectAction) -> Void
     @ViewBuilder let missing: Missing
+    @Environment(\.isReadOnlyConnection) private var isReadOnly
     @State private var scroller = PageScroller()
 
     private var object: SchemaObject { state.object }
@@ -40,19 +41,27 @@ struct ObjectOverviewView<Missing: View>: View {
     }
 
     private func page(_ detail: TableDetail, _ widths: ObjectListWidths) -> some View {
-        ScrollView {
-            inPage(
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    header(widths)
-                    ForEach(parts(of: detail)) { part in
-                        partHeader(part, detail, widths)
-                        rows(of: part, detail, widths)
+        ScrollViewReader { proxy in
+            ScrollView {
+                inPage(
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        header(widths)
+                        ForEach(parts(of: detail)) { part in
+                            partHeader(part, detail, widths)
+                            rows(of: part, detail, widths)
+                        }
                     }
-                }
-                .padding(.bottom, BerryTheme.Space.lg)
-            )
+                    .padding(.bottom, BerryTheme.Space.lg)
+                )
+            }
+            // Its keys belong to the text while one is typed.
+            .scrolledByKeys(scroller, isOn: state.names?.draft == nil)
+            // Tab opens the text of a row that may not be made yet.
+            .onChange(of: state.names?.draft?.spot) { _, spot in
+                guard let place = detail.columns.firstIndex(where: { $0.name == spot?.column }) else { return }
+                proxy.scrollTo(ListRow(list: ObjectPart.columns, place: place))
+            }
         }
-        .scrolledByKeys(scroller)
     }
 
     /// Within the margins of the page, and no wider than the eye can follow.
@@ -77,28 +86,77 @@ struct ObjectOverviewView<Missing: View>: View {
     private var showsFacts: Bool { detail != nil || (state.detail.isReading && !state.isGone) }
 
     private func header(_ widths: ObjectListWidths) -> some View {
-        let place = ObjectText.place(of: object, in: state.database)
-        return VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
             VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-                Text(verbatim: object.name)
+                Text(databaseText: object.name)
                     .font(.title2.weight(.semibold))
                     .fontDesign(.monospaced)
                     .accessibilityAddTraits(.isHeader)
-                Text(verbatim: place.joined(separator: " · "))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(place.joined(separator: ", "))
-                if showsFacts, ObjectText.hasComments(state.driver) { comment }
+                if let names { AnnotationValueView(editor: names, spot: .init(column: nil, field: .displayName), name: object.name, font: .title3) }
+                placeLine
+                if let names {
+                    AnnotationValueView(editor: names, spot: .init(column: nil, field: .description), name: object.name, font: .callout)
+                }
+                if showsFacts, showsComment { comment }
+                if let names {
+                    AnnotationStrayField(editor: names)
+                    AnnotationStandingView(editor: names, column: nil)
+                    AnnotationReachLine(editor: names)
+                }
             }
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
-            if showsFacts { factGrid(widths) }
+            if showsFacts {
+                let change = state.history.flatMap { ObjectText.change(in: $0, on: state.driver) }
+                VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
+                    factGrid(widths, change)
+                    // Where there is no change to tell, one line is enough.
+                    if let change, !change.tellsOfNumber { changeNote(change) }
+                }
+            }
         }
         .padding(.top, BerryTheme.Space.lg)
     }
 
-    private func factGrid(_ widths: ObjectListWidths) -> some View {
-        let facts = facts
+    @ViewBuilder
+    private func changeNote(_ change: ObjectFact) -> some View {
+        if let mark = change.mark, let reason = change.reason {
+            let question = L("Why is this not recorded?")
+            MarkButton(mark: mark, text: change.spoken(), question: question, spoken: change.spoken()) {
+                MarkPanel(question: question, answer: reason)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            MarkedNote(mark: change.mark, text: change.spoken())
+        }
+    }
+
+    /// Nil until the names and the columns are read, or the columns cannot be,
+    /// and where none can be kept.
+    private var names: AnnotationEditor? {
+        guard detail != nil || (state.detail.failure != nil && !state.isGone), let names = state.names, names.isAvailable else { return nil }
+        return names
+    }
+
+    private var placeLine: some View {
+        let place = ObjectText.place(of: object, in: state.database)
+        let text = Text(databaseText: place.joined(separator: " · "))
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(place.joined(separator: ", "))
+        return Group {
+            if let names {
+                AnnotationToggle(editor: names) { text }
+            } else {
+                text
+            }
+        }
+        .font(.callout)
+    }
+
+    private func factGrid(_ widths: ObjectListWidths, _ change: ObjectFact?) -> some View {
+        let facts = facts + [change].compactMap(\.self).filter(\.tellsOfNumber)
         let countHelp = ObjectText.countHelp(on: state.driver, holdsUpStatements: state.countHoldsUpStatements)
         let column = GridItem(.flexible(maximum: ObjectListWidths.widestFact), spacing: ObjectListWidths.gap, alignment: .topLeading)
         return LazyVGrid(
@@ -115,13 +173,40 @@ struct ObjectOverviewView<Missing: View>: View {
         }
     }
 
-    /// It comes with the numbers, after the columns. One line has its place
-    /// from the start, so that a comment does not push them down.
+    private func canEditComment(ofColumn column: String?) -> Bool {
+        !isReadOnly && ObjectText.takesComment(object, column: column, on: state.driver)
+    }
+
+    /// Not where none can be, as on a view of MySQL, unless the server gives
+    /// one all the same.
+    private var showsComment: Bool {
+        guard ObjectText.hasComments(state.driver) else { return false }
+        if case .text = state.comment { return true }
+        return ObjectText.takesComment(object, column: nil, on: state.driver)
+    }
+
+    /// It comes with those of the columns, after the numbers. One line has its place
+    /// from the start, so that a comment does not push them down. The words
+    /// name the database, since the names beside them are kept in BerryDB.
     private var comment: some View {
-        let text = ObjectText.comment(of: object, on: state.driver, state.stats.value)
-        return Text(verbatim: text ?? " ")
-            .font(.callout)
-            .accessibilityHidden(text == nil)
+        let reading = state.comment, why = state.whyNoComment
+        let isRead = reading != .notRead || why != nil
+        let description = names?.entry(.init(column: nil, field: .description))?.value
+        let words = switch reading {
+        case .text(let text): CommentText.onPage(text, description: description)
+        case .absent: CommentText.onPage(nil, description: description)
+        case .notRead: why.map { CommentText.notRead($0) } ?? " "
+        }
+        return AnnotationLine(words, mark: why == nil ? nil : .notChecked, font: .callout) {
+            if canEditComment(ofColumn: nil) {
+                Button(CommentText.edit(isAbsent: reading == .absent || !isRead)) { onAction(.editComment(column: nil)) }
+                    .help(L("Change the comment in the database. The statement is shown before it runs."))
+                    .disabled(!isUsable)
+            }
+        }
+        .opacity(isRead ? 1 : 0)
+        .disabled(!isRead)
+        .accessibilityHidden(!isRead)
     }
 
     private var facts: [ObjectFact] {
@@ -167,17 +252,32 @@ struct ObjectOverviewView<Missing: View>: View {
         switch part {
         case .columns:
             if detail.columns.isEmpty { note(ObjectText.empty(part)) }
-            ForEach(detail.columns.indices, id: \.self) { index in
-                let column = detail.columns[index]
-                ObjectColumnRow(column: column, role: ObjectText.role(of: column, in: detail, keys: state.keys.value), widths: widths)
-                    .objectRow(index)
+            if !detail.columns.isEmpty, let reason = state.whyNoComments {
+                MarkedNote(mark: .notChecked, text: AnnotationScreenText.noComments(reason))
+            }
+            ForEach(ListRow.rows(of: part, detail.columns.count)) { row in
+                let column = detail.columns[row.place]
+                VStack(alignment: .leading, spacing: 0) {
+                    ObjectColumnRow(
+                        column: column, role: ObjectText.role(of: column, in: detail, keys: state.keys.value), widths: widths,
+                        hasNoComment: state.comment(ofColumn: column.name) == .absent,
+                        onEditComment: canEditComment(ofColumn: column.name) ? { onAction(.editComment(column: column.name)) } : nil,
+                        isUsable: isUsable
+                    )
+                    // SQLite allows a column without a name, which can have
+                    // no text.
+                    if !column.name.isEmpty { AnnotationColumnLines(state: state, editor: names, column: column.name) }
+                }
+                .objectRow(row.place)
             }
         case .indexes:
             if detail.indexes.isEmpty { note(ObjectText.empty(part)) }
-            ForEach(detail.indexes.indices, id: \.self) { index in
-                ObjectIndexRow(index: detail.indexes[index], widths: widths)
-                    .objectRow(index)
+            ForEach(ListRow.rows(of: part, detail.indexes.count)) { row in
+                let index = detail.indexes[row.place]
+                ObjectIndexRow(index: index, use: state.history.flatMap { ObjectText.use(of: index, in: $0) }, widths: widths)
+                    .objectRow(row.place)
             }
+            if let history = state.history, let text = ObjectText.useNote(for: detail.indexes, in: history) { note(text) }
         case .foreignKeys, .referencedBy:
             keyRows(of: part, widths)
         }
@@ -188,12 +288,12 @@ struct ObjectOverviewView<Missing: View>: View {
         if let keys = state.keys.value {
             let list = part == .foreignKeys ? keys.outgoing : keys.incoming
             if list.isEmpty { note(ObjectText.empty(part)) }
-            ForEach(list.indices, id: \.self) { index in
+            ForEach(ListRow.rows(of: part, list.count)) { row in
                 ObjectKeyRow(
-                    key: list[index], isIncoming: part == .referencedBy, object: object, widths: widths,
+                    key: list[row.place], isIncoming: part == .referencedBy, object: object, widths: widths,
                     isUsable: isUsable, onAction: onAction
                 )
-                .objectRow(index)
+                .objectRow(row.place)
             }
         } else if let failure = state.keys.failure {
             EvidenceLabel(mark: .notChecked, text: L("Not read: \(failure.message)"))
@@ -268,8 +368,17 @@ struct ObjectListWidths: Equatable {
     }
 
     /// The second and third column of a list with three.
-    var middle: CGFloat { type + Self.nullability + Self.gap }
-    var last: CGFloat { defaultValue + role + Self.gap }
+    private var middle: CGFloat { type + Self.nullability + Self.gap }
+    private var last: CGFloat { defaultValue + role + Self.gap }
+
+    var ofKeys: [CGFloat] { [name, middle, last] }
+
+    /// All that the last one can say of an index is one word, so the names
+    /// and the columns share the rest of its room.
+    var ofIndexes: [CGFloat] {
+        let free = max(0, (last - Self.nullability) / 2).rounded(.down)
+        return [name + free, middle + free, Self.nullability]
+    }
 }
 
 private extension View {
@@ -289,6 +398,25 @@ private extension View {
     }
 }
 
+/// Small words, with a mark where they are about a number or its absence.
+private struct MarkedNote: View {
+    let mark: EvidenceMark?
+    let text: String
+
+    var body: some View {
+        Group {
+            if let mark {
+                EvidenceLabel(mark: mark, text: text, alignment: .firstTextBaseline)
+            } else {
+                Text(databaseText: text)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 private struct ObjectFactView: View {
     let fact: ObjectFact
     /// The time that the line at the bottom says.
@@ -303,7 +431,12 @@ private struct ObjectFactView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(fact.spoken(besides: pageReadAt))
             // Beside the words, which are one element for VoiceOver.
-            if let evidence = fact.evidence, let note { small(EvidenceButton(evidence: evidence, text: note)) }
+            if let evidence = fact.evidence, let note {
+                EvidenceButton(evidence: evidence, text: note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let action = fact.action { button(action) }
         }
     }
@@ -335,32 +468,21 @@ private struct ObjectFactView: View {
                     .monospacedDigit()
                     .textSelection(.enabled)
             }
-            if fact.evidence == nil, let note {
-                small(Group {
-                    if let mark = fact.mark {
-                        EvidenceLabel(mark: mark, text: note)
-                    } else {
-                        Text(verbatim: note)
-                    }
-                })
-            }
+            if fact.evidence == nil, let note { MarkedNote(mark: fact.mark, text: note) }
         }
     }
 
     private var note: String? { fact.detail(besides: pageReadAt) }
-
-    private func small(_ content: some View) -> some View {
-        content
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
 }
 
 private struct ObjectColumnRow: View {
     let column: ColumnInfo
     let role: String?
     let widths: ObjectListWidths
+    let hasNoComment: Bool
+    /// Nil where the column can have no comment, or nothing may be changed.
+    let onEditComment: (() -> Void)?
+    let isUsable: Bool
 
     private var type: String { column.declaredType.isEmpty ? L("No type") : column.declaredType }
 
@@ -376,6 +498,10 @@ private struct ObjectColumnRow: View {
             Button(L("Copy Name")) { GridCopy.write(column.name, formulaProtected: false) }
             Button(L("Copy Type")) { GridCopy.write(column.declaredType, formulaProtected: false) }
                 .disabled(column.declaredType.isEmpty)
+            if let onEditComment {
+                Divider()
+                Button(CommentText.edit(isAbsent: hasNoComment), action: onEditComment).disabled(!isUsable)
+            }
         }
     }
 
@@ -415,11 +541,11 @@ private struct ObjectColumnRow: View {
         let value: String? = column.defaultValue.map { L("Default") + " " + $0 }
         let parts: [String?] = [type, ObjectText.nullability(column), value, role]
         return VStack(alignment: .leading, spacing: 1) {
-            Text(verbatim: column.name)
+            Text(databaseText: column.name)
                 .font(.callout)
                 .fontDesign(.monospaced)
                 .fontWeight(column.isPrimaryKey ? .semibold : .regular)
-            Text(verbatim: parts.compactMap(\.self).joined(separator: " · "))
+            Text(databaseText: parts.compactMap(\.self).joined(separator: " · "))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -430,14 +556,15 @@ private struct ObjectColumnRow: View {
 
 /// Three values beside each other, or one under another in a narrow pane.
 private struct ObjectListRow<First: View, Second: View, Third: View>: View {
-    let widths: ObjectListWidths
+    let isNarrow: Bool
+    let widths: [CGFloat]
     @ViewBuilder let first: First
     @ViewBuilder let second: Second
     @ViewBuilder let third: Third
 
     var body: some View {
         Group {
-            if widths.isNarrow {
+            if isNarrow {
                 VStack(alignment: .leading, spacing: 1) {
                     first
                     second
@@ -446,9 +573,9 @@ private struct ObjectListRow<First: View, Second: View, Third: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: ObjectListWidths.gap) {
-                    first.frame(width: widths.name, alignment: .leading)
-                    second.frame(width: widths.middle, alignment: .leading)
-                    third.frame(width: widths.last, alignment: .leading)
+                    first.frame(width: widths[0], alignment: .leading)
+                    second.frame(width: widths[1], alignment: .leading)
+                    third.frame(width: widths[2], alignment: .leading)
                 }
             }
         }
@@ -459,20 +586,30 @@ private struct ObjectListRow<First: View, Second: View, Third: View>: View {
 
 private struct ObjectIndexRow: View {
     let index: IndexInfo
+    /// What is known about its scans, when that is worth a line.
+    let use: String?
     let widths: ObjectListWidths
 
     private var columns: String { ObjectText.columns(index.columns) }
 
+    private var spoken: String {
+        let parts: [String?] = [index.name, columns, index.isUnique ? L("Unique") : nil, use.map(ObjectText.spoken)]
+        return parts.compactMap(\.self).joined(separator: ", ")
+    }
+
     var body: some View {
-        ObjectListRow(widths: widths) {
-            code(index.name)
-        } second: {
-            code(columns)
-        } third: {
-            if index.isUnique { Text(L("Unique")).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 0) {
+            ObjectListRow(isNarrow: widths.isNarrow, widths: widths.ofIndexes) {
+                code(index.name)
+            } second: {
+                code(columns)
+            } third: {
+                if index.isUnique { Text(L("Unique")).foregroundStyle(.secondary) }
+            }
+            if let use { MarkedNote(mark: nil, text: use).padding(.bottom, 3) }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([index.name, columns, index.isUnique ? L("Unique") : ""].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityLabel(spoken)
         .contentShape(Rectangle())
         .contextMenu {
             Button(L("Copy Name")) { GridCopy.write(index.name, formulaProtected: false) }
@@ -480,7 +617,7 @@ private struct ObjectIndexRow: View {
     }
 
     private func code(_ text: String) -> some View {
-        Text(verbatim: text)
+        Text(databaseText: text)
             .fontDesign(.monospaced)
             .lineLimit(2)
             .truncationMode(.middle)
@@ -506,7 +643,7 @@ private struct ObjectKeyRow: View {
     private var isOtherKnown: Bool { isIncoming || key.isTargetKnown }
 
     var body: some View {
-        ObjectListRow(widths: widths) {
+        ObjectListRow(isNarrow: widths.isNarrow, widths: widths.ofKeys) {
             if isIncoming { link } else { code(ownColumns) }
         } second: {
             if isIncoming {
@@ -520,7 +657,7 @@ private struct ObjectKeyRow: View {
             }
         } third: {
             let rules = ObjectText.rules(of: key)
-            Text(verbatim: rules)
+            Text(databaseText: rules)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
                 .help(rules)
@@ -566,7 +703,7 @@ private struct ObjectKeyRow: View {
     }
 
     private func code(_ text: String) -> some View {
-        Text(verbatim: text)
+        Text(databaseText: text)
             .fontDesign(.monospaced)
             .lineLimit(2)
             .truncationMode(.middle)

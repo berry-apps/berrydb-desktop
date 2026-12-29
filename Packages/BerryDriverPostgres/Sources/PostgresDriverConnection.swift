@@ -183,14 +183,22 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     private var isClosed = false
     /// Set by `boundEachStatement(by:)`.
     private var statementTimeout: Duration?
-    /// The catalog read scope whose transaction is open.
-    private var openScope: CatalogReadScope?
+    /// A catalog read scope, with the turn of what reads in it: one statement
+    /// or one scope inside it at a time, as on the connection itself.
+    private struct OpenScope {
+        let scope = CatalogReadScope()
+        let turn = ConnectionTurn()
+    }
+
+    /// The open catalog read scopes. The first has the transaction, and each
+    /// one after it a savepoint inside the one before.
+    private var openScopes: [OpenScope] = []
     /// The user has a transaction open. Known only in read-only mode.
     private var holdsTransaction = false
     /// A scope, or a statement made outside every scope, holds the
     /// connection's turn until it ends: a statement sent
     /// while another scope's transaction is open would run inside it, and a
-    /// scope opened inside another would be ended by its COMMIT.
+    /// transaction opened inside another would be ended by its COMMIT.
     private let turn = ConnectionTurn()
     /// Awaited between a read-only statement's preamble and the statement.
     /// That window is a few round trips wide and nothing on the server can
@@ -210,6 +218,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         self.config = config
         self.cancelBox = PostgresCancelBox(config: config)
         self.connection = try await Self.makeRawConnection(config)
+        endWaitsWhenClosed()
         await refreshBackendPID()
         guard config.isReadOnly else { return }
         do {
@@ -591,7 +600,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let began = ContinuousClock.now
         let result: Result<T, any Error>
         do { result = .success(try await body()) } catch { result = .failure(error) }
-        let isPastLimit = limit.map { ContinuousClock.now - began >= $0 } ?? (openScope != nil)
+        let isPastLimit = limit.map { ContinuousClock.now - began >= $0 } ?? !openScopes.isEmpty
         let isCancelled = Task.isCancelled
         if isCancelled {
             // A cancelled task stops reading at once, while the server goes
@@ -1170,6 +1179,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let newConnection = try await Self.makeRawConnection(newConfig)
         try? await connection.close()
         connection = newConnection
+        endWaitsWhenClosed()
         config = newConfig
         holdsTransaction = false
         await refreshBackendPID()
@@ -1202,6 +1212,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
+        endWaits(with: .notConnected)
         await cancelBox.cancelsSettled(within: Self.closeWaitsForCancel)
         cancelBox.markClosed()
         try? await connection.close()
@@ -1265,8 +1276,26 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// unbounded: PgBouncer in statement pooling mode refuses a transaction of
     /// more than one statement (https://www.pgbouncer.org/features.html), and
     /// the bound is a safeguard, not a requirement.
+    ///
+    /// Inside another scope it sets a savepoint, since waiting for the
+    /// connection's turn would never end there. It waits for the turn of that
+    /// scope: in the savepoint of a sibling, a statement that is refused or a
+    /// SET LOCAL would reach both. That wait throws when the task is cancelled
+    /// or the connection is gone. Nil when the server refuses the savepoint.
     public func beginCatalogReads() async throws -> CatalogReadScope? {
         guard let timeout = statementTimeout, !isClosed else { return nil }
+        if let outer = scopeOfTask {
+            try await outer.turn.takeWhileWanted()
+            do {
+                try await command("SAVEPOINT \(Self.savepoint(openScopes.count + 1))")
+            } catch {
+                outer.turn.give()
+                return nil
+            }
+            // Ended meanwhile, which only a task that outlives it can see.
+            guard openScopes.last?.scope == outer.scope else { return nil }
+            return open()
+        }
         await turn.take()
         let milliseconds = timeout.components.seconds * 1_000 + timeout.components.attoseconds / 1_000_000_000_000_000
         do {
@@ -1277,21 +1306,72 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             turn.give()
             return nil
         }
-        let scope = CatalogReadScope()
-        openScope = scope
-        return scope
+        return open()
     }
+
+    private func open() -> CatalogReadScope {
+        let opened = OpenScope()
+        openScopes.append(opened)
+        // It can have closed just before, when nothing waited here yet.
+        if connection.isClosed { opened.turn.endWaits(with: Self.connectionClosed) }
+        return opened.scope
+    }
+
+    /// The open scope that the current task reads in.
+    private var scopeOfTask: OpenScope? {
+        guard let current = CatalogReadScope.current else { return nil }
+        return openScopes.first { $0.scope == current }
+    }
+
+    /// Ends every wait inside a scope once the server or the network has
+    /// closed the present connection. What has the turn there can be busy with
+    /// something else than a statement, and would not notice.
+    private func endWaitsWhenClosed() {
+        let watched = ObjectIdentifier(connection)
+        connection.closeFuture.whenComplete { [weak self] _ in
+            Task { [weak self] in await self?.endWaits(ofClosed: watched) }
+        }
+    }
+
+    private func endWaits(ofClosed closed: ObjectIdentifier) {
+        // `setDatabase(_:)` has another one by then.
+        if closed == ObjectIdentifier(connection) { endWaits(with: Self.connectionClosed) }
+    }
+
+    private func endWaits(with error: DriverError) {
+        for scope in openScopes { scope.turn.endWaits(with: error) }
+    }
+
+    private static let connectionClosed = DriverError.connectionLost("PostgreSQL connection closed")
 
     /// Ends the scope's transaction and gives the turn back. A read-only
     /// transaction has nothing to lose, so a failed COMMIT is not reported;
     /// a failed statement left the transaction aborted, and its ROLLBACK
     /// ends it.
+    ///
+    /// A scope inside another is always rolled back to its savepoint. That
+    /// makes a transaction usable again after a failed statement, and takes
+    /// back a SET LOCAL as the end of a transaction does
+    /// (https://www.postgresql.org/docs/current/sql-set.html), so the search
+    /// path that one read empties is not that of the next.
     public func endCatalogReads(_ scope: CatalogReadScope, commit: Bool) async {
-        guard openScope == scope else { return }
-        openScope = nil
+        guard let place = openScopes.firstIndex(where: { $0.scope == scope }) else { return }
+        let outer = place > 0 ? openScopes[place - 1] : nil
+        // Left by a task that outlives the scope. Nobody gives it the turn.
+        for ended in openScopes[place...] { ended.turn.endWaits(with: .cancelled) }
+        openScopes.removeSubrange(place...)
+        if let outer {
+            let savepoint = Self.savepoint(place + 1)
+            try? await command("ROLLBACK TO SAVEPOINT \(savepoint)")
+            try? await command("RELEASE SAVEPOINT \(savepoint)")
+            outer.turn.give()
+            return
+        }
         await finishTransaction(commit: commit)
         turn.give()
     }
+
+    private static func savepoint(_ depth: Int) -> String { "berrydb_reads_\(depth)" }
 
     /// Also sent when the scope's task was cancelled: PostgresNIO 1.33.0
     /// still sends a statement from a cancelled task, and the session was
@@ -1300,11 +1380,15 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         try? await command(commit ? "COMMIT" : "ROLLBACK")
     }
 
-    /// `body` at once for a read of the open scope, and otherwise once the
-    /// connection's turn is free. PostgresNIO would queue a statement as well,
-    /// but one that waits there cannot be taken back.
+    /// `body` once the turn of the scope that the task reads in is free, and
+    /// outside every scope that of the connection. PostgresNIO would queue a
+    /// statement as well, but one that waits there cannot be taken back.
     private func inTurn<T: Sendable>(_ body: () async throws -> T) async throws -> T {
-        if let openScope, CatalogReadScope.current == openScope { return try await body() }
+        if let scope = scopeOfTask {
+            try await scope.turn.takeWhileWanted()
+            defer { scope.turn.give() }
+            return try await body()
+        }
         await turn.take()
         defer { turn.give() }
         return try await body()
@@ -1312,7 +1396,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
 
     private func send(_ query: PostgresQuery) async throws -> PostgresRowSequence {
         try requireOpenConnection()
-        try StatementText.requireWhole(query.sql)
+        try StatementText.handOver(query.sql)
         return try await connection.query(query, logger: Self.logger)
     }
 
@@ -1326,7 +1410,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// statement and `ping()` waited. A close that lands between this check
     /// and the write is not covered: that statement still waits.
     private func requireOpenConnection() throws {
-        guard !connection.isClosed else { throw DriverError.connectionLost("PostgreSQL connection closed") }
+        guard !connection.isClosed else { throw Self.connectionClosed }
     }
 
     private func command(_ sql: String) async throws {
@@ -1383,7 +1467,7 @@ extension PostgresDriverConnection {
         // Before a transaction is opened or taken to be over.
         try StatementText.requireWhole(sql)
         // The transaction of a catalog read scope is read-only already.
-        guard config.isReadOnly, openScope == nil else { return try await body() }
+        guard config.isReadOnly, openScopes.isEmpty else { return try await body() }
         if let boundary = TransactionDialect.postgres.boundary(sql) {
             holdsTransaction = false
             let result = try await body()
@@ -1514,6 +1598,12 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
         }
         guard !isClosed else {
             continuation.finish(throwing: DriverError.notConnected)
+            return
+        }
+        // The scope has the turn until it ends, and it would wait for this
+        // statement.
+        guard scopeOfTask == nil else {
+            continuation.finish(throwing: DriverError.unsupported("A read-only statement needs a transaction of its own, and catalog reads have one open."))
             return
         }
         let clock = ContinuousClock()

@@ -7,6 +7,27 @@ public struct WorkspaceScreen: Identifiable {
     /// The menu that lists the screen.
     public enum Menu: Sendable { case database, intelligence }
 
+    /// What was typed on the screen and is not saved.
+    public struct UnsavedText: Sendable {
+        /// What the question before the tab closes lists, one line each. An
+        /// empty list says that nothing is unsaved.
+        public let labels: [String]
+        /// Saves all of it, and returns when that has ended. False when
+        /// something could not be saved, which the screen has to say itself:
+        /// then nothing closes.
+        public let save: @MainActor () async -> Bool
+        /// Forgets all of it, before the step that was asked about. Nothing of
+        /// it may be saved after that, also not by a view that saves when it
+        /// goes away or by a save that has begun.
+        public let discard: @MainActor () -> Void
+
+        public init(labels: [String], save: @escaping @MainActor () async -> Bool, discard: @escaping @MainActor () -> Void) {
+            self.labels = labels
+            self.save = save
+            self.discard = discard
+        }
+    }
+
     /// ASCII letters, digits, "-", "_" and "." only: it is part of the
     /// action the assistant is given in JSON.
     public let id: String
@@ -23,6 +44,9 @@ public struct WorkspaceScreen: Identifiable {
     /// without a check for values of rows or secrets.
     public let facts: @MainActor (WorkspaceViewModel) -> [String]
     public let content: @MainActor (WorkspaceViewModel, LicenseManager, _ close: @escaping () -> Void) -> AnyView
+    /// Asked before its tab closes, also with the window, the connection or
+    /// the app. A text that is still being saved is one of them. Nil for none.
+    public let unsaved: @MainActor (WorkspaceViewModel) -> UnsavedText?
 
     /// Names it in the menu and the Command Palette.
     private(set) var menuTitle: String
@@ -38,7 +62,8 @@ public struct WorkspaceScreen: Identifiable {
         isEnabled: @escaping @MainActor (WorkspaceViewModel) -> Bool,
         onOpen: @escaping @MainActor (WorkspaceViewModel) -> Void,
         facts: @escaping @MainActor (WorkspaceViewModel) -> [String],
-        content: @escaping @MainActor (WorkspaceViewModel, LicenseManager, _ close: @escaping () -> Void) -> AnyView
+        content: @escaping @MainActor (WorkspaceViewModel, LicenseManager, _ close: @escaping () -> Void) -> AnyView,
+        unsaved: @escaping @MainActor (WorkspaceViewModel) -> UnsavedText? = { _ in nil }
     ) {
         self.id = id
         self.title = title
@@ -48,12 +73,21 @@ public struct WorkspaceScreen: Identifiable {
         self.onOpen = onOpen
         self.facts = facts
         self.content = content
+        self.unsaved = unsaved
         menuTitle = title
         subtitle = switch menu {
         case .database: L("Database")
         case .intelligence: L("Intelligence")
         }
         action = "screen_\(id)"
+    }
+
+    /// What its tab shows. A Close of its own asks about `unsaved` as well.
+    ///
+    /// - Parameter groupID: the pane, nil in a window of its own.
+    @MainActor
+    func view(in workspace: WorkspaceViewModel, _ license: LicenseManager, group groupID: String? = nil) -> AnyView {
+        content(workspace, license) { [id] in workspace.confirmingClose(of: [.screen(id)], inGroup: groupID) }
     }
 }
 

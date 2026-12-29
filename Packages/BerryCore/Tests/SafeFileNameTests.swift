@@ -1,7 +1,6 @@
+import BerryCore
 import Foundation
 import Testing
-
-@testable import BerryUI
 
 /// The name that a save panel suggests is made of names from the server.
 @Suite("Suggested file names")
@@ -34,15 +33,5 @@ struct SafeFileNameTests {
     func aLongNameLeavesRoomForItsExtension(fileExtension: String) {
         let name = safeFileName(String(repeating: "注", count: 128), fileExtension: fileExtension)
         #expect(name.utf8.count <= 255 && name.utf8.count > 250 && name.hasSuffix("注.\(fileExtension)"))
-    }
-
-    /// The person can choose another format after the name was suggested.
-    @Test func theNameOfADiagramFitsEveryFormat() {
-        let longest = DiagramFileFormat.allCases.map(\.fileExtension.utf8.count).max() ?? 0
-        for format in DiagramFileFormat.allCases {
-            let name = format.fileName(String(repeating: "x", count: 300))
-            #expect(name.hasSuffix("x.\(format.fileExtension)"))
-            #expect(name.utf8.count == 255 - longest + format.fileExtension.utf8.count)
-        }
     }
 }

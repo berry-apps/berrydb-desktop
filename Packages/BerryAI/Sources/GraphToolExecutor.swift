@@ -41,8 +41,8 @@ public final class GraphToolExecutor: AIToolExecutor {
 
     public var toolSpecs: [AIToolSpec] {
         [
-            AIToolSpec(name: "get_stats", description: "Summary statistics of the schema dependency graph (node/edge counts, top objects).", parametersJSON: #"{"type":"object","properties":{}}"#),
-            AIToolSpec(name: "graph_query", description: "Query the schema dependency graph. op: neighbors|path|blast_radius|circular_dependencies|top_centrality|rules. rules returns the constraints, index options, foreign key actions, generated and identity columns, collations, comments and view text of one table as they were last read; its unknown lists what the server did not give.", parametersJSON: #"{"type":"object","properties":{"op":{"type":"string","enum":["neighbors","path","blast_radius","circular_dependencies","top_centrality","rules"]},"table":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"}},"required":["op"]}"#),
+            AIToolSpec(name: "get_stats", description: "Recorded statistics of the tables: rows, size and scans, or those of one table and its indexes when table is given. indexes_without_scans says since when this one server has counted no scan of an index, for the 100 watched longest; those marked unused were watched for 30 days, and unused_indexes has their names. Neither proves that an index can go: index_note says what to confirm first. Primary keys, unique indexes and indexes of foreign keys are left out, since they are needed without scans.", parametersJSON: #"{"type":"object","properties":{"table":{"type":"string"}}}"#),
+            AIToolSpec(name: "graph_query", description: "Query the schema dependency graph. op: neighbors|path|blast_radius|circular_dependencies|top_centrality|rules. rules returns the constraints, index options, foreign key actions, generated and identity columns, collations, comments and view text of one table as they were last read; its exact_type is the type of a column with its length, precision or schema where the listed type leaves that out; its unknown lists what the server did not give.", parametersJSON: #"{"type":"object","properties":{"op":{"type":"string","enum":["neighbors","path","blast_radius","circular_dependencies","top_centrality","rules"]},"table":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"}},"required":["op"]}"#),
         ]
     }
 
@@ -185,8 +185,9 @@ public final class GraphToolExecutor: AIToolExecutor {
         }
         func masked(_ text: String?) -> String? { text.map { withoutValues($0) ?? $0 } }
         rules.viewText = masked(rules.viewText)
+        // Nothing tells a value in plain words from the others.
+        if rules.comment != nil { rules.comment = KeptTitle.text }
         for place in rules.columns.indices {
-            // Nothing tells a value in plain words from the others.
             if rules.columns[place].comment != nil { rules.columns[place].comment = KeptTitle.text }
             rules.columns[place].expression = masked(rules.columns[place].expression)
             rules.columns[place].identity = masked(rules.columns[place].identity)
@@ -215,9 +216,9 @@ public final class GraphToolExecutor: AIToolExecutor {
     // MARK: - get_stats
 
     /// Reads the harvested statistics rows — table size / rows / scan counts
-    /// and unused indexes. Metadata only; no DBMS access.
+    /// and indexes without scans. Metadata only; no DBMS access.
     /// With `table`, returns that table's stats plus its indexes; without,
-    /// returns a per-table summary and the list of unused indexes.
+    /// returns a per-table summary and the indexes without scans.
     nonisolated private func getStats(_ args: [String: String]) throws -> ToolOutcome {
         if let name = args["table"], !name.trimmingCharacters(in: .whitespaces).isEmpty {
             let result = try service.statistics(
@@ -225,6 +226,7 @@ public final class GraphToolExecutor: AIToolExecutor {
             )
             var payload = result.fields as [String: Any]
             payload["table"] = result.table
+            payload["index_note"] = result.indexNote
             payload["indexes"] = result.indexes.map { index -> [String: Any] in
                 (["name": index.name] as [String: Any]).merging(index.fields) { _, new in new }
             }
@@ -235,7 +237,15 @@ public final class GraphToolExecutor: AIToolExecutor {
         let tables = result.tables.map { table -> [String: Any] in
             (["name": table.name] as [String: Any]).merging(table.fields) { _, new in new }
         }
-        return .ok(Self.json(["tables": tables, "unused_indexes": result.unusedIndexes]))
+        var payload: [String: Any] = ["tables": tables, "unused_indexes": result.unusedIndexes]
+        payload["indexes_without_scans"] = result.indexesWithoutScans.map { index -> [String: Any] in
+            var entry: [String: Any] = ["table": index.table, "name": index.name, "scans": index.scans]
+            entry["database"] = index.database
+            entry["unused"] = index.unused
+            return entry
+        }
+        payload["index_note"] = result.indexNote
+        return .ok(Self.json(payload))
     }
 
     nonisolated private static func json(_ object: [String: Any]) -> String {

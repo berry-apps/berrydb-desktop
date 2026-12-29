@@ -7,8 +7,8 @@ public struct SchemaScript: Sendable, Equatable {
     public struct Statement: Sendable, Equatable, Identifiable {
         /// What should be known beside the risks of `planned`.
         public enum Note: Sendable, Hashable {
-            /// The view is removed and made again, and the rights to it and
-            /// its triggers go with it.
+            /// The view is removed and made again, and the rights to it, the
+            /// comments of its columns and its triggers go with it.
             case viewMadeAgain(String)
             /// The column comes back without what was in it, or the values
             /// stay as the server converted them.
@@ -56,6 +56,9 @@ public struct SchemaScript: Sendable, Equatable {
     public let columnsAtEnd: [SchemaScriptItem.ID]
     /// Whether the engine has a form that gets less in the way of others.
     public let hasGentlerForm: Bool
+    /// The columns whose default can hold a password and stands in a statement
+    /// as the target has it.
+    package var defaultsOfTarget: [String] = []
 
     public var isEmpty: Bool { statements.isEmpty }
 
@@ -97,4 +100,7 @@ struct SchemaScriptStep {
         self.items = items
         self.notes = notes
     }
+
+    /// Whether a text that is kept back is in the statement.
+    var hasKeptBack: Bool { TableRules.hasKeptBack(in: planned.sql) }
 }

@@ -18,6 +18,8 @@ public struct SchemaScriptItem: Identifiable, Sendable, Equatable {
         case exclusion(String)
         case foreignKey(String)
         case options
+        /// Of the table or view itself.
+        case comment
     }
 
     public enum Action: Sendable, Hashable { case create, change, rename, drop }
@@ -81,6 +83,9 @@ public enum SchemaScriptObstacle: Sendable, Hashable {
     case notRecorded
     /// The text holds a password, which is not kept.
     case password
+    /// Its statement would have the mark of such a text in it, also where the
+    /// target has these characters itself.
+    case markInStatement
     case columnOrder
     case generatedColumn
     /// An identity cannot be put on or taken off a column that is there.
@@ -104,6 +109,9 @@ public enum SchemaScriptObstacle: Sendable, Hashable {
     case notEnforced
     /// In the words of the engine.
     case option(String)
+    /// The target would read the text as something else, in the `sql_mode`
+    /// that it gives a session.
+    case otherMeaning(mode: String)
     /// Its partitions are not listed, and would go with it.
     case partitioned
     case materializedView

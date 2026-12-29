@@ -38,7 +38,7 @@ struct NewKeyValueSheet: View {
                 Text(L("New Key")).font(.headline)
             }
 
-            TextField(L("Key"), text: $key)
+            TextField(L("Key name"), text: $key)
                 .textFieldStyle(.roundedBorder)
             TextField(L("Value"), text: $value)
                 .textFieldStyle(.roundedBorder)

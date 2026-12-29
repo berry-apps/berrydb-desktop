@@ -3,7 +3,9 @@ import BerryDiagram
 import BerryDriverKit
 
 extension DiagramFonts {
-    static let app = DiagramFonts { role in
+    /// For the layout as well as the drawing: a text that is drawn in another
+    /// font than it was measured in can leave its card.
+    public static let app = DiagramFonts { role in
         let font: NSFont = switch role {
         case .tableName: NSFont.systemFont(ofSize: 13, weight: .semibold)
         case .schemaName: NSFont.systemFont(ofSize: 10)

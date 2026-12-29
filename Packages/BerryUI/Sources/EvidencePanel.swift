@@ -1,23 +1,44 @@
 import BerryDriverKit
 import SwiftUI
 
-/// A mark with its words that opens the panel about a number.
-struct EvidenceButton: View {
-    let evidence: Evidence
-    let text: String
+/// A mark that opens a panel about what it stands beside.
+struct MarkButton<Panel: View>: View {
+    let mark: EvidenceMark
+    /// Nil for the mark alone, which then needs `spoken`.
+    let text: String?
+    /// What the panel answers.
+    let question: String
+    /// The words for VoiceOver, where nothing else on the page says them.
+    var spoken: String?
+    @ViewBuilder let panel: Panel
     @State private var isOpen = false
 
     var body: some View {
         Button { isOpen = true } label: {
-            // The dots say without colour that there is more to read.
-            EvidenceLabel(mark: evidence.mark, text: text)
-                .underline(pattern: .dot)
-                .contentShape(Rectangle())
+            Group {
+                if let text {
+                    // The dots say without colour that there is more to read.
+                    EvidenceLabel(mark: mark, text: text, alignment: .firstTextBaseline).underline(pattern: .dot)
+                } else {
+                    Image(systemName: mark.symbolName).imageScale(.small)
+                }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(L("How is this known?"))
-        .accessibilityLabel(L("How is this known?"))
-        .popover(isPresented: $isOpen, arrowEdge: .bottom) { EvidencePanel(evidence: evidence) }
+        .help(question)
+        .accessibilityLabel([spoken, question].compactMap(\.self).joined(separator: ". "))
+        .popover(isPresented: $isOpen, arrowEdge: .bottom) { panel }
+    }
+}
+
+/// The mark of a number.
+struct EvidenceButton: View {
+    let evidence: Evidence
+    let text: String
+
+    var body: some View {
+        MarkButton(mark: evidence.mark, text: text, question: EvidenceText.question(about: evidence)) { EvidencePanel(evidence: evidence) }
     }
 }
 
@@ -28,12 +49,26 @@ struct EvidencePanel: View {
     var now = Date()
 
     var body: some View {
-        let lines = EvidenceText.lines(of: evidence, now: now)
+        MarkPanel(
+            question: EvidenceText.question(about: evidence), answer: EvidenceText.summary(of: evidence),
+            lines: EvidenceText.lines(of: evidence, now: now), note: EvidenceText.note(on: evidence)
+        )
+    }
+}
+
+/// What a mark opens: a question, its answer, and what else to know.
+struct MarkPanel: View {
+    let question: String
+    let answer: String
+    var lines: [EvidenceText.Line] = []
+    var note: String?
+
+    var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
-            Text(L("How is this known?"))
+            Text(verbatim: question)
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            Text(verbatim: EvidenceText.summary(of: evidence))
+            Text(databaseText: answer)
             if !lines.isEmpty {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: BerryTheme.Space.md, verticalSpacing: BerryTheme.Space.xs) {
                     ForEach(lines) { line in
@@ -41,13 +76,13 @@ struct EvidencePanel: View {
                             Text(verbatim: line.label)
                                 .foregroundStyle(.secondary)
                                 .accessibilityHidden(true)
-                            Text(verbatim: line.value)
+                            Text(databaseText: line.value)
                                 .accessibilityLabel(line.label + ": " + line.value)
                         }
                     }
                 }
             }
-            if let note = EvidenceText.note(on: evidence) { Text(verbatim: note) }
+            if let note { Text(databaseText: note) }
         }
         .font(.callout)
         .textSelection(.enabled)
@@ -84,10 +119,17 @@ enum EvidenceText {
         }
     }
 
+    /// What the panel answers. Without a number it says why there is none.
+    static func question(about evidence: Evidence) -> String {
+        evidence.count == .notCounted ? L("Why is this not known?") : L("How is this known?")
+    }
+
     /// What the number is worth, before where it comes from.
     static func summary(of evidence: Evidence) -> String {
         switch (evidence.count, evidence.source) {
         case (.exact, .emptyStorage?): L("No data is stored, so there are no rows.")
+        case (.exact, .storedSize?): L("This is the space that the table takes, measured and not estimated.")
+        case (.estimate, .storedSize?): L("This is an estimate. The real size can be higher or lower.")
         case (.exact, _): L("Every row was counted.")
         case (.estimate, .tableCount?): L("This count was not made just now, so the number can have changed.")
         case (.estimate, _): L("This is an estimate, not a count. The real number can be higher or lower.")
@@ -105,9 +147,16 @@ enum EvidenceText {
         case .tableCount: L("A count that the table keeps")
         case .emptyStorage: L("The size of the stored data")
         case .query: L("A query that counts the rows")
+        case .storedSize(nil): L("What the database measures of the stored data")
+        case .storedSize: L("Statistics that the server keeps")
         }
         var lines = [Line(label: L("Source"), value: origin)]
-        if case .statistics(let age) = source, let text = text(for: age, now: now) {
+        let age: Evidence.Age? = switch source {
+        case .statistics(let age): age
+        case .storedSize(let age): age
+        default: nil
+        }
+        if let age, let text = text(for: age, now: now) {
             lines.append(Line(label: L("Statistics from"), value: text))
         }
         if let rows = evidence.rowsRead { lines.append(Line(label: L("Rows read"), value: rows.formatted())) }
@@ -141,8 +190,9 @@ enum EvidenceText {
         return switch reason {
         case .onlyWhenAsked: L("Not counted, because your own statements would have to wait")
         case .readsWholeTable: L("Not counted, because the server would read the whole table")
-        case .tookTooLong: evidence.count == .atLeast ? L("Stopped after a second") : L("Not counted, because it takes more than a second")
-        case .stopped: L("The count was stopped")
+        case .tookTooLong: evidence.count == .atLeast
+            ? L("Counted up to here, then stopped after a second") : L("Not counted, because it takes more than a second")
+        case .stopped: evidence.count == .atLeast ? L("Counted up to here, then stopped") : L("The count was stopped")
         case .runsView: L("Not counted, because that would run the view")
         case .viewHoldsNoRows: L("A view holds no rows of its own")
         case .noStatistics: L("Statistics are missing. ANALYZE collects them.")

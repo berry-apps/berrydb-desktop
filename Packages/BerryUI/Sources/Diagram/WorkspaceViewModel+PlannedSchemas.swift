@@ -473,10 +473,11 @@ extension WorkspaceViewModel {
     func hasDesigner(of draft: TableDesignDraft) -> Bool { openDrafts.contains { $0 === draft } }
 
     /// Closes the grid and the details of a table that `change` removes,
-    /// unless edits are staged in the grid, and those that still have the name
-    /// which another table gets. That grid goes with its edits: they name rows
-    /// by their keys, and would be applied to the rows of the other table.
-    /// Returns the name of that table when edits went.
+    /// unless edits are staged in the grid or a text of the details is not
+    /// saved, and those that still have the name which another table gets.
+    /// These go with their edits and their text: edits name rows by their
+    /// keys, and would be applied to the rows of the other table. Returns the
+    /// name of that table when something went.
     func closeTabs(endedBy change: SchemaChange, in database: String?) -> String? {
         let table: TableRef
         switch change {
@@ -485,11 +486,13 @@ extension WorkspaceViewModel {
         default: return nil
         }
         let object = SchemaObject(kind: .table, name: table.name, database: table.database, catalog: database)
-        closeWherever(WorkspaceTab.objectID(of: object))
+        let details = WorkspaceTab.objectID(of: object)
+        let hasText = if case .object(let state)? = tab(for: details) { state.names?.hasUnsavedText == true } else { false }
         let hasEdits = stagedGrid(of: table, in: database) != nil
-        if case .dropTable = change, hasEdits { return nil }
-        closeWherever(WorkspaceTab.tableID(of: object))
-        return hasEdits ? table.name : nil
+        let isRemoved = if case .dropTable = change { true } else { false }
+        if !isRemoved || !hasText { closeWherever(details) }
+        if !isRemoved || !hasEdits { closeWherever(WorkspaceTab.tableID(of: object)) }
+        return !isRemoved && (hasEdits || hasText) ? table.name : nil
     }
 
     /// The open grid of a table, when edits are staged in it.

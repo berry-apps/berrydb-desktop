@@ -1,4 +1,5 @@
 import AppKit
+import BerryCore
 import BerryGraph
 import BerryStore
 import Foundation
@@ -79,16 +80,20 @@ final class SchemaFileSaver {
 
     /// After the database and the schema. A connection is often called like
     /// its host, which the file does not name.
-    static func fileName(of profile: ConnectionProfile, schema: String?) -> String {
+    ///
+    /// - Parameter database: in place of the one the connection opens.
+    static func fileName(
+        of profile: ConnectionProfile, database: String? = nil, schema: String?, fileExtension: String = SchemaFile.fileExtension
+    ) -> String {
         let file = profile.filePath.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
-        var parts = [profile.database ?? file, schema].compactMap { $0 }.filter { !$0.isEmpty }
+        var parts = [database ?? profile.database ?? file, schema].compactMap { $0 }.filter { !$0.isEmpty }
         // On MySQL the schema is the database.
         if parts.count == 2, parts[0] == parts[1] { parts.removeLast() }
-        return safeFileName(parts.isEmpty ? "schema" : parts.joined(separator: "-"), fileExtension: SchemaFile.fileExtension)
+        return safeFileName(parts.isEmpty ? "schema" : parts.joined(separator: "-"), fileExtension: fileExtension)
     }
 }
 
-/// The panels for schema files.
+/// The panels for the files of a schema and of its names.
 @MainActor
 enum SchemaFilePanel {
     static func choosePlace(_ name: String) async -> URL? {
@@ -98,10 +103,10 @@ enum SchemaFilePanel {
         return await panel.chosenPlace()
     }
 
-    static func chooseFile() async -> URL? {
+    static func chooseFile(_ message: String = L("Choose a schema file that BerryDB saved.")) async -> URL? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
-        panel.message = L("Choose a schema file that BerryDB saved.")
+        panel.message = message
         return await panel.chosenPlace()
     }
 }

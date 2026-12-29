@@ -1,5 +1,6 @@
 import AppKit
 import BerryCore
+import BerryCredentials
 import BerryDiagram
 import BerryDriverKit
 import BerryDriverSQLite
@@ -20,6 +21,7 @@ struct WorkspaceScreenModuleTests {
     private final class Seen {
         var hasStore = false
         var profileID: UUID?
+        var failure: (any Error)?
     }
 
     /// Made of the parts that the screens of the workspace have.
@@ -50,6 +52,30 @@ struct WorkspaceScreenModuleTests {
             }
             .task(id: [status.revision ?? 0, workspace.rulesRevision]) {}
         }
+    }
+
+    @Test func aScreenSaysWhatIsNotSaved() async throws {
+        let id = UUID().uuidString, workspace = try WorkspaceViewModel(storePath: ":memory:")
+        WorkspaceScreens.register(WorkspaceScreen(
+            id: id, title: "Notes", systemImage: "note", menu: .database, isEnabled: { _ in false }, onOpen: { _ in }, facts: { _ in [] },
+            content: { _, _, _ in AnyView(EmptyView()) },
+            unsaved: { _ in WorkspaceScreen.UnsavedText(labels: ["Note"], save: { true }, discard: {}) }
+        ))
+        workspace.openScreen(id)
+        #expect(workspace.hasUnsavedChanges(try #require(workspace.activeTab)))
+    }
+
+    /// A text has the same words on every screen.
+    @Test func aScreenTellsOfNamesInTheWordsOfAPage() {
+        let entry = SchemaAnnotation(
+            place: SchemaAnnotation.Place(object: SchemaObjectKey(database: nil, name: "orders", kind: "table"), column: "status"),
+            field: .description, value: "How far it is", state: .confirmed, source: .person, author: "An", changedAt: Date(timeIntervalSince1970: 0)
+        )
+        #expect(AnnotationScreenText.byline(entry).contains("An"))
+        _ = ConfirmationMark(entry, of: "orders.status", note: nil)
+        let changed = AnnotationScreenText.changed([.type], from: [AnnotationFacts(type: "text")], to: AnnotationFacts(type: "integer"))
+        #expect(changed.contains("text") && changed.contains("integer"))
+        #expect(AnnotationScreenText.failure(SchemaAnnotations.Refusal.tooLong(limit: 200)).contains("200"))
     }
 
     private func screen(id: String, _ seen: Seen) -> WorkspaceScreen {
@@ -103,6 +129,69 @@ struct WorkspaceScreenModuleTests {
         #expect(workspace.quickActionError != nil)
     }
 
+    @Test func aScreenReadsAndWritesNames() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("module-\(UUID().uuidString).sqlite")
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let workspace = try WorkspaceViewModel(storePath: ":memory:")
+        let profile = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: file.path)
+        await workspace.connect(profile: profile)
+        #expect(try await workspace.annotations() == nil, "a connection that is not saved")
+        #expect(try await workspace.changeAnnotations { try $0.all().count } == nil)
+        workspace.disconnect()
+        workspace.save(profile: profile, secrets: ConnectionSecrets())
+        await workspace.connect(profile: profile)
+        defer { workspace.disconnect() }
+        let names = try #require(try await workspace.annotations())
+        let place = SchemaAnnotation.Place(object: SchemaObjectKey(database: nil, name: "orders", kind: "table"))
+        let edit = SchemaAnnotations.Edit(place: place, field: .displayName, value: "Purchases", former: nil)
+        let revision = workspace.annotationsRevision
+        let conflicts = try await workspace.changeAnnotations { try $0.confirm([edit], by: nil, seen: [:], at: Date()) }
+        #expect(conflicts?.isEmpty == true && workspace.annotationsRevision > revision)
+        #expect(try names.all().map(\.value) == ["Purchases"])
+        // The parts are public for a named database too.
+        #expect(try await workspace.annotations(in: nil)?.all().count == 1)
+        #expect(try await workspace.changeAnnotations(in: nil) { try $0.all().count } == 1)
+
+        // An earlier step of the change can have been saved.
+        let written = workspace.annotationsRevision
+        let long = SchemaAnnotations.Edit(place: place, field: .displayName, value: String(repeating: "x", count: 201), former: "Purchases")
+        await #expect(throws: SchemaAnnotations.Refusal.self) {
+            _ = try await workspace.changeAnnotations { try $0.confirm([long], by: nil, seen: [:], at: Date()) }
+        }
+        #expect(workspace.annotationsRevision > written)
+        // Not called, since it can wait for a person.
+        func author() async -> String? { await workspace.annotationAuthor() }
+    }
+
+    @Test func aScreenReviewsComments() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("module-\(UUID().uuidString).sqlite")
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let workspace = try WorkspaceViewModel(storePath: ":memory:")
+        let edits = [CommentEdit(object: TableRef(name: "orders"), kind: .table, new: "One row for each order")]
+        await #expect(throws: DriverError.self) { try await workspace.reviewComments(edits) { _ in } }
+        await workspace.connect(profile: ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: file.path))
+        defer { workspace.disconnect() }
+        // The error has the reason in words for a person.
+        let error = await #expect(throws: (any Error).self) {
+            try await workspace.reviewComments(edits) { saved in Issue.record("saved \(saved.count)") }
+        }
+        #expect(error?.localizedDescription == "BerryDB cannot write comments on this kind of server.")
+    }
+
+    @Test func aScreenRunsWorkThatItCanStop() async throws {
+        let workspace = try WorkspaceViewModel(storePath: ":memory:"), seen = Seen()
+        let work = workspace.startWork("Report") {
+            do { try await Task.sleep(nanoseconds: 3_600_000_000_000) } catch { seen.failure = error }
+        }
+        work.cancel()
+        await work.value
+        #expect(seen.failure is CancellationError)
+    }
+
     @Test func aScreenReadsNamesAndTypesAsAComparisonDoes() {
         func takesCasesForOne(_ engine: SchemaSnapshot.Engine) -> Bool {
             SchemaSnapshot(engine: engine, version: "", readAt: Date(timeIntervalSince1970: 0), schemas: [], objects: []).takesCasesForOne
@@ -119,6 +208,7 @@ struct WorkspaceScreenModuleTests {
         )
         let snapshot = SchemaSnapshot(engine: .sqlite, version: "", readAt: Date(timeIntervalSince1970: 0), schemas: [], objects: [orders])
         #expect(GraphReader.StoredDiagram(of: snapshot).model.tables.map(\.ref.name) == ["orders"])
+        #expect(DiagramFonts.app.width(of: "orders", as: .tableName) > DiagramFonts.app.width(of: "orders", as: .schemaName))
     }
 
     @Test func aModuleWithoutItsResourcesIsToldSo() {

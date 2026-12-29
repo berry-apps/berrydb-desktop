@@ -249,8 +249,7 @@ public enum OnlineSchemaChange: Sendable, Equatable {
     private static func inMySQL(_ statement: PlannedStatement) -> PlannedStatement {
         let isRename = statement.changes.allSatisfy { if case .renameTable = $0 { true } else { false } }
         guard statement.sql.hasPrefix("ALTER TABLE "), !isRename else { return statement }
-        let separator = statement.changes.count > 1 ? ",\n  " : ", "
-        return statement.online(.onlineOrRefused, sql: statement.sql + separator + "LOCK=NONE")
+        return statement.online(.onlineOrRefused, sql: statement.sql(adding: "LOCK=NONE"))
     }
 
     /// The forms that take ONLINE: an index, a key, and another type or NULL
@@ -277,7 +276,7 @@ public enum OnlineSchemaChange: Sendable, Equatable {
     /// `isLocal` it ends with the transaction, and so is not left on a server
     /// connection that a pooler gives to somebody else
     /// (https://www.postgresql.org/docs/current/sql-set.html).
-    private func limitingWait(to seconds: Int, isLocal: Bool) -> String {
+    func limitingWait(to seconds: Int, isLocal: Bool) -> String {
         switch self {
         case .postgres: "SET \(isLocal ? "LOCAL " : "")lock_timeout = '\(seconds)s'"
         case .mysql: "SET SESSION lock_wait_timeout = \(seconds)"
@@ -311,6 +310,17 @@ public enum OnlineSchemaChange: Sendable, Equatable {
             guard let code else { return false }
             return code != 515 && code != 1505
         }
+    }
+
+    /// Whether the server gave up the wait for a lock: `lock_not_available` on
+    /// PostgreSQL, 1205 on MySQL and MariaDB and 1222 on SQL Server
+    /// (https://www.postgresql.org/docs/current/errcodes-appendix.html,
+    /// https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html,
+    /// https://learn.microsoft.com/en-us/sql/t-sql/statements/set-lock-timeout-transact-sql).
+    /// `isStop` keeps out what the numbers mean on the other servers.
+    static func isEndOfWait(_ error: DriverError) -> Bool {
+        guard case .queryFailed(_, let code, let fields?) = error, fields.isStop else { return false }
+        return fields.code == "55P03" || code == 1205 || code == 1222
     }
 
     /// Reads the limit the session has.

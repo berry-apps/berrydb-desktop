@@ -206,10 +206,10 @@ extension SchemaChange {
     func renamed(by changes: [SchemaChange]) -> SchemaChange {
         switch self {
         case .createIndex(let table, var index):
-            index.columns = index.columns.map { Self.name(of: $0, in: table, after: changes) }
+            index.columns = index.columns.map { Self.name(of: $0, in: table, after: changes) ?? $0 }
             return .createIndex(Self.name(of: table, after: changes), index)
         case .addKey(let table, var key):
-            key.columns = key.columns.map { Self.name(of: $0, in: table, after: changes) }
+            key.columns = key.columns.map { Self.name(of: $0, in: table, after: changes) ?? $0 }
             return .addKey(Self.name(of: table, after: changes), key)
         case .addCheck(let table, let check):
             return .addCheck(Self.name(of: table, after: changes), check)
@@ -243,12 +243,20 @@ extension SchemaChange {
         return table
     }
 
-    private static func name(of column: String, in table: TableRef, after changes: [SchemaChange]) -> String {
+    /// What `column` of `table` is called after `changes`, nil once it is
+    /// gone. The table is followed through its new names, since another one can
+    /// have had them before, or get the old one. A table changes its columns
+    /// only once in a run, so the first change that names one decides, also
+    /// when two columns swap their names.
+    package static func name(of column: String, in table: TableRef, after changes: [SchemaChange]) -> String? {
+        var table = TableRef(database: table.database, name: table.name)
         for change in changes where change.table == table {
             switch change {
-            case .renameColumn(_, column, let new): return new
-            case .alterColumn(_, let old, let new) where old.name == column: return new.name
-            default: continue
+            case .renameTable(_, let name): table = TableRef(database: table.database, name: name)
+            case .renameColumn(_, let from, let to) where from == column: return to
+            case .alterColumn(_, let from, let to) where from.name == column: return to.name
+            case .dropColumn(_, let dropped) where dropped.name == column: return nil
+            default: break
             }
         }
         return column

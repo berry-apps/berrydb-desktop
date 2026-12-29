@@ -53,6 +53,25 @@ struct QuickOpenItemTests {
         #expect(names("public.us", matchesSchema: false).isEmpty)
     }
 
+    @Test func aGivenNameIsFoundAfterTheNamesOfTheDatabase() {
+        let search = ObjectSearch(objects, given: [objects[0]: ObjectSearch.GivenName("Active people")])
+        func names(_ query: String) -> [String] {
+            QuickOpenItem.filter(objects: objects, collections: [], query: query, search: search).map(\.name)
+        }
+        #expect(names("people") == ["users"])
+        #expect(names("act") == ["active_users", "users"])
+    }
+
+    @Test func accentsDoNotMatterInACollectionEither() {
+        let items = QuickOpenItem.filter(objects: [], collections: [CollectionRef(name: "Đơn_hàng")], query: "don_hang")
+        #expect(items.map(\.name) == ["Đơn_hàng"])
+    }
+
+    @Test func theSameLettersComeFirstInCollectionsToo() {
+        let names = ["DON_VI", "Đơn_giá"].map { CollectionRef(name: $0) }
+        #expect(QuickOpenItem.filter(objects: [], collections: names, query: "đơn").map(\.name) == ["Đơn_giá", "DON_VI"])
+    }
+
     @Test func noMatchReturnsEmpty() {
         let items = QuickOpenItem.filter(objects: objects, collections: collections, query: "zzz")
         #expect(items.isEmpty)

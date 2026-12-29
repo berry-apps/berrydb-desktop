@@ -46,6 +46,17 @@ public struct SchemaSnapshot: Sendable, Equatable {
             return String(name.map { $0.isASCII ? Character($0.lowercased()) : $0 })
         }
 
+        /// Whether it takes two names that differ in case for one. On SQL
+        /// Server the collation of the database decides, and an unknown one
+        /// counts as one that tells them apart. It says nothing about accents.
+        func takesCasesForOne(collation: String?) -> Bool {
+            switch self {
+            case .mysql, .mariadb, .sqlite: true
+            case .sqlserver: collation?.uppercased().contains("_CI_") == true
+            case .postgres: false
+            }
+        }
+
         /// Whether the catalog leaves out a table the account has no right
         /// to, instead of listing it
         /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-introduction.html,
@@ -120,16 +131,8 @@ public struct SchemaSnapshot: Sendable, Equatable {
     /// and then the pair is one that a person should see: it is listed unless
     /// the case of names is ignored
     /// (https://dev.mysql.com/doc/refman/8.4/en/identifier-case-sensitivity.html).
-    /// On SQL Server the collation of the database decides, and an unknown one
-    /// counts as one that tells them apart. It says nothing about accents.
     /// Where it is true, `Engine.folded(_:)` gives the text to compare.
-    public var takesCasesForOne: Bool {
-        switch engine {
-        case .mysql, .mariadb, .sqlite: true
-        case .sqlserver: facts?.collation?.uppercased().contains("_CI_") == true
-        case .postgres: false
-        }
-    }
+    public var takesCasesForOne: Bool { engine.takesCasesForOne(collation: facts?.collation) }
 
     public init(engine: Engine, version: String, readAt: Date, schemas: [String], objects: [Object], facts: CatalogFacts? = nil) {
         self.engine = engine

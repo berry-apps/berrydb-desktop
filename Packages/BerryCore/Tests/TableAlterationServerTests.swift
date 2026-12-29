@@ -113,6 +113,14 @@ struct AlterationFixture: Sendable {
         "\(prefix)_\(UUID().uuidString.prefix(8).lowercased())"
     }
 
+    /// `username` is another login of the server with the same password.
+    static func config(_ driver: DriverID, _ server: TestServer, username: String? = nil) -> ConnectionConfig {
+        ConnectionConfig(
+            driver: driver, name: server.label, host: server.host, port: server.port,
+            username: username ?? server.username, password: server.password, database: server.database
+        )
+    }
+
     /// Runs `setup` and `body`, and `cleanup` whatever they throw.
     static func run(
         _ config: ConnectionConfig, setup: [String], cleanup: [String], _ body: (AlterationFixture) async throws -> Void
@@ -143,13 +151,6 @@ extension TableDesign {
     fileprivate mutating func removeIndex(_ name: String) { indexes.removeAll { $0.name == name } }
 }
 
-private func config(_ driver: DriverID, _ server: TestServer) -> ConnectionConfig {
-    ConnectionConfig(
-        driver: driver, name: server.label, host: server.host, port: server.port,
-        username: server.username, password: server.password, database: server.database
-    )
-}
-
 @Suite("Table alteration on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
 struct PostgresTableAlterationTests {
     /// Two schemas hold a table `orders` with an index `idx_a`. The first is
@@ -176,7 +177,7 @@ struct PostgresTableAlterationTests {
                 ]
             }
         try await AlterationFixture.run(
-            config(.postgres, server), setup: setup,
+            AlterationFixture.config(.postgres, server), setup: setup,
             cleanup: [first, sales].map { "DROP SCHEMA IF EXISTS \($0) CASCADE" }
         ) { fixture in
             try await body(
@@ -301,7 +302,7 @@ struct MySQLTableAlterationTests {
         let name = AlterationFixture.uniqueName("berry_alter")
         let parent = name + "_parent"
         try await AlterationFixture.run(
-            config(.mysql, server),
+            AlterationFixture.config(.mysql, server),
             setup: [
                 "CREATE TABLE `\(parent)` (id INT PRIMARY KEY) ENGINE = InnoDB",
                 "INSERT INTO `\(parent)` VALUES (7), (8)",
@@ -484,7 +485,7 @@ struct SQLServerTableAlterationTests {
         let schema = AlterationFixture.uniqueName("berry_sales")
         let parent = AlterationFixture.uniqueName("berry_customers")
         try await AlterationFixture.run(
-            config(.sqlserver, server),
+            AlterationFixture.config(.sqlserver, server),
             setup: [
                 "CREATE SCHEMA [\(schema)]",
                 "CREATE TABLE dbo.[\(parent)] (id INT PRIMARY KEY)",
@@ -510,7 +511,7 @@ struct SQLServerTableAlterationTests {
         let quoted = dialect.qualifiedName(of: table)
         let parent = dialect.qualifiedName(of: TableRef(database: "dbo", name: table.name + "_parent"))
         try await AlterationFixture.run(
-            config(.sqlserver, server),
+            AlterationFixture.config(.sqlserver, server),
             setup: [
                 "CREATE TABLE \(parent) (id INT PRIMARY KEY)",
                 "INSERT INTO \(parent) VALUES (7)",
@@ -661,7 +662,7 @@ struct PostgresColumnChangeTests {
         DriverRegistry.register(PostgresDriver.self)
         let schema = AlterationFixture.uniqueName("berry_change")
         let table = TableRef(database: schema, name: "t")
-        try await AlterationFixture.run(config(.postgres, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.postgres, server), setup: [
             "CREATE SCHEMA \(schema)",
             """
             CREATE TABLE \(schema).t (
@@ -708,7 +709,7 @@ struct MySQLColumnChangeTests {
         DriverRegistry.register(MySQLDriver.self)
         let table = TableRef(database: server.database, name: AlterationFixture.uniqueName("berry_change"))
         let name = "`\(table.name)`"
-        try await AlterationFixture.run(config(.mysql, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.mysql, server), setup: [
             """
             CREATE TABLE \(name) (
                 id int NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -755,12 +756,55 @@ struct MySQLColumnChangeTests {
     }
 }
 
+extension MySQLColumnChangeTests {
+    /// MariaDB leaves these attributes out of SHOW CREATE TABLE in such a
+    /// mode, and a change has to repeat them.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aModeOfTheSessionTakesNothingFromAColumn(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let table = TableRef(database: server.database, name: AlterationFixture.uniqueName("berry_mode"))
+        let name = "`\(table.name)`"
+        try await AlterationFixture.run(AlterationFixture.config(.mysql, server), setup: [
+            """
+            CREATE TABLE \(name) (
+                id int NOT NULL AUTO_INCREMENT PRIMARY KEY, spare int DEFAULT 1 INVISIBLE,
+                seen timestamp NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP, born date,
+                tag varchar(40) DEFAULT (concat('a', 'b')), CHECK (trim(tag) <> 'x')
+            ) ENGINE = InnoDB
+            """,
+        ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
+            let extras = "SELECT UPPER(EXTRA) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                + "AND TABLE_NAME = '\(table.name)' ORDER BY ORDINAL_POSITION"
+            var isWide = true
+            for mode in ["ANSI", "NO_FIELD_OPTIONS", "ORACLE"] {
+                // MySQL 8 has only the first.
+                guard (try? await fixture.rows("SET SESSION sql_mode = '\(mode)'")) != nil else { continue }
+                try await fixture.change("id", of: table) { $0.type = isWide ? "bigint" : "int" }
+                try await fixture.change("spare", of: table) { $0.type = isWide ? "bigint" : "int" }
+                try await fixture.change("seen", of: table) { $0.type = isWide ? "datetime" : "timestamp" }
+                let found = try await fixture.rows(extras).map { $0.first?.displayString ?? "" }
+                #expect(found[0].contains("AUTO_INCREMENT"), "\(mode)")
+                #expect(found[1].contains("INVISIBLE"), "\(mode)")
+                #expect(found[2].contains("ON UPDATE CURRENT_TIMESTAMP"), "\(mode)")
+                // There a `date` written back would be a `datetime`, and
+                // `concat` another function.
+                if mode == "ORACLE" {
+                    try await fixture.expectBlocked("born", of: table, .columnHas("sql_mode = ORACLE")) { $0.isNullable = false }
+                    try await fixture.expectBlocked("tag", of: table, .columnHas("sql_mode = ORACLE")) { $0.type = "varchar(50)" }
+                    #expect(try await fixture.design(table).checks?.map(\.obstacle) == ["sql_mode = ORACLE"])
+                }
+                isWide.toggle()
+            }
+        }
+    }
+}
+
 extension PostgresColumnChangeTests {
     @Test(arguments: TestServer.postgresFamily)
     func aWidenedSerialColumnKeepsItsSequence(server: TestServer) async throws {
         DriverRegistry.register(PostgresDriver.self)
         let schema = AlterationFixture.uniqueName("berry_serial")
-        try await AlterationFixture.run(config(.postgres, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.postgres, server), setup: [
             "CREATE SCHEMA \(schema)", "CREATE TABLE \(schema).t (id serial PRIMARY KEY)",
         ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
             let table = TableRef(database: schema, name: "t")
@@ -785,7 +829,7 @@ extension MySQLColumnChangeTests {
         DriverRegistry.register(MySQLDriver.self)
         let table = TableRef(database: server.database, name: AlterationFixture.uniqueName("berry_quote"))
         let name = "`\(table.name)`"
-        try await AlterationFixture.run(config(.mysql, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.mysql, server), setup: [
             """
             CREATE TABLE \(name) (
                 id int PRIMARY KEY, a varchar(20) DEFAULT (concat('it''s')), b varchar(20) CHECK (b <> 'it''s'),
@@ -822,7 +866,7 @@ struct SQLServerColumnChangeTests {
         DriverRegistry.register(SQLServerDriver.self)
         let table = TableRef(database: "dbo", name: AlterationFixture.uniqueName("berry_change"))
         let name = "dbo.[\(table.name)]"
-        try await AlterationFixture.run(config(.sqlserver, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.sqlserver, server), setup: [
             """
             CREATE TABLE \(name) (
                 id INT IDENTITY(5, 2), code VARCHAR(50) COLLATE Latin1_General_BIN NOT NULL CONSTRAINT [df_\(table.name)] DEFAULT 'x',
@@ -861,7 +905,7 @@ struct SQLServerColumnChangeTests {
         DriverRegistry.register(SQLServerDriver.self)
         let table = TableRef(database: "dbo", name: AlterationFixture.uniqueName("berry_default"))
         let name = "dbo.[\(table.name)]", bound = "dbo.[\(table.name)_zero]"
-        try await AlterationFixture.run(config(.sqlserver, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.sqlserver, server), setup: [
             "CREATE TABLE \(name) (id INT PRIMARY KEY, a INT CONSTRAINT [df_\(table.name)] DEFAULT 1, b INT DEFAULT 2, c INT)",
             "CREATE DEFAULT \(bound) AS 0",
             "EXEC sp_bindefault N'\(bound)', N'\(name).[c]'",
@@ -905,7 +949,7 @@ extension PostgresColumnChangeTests {
         DriverRegistry.register(PostgresDriver.self)
         let schema = AlterationFixture.uniqueName("berry_uses")
         let table = TableRef(database: schema, name: "t")
-        try await AlterationFixture.run(config(.postgres, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.postgres, server), setup: [
             "CREATE SCHEMA \(schema)",
             """
             CREATE TABLE \(schema).t (
@@ -977,7 +1021,7 @@ extension PostgresColumnChangeTests {
         ]
         let indexes: [String] = ["c", "own", "two", "joined", "below"].map { "CREATE INDEX i_\($0) ON \(schema).\($0) (a)" }
         let cleanup = ["DROP SCHEMA \(schema) CASCADE"]
-        try await AlterationFixture.run(config(.postgres, server), setup: setup + indexes, cleanup: cleanup) { fixture in
+        try await AlterationFixture.run(AlterationFixture.config(.postgres, server), setup: setup + indexes, cleanup: cleanup) { fixture in
             func found(_ column: String, in name: String) async throws -> Set<String> {
                 let table = try await fixture.design(TableRef(database: schema, name: name))
                 let some = (table.dependents ?? []).filter { $0.column == column }
@@ -1010,7 +1054,7 @@ extension MySQLColumnChangeTests {
         DriverRegistry.register(MySQLDriver.self)
         let name = AlterationFixture.uniqueName("berry_uses")
         let table = TableRef(database: server.database, name: name)
-        try await AlterationFixture.run(config(.mysql, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.mysql, server), setup: [
             """
             CREATE TABLE \(name) (id int PRIMARY KEY, a int, b int, c int, CONSTRAINT \(name)_one CHECK (a > 0),
                 CONSTRAINT \(name)_two CHECK (b < c)) ENGINE = InnoDB
@@ -1099,7 +1143,7 @@ extension PostgresColumnChangeTests {
     func aKeyIsReplacedAndRemoved(server: TestServer) async throws {
         DriverRegistry.register(PostgresDriver.self)
         let schema = AlterationFixture.uniqueName("berry_keys")
-        try await AlterationFixture.run(config(.postgres, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.postgres, server), setup: [
             "CREATE SCHEMA \(schema)",
             "CREATE TABLE \(schema).p (tenant int, id int, PRIMARY KEY (tenant, id))", "INSERT INTO \(schema).p VALUES (1, 2)",
             """
@@ -1129,7 +1173,7 @@ extension MySQLColumnChangeTests {
     func aKeyIsReplacedAndRemoved(server: TestServer) async throws {
         DriverRegistry.register(MySQLDriver.self)
         let name = AlterationFixture.uniqueName("berry_keys")
-        try await AlterationFixture.run(config(.mysql, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.mysql, server), setup: [
             "CREATE TABLE \(name)_p (tenant int, id int, PRIMARY KEY (tenant, id)) ENGINE = InnoDB",
             "INSERT INTO \(name)_p VALUES (1, 2)",
             """
@@ -1148,7 +1192,7 @@ extension SQLServerColumnChangeTests {
     func aKeyIsReplacedAndRemoved(server: TestServer) async throws {
         DriverRegistry.register(SQLServerDriver.self)
         let name = AlterationFixture.uniqueName("berry_keys")
-        try await AlterationFixture.run(config(.sqlserver, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.sqlserver, server), setup: [
             "CREATE TABLE dbo.\(name)_p (tenant int, id int, PRIMARY KEY (tenant, id))", "INSERT INTO dbo.\(name)_p VALUES (1, 2)",
             """
             CREATE TABLE dbo.\(name) (id int PRIMARY KEY, tenant int, parent int, stray int, CONSTRAINT [\(name) fk] FOREIGN KEY (tenant, parent)
@@ -1265,7 +1309,7 @@ extension PostgresColumnChangeTests {
         DriverRegistry.register(PostgresDriver.self)
         let schema = AlterationFixture.uniqueName("berry_design")
         try await AlterationFixture.run(
-            config(.postgres, server),
+            AlterationFixture.config(.postgres, server),
             setup: ["CREATE SCHEMA \(schema)"] + AlterationFixture.designSetup({ "\(schema).x_\($0)" }, prefix: "x_", integer: "int"),
             cleanup: ["DROP SCHEMA \(schema) CASCADE"]
         ) { fixture in
@@ -1281,7 +1325,7 @@ extension MySQLColumnChangeTests {
         let prefix = AlterationFixture.uniqueName("berry_design") + "_"
         let made = ["orders", "members", "teams", "users", "usr", "broken", "late"].map { "DROP TABLE IF EXISTS \(prefix)\($0)" }
         try await AlterationFixture.run(
-            config(.mysql, server),
+            AlterationFixture.config(.mysql, server),
             setup: AlterationFixture.designSetup({ prefix + $0 }, prefix: prefix, integer: "int", options: " ENGINE = InnoDB"),
             cleanup: ["SET foreign_key_checks = 0"] + made
         ) { fixture in
@@ -1304,7 +1348,7 @@ extension SQLServerColumnChangeTests {
             EXEC (@sql);
             """
         try await AlterationFixture.run(
-            config(.sqlserver, server),
+            AlterationFixture.config(.sqlserver, server),
             setup: ["CREATE SCHEMA [\(schema)]"]
                 + AlterationFixture.designSetup({ "[\(schema)].x_\($0)" }, prefix: "x_", integer: "int"),
             cleanup: [keys] + tables.map { "DROP TABLE IF EXISTS \($0)" } + ["DROP SCHEMA [\(schema)]"]
@@ -1352,7 +1396,7 @@ extension PostgresColumnChangeTests {
     func keysFollowARenamedColumn(server: TestServer) async throws {
         DriverRegistry.register(PostgresDriver.self)
         let schema = AlterationFixture.uniqueName("berry_parent")
-        try await AlterationFixture.run(config(.postgres, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.postgres, server), setup: [
             "CREATE SCHEMA \(schema)", "CREATE TABLE \(schema).p (id int PRIMARY KEY)",
             "CREATE TABLE \(schema).c (id int PRIMARY KEY, p_id int, CONSTRAINT k FOREIGN KEY (p_id) REFERENCES \(schema).p (id))",
         ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
@@ -1366,7 +1410,7 @@ extension MySQLColumnChangeTests {
     func keysFollowARenamedColumn(server: TestServer) async throws {
         DriverRegistry.register(MySQLDriver.self)
         let prefix = AlterationFixture.uniqueName("berry_parent") + "_"
-        try await AlterationFixture.run(config(.mysql, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.mysql, server), setup: [
             "CREATE TABLE \(prefix)p (id int PRIMARY KEY) ENGINE = InnoDB",
             """
             CREATE TABLE \(prefix)c (id int PRIMARY KEY, p_id int, CONSTRAINT \(prefix)k FOREIGN KEY (p_id) REFERENCES \(prefix)p (id))
@@ -1405,7 +1449,7 @@ extension PostgresColumnChangeTests {
         DriverRegistry.register(PostgresDriver.self)
         let schema = AlterationFixture.uniqueName("berry_index")
         let table = "\(schema).t"
-        try await AlterationFixture.run(config(.postgres, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.postgres, server), setup: [
             "CREATE SCHEMA \(schema)", "CREATE TABLE \(table) (a int NOT NULL, b int, extra int)",
             "CREATE UNIQUE INDEX i_nulls ON \(table) (a, b) NULLS NOT DISTINCT",
             "CREATE UNIQUE INDEX i_replica ON \(table) (a)", "ALTER TABLE \(table) REPLICA IDENTITY USING INDEX i_replica",
@@ -1427,7 +1471,7 @@ extension MySQLColumnChangeTests {
     func anIndexIsNotBuiltAgainWithoutItsProperties(server: TestServer) async throws {
         DriverRegistry.register(MySQLDriver.self)
         let name = AlterationFixture.uniqueName("berry_index")
-        try await AlterationFixture.run(config(.mysql, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.mysql, server), setup: [
             """
             CREATE TABLE \(name) (
                 id int PRIMARY KEY, a varchar(20), b int, extra int, INDEX i_comment (b) COMMENT 'why (b)', INDEX i_prefix (a(3)),
@@ -1459,7 +1503,7 @@ extension SQLServerColumnChangeTests {
         DriverRegistry.register(SQLServerDriver.self)
         let name = AlterationFixture.uniqueName("berry_index")
         let table = "dbo.\(name)"
-        try await AlterationFixture.run(config(.sqlserver, server), setup: [
+        try await AlterationFixture.run(AlterationFixture.config(.sqlserver, server), setup: [
             "CREATE TABLE \(table) (id int PRIMARY KEY, a int, b int, extra int)",
             "CREATE PARTITION FUNCTION \(name)_f (int) AS RANGE FOR VALUES (10)",
             "CREATE PARTITION SCHEME \(name)_s AS PARTITION \(name)_f ALL TO ([PRIMARY])",

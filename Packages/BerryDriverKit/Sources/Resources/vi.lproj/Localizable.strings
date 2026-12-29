@@ -114,3 +114,11 @@
 "The SSH tunnel protects what is sent only as far as the SSH server. From there to the database, others may read it, including the password." = "SSH tunnel chỉ bảo vệ dữ liệu cho đến SSH server. Từ đó tới cơ sở dữ liệu, người khác có thể đọc được dữ liệu, kể cả mật khẩu.";
 "The address leads to this Mac. BerryDB cannot see whether it goes on from here, for example through a tunnel of another program." = "Địa chỉ này trỏ tới chính máy Mac này. BerryDB không biết được kết nối có đi tiếp tới nơi khác hay không, ví dụ qua tunnel của một chương trình khác.";
 "Others on the network can read what is sent and may get the password." = "Người khác trong mạng có thể đọc dữ liệu được gửi và có thể lấy được mật khẩu.";
+"the engine and the character set of a table" = "engine và bộ ký tự của bảng";
+"AUTO_INCREMENT of a column" = "AUTO_INCREMENT của cột";
+"ON UPDATE of a column" = "ON UPDATE của cột";
+"KEY_BLOCK_SIZE of an index" = "KEY_BLOCK_SIZE của index";
+"DATA DIRECTORY of a table" = "DATA DIRECTORY của bảng";
+"the definer of a view" = "definer của view";
+"In the sql_mode %@ of this session the server leaves parts out of definitions, such as %@." = "Với sql_mode %1$@ của phiên này, server bỏ bớt một số phần khỏi định nghĩa, ví dụ %2$@.";
+"Take %@ out of the sql_mode of the session and try again." = "Hãy bỏ %@ khỏi sql_mode của phiên rồi thử lại.";

@@ -10,11 +10,11 @@ import Testing
 struct AlterationReviewTests {
     private static let reasons: [BlockedEdit.Reason] = [
         .unsupportedEngine, .tableMoved, .tableRenamed, .incomplete, .typeChanged, .nullabilityChanged, .defaultChanged,
-        .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas("SPARSE"), .checkNamesColumn, .columnKept(by: "sp_bindrule"),
+        .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas("SPARSE"), .columnHas("sql_mode = ORACLE"), .checkNamesColumn, .columnKept(by: "sp_bindrule"),
         .primaryKeyChanged, .renameCycle(["a", "b"]), .indexRenamed, .indexHas([]), .indexHas(["NULLS NOT DISTINCT"]), .usesRemovedColumn("gone"), .referencesDroppedTable("gone"), .foreignKeyAdded,
         .foreignKeyChanged, .foreignKeyRemoved, .foreignKeyUnread, .foreignKeyHas("PERIOD"),
         .keyUnread, .keyHas(["DEFERRABLE"]), .keyReferenced(by: ["lines"]), .numbersRows("id"), .exclusionConstraint, .checkUnread,
-        .checkOfColumn, .checkHas(["NOT VALID"]),
+        .checkOfColumn, .checkHas(["NOT VALID"]), .checkHas(["sql_mode = ORACLE"]),
         .tableIsVirtual, .tableUnreadable, .temporaryObject, .numbersItself("id"), .usesNewColumn("new"), .usesTakenName("lines"),
         .removedBesideCopy,
     ]
@@ -238,10 +238,10 @@ struct AlterationReviewTests {
 
     @Test func everyReasonACopyFailedForIsTranslated() throws {
         let failures: [TableRebuildError] = [
-            .transactionOpen, .settingIgnored("foreign_keys"), .fileLocked, .nullValues(column: "a", table: "t"),
+            .transactionOpen, .settingIgnored("foreign_keys"), .nullValues(column: "a", table: "t"),
             .rowsMissing(table: "t", before: 3, after: 2), .brokenKey(table: "t", parent: "p", rows: 4), .tableRemoved("t"),
         ]
-        for failure in failures {
+        for failure in (failures as [any Error]) + [DatabaseLockedError()] {
             let english = writeFailureMessage(failure, bundle: try bundle("en"))
             let vietnamese = writeFailureMessage(failure, bundle: try bundle("vi"))
             #expect(english != vietnamese && english.contains("Nothing was changed"), "\(failure)")

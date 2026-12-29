@@ -36,12 +36,58 @@ public enum SQLSecretRedactor {
     }
 
     /// The comment of a column or another text that is no statement, read like
-    /// what stands inside a literal.
+    /// what stands inside a literal, and as plain words.
+    ///
+    /// A mask can change where the quotes around it seem to open, so the text
+    /// is read again until it stays the same: what was masked once is stored,
+    /// masked again and compared.
     public static func redact(prose text: String) -> String {
-        guard mentionsPassword(text) else { return text }
-        let whole = text.startIndex..<text.endIndex
-        return replacing(secrets(in: whole, source: text).ranges, in: text, over: whole)
+        var masked = text
+        for _ in 0..<mostReadings {
+            let whole = masked.startIndex..<masked.endIndex
+            let connecting = mentionsPassword(masked) ? secretsOfProse(in: whole, source: masked) : []
+            let ranges = UnlexedSecretScanner.union(connecting, ProsePasswords.ranges(in: masked))
+            guard ranges.contains(where: { !isMask(masked.unicodeScalars[$0]) }) else { break }
+            masked = replacing(ranges, in: masked, over: whole)
+        }
+        return masked
     }
+
+    /// Two are enough for a text that a person would write.
+    private static let mostReadings = 16
+
+    /// What `body` holds read as SQL. There `"password": …` has a literal
+    /// behind the word, from the quote that ends the name to the next one or to
+    /// the end of the text. Its sign says that it is none, and what follows
+    /// the sign is the password. What stands behind that is read by itself, a
+    /// limited number of times, and then all of the literal is taken.
+    private static func secretsOfProse(in body: Range<String.Index>, source: String) -> [Range<String.Index>] {
+        let scalars = source.unicodeScalars
+        var found: [Range<String.Index>] = [], unread = [body]
+        for reading in 1...mostEntries {
+            var rest: [Range<String.Index>] = []
+            for part in unread {
+                for range in secrets(in: part, source: source).ranges {
+                    guard reading < mostEntries,
+                          let sign = scalars[range].first(where: { !$0.properties.isWhitespace }), sign == ":" || sign == "=",
+                          let quote = scalars.index(range.lowerBound, offsetBy: -1, limitedBy: part.lowerBound), quote > part.lowerBound,
+                          "'\"".unicodeScalars.contains(scalars[quote]), continuesWord(scalars[scalars.index(before: quote)]),
+                          let entry = ProsePasswords.entry(in: scalars[range].drop { $0.properties.isWhitespace })
+                    else {
+                        found.append(range)
+                        continue
+                    }
+                    if let value = entry.value { found.append(value) }
+                    if entry.end < range.upperBound { rest.append(entry.end..<range.upperBound) }
+                }
+            }
+            if rest.isEmpty { break }
+            unread = rest
+        }
+        return found
+    }
+
+    private static let mostEntries = 8
 
     /// `message`, an error the server gave for `statements`, without their
     /// passwords. A server quotes the piece of the statement it stopped at,
@@ -398,15 +444,16 @@ public enum SQLSecretRedactor {
         _ ranges: [Range<String.Index>], in text: String, over whole: Range<String.Index>
     ) -> String {
         let scalars = text.unicodeScalars
-        var result = String.UnicodeScalarView()
+        // A `UnicodeScalarView` is copied as a whole each time it grows.
+        var result = ""
         var cursor = whole.lowerBound
         for range in ranges {
-            result.append(contentsOf: scalars[cursor..<range.lowerBound])
-            result.append(contentsOf: mask.unicodeScalars)
+            result += String(scalars[cursor..<range.lowerBound])
+            result += mask
             cursor = range.upperBound
         }
-        result.append(contentsOf: scalars[cursor..<whole.upperBound])
-        return String(result)
+        result += String(scalars[cursor..<whole.upperBound])
+        return result
     }
 
     /// Masks `secret` where `message` quotes it, or has it in an address or a
@@ -455,7 +502,7 @@ public enum SQLSecretRedactor {
 }
 
 /// The words that introduce a password, read one at a time.
-private struct SecretWords {
+struct SecretWords {
     enum Expected {
         case nothing
         /// The next token is the password when it is a literal.
@@ -700,7 +747,7 @@ private struct UnlexedSecretScanner {
                 if let secret = connectionPassword(word, at: start, after: quote) {
                     if !secret.isEmpty { found.append(secret) }
                     let end = secret.upperBound
-                    if end < text.count, appendJoined(after: end + 1, to: &found, quote: &quote) { continue }
+                    if end >= position, end < text.count, appendJoined(after: end + 1, to: &found, quote: &quote) { continue }
                     if !secret.isEmpty {
                         position = end
                         continue
@@ -1046,6 +1093,8 @@ private struct UnlexedSecretScanner {
         /// The latest string of each kind of quote.
         var strings: [UInt8: Range<Int>] = [:]
         var commas: Set<Int>?
+        /// Where each dollar tag starts, in order.
+        var tags: [ArraySlice<UInt8>: [Int]]?
     }
 
     private func lineEnd(from start: Int) -> Int {
@@ -1131,15 +1180,29 @@ private struct UnlexedSecretScanner {
         guard let tagEnd = text[(start + 1)...].firstIndex(of: UInt8(ascii: "$")),
               text[(start + 1)..<tagEnd].allSatisfy(Self.isWordByte)
         else { return nil }
-        let tag = text[start...tagEnd]
-        var index = tagEnd + 1
-        while index + tag.count <= text.count {
-            if text[index] == UInt8(ascii: "$"), text[index..<index + tag.count].elementsEqual(tag) {
-                return (tagEnd + 1..<index, index + tag.count)
+        guard let close = dollarTag(text[start...tagEnd], from: tagEnd + 1) else { return (tagEnd + 1..<text.count, text.count) }
+        return (tagEnd + 1..<close, close + tagEnd + 1 - start)
+    }
+
+    /// Where `tag`, such as `$a$`, stands from `start` on.
+    private func dollarTag(_ tag: ArraySlice<UInt8>, from start: Int) -> Int? {
+        if passed.tags == nil {
+            var tags: [ArraySlice<UInt8>: [Int]] = [:]
+            var open: Int?
+            for index in text.indices where text[index] == UInt8(ascii: "$") || !Self.isWordByte(text[index]) {
+                let isDollar = text[index] == UInt8(ascii: "$")
+                if isDollar, let open { tags[text[open...index], default: []].append(open) }
+                open = isDollar ? index : nil
             }
-            index += 1
+            passed.tags = tags
         }
-        return (tagEnd + 1..<text.count, text.count)
+        guard let places = passed.tags?[tag] else { return nil }
+        var range = places.startIndex..<places.endIndex
+        while !range.isEmpty {
+            let middle = range.lowerBound + range.count / 2
+            range = places[middle] < start ? middle + 1..<range.upperBound : range.lowerBound..<middle
+        }
+        return range.lowerBound < places.endIndex ? places[range.lowerBound] : nil
     }
 
     private static func isQuote(_ byte: UInt8) -> Bool {

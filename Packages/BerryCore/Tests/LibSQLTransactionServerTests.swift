@@ -3,6 +3,7 @@ import BerryDriverLibSQL
 import BerryDriverTestKit
 import Foundation
 import Testing
+import os
 
 @testable import BerryCore
 
@@ -88,6 +89,35 @@ struct LibSQLTransactionServerTests {
             #expect(ended?.isStopByServer == true)
             try await send("ROLLBACK", on: session)
             #expect(try await rows("SELECT id FROM \(table)", on: session) == [[.int(2)]])
+        }
+    }
+
+    /// Another connection wants to save between the reads of a save and its
+    /// UPDATE. It waits, and both are saved.
+    @Test func nobodySavesBetweenTheReadsOfASaveAndItsUpdate() async throws {
+        try await withTable { session, table in
+            _ = try await rows("INSERT INTO \(table) (id) VALUES (1)", on: session)
+            let manager = ConnectionManager()
+            let other = try await manager.open(session.config)
+            let waiting = OSAllocatedUnfairLock<Task<Void, any Error>?>(initialState: nil)
+            var changes = ChangeSet(table: TableRef(name: table), pkColumns: ["id"])
+            changes.stageUpdate(pk: ["id": .int(1)], column: "parent", value: .int(1))
+            var failure: (any Error)?
+            do {
+                _ = try await changes.apply(on: session, authorization: nil, onSaved: nil, observer: BeforeTheSave { session in
+                    _ = try await rows("SELECT id FROM \(table)", on: session)
+                    let insert = Task { _ = try await rows("INSERT INTO \(table) (id) VALUES (2)", on: other) }
+                    waiting.withLock { $0 = insert }
+                    // Time for it to be saved where nothing keeps it waiting.
+                    try await Task.sleep(for: .milliseconds(300))
+                })
+                try await waiting.withLock { $0 }?.value
+            } catch {
+                failure = error
+            }
+            await manager.close(other.id)
+            if let failure { throw failure }
+            #expect(try await rows("SELECT id, parent FROM \(table) ORDER BY id", on: session) == [[.int(1), .int(1)], [.int(2), .null]])
         }
     }
 

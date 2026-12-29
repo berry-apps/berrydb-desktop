@@ -34,6 +34,16 @@ struct SchemaScriptRun {
         }
     }
 
+    /// Gives a table, or a view where the server has comments of them, a
+    /// comment. Not by `CommentEdit`, which the scripts are written with.
+    static func comment(on kind: String, _ name: String, in schema: String, _ text: String, _ driver: DriverID) -> String {
+        switch driver {
+        case .postgres: "COMMENT ON \(kind) \(schema).\(name) IS '\(text)'"
+        case .sqlserver: "EXEC sp_addextendedproperty 'MS_Description', N'\(text)', 'SCHEMA', '\(schema)', '\(kind)', '\(name)'"
+        default: "ALTER TABLE \(schema).\(name) COMMENT = '\(text)'"
+        }
+    }
+
     /// Runs a whole text as a client would, statement by statement.
     static func exec(text: String, _ driver: DriverID, on session: Session) async throws {
         try await exec(try StatementSplitter.split(text, driver: driver).map(\.sql), on: session)

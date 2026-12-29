@@ -216,12 +216,17 @@ struct DocumentCellViewerSheet: View {
             return
         }
         var work = UnsavedWork(step: .closingTabs, items: [.document(in: editor.collection.ref.name)])
-        if canWrite, !editor.isDeleted { work.save = { editor.startReview(on: session) } }
+        if canWrite, !editor.isDeleted {
+            work.save = {
+                editor.startReview(on: session)
+                return nil
+            }
+        }
         ask(work, NSApp?.keyWindow) { answer in
             switch answer {
             case .save: editor.startReview(on: session)
             case .discard: dismiss()
-            case .cancel: break
+            case .export, .cancel: break
             }
         }
     }

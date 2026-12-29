@@ -56,10 +56,41 @@ private struct ConnectionWaitBanner: ViewModifier {
     }
 
     private func banner(_ waiting: SessionGate.Waiting, session: Session) -> some View {
-        WindowNotice(text: connectionWaitText(waiting)) {
+        WaitNotice(text: connectionWaitText(waiting)) { session.gate.stopWaiting() }
+    }
+}
+
+/// Says that closing or disconnecting waits until a text is saved. Without it
+/// Save would seem to do nothing for as long as that takes.
+private struct SaveWaitBanner: ViewModifier {
+    let viewModel: WorkspaceViewModel
+    /// Set after a moment, as in `ConnectionWait`.
+    @State private var shown: UUID?
+
+    func body(content: Content) -> some View {
+        let waiting = viewModel.waitingStep?.id
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let waiting, waiting == shown {
+                    WaitNotice(text: L("Waiting until the text is saved.")) { viewModel.stopWaitingForSave() }
+                }
+            }
+            .task(id: waiting) {
+                try? await Task.sleep(for: .milliseconds(500))
+                if !Task.isCancelled { shown = waiting }
+            }
+    }
+}
+
+private struct WaitNotice: View {
+    let text: String
+    let stop: () -> Void
+
+    var body: some View {
+        WindowNotice(text: text) {
             ProgressView().controlSize(.small).accessibilityHidden(true)
         } action: {
-            Button(L("Stop Waiting")) { session.gate.stopWaiting() }
+            Button(L("Stop Waiting"), action: stop)
                 .help(L("What is waiting is not run. What is running goes on."))
         }
     }
@@ -114,5 +145,10 @@ extension View {
     /// for each sheet that starts work there: it covers the window's own.
     func connectionWaitBanner(_ session: Session?) -> some View {
         modifier(ConnectionWaitBanner(session: session))
+    }
+
+    /// Shows that a step of `viewModel` waits for a save. One for each window.
+    func saveWaitBanner(_ viewModel: WorkspaceViewModel) -> some View {
+        modifier(SaveWaitBanner(viewModel: viewModel))
     }
 }

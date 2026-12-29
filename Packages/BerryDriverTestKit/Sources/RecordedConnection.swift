@@ -496,6 +496,13 @@ extension RecordedConnection.Reply {
             refused ?? name, with: DriverError.queryFailed(message: "no transaction is open", code: nil)
         )
     }
+
+    /// Answers what a change of the structure asks before it limits the wait
+    /// for a lock, on every engine that has such a limit. For a connection
+    /// with `Matching.contains`.
+    public static let lockWaits: [RecordedConnection.Reply] = [
+        ("current_setting('lock_timeout')", "2s"), ("@@SESSION.lock_wait_timeout", "50"), ("@@LOCK_TIMEOUT", "-1"),
+    ].map { Self.rows($0.0, columns: ["limit"], rows: [[.text($0.1)]]) }
 }
 
 /// Fails every read but those that a test scripts, so a test whose code

@@ -503,7 +503,7 @@ struct ValueMaskTests {
     // MARK: Any value
 
     /// The same numbers in every run.
-    private struct Numbers: RandomNumberGenerator {
+    struct Numbers: RandomNumberGenerator {
         var state: UInt64 = 374
         mutating func next() -> UInt64 {
             state &+= 0x9E37_79B9_7F4A_7C15

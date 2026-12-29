@@ -142,11 +142,20 @@ final class DiagramLoader {
     /// What is known so far, for a reading that is stopped or fails.
     @ObservationIgnored private var latest: DiagramReading
 
-    /// Reads the statements that make `tables`, on the connection that also
-    /// shows their definitions.
+    /// The most the statements of a diagram may take to be read. On MySQL
+    /// each table is asked for on its own.
+    private nonisolated static let statementsLimit: Duration = .seconds(120)
+
+    /// Reads the statements that make `tables`, on the connection that the
+    /// diagram was read on.
     func statements(making tables: [TableRef]) -> @Sendable () async throws -> BackupService.Structure {
         let objects = tables.map { SchemaObject(kind: .table, name: $0.name, database: $0.database, catalog: subject.catalog) }
-        return { [session] in try await BackupService.structure(of: objects, in: session) }
+        return { [session, reader, release, database = subject.catalog] in
+            await release?.value
+            return try await reader.read(for: session, database: database, within: Self.statementsLimit) {
+                try await BackupService.structure(of: objects, on: session.config.driver, from: $0)
+            }
+        }
     }
 
     var dialect: any SQLDialect { session.dialect }

@@ -71,7 +71,7 @@ struct StoredSchema {
         try store.applySchemaRules(profileID: profileID, rules: try definitions.map {
             SchemaRulesRecord(database: nil, name: $0.name, kind: $0.kind, rules: try Self.rules.json())
         }, scope: nil)
-        try store.replaceSchemaStats(profileID: profileID, rows: rows.map {
+        try store.replaceSchemaStats(profileID: profileID, place: nil, rows: rows.map {
             SchemaStatsRecord(profileID: profileID, database: nil, name: $0.key, rows: $0.value, updatedAt: at)
         })
         try store.updateSchemaGraphState(profileID: profileID) {
@@ -157,6 +157,17 @@ struct MCPToolCatalogTests {
         router: MCPToolRouter? = nil
     ) throws -> CallTool.Result {
         try (router ?? self.router()).call(name.rawValue, arguments: arguments, context: context ?? selected())
+    }
+
+    /// The answer of `router` before its output schema is applied. A field
+    /// that the schema does not describe is still in it, so a test that
+    /// compares the two finds what `respond` would drop in silence.
+    func payload(
+        _ name: MCPToolName, _ arguments: [String: Value], context: MCPProjectContext, router: MCPToolRouter
+    ) throws -> Value? {
+        guard case let .selected(project, _, _) = context else { return nil }
+        let arguments = try MCPToolArguments(arguments, allowing: MCPToolArguments.allowedKeys(for: name))
+        return try router.payload(of: name, arguments, in: project, context: context)
     }
 
     /// The message of the `invalidParams` error a call throws, nil when it does not throw one.
@@ -475,6 +486,7 @@ struct MCPToolCatalogTests {
         let outputSchema = try #require(tool.outputSchema)
         for result in results {
             let structured = try #require(try MCPDynamoDBQueryTool.respond(result).structuredContent)
+            #expect(try structured == MCPDynamoDBQueryTool.payload(result))
             #expect(violation(structured, against: outputSchema) == nil, "\(violation(structured, against: outputSchema) ?? "")")
         }
     }
@@ -1254,49 +1266,138 @@ struct MCPToolCatalogTests {
         #expect(problem == nil, "\(problem ?? "")")
     }
 
-    /// Each fact the rules can hold has its place in the output schema.
-    @Test func theOutputSchemaOfGetSchemaDescribesEveryFactOfTheRules() throws {
+    /// Rules with every fact that the store can hold.
+    private func fullRules() -> TableRules {
         var column = TableRules.Column(name: "a")
-        column.collation = "C"
-        column.comment = "x"
-        column.expression = "x"
-        column.generation = .virtual
-        column.identity = "x"
-        column.onUpdate = "x"
-        column.isInvisible = true
+        (column.collation, column.comment, column.expression, column.generation) = ("C", "x", "x", .virtual)
+        (column.identity, column.onUpdate, column.isInvisible, column.exactType) = ("x", "x", true, "nvarchar(50)")
         column.unknown = ["x"]
         var constraint = TableRules.Constraint(name: "x", kind: .exclusion, columns: ["a"], definition: "x")
-        constraint.isEnforced = true
-        constraint.isValidated = true
-        constraint.unknown = ["x"]
+        (constraint.isEnforced, constraint.isValidated, constraint.unknown) = (true, true, ["x"])
         var index = TableRules.Index(name: "x", method: "x", isUnique: true, parts: [.init("x", isExpression: true, options: "x")])
-        index.included = ["a"]
-        index.filter = "x"
-        index.properties = ["x"]
-        index.isValid = false
-        index.unknown = ["x"]
-        let key = ForeignKeyConstraint(
-            source: TableRef(name: "orders"), target: TableRef(database: "s", name: "p"), name: "k", ordinal: 0,
-            pairs: [.init(column: "a", referencedColumn: "x")], onDelete: .cascade, isEnforced: true, isValidated: true
-        )
+        (index.included, index.filter, index.properties, index.isValid, index.unknown) = (["a"], "x", ["x"], false, ["x"])
+        func key(_ name: String, onUpdate: ForeignKeyAction?) -> TableRules.ForeignKey {
+            .init(ForeignKeyConstraint(
+                source: TableRef(name: "orders"), target: TableRef(database: "s", name: "p"), name: name, ordinal: 0,
+                pairs: [.init(column: "a", referencedColumn: "x")], onDelete: .cascade, onUpdate: onUpdate,
+                isEnforced: true, isValidated: true
+            ))
+        }
         var rules = TableRules(
-            columns: [column], constraints: [constraint], indexes: [index], foreignKeys: [.init(key)], viewText: "x", unknown: ["x"]
+            columns: [column], constraints: [constraint], indexes: [index],
+            foreignKeys: [key("k", onUpdate: .cascade), key("l", onUpdate: nil)], viewText: "x", unknown: ["x"]
         )
-        rules.options = ["x"]
-        rules.collation = "x"
+        (rules.options, rules.collation, rules.comment) = (["x"], "x", "x")
+        // Only the app needs it, so the schema of the answer does not have it.
+        rules.viewRelease = "16"
+        return rules
+    }
+
+    /// The stored properties of `value`, but `known`, that hold nothing.
+    private func unset(in value: Any, but known: Set<String> = []) -> [String] {
+        Mirror(reflecting: value).children.compactMap { child -> String? in
+            guard let name = child.label, !known.contains(name) else { return nil }
+            let mirror = Mirror(reflecting: child.value)
+            let canBeEmpty = mirror.displayStyle == .optional || mirror.displayStyle == .collection
+            return canBeEmpty && mirror.children.isEmpty ? name : nil
+        }
+    }
+
+    /// The keys that `schema` describes and none of `values` has.
+    private func undelivered(_ values: [Value], of schema: Value, path: String = "$") -> [String] {
+        if let items = schema.objectValue?["items"] {
+            return undelivered(values.flatMap { $0.arrayValue ?? [] }, of: items, path: path + "[]")
+        }
+        let properties = schema.objectValue?["properties"]?.objectValue ?? [:]
+        return properties.sorted { $0.key < $1.key }.flatMap { key, member -> [String] in
+            let found = values.compactMap { $0.objectValue?[key] }
+            return found.isEmpty ? ["\(path).\(key)"] : undelivered(found, of: member, path: "\(path).\(key)")
+        }
+    }
+
+    /// A fact that is added to the store has to be set in `fullRules`, and is
+    /// then either in the output schema or not in what is given.
+    @Test func everyFactOfTheRulesIsDescribedOrNotGiven() throws {
+        let rules = fullRules()
+        // Neither is written to the store.
+        #expect(unset(in: rules, but: ["systemNames"]).isEmpty)
+        #expect(unset(in: rules.columns[0], but: ["declared"]).isEmpty)
+        #expect(unset(in: rules.constraints[0]).isEmpty && unset(in: rules.indexes[0]).isEmpty)
+        #expect(unset(in: rules.indexes[0].parts[0]).isEmpty)
+        // `namingWhatKeysLack` sets it.
+        #expect(unset(in: rules.foreignKeys[0], but: ["unknown"]).isEmpty)
+
+        let tool = try #require(MCPToolCatalog.tools(for: selected()).first { $0.name == "berrydb_get_schema" })
+        let item = try #require(tool.outputSchema?.objectValue?["properties"]?.objectValue?["objects"]?.objectValue?["items"])
+        let schema = try #require(item.objectValue?["properties"]?.objectValue?["rules"])
+        // The assistant gets the first of the two, and has no schema.
+        for given in [rules.namingWhatKeysLack.withoutSecretComments, rules.namingWhatKeysLack.withoutTexts] {
+            let value = try MCPStructuredEncoding.value(from: Data(given.json().utf8))
+            let problem = violation(value, against: schema)
+            #expect(problem == nil, "\(problem ?? "")")
+            let missing = undelivered([value], of: schema)
+            #expect(missing.isEmpty, "\(missing)")
+        }
+    }
+
+    /// Every answer from a store in which each fact of the rules is set.
+    @Test(arguments: [false, true])
+    func answersFromAFullStoreConformToTheirSchemas(isShared: Bool) throws {
         let store = try BerryStore(path: ":memory:")
         try store.save(shop)
-        try shopSchema().write(to: store, profileID: shop.id, at: Self.harvestTime, checkedAt: Self.harvestTime)
-        let record = SchemaRulesRecord(database: nil, name: "orders", kind: "table", rules: try rules.json())
-        try store.applySchemaRules(profileID: shop.id, rules: [record], scope: nil)
-        let result = try call(
-            .getSchema, ["connection_id": connectionID, "detail": "full"], context: sharing(),
-            router: MCPToolRouter(metadata: MCPMetadataService(store: store))
+        var stored = try shopSchema()
+        try stored.table("invoices", columns: [
+            SchemaDefinition.Column(name: "a", type: "nvarchar", nullable: false, defaultValue: "'x'", primaryKey: true),
+        ], rows: 1)
+        try stored.write(to: store, profileID: shop.id, at: Self.harvestTime, checkedAt: Self.harvestTime)
+        let later = Self.harvestTime.addingTimeInterval(120)
+        let json = try fullRules().json()
+        let records = ["orders", "invoices"].map { SchemaRulesRecord(database: nil, name: $0, kind: "table", rules: json) }
+        try store.applySchemaRules(
+            profileID: shop.id, rules: records, scope: nil, history: .init(now: later, readAt: later) { _, _ in .rules }
         )
-        let tool = try #require(MCPToolCatalog.tools(for: selected()).first { $0.name == "berrydb_get_schema" })
-        let problem = violation(try #require(result.structuredContent), against: try #require(tool.outputSchema))
-        #expect(problem == nil, "\(problem ?? "")")
-        #expect(text(result).contains(#""unknown":["on_update"]"#))
+        try store.updateSchemaGraphState(profileID: shop.id) { $0.lastCheckedAt = later }
+
+        let router = MCPToolRouter(metadata: MCPMetadataService(store: store))
+        let context = isShared ? sharing() : selected()
+        let tools = Dictionary(uniqueKeysWithValues: MCPToolCatalog.tools(for: context).map { ($0.name, $0) })
+        for (name, arguments) in metadataCalls {
+            let result = try call(name, arguments, context: context, router: router)
+            #expect(result.isError != true, "\(name.rawValue)")
+            expectJSONText(result)
+            let schema = try #require(tools[name.rawValue]?.outputSchema)
+            let structured = try #require(result.structuredContent)
+            let problem = violation(structured, against: schema)
+            #expect(problem == nil, "\(name.rawValue): \(problem ?? "")")
+            #expect(try structured == payload(name, arguments, context: context, router: router), "\(name.rawValue)")
+        }
+
+        let changes = try call(.getSchemaChanges, ["connection_id": connectionID], context: context, router: router)
+        #expect(text(changes).contains(#""kind":"rules_changed""#))
+        let full = try call(.getSchema, ["connection_id": connectionID, "detail": "full"], context: context, router: router)
+        #expect(text(full).contains(#""exact_type":"nvarchar(50)""#))
+        #expect(text(full).contains(#""unknown":["on_update"]"#))
+    }
+
+    @Test func whatTheSchemaDoesNotDescribeIsTakenOut() throws {
+        let entry: Value = ["type": "object", "additionalProperties": false, "properties": ["b": ["type": "integer"]]]
+        let schema: Value = [
+            "type": "object", "additionalProperties": false,
+            "properties": [
+                "a": ["type": "string"], "open": ["type": "object"],
+                "fields": ["type": "object", "additionalProperties": ["type": "string"]],
+                "items": ["type": "array", "items": entry],
+            ],
+        ]
+        let value: Value = [
+            "a": "x", "new": 1, "open": ["any": true], "fields": ["any": "y"], "items": [["b": 1, "new": "z"], ["new": .null]],
+        ]
+        let expected: Value = ["a": "x", "open": ["any": true], "fields": ["any": "y"], "items": [["b": 1], [:]]]
+        #expect(MCPToolCatalog.described(value, by: schema) == expected)
+
+        let result = try MCPToolRouter.respond(["matches": "x", "new": "y"], as: .searchSchema)
+        expectJSONText(result)
+        #expect(object(result) == ["matches": "x"])
     }
 
     @Test func searchSchemaReturnsMatches() throws {
@@ -1336,7 +1437,7 @@ struct MCPToolCatalogTests {
     @Test func graphStatsReturnsSummaryAndTable() throws {
         let summary = try call(.getGraphStats, ["connection_id": connectionID])
         expectJSONText(summary)
-        #expect(object(summary)["unused_indexes"]?.arrayValue == [])
+        #expect(object(summary)["unused_indexes"]?.arrayValue == [] && object(summary)["indexes_without_scans"]?.arrayValue == [])
         let table = try call(.getGraphStats, ["connection_id": connectionID, "object": "orders"])
         expectJSONText(table)
         #expect(object(table)["table"]?.stringValue == "orders")
@@ -1452,15 +1553,13 @@ struct MCPToolCatalogTests {
         return nil
     }
 
-    @Test func structuredResultsConformToTheirOutputSchemas() throws {
-        let tools = Dictionary(uniqueKeysWithValues: MCPToolCatalog.tools(
-            for: selected(liveRead: true), liveReadConnectionIDs: [shop.id]
-        ).map { ($0.name, $0) })
+    /// Calls of every tool that answers from the store, for `shopSchema`.
+    private var metadataCalls: [(MCPToolName, [String: Value])] {
         let id = connectionID
         let graph: (String, [String: Value]) -> [String: Value] = { operation, extra in
             ["connection_id": id, "operation": .string(operation)].merging(extra) { $1 }
         }
-        let calls: [(MCPToolName, [String: Value])] = [
+        return [
             (.status, [:]),
             (.listConnections, [:]),
             (.getSchema, ["connection_id": id]),
@@ -1473,16 +1572,27 @@ struct MCPToolCatalogTests {
             (.graphQuery, graph("top_centrality", [:])),
             (.getGraphStats, ["connection_id": id]),
             (.getGraphStats, ["connection_id": id, "object": "orders"]),
+            (.getERDiagram, ["connection_id": id, "detail": "all"]),
+            (.getERDiagram, ["connection_id": id, "format": "dbml"]),
+            (.getERDiagram, ["connection_id": id, "format": "text"]),
             (.getSchemaChanges, ["connection_id": id]),
             (.getSchemaChanges, ["connection_id": id, "limit": .int(1)]),
         ]
-        for (name, arguments) in calls {
-            let result = try call(name, arguments)
+    }
+
+    @Test func structuredResultsConformToTheirOutputSchemas() throws {
+        let tools = Dictionary(uniqueKeysWithValues: MCPToolCatalog.tools(
+            for: selected(liveRead: true), liveReadConnectionIDs: [shop.id]
+        ).map { ($0.name, $0) })
+        let router = try self.router()
+        for (name, arguments) in metadataCalls {
+            let result = try call(name, arguments, router: router)
             #expect(result.isError != true)
             expectJSONText(result)
             let structured = try #require(result.structuredContent)
             let schema = try #require(tools[name.rawValue]?.outputSchema)
             #expect(violation(structured, against: schema) == nil, "\(name.rawValue): \(violation(structured, against: schema) ?? "")")
+            #expect(try structured == payload(name, arguments, context: selected(), router: router), "\(name.rawValue)")
             // These two answer with what the user named.
             let notice = [.status, .listConnections].contains(name) ? nil : MCPDatabaseText.notice
             #expect(object(result)["content_notice"]?.stringValue == notice, "\(name.rawValue)")
@@ -1492,11 +1602,12 @@ struct MCPToolCatalogTests {
             columns: ["id", "createdAt"], rows: [["1", "a/b"], ["2", nil]], rowCount: 2, truncated: true,
             hasMoreRows: true, truncatedCells: 0, byteLimitReached: false, elapsedMs: 3, redactedColumns: ["createdAt"]
         )
-        let live = try MCPToolRouter.respond(read)
+        let live = try MCPToolRouter.respond(read, as: .executeReadQuery)
         expectJSONText(live)
         let liveSchema = try #require(tools["berrydb_execute_read_query"]?.outputSchema)
         let liveStructured = try #require(live.structuredContent)
         #expect(violation(liveStructured, against: liveSchema) == nil, "\(violation(liveStructured, against: liveSchema) ?? "")")
+        #expect(try liveStructured == MCPStructuredEncoding.value(read))
         #expect(object(live)["rows"] == [["1", "a/b"], ["2", .null]])
         #expect(object(live)["has_more_rows"] == .bool(true))
         #expect(object(live)["content_notice"]?.stringValue == MCPDatabaseText.notice)
@@ -1512,8 +1623,9 @@ struct MCPToolCatalogTests {
         ]
         let statusSchema = try #require(tools["berrydb_status"]?.outputSchema)
         for context in contexts {
-            let structured = try #require(try call(.status, nil, context: context).structuredContent)
+            let structured = try #require(try call(.status, nil, context: context, router: router).structuredContent)
             #expect(violation(structured, against: statusSchema) == nil, "\(context): \(violation(structured, against: statusSchema) ?? "")")
+            #expect(structured == router.status(context), "\(context)")
         }
     }
 
@@ -1535,8 +1647,8 @@ struct MCPToolCatalogTests {
     /// An answer that fits only without the notice is too large.
     @Test func theNoticeCountsTowardsTheSizeOfAnAnswer() throws {
         let filler = String(repeating: "x", count: MCPToolCatalog.maximumResultBytes - 50)
-        #expect(try MCPToolRouter.respond(["text": filler]).isError != true)
-        #expect(try MCPToolRouter.respond(MCPToolRouter.Noted(["text": filler])).isError == true)
+        #expect(try MCPToolRouter.respond(["diagram": filler], as: .getERDiagram).isError != true)
+        #expect(try MCPToolRouter.respond(MCPToolRouter.Noted(["diagram": filler]), as: .getERDiagram).isError == true)
     }
 
     /// What the server wrote never stands without its introduction.
@@ -1562,10 +1674,11 @@ struct MCPToolCatalogTests {
 
         let summary = try JSONDecoder().decode(
             BerryGraphQueryService.StatisticsSummary.self,
-            from: Data(#"{"tables":[{"name":"t","fields":{"rowCount":"1"}}],"unusedIndexes":["a"]}"#.utf8)
+            from: Data(#"{"tables":[{"name":"t","fields":{"rowCount":"1"}}],"unusedIndexes":["a"],"indexesWithoutScans":[{"table":"t","name":"a","scans":"0"}]}"#.utf8)
         )
         let summaryValue = try MCPStructuredEncoding.value(MCPGraphStats.summary(summary))
         #expect(summaryValue.objectValue?["unused_indexes"]?.arrayValue?.count == 1)
+        #expect(summaryValue.objectValue?["indexes_without_scans"]?.arrayValue?.first?.objectValue?["table"]?.stringValue == "t")
         let tableFields = summaryValue.objectValue?["tables"]?.arrayValue?.first?.objectValue?["fields"]?.objectValue
         #expect(Set(tableFields?.keys.map { $0 } ?? []) == ["rowCount"])
 

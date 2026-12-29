@@ -58,17 +58,15 @@ struct SchemaSidesReader: Sendable {
         defer { close(own, isCut: !isDone, holding: sides.values.flatMap(\.tokens)) }
         let opened = try await Self.each(of: sides) { _, side -> Opened in try await open(side, in: own) }
         // MariaDB and MySQL have one driver, so only the servers can tell.
-        if let one = opened[.source]?.engine, let other = opened[.target]?.engine, one != other {
+        if let one = opened[.source]?.catalog.engine, let other = opened[.target]?.catalog.engine, one != other {
             throw SchemaComparison.Failure.differentEngines(one, other)
         }
         let snapshots = try await Self.each(of: opened) { side, one -> SchemaSnapshot in
             let schemas = sides[side]?.schemas
-            let reader = SchemaSnapshotReader(
-                introspector: one.introspector, engine: one.engine, version: one.version, readsListed: readsListed
-            )
-            return try await Self.answer(whileConnected: one.tunnel?.statuses()) {
+            let reader = SchemaSnapshotReader(one.catalog, readsListed: readsListed)
+            return try await promptAnswer(whileConnected: one.tunnel?.statuses(), of: {
                 try await reader.read(schemas: schemas, progress: { report(side, $0) })
-            }
+            })
         }
         isDone = true
         return snapshots
@@ -82,15 +80,15 @@ struct SchemaSidesReader: Sendable {
         var isDone = false
         defer { close(own, isCut: !isDone, holding: side.tokens) }
         let opened = try await open(side, in: own)
-        let reader = SchemaSnapshotReader(introspector: opened.introspector, engine: opened.engine, version: opened.version)
-        let found = try await Self.answer(whileConnected: opened.tunnel?.statuses()) { () async throws -> SchemaScriptTarget in
+        let reader = SchemaSnapshotReader(opened.catalog)
+        let found = try await promptAnswer(whileConnected: opened.tunnel?.statuses(), of: { () async throws -> SchemaScriptTarget in
             var designs: [SchemaObjectKey: TableDesign] = [:]
             for key in tables {
                 try Task.checkCancellation()
-                designs[key] = try await TableDesign.load(TableRef(database: key.database, name: key.name), from: opened.introspector)
+                designs[key] = try await TableDesign.load(TableRef(database: key.database, name: key.name), from: opened.catalog.introspector)
             }
             return SchemaScriptTarget(objects: try await reader.read(named: watched), designs: designs)
-        }
+        })
         isDone = true
         return found
     }
@@ -108,36 +106,13 @@ struct SchemaSidesReader: Sendable {
     }
 
     private struct Opened: Sendable {
-        let introspector: any TableRulesReading
-        let engine: SchemaSnapshot.Engine
-        let version: String
+        let catalog: SessionCatalog
         let tunnel: SSHTunnel?
-    }
-
-    /// What `work` answers, unless the SSH connection drops before: nobody
-    /// gives a comparison another connection, and one that is back later does
-    /// not have what was being read. `statuses` is nil without a tunnel.
-    static func answer<T: Sendable>(
-        whileConnected statuses: AsyncStream<SSHTunnelStatus>?, _ work: @escaping @Sendable () async throws -> T
-    ) async throws -> T {
-        guard let statuses else { return try await DiagramReader.answer(within: nil, work) }
-        return try await withThrowingTaskGroup(of: T?.self) { group in
-            defer { group.cancelAll() }
-            group.addTask { try await DiagramReader.answer(within: nil, work) }
-            group.addTask {
-                for await status in statuses where !status.isConnected { throw DriverError.interrupted }
-                return nil
-            }
-            for try await answer in group {
-                if let answer { return answer }
-            }
-            throw CancellationError()
-        }
     }
 
     private func open(_ side: Side, in own: OwnSessions) async throws -> Opened {
         let manager = manager
-        return try await DiagramReader.answer(within: nil) {
+        return try await promptAnswer(of: {
             let session = try await manager.open(
                 side.config, profileID: side.profileID, isProduction: side.isProduction, recordHistory: false, role: .metadata,
                 isAttended: false
@@ -148,29 +123,11 @@ struct SchemaSidesReader: Sendable {
             }
             let driver = side.config.driver
             await MetadataConnections.boundReads(on: session.connection, driver: driver)
-            let version = try await Self.version(of: session.connection, driver: driver)
-            guard let engine = SchemaSnapshot.Engine(driver: driver, version: version),
-                  let introspector = session.connection.introspector as? any TableRulesReading else {
+            guard let catalog = try await SessionCatalog(on: session.connection, driver: driver) else {
                 throw Refusal(errorDescription: L("The schema of this kind of database cannot be compared."))
             }
-            return Opened(introspector: introspector, engine: engine, version: version, tunnel: session.tunnel)
-        }
-    }
-
-    private static func version(of connection: any DriverConnection, driver: DriverID) async throws -> String {
-        let query: String
-        switch driver {
-        case .postgres: query = "SHOW server_version"
-        case .mysql: query = "SELECT VERSION()"
-        case .sqlite, .libsql: query = "SELECT sqlite_version()"
-        case .sqlserver: query = "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion'))"
-        case .redis, .dynamodb, .mongodb, .qdrant, .elasticsearch: return ""
-        }
-        var version = ""
-        for try await event in connection.execute(query) {
-            if case .rows(let rows) = event, case .text(let text)? = rows.first?.first { version = text }
-        }
-        return version
+            return Opened(catalog: catalog, tunnel: session.tunnel)
+        })
     }
 
     /// Runs `work` for all sides at once. The first failure is thrown with

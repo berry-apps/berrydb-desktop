@@ -1,6 +1,7 @@
 import BerryCore
 import BerryDriverKit
 import BerryStore
+import Foundation
 
 extension SchemaScriptBuilder {
     /// The script for `chosen`. Nil when nothing is chosen.
@@ -71,6 +72,12 @@ extension SchemaScriptBuilder {
 
         var alteration = TableAlteration(original: designs.original, edited: designs.edited, driver: driver)
         let plan = alteration.plan
+        // An index of the target that has to be made again.
+        for change in plan.changes {
+            guard let reason = keptBack(in: change) else { continue }
+            for item in designs.items(of: change) { refused[item] = reason }
+        }
+        guard refused.isEmpty else { return Attempt(refused: refused) }
         let views = SchemaScriptViews(self, wanted, plan, designs)
         guard views.refused.isEmpty else { return Attempt(refused: views.refused) }
         let planned: [PlannedStatement]
@@ -93,14 +100,41 @@ extension SchemaScriptBuilder {
         steps += views.forward().last
         let covered = steps.reduce(into: Set<Item.ID>()) { $0.formUnion($1.items) }
         for item in wanted.subtracting(covered) { refused[item] = .noStatement }
+        // Whatever text it came from, no mark gets into a script.
+        for step in steps where step.hasKeptBack {
+            let own = step.items.intersection(wanted)
+            for item in own.isEmpty ? wanted : own { refused[item] = .markInStatement }
+        }
         guard refused.isEmpty else { return Attempt(refused: refused) }
 
         let back = wayBack(plan, designs, views)
         let isPartial = back.isPartial || items.contains { wanted.contains($0.id) && $0.unrestored != nil }
         return Attempt(script: SchemaScript(
             engine: engine, statements: numbered(steps), wayBack: numbered(back.steps), left: [:], isWayBackPartial: isPartial,
-            columnsAtEnd: designs.columnsAtEnd, hasGentlerForm: hasGentlerForm
+            columnsAtEnd: designs.columnsAtEnd, hasGentlerForm: hasGentlerForm, defaultsOfTarget: defaultsOfTarget(in: steps + back.steps, read)
         ))
+    }
+
+    /// The columns whose default can hold a password and is written as `read`
+    /// has it: by the way back, or by MODIFY of MySQL, which states the whole
+    /// column.
+    private func defaultsOfTarget(in steps: [SchemaScriptStep], _ read: [SchemaObjectKey: TableDesign]) -> [String] {
+        comparison.entries.flatMap { entry -> [String] in
+            guard let object = entry.target, let table = read[object.key] else { return [] }
+            let written = steps.filter { step in step.items.contains { $0.object == entry.id } }.map(\.planned.sql)
+            guard !written.isEmpty else { return [] }
+            let columns = (object.definition?.columns ?? []).filter { $0.withoutSecrets().isDefaultKeptBack }
+            return columns.map(\.name).filter { name in
+                guard let column = table.columns.first(where: { $0.name == name }) else { return false }
+                let texts = [column.defaultValue, column.definition?.text?.defaultValue].compactMap { $0 }
+                return texts.contains { text in written.contains { Self.states(default: text, in: $0) } }
+            }.map(entry.id.path)
+        }
+    }
+
+    private static func states(default text: String, in sql: String) -> Bool {
+        let pattern = #"\bDEFAULT[\s(]*"# + NSRegularExpression.escapedPattern(for: text) + #"(?!\w)"#
+        return sql.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// PostgreSQL builds and removes no index of a partitioned table
@@ -175,14 +209,21 @@ extension SchemaScriptBuilder {
     private func wayBack(
         _ plan: SchemaChangePlan, _ designs: SchemaScriptDesigns, _ views: SchemaScriptViews
     ) -> (steps: [SchemaScriptStep], isPartial: Bool) {
-        let inverses = plan.changes.reversed().compactMap { restorable($0.inverse) }
+        // A virtual table has a statement of its own among the adjustments.
+        let changes = plan.changes.filter { change in
+            if case .dropTable(let table, _) = change { !designs.virtualTables.contains(table) } else { true }
+        }
+        let inverses = changes.reversed().compactMap { restorable($0.inverse) }
         let copies = inverses.filter { if case .rebuildTable = $0 { true } else { false } }
         let others = inverses.filter { if case .rebuildTable = $0 { false } else { true } }
-        var isPartial = inverses.count < plan.changes.count
+        var isPartial = inverses.count < changes.count
         var steps = views.back().first + designs.adjustments.reversed().compactMap(\.back)
         // SQLite writes the copies of a plan first. They have to come last
         // here, by the names the tables had.
-        for changes in [others + designs.indexesOfDroppedTables + designs.droppedWithColumns, copies] {
+        let brought = designs.indexesOfDroppedTables + designs.droppedWithColumns
+        let written = brought.filter { keptBack(in: $0) == nil }
+        isPartial = isPartial || written.count < brought.count
+        for changes in [others + written, copies] {
             var left = changes
             while !left.isEmpty {
                 do {
@@ -204,15 +245,18 @@ extension SchemaScriptBuilder {
         }
         steps += designs.adjustments.compactMap(\.restoring)
         steps += views.back().last
-        return (steps, isPartial)
+        let whole = steps.filter { !$0.hasKeptBack }
+        return (whole, isPartial || whole.count < steps.count)
     }
 
     /// A column of the primary key gets that again from the change of the
     /// key. Nil for a column that SQLite does not add to a table that is
     /// there: a required one without a default, one with a default that is
     /// worked out and one whose generated values are stored
-    /// (https://www.sqlite.org/lang_altertable.html#altertabaddcol).
+    /// (https://www.sqlite.org/lang_altertable.html#altertabaddcol). Nil also
+    /// for a part whose text is kept back.
     private func restorable(_ change: SchemaChange) -> SchemaChange? {
+        guard keptBack(in: change) == nil else { return nil }
         guard case .addColumn(let table, var column) = change else { return change }
         if engine == .sqlite {
             let isAddable = column.defaultValue.map(SchemaScriptSpelling.isConstant) ?? column.isNullable
@@ -222,6 +266,28 @@ extension SchemaScriptBuilder {
         column.isPrimaryKey = false
         column.isNullable = false
         return .addColumn(table, column)
+    }
+
+    /// Of an index or a constraint that is there, the comparison has the text.
+    /// Columns and whole tables have none that is kept back, as
+    /// `SchemaScriptSpelling` leaves it out, and SQLite copies a table by its
+    /// own text.
+    private static func writesKeptBack(_ change: SchemaChange) -> Bool {
+        let text: String? = switch change {
+        case .createIndex(_, let index): index.wording?.definition
+        case .addKey(_, let key): key.wording
+        case .addCheck(_, let check): "(\(check.condition))"
+        default: nil
+        }
+        return text.map(TableRules.hasKeptBack) ?? false
+    }
+
+    /// Why `change` cannot be written. It is looked at alone, so that the other
+    /// changes of its table stay where one statement has them all.
+    private func keptBack(in change: SchemaChange) -> SchemaScriptObstacle? {
+        if Self.writesKeptBack(change) { return .password }
+        let alone = try? driver.schemaChangeEmitter?.statements(for: SchemaChangePlan(changes: [change]), dialect: dialect)
+        return alone?.contains { TableRules.hasKeptBack(in: $0.sql) } == true ? .markInStatement : nil
     }
 
     private static func retyped(_ changes: [SchemaChange]) -> Set<String> {
@@ -248,6 +314,35 @@ extension SchemaScriptBuilder {
 }
 
 extension SchemaScriptBuilder {
+    /// The columns that `script` makes or changes and whose default or comment
+    /// is kept back. A new one is made without it, and one that is there keeps
+    /// what it has.
+    public func columnsKeptBack(in script: SchemaScript) -> (defaults: [String], comments: [String]) {
+        let written = Set(script.statements.flatMap(\.items))
+        var defaults: [String] = []
+        var comments: [String] = []
+        for entry in comparison.entries where !SchemaScriptLookup.isView(entry.id) {
+            let isNew = entry.target == nil && written.contains(Item.ID(object: entry.id, part: .object, action: .create))
+            for column in entry.source?.definition?.columns ?? [] {
+                let part = Item.Part.column(column.name)
+                let isMade = isNew || written.contains(Item.ID(object: entry.id, part: part, action: .create))
+                let change = Item.ID(object: entry.id, part: part, action: .change)
+                guard isMade || written.contains(change) else { continue }
+                let name = entry.id.path(ofColumn: column.name)
+                let old = isMade ? nil : entry.target?.definition?.columns.first { $0.name == item(change)?.targetName }
+                let own = entry.definition?.columnsChanged.first { $0.name == column.name }
+                let isReplaced = own.map { $0.from.defaultValue != $0.to.defaultValue } ?? false
+                if column.isDefaultKeptBack || !isReplaced && old?.isDefaultKeptBack == true { defaults.append(name) }
+                let isOther = isMade || entry.rules.contains { rule in
+                    rule.part == .column && rule.name == column.name && rule.facts.contains { $0.name == "comment" }
+                }
+                let comment = entry.source?.rules?.columns.first { $0.name == column.name }?.comment
+                if isOther, TableRules.isKeptBack(comment) { comments.append(name) }
+            }
+        }
+        return (defaults, comments)
+    }
+
     /// The functions in the defaults that `script` writes whose schema the
     /// source does not tell.
     ///
@@ -267,7 +362,7 @@ extension SchemaScriptBuilder {
                 let part = Item.Part.column(column.name)
                 let isAdded = written.contains(Item.ID(object: entry.id, part: part, action: .create))
                 let isChanged = changed.contains(column.name) && written.contains(Item.ID(object: entry.id, part: part, action: .change))
-                if isNew || isAdded || isChanged { names.formUnion(Self.unqualifiedCalls(in: column.defaultValue ?? "")) }
+                if isNew || isAdded || isChanged { names.formUnion(Self.unqualifiedCalls(in: column.givenDefault ?? "")) }
             }
         }
         return names.sorted()
@@ -297,7 +392,7 @@ extension SchemaScript {
     fileprivate func leaving(_ left: [SchemaScriptItem.ID: SchemaScriptObstacle]) -> SchemaScript {
         SchemaScript(
             engine: engine, statements: statements, wayBack: wayBack, left: left, isWayBackPartial: isWayBackPartial,
-            columnsAtEnd: columnsAtEnd, hasGentlerForm: hasGentlerForm
+            columnsAtEnd: columnsAtEnd, hasGentlerForm: hasGentlerForm, defaultsOfTarget: defaultsOfTarget
         )
     }
 }

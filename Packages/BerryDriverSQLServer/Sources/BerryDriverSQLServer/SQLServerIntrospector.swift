@@ -775,6 +775,29 @@ public struct SQLServerIntrospector: ValueTypeReading, TableTriggerReading {
     }
 }
 
+extension SQLServerIntrospector: SchemaNamesReading {
+    /// Condition on `sys.schemas` for the schemas that people made. The other
+    /// ids are those of the server's own schemas and of the fixed roles' ones,
+    /// from sys.schemas of SQL Server 2022.
+    static let isMadeSchema = "schema_id BETWEEN 5 AND 16383"
+
+    /// Every database has `guest` and the schemas of the fixed roles, mostly
+    /// empty. A table can be in them, and `SchemaScope.allUserSchemas` then
+    /// has it.
+    static let schemaNamesSQL = """
+        SELECT s.name FROM sys.schemas s
+        WHERE \(scopeFilter(.allUserSchemas, schemaColumn: "s.name")) AND (
+            s.name = 'dbo' OR s.\(isMadeSchema)
+            OR EXISTS (SELECT 1 FROM sys.objects o WHERE o.schema_id = s.schema_id AND o.type IN ('U', 'V'))
+        )
+        ORDER BY s.name
+        """
+
+    public func schemaNames() async throws -> [String] {
+        try await queryAll(Self.schemaNamesSQL).compactMap { $0.text(0) }
+    }
+}
+
 extension SQLServerIntrospector: ColumnTypeReading {
     /// The types as `tableDetails` gives them in `exactType`. A pass reads the
     /// rules of every table, and the details only of those that changed.

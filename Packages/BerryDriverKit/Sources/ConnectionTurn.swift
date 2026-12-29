@@ -8,9 +8,24 @@ import Synchronization
 /// server, so a statement sent while another statement's transaction is open
 /// runs inside that transaction, and that transaction's COMMIT ends both.
 public final class ConnectionTurn: @unchecked Sendable {
+    private enum Waiter {
+        case patient(CheckedContinuation<Void, Never>)
+        /// Of `takeWhileWanted()`.
+        case leaving(UUID, CheckedContinuation<Void, any Error>)
+
+        func enter() {
+            switch self {
+            case .patient(let continuation): continuation.resume()
+            case .leaving(_, let continuation): continuation.resume()
+            }
+        }
+    }
+
     private let lock = NSLock()
     private var taken = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [Waiter] = []
+    /// Set by `endWaits(with:)`.
+    private var ending: DriverError?
 
     public init() {}
 
@@ -20,7 +35,7 @@ public final class ConnectionTurn: @unchecked Sendable {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let free = lock.withLock {
                 if taken {
-                    waiters.append(continuation)
+                    waiters.append(.patient(continuation))
                     return false
                 }
                 taken = true
@@ -30,17 +45,61 @@ public final class ConnectionTurn: @unchecked Sendable {
         }
     }
 
+    /// As `take()`, but the wait ends with `DriverError.cancelled` when the
+    /// task is cancelled and with the error of `endWaits(with:)`. The turn is
+    /// not the caller's then. A cancelled task still gets a turn that is free.
+    package func takeWhileWanted() async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let answer: Result<Void, any Error>? = lock.withLock {
+                    if let ending { return .failure(ending) }
+                    if !taken {
+                        taken = true
+                        return .success(())
+                    }
+                    // A cancel that came before this has found no waiter.
+                    if Task.isCancelled { return .failure(DriverError.cancelled) }
+                    waiters.append(.leaving(id, continuation))
+                    return nil
+                }
+                if let answer { continuation.resume(with: answer) }
+            }
+        } onCancel: {
+            stopWaits(with: .cancelled) { $0 == id }
+        }
+    }
+
+    /// Ends each `takeWhileWanted()` that waits, and every later one. Whoever
+    /// has the turn keeps it, and a `take()` goes on waiting.
+    package func endWaits(with error: DriverError) {
+        lock.withLock { ending = ending ?? error }
+        stopWaits(with: error) { _ in true }
+    }
+
+    private func stopWaits(with error: DriverError, _ isStopped: (UUID) -> Bool) {
+        var stopped: [CheckedContinuation<Void, any Error>] = []
+        lock.withLock {
+            waiters.removeAll {
+                guard case .leaving(let id, let continuation) = $0, isStopped(id) else { return false }
+                stopped.append(continuation)
+                return true
+            }
+        }
+        for continuation in stopped { continuation.resume(throwing: error) }
+    }
+
     /// Hands the turn straight to the next waiter, so nothing can slip in
     /// between.
     public func give() {
-        let next: CheckedContinuation<Void, Never>? = lock.withLock {
+        let next: Waiter? = lock.withLock {
             if waiters.isEmpty {
                 taken = false
                 return nil
             }
             return waiters.removeFirst()
         }
-        next?.resume()
+        next?.enter()
     }
 }
 

@@ -613,9 +613,11 @@ struct SchemaChangeHistoryTests {
             vm.openHistory(at: typed.id)
             #expect(vm.historyFocus == typed.id && vm.historyEntries.contains { $0.id == typed.id })
 
-            // A backup changes nothing. A script of a file can, also one that
-            // failed, and none of its statements is here.
+            // A backup and the work of a screen change nothing. A script of a
+            // file can, also one that failed, and none of its statements is
+            // here.
             vm.runningWork.start(.runningBackup(of: "shop")) { _ in }
+            vm.startWork("Report") {}
             await vm.runningWork.stopAndWait(atMost: .seconds(240))
             #expect(try await origins(in: vm)["first.elsewhere"] == .notFound)
             vm.runningWork.start(.runningImport(of: "shop.sql", isUndone: false)) { _ in }

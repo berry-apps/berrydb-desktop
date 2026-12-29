@@ -21,9 +21,7 @@ public struct QueryFailure: Sendable, Equatable {
     /// have none.
     public var isAboutStatement: Bool {
         guard let fields, !fields.isStop else { return false }
-        return ![code, fields.sqlState].compactMap(\.self).contains { code in
-            Self.conflicts.contains(code) || code.hasPrefix("SQLITE_BUSY") || code.hasPrefix("SQLITE_LOCKED")
-        }
+        return ![code, fields.sqlState].compactMap(\.self).contains(where: Self.conflicts.contains)
     }
     /// PostgreSQL's transaction that an earlier error ended and its deadlock,
     /// a serialization conflict, which is also the SQLSTATE of a deadlock on

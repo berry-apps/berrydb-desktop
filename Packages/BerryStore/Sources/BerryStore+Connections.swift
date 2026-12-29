@@ -9,6 +9,8 @@ public struct ConnectionContents: Equatable, Sendable {
     public var plans = 0
     public var diagrams = 0
     public var schemaPoints = 0
+    /// Names and descriptions of tables and columns.
+    public var annotations = 0
     public var conversations = 0
     /// They stay when the connection goes.
     public var savedQueries = 0
@@ -22,6 +24,7 @@ public struct ConnectionContents: Equatable, Sendable {
         sum.plans += other.plans
         sum.diagrams += other.diagrams
         sum.schemaPoints += other.schemaPoints
+        sum.annotations += other.annotations
         sum.conversations += other.conversations
         sum.savedQueries += other.savedQueries
         return sum
@@ -131,6 +134,7 @@ extension BerryStore {
         contents.plans = try count("query_replay")
         contents.diagrams = try count("saved_diagram")
         contents.schemaPoints = try count("schema_point")
+        contents.annotations = try count("schema_annotation")
         contents.savedQueries = try count("saved_query")
         contents.conversations = try threads(db, ofConnection: id).count
         return contents

@@ -193,10 +193,7 @@ public struct AlertWritePrompter: WritePrompter {
     }
 
     fileprivate static func shortened<S: Sequence>(_ statements: S) -> String where S.Element == String {
-        statements.map { statement in
-            let line = statement.split(whereSeparator: \.isNewline).joined(separator: " ")
-            return line.count > 200 ? String(line.prefix(200)) + "…" : line
-        }.joined(separator: "\n")
+        statements.map { linesJoined($0, limit: 200) }.joined(separator: "\n")
     }
 
     /// What the statements create or change by name, and how often a batch
@@ -238,9 +235,7 @@ public struct AlertWritePrompter: WritePrompter {
         case .bool(let value): return String(value)
         case .int(let value): return String(value)
         case .double(let value): return String(value)
-        case .text(let value):
-            let line = value.split(whereSeparator: \.isNewline).joined(separator: " ")
-            return "“" + (line.count > 80 ? line.prefix(80) + "…" : line) + "”"
+        case .text(let value): return "“" + linesJoined(value, limit: 80) + "”"
         }
     }
 

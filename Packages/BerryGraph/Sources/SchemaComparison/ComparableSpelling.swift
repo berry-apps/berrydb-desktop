@@ -27,6 +27,9 @@ struct ComparableSpelling: Sendable, Equatable {
     /// The collation of the text columns that name none, where that is said
     /// of the whole database and is another one on the other side.
     var defaultCollation: String?
+    /// Whether this side tells a comment of any table or view itself. What an
+    /// earlier version of the app read of a schema has none of them.
+    var tellsTableComments = false
     /// The primary key of each table by its folded name, both under the names
     /// of the source.
     private(set) var primaryKeys: [String: [String]] = [:]
@@ -67,8 +70,8 @@ struct ComparableSpelling: Sendable, Equatable {
         /// The primary key, which is a constraint there.
         var keys = false
         var indexes = false
-        /// The columns whose default one side was not given, by the names of
-        /// `unreadDefaults(of:)`.
+        /// The columns whose default is not known on one side, by the names of
+        /// `definedColumns(of:)`.
         var defaults: Set<String> = []
     }
 
@@ -80,7 +83,7 @@ struct ComparableSpelling: Sendable, Equatable {
         let columns = definition.columns.map { column -> SchemaDefinition.Column in
             let name = names[column.name] ?? column.name
             return SchemaDefinition.Column(
-                name: name, type: columnType(column.type), nullable: column.nullable,
+                name: name, type: engine.columnType(column.type), nullable: column.nullable,
                 defaultValue: covered.defaults.contains(name) ? nil : column.defaultValue,
                 primaryKey: !covered.keys && column.primaryKey
             )
@@ -98,6 +101,14 @@ struct ComparableSpelling: Sendable, Equatable {
         return SchemaDefinition(columns: columns, indexes: indexes)
     }
 
+    /// By the names they are compared under.
+    func definedColumns(of object: SchemaSnapshot.Object) -> [String: SchemaDefinition.Column] {
+        let names = columnNames(of: object.key)
+        let columns = (object.definition?.columns ?? []).map { (names[$0.name] ?? $0.name, $0) }
+        return Dictionary(columns, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Those that the server did not give, by the names of `definedColumns(of:)`.
     func unreadDefaults(of object: SchemaSnapshot.Object) -> Set<String> {
         let names = columnNames(of: object.key)
         let columns = (object.rules?.columns ?? []).filter { $0.unknown?.contains("default") == true }
@@ -122,8 +133,15 @@ struct ComparableSpelling: Sendable, Equatable {
     /// Whether a collation is an object of a schema.
     var collationsHaveSchemas: Bool { engine == .postgres }
 
+    /// Whether the comment of `object` itself is known, or that the server
+    /// did not give it. For an object that is not on this side the side
+    /// answers.
+    func tellsComment(of object: SchemaSnapshot.Object?) -> Bool {
+        object?.rules.map { !$0.isWithoutCommentFact } ?? tellsTableComments
+    }
+
     /// Its conditions, expressions and query are as the server wrote them;
-    /// `ComparablePair` spells them.
+    /// `ComparablePair` spells them, and decides about the comment.
     func rules(_ object: SchemaSnapshot.Object) -> TableRules? {
         guard var rules = object.rules else { return nil }
         let names = columnNames(of: object.key)
@@ -198,7 +216,7 @@ struct ComparableSpelling: Sendable, Equatable {
             facts.identity = column.identity
             facts.onUpdate = column.onUpdate
             facts.isInvisible = column.isInvisible
-            facts.declared = column.declared.map(columnType)
+            facts.declared = column.declared.map(engine.columnType)
             facts.unknown = column.unknown
             return facts
         }
@@ -218,29 +236,6 @@ struct ComparableSpelling: Sendable, Equatable {
     /// (https://dev.mysql.com/doc/refman/8.4/en/charset-unicode-utf8mb3.html).
     private static func collation(_ name: String) -> String {
         name.hasPrefix("utf8_") ? "utf8mb3_\(name.dropFirst(5))" : name
-    }
-
-    /// SQLite keeps a type as it was typed and reads it without regard to
-    /// case. MySQL 8.0.19 stopped writing the display width of an integer,
-    /// which says nothing about its values; `tinyint(1)` is still written and
-    /// so are the ones with ZEROFILL
-    /// (https://dev.mysql.com/doc/relnotes/mysql/8.0/en/news-8-0-19.html).
-    private func columnType(_ type: String) -> String {
-        switch engine {
-        case .mysql, .mariadb:
-            let words = type.lowercased()
-            guard !words.hasPrefix("tinyint(1)"), !words.contains("zerofill") else { return type }
-            return type.replacingOccurrences(
-                of: #"^(tinyint|smallint|mediumint|int|bigint|year)\(\d+\)"#, with: "$1", options: [.regularExpression, .caseInsensitive]
-            )
-        case .sqlite:
-            return SpelledText.joined(CatalogToken.all(in: type).map { token in
-                let text = token.kind == .word ? token.text.lowercased() : token.text
-                return SpelledText.Piece(kind: token.kind, text: text, space: "")
-            })
-        case .postgres, .sqlserver:
-            return type
-        }
     }
 
     func serverNames(of object: SchemaSnapshot.Object?) -> ServerNames {
@@ -429,4 +424,49 @@ struct ComparableSpelling: Sendable, Equatable {
     }
 
     private var bracketsQuoteNames: Bool { engine == .sqlserver || engine == .sqlite }
+}
+
+extension SchemaSnapshot.Engine {
+    /// SQLite keeps a type as it was typed and reads it without regard to
+    /// case. MySQL 8.0.19 stopped writing the display width of an integer,
+    /// which says nothing about its values; `tinyint(1)` is still written and
+    /// so are the ones with ZEROFILL
+    /// (https://dev.mysql.com/doc/relnotes/mysql/8.0/en/news-8-0-19.html).
+    func columnType(_ type: String) -> String {
+        switch self {
+        case .mysql, .mariadb:
+            let words = type.lowercased()
+            guard !words.hasPrefix("tinyint(1)"), !words.contains("zerofill") else { return type }
+            return type.replacingOccurrences(
+                of: #"^(tinyint|smallint|mediumint|int|bigint|year)\(\d+\)"#, with: "$1", options: [.regularExpression, .caseInsensitive]
+            )
+        case .sqlite:
+            return SpelledText.joined(CatalogToken.all(in: type).map { token in
+                let text = token.kind == .word ? token.text.lowercased() : token.text
+                return SpelledText.Piece(kind: token.kind, text: text, space: "")
+            })
+        case .postgres, .sqlserver:
+            return type
+        }
+    }
+
+    /// Whether two types are one, also when the versions of two servers or the
+    /// search paths of two accounts write it differently.
+    func isSameType(_ one: String, _ other: String) -> Bool {
+        one == other || SearchPath.isSame(columnType(one), columnType(other))
+    }
+}
+
+extension TableRules {
+    /// Whether they say nothing about the comment of the table or view, not
+    /// even that the server did not give it.
+    var isWithoutCommentFact: Bool { comment == nil && unknown?.contains("comment") != true }
+
+    /// Leaves them as they are where nothing is said of the comment.
+    mutating func leaveOutComment() {
+        comment = nil
+        guard let all = unknown, all.contains("comment") else { return }
+        let others = all.filter { $0 != "comment" }
+        unknown = others.isEmpty ? nil : others
+    }
 }

@@ -37,19 +37,28 @@ public actor MetadataConnections {
     private let driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     private let purpose: SideConnectionPurpose
     private let ownSessions: OwnServerSessions
+    private let isReadOnly: Bool
 
     public init(purpose: SideConnectionPurpose = .metadata) {
         self.init(purpose: purpose, driverType: DriverRegistry.driverType)
+    }
+
+    /// `isReadOnly` opens each connection in read-only mode, whatever the mode
+    /// of its session is. The engines without one are those that
+    /// `DriverID.enforcesReadOnlyMode` leaves out.
+    package init(isReadOnly: Bool) {
+        self.init(isReadOnly: isReadOnly, driverType: DriverRegistry.driverType)
     }
 
     /// Takes the driver lookup so a test can supply a scripted driver without
     /// replacing a driver in the process-wide registry, and the registry of
     /// the app's own sessions so a test can read what was registered.
     init(
-        purpose: SideConnectionPurpose = .metadata, ownSessions: OwnServerSessions = .shared,
+        purpose: SideConnectionPurpose = .metadata, isReadOnly: Bool = false, ownSessions: OwnServerSessions = .shared,
         driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     ) {
         self.purpose = purpose
+        self.isReadOnly = isReadOnly
         self.ownSessions = ownSessions
         self.driverType = driverType
     }
@@ -153,7 +162,8 @@ public actor MetadataConnections {
     }
 
     private func open(_ session: Session) async throws -> Opened {
-        let effective = session.effectiveConfig
+        var effective = session.effectiveConfig
+        effective.isReadOnly = effective.isReadOnly || isReadOnly
         guard let driverType = driverType(effective.driver) else {
             throw DriverError.unsupported("Driver \(effective.driver.rawValue) is not registered")
         }

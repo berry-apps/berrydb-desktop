@@ -25,6 +25,8 @@ struct SchemaScriptViews {
     }
 
     private struct Change {
+        /// The entry of the view.
+        let id: SchemaObjectKey
         /// Nil where there is none.
         let before: View?
         let after: View?
@@ -35,6 +37,8 @@ struct SchemaScriptViews {
 
     private let builder: SchemaScriptBuilder
     private var changes: [Change] = []
+    /// Those that set a comment, behind the statements that make views.
+    private var comments: (forward: [SchemaScriptStep], back: [SchemaScriptStep]) = ([], [])
     /// Items that a view stands in the way of.
     private(set) var refused: [Item.ID: SchemaScriptObstacle] = [:]
 
@@ -48,7 +52,8 @@ struct SchemaScriptViews {
         let byObject = Dictionary(grouping: chosen, by: \.object).mapValues { Set($0) }
         for entry in builder.comparison.entries where SchemaScriptLookup.isView(entry.id) {
             guard let object = entry.target else { continue }
-            let own = byObject[entry.id] ?? []
+            // Another comment is no reason to make a view again.
+            let own = (byObject[entry.id] ?? []).filter { $0.part == .object }
             if !own.isEmpty { reasons[object.key] = own }
             for change in plan.changes where uses(object, change) {
                 reasons[object.key, default: []].formUnion(designs.items(of: change))
@@ -70,9 +75,40 @@ struct SchemaScriptViews {
                 add(entry, object, items, chosen, isRenamed: renamed.contains(object.key), isRemoved: isRemoved)
             } else if let object = entry.source {
                 let items = byObject[entry.id] ?? []
-                if !items.isEmpty { changes.append(Change(before: nil, after: view(ofSource: entry, object), items: items, isRemoved: false)) }
+                if !items.isEmpty {
+                    changes.append(Change(id: entry.id, before: nil, after: view(ofSource: entry, object), items: items, isRemoved: false))
+                }
             }
         }
+        for entry in builder.comparison.entries where SchemaScriptLookup.isView(entry.id) {
+            setComment(of: entry, chosen.first { $0.object == entry.id && $0.part == .comment })
+        }
+    }
+
+    /// A comment goes with a view that is taken away, and stays with one that
+    /// is replaced where it is.
+    ///
+    /// - Parameter own: the item for another comment, where it is chosen.
+    private mutating func setComment(of entry: SchemaComparison.Entry, _ own: Item.ID?) {
+        let place = changes.firstIndex { $0.id == entry.id }
+        guard own != nil || place != nil, let object = entry.target ?? entry.source else { return }
+        let isRemoved = place.map { changes[$0].isRemoved } ?? false
+        if let own, let place, isRemoved { changes[place].items.insert(own) }
+        let change = place.map { changes[$0] }
+        guard let view = entry.target.map({ name($0.key) }) ?? change?.after?.name else { return }
+        let items = (change?.items ?? []).union(own.map { [$0] } ?? [])
+        func setting(from old: String?, to new: String?, isAsRead: Bool = false) -> SchemaScriptStep? {
+            builder.commentStep(CommentEdit(object: view, kind: object.commentKind, old: old, new: new), isAsRead: isAsRead, items)
+        }
+        let isKnown = object.commentObstacle(on: builder.driver) == nil
+        guard let target = entry.target else {
+            if isKnown, let step = setting(from: nil, to: object.comment) { comments.forward.append(step) }
+            return
+        }
+        let wanted = own == nil ? target.comment : entry.source?.comment
+        let isGone = change != nil && change?.after == nil
+        if !isGone, let step = setting(from: isRemoved ? nil : target.comment, to: wanted, isAsRead: !isRemoved) { comments.forward.append(step) }
+        if isKnown, let step = setting(from: isRemoved ? nil : wanted, to: target.comment) { comments.back.append(step) }
     }
 
     private mutating func add(
@@ -84,14 +120,27 @@ struct SchemaScriptViews {
             return
         }
         let before = View(object: object, name: name(object.key), spelling: builder.target)
-        let own = chosen.first { $0.object == entry.id }
+        let own = chosen.first { $0.object == entry.id && $0.part == .object }
         if own?.action == .drop {
-            changes.append(Change(before: before, after: nil, items: items, isRemoved: true))
+            changes.append(Change(id: entry.id, before: before, after: nil, items: items, isRemoved: true))
+            return
+        }
+        // Made again, its text would be read in the mode of the target.
+        if let reason = builder.meaning.obstacle(object.rules?.viewText) {
+            for item in items { refused[item] = reason }
+            return
+        }
+        // Made again, it would be without the comment it has.
+        let hasNewComment = chosen.contains { $0.object == entry.id && $0.part == .comment }
+        if isRemoved, !hasNewComment, let reason = object.commentObstacle(on: builder.driver) {
+            for item in items { refused[item] = reason }
             return
         }
         var after = before
         let needs = builder.viewNeeds[entry.id] ?? []
+        // Another comment says nothing about the query.
         let isSame = entry.outcome == .equal
+            || (entry.outcome == .different && !entry.differsBesidesComment && entry.gaps.isEmpty && entry.unrecorded.isEmpty)
         if let source = entry.source, own != nil || (isSame && needs.isSubset(of: chosen)) {
             after = view(ofSource: entry, source)
         } else if isRenamed {
@@ -100,7 +149,7 @@ struct SchemaScriptViews {
             for item in items { refused[item] = missing.map { .needs($0) } ?? .notRead(object.key.name) }
             return
         }
-        changes.append(Change(before: before, after: after, items: items, isRemoved: isRemoved))
+        changes.append(Change(id: entry.id, before: before, after: after, items: items, isRemoved: isRemoved))
     }
 
     private func view(ofSource entry: SchemaComparison.Entry, _ object: SchemaSnapshot.Object) -> View {
@@ -114,11 +163,11 @@ struct SchemaScriptViews {
         TableRef(database: engine == .sqlite ? nil : key.database, name: key.name)
     }
 
-    /// Why a view of the target cannot be made again.
+    /// Why a view of the target can be neither removed nor made again.
     private func obstacle(of object: SchemaSnapshot.Object) -> SchemaScriptObstacle? {
         if object.rules?.options?.contains("MATERIALIZED") == true { return .materializedView }
         guard let text = object.rules?.viewText else { return .notRead(object.key.name) }
-        if text.contains(SQLSecretRedactor.mask) { return .password }
+        if TableRules.isKeptBack(text) { return .password }
         return engine == .sqlserver && object.definition?.indexes.isEmpty == false ? .indexedView : nil
     }
 
@@ -172,7 +221,7 @@ struct SchemaScriptViews {
     func forward() -> (first: [SchemaScriptStep], last: [SchemaScriptStep]) {
         let removed = changes.filter { $0.isRemoved && $0.before != nil }
         let made = changes.filter { $0.after != nil }
-        return (removing(removed, \.before), making(made, \.after, \.before))
+        return (removing(removed, \.before), making(made, \.after, \.before) + comments.forward)
     }
 
     func back() -> (first: [SchemaScriptStep], last: [SchemaScriptStep]) {
@@ -180,7 +229,7 @@ struct SchemaScriptViews {
         // taken away on the way back.
         let removed = changes.filter { $0.after != nil && ($0.before == nil || $0.isRemoved) }
         let made = changes.filter { $0.before != nil }
-        return (removing(removed, \.after), making(made, \.before, \.after))
+        return (removing(removed, \.after), making(made, \.before, \.after) + comments.back)
     }
 
     private func removing(_ changes: [Change], _ side: KeyPath<Change, View?>) -> [SchemaScriptStep] {

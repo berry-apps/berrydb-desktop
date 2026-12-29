@@ -26,11 +26,26 @@ enum Compared {
         )
     }
 
-    static func view(_ name: String, in schema: String? = "public", _ query: String?) -> SchemaSnapshot.Object {
-        SchemaSnapshot.Object(
+    /// - Parameter release: that wrote the query, nil also for one that was
+    ///   read by an earlier version of the app.
+    static func view(_ name: String, in schema: String? = "public", _ query: String?, release: String? = nil) -> SchemaSnapshot.Object {
+        var rules = TableRules(viewText: query)
+        rules.viewRelease = release
+        return SchemaSnapshot.Object(
             key: SchemaObjectKey(database: schema, name: name, kind: "view"),
-            definition: SchemaDefinition(columns: [column("id")], indexes: []), rules: TableRules(viewText: query)
+            definition: SchemaDefinition(columns: [column("id")], indexes: []), rules: rules
         )
+    }
+
+    /// The same with a comment of its own: nil for one that was read by an
+    /// earlier version of the app, and with `isUnknown` for one that the
+    /// server did not give.
+    static func described(_ object: SchemaSnapshot.Object, _ comment: String?, isUnknown: Bool = false) -> SchemaSnapshot.Object {
+        var rules = object.rules
+        rules?.comment = comment
+        let unknown = rules?.unknown ?? []
+        if isUnknown { rules?.unknown = unknown + ["comment"] }
+        return SchemaSnapshot.Object(key: object.key, definition: object.definition, rules: rules, unread: object.unread)
     }
 
     /// Of an account that sees everything.
@@ -898,6 +913,13 @@ struct SchemaComparisonTests {
         }
     }
 
+    /// What is not known speaks for no rename and against none.
+    @Test func aRenameIsOfferedBesideADefaultThatIsKeptBack() throws {
+        let one = Compared.table("t", [Compared.column("id"), Compared.column("smtp_pass", "text", default: TableRules.keptBack)])
+        let other = Compared.table("t", [Compared.column("id"), Compared.column("smtp_password", "text", default: "'x7Kq'::text")])
+        #expect(try compare([one], [other]).entries.first?.suggestions.map(\.target) == ["smtp_password"])
+    }
+
     @Test func anObjectThatIsOnlyOnOneSideIsCertainWithoutItsDetails() throws {
         let result = try compare([Compared.table("t", [], unread: .refused("no"))], [])
         #expect(result.count(.onlyInSource) == 1 && result.isComplete)
@@ -1158,6 +1180,56 @@ struct SchemaComparisonTests {
         let different = try compare([Compared.view("v", "SELECT 1")], [Compared.view("v", "SELECT 2")])
         #expect(different.entries.first?.changes.map(\.kind) == [.rulesChanged])
         #expect(different.entries.first.flatMap { result.compared($0, on: .source)?.key.name } == "v")
+    }
+
+    // MARK: - Comments of tables and views
+
+    private var notes: SchemaSnapshot.Object { Compared.table("notes", [Compared.column("id")]) }
+    private var recent: SchemaSnapshot.Object { Compared.view("recent", "SELECT notes.id FROM public.notes;") }
+
+    @Test func aTableAndAViewWithOtherCommentsAreDifferent() throws {
+        for object in [notes, recent] {
+            let result = try compare([Compared.described(object, "A")], [Compared.described(object, "B")])
+            let entry = try #require(result.entries.first)
+            #expect(entry.outcome == .different && entry.definition == nil && entry.rules.count == 1)
+            #expect(entry.rules.first?.part == .table && facts(entry.rules.first) == ["comment"])
+            #expect(entry.hasOtherComment && !entry.differsBesidesComment)
+            #expect(try compare([Compared.described(object, "A")], [Compared.described(object, "A")]).isClean)
+        }
+    }
+
+    @Test func commentsAreLeftOutWhenIgnored() throws {
+        let one = [Compared.described(notes, "A"), Compared.described(recent, nil)]
+        let other = [Compared.described(notes, "B"), Compared.described(recent, nil, isUnknown: true)]
+        let result = try compare(one, other, .init(ignored: [.comments]))
+        #expect(result.isClean && result.sidesWithoutTableComments.isEmpty)
+        for entry in result.entries {
+            let rules = SchemaComparison.Side.allCases.map { result.compared(entry, on: $0)?.rules }
+            #expect(rules.allSatisfy { $0?.comment == nil && $0?.unknown == nil })
+        }
+    }
+
+    /// What the server did not give is no difference, and the table is not
+    /// called equal.
+    @Test func aCommentThatTheServerDidNotGiveIsSaid() throws {
+        let hidden = Compared.described(notes, nil, isUnknown: true)
+        let result = try compare([Compared.described(notes, "A")], [hidden])
+        let entry = try #require(result.entries.first)
+        #expect(entry.outcome == .notCompared && entry.gaps.map(\.fact) == ["comment"])
+        #expect(result.sidesWithoutTableComments.isEmpty && !result.isClean)
+        // Beside a side that never read one it says nothing.
+        let old = try compare([notes], [hidden])
+        #expect(old.entries.map(\.outcome) == [.equal] && old.entries.first?.gaps.isEmpty == true)
+        #expect(old.sidesWithoutTableComments == [.source])
+    }
+
+    /// Both are read as having none, which is not the same as not read.
+    @Test func sqliteAndViewsOfMySQLCountAsRead() throws {
+        let file = [notes, recent].map { Compared.described($0, "") }
+        #expect(try compare(.sqlite, file, file).sidesWithoutTableComments.isEmpty)
+        let shop = [Compared.described(notes, "A"), Compared.described(recent, "")]
+        #expect(try compare(.mysql, shop, shop).sidesWithoutTableComments.isEmpty)
+        #expect(try compare(.mysql, shop, [shop[0], recent]).sidesWithoutTableComments == [.target])
     }
 
     @Test func settingsAreTheSameAfterTheyWereStored() throws {

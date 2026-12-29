@@ -329,6 +329,7 @@ public struct ChangeSet: Sendable {
         }
         var options = TransactionScope.Options(authorization: approval)
         options.countsRows = true
+        options.writes = true
         let check = RowCheck(changes: self, session: session, authorization: approval)
         let alreadyDeleted = try await TransactionScope.run(on: session, options: options) { runner in
             var alreadyDeleted = 0

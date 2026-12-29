@@ -56,6 +56,26 @@ struct TransactionScopeTests {
         #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
     }
 
+    /// A scope that may only read would keep the other writers of a SQLite
+    /// file waiting.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver, .sqlite], [true, false])
+    func onlyAScopeThatWritesTakesTheLockAsItBegins(driver: DriverID, writes: Bool) async throws {
+        let dialects: [DriverID: any SQLDialect] = [
+            .postgres: PostgresDialect(), .mysql: MySQLDialect(), .sqlserver: SQLServerDialect(), .sqlite: SQLiteDialect(),
+        ]
+        let dialect = try #require(dialects[driver])
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(dialect.transactions)])
+        let session = session(driver, dialect, on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        var options = TransactionScope.Options()
+        options.writes = writes
+
+        _ = try await runAll(["SELECT 1"], on: session, options: options)
+
+        let begin = writes && driver == .sqlite ? "BEGIN IMMEDIATE" : dialect.transactions.begin
+        #expect(connection.statementsWithoutProbe.first == begin)
+    }
+
     @Test func rollsBackWhenTheBodyAsksTo() async throws {
         let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)])
         let session = session(.postgres, PostgresDialect(), on: connection)

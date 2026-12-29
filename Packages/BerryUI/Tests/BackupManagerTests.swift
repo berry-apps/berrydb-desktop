@@ -16,6 +16,17 @@ struct BackupManagerTests {
 
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("BackupManager-\(UUID().uuidString)")
 
+    @Test(arguments: [".", ".."])
+    func backupsFolderKeyIsNeverADotComponent(key: String) {
+        #expect(![".", ".."].contains(BackupsFolder.sanitize(key)))
+    }
+
+    @Test func backupsFolderKeyKeepsItsExistingMapping() {
+        #expect(BackupsFolder.sanitize("3F2504E0-4F89-11D3-9A0C-0305E82C3301") == "3F2504E0-4F89-11D3-9A0C-0305E82C3301")
+        #expect(BackupsFolder.sanitize("My DB/eu") == "My_DB_eu")
+        #expect(BackupsFolder.sanitize("") == "default")
+    }
+
     @Test func aDeletedBackupIsInTheTrash() throws {
         let file = try backup(in: folder)
         defer { try? FileManager.default.removeItem(at: folder) }

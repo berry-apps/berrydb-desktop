@@ -136,6 +136,26 @@ struct ColumnChangeTests {
         ])
     }
 
+    /// A design that says something else than the text it came with.
+    @Test func mysqlRepeatsTheTextWhereNothingWasChanged() throws {
+        var original = design(try mysql("`a` int DEFAULT NULL CHECK (`a` > 0)"))
+        original.columns[0].type = "bigint GENERATED ALWAYS AS (`b`) STORED"
+        (original.columns[0].isNullable, original.columns[0].defaultValue) = (false, "1")
+        let emitter = try #require(DriverID.mysql.schemaChangeEmitter)
+        func sqls(_ edit: (inout ColumnDesign) -> Void) throws -> [String] {
+            var edited = original
+            edit(&edited.columns[0])
+            let plan = DesignEditDiff.plan(original: original, edited: edited, driver: .mysql)
+            #expect(plan.blocked.isEmpty)
+            return try emitter.statements(for: plan, dialect: MySQLDialect()).map(\.sql)
+        }
+        let modify = "ALTER TABLE `s`.`t` MODIFY COLUMN `a` "
+        #expect(try sqls { $0.definition?.text?.set(.other("COMMENT"), to: "COMMENT 'c'") }
+            == [modify + "int DEFAULT NULL COMMENT 'c' CHECK (`a` > 0)"])
+        #expect(try sqls { $0.defaultValue = "2" } == [modify + "int DEFAULT 2 CHECK (`a` > 0)"])
+        #expect(try sqls { $0.type = "smallint" } == [modify + "smallint DEFAULT NULL CHECK (`a` > 0)"])
+    }
+
     @Test func mysqlKeepsAutoIncrementAndOnUpdate() throws {
         #expect(try sqls(.mysql, mysql("`a` int NOT NULL AUTO_INCREMENT")) { $0.type = "bigint" }
             == ["ALTER TABLE `s`.`t` MODIFY COLUMN `a` bigint NOT NULL AUTO_INCREMENT"])
@@ -278,6 +298,35 @@ struct ColumnChangeTests {
         column.obstacle = nil
         #expect(plan(driver, column) { $0.type = " " }.blocked.map(\.reason) == [.typeMissing])
         #expect(plan(driver, column) { $0.type = "int " } == SchemaChangePlan())
+    }
+
+    /// The text of the column has the expression in it, so a comment can be
+    /// changed, unless something of the column is not in the text.
+    @Test func aGeneratedColumnTakesAComment() throws {
+        func commented(_ definition: String, timestampsAreImplicit: Bool = false) throws -> SchemaChangePlan {
+            var column = try mysql(definition)
+            column.obstacle = .generated
+            column.timestampsAreImplicit = timestampsAreImplicit
+            return plan(.mysql, column) { $0.definition?.text?.set(.other("COMMENT"), to: "COMMENT 'c'") }
+        }
+        let emitter = try #require(DriverID.mysql.schemaChangeEmitter)
+        for isImplicit in [false, true] {
+            let twice = try commented("`a` int GENERATED ALWAYS AS (`b` * 2) VIRTUAL COMMENT 'x'", timestampsAreImplicit: isImplicit)
+            #expect(try emitter.statements(for: twice, dialect: DriverID.mysql.testDialect).map(\.sql)
+                == ["ALTER TABLE `s`.`t` MODIFY COLUMN `a` int GENERATED ALWAYS AS (`b` * 2) VIRTUAL COMMENT 'c'"])
+        }
+        // One in the comment goes away with it.
+        #expect(try commented(#"`a` int GENERATED ALWAYS AS (`b` * 2) VIRTUAL COMMENT 'C:\\'"#).blocked.isEmpty)
+        let refused: [(String, Bool, BlockedEdit.Reason)] = [
+            ("`a` timestamp(6) GENERATED ALWAYS AS ROW START", false, .columnIsGenerated),
+            (#"`a` varchar(9) GENERATED ALWAYS AS (concat(`b`,'\\')) VIRTUAL"#, false, .columnIsGenerated),
+            (#"`a` varchar(9) GENERATED ALWAYS AS (`b`) VIRTUAL CHECK (`a` <> '\\')"#, false, .columnIsGenerated),
+            ("`a` timestamp GENERATED ALWAYS AS (`b`) VIRTUAL", true, .columnHas("explicit_defaults_for_timestamp = OFF")),
+        ]
+        for (definition, isImplicit, reason) in refused {
+            let plan = try commented(definition, timestampsAreImplicit: isImplicit)
+            #expect(plan.blocked.map(\.reason) == [reason] && plan.changes.isEmpty, "\(definition)")
+        }
     }
 
     @Test(arguments: [DriverID.postgres, .mysql, .sqlserver])

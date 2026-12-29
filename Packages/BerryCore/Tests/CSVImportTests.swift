@@ -259,7 +259,7 @@ struct CSVImportTests {
 
         await #expect(throws: DriverError.self) { try await self.importFiveRows(on: session) }
         #expect(connection.statements.last == "ROLLBACK")
-        #expect(connection.statements.filter { $0 == "BEGIN" }.count == 1)
+        #expect(connection.statements.filter { $0 == "BEGIN IMMEDIATE" }.count == 1)
     }
 
     // MARK: - Stop and a lost connection

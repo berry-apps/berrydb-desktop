@@ -269,6 +269,12 @@ final class SchemaScriptModel {
     /// Why there are no files for a migration tool.
     var migrationReason: String? { script?.migrationObstacle.map(SchemaScriptText.reason) }
 
+    /// Nil where the files hold no default that can be a secret.
+    var migrationRemark: String? {
+        guard migrationReason == nil, let columns = script?.defaultsOfTarget, !columns.isEmpty else { return nil }
+        return SchemaScriptText.defaultsInFiles(columns)
+    }
+
     /// Whether what is shown can still be taken after a look at the target.
     private func isReadyAfterCheck() async -> Bool {
         guard canTake else { return false }

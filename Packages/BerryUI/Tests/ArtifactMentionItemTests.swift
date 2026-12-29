@@ -35,6 +35,11 @@ struct ArtifactMentionItemTests {
         #expect(items.map(\.name) == ["Top customers", "Recent orders"])
     }
 
+    @Test func accentsDoNotMatter() {
+        let table = SchemaObject(kind: .table, name: "Đơn_hàng"), report = Artifact(profileID: UUID(), kind: .editorTab, title: "Đơn hàng")
+        #expect(ArtifactMentionItem.filter(artifacts: [report], objects: [table], query: "don").count == 2)
+    }
+
     @Test func noMatchReturnsEmpty() {
         let items = ArtifactMentionItem.filter(artifacts: artifacts, objects: objects, query: "zzz")
         #expect(items.isEmpty)

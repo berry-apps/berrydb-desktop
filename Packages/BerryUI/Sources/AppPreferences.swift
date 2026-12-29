@@ -18,6 +18,9 @@ enum AppPreference {
     static let crashDetails = "berry.crash.details"
     /// The crashes that macOS has handed over already.
     static let receivedCrashes = "berry.crash.received"
+    /// The name that a person confirms names and descriptions with. Empty for
+    /// one who was asked and gave none.
+    static let annotationAuthor = "berry.annotation.author"
 }
 
 /// The row limit a new SQL tab starts with.

@@ -282,6 +282,22 @@ struct SchemaDesignDiffTests {
             constraintName: "k", column: "a", referencedTable: "q", referencedColumn: "uid"
         )))
     }
+
+    /// Another table gets the old name in the same run, and its columns are
+    /// not those of the first.
+    @Test func aColumnIsFollowedThroughTheNewNameOfItsTable() {
+        let old = TableRef(database: "s", name: "orders"), new = TableRef(database: "s", name: "bills")
+        let changes: [SchemaChange] = [
+            .renameTable(old, to: "bills"), .renameTable(TableRef(database: "s", name: "orders_new"), to: "orders"),
+            .renameColumn(old, from: "note", to: "other"), .renameColumn(new, from: "note", to: "remark"),
+            .dropColumn(new, ColumnSpec(name: "total", type: "integer")),
+        ]
+        #expect(SchemaChange.name(of: "note", in: old, after: changes) == "remark")
+        #expect(SchemaChange.name(of: "total", in: old, after: changes) == nil)
+        #expect(SchemaChange.name(of: "id", in: old, after: changes) == "id")
+        let swap: [SchemaChange] = [.renameColumn(old, from: "a", to: "b"), .renameColumn(old, from: "b", to: "a")]
+        #expect(["a", "b"].map { SchemaChange.name(of: $0, in: old, after: swap) } == ["b", "a"])
+    }
 }
 
 /// On a file, so no server is needed.

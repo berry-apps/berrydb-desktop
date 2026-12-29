@@ -29,10 +29,12 @@ struct SQLiteTableRulesTests {
             "CREATE VIEW v AS SELECT id FROM t",
         ], of: ["t", "v", "gone"])
         #expect(all.count == 2)
-        #expect(all[TableRef(name: "v")] == TableRules(viewText: "CREATE VIEW v AS SELECT id FROM t"))
+        var view = TableRules(viewText: "CREATE VIEW v AS SELECT id FROM t")
+        view.comment = ""
+        #expect(all[TableRef(name: "v")] == view)
 
         let table = try #require(all[TableRef(name: "t")])
-        #expect(table.unknown == nil)
+        #expect(table.unknown == nil && table.comment == "")
         #expect(table.columns.map(\.name) == ["id", "x", "twice"])
         #expect(table.columns[0].identity == "AUTOINCREMENT" && table.columns[1].collation == "NOCASE")
         #expect(table.columns[2].expression == "(y * 2)" && table.columns[2].generation == .virtual)
@@ -200,6 +202,7 @@ struct SQLiteTableRulesTests {
         let all = try await rules(["CREATE VIRTUAL TABLE f USING fts5(a, b)"], of: ["f"])
         var expected = TableRules()
         expected.options = ["USING fts5(a, b)"]
+        expected.comment = ""
         #expect(all[TableRef(name: "f")] == expected)
     }
 

@@ -1,0 +1,162 @@
+# Names file
+
+BerryDB can save the display names and descriptions that people gave to the
+tables, views and columns of a database as a file, and take them over from
+one. The file is made to be shared and to be kept in version control: the same
+names give the same file, and a changed name changes the lines of its entry.
+
+The name ends in `.berrynames.json`. The content is JSON in UTF-8 without a
+byte order mark, with one value on a line and a line break at the end.
+
+## What is in it
+
+- the engine, and the name of the database where the server has one beside the
+  schemas;
+- the schema, name and kind of each table or view, and the names of its columns;
+- the display names and descriptions, whether each was confirmed, where it came
+  from and when;
+- the names of the people who confirmed them, unless they are left out when the
+  file is saved;
+- the type of a column and the columns of a primary key as they were when a name
+  was confirmed, and the release of the server that wrote the query of a view.
+
+BerryDB adds no host, port, account, connection name, path or ID. Comments of
+the database and queries of views are not in the file, only a mark that tells
+whether they changed. It is no protection: whoever guesses the text can check
+the guess.
+
+Passwords that BerryDB recognizes in a name, a description or a key of a later
+version are replaced before the file is written. A description can still hold
+anything its author wrote, and the type of a column can list values. Look at
+the file before it is shared.
+
+The name of a person in a file is what the file says. It is not a signature.
+
+## The file
+
+| Key | Value |
+| --- | --- |
+| `format` | always `berrydb-names` |
+| `format_version` | `1` |
+| `engine` | `postgres`, `mysql`, `mariadb`, `sqlserver` or `sqlite` (also libSQL) |
+| `database` | the name of the database. Left out on MySQL and MariaDB, where a schema is a database, and on SQLite |
+| `names` | the entries |
+
+Arrays and objects can stand in each other up to 32 levels, with the file itself
+as the first. A program that reads each level with a call in the one before
+otherwise runs out of memory for its calls. A file has at most 4,000,000 values,
+counted with arrays and objects and without the names of keys. An entry with
+every key has about 20. Reading many more would take minutes.
+
+## An entry
+
+One entry is one text of one table, view or column.
+
+| Key | Value |
+| --- | --- |
+| `schema` | left out where there is none, as on SQLite |
+| `name` | the table or view, as the server writes it |
+| `kind` | `table` or `view` |
+| `column` | left out for the table or view itself |
+| `field` | `display_name` or `description` |
+| `value` | the text. A display name has one line and at most 200 characters, a description at most 10,000 |
+| `state` | `suggested` or `confirmed` |
+| `source` | `person`, or another word for a text that no person wrote. Only a text of a `person` can be confirmed |
+| `author` | who confirmed it, at most 200 characters. Can be left out |
+| `changed_at` | the time of the last change, in UTC and whole seconds, such as `2026-12-28T09:30:00Z` |
+| `seen` | what was known when it was confirmed, see below. Can be left out |
+
+Characters are Unicode code points. `kind`, `field`, `state` and `source` are
+words of lower-case ASCII letters, digits and `_`, at most 64 long. The names of
+tables and columns have at most 1,000 characters and no control characters.
+
+A fact in `seen` that was not known is left out:
+
+| Key | Value |
+| --- | --- |
+| `type` | the type of the column |
+| `primary_key` | the names of the columns in the primary key of the table, sorted |
+| `query` | a mark of the query of a view |
+| `query_version` | the release of the server that wrote the query, on PostgreSQL, MySQL and MariaDB: `16`, `8.4`, `11.8` |
+| `comment` | a mark of the comment in the database, also of an empty one |
+
+PostgreSQL, MySQL and MariaDB write the query of a view in their own words, and
+two releases can write one view differently. A release is the first number of the
+version on PostgreSQL from 10 on, and the first two elsewhere. Queries are
+compared only when both have the same `query_version`, or both have none, as on
+SQL Server and SQLite, which keep the text as it was typed. A `query` from
+PostgreSQL, MySQL or MariaDB without `query_version` counts as not known.
+
+A mark is the FNV-1a hash of 64 bits over the UTF-8 text, as 16 lower-case
+hexadecimal digits. Passwords that BerryDB recognizes are replaced in the text
+first, and the query of a view is taken without the head of its CREATE statement.
+Only an app with the same rules for both can make the same mark, so other
+programs should copy marks and not make them. A rule that gives another mark for
+the same text needs a new key. A mark in another form counts as not known.
+
+## Order
+
+Keys are sorted. `names` is sorted by schema, name, kind, column and field, and
+what is left out comes first. Names are sorted by the code points of their
+composed form (NFC), not by the rules of a language.
+
+## Reading a file
+
+- An entry that cannot be used is left out and named, and the others are read.
+  That is one without a needed key, with a value of the wrong type, with a text
+  that is empty or too long, or with a date before 1970 or in another form. It is
+  also one with a `kind`, `field`, `state` or `source` that is no such word, with
+  a name that has a control character or more than 1,000 characters, or with a
+  number in an unknown key that is too large to hold, such as `1e400`. `seen` and
+  unknown keys together can have 100,000 bytes.
+- `null` for a known key counts as left out.
+- Two entries for the same field of the same place are both left out. So are two
+  whose names differ in case alone, where the database takes them for one.
+- A date in the future counts as the time of reading.
+- `confirmed` with another source than `person` counts as `suggested`, also with
+  a source that is not known.
+- An entry in a state that is not known is added where there is none. It never
+  replaces another one from a file, and is not replaced by one.
+- Control characters and characters that change the direction of text are
+  removed from values and authors.
+- A file that is cut off, has no list `names` or has more than 32 levels is
+  refused as damaged. One of more than 64 MB or 4,000,000 values is refused as
+  too large. BerryDB does not save a larger one either.
+- A file for an `engine` that is not known is refused by that name.
+- Where the schema of the file has another name here, `query` counts as not
+  known, and so does a `type` that names the schema of the file. In a file for
+  another engine nothing in `seen` is known.
+
+Nothing is saved before it is confirmed in the app. A confirmed text is not
+replaced by a suggested one. Where two people confirmed different texts, both
+are shown.
+
+## Versions
+
+A later version can add keys to an entry, facts to `seen`, and words for `kind`,
+`field`, `state` and `source`. They do not raise `format_version`. An earlier
+version keeps them and writes them again when it saves a file. A number of up to
+38 digits among them keeps its value and can get another spelling, a longer one
+is rounded. They are left out when the names of people are, since they could name
+somebody.
+
+An entry with a `kind` that a version does not know is kept as well. That version
+cannot look for its place, so it does not list the entry as one without a table.
+
+An unknown key belongs to the value of its entry, like the name of somebody who
+checked the text. It goes when the value changes. When two entries with the same
+value become one, it gets the keys of both, and where both have a key, that of
+the entry that stays. Unknown facts in `seen` belong to one confirmation and are
+not joined.
+
+A field of a later version is, like the known ones, one text that is not empty,
+of at most 10,000 characters. An earlier version leaves out anything else.
+
+A later version can also add keys beside `names`. An earlier version does not
+take them over, says which ones it left out, and saves a file without them. A key
+that sorts before `format` has one short value and no list, since the beginning
+of a file that is cut off still has to say what it is.
+
+`format_version` rises when an earlier version of BerryDB would misread the
+file, and for a new `engine`. BerryDB refuses a file with a higher version than it
+knows and says so. The limits in this document do not rise without it.

@@ -374,8 +374,12 @@ private struct Comparison {
         // A generated column goes before those it is computed from, which the
         // server keeps as long as it is there.
         let removed = original.columns.filter { editedNames.byID[$0.id] == nil }
-        let computed = removed.filter { $0.definition?.obstacle == .generated }
-        let others = removed.filter { $0.definition?.obstacle != .generated }
+        // Another obstacle can stand before that of a computed one.
+        func isComputed(_ column: ColumnDesign) -> Bool {
+            column.definition?.obstacle == .generated || column.definition?.text?.has(.generated) == true
+        }
+        let computed = removed.filter(isComputed)
+        let others = removed.filter { !isComputed($0) }
         var dropped: [SchemaChange] = []
         for column in Array(computed.reversed()) + others {
             let spec = ColumnSpec(column)
@@ -461,13 +465,18 @@ private struct Comparison {
     private func obstacle(from old: ColumnSpec, to new: ColumnSpec) -> BlockedEdit.Reason? {
         guard let definition = old.definition else { return .columnUnreadable }
         switch definition.obstacle {
+        // The text of the column goes back with its expression in it.
+        case .generated where Self.differOnlyInComment(old, new): break
         case .generated: return .columnIsGenerated
         case .unreadable: return .columnUnreadable
         case .attribute(let name): return .columnHas(name)
         case nil: break
         }
         if new.type.isBlank { return .typeMissing }
-        if definition.timestampsAreImplicit, ColumnTypeRules.base(new.type) == "timestamp", !new.isNullable, new.defaultValue == nil {
+        // MariaDB does not write whether a generated column takes NULL.
+        let isUnsaid = definition.obstacle == .generated && definition.text?.has(.null) != true
+        if definition.timestampsAreImplicit, ColumnTypeRules.base(new.type) == "timestamp",
+           isUnsaid || (!new.isNullable && new.defaultValue == nil) {
             return .columnHas("explicit_defaults_for_timestamp = OFF")
         }
         // MariaDB writes the check of a column into it, and RENAME COLUMN
@@ -477,6 +486,21 @@ private struct Comparison {
             CatalogToken.all(in: check.text, readsBackslashes: true).contains { $0.name.lowercased() == old.name.lowercased() }
         }
         return old.name != new.name && namesItself ? .checkNamesColumn : nil
+    }
+
+    /// False where the text has no expression, as for the period of a table
+    /// that MariaDB keeps the history of. With a backslash outside of the
+    /// comment, in the expression or in a check, it is not known here whether
+    /// the session reads it as the server wrote it, so that is false as well.
+    private static func differOnlyInComment(_ old: ColumnSpec, _ new: ColumnSpec) -> Bool {
+        func rest(_ column: ColumnSpec) -> ColumnSpec {
+            var column = column
+            column.definition?.text?.set(.other("COMMENT"), to: nil)
+            return column
+        }
+        let bare = rest(old)
+        guard let text = bare.definition?.text, text.generation != nil, !text.definition.contains("\\") else { return false }
+        return bare == rest(new)
     }
 
     // MARK: What uses a removed column

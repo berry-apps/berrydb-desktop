@@ -76,6 +76,12 @@ private struct DiagramOnServer {
         return reading
     }
 
+    /// What an SQL file of the diagram has, read on the diagram's connection.
+    func statements(making tables: [TableRef], catalog: String? = nil) async throws -> String {
+        let subject = DiagramSubject.schema(tables.first?.database, name: "", catalog: catalog)
+        return try await DiagramLoader(subject, session: session, reader: reader).statements(making: tables)().sql
+    }
+
     /// Reads the path between two tables, and runs its join.
     func checkJoin(from start: TableRef, to end: TableRef, catalog: String? = nil, keyCount: Int) async throws {
         let subject = DiagramSubject.schema(start.database, name: "", catalog: catalog)
@@ -183,6 +189,7 @@ struct DiagramLoadingPostgresTests {
             #expect(reading.lines == ["customers > regions", "orders > customers"])
             #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
             try await server.checkJoin(from: TableRef(database: other, name: "regions"), to: TableRef(database: schema, name: "orders"), keyCount: 2)
+            #expect(try await server.statements(making: reading.model.tables.map(\.ref)).contains("customer_id"))
         }
     }
 
@@ -251,6 +258,7 @@ struct DiagramLoadingSQLServerTests {
             try await server.checkJoin(
                 from: TableRef(database: "sales", name: "orders"), to: TableRef(database: "dbo", name: "regions"), catalog: name, keyCount: 2
             )
+            #expect(try await server.statements(making: reading.model.tables.map(\.ref), catalog: name).contains("settings"))
         }
     }
 }
@@ -303,6 +311,10 @@ struct DiagramLoadingMySQLTests {
             #expect(reading.names == ["customers", "orders", "settings"])
             #expect(reading.lines == ["orders > customers"])
             #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
+            // The mode of the editor's session is not that of the diagram's.
+            try await DiagramOnServer.run("SET SESSION sql_mode = 'ANSI'", on: server.session.connection)
+            let sql = try await server.statements(making: reading.model.tables.map(\.ref))
+            #expect(sql.contains("CREATE TABLE `settings`") && sql.contains("ENGINE=InnoDB"))
         }
     }
 

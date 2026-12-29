@@ -11,15 +11,26 @@ private let listedStatementLength = 160
 /// import. BerryCore's errors about the transaction around the statements are
 /// written here because its text is not translated; any other error keeps its
 /// own description. `namingTheRest` also lists what was not applied, for the
-/// grid, which keeps those edits staged, and for the designers. `bundle`
-/// holds the translations; tests pass a single language's.
+/// grid, which keeps those edits staged, and for the designers. `ownReason`
+/// takes the place of what the server says about a statement of a run.
+/// `bundle` holds the translations; tests pass a single language's.
 func writeFailureMessage(
-    _ error: any Error, namingTheRest: Bool = false, bundle: Bundle = berryModuleBundle
+    _ error: any Error, namingTheRest: Bool = false, ownReason: String? = nil, bundle: Bundle = berryModuleBundle
 ) -> String {
     switch error {
     case let partial as PartialApplyError:
         let list = statementList(partial.applied, bundle: bundle)
-        let reason = writeFailureMessage(partial.failedAt.error, bundle: bundle)
+        // On its own that error means that nothing was applied.
+        let reason = if let ownReason {
+            ownReason
+        } else if let changed = partial.failedAt.error as? TableChangedError {
+            String(
+                localized: "The table “\(changed.table.name)” was changed in the database in the meantime, so this statement was not run.",
+                bundle: bundle
+            )
+        } else {
+            writeFailureMessage(partial.failedAt.error, bundle: bundle)
+        }
         // The count comes first: the grid's status bar shows one line.
         let message = String(
             localized: "\(partial.applied.count) of \(partial.total) statements were applied and stay in the database. The next one failed: \(reason)\nApplied:\n\(list)",
@@ -44,7 +55,7 @@ func writeFailureMessage(
         }
         return whole
     case let undone as UndoneApplyError:
-        let (number, reason) = (undone.failedAt.index + 1, writeFailureMessage(undone.failedAt.error, bundle: bundle))
+        let (number, reason) = (undone.failedAt.index + 1, ownReason ?? writeFailureMessage(undone.failedAt.error, bundle: bundle))
         let failed = String(localized: "Statement \(number) of \(undone.total) failed: \(reason)", bundle: bundle)
         let rest = if undone.failedMayBeApplied {
             String(localized: "It is not known whether this statement was applied after all. The others were not.", bundle: bundle)
@@ -114,6 +125,11 @@ func writeFailureMessage(
             localized: "The table \"\(changed.table.name)\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.",
             bundle: bundle
         )
+    case is DatabaseLockedError:
+        return String(
+            localized: "The database is in use by another program. Nothing was changed. Try again, or close it there first.",
+            bundle: bundle
+        )
     case let failure as TableRebuildError:
         return message(for: failure, bundle: bundle)
     case let found as RowsInTheWayError:
@@ -177,8 +193,6 @@ private func message(for failure: TableRebuildError, bundle: Bundle) -> String {
             localized: "SQLite did not take the setting \(name), without which other tables could lose rows. Nothing was changed.",
             bundle: bundle
         )
-    case .fileLocked:
-        String(localized: "Another program is using the file. Nothing was changed. Close it there and try again.", bundle: bundle)
     case .nullValues(let column, let table):
         String(
             localized: "Column \"\(column)\" of \"\(table)\" is to refuse NULL, and there are rows that hold NULL in it. Give them a value first. Nothing was changed.",
@@ -220,6 +234,9 @@ func restoringTabTitle(for statements: [String], bundle: Bundle = berryModuleBun
 
 private func restoresForeignKeys(_ statements: [String]) -> Bool { statements.allSatisfy { $0.contains(" FOREIGN KEY ") } }
 
+/// For work that wrote nothing because it waits for a lock only so long.
+let tableLockedMessage = L("Another session has locked a table, as while it changes it. Nothing was written. Try again when it is done.")
+
 /// The message for grid edits that failed on `session`: what stays saved and
 /// what does not, as far as that is known. An edit that failed first is
 /// thrown as it came, and without a transaction to undo it, it can be saved
@@ -237,6 +254,27 @@ private func outcomeUnknownNote(bundle: Bundle) -> String {
         localized: "The server did not confirm the result, so it may have been applied. Check the row before you apply it again.",
         bundle: bundle
     )
+}
+
+/// The message for a run that failed after a review of its statements, which
+/// stay on screen. The words of the server are enough where one statement was
+/// shown, unless it may be applied after all. `isDesigner` when they are the
+/// edits of a table in its own tab: there they are enough for several too, and
+/// a table that has changed has to be opened again, not only the review.
+/// `ownReason` as in `writeFailureMessage`.
+func reviewFailureMessage(
+    _ error: any Error, isDesigner: Bool = false, ownReason: String? = nil, bundle: Bundle = berryModuleBundle
+) -> String {
+    switch error {
+    case let changed as TableChangedError where !isDesigner:
+        String(
+            localized: "The table “\(changed.table.name)” was changed in the database after this review was opened, so nothing was applied. Close the review and open it again to see what is different.",
+            bundle: bundle
+        )
+    case let undone as UndoneApplyError where (isDesigner || undone.total == 1) && !undone.failedMayBeApplied:
+        ownReason ?? writeFailureMessage(undone.failedAt.error, namingTheRest: true, bundle: bundle)
+    default: writeFailureMessage(error, namingTheRest: true, ownReason: ownReason, bundle: bundle)
+    }
 }
 
 /// The statement that failed and those after it, which were not sent.

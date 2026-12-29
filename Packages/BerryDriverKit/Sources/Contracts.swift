@@ -45,6 +45,19 @@ public protocol StatementBoundingConnection: DriverConnection {
     func boundEachStatement(by timeout: Duration) async -> Bool
 }
 
+/// A connection whose server can leave parts out of the definitions it
+/// shows, by a setting of the session. Found with
+/// `as? any WholeDefinitionReading`, like `StatementBoundingConnection`.
+public protocol WholeDefinitionReading: DriverConnection {
+    /// Changes the settings that hide something, for the session. Only for a
+    /// connection of the app's own that runs no statement of a person, since
+    /// such a setting can also decide what a statement means. A server that
+    /// refuses the change keeps its settings, and a reader of definitions
+    /// still has to look for them. What decides whether a definition can be
+    /// written back stays the setting that the server gave the connection.
+    func readDefinitionsWhole() async
+}
+
 /// A connection to a database that runs inside this process, where a value
 /// is made in the memory of the app. Found with `as? any ValueSizeLimiting`.
 public protocol ValueSizeLimiting: DriverConnection {
@@ -78,7 +91,8 @@ public protocol ReadOnlyExecuting: DriverConnection {
     /// does not start like a read. There is deliberately no fallback to
     /// an unscoped run, unlike `CatalogReadScoping.beginCatalogReads`: these
     /// statements come from outside the app and are safe only because the
-    /// server refuses their writes.
+    /// server refuses their writes. PostgreSQL refuses it with `unsupported`
+    /// inside `withCatalogReads`, whose transaction is already open.
     nonisolated func executeReadOnly(_ sql: String, timeout: Duration) -> AsyncThrowingStream<ResultEvent, Error>
 
     /// Runs exactly one statement as `executeReadOnly(_:timeout:)` does, with
@@ -191,7 +205,10 @@ public protocol TableSizeExpressing: DriverConnection {
 /// reads can share one scope.
 public protocol CatalogReadScoping: Sendable {
     /// Opens a scope, or returns nil when the reads need none. A scope that
-    /// was opened must be ended.
+    /// was opened must be ended. One can be opened inside another: a read that
+    /// fails in it leaves the outer one usable. Of what is opened or read in
+    /// the same scope at once, one runs at a time, so a scope must not wait
+    /// for another one beside it.
     func beginCatalogReads() async throws -> CatalogReadScope?
     /// Ends `scope`, committing when `commit` and rolling back otherwise,
     /// whether or not the calling task was cancelled.
@@ -213,6 +230,13 @@ extension CatalogReadScoping {
             throw error
         }
     }
+}
+
+/// Runs `body`, which reads the catalog through `reader`, in one scope of it,
+/// and by itself when `reader` has no scopes.
+public func withCatalogReads<T: Sendable>(on reader: any Sendable, _ body: () async throws -> T) async throws -> T {
+    guard let scoping = reader as? any CatalogReadScoping else { return try await body() }
+    return try await scoping.withCatalogReads(body)
 }
 
 /// Introspection metadata — the source for SchemaCatalog.

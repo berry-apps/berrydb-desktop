@@ -304,7 +304,18 @@ public final class WorkspaceViewModel {
  /// Manual transaction control for the editor — reset per session
     /// because a transaction is scoped to one physical connection.
     public private(set) var transaction = TransactionController()
-    public private(set) var objects: [SchemaObject] = []
+    public private(set) var objects: [SchemaObject] = [] {
+        didSet {
+            guard objects != oldValue else { return }
+            nameSearch = ObjectSearch(objects, given: nameSearch.given)
+            if objects.isEmpty { forgetGivenNames() }
+        }
+    }
+    /// Finds `objects` by name for the sidebar and Quick Open.
+    var nameSearch = ObjectSearch()
+    @ObservationIgnored var givenNamesSource: GivenNamesSource?
+    /// The latest reading, for a test to wait for.
+    @ObservationIgnored var givenNamesReading: Task<Void, Never>?
     /// The database `objects` was listed in, on a connection that can change
     /// its current one; nil on any other.
     public private(set) var listedDatabase: String?
@@ -603,6 +614,48 @@ public final class WorkspaceViewModel {
     /// Moves when a pass of the active profile stored rules, which come after
     /// the schema and leave `graphChangedAt` as it was.
     public private(set) var rulesRevision = 0
+    /// Moves with every change of a name or a description, in any window.
+    public internal(set) var annotationsRevision = 0 {
+        didSet { readGivenNames(again: true) }
+    }
+    /// Asks the person about names and descriptions; a test answers here
+    /// instead.
+    @ObservationIgnored var annotationQuestions = AnnotationQuestions()
+    /// Names of a database that the connection opened before, as long as the
+    /// person has not answered.
+    var formerAnnotations: FormerAnnotations?
+    /// The session for which that was looked up.
+    @ObservationIgnored var formerAnnotationsSession: UUID?
+    /// The session in which the person has seen enough of the notice that names
+    /// were written while the connection led elsewhere.
+    var placeNoticeHiddenIn: UUID?
+    /// The collation of a database on SQL Server, by the session and the name
+    /// of the database.
+    @ObservationIgnored var annotationCollations: [String: String] = [:]
+    /// The open sheet about names or comments, nil while there is none.
+    var annotationSheet: AnnotationSheet? {
+        didSet { annotationSheetOrigin = detachedWindows.keyTabID }
+    }
+    /// The tab in a window of its own in which the sheet was asked for.
+    private var annotationSheetOrigin: String?
+    /// The tab whose window shows the sheet, or nil for the main one, which
+    /// can be closed.
+    var annotationSheetPlace: String? {
+        if let annotationSheetOrigin, detachedTabIDs.contains(annotationSheetOrigin) { return annotationSheetOrigin }
+        return isClosed ? sshPlace : nil
+    }
+    /// Whether a sheet about names or comments is open, which keeps another
+    /// one from opening. Its window then comes to the front.
+    func bringsAnnotationSheetToFront() -> Bool {
+        guard annotationSheet != nil else { return false }
+        if let annotationSheetPlace { showDetachedTab?(annotationSheetPlace) } else { window?.makeKeyAndOrderFront(nil) }
+        return true
+    }
+    /// To be told to the names once the transaction is committed. The page of
+    /// a renamed table says that it waits.
+    var uncommittedChanges: [UncommittedChange] = []
+    /// Tells them; a test waits for it.
+    @ObservationIgnored var notingChanges: Task<Void, Never>?
     /// What the schema check of this session found, for the line above the
     /// object list. Nil while the first pass runs, and on a connection whose
     /// schema is not recorded.
@@ -620,6 +673,11 @@ public final class WorkspaceViewModel {
     /// The session the line is about and the last check before it began,
     /// which is nil on a connection never checked before.
     @ObservationIgnored private var schemaBaseline: (sessionID: UUID, checkedAt: Date?)?
+    /// When a statement of this window last changed the schema.
+    @ObservationIgnored private var changedSchemaAt: Date?
+    /// The transaction in which it did is still open, so that no other
+    /// connection sees the change.
+    @ObservationIgnored private var isSchemaChangeOpen = false
     /// The recorded change the schema history opens at. `serial` moves with
     /// every request, so asking for the same change twice opens it twice.
     public private(set) var timelineStart: TimelineStart?
@@ -648,6 +706,9 @@ public final class WorkspaceViewModel {
     /// work stops, before its metadata connection closes, so a pass still
     /// asking for an introspector can no longer resolve the closing session.
     @ObservationIgnored private var graphSession: Session?
+    /// Where `graphSession` leads. The saved connection can be edited while it
+    /// is open. Nil for a connection that is not saved.
+    @ObservationIgnored private(set) var graphPlace: String?
     /// Profiles whose graph work stopped with their session and which have
     /// not been opened again.
     @ObservationIgnored private var leftGraphProfiles: Set<UUID> = []
@@ -678,6 +739,10 @@ public final class WorkspaceViewModel {
     /// stop their passes and close their catalog and read-only connections.
     /// Weak, so a closed window's workspace is released.
     static let openWorkspaces = NSHashTable<WorkspaceViewModel>.weakObjects()
+
+    /// This window and the others on the same file. Each has opened the store
+    /// for itself, and they share the pass gate.
+    var windowsOnTheStore: [WorkspaceViewModel] { Self.openWorkspaces.allObjects.filter { $0.passGate === passGate } }
     /// The question before quitting has been answered for a step that takes
     /// things down before it quits.
     static var quitIsApproved = false
@@ -840,7 +905,7 @@ public final class WorkspaceViewModel {
         cancelRunningWork(on: session, in: isLast ? nil : tabsEnding(with: .closingWindow).filter {
             unsavedItems(of: $0, before: .closingWindow).contains(where: \.isRunning)
         })
-        graphSession = nil
+        (graphSession, graphPlace) = (nil, nil)
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
         loadedGraphs = [:]
@@ -1084,7 +1149,10 @@ public final class WorkspaceViewModel {
     /// client outlives the app, so the gap is left open as the work starts,
     /// and what this returns closes it.
     private func historyGap(of item: UnsavedWork.Item) -> (@MainActor () async -> Void)? {
-        if case .runningBackup = item { return nil }
+        switch item {
+        case .runningBackup, .runningWork: return nil
+        default: break
+        }
         guard let store, let profileID = activeProfileID else { return nil }
         let start = Task { await Self.noteHistoryGap(of: profileID, in: store, goesOn: true) }
         return {
@@ -1167,7 +1235,7 @@ public final class WorkspaceViewModel {
 
     public var isProductionSession: Bool { openProtection?.isProduction ?? false }
 
-    var isReadOnlySession: Bool { openProtection?.isReadOnly ?? false }
+    public var isReadOnlySession: Bool { openProtection?.isReadOnly ?? false }
 
     /// The mode was turned on after this window connected, and the engine has
     /// one of its own, which it is given only when a connection opens. One
@@ -2284,6 +2352,7 @@ public final class WorkspaceViewModel {
             openedNotice = ConnectionTLSText.openNotice(for: newSession.config)
             changeSession(to: newSession)
             graphSession = databaseTarget == nil ? newSession : nil
+            graphPlace = databaseTarget == nil ? profile.map { $0.placeFingerprint(database: $0.database) } : nil
             watchTunnel(of: newSession)
             useServer = { [newSession] in newSession.recognise($0) }
             if let profileID { leftGraphProfiles.remove(profileID) }
@@ -2908,7 +2977,10 @@ public final class WorkspaceViewModel {
     /// lists objects.
     private func listObjectsAndStartPass(harvestReason: HarvestReason) async throws -> Task<Void, Never>? {
         guard let catalog else { return nil }
-        if harvestReason == .ownDDL, transaction.isActive { schemaAwaitsCommit = true }
+        if harvestReason == .ownDDL {
+            noteOwnSchemaChange()
+            if transaction.isActive { schemaAwaitsCommit = true }
+        }
         do {
             try await readObjects(of: catalog)
         } catch {
@@ -2940,6 +3012,7 @@ public final class WorkspaceViewModel {
         objects = listed
         listedDatabase = database
         listsProfileDatabase = isProfileDatabase
+        readGivenNames()
         refreshSavedDiagrams()
         tellObjectTabs(listedBefore: before)
     }
@@ -3058,6 +3131,7 @@ public final class WorkspaceViewModel {
     private func beginSchemaCheck(for session: Session) async {
         schemaCheck = nil
         schemaBaseline = nil
+        isSchemaChangeOpen = false
         await reloadSchemaBaseline()
         guard intelligenceEntitled, schemaProfileID != nil, store != nil, harvestCoordinator != nil else { return }
         await reloadSchemaStatus()
@@ -3066,6 +3140,21 @@ public final class WorkspaceViewModel {
             return
         }
         schemaBaseline = (session.id, storedSchema?.checkedAt)
+    }
+
+    private func noteOwnSchemaChange() {
+        changedSchemaAt = Date()
+        isSchemaChangeOpen = transaction.isActive
+    }
+
+    /// Whether a check of the stored schema was made on the server of this
+    /// session, and after the last change of the schema from this window. The
+    /// store does not say where a schema was read, so one from before the
+    /// session can be that of another server.
+    func isCheckOfNow(_ checkedAt: Date) -> Bool {
+        guard let session, let baseline = schemaBaseline, baseline.sessionID == session.id, !isSchemaChangeOpen else { return false }
+        // A date is stored in milliseconds.
+        return checkedAt > (baseline.checkedAt ?? .distantPast) && checkedAt.addingTimeInterval(0.001) >= (changedSchemaAt ?? .distantPast)
     }
 
     /// Says what a pass of this session found. A pass that did not complete
@@ -3187,6 +3276,7 @@ public final class WorkspaceViewModel {
     private func refreshStatistics(session: Session, profileID: UUID) {
         guard statisticsRefresh == nil, let store, let harvestCoordinator else { return }
         let connections = metadataConnections
+        let place = graphPlace
         statisticsRefresh = Task { [weak self] in
             let selected = try? GraphReader(store: store).state(profileID: profileID).selectedSchemas
             let scope = selected.flatMap { $0 }.map(SchemaScope.schemas) ?? .allUserSchemas
@@ -3195,7 +3285,7 @@ public final class WorkspaceViewModel {
             // reopen one for a session that is closing.
             if !Task.isCancelled, let connection = try? await connections.connection(for: session) {
                 replaced = await harvestCoordinator.requestStatistics(
-                    for: profileID, connection: connection, driver: session.config.driver, scope: scope
+                    for: profileID, place: place, connection: connection, driver: session.config.driver, scope: scope
                 )
             }
             guard !Task.isCancelled else { return }
@@ -3272,7 +3362,7 @@ public final class WorkspaceViewModel {
     /// The closes run detached because closing waits for a connection that
     /// may still be opening, which must not hold the main actor.
     private func stopGraphWork(sessionID: UUID, profileID: UUID?) {
-        graphSession = nil
+        (graphSession, graphPlace) = (nil, nil)
         if let profileID { leftGraphProfiles.insert(profileID) }
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
@@ -3996,19 +4086,46 @@ public final class WorkspaceViewModel {
         // Looked up before the run: the connection can be closed until it
         // ends, and nothing would lead to the plan then.
         let edits = plannedSchemas[PlannedSchemaKey(profile: activeProfileID, database: catalog)]
+        let names = annotationTarget(in: alteration.database)
         let all = (try? alteration.plannedStatements(dialect: session.dialect)) ?? []
         // The limits on waiting are not counted among those applied.
         let planned = all.filter { $0.online?.isSetting != true }
         // Edits can have been staged since the review was opened, in a window
         // of their own.
         if let message = unsavedGridReason(in: alteration, isPlanned: isPlanned) { return message }
+        let closing = pages(endedBy: alteration.plan.changes, in: catalog)
+        // What is typed from here on would go with the page.
+        for case .object(let page) in closing { page.names?.hold() }
+        defer { for case .object(let page) in closing { page.names?.release() } }
+        guard await mayClose(closing) else {
+            return L("Nothing was applied, because a page with a text that is not saved would close. Save the text or discard it first.")
+        }
+        guard self.session?.id == session.id else { return L("No connection") }
+        // Again: a cell can have been edited in another window while the
+        // question was open.
+        if let message = unsavedGridReason(in: alteration, isPlanned: isPlanned) { return message }
+        // Given up here, so that no page stays open for it.
+        for case .object(let page) in closing { page.names?.discard() }
         var closed: [String] = []
+        // Looked at before the run too: a ROLLBACK that waits behind it can be
+        // done before it returns, and the connection can be closed by then.
+        let transaction = self.transaction, undone = UndoneWork(on: session)
+        let joinsTransaction = transaction.isActive
+        func undoable(_ changes: [SchemaChange]) -> UncommittedRenames? {
+            guard joinsTransaction || transaction.isActive, session.dialect.transactions.ddl == .transactional else { return nil }
+            return UncommittedRenames(changes: changes, database: alteration.database, undone: undone)
+        }
         do {
             outcome?.step = nil
             try await alteration.apply(on: session, authorization: authorization, namesFailure: true) { step in
                 await MainActor.run { outcome?.step = step }
             }
+            noteOwnSchemaChange()
             let changes = alteration.plan.changes
+            // Before the tabs of a renamed table are replaced, which read its
+            // names. The tables have their new names whether it is still open
+            // or not.
+            await followInAnnotations(changes, names, undoable: undoable(changes))
             let isOpen = self.session?.id == session.id
             if isOpen {
                 followOnDiagrams(changes, of: alteration)
@@ -4037,7 +4154,9 @@ public final class WorkspaceViewModel {
             let run = alteration.run(of: planned, endedBy: error)
             let partial = cause as? PartialApplyError
             if !run.isNothing || unfinished != nil {
+                noteOwnSchemaChange()
                 let changes = run.changes
+                await followInAnnotations(changes, names, undoable: undoable(changes))
                 let isOpen = self.session?.id == session.id
                 if isOpen {
                     followOnDiagrams(changes, of: alteration)
@@ -4062,24 +4181,14 @@ public final class WorkspaceViewModel {
             if let restoring = partial?.restoring, !restoring.isEmpty {
                 openRestoring(restoring, of: session)
             }
-            if isPlanned, let changed = cause as? TableChangedError {
-                return L("The table “\(changed.table.name)” was changed in the database after this review was opened, so nothing was applied. Close the review and open it again to see what is different.")
-            }
+            if isPlanned, cause is TableChangedError { return reviewFailureMessage(cause) }
             // An error after which something may be applied comes in one that
             // says so, never as the bare stop.
             if isPlanned, run.isNothing, unfinished == nil, Self.isStop(error) {
                 return L("The run was stopped before its changes were saved, so nothing was applied.")
             }
             let hint = SchemaReviewText.hint(after: error, at: outcome?.step, of: all, driver: alteration.driver)
-            func message(_ error: any Error) -> String {
-                [writeFailureMessage(error, namingTheRest: true), hint].compactMap { $0 }.joined(separator: "\n")
-            }
-            // A designer shows the statements it ran and needs no more than
-            // the server's words, unless the outcome is not known.
-            if !isPlanned, let undone = error as? UndoneApplyError, !undone.failedMayBeApplied {
-                return message(undone.failedAt.error)
-            }
-            return message(error)
+            return [reviewFailureMessage(error, isDesigner: !isPlanned), hint].compactMap { $0 }.joined(separator: "\n")
         }
     }
 
@@ -4116,7 +4225,10 @@ public final class WorkspaceViewModel {
     private func followRenames(among changes: [SchemaChange], in database: String?) -> [String] {
         guard let session else { return [] }
         var closed: [String] = []
-        for (step, change) in changes.enumerated() {
+        for case .object(let state) in tabs where state.object.kind == .table && state.object.catalog == database {
+            state.names?.followColumns { SchemaChange.name(of: $0, in: state.object.ref, after: changes) }
+        }
+        for change in changes {
             if let name = closeTabs(endedBy: change, in: database) { closed.append(name) }
             guard case .renameTable(let table, let name) = change else { continue }
             let old = TableRef(database: table.database, name: table.name, catalog: database)
@@ -4131,13 +4243,17 @@ public final class WorkspaceViewModel {
                     state.buffer.cancel()
                     renamed = .table(TableTabState(
                         following: state, as: object,
-                        sortColumn: state.sortColumn.flatMap { Self.name(of: $0, renamingTableAt: step, in: changes) }
+                        sortColumn: state.sortColumn.flatMap { SchemaChange.name(of: $0, in: old, after: changes) }
                     ))
                 case .diagram(let state):
                     guard case .table(let subject) = state.subject, subject.ref == old else { continue }
                     renamed = tab
                 case .object(let state) where state.object.kind == .table && state.object.ref == old:
+                    // Of a page that was opened while the statements ran. The
+                    // window of its own stays with it.
+                    if detachedTabIDs.contains(tab.id), state.names?.hasUnsavedText == true { continue }
                     guard let next = newObjectState(of: object, at: state.section) else { continue }
+                    if let typed = state.names { next.names?.take(draftOf: typed) }
                     state.close()
                     renamed = .object(next)
                 default: continue
@@ -4185,25 +4301,6 @@ public final class WorkspaceViewModel {
             groups[group].tabIDs = groups[group].tabIDs.map { $0 == id ? next : $0 }
             if groups[group].activeTabID == id { groups[group].activeTabID = next }
         }
-    }
-
-    /// What `column` is called after `changes`, nil once it is gone. Its
-    /// table is the one that change number `step` renames. Before that step
-    /// another table can have had the new name, and after it the old one. A
-    /// table changes its columns only once in a run, so the first change that
-    /// names one decides, also when two columns swap their names.
-    private static func name(of column: String, renamingTableAt step: Int, in changes: [SchemaChange]) -> String? {
-        guard case .renameTable(let former, let name) = changes[step] else { return column }
-        let now = TableRef(database: former.database, name: name)
-        for (place, change) in changes.enumerated() where change.table == (place < step ? former : now) {
-            switch change {
-            case .renameColumn(_, let from, let to) where from == column: return to
-            case .alterColumn(_, let from, let to) where from.name == column: return to.name
-            case .dropColumn(_, let dropped) where dropped.name == column: return nil
-            default: break
-            }
-        }
-        return column
     }
 
  /// The CREATE DDL for an object, or nil if the driver can't produce
@@ -4305,7 +4402,8 @@ public final class WorkspaceViewModel {
     /// The controller of `session`'s transaction. A rollback, also one the
     /// server made on its own, undoes edits that open grids show as applied,
     /// so those read their table again, and schema changes the sidebar
-    /// already shows.
+    /// already shows. After any end the schema is read again where it was
+    /// changed, and the names follow what is permanent now.
     private func transactionController(for session: Session) -> TransactionController {
         let controller = TransactionController(session: session)
         controller.onRollback = { [weak self] in
@@ -4316,11 +4414,26 @@ public final class WorkspaceViewModel {
                 schemaAwaitsCommit = false
                 refreshSchema(harvestReason: .ownDDL)
             }
+            // After a lost connection is back, when the end of the
+            // transaction could not be read.
+            noteCommittedChanges()
+        }
+        controller.onEnd = { [weak self] in
+            guard let self else { return }
+            if self.session?.id == session.id {
+                // A check from before saw the schema without the change.
+                if isSchemaChangeOpen { noteOwnSchemaChange() }
+                if schemaAwaitsCommit {
+                    schemaAwaitsCommit = false
+                    refreshSchema(harvestReason: .ownDDL)
+                }
+            }
+            noteCommittedChanges()
         }
         return controller
     }
 
-    /// The backups, restores and SQL imports that run now.
+    /// The backups, restores, SQL imports and work of screens that run now.
     let runningWork = RunningWorkList()
 
     /// The import being set up or running in the Import CSV tab, while that
@@ -5182,6 +5295,8 @@ public final class WorkspaceViewModel {
     @ObservationIgnored var toolScreens = ToolScreens()
     /// Asks before unsaved work is lost; a test answers here instead.
     @ObservationIgnored var askAboutUnsavedWork: UnsavedWork.Asker = UnsavedWorkAlert.ask
+    /// The step that waits until a text is saved.
+    var waitingStep: WaitingStep?
 
     /// Move a tab out of its pane into an independent window. The caller opens
     /// the window; the document keeps running against the shared session.
@@ -5416,13 +5531,6 @@ public final class WorkspaceViewModel {
         // Fully dispose the tab only when no pane shows it anymore.
         if !groups.contains(where: { $0.tabIDs.contains(id) }) {
             disposeTab(id)
-        }
-    }
-
-    public func closeOtherTabs(except tabID: String) {
-        let idsToClose = tabs.map(\.id).filter { $0 != tabID }
-        for id in idsToClose {
-            closeTab(id: id)
         }
     }
 
@@ -7297,7 +7405,7 @@ extension Notification.Name {
 /// sheet that shows them.
 @MainActor
 @Observable
-private final class SchemaRunOutcome {
+final class SchemaRunOutcome {
     /// Statements are applied although the run failed, or may be.
     var isPartial = false
     /// What became of the rest. Nil for a designer whose table no plan has.
@@ -7306,4 +7414,6 @@ private final class SchemaRunOutcome {
     var isPlanned = false
     /// The position of the statement that runs, where that is reported.
     var step: Int?
+    /// A statement ran in a transaction that the person can still roll back.
+    var canBeRolledBack = false
 }

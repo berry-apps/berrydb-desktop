@@ -661,8 +661,9 @@ struct DangerGuardTests {
         for (driver, dialect) in dialects {
             let transactions = dialect.transactions
             let statements: [String?] = [
-                transactions.begin, transactions.commit, transactions.rollback, transactions.savepoint("s"),
-                transactions.rollbackToSavepoint("s"), transactions.releaseSavepoint("s"), transactions.stateQuery,
+                transactions.begin, transactions.beginWriting, transactions.commit, transactions.rollback,
+                transactions.savepoint("s"), transactions.rollbackToSavepoint("s"), transactions.releaseSavepoint("s"),
+                transactions.stateQuery,
             ]
             for sql in statements.compactMap({ $0 }) {
                 #expect(classify(sql, isProduction: true, driver: driver) == .safe, "\(driver): \(sql)")

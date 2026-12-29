@@ -66,13 +66,6 @@ private struct DropFixture: Sendable {
     }
 }
 
-private func config(_ driver: DriverID, _ server: TestServer) -> ConnectionConfig {
-    ConnectionConfig(
-        driver: driver, name: server.label, host: server.host, port: server.port,
-        username: server.username, password: server.password, database: server.database
-    )
-}
-
 @Suite("Drop object on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
 struct PostgresDropObjectTests {
     /// `sales."Orders_x"` beside `public.orders_x`: written without quotes
@@ -86,7 +79,7 @@ struct PostgresDropObjectTests {
         let mixed = DropFixture.uniqueName("Orders")
         let lower = mixed.lowercased()
         try await DropFixture.run(
-            config(.postgres, server),
+            AlterationFixture.config(.postgres, server),
             setup: [
                 "CREATE SCHEMA \(sales)", "CREATE SCHEMA \(first)", "SET search_path TO \(first), public",
                 "CREATE TABLE public.\(lower) (id int)", "INSERT INTO public.\(lower) VALUES (1)",
@@ -122,7 +115,7 @@ struct PostgresDropObjectTests {
         DriverRegistry.register(PostgresDriver.self)
         let schema = DropFixture.uniqueName("berry_drop")
         try await DropFixture.run(
-            config(.postgres, server),
+            AlterationFixture.config(.postgres, server),
             setup: [
                 "CREATE SCHEMA \(schema)",
                 "CREATE FUNCTION \(schema).twice(a int) RETURNS int LANGUAGE sql AS 'SELECT a * 2'",
@@ -162,7 +155,7 @@ struct MySQLDropObjectTests {
             ]
         }
         try await DropFixture.run(
-            config(.mysql, server), setup: setup + ["USE \(other)"],
+            AlterationFixture.config(.mysql, server), setup: setup + ["USE \(other)"],
             cleanup: [sales, other].map { "DROP DATABASE IF EXISTS \($0)" }
         ) { fixture in
             let kept = try await fixture.objects(in: other)
@@ -199,7 +192,7 @@ struct SQLServerDropObjectTests {
             ("t", "TRIGGER"), ("v", "VIEW"), ("p", "PROCEDURE"), ("f", "FUNCTION"), ("", "TABLE"),
         ]
         try await DropFixture.run(
-            config(.sqlserver, server),
+            AlterationFixture.config(.sqlserver, server),
             setup: [
                 "CREATE SCHEMA \(schema)",
                 "CREATE TABLE dbo.\(victim) (id INT)",

@@ -4,6 +4,8 @@ import BerryDataSourceKit
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryDriverTestKit
+import BerryGraph
+import BerryLicense
 import BerryStore
 import Foundation
 import SwiftUI
@@ -347,7 +349,7 @@ struct UnsavedTabsTests {
 struct UnsavedWorkQuestionTests {
     /// Answers in place of a person and keeps what was asked.
     @MainActor
-    private final class Asked {
+    final class Asked {
         var works: [UnsavedWork] = []
         var answer = UnsavedWork.Answer.cancel
 
@@ -857,7 +859,7 @@ struct UnsavedWorkQuestionTests {
     @Test func theQuestionNamesEveryKindWhenNothingCouldBeCounted() throws {
         let work = UnsavedWork(step: .deletingConnection("shop"), items: [], contents: nil)
         let text = UnsavedWorkAlert.make(for: work, bundle: try english()).informativeText
-        #expect(text.contains("• Statement history, artifacts, saved plans and diagrams, named points of the schema, conversations with the assistant"))
+        #expect(text.contains("• Statement history, artifacts, saved plans and diagrams, named points of the schema, names and descriptions of tables and columns, conversations with the assistant"))
         #expect(text.contains("Saved queries stay"))
     }
 
@@ -882,6 +884,49 @@ struct UnsavedWorkQuestionTests {
             try await fixture.connect(try await fixture.profile("blog"))
             #expect(workspace.loadSavedQueries().map(\.name) == ["Orders"])
             #expect(workspace.loadSavedQueries().map(\.folder) == ["shop"])
+        }
+    }
+
+    /// Nothing is deleted by the export, nor when it was stopped: the
+    /// question comes again, and only its Delete deletes.
+    @Test func deletingAsksAndOffersTheFile() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace, store = try #require(workspace.store), answers = AnnotationAnswers()
+            defer { answers.forget() }
+            try answers.use(in: workspace)
+            let shop = try await fixture.profile("shop"), blog = try await fixture.profile("blog")
+            let place = SchemaAnnotation.Place(object: SchemaObjectKey(database: nil, name: "t", kind: "table"))
+            let edit = SchemaAnnotations.Edit(place: place, field: .displayName, value: "People", former: nil)
+            _ = try SchemaAnnotations(store: store, profileID: shop.id, catalog: nil, engine: .sqlite)
+                .confirm([edit], by: "An", seen: [:], at: Date())
+            let asked = listening(to: workspace)
+            workspace.confirmingDeletion(of: blog)
+            let plain = UnsavedWorkAlert.make(for: try #require(asked.works.last), bundle: try english())
+            #expect(plain.buttons.map(\.title) == ["Delete", "Cancel"])
+
+            workspace.confirmingDeletion(of: shop)
+            let alert = UnsavedWorkAlert.make(for: try #require(asked.works.last), bundle: try english())
+            #expect(alert.informativeText.contains("• Names and descriptions of tables and columns: 1"))
+            #expect(alert.buttons.map(\.title) == ["Delete", "Export Names…", "Cancel"])
+            #expect(alert.buttons.map(\.keyEquivalent) == ["", "", "\r"])
+
+            // The panel is closed without a place.
+            asked.answer = .export
+            var panels = 0
+            answers.onChoosingPlace = { panels += 1 }
+            let before = asked.works.count
+            workspace.confirmingDeletion(of: shop)
+            try await waitUntil { panels == 1 }
+            for _ in 0..<20 { await Task.yield() }
+            #expect(asked.works.count == before + 1 && workspace.profiles.contains { $0.id == shop.id })
+
+            let file = fixture.folder.appendingPathComponent("names.json")
+            answers.place = file
+            answers.onChoosingPlace = { asked.answer = .discard }
+            workspace.confirmingDeletion(of: shop)
+            try await waitUntil { !workspace.profiles.contains { $0.id == shop.id } }
+            #expect(try AnnotationFile.contents(from: Data(contentsOf: file)).annotations.map(\.value) == ["People"])
+            #expect(try store.annotatedCatalogs(profileID: shop.id).isEmpty)
         }
     }
 
@@ -1014,6 +1059,315 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
+    /// The text on the page of a table can be saved from the question, and the
+    /// tab closes once it is.
+    @Test(arguments: [UnsavedWork.Answer.save, .discard, .cancel])
+    func closingAPageAsksAboutItsText(answer: UnsavedWork.Answer) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace, answers = AnnotationAnswers()
+            defer { answers.forget() }
+            try answers.use(in: workspace)
+            try await fixture.connect(try await fixture.profile("shop"))
+            let (tab, names) = try await typeOnAPage(in: workspace)
+            let label = AnnotationScreenText.label(.description, of: "t.name")
+            #expect(workspace.unsavedWork(before: .quitting).items == [.annotation(label)])
+            #expect(workspace.unsavedWork(before: .quitting).save == nil)
+
+            let asked = listening(to: workspace)
+            asked.answer = answer
+            let isTaken = await goesOn(workspace, before: .closingTabs, in: [tab])
+            #expect(isTaken == (answer != .cancel))
+            #expect(asked.works.map(\.items) == [[.annotation(label)]] && asked.works.first?.save != nil)
+            let kept = try await workspace.annotations()?.all()
+            #expect(kept?.map(\.value) == (answer == .save ? ["As they sign"] : []))
+            #expect(names.hasUnsavedText == (answer == .cancel))
+        }
+    }
+
+    /// Neither by a save that has begun nor by a field that saves as it goes.
+    @Test(arguments: [UnsavedWork.Step.closingTabs, .closingWindow, .disconnecting, .quitting], [false, true])
+    func aDiscardedTextIsNeverStored(step: UnsavedWork.Step, isBeingSaved: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace, answers = AnnotationAnswers()
+            defer { answers.forget() }
+            try answers.use(in: workspace)
+            try await fixture.connect(try await fixture.profile("shop"))
+            let (tab, names) = try await typeOnAPage(in: workspace)
+            let stored = try #require(try await workspace.annotations())
+            let asked = listening(to: workspace)
+            asked.answer = .discard
+            if isBeingSaved { names.save() }
+            if step == .quitting {
+                #expect(WorkspaceViewModel.mayQuit([workspace], ask: asked.ask))
+            } else {
+                let isTaken = await goesOn(workspace, before: step, in: step == .closingTabs ? [tab] : nil) {
+                    switch step {
+                    case .closingTabs: workspace.closeTab(id: tab.id)
+                    case .closingWindow: workspace.closeWorkspace()
+                    default: workspace.disconnect()
+                    }
+                }
+                #expect(isTaken)
+            }
+            #expect(asked.works.count == 1)
+            await names.saving?.value
+            names.save()
+            await names.saving?.value
+            #expect(try stored.all().isEmpty)
+        }
+    }
+
+    /// A description on the page of `t` that is not saved.
+    private func typeOnAPage(in workspace: WorkspaceViewModel) async throws -> (tab: WorkspaceTab, names: AnnotationEditor) {
+        workspace.showObject(try #require(workspace.objects.first { $0.name == "t" }), at: .overview)
+        let tab = try #require(workspace.activeTab)
+        guard case .object(let state) = tab else { throw DriverError.unsupported("no page opened") }
+        await state.waitUntilRead()
+        let names = try #require(state.names)
+        await names.load()
+        #expect(!workspace.hasUnsavedChanges(tab))
+        names.edit(.init(column: "name", field: .description))
+        names.draft?.text = "As they sign"
+        return (tab: tab, names: names)
+    }
+
+    /// Whether `step` is taken, once everything it waits for has ended.
+    private func goesOn(
+        _ workspace: WorkspaceViewModel, before step: UnsavedWork.Step, in tabs: [WorkspaceTab]? = nil, then action: @escaping @MainActor () -> Void = {}
+    ) async -> Bool {
+        await withCheckedContinuation { (result: CheckedContinuation<Bool, Never>) in
+            workspace.confirmingUnsavedWork(
+                in: tabs, before: step,
+                then: {
+                    action()
+                    result.resume(returning: true)
+                },
+                otherwise: { result.resume(returning: false) }
+            )
+        }
+    }
+
+    /// A registered screen that holds typed texts. Its tab is open.
+    @MainActor
+    private final class TypingScreen {
+        let id = UUID().uuidString
+        var texts: [String]
+        var canSave = true
+        /// The Close of the screen itself.
+        private(set) var close: () -> Void = {}
+        /// Whether the connection was still there at the end of each save.
+        private(set) var hadSession: [Bool] = []
+
+        init(_ texts: [String], in workspace: WorkspaceViewModel) {
+            self.texts = texts
+            WorkspaceScreens.register(WorkspaceScreen(
+                id: id, title: "Typing", systemImage: "star", menu: .database, isEnabled: { _ in false }, onOpen: { _ in }, facts: { _ in [] },
+                content: { [self] _, _, close in
+                    self.close = close
+                    return AnyView(EmptyView())
+                },
+                unsaved: { [self] in unsaved(in: $0) }
+            ))
+            workspace.openScreen(id)
+        }
+
+        private func unsaved(in workspace: WorkspaceViewModel) -> WorkspaceScreen.UnsavedText? {
+            guard !texts.isEmpty else { return nil }
+            return WorkspaceScreen.UnsavedText(
+                labels: texts,
+                save: { [self] in
+                    for _ in 0..<5 { await Task.yield() }
+                    hadSession.append(workspace.session != nil)
+                    if canSave { texts = [] }
+                    return canSave
+                },
+                discard: { [self] in texts = [] }
+            )
+        }
+    }
+
+    /// The step waits until all texts of the screen are saved, and does not
+    /// come when one is not.
+    @Test(arguments: [UnsavedWork.Step.closingTabs, .closingWindow, .disconnecting])
+    func aScreenSavesItsTextsFirst(step: UnsavedWork.Step) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let screen = TypingScreen(["Name of “t”", "Name of “t.id”"], in: workspace)
+            let tabs = step == .closingTabs ? [try #require(workspace.activeTab)] : nil
+            let end: @MainActor () -> Void = {
+                if step == .disconnecting { workspace.disconnect() } else { workspace.closeTab(id: "tool:\(screen.id)") }
+            }
+            let asked = listening(to: workspace)
+            #expect(await !goesOn(workspace, before: step, in: tabs, then: end))
+            #expect(screen.texts.count == 2 && screen.hadSession.isEmpty)
+
+            asked.answer = .save
+            screen.canSave = false
+            #expect(await !goesOn(workspace, before: step, in: tabs, then: end))
+            #expect(screen.texts.count == 2 && workspace.session != nil && workspace.tab(for: "tool:\(screen.id)") != nil)
+
+            screen.canSave = true
+            #expect(await goesOn(workspace, before: step, in: tabs, then: end))
+            #expect(screen.texts.isEmpty && screen.hadSession == [true, true])
+            #expect(asked.works.count == 3 && asked.works.allSatisfy {
+                $0.items == [.annotation("Name of “t”"), .annotation("Name of “t.id”")] && $0.save != nil
+            })
+            #expect((workspace.session == nil) == (step == .disconnecting))
+        }
+    }
+
+    /// Begins `step` with an open connection and one unsaved text, and answers
+    /// its question with Save. `body` runs before the text is saved, and gets
+    /// what became of the step so far.
+    private func whileSaving(
+        onAPage: Bool, before step: UnsavedWork.Step,
+        _ body: @MainActor (WorkspaceViewModel, Asked, WaitingStep, () -> [Bool]) async throws -> Void
+    ) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace, answers = AnnotationAnswers()
+            defer { answers.forget() }
+            try answers.use(in: workspace)
+            try await fixture.connect(try await fixture.profile("shop"))
+            if onAPage { _ = try await typeOnAPage(in: workspace) } else { _ = TypingScreen(["one"], in: workspace) }
+            let asked = listening(to: workspace)
+            asked.answer = .save
+            var steps: [Bool] = []
+            workspace.confirmingUnsavedWork(before: step, then: { steps.append(true) }, otherwise: { steps.append(false) })
+            #expect(steps.isEmpty)
+            let waiting = try #require(workspace.waitingStep)
+            try await body(workspace, asked, waiting) { steps }
+        }
+    }
+
+    /// Until everything that waits for the save has run.
+    private func end(_ waiting: WaitingStep) async {
+        _ = await waiting.saving.value
+        for _ in 0..<20 { await Task.yield() }
+    }
+
+    /// The person went on, so the first step must not end what is there now.
+    @Test(arguments: [true, false])
+    func aLateSaveTakesNoStepAfterAnotherQuestion(onAPage: Bool) async throws {
+        try await whileSaving(onAPage: onAPage, before: .disconnecting) { workspace, asked, waiting, steps in
+            asked.answer = .discard
+            var isTaken = false
+            workspace.confirmingUnsavedWork(before: .disconnecting) { isTaken = true }
+            #expect(isTaken && steps() == [false] && workspace.waitingStep == nil)
+            await end(waiting)
+            #expect(steps() == [false] && workspace.unsavedWork(before: .disconnecting).items.isEmpty)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func aLateSaveTakesNoStepOnAnotherConnection(onAPage: Bool) async throws {
+        try await whileSaving(onAPage: onAPage, before: .disconnecting) { workspace, _, waiting, steps in
+            workspace.disconnect()
+            #expect(workspace.unsavedWork(before: .disconnecting).items.isEmpty)
+            await end(waiting)
+            #expect(steps() == [false] && workspace.waitingStep == nil)
+        }
+    }
+
+    @Test func aStepThatWaitsCanBeGivenUp() async throws {
+        try await whileSaving(onAPage: false, before: .closingWindow) { workspace, _, waiting, steps in
+            workspace.stopWaitingForSave()
+            #expect(steps() == [false] && workspace.waitingStep == nil)
+            await end(waiting)
+            #expect(steps() == [false] && workspace.unsavedWork(before: .closingWindow).items.isEmpty)
+        }
+    }
+
+    /// A tab that came while a text was saved was in no question.
+    @Test(arguments: [true, false])
+    func closingAllTabsLeavesThoseOpenedMeanwhile(onAPage: Bool) async throws {
+        try await whileSaving(onAPage: onAPage, before: .closingWindow) { workspace, _, _, _ in
+            workspace.confirmingClose(of: workspace.tabs)
+            let waiting = try #require(workspace.waitingStep)
+            workspace.newMongoShellTab(title: "later")
+            guard case .mongoShell(let later)? = workspace.activeTab else { throw DriverError.unsupported("no shell opened") }
+            later.text = "db.users.find({})"
+            await end(waiting)
+            #expect(workspace.tabs.map(\.title) == ["later"])
+        }
+    }
+
+    /// The reason stands in the tab, which another one can hide.
+    @Test func aFailedSaveBringsItsTabForward() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace, screen = TypingScreen(["one"], in: workspace)
+            screen.canSave = false
+            workspace.newMongoShellTab(title: "in front")
+            #expect(workspace.activeTab?.title == "in front")
+            listening(to: workspace).answer = .save
+            #expect(await !goesOn(workspace, before: .closingWindow))
+            #expect(workspace.activeTabID == "tool:\(screen.id)")
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func theCloseOfAScreenAsks(inItsOwnWindow: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace, screen = TypingScreen(["one"], in: workspace)
+            let license = LicenseManager(client: LicenseClient(baseURL: try #require(URL(string: "https://example.invalid"))))
+            if inItsOwnWindow { workspace.detachTab("tool:\(screen.id)") }
+            _ = try #require(WorkspaceScreens.screen(screen.id)).view(in: workspace, license)
+            let asked = listening(to: workspace)
+            screen.close()
+            #expect(asked.works.map(\.items) == [[.annotation("one")]] && workspace.tab(for: "tool:\(screen.id)") != nil)
+            asked.answer = .discard
+            screen.close()
+            #expect(workspace.tab(for: "tool:\(screen.id)") == nil && workspace.detachedTabIDs.isEmpty)
+        }
+    }
+
+    /// The app has to know at once, so nothing that is saved later is
+    /// offered.
+    @Test func quittingNamesTheTextsOfAScreen() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let screen = TypingScreen(["Name of “t”"], in: fixture.workspace), asked = Asked()
+            #expect(!WorkspaceViewModel.mayQuit([fixture.workspace], ask: asked.ask))
+            #expect(asked.works.map(\.items) == [[.annotation("Name of “t”")]] && asked.works.first?.save == nil)
+            asked.answer = .discard
+            #expect(WorkspaceViewModel.mayQuit([fixture.workspace], ask: asked.ask))
+            #expect(screen.texts.isEmpty)
+            #expect(WorkspaceViewModel.mayQuit([fixture.workspace], ask: asked.ask) && asked.works.count == 2)
+        }
+    }
+
+    /// Its view can save as it goes, so the texts are forgotten before.
+    @Test(arguments: [UnsavedWork.Step.closingTabs, .closingWindow, .disconnecting])
+    func screensForgetTheirTextsBeforeTheStep(step: UnsavedWork.Step) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            let first = TypingScreen(["one"], in: workspace), second = TypingScreen(["two"], in: workspace)
+            listening(to: workspace).answer = .discard
+            var left = ["not asked"]
+            let isTaken = await goesOn(workspace, before: step, in: step == .closingTabs ? workspace.tabs : nil) {
+                left = first.texts + second.texts
+            }
+            #expect(isTaken && left.isEmpty)
+        }
+    }
+
+    /// Only what closes is asked about, and saving is offered for one tab.
+    @Test func twoScreensAreOneQuestion() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            let first = TypingScreen(["one"], in: workspace), second = TypingScreen(["two"], in: workspace)
+            let asked = listening(to: workspace)
+            #expect(await !goesOn(workspace, before: .closingWindow))
+            #expect(asked.works.last?.items == [.annotation("one"), .annotation("two")] && asked.works.last?.save == nil)
+
+            asked.answer = .save
+            let tab = try #require(workspace.tab(for: "tool:\(first.id)"))
+            #expect(await goesOn(workspace, before: .closingTabs, in: [tab]))
+            #expect(asked.works.last?.items == [.annotation("one")] && first.texts.isEmpty && second.texts == ["two"])
+            #expect(await goesOn(workspace, before: .closingWindow))
+            #expect(asked.works.last?.items == [.annotation("two")] && second.texts.isEmpty)
+        }
+    }
+
     /// Quitting keeps an editor's text in the store. A reset deletes the
     /// store, and with it a text saved there as a query.
     @Test func aResetNamesTheTextsThatQuittingKeeps() async throws {
@@ -1062,7 +1416,7 @@ struct UnsavedWorkQuestionTests {
         #expect(escape.target === plain.buttons[1])
 
         let saving = UnsavedWorkAlert.make(
-            for: UnsavedWork(step: .closingTabs, items: [.text(of: "report.sql")], save: {}), bundle: bundle
+            for: UnsavedWork(step: .closingTabs, items: [.text(of: "report.sql")], save: { nil }), bundle: bundle
         )
         let save = bundle.localizedString(forKey: "Save", value: nil, table: nil)
         #expect(saving.buttons.map(\.title) == [save, discard, cancel])
@@ -1098,7 +1452,7 @@ struct UnsavedWorkQuestionTests {
         }
         var contents = ConnectionContents()
         (contents.statements, contents.results, contents.plans, contents.diagrams) = (1, 2, 3, 4)
-        (contents.conversations, contents.savedQueries, contents.schemaPoints) = (5, 6, 7)
+        (contents.conversations, contents.savedQueries, contents.schemaPoints, contents.annotations) = (5, 6, 7, 8)
         for contents in [contents, ConnectionContents(), nil] {
             let work = UnsavedWork(step: .deletingConnection("x"), items: [], contents: contents)
             let lines = bundles.map { UnsavedWorkAlert.make(for: work, bundle: $0).informativeText.split(separator: "\n") }
@@ -1114,7 +1468,7 @@ struct UnsavedWorkQuestionTests {
         let items: [UnsavedWork.Item] = [
             .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .plannedChanges(count: 2, in: "x"), .document(in: "x"),
             .cellText, .openTransaction, .runningBackup(of: "x"), .runningClient("psql", file: "x"), .runningScript(in: "x"),
-            .runningReplace(of: "x"),
+            .runningReplace(of: "x"), .runningWork("x"),
         ] + [true, false].flatMap { isUndone -> [UnsavedWork.Item] in
             [.runningRestore(of: "x", isUndone: isUndone), .runningImport(of: "x", isUndone: isUndone)]
         }

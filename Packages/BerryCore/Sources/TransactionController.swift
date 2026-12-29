@@ -59,6 +59,11 @@ public final class TransactionController {
     /// changed while open.
     @ObservationIgnored public var onOpen: (() -> Void)?
 
+    /// Called when no transaction of the user's is open any more, whether it
+    /// was committed or undone. It can be called more than once for one
+    /// transaction, and also after a run that had one of its own.
+    @ObservationIgnored public var onEnd: (() -> Void)?
+
     private var sessionID: UUID?
     private var changes = 0
     @ObservationIgnored private var observation: SessionStateTracker.Observation?
@@ -92,7 +97,7 @@ public final class TransactionController {
     /// the next transaction takes the message away.
     private func transactionChanged() {
         changes += 1
-        if isActive { onOpen?() }
+        if isActive { onOpen?() } else { onEnd?() }
         guard let lastError, isActive != wasActiveAtFailure else { return }
         if !isActive, lastError == DriverError.writeOutcomeUnknown.localizedDescription {
             wasActiveAtFailure = false

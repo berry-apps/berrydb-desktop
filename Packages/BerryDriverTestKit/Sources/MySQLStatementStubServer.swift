@@ -66,6 +66,12 @@ public final class MySQLStatementStubServer: Sendable {
         public var outOfOrder = 0
         /// The text of each COMMIT and ROLLBACK, refused ones included.
         public var endings: [String] = []
+        /// The text of each statement that asked for a definition.
+        public var definitions: [String] = []
+        /// How often `@@SESSION.sql_mode` was asked for.
+        public var modeReads = 0
+        /// How often the sum that `commentSum` answers was asked for.
+        public var commentSums = 0
     }
 
     /// A statement answered with two rows of one text column. The packet
@@ -133,16 +139,19 @@ public final class MySQLStatementStubServer: Sendable {
     /// `refusesLongEndings` a COMMIT or ROLLBACK of more than that word fails
     /// with error 1064, as for a server that does not know the rest.
     /// `maxAllowedPacket` and `version` are only what the server says when
-    /// asked.
+    /// asked. With a `sqlMode` it knows the mode of the session, which
+    /// `SET SESSION sql_mode = '...'` changes, and answers SHOW CREATE TABLE
+    /// with `definition`. `commentSum` is its answer to a sum with parts in
+    /// comments that only some servers run.
     public init(
         refusesPrepare: Bool = false, refusesLongEndings: Bool = false, manyRows: Int = 0, maxAllowedPacket: Int = 64 << 20,
-        version: String = "8.4.13"
+        version: String = "8.4.13", sqlMode: String? = nil, commentSum: String = "3"
     ) async throws {
         // One loop for every connection, so the model needs no lock.
         let loop = MultiThreadedEventLoopGroup.singleton.next()
         let model = StubModel(
             loop: loop, refusesPrepare: refusesPrepare, refusesLongEndings: refusesLongEndings, manyRows: manyRows,
-            maxAllowedPacket: maxAllowedPacket, version: version)
+            maxAllowedPacket: maxAllowedPacket, version: version, sqlMode: sqlMode, commentSum: commentSum)
         self.model = model
         channel = try await ServerBootstrap(group: loop)
             .childChannelInitializer { channel in
@@ -153,6 +162,9 @@ public final class MySQLStatementStubServer: Sendable {
             .bind(host: "127.0.0.1", port: 0).get()
         port = channel.localAddress?.port ?? 0
     }
+
+    /// Of the one table it has.
+    public static let definition = "CREATE TABLE `t` (\n  `born` date DEFAULT NULL\n) ENGINE=InnoDB"
 
     public func observed() async throws -> Observed {
         let model = model
@@ -215,6 +227,8 @@ private final class StubModel: @unchecked Sendable {
     let manyRows: Int
     let maxAllowedPacket: Int
     let version: String
+    var sqlMode: String?
+    let commentSum: String
     var observed = MySQLStatementStubServer.Observed()
     var loginsToRefuse = 0
     var loginRefusal: UInt16 = 1040
@@ -224,7 +238,8 @@ private final class StubModel: @unchecked Sendable {
     private var lastID = 0
 
     init(
-        loop: EventLoop, refusesPrepare: Bool, refusesLongEndings: Bool, manyRows: Int, maxAllowedPacket: Int, version: String
+        loop: EventLoop, refusesPrepare: Bool, refusesLongEndings: Bool, manyRows: Int, maxAllowedPacket: Int, version: String,
+        sqlMode: String?, commentSum: String
     ) {
         self.loop = loop
         self.refusesPrepare = refusesPrepare
@@ -232,6 +247,16 @@ private final class StubModel: @unchecked Sendable {
         self.manyRows = manyRows
         self.maxAllowedPacket = maxAllowedPacket
         self.version = version
+        self.sqlMode = sqlMode
+        self.commentSum = commentSum
+    }
+
+    /// Whether `sql` sets the mode of a server that has one.
+    func setsMode(_ sql: String) -> Bool {
+        let head = "SET SESSION sql_mode = '"
+        guard sqlMode != nil, sql.hasPrefix(head) else { return false }
+        sqlMode = String(sql.dropFirst(head.count).prefix { $0 != "'" })
+        return true
     }
 
     func open(_ session: StubSession) -> Int {
@@ -402,6 +427,7 @@ private final class StubSession: ChannelInboundHandler {
     private func execute(_ sql: String, asText: Bool) {
         model.reach(.execute) { [self] in
             model.observed.executed.append(sql)
+            if model.setsMode(sql) { return send([Self.ok]) }
             if sql.hasPrefix(Self.longRowPrefix) {
                 let interrupted = sql.hasSuffix(Self.interruptedSuffix)
                 let digits = sql.dropFirst(Self.longRowPrefix.count).prefix(while: \.isNumber)
@@ -487,6 +513,20 @@ private final class StubSession: ChannelInboundHandler {
             send(Self.row(model.version))
         } else if sql == "SELECT @@max_allowed_packet" {
             send(Self.row(String(model.maxAllowedPacket)))
+        } else if let mode = model.sqlMode, sql == "SELECT @@SESSION.sql_mode" {
+            model.observed.modeReads += 1
+            send(Self.row(mode))
+        } else if model.sqlMode != nil, sql.hasPrefix("SELECT 1 /*!") {
+            model.observed.commentSums += 1
+            send(Self.row(model.commentSum))
+        } else if model.sqlMode != nil, sql == "SELECT @@SESSION.explicit_defaults_for_timestamp" {
+            send(Self.row("1"))
+        } else if model.sqlMode != nil, sql.contains("SHOW CREATE TABLE") {
+            model.observed.definitions.append(sql)
+            let row = Self.text("t") + Self.text(MySQLStatementStubServer.definition)
+            send([[2], Self.column("Table"), Self.column("Create Table"), row, Self.endOfRows])
+        } else if model.setsMode(sql) {
+            send([Self.ok])
         } else if let count = Self.announcedColumns(sql) {
             send(Self.result(announcingColumns: count, asText: true))
         } else if ["COMMIT", "ROLLBACK"].contains(where: sql.hasPrefix) {

@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// The backups, restores and SQL imports of a workspace that run now. Kept
-/// outside the views that start them: such work goes on when its view goes,
-/// and a step that would end it has to know (`UnsavedWork`).
+/// The backups, restores, SQL imports and work of screens of a workspace that
+/// run now. Kept outside the views that start them: such work goes on when its
+/// view goes, and a step that would end it has to know (`UnsavedWork`).
 @MainActor
 final class RunningWorkList {
     @MainActor
@@ -12,14 +12,11 @@ final class RunningWorkList {
         /// saves the ones before it.
         var item: UnsavedWork.Item
         fileprivate var task: Task<Void, Never>?
-        fileprivate private(set) var isStopped = false
+        fileprivate var isStopped: Bool { task?.isCancelled == true }
 
         fileprivate init(_ item: UnsavedWork.Item) { self.item = item }
 
-        func stop() {
-            isStopped = true
-            task?.cancel()
-        }
+        func stop() { task?.cancel() }
     }
 
     private(set) var works: [Work] = []
@@ -46,14 +43,21 @@ final class RunningWorkList {
     @discardableResult
     func start(_ item: UnsavedWork.Item, _ body: @escaping @MainActor (Work) async -> Void) -> Work {
         let work = Work(item)
+        run(work, body)
+        return work
+    }
+
+    @discardableResult
+    fileprivate func run(_ work: Work, _ body: @escaping @MainActor (Work) async -> Void) -> Task<Void, Never> {
         works.append(work)
-        let atEnd = untilEnd(item)
-        work.task = Task {
+        let atEnd = untilEnd(work.item)
+        let task = Task {
             await body(work)
             await atEnd?()
             works.removeAll { $0 === work }
         }
-        return work
+        work.task = task
+        return task
     }
 
     func stop() {
@@ -74,6 +78,32 @@ final class RunningWorkList {
         while works.contains(where: { !$0.item.outlivesApp }), clock.now < end, !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
+    }
+}
+
+extension WorkspaceViewModel {
+    /// Runs long work of a screen that reads the database and writes a file,
+    /// and names it by `title` in the question that comes before the window or
+    /// the connection is closed or the app quits. It is no longer named once
+    /// `operation` has returned.
+    ///
+    /// Closing the tab alone neither asks nor stops the work, as with a
+    /// backup. A step that ends the connection cancels it and waits about two
+    /// seconds at the most. The question says that no file is saved then, so
+    /// `operation` has to notice the cancelling and remove what it has written.
+    /// It also says itself what went wrong.
+    ///
+    /// Work that changes the database does not belong here: the question would
+    /// not say what stays behind.
+    ///
+    /// `operation` is kept until it returns, and with it all that it holds. It
+    /// should hold the workspace weakly, which otherwise outlives its window
+    /// for as long.
+    ///
+    /// - Returns: The work. Cancelling it stops the work without a question.
+    @discardableResult
+    public func startWork(_ title: String, _ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        runningWork.run(RunningWorkList.Work(.runningWork(title))) { _ in await operation() }
     }
 }
 

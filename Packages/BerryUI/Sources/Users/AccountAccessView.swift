@@ -252,7 +252,7 @@ struct AccessNote: View {
 
     var body: some View {
         Label {
-            Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
+            Text(databaseText: text).fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: symbol).foregroundStyle(color)
         }

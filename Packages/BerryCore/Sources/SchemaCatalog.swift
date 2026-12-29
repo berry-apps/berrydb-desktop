@@ -103,6 +103,17 @@ public actor SchemaCatalog {
         try await read(ref.catalog, quietly: quietly) { try await $0.tableDetail(ref) }
     }
 
+    /// The names of the columns of each of `tables` that is there now.
+    package func columnNames(of tables: Set<TableRef>) async throws -> [TableRef: Set<String>] {
+        var found: [TableRef: Set<String>] = [:]
+        for table in tables {
+            let detail = try await read(table.catalog) { try await $0.tableDetails([table]).first }
+            // Not every engine refuses to describe a table that is gone.
+            if let detail, !detail.columns.isEmpty { found[table] = Set(detail.columns.map(\.name)) }
+        }
+        return found
+    }
+
     /// The columns no two rows of `table` share, the primary key first. Nil
     /// when the server does not say. Read apart from `tableDetail`, which
     /// leaves them out on the servers with a query for many tables.
@@ -148,6 +159,21 @@ public actor SchemaCatalog {
     public func keys(touching table: TableRef) async throws -> [ForeignKeyConstraint] {
         let plain = TableRef(database: table.database, name: table.name)
         return try await read(table.catalog) { try await $0.foreignKeyConstraints(.touching([plain])) }
+    }
+
+    /// What `TableDetail` leaves out of one table or view, such as comments,
+    /// without its foreign keys. Nil when it is gone, and on an engine whose
+    /// introspector does not read it.
+    package func rules(of table: TableRef) async throws -> TableRules? {
+        try await read(table.catalog) { try await Self.rules(of: table, by: $0) }
+    }
+
+    /// The same on another connection than the session's own.
+    package static func rules(of table: TableRef, by introspector: any Introspector) async throws -> TableRules? {
+        guard let reader = introspector as? any TableRulesReading else { return nil }
+        // Only the read is bound to the catalog; the answer does not name it.
+        let named = TableRef(database: table.database, name: table.name)
+        return try await reader.rulesWithoutKeys(of: [named])[named]
     }
 
     /// The table as the designer edits it.

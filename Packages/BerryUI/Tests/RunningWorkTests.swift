@@ -318,6 +318,106 @@ struct RunningWorkTests {
         }
     }
 
+    /// Only its tab can close without a question, as with a backup.
+    @Test func workOfScreensIsNamedUntilItEnds() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace, list = workspace.runningWork
+            let (released, release) = AsyncStream.makeStream(of: Void.self)
+            let first = workspace.startWork("Report") { await Self.wait(for: released) }
+            let second = workspace.startWork("Diagram") {
+                while !Task.isCancelled { try? await Task.sleep(nanoseconds: 1_000_000) }
+            }
+            let both = [UnsavedWork.Item.runningWork("Report"), .runningWork("Diagram")]
+            #expect(question(workspace)?.items == both)
+            for step in [UnsavedWork.Step.closingWindow, .disconnecting, .connecting] {
+                #expect(workspace.unsavedWork(before: step).items == both)
+            }
+            #expect(workspace.unsavedWork(before: .closingTabs).items.isEmpty)
+            #expect(!workspace.unsavedWork(before: .quitting).mayFinishOnServer)
+
+            // It cleans up for a moment more, which needs no question.
+            first.cancel()
+            #expect(question(workspace)?.items == [.runningWork("Diagram")])
+            #expect(list.works.count == 2)
+            second.cancel()
+            await second.value
+            #expect(question(workspace) == nil)
+            #expect(list.works.count == 1)
+            release.finish()
+            await first.value
+            #expect(list.works.isEmpty)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func workOfAScreenCanEndWhileTheQuestionIsOpen(closes: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            var asked: [[UnsavedWork.Item]] = [], reply: (@MainActor (UnsavedWork.Answer) -> Void)?
+            workspace.askAboutUnsavedWork = { work, _, answer in
+                asked.append(work.items)
+                reply = answer
+            }
+            let (released, release) = AsyncStream.makeStream(of: Void.self)
+            let work = workspace.startWork("Report") { await Self.wait(for: released) }
+            var steps = 0
+            workspace.confirmingUnsavedWork(before: .closingWindow, window: nil) { steps += 1 }
+            #expect(asked == [[.runningWork("Report")]])
+            release.finish()
+            await work.value
+            #expect(steps == 0)
+            reply?(closes ? .discard : .cancel)
+            #expect(steps == (closes ? 1 : 0))
+            #expect(asked.count == 1)
+        }
+    }
+
+    /// The window and the app do not wait for it longer than for a backup.
+    @Test(arguments: [true, false])
+    func workOfAScreenThatDoesNotStopHoldsUpNothing(quits: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            let (released, release) = AsyncStream.makeStream(of: Void.self)
+            let work = workspace.startWork("Report") { await Self.wait(for: released) }
+            let closing: Task<Void, Never>
+            if quits {
+                closing = Task { await WorkspaceViewModel.stopWorkAndCloseSessions(of: [workspace], in: ConnectionManager()) }
+            } else {
+                workspace.closeWorkspace()
+                closing = try #require(workspace.closingGraphWork)
+            }
+            let closed: Void? = await boundedAnswer(within: hangLimit) { await closing.value }
+            #expect(closed != nil)
+            #expect(work.isCancelled)
+            #expect(workspace.runningWork.works.count == 1)
+            release.finish()
+            await work.value
+            #expect(workspace.runningWork.works.isEmpty)
+        }
+    }
+
+    @Test func workOfAScreenDoesNotKeepAClosedWorkspace() async throws {
+        @MainActor final class Closed { weak var workspace: WorkspaceViewModel? }
+        let closed = Closed()
+        let (released, release) = AsyncStream.makeStream(of: Void.self)
+        func startAndClose() throws -> Task<Void, Never> {
+            let workspace = try WorkspaceViewModel(storePath: ":memory:")
+            closed.workspace = workspace
+            let work = workspace.startWork("Report") { await Self.wait(for: released) }
+            workspace.closeWorkspace()
+            return work
+        }
+        let work = try startAndClose()
+        try await until { await closed.workspace == nil }
+        release.finish()
+        await work.value
+    }
+
+    /// Goes on when the task is cancelled.
+    private static func wait(for released: AsyncStream<Void>) async {
+        await Task.detached { for await _ in released {} }.value
+    }
+
     /// MySQL commits at a schema change and has tables that keep their rows.
     @Test func onlySomeServersTakeEverythingBack() {
         func session(_ dialect: any SQLDialect, transactions: Bool = true) -> Session {
@@ -380,6 +480,10 @@ struct RunningWorkTests {
         #expect(only.messageText == "Quit BerryDB while work is running?")
         #expect(only.informativeText == "Still running:\n• Backup “shop.sql”: it stops, and no backup is saved")
         #expect(only.buttons.map(\.title) == ["Quit Anyway", "Cancel"])
+
+        let screen = UnsavedWork(step: .closingWindow, items: [.runningWork("Report")])
+        #expect(UnsavedWorkAlert.make(for: screen, bundle: english).informativeText
+            == "Still running:\n• “Report”: it stops, and no file is saved")
 
         let texts = (1...9).map { UnsavedWork.Item.text(of: "query \($0)") }
         let both = UnsavedWorkAlert.make(for: UnsavedWork(step: .quitting, items: texts + [backup]), bundle: english)

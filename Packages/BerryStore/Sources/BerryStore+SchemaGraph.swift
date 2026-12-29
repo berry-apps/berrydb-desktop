@@ -469,6 +469,7 @@ extension BerryStore {
                 .filter(Column("profileID") == profileID)
                 .filter(!keep.contains(Column("database")))
                 .deleteAll(db)
+            try Self.deleteStatsSeries(profileID: profileID, outside: keep, db)
             // Read once rather than per removed name, since a shrink can drop
             // thousands of objects at a time.
             let currentNames = try String.fetchSet(db, sql: """
@@ -795,10 +796,9 @@ extension BerryStore {
     /// source name per listed pair, where an `OR` of the same pairs scans every
     /// current relation of the profile (both checked with `EXPLAIN QUERY PLAN`).
     static func relationsFromSourcesSQL(count: Int) -> String {
-        let pairs = Array(repeating: "(?, ?)", count: count).joined(separator: ", ")
         return """
             SELECT * FROM schema_relation INDEXED BY schema_relation_current
-            WHERE profileID = ? AND removedAt IS NULL AND (srcDatabase, srcName) IN (VALUES \(pairs))
+            WHERE profileID = ? AND removedAt IS NULL AND (srcDatabase, srcName) IN (VALUES \(pairs(count)))
             ORDER BY srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn
             """
     }
@@ -1144,6 +1144,30 @@ extension BerryStore {
         }
     }
 
+    /// The definitions of those of `objects` that are there now and were read,
+    /// in no particular order. Only the key and the definition are read.
+    public func currentSchemaDefinitions(
+        profileID: UUID, of objects: [(database: String?, name: String)]
+    ) throws -> [(database: String?, name: String, definition: String)] {
+        try read { db in
+            var definitions: [(database: String?, name: String, definition: String)] = []
+            for start in stride(from: 0, to: objects.count, by: Self.statsLookupsPerStatement) {
+                let chunk = objects[start..<min(start + Self.statsLookupsPerStatement, objects.count)]
+                var arguments: [(any DatabaseValueConvertible)?] = [profileID]
+                for object in chunk { arguments += [SchemaNamespace.stored(object.database), object.name] }
+                let rows = try Row.fetchCursor(db, sql: """
+                    SELECT database, name, definition FROM schema_object INDEXED BY schema_object_current
+                    WHERE profileID = ? AND removedAt IS NULL AND (database, name) IN (VALUES \(Self.pairs(chunk.count)))
+                    """, arguments: StatementArguments(arguments))
+                while let row = try rows.next() {
+                    guard let definition = StoredDefinition.fromDatabaseValue(row[2]) else { continue }
+                    definitions.append((SchemaNamespace.read(row[0]), row[1], definition.text))
+                }
+            }
+            return definitions
+        }
+    }
+
     public func schemaStats(profileID: UUID) throws -> [SchemaStatsRecord] {
         try read { db in
             try SchemaStatsRecord.fetchAll(db, sql: """
@@ -1180,6 +1204,9 @@ extension BerryStore {
         }
     }
 
+    /// The rows of a `VALUES` list of `count` namespaces and names.
+    static func pairs(_ count: Int) -> String { Array(repeating: "(?, ?)", count: count).joined(separator: ", ") }
+
     /// Two bound values each, well under SQLite's default limit of 32,766
     /// variables per statement (https://www.sqlite.org/limits.html#max_variable_number).
     static let statsLookupsPerStatement = 500
@@ -1187,10 +1214,9 @@ extension BerryStore {
     /// A row-value `IN` over a `VALUES` list, which SQLite plans as one search
     /// of the primary key per listed pair, as `relationsFromSourcesSQL` is.
     static func statsValuesSQL(count: Int) -> String {
-        let pairs = Array(repeating: "(?, ?)", count: count).joined(separator: ", ")
         return """
             SELECT database, name, rows, sizeBytes, seqScan, idxScan, indexStats FROM schema_stats
-            WHERE profileID = ? AND (database, name) IN (VALUES \(pairs))
+            WHERE profileID = ? AND (database, name) IN (VALUES \(pairs(count)))
             """
     }
 
@@ -1206,10 +1232,40 @@ extension BerryStore {
     /// Replaces the profile's statistics with `rows`, which must carry the same
     /// profile ID, in one transaction. A pass that no longer reports an object
     /// therefore drops its row instead of leaving stale counters behind.
-    public func replaceSchemaStats(profileID: UUID, rows: [SchemaStatsRecord]) throws {
-        try write { db in
+    ///
+    /// For a saved connection it also keeps `rows` as the reading of the day.
+    /// - Parameters:
+    ///   - place: the `ConnectionProfile.placeFingerprint(database:)` of the
+    ///     connection as it was opened. The saved one can have been edited
+    ///     since, and would put the numbers of one server among those of
+    ///     another. Without a place nothing is kept.
+    ///   - countedAt: the time of the server's clock when it gave the counters
+    ///     of the indexes. Nil when it did not say since when it counts. The
+    ///     watched indexes are then left as they are, and also when the time
+    ///     is more than an hour from that of `rows`: a clock that was behind
+    ///     for one reading would let a period begin before the index was
+    ///     watched.
+    public func replaceSchemaStats(
+        profileID: UUID, place: String?, rows: [SchemaStatsRecord], countedAt: Date? = nil
+    ) throws {
+        // The store has one writer at a time, so what others would wait for is
+        // done before the transaction, and in one of its own where it can be.
+        let watched: IndexReading?
+        if place != nil, let countedAt, let readAt = rows.first?.updatedAt, abs(countedAt.timeIntervalSince(readAt)) <= 3_600 {
+            watched = try IndexReading(of: rows, countedAt: countedAt)
+        } else {
+            watched = nil
+        }
+        let isFirstOfDay = try write { db -> Bool in
             try db.execute(sql: "DELETE FROM schema_stats WHERE profileID = ?", arguments: [profileID])
             for row in rows { try row.insert(db) }
+            guard let place else { return false }
+            return try Self.keepStatsOfDay(profileID: profileID, place: place, rows: rows, watched: watched, db)
+        }
+        // The numbers are stored by now. Old days that stay go with the next
+        // day.
+        if isFirstOfDay, let time = rows.first?.updatedAt {
+            try? write { try Self.thinOutDays(profileID: profileID, at: time, $0) }
         }
     }
 
@@ -1291,6 +1347,7 @@ extension BerryStore {
     static let schemaTables = [
         "schema_object", "schema_object_rules", "schema_rules_change", "schema_relation", "schema_view_sources", "schema_stats",
         "schema_change", "schema_graph_state", "schema_rules_version", "schema_catalog_facts", "schema_scope_change",
+        "schema_stats_series",
     ]
 
     /// Removes everything the store holds about a profile's schema: versions,
@@ -1303,14 +1360,13 @@ extension BerryStore {
         try db.execute(sql: "DELETE FROM schema_object_embedding WHERE profileID = ?", arguments: [profileID.uuidString])
     }
 
-    /// An earlier version of the app does not know these tables, so a
-    /// connection that it deletes from this store leaves its rows in them,
-    /// with the texts of views and checks. It does delete the state. Writes
-    /// nothing when there are none.
+    /// Deletes the rows whose connection or stored schema is gone. A version of
+    /// the app that does not know these tables leaves them. Writes nothing when
+    /// there are none.
     static func deleteOrphanedSchemaRows(_ db: Database) throws {
         for table in [
             "schema_object_rules", "schema_rules_change", "schema_view_sources", "schema_rules_version", "schema_catalog_facts",
-            "schema_scope_change",
+            "schema_scope_change", "schema_stats_series",
         ] {
             let orphaned = "FROM \(table) WHERE profileID NOT IN (SELECT profileID FROM schema_graph_state)"
             guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 \(orphaned))") == true else { continue }

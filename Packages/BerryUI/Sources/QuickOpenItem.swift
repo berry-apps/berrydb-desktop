@@ -1,6 +1,5 @@
 import BerryDataSourceKit
 import BerryDriverKit
-import BerryStore
 import Foundation
 
 /// One row in the global quick-open palette (⌘P): a relational object
@@ -40,25 +39,20 @@ enum QuickOpenItem: Identifiable, Equatable {
         }
     }
 
-    /// Case-insensitive substring match over both lists — same matching rule
-    /// as the sidebar's existing filter (objectFilterField), just reachable
+    /// Substring match over both lists — same matching rule as the
+    /// sidebar's existing filter (objectFilterField), just reachable
     /// globally instead of requiring the sidebar to have focus. Objects sort
     /// before collections (a session has one kind of schema or the other, so
     /// in practice only one side is ever non-empty).
     /// With `matchesSchema`, `schema.name` is searched instead of the name.
+    /// `search` and `collectionNames` are what was prepared for the lists; a
+    /// name that is not in them is folded here.
     static func filter(
-        objects: [SchemaObject], collections: [CollectionRef], query: String, matchesSchema: Bool = false
+        objects: [SchemaObject], collections: [CollectionRef], query: String, matchesSchema: Bool = false,
+        search: ObjectSearch = ObjectSearch(), collectionNames: [CollectionRef: SearchText] = [:]
     ) -> [QuickOpenItem] {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
-        let objectItems = objects
-            .filter {
-                let name = matchesSchema ? SchemaObjectKey($0).qualifiedName : $0.name
-                return trimmed.isEmpty || name.localizedCaseInsensitiveContains(trimmed)
-            }
-            .map { QuickOpenItem.object($0) }
-        let collectionItems = collections
-            .filter { trimmed.isEmpty || $0.name.localizedCaseInsensitiveContains(trimmed) }
-            .map { QuickOpenItem.collection($0) }
-        return objectItems + collectionItems
+        let foundObjects = search.found(query, in: objects, withSchema: matchesSchema)
+        let foundCollections = collections.found(by: query) { [collectionNames[$0] ?? SearchText($0.name)] }
+        return foundObjects.map { .object($0) } + foundCollections.map { .collection($0) }
     }
 }

@@ -241,6 +241,34 @@ struct BerryStoreMigrationRecoveryTests {
         }
     }
 
+    /// A store from before the names and descriptions of tables gets their
+    /// table, and everything else in it stays as it was.
+    @Test func openingAStoreOfTheVersionBefore() throws {
+        let path = tempPath()
+        defer { removeStore(at: path) }
+        let profile = ConnectionProfile(driverID: "postgres", name: "Kept")
+        do {
+            let queue = try DatabaseQueue(path: path, configuration: Self.configuration)
+            try BerryStore.migrator.migrate(queue, upTo: "v248-schema-points")
+            try BerryStore(dbQueue: queue).save(profile)
+        }
+        let before = try schemaObjectNames(at: path)
+        #expect(!before.contains("schema_annotation"))
+
+        let store = try BerryStore(path: path)
+
+        #expect(try store.allProfiles().map(\.id) == [profile.id])
+        #expect(try appliedIdentifiers(at: path) == Set(BerryStore.migrator.migrations))
+        #expect(try schemaObjectNames(at: path).isSuperset(of: before.union(["schema_annotation", "schema_annotation_subject"])))
+        #expect(try store.schemaAnnotations(profileID: profile.id, catalog: "shop").isEmpty)
+        let name = SchemaAnnotationRecord(
+            profileID: profile.id, database: "public", name: "orders", kind: "table", field: "displayName", value: "Orders",
+            state: "confirmed", source: "person", changedAt: Date()
+        )
+        try store.changeSchemaAnnotations(profileID: profile.id, catalog: "shop") { _ in (save: [name], delete: [], result: ()) }
+        #expect(try store.schemaAnnotations(profileID: profile.id, catalog: "shop").map(\.value) == ["Orders"])
+    }
+
     @Test func readOnlyOpenDoesNotRetire() throws {
         let path = tempPath()
         defer { removeStore(at: path) }

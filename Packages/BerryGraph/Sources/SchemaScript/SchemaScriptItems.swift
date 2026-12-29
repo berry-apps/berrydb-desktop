@@ -11,7 +11,9 @@ struct SchemaScriptItems {
 
     let lookup: SchemaScriptLookup
     let engine: SchemaSnapshot.Engine
+    let driver: DriverID
     let source: SchemaScriptSpelling
+    let meaning: SchemaScriptMeaning
     /// Whether something that the source does not list can be there.
     let hidesObjects: Bool
     /// The schemas each side was read with, or nil for all.
@@ -60,29 +62,49 @@ struct SchemaScriptItems {
         guard let one = entry.source else {
             guard let other = entry.target else { return [] }
             var item = Item(id(entry, .object, .drop), target: other.key.name, obstacle: removal(of: other))
-            if !isView { item.unrestored = obstacle(ofTable: other) }
+            if let module = other.module(on: engine) {
+                item.unrestored = TableRules.isKeptBack(module) ? .password : nil
+            } else if isView {
+                item.unrestored = meaning.obstacle(other.rules?.viewText)
+            } else {
+                item.unrestored = obstacle(ofTable: other) ?? keptBack(inColumnsOf: other)
+            }
+            item.unrestored = item.unrestored ?? other.commentObstacle(on: driver)
             return [item]
         }
         guard let other = entry.target else {
             var refusal = notCovered(one, by: .target) ?? (isView ? obstacle(ofView: one) : obstacle(ofTable: one))
             if refusal == nil, one.definition?.columns.contains(where: { hasUnsureDefault($0) || hasUnsureType($0) }) == true { refusal = .notRecorded }
-            return [Item(id(entry, .object, .create), source: one.key.name, obstacle: refusal)]
+            let item = Item(id(entry, .object, .create), source: one.key.name, obstacle: refusal)
+            // The comment goes with it. One that cannot be written stays out
+            // alone, and is told.
+            return [item] + (one.commentObstacle(on: driver).map { [Item(id(entry, .comment, .create), obstacle: $0)] } ?? [])
         }
+        let comment = ownComment(entry, one, other)
         if isView {
-            guard entry.definition != nil || !entry.rules.isEmpty else { return [] }
+            guard entry.differsBesidesComment else { return comment }
             let refusal = obstacle(ofView: one) ?? obstacle(ofView: other)
-            return [Item(id(entry, .object, .change), source: one.key.name, target: other.key.name, obstacle: refusal)]
+            return [Item(id(entry, .object, .change), source: one.key.name, target: other.key.name, obstacle: refusal)] + comment
         }
         var items: [Item] = names(entry, one, other)
         items += columns(entry, one, other)
         items += parts(entry, one, other)
         let isRecorded = one.unrecorded.isEmpty
-        guard one.rules == nil || other.rules == nil || !isRecorded else { return items }
+        guard one.rules == nil || other.rules == nil || !isRecorded else { return items + comment }
         return items.map { item in
             var item = item
             item.obstacle = isRecorded ? .notRead(nil) : .notRecorded
             return item
-        }
+        } + comment
+    }
+
+    /// Listed only where both sides tell it, so nothing else of the two has to
+    /// be known.
+    private func ownComment(_ entry: Entry, _ one: SchemaSnapshot.Object, _ other: SchemaSnapshot.Object) -> [Item] {
+        guard entry.hasOtherComment else { return [] }
+        var item = Item(id(entry, .comment, .change), obstacle: one.commentObstacle(on: driver))
+        item.unrestored = other.commentObstacle(on: driver)
+        return [item]
     }
 
     // MARK: - Whole objects
@@ -140,10 +162,20 @@ struct SchemaScriptItems {
         if object.rules?.options?.contains("MATERIALIZED") == true { return .materializedView }
         guard let text = object.rules?.viewText else { return .notRead(nil) }
         if engine == .sqlserver, object.definition?.indexes.isEmpty == false { return .indexedView }
-        return isMasked(text) ? .password : nil
+        return TableRules.isKeptBack(text) ? .password : meaning.obstacle(text)
     }
 
-    private func isMasked(_ text: String?) -> Bool { text?.contains(SQLSecretRedactor.mask) == true }
+    /// A column is made without a default or comment that is kept back, so
+    /// this keeps no table and no column out of a script. It is what a way back
+    /// does not restore.
+    private func keptBack(of column: SchemaDefinition.Column, in object: SchemaSnapshot.Object) -> SchemaScriptObstacle? {
+        let comment = object.rules?.columns.first { $0.name == column.name }?.comment
+        return column.isDefaultKeptBack || TableRules.isKeptBack(comment) ? .password : nil
+    }
+
+    private func keptBack(inColumnsOf object: SchemaSnapshot.Object) -> SchemaScriptObstacle? {
+        (object.definition?.columns ?? []).lazy.compactMap { keptBack(of: $0, in: object) }.first
+    }
 
     private func obstacle(ofTable object: SchemaSnapshot.Object) -> SchemaScriptObstacle? {
         if !object.unrecorded.isEmpty { return .notRecorded }
@@ -151,9 +183,13 @@ struct SchemaScriptItems {
         // The rows a policy hides would be there for everybody, and a table
         // without its partitions would be a plain one.
         let option = rules.options?.first { option in
-            option.contains("ROW LEVEL SECURITY") || Self.isVersioning(option) || Self.isPartitioning(option) || option.hasPrefix("USING")
+            option.contains("ROW LEVEL SECURITY") || Self.isVersioning(option) || Self.isPartitioning(option)
+                || option.uppercased().hasPrefix("USING")
         }
         if let option { return .option(option) }
+        // SQLite lists its generated columns only in the rules.
+        let texts = (rules.options ?? []) + rules.columns.compactMap(\.expression)
+        if texts.contains(where: { TableRules.isKeptBack($0) }) { return .password }
         for column in definition.columns {
             if let found = obstacle(of: column, in: object, isNewTable: true) { return found }
         }
@@ -184,12 +220,15 @@ struct SchemaScriptItems {
             let column = one.definition?.columns.first { $0.name == name }
             var refusal = column.map { obstacle(of: $0, in: one, isNewTable: false) } ?? .notRead(name)
             if refusal == nil, let column, hasUnsureDefault(column) || hasUnsureType(column) { refusal = .notRecorded }
+            // The check that comes with it.
+            let check = one.rules?.constraints.first { source.isAtColumn($0) && $0.columns == [name] && obstacle(of: $0) != nil }
+            refusal = refusal ?? check.flatMap { obstacle(of: $0) }
             items.append(Item(id(entry, .column(name), .create), source: name, obstacle: refusal))
         }
         for name in definition?.columnsAdded ?? [] {
             var item = Item(id(entry, .column(name), .drop), target: name, obstacle: hidesParts ? .sourceHides : nil)
             let column = other.definition?.columns.first { $0.name == name }
-            item.unrestored = column.map { obstacle(of: $0, in: other, isNewTable: false) } ?? .notRead(name)
+            item.unrestored = column.map { obstacle(of: $0, in: other, isNewTable: false) ?? keptBack(of: $0, in: other) } ?? .notRead(name)
             items.append(item)
         }
         let targetNames = Dictionary(lookup.renamedColumns(of: entry).map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
@@ -201,8 +240,14 @@ struct SchemaScriptItems {
         changed += ruled.compactMap(\.name).filter { !changed.contains($0) }
         for name in changed {
             let change = definition?.columnsChanged.first { $0.name == name }
-            let refusal = obstacle(ofChange: name, change, ruled.first { $0.name == name }?.facts ?? [], in: one)
-            items.append(Item(id(entry, .column(name), .change), source: name, target: targetNames[name] ?? name, obstacle: refusal))
+            let facts = ruled.first { $0.name == name }?.facts ?? []
+            let refusal = obstacle(ofChange: name, change, facts, in: one)
+            var item = Item(id(entry, .column(name), .change), source: name, target: targetNames[name] ?? name, obstacle: refusal)
+            // MySQL and MariaDB have it in the text of the column, which is
+            // read again.
+            let old = other.rules?.columns.first { $0.name == item.targetName }?.comment
+            if !engine.hasColumnComments, facts.contains(where: { $0.name == "comment" }), TableRules.isKeptBack(old) { item.unrestored = .password }
+            items.append(item)
         }
         if definition?.columnsReordered == true { items.append(Item(id(entry, .columnOrder, .change), obstacle: .columnOrder)) }
         return items
@@ -215,13 +260,17 @@ struct SchemaScriptItems {
     private func obstacle(of column: SchemaDefinition.Column, in object: SchemaSnapshot.Object, isNewTable: Bool) -> SchemaScriptObstacle? {
         let facts = object.rules?.columns.first { $0.name == column.name }
         if facts?.unknown != nil { return .notRead(column.name) }
-        if isMasked(column.defaultValue) || isMasked(facts?.expression) { return .password }
+        if TableRules.isKeptBack(facts?.expression) { return .password }
         if let sequence = source.sequence(of: column, in: object.key.name), sequence.serial == nil { return .sequence(sequence.name) }
+        let checks = object.rules?.constraints.filter { source.isAtColumn($0) && $0.columns?.first == column.name } ?? []
+        let changed = meaning.obstacle(type: column.type, column.defaultValue, facts?.expression)
+            ?? checks.lazy.compactMap { meaning.obstacle($0.definition) }.first
+        if let changed { return changed }
         guard engine == .sqlite else { return nil }
         // https://www.sqlite.org/gencol.html#limitations
         if facts?.expression != nil { return !isNewTable && facts?.generation == .stored ? .tableOfFile : nil }
-        let value = column.defaultValue.flatMap { source.written(default: $0) }
-        if value == nil, column.defaultValue != nil { return .notRead(column.name) }
+        let value = column.givenDefault.flatMap { source.written(default: $0) }
+        if value == nil, column.givenDefault != nil { return .notRead(column.name) }
         guard !isNewTable else { return nil }
         guard let value, value.uppercased() != "NULL" else { return column.nullable ? nil : .requiredColumn }
         return SchemaScriptSpelling.isConstant(value) ? nil : .defaultWorkedOut
@@ -235,7 +284,7 @@ struct SchemaScriptItems {
     /// The history keeps the default alone. A number, the bits of a BIT and
     /// CURRENT_TIMESTAMP of a date are the same either way.
     private func hasUnsureDefault(_ column: SchemaDefinition.Column) -> Bool {
-        guard isPast, engine == .mysql, let value = column.defaultValue else { return false }
+        guard isPast, engine == .mysql, let value = column.givenDefault else { return false }
         let type = column.type.lowercased()
         func isOne(of names: [String]) -> Bool { names.contains { type.hasPrefix($0) } }
         if isOne(of: ["datetime", "timestamp"]) { return !value.uppercased().hasPrefix("CURRENT_TIMESTAMP") }
@@ -266,12 +315,30 @@ struct SchemaScriptItems {
             guard engine == .postgres, identity.before != nil, identity.after != nil else { return .identity }
         }
         if engine == .sqlite, facts.contains(where: { $0.name == "collation" }) { return .tableOfFile }
+        if isAllKeptBack(change, facts, own, in: object) { return .password }
         guard let change, let column = object.definition?.columns.first(where: { $0.name == name }) else { return nil }
-        if change.from.type != change.to.type, hasUnsureType(column) { return .notRecorded }
+        if change.from.type != change.to.type {
+            if hasUnsureType(column) { return .notRecorded }
+            if let changed = meaning.obstacle(type: column.type) { return changed }
+        }
         guard change.from.defaultValue != change.to.defaultValue else { return nil }
-        if isMasked(column.defaultValue) { return .password }
+        if let changed = meaning.obstacle(column.defaultValue) { return changed }
         if hasUnsureDefault(column) { return .notRecorded }
         return source.sequence(of: column, in: object.key.name).map { .sequence($0.name) }
+    }
+
+    /// Whether a column differs in nothing but a default or comment that is
+    /// kept back. Beside another change these are left out of the statement.
+    private func isAllKeptBack(
+        _ change: SchemaDefinitionDiff.ColumnChange?, _ facts: [TableRuleChange.Fact], _ own: TableRules.Column?, in object: SchemaSnapshot.Object
+    ) -> Bool {
+        let hasOtherDefault = change.map { $0.from.defaultValue != $0.to.defaultValue } ?? false
+        let hasOtherComment = facts.contains { $0.name == "comment" }
+        let isDefaultOut = object.definition?.columns.first { $0.name == change?.name }?.isDefaultKeptBack == true
+        let isCommentOut = TableRules.isKeptBack(own?.comment)
+        guard hasOtherDefault && isDefaultOut || hasOtherComment && isCommentOut else { return false }
+        let isRedefined = change.map { $0.from.type != $0.to.type || $0.from.nullable != $0.to.nullable } ?? false
+        return !isRedefined && (!hasOtherDefault || isDefaultOut) && facts.allSatisfy { $0.name == "name" || $0.name == "comment" && isCommentOut }
     }
 
     // MARK: - Constraints, indexes and keys
@@ -291,10 +358,12 @@ struct SchemaScriptItems {
             let name = new ?? old ?? ""
             let part: Item.Part
             var refusal: SchemaScriptObstacle?
+            var loss: SchemaScriptObstacle?
             switch change.part {
             case .column, .viewQuery: continue
             case .table:
-                // The name in another case is an item of its own.
+                // The name in another case and the comment are items of
+                // their own.
                 guard change.facts.contains(where: { $0.name == "options" }) else { continue }
                 part = .options
                 refusal = obstacle(ofOptions: one.rules?.options ?? [], other.rules?.options ?? [])
@@ -320,6 +389,7 @@ struct SchemaScriptItems {
                 let index = one.rules?.indexes.first { $0.name == old }
                 refusal = missing(old, index)
                 if let index, old != nil { refusal = obstacle(of: index) }
+                if other.rules?.indexes.contains(where: { $0.name == new && $0.isKeptBack }) == true { loss = .password }
                 let isWritten = one.rules?.constraints.contains { $0.kind == .unique && $0.name == old } == true
                     || other.rules?.constraints.contains { $0.kind == .unique && $0.name == new } == true
                 if engine == .sqlite, change.part == .unique || isWritten { refusal = .tableOfFile }
@@ -330,7 +400,11 @@ struct SchemaScriptItems {
             }
             if change.kind == .added, hidesParts { refusal = .sourceHides }
             if refusal == nil, change.facts.contains(where: { $0.isUnreadable == true }) { refusal = .notRead(name) }
-            let own = Item(id(entry, part, action), source: old, target: new, obstacle: refusal)
+            var own = Item(id(entry, part, action), source: old, target: new, obstacle: refusal)
+            own.unrestored = loss
+            if own.unrestored == nil, change.part == .check, let new {
+                own.unrestored = meaning.obstacle(other.rules?.constraints.first { $0.kind == .check && $0.name == new }?.definition)
+            }
             // A unique constraint and its index can both be listed.
             guard let known = items.firstIndex(where: { $0.id.part == part }) else {
                 items.append(own)
@@ -344,6 +418,7 @@ struct SchemaScriptItems {
             items[known] = Item(
                 id(entry, part, .change), source: first.sourceName ?? old, target: first.targetName ?? new, obstacle: first.obstacle ?? refusal
             )
+            items[known].unrestored = first.unrestored ?? loss
         }
         return items
     }
@@ -354,6 +429,7 @@ struct SchemaScriptItems {
 
     private func obstacle(ofOptions one: [String], _ other: [String]) -> SchemaScriptObstacle? {
         let differing = Set(one).symmetricDifference(other).sorted()
+        if differing.contains(where: { TableRules.isKeptBack($0) }) { return .password }
         let isWritten: (String) -> Bool = switch engine {
         case .postgres: { $0 == "UNLOGGED" }
         case .mysql, .mariadb: { $0.hasPrefix("ENGINE = ") }
@@ -364,8 +440,9 @@ struct SchemaScriptItems {
 
     private func obstacle(of constraint: TableRules.Constraint) -> SchemaScriptObstacle? {
         if constraint.unknown != nil { return .notRead(constraint.name) }
-        if isMasked(constraint.definition) { return .password }
+        if TableRules.isKeptBack(constraint.definition) { return .password }
         if constraint.kind == .check, constraint.definition == nil { return .notRead(constraint.name) }
+        if constraint.kind == .check, let changed = meaning.obstacle(constraint.definition) { return changed }
         let isOff = constraint.isEnforced == false || constraint.isValidated == false
         return isOff && engine == .sqlserver ? .notEnforced : nil
     }
@@ -373,7 +450,7 @@ struct SchemaScriptItems {
     private func obstacle(of index: TableRules.Index) -> SchemaScriptObstacle? {
         if index.unknown != nil { return .notRead(index.name) }
         if index.isValid == false { return .unfinishedIndex }
-        if isMasked(index.filter) || index.parts.contains(where: { isMasked($0.text) }) { return .password }
+        if index.isKeptBack { return .password }
         guard engine == .sqlserver, let method = index.method?.uppercased() else { return nil }
         return method == "CLUSTERED" || method == "NONCLUSTERED" ? nil : .option(method)
     }

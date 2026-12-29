@@ -42,7 +42,7 @@ struct SchemaScopeModelTests {
             SchemaDetailWrite(database: $0.0, name: $0.1, kind: "table", fingerprint: "f", definitionHash: "h",
                               definition: #"{"columns":[],"indexes":[]}"#)
         }, now: t1, changeID: listing.changeID)
-        try store.replaceSchemaStats(profileID: profile, rows: objects.map {
+        try store.replaceSchemaStats(profileID: profile, place: nil, rows: objects.map {
             SchemaStatsRecord(profileID: profile, database: $0.0, name: $0.1, rows: 1, updatedAt: t1)
         })
         for row in try store.schemaObjectsNeedingEmbedding(profileID: profile, limit: 10) {

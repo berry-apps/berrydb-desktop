@@ -258,6 +258,221 @@ struct HarvestRulesTests {
         #expect(facts == [.init(name: "exact_type", before: "nvarchar(50)", after: "nvarchar(100)", isUnreadable: nil)])
     }
 
+    /// The rules that an earlier version of the app stored have no comment of
+    /// the table. Reading it for the first time changes no table.
+    @Test func firstPassAfterTheUpdateRecordsNoChange() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 2)
+        await fake.gate.open()
+        let (store, coordinator, landings) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        try await waitUntil { await landings.count == 1 }
+        let second = TableRef(database: "shop", name: "t1")
+        var (commented, plain) = (TableRules(), TableRules())
+        (commented.comment, plain.comment) = ("Orders of the shop", "")
+        fake.rules = [first: commented, second: plain]
+        _ = await coordinator.request(.userAction, for: profile)
+        try await waitUntil { await landings.count == 2 }
+        let reader = GraphReader(store: store)
+        #expect(try reader.rules(profileID: profile, of: first) == commented)
+        #expect(try reader.rules(profileID: profile, of: second) == plain)
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        #expect(marks.count == 1 && marks.first?.rulesChanged == 0)
+    }
+
+    private func view(_ query: String, _ release: String?) -> TableRules {
+        var rules = TableRules(viewText: query)
+        rules.viewRelease = release
+        return rules
+    }
+
+    /// The rules that an earlier version of the app stored do not say it, and
+    /// an upgrade of the server changes it for every view.
+    @Test func theReleaseThatWroteAQueryIsStoredAndNoChange() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 1)
+        await fake.gate.open()
+        let (store, coordinator, landings) = try make(fake)
+        for (count, release) in [(1, nil), (2, "14"), (3, "16")] as [(Int, String?)] {
+            let rules = view(" SELECT id\n   FROM public.t;", release)
+            fake.rules = [first: rules]
+            _ = await coordinator.request(.userAction, for: profile)
+            try await waitUntil { await landings.count == count }
+            #expect(try GraphReader(store: store).rules(profileID: profile, of: first) == rules)
+        }
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        #expect(marks.count == 1 && marks.first?.rulesChanged == 0)
+    }
+
+    /// The first pass after an upgrade from PostgreSQL 14 to 16 stores one of
+    /// two views and fails at the other.
+    @Test func aPassThatStopsHalfWayMakesNoViewLookChanged() async throws {
+        let second = TableRef(database: "shop", name: "t1")
+        let old = view(" SELECT t.id\n   FROM public.t;", "14"), new = view(" SELECT id\n   FROM public.t;", "16")
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 2)
+        await fake.gate.open()
+        let (store, coordinator, _) = try make(fake, chunk: 1)
+        fake.rules = [first: old, second: old]
+        _ = await coordinator.request(.userAction, for: profile)
+        await coordinator.waitUntilIdle(profileID: profile)
+
+        fake.rules = [first: new, second: new]
+        fake.onRules = { refs in
+            if refs.contains(second) { throw DriverError.queryFailed(message: "canceling statement due to statement timeout", code: nil) }
+        }
+        _ = await coordinator.request(.userAction, for: profile)
+        await coordinator.waitUntilIdle(profileID: profile)
+        let reader = GraphReader(store: store)
+        #expect(try reader.rules(profileID: profile, of: first) == new)
+        #expect(try reader.rules(profileID: profile, of: second) == old)
+
+        func facts(_ rules: TableRules?) -> AnnotationFacts {
+            let object = SchemaSnapshot.Object(key: SchemaObjectKey(database: "shop", name: "v", kind: "view"), definition: nil, rules: rules)
+            return AnnotationFacts(object, column: nil, on: .postgres)
+        }
+        for ref in [first, second] {
+            let now = facts(try reader.rules(profileID: profile, of: ref))
+            #expect(now.query != nil)
+            // Confirmed before the upgrade, and after it.
+            for seen in [old, new] { #expect(now.changed(since: facts(seen), engine: .postgres) ?? [] == [], "\(ref.name)") }
+        }
+    }
+
+    /// A comment is compared between two schemas. The history of one does not
+    /// have it as a change, as with the comments of columns, and keeps the
+    /// latest.
+    @Test func historyRecordsNoChangeForAComment() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 2)
+        await fake.gate.open()
+        let (store, coordinator, landings) = try make(fake)
+        for (count, comment) in [(1, "Orders"), (2, "Orders of the shop"), (3, "")] {
+            var rules = TableRules()
+            rules.comment = comment
+            fake.rules = [first: rules]
+            _ = await coordinator.request(.userAction, for: profile)
+            try await waitUntil { await landings.count == count }
+            #expect(try GraphReader(store: store).rules(profileID: profile, of: first)?.comment == comment)
+        }
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        #expect(marks.count == 1 && marks.first?.rulesChanged == 0)
+    }
+
+    @Test func rulesOfAnEarlierVersionHaveNoTableComment() throws {
+        let json = #"{"columns":[],"constraints":[],"foreign_keys":[],"indexes":[]}"#
+        let rules = try #require(TableRules(json: json))
+        #expect(rules.comment == nil && rules.unknown == nil)
+        #expect(try rules.json() == json)
+        #expect(try rules.withoutPasswords().json() == json)
+    }
+
+    @Test func tableCommentIsCheckedForPasswords() {
+        func rules(_ comment: String) -> TableRules {
+            var rules = TableRules()
+            rules.comment = comment
+            return rules
+        }
+        let secret = rules("password=hunter2")
+        #expect(secret.withoutPasswords().comment == "password=\(SQLSecretRedactor.mask)")
+        #expect(secret.withoutSecretComments.comment == TableRules.keptBack)
+        #expect(secret.withoutPasswords().withoutSecretComments.comment == TableRules.keptBack)
+        #expect(secret.withoutTexts.comment == TableRules.keptBack)
+
+        let plain = rules("Orders of the shop")
+        #expect(plain.withoutPasswords() == plain && plain.withoutSecretComments == plain)
+        #expect(plain.withoutTexts.comment == TableRules.keptBack)
+        // One that is not there is not told outside the app.
+        let none = rules("")
+        #expect(none.withoutPasswords() == none)
+        #expect(none.withoutSecretComments.comment == nil && none.withoutTexts.comment == nil)
+    }
+
+    private func given(_ name: String, _ type: String, _ value: String?, givingNumbers: Bool = false) -> String? {
+        SchemaDefinition.Column(name: name, type: type, nullable: true, defaultValue: value, primaryKey: false)
+            .withoutSecrets(givingNumbers: givingNumbers).defaultValue
+    }
+
+    /// As each engine writes them.
+    @Test(arguments: ["", "''", "('')", "(N'')", "''::text", "''::character varying(20)", "NULL", "(NULL)", "NULL::character varying"])
+    func aDefaultWithoutASecretIsGiven(value: String) {
+        #expect(given("smtp_password", "varchar(20)", value) == value)
+    }
+
+    @Test(arguments: [
+        "'x7Kq'", "('x7Kq')", "''::text || 'x7Kq'", "('' + 'x7Kq')", "secret()", "''''", "' '", "NULLIF('x7Kq', '')", "1234", "'1234'",
+    ])
+    func theDefaultOfAColumnNamedAfterASecretIsKeptBack(value: String) {
+        #expect(given("smtp_password", "varchar(20)", value) == TableRules.keptBack)
+        #expect(given("smtp_password", "varchar(20)", value, givingNumbers: true) == TableRules.keptBack)
+    }
+
+    /// A PIN is a number as well, so only a reader that asks gets one.
+    @Test(arguments: ["90", "((90))", "-1", "'-1'::integer", "0.50"])
+    func aNumberIsGivenToAReaderThatAsks(value: String) {
+        #expect(given("password_days", "int(11)", value) == TableRules.keptBack)
+        #expect(given("password_days", "int(11)", value, givingNumbers: true) == value)
+        #expect(given("password_days", "INTEGER", "90 + pin()", givingNumbers: true) == TableRules.keptBack)
+    }
+
+    /// Types and defaults as each engine writes them.
+    @Test(arguments: [
+        // PostgreSQL
+        ("bigint", "nextval('token_id_seq'::regclass)"), ("bigint", "nextval('app.token_id_seq'::regclass)"),
+        ("integer", #"nextval('app."Token Numbers"'::regclass)"#), ("uuid", "gen_random_uuid()"), ("text", "gen_random_uuid()"),
+        ("text", "(gen_random_uuid())::text"), ("character varying(36)", "(gen_random_uuid())::character varying(36)"),
+        ("uuid", "uuidv7()"), ("uuid", "uuid_generate_v4()"), ("timestamp with time zone", "now()"),
+        ("timestamp without time zone", "(now())::timestamp without time zone"), ("time without time zone", "CURRENT_TIME(3)"),
+        ("text", "CURRENT_USER"), ("boolean", "false"), ("boolean", "'t'::boolean"), ("bit(1)", "'0'::\"bit\""),
+        // MySQL
+        ("varchar(36)", "(uuid())"), ("text", "uuid()"), ("datetime", "CURRENT_TIMESTAMP"), ("timestamp(6)", "CURRENT_TIMESTAMP(6)"),
+        ("datetime", "(now() + interval 90 day)"), ("tinyint(1)", "0"), ("bit(1)", "b'0'"), ("varchar(99)", "(current_user())"),
+        // MariaDB
+        ("timestamp", "current_timestamp()"), ("uuid", "uuid_v7()"), ("bigint(20)", "nextval(`app`.`numbers`)"),
+        // SQL Server
+        ("varchar(36)", "(newid())"), ("uniqueidentifier", "(newsequentialid())"), ("datetime2(7)", "(sysutcdatetime())"),
+        ("datetime", "(dateadd(day,(90),getdate()))"), ("nvarchar(128)", "(suser_sname())"), ("int", "(NEXT VALUE FOR [app].[numbers])"),
+        ("bit", "((0))"), ("bit", "(CONVERT([bit],(1)))"),
+        // SQLite
+        ("TEXT", "CURRENT_DATE"), ("DATETIME", "current_timestamp"), ("INTEGER", "unixepoch()"), ("BOOLEAN", "TRUE"), ("INTEGER", "FALSE"),
+    ])
+    func aDefaultThatHoldsNoTextIsGiven(type: String, value: String) {
+        #expect(given("token_id", type, value) == value)
+    }
+
+    /// One more text, or anything that is not known, and the whole is kept
+    /// back.
+    @Test(arguments: [
+        // PostgreSQL
+        ("text", "crypt('x7Kq', gen_salt('bf'))"), ("text", "concat('a', 'b')"), ("text", "md5('x7Kq')"),
+        ("text", "nextval('s'::regclass) || 'x7Kq'"), ("text", "nextval('x7Kq')"), ("text", "nextval('x7 Kq'::regclass)"),
+        ("text", "gen_random_uuid() || 'x7Kq'"), ("text", "(gen_random_uuid())::text || 'x7Kq'"), ("uuid", "uuid_generate_v5(a, 'x7Kq')"),
+        ("text", "now() /* x7Kq */"), ("text", "now() -- x7Kq"), ("text", "now()::text COLLATE x7Kq"), ("uuid", "('x7Kq'::text)::uuid"),
+        ("uuid", "app.gen_random_uuid()"), ("text", "to_char(now(), 'x7Kq')"), ("timestamp with time zone", "(now() + 'x7Kq'::interval)"),
+        ("boolean", "(md5('x7Kq'::text) = 't'::text)"), ("boolean", "f(x7Kq)"), ("bit(16)", "'0001001000110100'::\"bit\""),
+        // MySQL gives a text without its quotes.
+        ("varchar(36)", "uuid()"), ("varchar(36)", "now()"), ("char(5)", "false"), ("varchar(36)", "CURRENT_TIMESTAMP"),
+        ("varchar(36)", "'uuid()'"), ("varchar(36)", "(false)"), ("text", "uuid"), ("text", "user"), ("text", "now(4711)"),
+        ("text", "uuid()x7Kq"), ("text", "x7Kquuid()"), ("text", "concat(uuid(), _utf8mb4'x7Kq')"), ("tinyint(1)", "47"),
+        ("datetime", "2026-01-01 00:00:00"), ("bigint", "4711"),
+        // MariaDB
+        ("varchar(36)", "concat(uuid(),'x7Kq')"), ("bigint(20)", "nextval('x7Kq')"), ("bigint(20)", "nextval(`a`) + 4711"),
+        // SQL Server
+        ("varbinary(32)", "(hashbytes('SHA2_256',N'x7Kq'))"), ("varchar(36)", "(newid()+'x7Kq')"), ("int", "next value for money"),
+        ("int", "(NEXT VALUE FOR [a]+(4711))"), ("varchar(36)", "(CONVERT([varchar](36),newid()))"), ("bit", "(f([x7Kq]))"),
+        // SQLite
+        ("TEXT", "datetime('now')"), ("TEXT", "lower(hex(randomblob(16)))"), ("TEXT", "CURRENT_TIMESTAMP || 'x7Kq'"), ("BOOLEAN", "x7Kq"),
+        ("BOOLEAN", "\"x7Kq\""), ("BOOLEAN", "4711"), ("BOOLEAN", "(4711)"), ("BOOLEAN", "47.11"), ("BOOLEAN", "1+1"), ("DATETIME", "x7Kq"), ("TEXT", "()"),
+    ])
+    func aDefaultThatMayHoldATextIsKeptBack(type: String, value: String) {
+        #expect(given("token_id", type, value) == TableRules.keptBack)
+    }
+
+    @Test func anotherDefaultIsGivenWithoutItsPassword() {
+        #expect(given("state", "text", "'open'") == "'open'" && given("smtp_password", "text", nil) == nil)
+        #expect(given("source", "text", "'host=db password=x7Kq'")?.contains("x7Kq") == false)
+    }
+
     /// What is stored also reaches the assistant and MCP clients.
     @Test func thePasswordInTheQueryOfAViewIsNotStored() async throws {
         let fake = RulesIntrospector()
@@ -456,6 +671,7 @@ struct HarvestRulesTests {
         column.identity = "AUTO_INCREMENT"
         column.onUpdate = "CURRENT_TIMESTAMP"
         column.isInvisible = true
+        column.exactType = "nvarchar(50)"
         column.unknown = ["default"]
         var check = TableRules.Constraint(name: "vip", kind: .check, columns: ["email"], definition: "secret > 1")
         check.isEnforced = false

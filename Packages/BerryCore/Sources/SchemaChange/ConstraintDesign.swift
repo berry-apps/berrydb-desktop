@@ -76,6 +76,8 @@ public struct CheckDesign: Sendable, Equatable, Identifiable {
     /// As in `TableCheck`.
     public var ownColumn: String?
     public var extras: [String] = []
+    /// As in `TableCheck`.
+    public var obstacle: String?
     /// As in `CheckSpec`, for a new check.
     public var attributes: String?
     /// False when the server has the check and did not give its text.
@@ -91,6 +93,7 @@ public struct CheckDesign: Sendable, Equatable, Identifiable {
         self.init(name: check.name ?? "", condition: check.condition ?? "")
         ownColumn = check.ownColumn
         extras = check.extras
+        obstacle = check.obstacle
         isRead = check.condition != nil
     }
 
@@ -356,6 +359,8 @@ struct ConstraintComparison {
                 block(.incomplete)
             } else if check.condition == old.condition, driver != .mysql {
                 result.renamed.append(.renameConstraint(renamedTable, from: old.name, to: check.name))
+            } else if let obstacle = old.obstacle {
+                block(.checkHas([obstacle]))
             } else if !old.extras.isEmpty {
                 block(.checkHas(old.extras))
             } else {
@@ -390,10 +395,12 @@ extension TableDesign {
               (keys == nil) == (other.keys == nil), checks?.count == other.checks?.count else { return false }
         func facts(_ design: TableDesign) -> Set<TableCheck> {
             Set((design.checks ?? []).map { check in
-                TableCheck(
+                var fact = TableCheck(
                     name: check.name, condition: check.isRead ? check.condition : nil, ownColumn: check.ownColumn,
                     extras: check.extras
                 )
+                fact.obstacle = check.obstacle
+                return fact
             })
         }
         return facts(self) == facts(other)

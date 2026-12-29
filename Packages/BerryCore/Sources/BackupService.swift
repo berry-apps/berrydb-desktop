@@ -219,12 +219,16 @@ public enum BackupService {
 
     /// The statements of a backup that make `tables` and what they need, for
     /// an empty database: a table comes after the ones it references, except
-    /// where they reference each other.
-    public static func structure(of tables: [SchemaObject], in session: Session) async throws -> Structure {
-        let dump = try await SchemaCatalog(session: session)
-            .schemaDump(of: tables, wholeDatabase: false, forBackup: false, in: tables.first?.catalog)
-        guard let dump else { throw DriverError.unsupported("The tables of this server cannot be written as statements.") }
-        let texts = BackupStatementText(driver: session.config.driver, opening: dump.opening)
+    /// where they reference each other. `introspector` is of the database of
+    /// `tables`.
+    public static func structure(
+        of tables: [SchemaObject], on driver: DriverID, from introspector: any Introspector
+    ) async throws -> Structure {
+        guard let dump = try await (introspector as? any SchemaDumping)?
+            .schemaDump(of: tables, wholeDatabase: false, forBackup: false) else {
+            throw DriverError.unsupported("The tables of this server cannot be written as statements.")
+        }
+        let texts = BackupStatementText(driver: driver, opening: dump.opening)
         var leftOut = missing(from: dump, options: .init(includeData: false))
         var statements = texts.text(of: dump.opening)
         for entry in dump.beforeRows + dump.afterRows {

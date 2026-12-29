@@ -68,6 +68,18 @@ struct SchemaScriptServerTests {
         ]
     }
 
+    /// One that is added, one that is another, that of a view that is made
+    /// again for its table, and those of what is on one side only. On SQL
+    /// Server the first is there and empty, which reads as none.
+    private func comments(_ schema: String, _ driver: DriverID, isSource: Bool) -> [String] {
+        let tables = isSource
+            ? [("buyer", "Who buys"), ("orders", "Orders, it''s new"), ("invoice", "What is owed")]
+            : [("orders", "Orders"), ("legacy", "Not used")] + (driver == .sqlserver ? [("buyer", "")] : [])
+        let views = isSource ? [("big", "Large orders"), ("open_invoices", "Not paid")] : [("big", "Large"), ("gone", "Of legacy")]
+        return tables.map { SchemaScriptRun.comment(on: "TABLE", $0.0, in: schema, $0.1, driver) }
+            + (driver == .mysql ? [] : views).map { SchemaScriptRun.comment(on: "VIEW", $0.0, in: schema, $0.1, driver) }
+    }
+
     private func generated(_ schema: String, _ driver: DriverID, times factor: Int) -> String {
         let column = driver == .sqlserver ? "scaled AS (size * \(factor))" : "scaled int GENERATED ALWAYS AS (size * \(factor)) STORED"
         return "ALTER TABLE \(schema).buyer ADD \(column)"
@@ -155,10 +167,19 @@ struct SchemaScriptServerTests {
             }
             let (one, other) = (Self.schemas[0], Self.schemas[1])
             try await SchemaScriptRun.exec(cleanUp + create(one, driver, isSource: true) + create(other, driver, isSource: false), on: session)
+            try await SchemaScriptRun.exec(comments(one, driver, isSource: true) + comments(other, driver, isSource: false), on: session)
             let run = SchemaScriptRun(
                 source: .init(session: session, schema: one), target: .init(session: session, schema: other), driver: driver, version: version
             )
             try await run.thereAndBack()
+            // The comments alone, which leave every table and view in place.
+            let alone = try await run.script { Set($0.items.map(\.id).filter { $0.part == .comment }) }.script
+            #expect(alone.left.isEmpty && alone.statements.count == (driver == .mysql ? 2 : 3), "\(alone.statements.map(\.sql))")
+            #expect(alone.statements.allSatisfy { $0.notes.isEmpty })
+            // The way back left none where the empty one was.
+            try await SchemaScriptRun.exec(alone.statements.map(\.sql), on: session)
+            let commented = try run.comparison(try await run.snapshot(run.source), try await run.snapshot(run.target))
+            #expect(commented.entries.filter(\.hasOtherComment).isEmpty)
 
             if driver == .mysql { try await backslashes(run, one) }
 

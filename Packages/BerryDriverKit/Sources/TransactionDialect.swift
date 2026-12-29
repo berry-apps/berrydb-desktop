@@ -147,6 +147,22 @@ public struct TransactionDialect: Sendable, Equatable {
     /// includes the write of its changes.
     package static let ownEnding = " AND NO CHAIN NO RELEASE"
 
+    /// Begins a transaction that is going to write and takes the lock for
+    /// writing with it. Nil where `begin` makes no difference to that.
+    ///
+    /// The plain `BEGIN` of SQLite takes no lock. The first read then fixes
+    /// what the transaction sees, and when another connection saves before its
+    /// first write, that write is refused at once, however long the connection
+    /// waits for a lock (https://www.sqlite.org/rescode.html#busy_snapshot).
+    /// This one waits before anything is read, and until the COMMIT no other
+    /// statement is refused for a lock
+    /// (https://www.sqlite.org/rescode.html#busy).
+    ///
+    /// It takes the lock of every attached database as well, so one that
+    /// another connection writes to keeps it waiting, also when the work
+    /// touches the main one alone (`sqlite3BeginTransaction`, SQLite 3.51.0).
+    public var beginWriting: String? { grammar == .sqlite ? "BEGIN IMMEDIATE" : nil }
+
     /// Sets the savepoint `name`, a plain identifier of at most 32
     /// characters, the limit of T-SQL.
     public func savepoint(_ name: String) -> String? {

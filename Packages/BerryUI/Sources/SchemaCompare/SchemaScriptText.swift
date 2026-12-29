@@ -44,6 +44,8 @@ enum SchemaScriptText {
         case let .exclusion(own): return L("exclusion constraint “\(name ?? own)”")
         case let .foreignKey(own): return L("foreign key “\(name ?? own)”")
         case .options: return L("the options of the table")
+        case .comment:
+            return item.id.object.kind == SchemaObjectKind.view.rawValue ? L("the comment of the view") : L("the comment of the table")
         }
     }
 
@@ -56,7 +58,8 @@ enum SchemaScriptText {
         case let .schemaNotRead(.source, schema): L("The source was read without the schema “\(schema)”, so this can be there too. Removing it is not offered.")
         case let .schemaNotRead(.target, schema): L("The target was read without the schema “\(schema)”, so this can be there already.")
         case .notRecorded: L("A part of its definition was not recorded in the source, so no statement is written for it.")
-        case .password: L("Its definition has a password, which BerryDB does not keep.")
+        case .password: L("Its definition can hold a password, which BerryDB does not keep.")
+        case .markInStatement: L("Its statement would hold “••••••” or “(kept back)”. These stand for a text that BerryDB does not keep.")
         case .columnOrder: L("The order of columns is only set when a table is made.")
         case .generatedColumn: L("A generated column cannot be changed here. Remove it and add it again by hand.")
         case .identity: L("This server cannot give an existing column an identity, or take it away.")
@@ -74,7 +77,8 @@ enum SchemaScriptText {
         case .materializedView: L("BerryDB does not change materialized views.")
         case .indexedView: L("The view has indexes, which would be lost when it is made again.")
         case let .needs(id): L("It needs another difference that is not in the script: \(builder?.item(id).map(fullTitle) ?? id.object.qualifiedName)")
-        case let .blocked(edit): blockedEditMessage(edit)
+        case let .otherMeaning(mode): L("In the sql_mode \(mode) of the target, this definition would mean something else, so no statement is written for it.")
+        case let .blocked(edit): edit.sqlMode.map { reason(.otherMeaning(mode: $0), in: builder) } ?? blockedEditMessage(edit)
         case .noStatement: L("BerryDB has no statement for this on this server.")
         case .tableNotRead: L("The table could not be read from the target.")
         }
@@ -90,11 +94,17 @@ enum SchemaScriptText {
         }
     }
 
+    /// Said beside the files for a migration tool, which others will read.
+    static func defaultsInFiles(_ columns: [String]) -> String {
+        L("The files hold the default of these columns as the target has it, and it can hold a password: \(firstNames(columns)). Read the files before they go into a repository.")
+    }
+
     /// What the way back does not bring back of something that was removed.
     private static func loss(_ obstacle: SchemaScriptObstacle, in builder: SchemaScriptBuilder?) -> String {
         switch obstacle {
         case let .option(text): L("“\(text)” is not set again.")
         case .password, .sequence, .requiredColumn, .defaultWorkedOut, .tableOfFile: reason(obstacle, in: builder)
+        case let .otherMeaning(mode): L("In the sql_mode \(mode) of the target, a part of it comes back as something else.")
         default: L("Not all of its definition can be written.")
         }
     }
@@ -157,10 +167,10 @@ enum SchemaScriptText {
         for note in statement.notes {
             switch note {
             case let .viewMadeAgain(name):
-                texts.append(L("The view “\(name)” is removed and made again. The rights to it, its comment and its triggers are lost."))
+                texts.append(L("The view “\(name)” is removed and made again. The rights to it, the comments of its columns and its triggers are lost."))
             case .withoutData: texts.append(L("Brings back the structure, not the data that was deleted or converted."))
             case .tableWithoutData:
-                texts.append(L("Brings back the columns, keys and indexes. The data, the triggers, the rights and the comment of the table are not restored."))
+                texts.append(L("Brings back the columns, keys and indexes. The data, the triggers and the rights to the table are not restored."))
             case .definerChanges:
                 texts.append(L("Whoever runs this becomes the definer of the view, and its readers then read with that account’s rights."))
             case let .needsType(name): texts.append(L("Needs the type \(name). No column of the target uses it yet, so create it first if it is missing."))
@@ -218,6 +228,17 @@ enum SchemaScriptText {
         if !isWayBack, !script.columnsAtEnd.isEmpty {
             let names = script.columnsAtEnd.compactMap { builder?.item($0) }.map { "\($0.id.object.qualifiedName).\($0.sourceName ?? "")" }
             lines.append(L("These columns stand elsewhere in the source and come last in the target: \(names.joined(separator: ", "))"))
+        }
+        if !isWayBack, let builder {
+            let keptBack = builder.columnsKeptBack(in: script)
+            if !keptBack.defaults.isEmpty {
+                let names = keptBack.defaults.joined(separator: ", ")
+                lines.append(L("The default of these columns can hold a password and is not known here. A new column is made without it, and an existing one stays as it is: \(names)"))
+            }
+            if !keptBack.comments.isEmpty {
+                let names = keptBack.comments.joined(separator: ", ")
+                lines.append(L("The comment of these columns can hold a password and is not known here. A new column is made without it, and an existing one stays as it is: \(names)"))
+            }
         }
         let functions: [String] = isWayBack ? [] : builder?.functionsWithoutSchema(in: script) ?? []
         if !functions.isEmpty {

@@ -567,7 +567,7 @@ public final class SessionStateTracker: @unchecked Sendable {
 
     /// How often work in a transaction of the session was undone, whoever
     /// asked for it, or may have been.
-    func rollbackCount(for sessionID: UUID) -> Int {
+    package func rollbackCount(for sessionID: UUID) -> Int {
         lock.withLock { rollbackCounts[sessionID] ?? 0 }
     }
 

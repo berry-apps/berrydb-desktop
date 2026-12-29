@@ -11,7 +11,7 @@ value on a line and a line break at the end.
 
 - the tables and views of the chosen schemas, or of the whole database;
 - their columns with types and defaults, constraints, indexes, foreign keys,
-  comments of columns and the text of views;
+  comments of tables, views and columns, and the text of views;
 - the engine and its version, the default collation, and the time.
 
 View queries, defaults, checks and comments can contain values: data, business
@@ -24,6 +24,11 @@ Server it adds the name of the database. Passwords that it recognizes in a
 definition or a comment are replaced before the file is written. What a server
 said when it refused to show a table is left out. A name that is part of the
 schema itself, such as that of a schema named after a person, stays.
+
+Two defaults in which a password was replaced are compared by the rest. Beside
+a default that is known in full, such a one is taken as neither equal nor
+different. Beside a column without a default it is a difference. A script for
+the differences leaves it out and names the column.
 
 ## Order
 
@@ -79,13 +84,19 @@ length. They are used in a comparison with a past state.
 | `indexes` | `name`, `method`, `unique`, `parts` (`text`, `expression`, `options`), `included`, `filter`, `properties`, `valid` |
 | `foreign_keys` | `name`, `columns`, `referenced_database`, `referenced_table`, `referenced_columns`, `on_delete`, `on_update`, `enforced`, `validated` |
 | `view_text` | the query of a view |
+| `view_release` | the release of the server that wrote the query, on PostgreSQL, MySQL and MariaDB, such as `16` or `8.4`. It is not compared |
 | `options` | what the table or view as a whole is declared with |
 | `collation` | the collation of the table, where it has one |
+| `comment` | the comment of the table or view, empty where it has none |
 | `unknown` | the facts that the server did not give |
 
 `referenced_database` is the schema of the other table. `unknown` can stand in
 the rules and in one column, constraint or index. Such a fact is left out of a
 comparison.
+
+A file of an earlier version of BerryDB has no `comment` of a table or view,
+also where there was one: that version did not read it. Comments of tables and
+views are not compared with such a file.
 
 ## Versions
 

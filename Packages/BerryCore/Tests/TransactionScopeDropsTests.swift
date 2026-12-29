@@ -75,7 +75,7 @@ struct TransactionScopeDropsTests {
         }
         let questions = [transactions.stateQuery, transactions.objectsDroppedOnlyAloneQuery]
         #expect(connection.statementsWithoutProbe.filter { !questions.contains($0) } == [
-            transactions.begin, "DROP TABLE a", "DROP TABLE b", transactions.rollback,
+            transactions.beginWriting ?? transactions.begin, "DROP TABLE a", "DROP TABLE b", transactions.rollback,
         ])
     }
 

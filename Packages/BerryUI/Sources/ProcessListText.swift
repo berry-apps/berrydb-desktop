@@ -411,7 +411,8 @@ enum ProcessListText {
         if let age = session.transactionAge {
             lines.append(L("Transaction open for \(Int(age.components.seconds)) s"))
         }
-        let statement = shortened(Self.statement(of: session))
+        // As long as the statements of the confirmation dialog.
+        let statement = linesJoined(Self.statement(of: session), limit: 200)
         if session.state == .idle || session.state == .idleInTransaction {
             lines.append(statement.isEmpty ? L("Idle") : L("Idle. Last statement: \(statement)"))
         } else if !statement.isEmpty {
@@ -428,12 +429,5 @@ enum ProcessListText {
     /// that set a password as it was typed.
     static func statement(of session: SessionSnapshot) -> String {
         SQLSecretRedactor.redact(session.query, driver: nil)
-    }
-
-    /// One line of at most 200 characters, like the statements of the
-    /// confirmation dialog.
-    private static func shortened(_ statement: String) -> String {
-        let line = statement.split(whereSeparator: \.isNewline).joined(separator: " ")
-        return line.count > 200 ? String(line.prefix(200)) + "…" : line
     }
 }

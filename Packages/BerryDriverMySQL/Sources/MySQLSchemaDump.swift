@@ -24,25 +24,32 @@ extension MySQLIntrospector: SchemaDumping {
         let needs = Dictionary(grouping: parents.filter { $0.schema == schema }, by: \.table.spelledOut)
             .mapValues { Set($0.map(\.parent.spelledOut)) }
         var dump = SchemaDump()
+        var ansiQuotes = false
+        func wholeDefinition(of object: SchemaObject, as kind: String? = nil) async throws -> String {
+            let shown = try await definition(of: object, as: kind)
+            if let refusal = shown.hiding.refusal(object.kind) { throw refusal }
+            if shown.hiding.quotesNamesAsANSI { ansiQuotes = true }
+            return shown.sql
+        }
 
         var views: [(name: String, sql: String)] = []
         for object in objects {
             switch object.kind {
             case .table where sequences.contains(object.name.spelledOut):
-                dump.beforeRows.insert(
-                    .init(kind: "SEQUENCE", name: object.name, statements: [try await sequenceDDL(object.name, in: schema)]), at: 0
-                )
+                let sequence = SchemaObject(kind: .table, name: object.name, database: schema)
+                let sql = try await wholeDefinition(of: sequence, as: "SEQUENCE")
+                dump.beforeRows.insert(.init(kind: "SEQUENCE", name: object.name, statements: [sql]), at: 0)
                 dump.sequences.append(TableRef(database: schema, name: object.name))
             case .table where remote.contains(object.name.spelledOut):
                 dump.leftOut.append(.init(kind: "table", name: object.name, reason: .mayHoldSecret))
             case .table where !known.contains(object.name.spelledOut):
                 dump.leftOut.append(.init(kind: "table", name: object.name, reason: .notFound))
             case .table:
-                let sql = try await withDefaultsInUTC(ddl(of: object))
+                let sql = try await withDefaultsInUTC(wholeDefinition(of: object))
                 dump.beforeRows.append(.init(
                     kind: "TABLE", name: object.name, statements: [forBackup ? sql : Self.withoutNextNumber(sql)]
                 ))
-            case .view: views.append((object.name, try await ddl(of: object)))
+            case .view: views.append((object.name, try await wholeDefinition(of: object)))
             case .function, .procedure, .trigger: dump.afterRows.append(try await routine(object))
             case .index: dump.leftOut.append(.init(kind: "index", name: object.name, reason: .notFound))
             }
@@ -58,7 +65,6 @@ extension MySQLIntrospector: SchemaDumping {
             .filter { object in !missing.contains { $0.name == object.name } }
             .map { .init(kind: $0.kind, name: $0.name, reason: .otherDatabase) }
 
-        let ansiQuotes = try await usesANSIQuotes()
         var made = Set<String>()
         let isEachParentThere = missing.isEmpty && dump.beforeRows.filter { $0.kind == "TABLE" }.allSatisfy {
             made.insert($0.name.spelledOut)
@@ -97,8 +103,8 @@ extension MySQLIntrospector: SchemaDumping {
         (rules.opening, rules.closing) = Self.zoneLines(rowsIn: zones, session: now?.text(0) ?? "", system: now?.text(1) ?? "")
         rules.wholeTable = Self.wholeTable(found.selected)
         let object = SchemaObject(kind: .table, name: table.name, database: schema)
-        if let printed = try? await ddl(of: object), !Self.zonedDefaults(in: printed).isEmpty {
-            rules.wholeTable?.createTable = try await withDefaultsInUTC(printed)
+        if let shown = try? await definition(of: object), !Self.zonedDefaults(in: shown.sql).isEmpty {
+            rules.wholeTable?.createTable = shown.hiding.marking(try await withDefaultsInUTC(shown.sql), .table)
         }
         return rules
     }
@@ -163,7 +169,8 @@ extension MySQLIntrospector: SchemaDumping {
     /// The mode is strict, so that a value a column cannot hold is reported
     /// and not changed, and without the modes that refuse a date such as
     /// '0000-00-00', which the source may hold.
-    /// SHOW CREATE quotes names the way of the reading session's mode.
+    /// `ansiQuotes` is for names that SHOW CREATE quoted in the mode of the
+    /// session.
     ///
     /// A TIMESTAMP is converted from the time zone of the session when it is
     /// written and to it when it is read
@@ -258,10 +265,6 @@ extension MySQLIntrospector: SchemaDumping {
             + "CAST('1970-01-01 00:00:00' + INTERVAL UNIX_TIMESTAMP(\(timestamp)) SECOND AS CHAR))"
     }
 
-    private func usesANSIQuotes() async throws -> Bool {
-        try await connection.queryAll("SELECT @@SESSION.sql_mode").first?.text(0)?.contains("ANSI_QUOTES") ?? false
-    }
-
     private func currentSchema(of objects: [SchemaObject]) async throws -> String {
         if let schema = objects.lazy.compactMap(\.database).first ?? defaultDatabase { return schema }
         guard let schema = try await connection.queryAll("SELECT DATABASE()").first?.text(0) else {
@@ -282,27 +285,15 @@ extension MySQLIntrospector: SchemaDumping {
         ["FEDERATED", "CONNECT", "SPIDER"].contains(engine?.uppercased() ?? "")
     }
 
-    private func sequenceDDL(_ name: String, in schema: String) async throws -> String {
-        let ref = MySQLDialect().qualifiedName(of: TableRef(database: schema, name: name))
-        guard let sql = try await connection.queryAll("SHOW CREATE SEQUENCE \(ref)").first?.text(1) else {
-            throw DriverError.queryFailed(message: "Cannot fetch DDL of \(name)", code: nil)
-        }
-        return sql
-    }
-
     /// A routine and a trigger keep the mode they were made in, which SHOW
     /// CREATE gives beside the text
     /// (https://dev.mysql.com/doc/refman/8.4/en/show-create-procedure.html).
     private func routine(_ object: SchemaObject) async throws -> SchemaDump.Entry {
-        let kind = object.kind.rawValue.uppercased()
-        let name = MySQLDialect().qualifiedName(of: object.ref)
-        let row = try await connection.queryAll("SHOW CREATE \(kind) \(name)").first
-        guard let row, let sql = row.text(2) else {
-            throw DriverError.queryFailed(message: "Cannot fetch DDL of \(object.name)", code: nil)
-        }
-        let mode = MySQLStringLiteral.render(row.text(1) ?? "")
-        return .init(kind: kind, name: object.name, statements: [
-            "SET @berry_dump_mode = @@SESSION.sql_mode, SESSION sql_mode = \(mode)", sql, "SET SESSION sql_mode = @berry_dump_mode",
+        let shown = try await definition(of: object)
+        let mode = MySQLStringLiteral.render(shown.ownMode ?? "")
+        return .init(kind: object.kind.rawValue.uppercased(), name: object.name, statements: [
+            "SET @berry_dump_mode = @@SESSION.sql_mode, SESSION sql_mode = \(mode)", shown.sql,
+            "SET SESSION sql_mode = @berry_dump_mode",
         ])
     }
 

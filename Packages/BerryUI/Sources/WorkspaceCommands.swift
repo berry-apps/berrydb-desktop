@@ -45,6 +45,19 @@ public enum SaveCommand: Equatable {
     }
 }
 
+/// What the Database menu does with names and descriptions.
+public struct AnnotationCommands {
+    public var export: () -> Void
+    public var importFile: () -> Void
+    public var showUnattached: () -> Void
+
+    public init(export: @escaping () -> Void, importFile: @escaping () -> Void, showUnattached: @escaping () -> Void) {
+        self.export = export
+        self.importFile = importFile
+        self.showUnattached = showUnattached
+    }
+}
+
 /// Actions the workspace publishes to the macOS menu bar. The window fills this
 /// in and exposes it via `.focusedSceneValue`; `WorkspaceCommands` reads it so
 /// every feature has a real menu-bar home with a keyboard shortcut, instead of
@@ -147,6 +160,9 @@ public struct WorkspaceMenuActions {
     /// Opens the import of an earlier version's data folder; nil where
     /// there is nothing to import from, outside the sandbox.
     public var importLegacyData: (() -> Void)?
+    /// Nil without a saved connection to a database with tables. They change
+    /// nothing in the database, so a read-only connection has them too.
+    public var annotations: AnnotationCommands?
 
     /// Whether the menu and the palette offer `screen` now.
     func offers(_ screen: WorkspaceScreen) -> Bool {
@@ -208,7 +224,8 @@ public struct WorkspaceMenuActions {
         askAboutScreen: (() -> Void)? = nil,
         printDiagram: (() -> Void)? = nil,
         commandPalette: @escaping () -> Void,
-        importLegacyData: (() -> Void)? = nil
+        importLegacyData: (() -> Void)? = nil,
+        annotations: AnnotationCommands? = nil
     ) {
         self.hasSession = hasSession
         self.canOpenQueryTab = canOpenQueryTab
@@ -265,6 +282,7 @@ public struct WorkspaceMenuActions {
         self.printDiagram = printDiagram
         self.commandPalette = commandPalette
         self.importLegacyData = importLegacyData
+        self.annotations = annotations
     }
 }
 
@@ -453,6 +471,13 @@ public struct WorkspaceCommands: Commands {
             Button(L("Compare Schemas…")) { actions?.compareSchemas() }
                 .disabled(actions?.hasSession != true)
             screenItems(in: .database)
+            Group {
+                Button(L("Export Names and Descriptions…")) { actions?.annotations?.export() }
+                Button(L("Import Names and Descriptions…")) { actions?.annotations?.importFile() }
+                Button(L("Names without a Place…")) { actions?.annotations?.showUnattached() }
+            }
+            .disabled(actions?.annotations == nil)
+            Divider()
             Button(L("Refresh Schema")) { actions?.refreshSchema() }
                 .keyboardShortcut(combo(.refreshSchema))
                 .disabled(actions?.hasSession != true)

@@ -17,6 +17,8 @@ public enum SchemaFile {
         /// makes sense.
         case damaged
         case newerVersion(Int)
+        /// Of a kind of server that this version of the app does not know.
+        case unknownEngine(String)
         /// The file is fine, and was made of other schemas.
         case schemasNotCovered([String])
     }
@@ -62,14 +64,25 @@ public enum SchemaFile {
             return snapshot
         }
         // Only a file that cannot be used is read again, to say why.
-        guard let header = try? decoder.decode(Header.self, from: data), header.format == format else {
-            // What is cut off is no JSON any more. The marker stands before
-            // the tables.
-            let isOurs = data.prefix(4_096).range(of: Data("\"\(format)\"".utf8)) != nil
-            throw isOurs ? Failure.damaged : Failure.notSchemaFile
+        throw failure(of: data, format: format, version: version)
+    }
+
+    /// The same for a text that is not parsed. What is cut off is no JSON any
+    /// more, so the marker is looked for at the beginning.
+    static func unparsed(_ data: Data, format: String) -> Failure {
+        data.prefix(4_096).range(of: Data("\"\(format)\"".utf8)) != nil ? .damaged : .notSchemaFile
+    }
+
+    /// Why `data` cannot be used as a file of `format`, which has its marker
+    /// before every list.
+    static func failure(of data: Data, format: String, version: Int) -> Failure {
+        guard let header = try? JSONDecoder().decode(Header.self, from: data), header.format == format else {
+            return unparsed(data, format: format)
         }
-        guard let found = header.formatVersion, found >= 1 else { throw Failure.damaged }
-        throw found > version ? Failure.newerVersion(found) : Failure.damaged
+        guard let found = header.formatVersion, found >= 1 else { return .damaged }
+        if found > version { return .newerVersion(found) }
+        if let engine = header.engine, SchemaSnapshot.Engine(rawValue: engine) == nil { return .unknownEngine(AnnotationText.shown(engine)) }
+        return .damaged
     }
 }
 
@@ -77,9 +90,10 @@ public enum SchemaFile {
 private struct Header: Decodable {
     let format: String?
     let formatVersion: Int?
+    let engine: String?
 
     enum CodingKeys: String, CodingKey {
-        case format
+        case format, engine
         case formatVersion = "format_version"
     }
 }

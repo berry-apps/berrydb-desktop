@@ -1,6 +1,8 @@
+import BerryCredentials
 import BerryDriverKit
 import BerryDriverMySQL
 import BerryDriverPostgres
+import BerryStore
 import Foundation
 import os
 
@@ -170,11 +172,40 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
             connection: self, capabilities: MySQLDriver.capabilities, dialect: dialect, driverDisplayName: "Stepped",
             tunnel: nil, recordHistory: false
         )
-        vm.diagramConnections = MetadataConnections(purpose: .diagram, driverType: { _ in SteppedDriver.self })
-        vm.diagramReader = DiagramReader(connections: vm.diagramConnections, limit: .seconds(600))
+        Self.read(for: vm)
         vm.session = session
         vm.catalog = SchemaCatalog(session: session)
         try await vm.refreshObjects()
+        return vm
+    }
+
+    /// What plans and diagrams read comes from the server in memory too.
+    @MainActor
+    private static func read(for vm: WorkspaceViewModel) {
+        vm.diagramConnections = MetadataConnections(purpose: .diagram, driverType: { _ in SteppedDriver.self })
+        vm.diagramReader = DiagramReader(connections: vm.diagramConnections, limit: .seconds(600))
+    }
+
+    /// A workspace with a saved connection to this server, for which names can
+    /// be kept.
+    @MainActor
+    func savedWorkspace() async throws -> WorkspaceViewModel {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        vm.intelligenceEntitled = false
+        vm.secretReader = { _, _ in nil }
+        Self.read(for: vm)
+        vm.connectionManager = ConnectionManager(driverType: { _ in SteppedDriver.self })
+        vm.metadataConnections = MetadataConnections(driverType: { _ in SteppedDriver.self })
+        vm.objectConnections = ObjectConnections(
+            reads: MetadataConnections(driverType: { _ in SteppedDriver.self }), counts: MetadataConnections(driverType: { _ in SteppedDriver.self })
+        )
+        // Nothing listens on port 1, should anything try it.
+        let profile = ConnectionProfile(
+            driverID: SteppedDriver.id.rawValue, name: id.uuidString, host: "127.0.0.1", port: 1, username: "app", database: "shop"
+        )
+        vm.save(profile: profile, secrets: ConnectionSecrets())
+        await vm.connect(profile: profile)
+        guard vm.session != nil else { throw DriverError.notConnected }
         return vm
     }
 

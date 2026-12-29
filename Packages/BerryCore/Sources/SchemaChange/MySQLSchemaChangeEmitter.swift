@@ -145,17 +145,24 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
     /// original definition but not specified for the new definition are not
     /// carried forward" (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html).
     /// So the server's own text goes back with only the changed parts in it.
+    /// What `old` and `new` have in common stays as the text has it, also
+    /// where they say something else.
     private static func definition(from old: ColumnSpec, to new: ColumnSpec) -> String? {
         // Both are of the same column unless its collation, its comment or the
         // like is to change.
         guard let read = old.definition, var text = new.definition?.text ?? read.text else { return nil }
-        if text.type != new.type {
+        if old.type != new.type, text.type != new.type {
             text.type = new.type
             // `int CHARACTER SET latin1` is a syntax error.
             if !ColumnTypeRules.isCharacterType(new.type) || ColumnTypeRules.namesCollation(new.type) { text.removeCharacterSet() }
         }
-        if text.isNullable != new.isNullable || (new.isNullable && read.timestampsAreImplicit) { text.setNullable(new.isNullable) }
-        if text.defaultValue != new.defaultValue { text.setDefault(new.defaultValue) }
+        if old.isNullable != new.isNullable, text.isNullable != new.isNullable {
+            text.setNullable(new.isNullable)
+        } else if text.isNullable, read.timestampsAreImplicit, read.obstacle != .generated {
+            // The place for NULL is behind an expression, and MariaDB has none.
+            text.setNullable(true)
+        }
+        if old.defaultValue != new.defaultValue, text.defaultValue != new.defaultValue { text.setDefault(new.defaultValue) }
         return text.definition
     }
 }

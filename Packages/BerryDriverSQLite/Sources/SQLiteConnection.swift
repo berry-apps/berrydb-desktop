@@ -174,7 +174,7 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
             continuation.finish(throwing: DriverError.notConnected)
             return
         }
-        do { try StatementText.requireWhole(sql) } catch { return continuation.finish(throwing: error) }
+        do { try StatementText.handOver(sql) } catch { return continuation.finish(throwing: error) }
         let clock = ContinuousClock()
         let started = clock.now
         let db = handle.db
@@ -346,6 +346,7 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
         if code == SQLITE_INTERRUPT { return .cancelled }
         var fields = ServerErrorFields()
         fields.code = SQLiteErrorName.name(ofExtendedCode: sqlite3_extended_errcode(db))
+        fields.isStop = fields.isSQLiteLock
         if let length { fields.place = Self.place(of: message, inTextOf: length, at: offset, db) }
         return .queryFailed(message: message, code: code, fields: fields)
     }
@@ -404,7 +405,7 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
         _ sql: String, binds: [String] = [], reportingScanTo report: (@Sendable (_ rows: Int64, _ isComplete: Bool) -> Void)? = nil
     ) throws -> [[BerryValue]] {
         guard !isClosed else { throw DriverError.notConnected }
-        try StatementText.requireWhole(sql)
+        try StatementText.handOver(sql)
         let db = handle.db
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -508,7 +509,7 @@ extension SQLiteConnection: ReadOnlyExecuting {
             continuation.finish(throwing: DriverError.notConnected)
             return
         }
-        do { try StatementText.requireWhole(sql) } catch { return continuation.finish(throwing: error) }
+        do { try StatementText.handOver(sql) } catch { return continuation.finish(throwing: error) }
         let db = handle.db
         // Set again before every statement: `execute` can have turned the
         // mode off on this connection since.

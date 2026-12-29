@@ -190,8 +190,9 @@ public enum SavedRowReader {
         guard columns != nil || lock != nil else {
             return try await query(dialect.select(from: changes.table, whereClause: condition, orderBy: nil, limit: nil), on: session)
         }
-        // SQLite has one writer at a time, and refuses a write on a snapshot
-        // that is not the latest one
+        // SQLite has one writer at a time, which a save is from its BEGIN on
+        // (`TransactionDialect.beginWriting`). In a transaction of the user's
+        // it refuses a write on a snapshot that is not the latest one
         // (https://www.sqlite.org/rescode.html#busy_snapshot).
         let (hint, end) = switch session.config.driver {
         case _ where lock == nil: ("", "")

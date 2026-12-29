@@ -78,6 +78,47 @@ struct ConnectionTurnTests {
 
         #expect(finished)
     }
+
+    /// Each waits behind the one that has the turn.
+    @Test func aWaitThatIsNotWantedAnyMoreEnds() async throws {
+        let turn = ConnectionTurn()
+        await turn.take()
+        let cancelled = Task { try await turn.takeWhileWanted() }
+        cancelled.cancel()
+        #expect(isCancelled(await #expect(throws: DriverError.self) { try await within { try await cancelled.value } }))
+
+        let waiting = Task { try await turn.takeWhileWanted() }
+        turn.endWaits(with: .notConnected)
+        await #expect(throws: DriverError.self) { try await within { try await waiting.value } }
+        await #expect(throws: DriverError.self) { try await turn.takeWhileWanted() }
+        // The turn was not given to any of them.
+        turn.give()
+        #expect(await finishes { await turn.take() })
+    }
+
+    @Test func whoeverStillWaitsGetsTheTurn() async throws {
+        let turn = ConnectionTurn()
+        await turn.take()
+        let left = Task { try await turn.takeWhileWanted() }
+        let next = Task { try await turn.takeWhileWanted() }
+        left.cancel()
+        _ = await left.result
+        turn.give()
+        try await within { try await next.value }
+        turn.give()
+
+        // A cancelled task gets a turn that is free, as with `take()`.
+        let late = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await turn.takeWhileWanted()
+        }
+        try await within { try await late.value }
+    }
+
+    private func isCancelled(_ error: DriverError?) -> Bool {
+        if case .cancelled? = error { return true }
+        return false
+    }
 }
 
 @Suite("Statement turn")

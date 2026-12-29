@@ -9,8 +9,6 @@ public enum TableRebuildError: LocalizedError, Sendable, Equatable {
     case transactionOpen
     /// The connection did not take this setting.
     case settingIgnored(String)
-    /// Another program or connection writes to the file.
-    case fileLocked
     /// Rows hold NULL in a column that is to refuse it.
     case nullValues(column: String, table: String)
     /// The copy does not have as many rows as the table.
@@ -24,7 +22,6 @@ public enum TableRebuildError: LocalizedError, Sendable, Equatable {
         switch self {
         case .transactionOpen: "A transaction is open. Commit it or roll it back first."
         case .settingIgnored(let name): "SQLite did not take the setting \(name), so nothing was changed."
-        case .fileLocked: "Another program is using the file, so nothing was changed."
         case .nullValues(let column, let table): "Rows of \"\(table)\" have no value in \"\(column)\", so nothing was changed."
         case .rowsMissing(let table, let before, let after):
             "The copy of \"\(table)\" has \(after) rows instead of \(before), so nothing was changed."
@@ -80,7 +77,7 @@ struct SQLiteRebuildRun {
             try await runTransaction()
         } catch {
             await restore(before)
-            throw Self.isBusy(error) ? TableRebuildError.fileLocked : error
+            throw error
         }
         await restore(before)
         return planned.count
@@ -90,10 +87,7 @@ struct SQLiteRebuildRun {
     /// anything is permanent.
     private func runTransaction() async throws {
         var options = TransactionScope.Options(changesSchema: true, authorization: approval, work: .schemaChange)
-        // Takes the file for writing at once, so that a program that writes to
-        // it stops the change here and not half-way
-        // (https://www.sqlite.org/lang_transaction.html).
-        options.begin = "BEGIN IMMEDIATE"
+        options.writes = true
         let tables = checkedTables
         /// Set once every statement ran.
         let finished = OSAllocatedUnfairLock<TransactionScopeRunner?>(initialState: nil)
@@ -166,13 +160,6 @@ struct SQLiteRebuildRun {
         // The stream of a cancelled task ends without an error.
         try Task.checkCancellation()
         return all
-    }
-
-    /// SQLITE_BUSY (https://www.sqlite.org/rescode.html#busy).
-    private static func isBusy(_ error: any Error) -> Bool {
-        guard case DriverError.queryFailed(_, let code?, _) = error else { return false }
-        // The lower byte, in case the driver reports extended codes.
-        return code & 0xFF == 5
     }
 
     // MARK: Checks

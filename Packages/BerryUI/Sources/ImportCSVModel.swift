@@ -343,8 +343,7 @@ final class ImportCSVModel {
 
     private nonisolated static func isSame(_ name: String, _ other: String) -> Bool {
         func plain(_ name: String) -> String {
-            name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-                .filter { $0.isLetter || $0.isNumber }
+            name.foldedForSearch.filter { $0.isLetter || $0.isNumber }
         }
         let plainName = plain(name)
         return plainName.isEmpty ? name == other : plainName == plain(other)

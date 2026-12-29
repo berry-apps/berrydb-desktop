@@ -90,12 +90,13 @@ private struct ServedDriver: DatabaseDriver {
     }
 }
 
-actor ServedConnection: ReadOnlyExecuting, ServerSessionIdentifying {
+actor ServedConnection: ReadOnlyExecuting, ServerSessionIdentifying, WholeDefinitionReading {
     nonisolated let id = UUID()
     /// The number the server gave the connection's session.
     nonisolated let number: Int64
     private let server: OwnConnectionServer
     private nonisolated let openness = Openness()
+    private(set) var readsDefinitionsWhole = false
 
     init(number: Int64, server: OwnConnectionServer) {
         self.number = number
@@ -126,6 +127,8 @@ actor ServedConnection: ReadOnlyExecuting, ServerSessionIdentifying {
             }
         }
     }
+
+    func readDefinitionsWhole() async { readsDefinitionsWhole = true }
 
     func prepareReadOnly() async throws { try await server.receive(OwnConnectionServer.readOnlySetup) }
 

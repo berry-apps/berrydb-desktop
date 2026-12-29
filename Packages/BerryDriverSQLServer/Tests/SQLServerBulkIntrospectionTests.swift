@@ -362,6 +362,19 @@ struct SQLServerBulkIntrospectionTests {
 
     // MARK: - Scope
 
+    /// An empty schema has a name as well, and `guest` is worth one when a
+    /// table is in it.
+    @Test func schemasAreListedByName() async throws {
+        let drops = ["DROP TABLE IF EXISTS guest.bd_bulk_g", "DROP SCHEMA IF EXISTS bd_empty"]
+        let connection = try await openConnection(dropping: drops)
+        defer { closeAfterDropping(drops, on: connection) }
+        try await exec("CREATE SCHEMA bd_empty", on: connection)
+        let introspector = try #require(connection.introspector as? any SchemaNamesReading)
+        #expect(try await introspector.schemaNames().contains("bd_empty"))
+        try await exec("CREATE TABLE guest.bd_bulk_g (id int PRIMARY KEY)", on: connection)
+        #expect(try await introspector.schemaNames().contains("guest"))
+    }
+
     @Test func scopeFilterKeepsOtherSchemasOut() async throws {
         let drops = [
             "DROP TABLE IF EXISTS bd_bulk_s",
@@ -395,6 +408,11 @@ struct SQLServerBulkIntrospectionTests {
         #expect(try await introspector.objectSummaries(scope: .schemas([])).isEmpty)
         // A quote in a schema name must stay inside its literal.
         #expect(try await introspector.objectSummaries(scope: .schemas([#"it's "odd""#])).isEmpty)
+
+        // Every schema that a scope can name.
+        let names = try await #require(introspector as? any SchemaNamesReading).schemaNames()
+        #expect(names.contains("dbo") && names.contains("bd_other") && Set(names).count == names.count)
+        #expect(!names.contains { ["sys", "INFORMATION_SCHEMA", "db_owner"].contains($0) })
 
         // The scope of a foreign key is its source table; the target may lie outside.
         let fromMine = try await introspector.foreignKeys(scope: .schemas([schema]))

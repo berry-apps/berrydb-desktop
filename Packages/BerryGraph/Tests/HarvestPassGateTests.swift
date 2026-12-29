@@ -135,7 +135,7 @@ struct HarvestPassGateTests {
         let profile = profile
         let refresh = Task {
             await third.requestStatistics(
-                for: profile, connection: RecordedConnection(matching: .contains), driver: .sqlite, scope: .allUserSchemas
+                for: profile, place: nil, connection: RecordedConnection(matching: .contains), driver: .sqlite, scope: .allUserSchemas
             )
         }
         try await waitUntil { await gate.waitingCount == 1 }
