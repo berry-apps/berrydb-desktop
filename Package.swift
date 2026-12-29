@@ -155,7 +155,7 @@ let package = Package(
         // pinned exactly so a protocol or API change cannot enter implicitly.
         .package(
             url: "https://github.com/modelcontextprotocol/swift-sdk.git",
-            exact: "0.12.1"
+            exact: "1.0.0"
         ),
     ] + (appStore ? [] : [
         .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.11.1"),
