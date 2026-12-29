@@ -924,12 +924,10 @@ struct ObjectTabStateTests {
 @MainActor
 @Suite("Page of an object")
 struct ObjectPageTests {
-    private struct PageNeverSettled: Error {}
-
     /// The page has several lists in one lazy stack. A row that is not drawn
     /// leaves the same picture whatever its name is.
     @Test func everyListDrawsItsRows() async throws {
-        func picture(index: String = "a", key: String = "b", column: String = "c") async throws -> Data {
+        func picture(after settle: Duration, index: String = "a", key: String = "b", column: String = "c") async throws -> Data {
             let server = ObjectServer()
             server.change {
                 $0.detail = ObjectSamples.detail(
@@ -945,24 +943,22 @@ struct ObjectPageTests {
             await state.waitUntilRead()
             state.wantsFocus = false
             let page = ObjectTabView(state: state, isConnectionLost: false) { _ in }
-            func drawn(after settle: Duration) async throws -> Data {
-                let bitmap = try await ViewSnapshot.picture(of: page, size: CGSize(width: 900, height: 900), settle: settle)
-                return try #require(bitmap.tiffRepresentation)
-            }
-            // A busy machine needs longer until the page is as it stays.
-            var last = try await drawn(after: .milliseconds(400))
-            for settle in [800, 1_600, 3_200, 6_400] {
-                let next = try await drawn(after: .milliseconds(settle))
-                if next == last { return next }
-                last = next
-            }
-            throw PageNeverSettled()
+            let bitmap = try await ViewSnapshot.picture(of: page, size: CGSize(width: 900, height: 900), settle: settle)
+            return try #require(bitmap.tiffRepresentation)
         }
-        let first = try await picture()
-        #expect(try await picture() == first, "the same page has to give the same picture")
-        #expect(try await picture(index: "another") != first, "the row of an index is not drawn")
-        #expect(try await picture(key: "another") != first, "the row of a key is not drawn")
-        #expect(try await picture(column: "another") != first, "the row of a column is not drawn")
+        // A busy machine needs longer until a page is as it stays, and two
+        // pictures can agree before that. So all of them are drawn again.
+        var wrong: [String] = []
+        for settle in [400, 800, 1_600, 3_200, 6_400].map({ Duration.milliseconds($0) }) {
+            let first = try await picture(after: settle)
+            wrong = []
+            if try await picture(after: settle) != first { wrong.append("the same page has to give the same picture") }
+            if try await picture(after: settle, index: "another") == first { wrong.append("the row of an index is not drawn") }
+            if try await picture(after: settle, key: "another") == first { wrong.append("the row of a key is not drawn") }
+            if try await picture(after: settle, column: "another") == first { wrong.append("the row of a column is not drawn") }
+            if wrong.isEmpty { return }
+        }
+        Issue.record("\(wrong.joined(separator: ", "))")
     }
 }
 
