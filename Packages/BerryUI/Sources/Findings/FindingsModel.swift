@@ -476,8 +476,8 @@ final class FindingsModel {
 
     private func arrange() {
         sections = Finding.Group.allCases.compactMap { group in
-            let rows = group.checks.flatMap { rows(of: $0, in: group, found[$0] ?? []) }
-            return rows.isEmpty ? nil : Section(group: group, rows: rows)
+            let shown = group.checks.flatMap { rows(of: $0, in: group, found[$0] ?? []) }
+            return shown.isEmpty ? nil : Section(group: group, rows: shown)
         }
         lost = (report?.noLongerFound ?? []).filter { isWanted([$0.entry.place.object.qualifiedName]) }
             .map { Lost(entry: $0.entry, candidate: $0.candidate) }
