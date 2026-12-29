@@ -37,6 +37,14 @@ public struct ServerErrorFields: Sendable, Equatable {
     public var needsTextCast = false
 
     public init() {}
+
+    /// Another connection, or another statement of this one, holds a lock the
+    /// statement needs, by SQLite's name of the error
+    /// (https://www.sqlite.org/rescode.html#busy). The drivers of SQLite and
+    /// libSQL report one as `isStop`.
+    public var isSQLiteLock: Bool {
+        code?.hasPrefix("SQLITE_BUSY") == true || code?.hasPrefix("SQLITE_LOCKED") == true
+    }
 }
 
 /// Where a server stopped in the text a driver was given.

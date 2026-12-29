@@ -20,6 +20,7 @@ public struct SchemaScriptBuilder: Sendable {
     let source: SchemaScriptSpelling
     let target: SchemaScriptSpelling
     let lookup: SchemaScriptLookup
+    let meaning: SchemaScriptMeaning
     /// What the query of a view in the source needs in the target, by the
     /// entry of the view.
     let viewNeeds: [SchemaObjectKey: Set<Item.ID>]
@@ -52,8 +53,9 @@ public struct SchemaScriptBuilder: Sendable {
         )
         self.target = SchemaScriptSpelling(engine: engine, dialect: dialect)
         lookup = SchemaScriptLookup(comparison)
+        meaning = SchemaScriptMeaning(target: target)
         let reader = SchemaScriptItems(
-            lookup: lookup, engine: engine, source: self.source,
+            lookup: lookup, engine: engine, driver: driver, source: self.source, meaning: meaning,
             hidesObjects: source.engine.hidesObjectsWithoutRights && source.facts?.seesEverything != true,
             covered: (source: source.limitedTo, target: target.limitedTo), ignored: ignored, isPast: source.origin == .history
         )
@@ -79,6 +81,15 @@ public struct SchemaScriptBuilder: Sendable {
     /// without asking.
     public var unasked: [Item] { items.filter { $0.obstacle == nil && !usual.contains($0.id) } }
 
+    /// Nil where nothing changes, or the server has no such comment.
+    ///
+    /// - Parameter isAsRead: whether the old comment is the one that was read
+    ///   of the target, and not what a statement before this one left.
+    func commentStep(_ edit: CommentEdit, isAsRead: Bool, _ items: Set<Item.ID>) -> SchemaScriptStep? {
+        guard edit.old != edit.new else { return nil }
+        return edit.statement(dialect: dialect, driver: driver, oldMayBeEmpty: isAsRead).map { SchemaScriptStep($0, items) }
+    }
+
     public func item(_ id: Item.ID) -> Item? { places[id].map { items[$0] } }
 
     func closure(of ids: Set<Item.ID>) -> Set<Item.ID> { DependencyOrder.closure(of: ids, needs: needs) }
@@ -99,7 +110,7 @@ public struct SchemaScriptBuilder: Sendable {
     /// The tables of the target that a script for `chosen` changes, as they
     /// have to be read again before it is written.
     public func tables(for chosen: Set<Item.ID>) -> [SchemaObjectKey] {
-        let objects = Set(chosen.filter { $0.part != .object }.map(\.object))
+        let objects = Set(chosen.filter { $0.part != .object && !SchemaScriptLookup.isView($0.object) }.map(\.object))
         return comparison.entries.filter { objects.contains($0.id) }.compactMap { $0.target?.key }
     }
 

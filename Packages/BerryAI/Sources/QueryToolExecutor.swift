@@ -682,14 +682,15 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// computer and say nothing about the data. MySQL writes the account that
     /// defined a view or a trigger into its head, as
     /// `` DEFINER=`root`@`10.0.0.1` ``
-    /// (https://dev.mysql.com/doc/refman/8.4/en/show-create-view.html). A
-    /// trigger of SQL Server names the one it runs as
+    /// (https://dev.mysql.com/doc/refman/8.4/en/show-create-view.html).
+    /// Lines of comment can stand in front. A trigger of SQL Server names the
+    /// one it runs as
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/execute-as-clause-transact-sql).
     /// Of a table with one of `remoteEngines`, everything behind the engine is left
     /// out. SHOW CREATE TABLE begins a new line for it after the columns.
     public static func withoutAccounts(_ ddl: String) -> String {
         let name = #"(`([^`]|``)*`|"([^"]|"")*"|[^\s`"@]+)"#
-        let head = #"^(CREATE\s+(OR\s+REPLACE\s+)?(ALGORITHM\s*=\s*\w+\s+)?)"#
+        let head = #"^((?:--[^\n]*\n\s*)*+CREATE\s+(OR\s+REPLACE\s+)?(ALGORITHM\s*=\s*\w+\s+)?)"#
         let anonymous = ddl.replacingOccurrences(
             of: head + #"DEFINER\s*=\s*"# + name + "(@" + name + #")?\s+"#, with: "$1",
             options: [.regularExpression, .caseInsensitive]

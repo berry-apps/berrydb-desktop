@@ -1,6 +1,14 @@
 import BerryDriverKit
 
 extension PostgresIntrospector: TableRulesReading {
+    /// Of `server_version_num`, such as 160016 or 90624. The first number of a
+    /// version names the release from 10 on, and the first two before
+    /// (https://www.postgresql.org/support/versioning/).
+    static func release(_ number: Int64) -> String? {
+        guard number > 0 else { return nil }
+        return number >= 100_000 ? "\(number / 10_000)" : "\(number / 10_000).\(number / 100 % 100)"
+    }
+
     /// The catalog of a backup for these relations, and what a backup takes
     /// from `pg_get_indexdef` whole: the parts of each index.
     public func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
@@ -17,9 +25,16 @@ extension PostgresIntrospector: TableRulesReading {
             rules[relation.oid]?.options = options.isEmpty ? nil : options
             guard relation.isView else { continue }
             rules[relation.oid]?.viewText = relation.viewDefinition
-            if relation.viewDefinition == nil { rules[relation.oid]?.unknown = ["view_text"] }
+            if relation.viewDefinition == nil {
+                rules[relation.oid]?.unknown = ["view_text"]
+            } else {
+                rules[relation.oid]?.viewRelease = Self.release(reader.version)
+            }
         }
-        let comments = try await reader.columnComments()
+        let comments = try await reader.comments()
+        for relation in asked {
+            rules[relation.oid]?.comment = comments[PostgresCatalogReader.ColumnID(relation: relation.oid, number: 0)] ?? ""
+        }
         for column in try await reader.columns() {
             var facts = TableRules.Column(name: column.name)
             facts.collation = column.collation
@@ -228,11 +243,13 @@ extension PostgresCatalogReader {
         return settings
     }
 
-    func columnComments() async throws -> [ColumnID: String] {
+    /// Those of the columns, and under the number 0 that of the relation itself
+    /// (https://www.postgresql.org/docs/current/catalog-pg-description.html).
+    func comments() async throws -> [ColumnID: String] {
         let rows = try await connection.queryAll(
             """
             SELECT d.objoid::bigint, d.objsubid::bigint, d.description FROM pg_description d
-            WHERE d.classoid = 'pg_class'::regclass AND d.objsubid > 0 AND \(only("d.objoid"))
+            WHERE d.classoid = 'pg_class'::regclass AND \(only("d.objoid"))
             """
         )
         return Dictionary(

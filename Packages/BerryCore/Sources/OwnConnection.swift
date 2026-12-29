@@ -11,6 +11,9 @@ import Foundation
 /// fails its setup is closed by the caller, and the registry forgets a
 /// closed connection by itself.
 ///
+/// One that reads definitions is set up here to be shown whole ones, so
+/// that no reader has to think of it.
+///
 /// `name` is set on the copy of `config` the driver gets, and nowhere else.
 package enum OwnConnection {
     package static func open(
@@ -23,6 +26,7 @@ package enum OwnConnection {
         if let identifying = connection as? any ServerSessionIdentifying {
             await ownSessions.register(identifying, role: role, sessionID: sessionID, profileID: profileID)
         }
+        if role.readsDefinitions, let reading = connection as? any WholeDefinitionReading { await reading.readDefinitionsWhole() }
         return connection
     }
 }

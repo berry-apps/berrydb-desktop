@@ -55,6 +55,8 @@ extension SchemaCompareText {
             return L("The schema file is damaged: a part of it is missing or was changed so that it cannot be read.")
         case let SchemaFile.Failure.newerVersion(version):
             return L("The schema file was written by a newer version of BerryDB (format \(version), this version reads up to \(SchemaFile.version)). Update BerryDB to open it.")
+        case let SchemaFile.Failure.unknownEngine(engine):
+            return L("The schema file is of a kind of database that this version of BerryDB does not know: \(engine). Update BerryDB to open it.")
         case let SchemaFile.Failure.schemasNotCovered(schemas):
             return L("The schema file does not cover these schemas: \(schemas.joined(separator: ", ")).")
         default:
@@ -92,14 +94,38 @@ extension SchemaCompareText {
             let side = part.side == .source ? source : target
             return L("“\(side)” does not cover these schemas, so they were left out: \(firstNames(part.schemas)).")
         }
-        let count = comparison.unrecordedCount
-        if count > 0 {
-            var line = L("Tables and views with facts that were not recorded: \(count). Those facts are left out and not counted as differences.")
-            let onBoth = comparison.entries.filter { $0.source != nil && $0.target != nil }
-            let facts = Set(onBoth.flatMap(\.unrecorded).compactMap(\.fact)).sorted().map(fact)
+        let partly = comparison.partlyComparedDefaults
+        if !partly.isEmpty {
+            lines.append(L("What is known of these defaults is the same. A part that can hold a password was not compared: \(firstNames(partly))."))
+        }
+        let keptBack = comparison.uncomparedDefaults
+        if !keptBack.isEmpty {
+            lines.append(L("These defaults can hold a password and are not kept, so they were not compared: \(firstNames(keptBack))."))
+        }
+        let onBoth = comparison.entries.filter { $0.source != nil && $0.target != nil }
+        // The defaults were recorded, and the line above has them.
+        let unrecorded = onBoth.map { entry in entry.unrecorded.filter { !$0.isKeptBackDefault(of: entry.object($0.side)) } }.filter { !$0.isEmpty }
+        if !unrecorded.isEmpty {
+            var line = L("Tables and views with facts that were not recorded: \(unrecorded.count). Those facts are left out and not counted as differences.")
+            let facts = Set(unrecorded.joined().compactMap(\.fact)).sorted().map(fact)
             if !facts.isEmpty { line += " " + L("Not recorded: \(facts.joined(separator: "; ")).") }
             lines.append(line)
         }
+        return lines + withoutTableComments(comparison, source, target)
+    }
+
+    /// A recorded schema has some of the comments while only a part of it was
+    /// read again since the app began to record them.
+    private static func withoutTableComments(_ comparison: SchemaComparison, _ source: String, _ target: String) -> [String] {
+        let without = SchemaComparison.Side.allCases.filter(comparison.sidesWithoutTableComments.contains)
+        func names(_ sides: [SchemaComparison.Side]) -> String {
+            sides.map { "“\($0 == .source ? source : target)”" }.joined(separator: ", ")
+        }
+        let partly = without.filter { side in comparison.entries.contains { $0.object(side)?.rules?.comment != nil } }
+        let wholly = without.filter { !partly.contains($0) }
+        var lines: [String] = []
+        if !wholly.isEmpty { lines.append(L("Comments of tables and views were not recorded in \(names(wholly)), so they are not compared.")) }
+        if !partly.isEmpty { lines.append(L("Comments of some tables and views were not recorded in \(names(partly)), so those are not compared.")) }
         return lines
     }
 
@@ -110,6 +136,7 @@ extension SchemaCompareText {
             case .failed?, .noAnswer?, nil: return L("\(side): not recorded. The table or view was listed, but not described.")
             }
         }
+        if let text = keptBack(gap, of: object, in: side) { return text }
         let what = [gap.part, gap.fact.map(fact)].compactMap { $0 }.joined(separator: ": ")
         return L("\(side): “\(what)” was not recorded.")
     }

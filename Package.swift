@@ -54,6 +54,8 @@ let package = Package(
         .library(name: "BerryGraph", targets: ["BerryGraph"]),
         .library(name: "BerryDiagram", targets: ["BerryDiagram"]),
         .library(name: "BerryLicense", targets: ["BerryLicense"]),
+        // Stand-ins for a connection, for tests.
+        .library(name: "BerryDriverTestKit", targets: ["BerryDriverTestKit"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),

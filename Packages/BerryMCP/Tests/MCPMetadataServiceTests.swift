@@ -89,7 +89,7 @@ struct SchemaSeed {
     func write(to store: BerryStore, profileID: UUID, at: Date, checkedAt: Date?) throws {
         let listing = try store.applySchemaListing(profileID: profileID, objects: objects, relations: relations, now: at)
         _ = try store.applySchemaDetails(profileID: profileID, details: definitions, now: at, changeID: listing.changeID)
-        try store.replaceSchemaStats(profileID: profileID, rows: stats.map {
+        try store.replaceSchemaStats(profileID: profileID, place: nil, rows: stats.map {
             SchemaStatsRecord(
                 profileID: profileID, database: $0.database, name: $0.name, rows: $0.rows, sizeBytes: $0.sizeBytes,
                 indexStats: $0.indexStats, updatedAt: at
@@ -1047,9 +1047,14 @@ struct MCPMetadataServiceTests {
         }
     }
 
-    @Test func statisticsSummaryIsCappedAtFiveHundredTablesAndUnusedIndexes() throws {
+    @Test func statisticsSummaryIsCapped() throws {
         let names = (0 ..< 620).map { String(format: "t%04d", $0) }
-        var seed = try SchemaSeed.tables(names, in: "db")
+        var seed = SchemaSeed()
+        for (index, name) in names.enumerated() {
+            try seed.table(name, in: "db", columns: [SchemaSeed.column("id")], indexes: [
+                SchemaDefinition.Index(name: String(format: "i%04d", index), unique: false, columns: ["id"]),
+            ])
+        }
         seed.stats = names.enumerated().map { index, name in
             (database: "db", name: name, rows: 1, sizeBytes: nil, indexStats: String(format: #"{"i%04d":{"idxScan":0}}"#, index))
         }
@@ -1057,11 +1062,12 @@ struct MCPMetadataServiceTests {
         let summary = try service.graphStats(in: project, connectionID: production.id, object: nil)
         guard case let .summary(found) = summary.value else { Issue.record("\(summary)"); return }
         #expect(found.tables.count == 500)
-        #expect(found.unusedIndexes.count == 500)
-        // The cap keeps the sorted prefix, and the unused indexes are those
-        // of the tables kept.
+        #expect(found.indexesWithoutScans.count == 100 && found.unusedIndexes.isEmpty)
+        #expect(found.indexNote?.contains("400 more have no scans") == true)
+        // The cap keeps the sorted prefix, and the indexes are those of the
+        // tables kept.
         #expect(found.tables.map(\.name) == Array(names.prefix(500)))
-        #expect(found.unusedIndexes.last == "i0499")
+        #expect(found.indexesWithoutScans.last?.name == "i0099")
     }
 
     // MARK: Served from the store with a cached graph
@@ -1097,7 +1103,7 @@ struct MCPMetadataServiceTests {
         guard case let .table(before) = first.value else { Issue.record("\(first)"); return }
         #expect(before.fields == ["rows": "10"])
 
-        try store.replaceSchemaStats(profileID: production.id, rows: [
+        try store.replaceSchemaStats(profileID: production.id, place: nil, rows: [
             SchemaStatsRecord(profileID: production.id, database: nil, name: "orders", rows: 25, updatedAt: Date()),
         ])
         let second = try service.graphStats(in: project, connectionID: production.id, object: "orders")

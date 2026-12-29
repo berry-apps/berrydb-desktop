@@ -403,16 +403,29 @@ public final class SessionGate: @unchecked Sendable {
     }
 
     /// `waiting` now and after each change of the queue, until the reader
-    /// stops. A slow reader gets only the latest.
+    /// stops or the session closes. A slow reader gets only the latest.
     public func waitingChanges() -> AsyncStream<Waiting?> {
         let (stream, continuation) = AsyncStream<Waiting?>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let id = UUID()
         continuation.onTermination = { [weak self] _ in self?.removeObserver(id) }
-        lock.withLock {
-            observers[id] = continuation
+        let isOver = lock.withLock {
+            if !isClosed { observers[id] = continuation }
             continuation.yield(currentWaiting)
+            return isClosed
         }
+        if isOver { continuation.finish() }
         return stream
+    }
+
+    /// Throws `DriverError.notConnected` once the session has closed.
+    package func requireOpen() throws {
+        if lock.withLock({ isClosed }) { throw DriverError.notConnected }
+    }
+
+    /// Returns once the session closes, at once when it has, and when the task
+    /// is cancelled.
+    package func untilClosed() async {
+        for await _ in waitingChanges() {}
     }
 
     private func removeObserver(_ id: UUID) {

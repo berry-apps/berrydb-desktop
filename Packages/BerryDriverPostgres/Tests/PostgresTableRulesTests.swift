@@ -19,6 +19,11 @@ struct PostgresTableOptionsTests {
         #expect(options("v").isEmpty)
     }
 
+    @Test func aReleaseIsOneNumberSincePostgres10() {
+        #expect(PostgresIntrospector.release(160_016) == "16" && PostgresIntrospector.release(100_000) == "10")
+        #expect(PostgresIntrospector.release(90_624) == "9.6" && PostgresIntrospector.release(0) == nil)
+    }
+
     @Test func aDefaultCollationNamesItsProvider() {
         func collation(_ provider: String?, _ collate: String, _ ctype: String, _ locale: String? = nil) -> String? {
             PostgresIntrospector.collation(provider: provider, collate: collate, ctype: ctype, locale: locale, rules: nil)
@@ -83,6 +88,9 @@ struct PostgresTableRulesTests {
             #expect(Set(all.keys) == Set(["t", "v", "m", "p"].map(ref)))
             #expect(all[ref("v")]?.viewText?.contains("SELECT") == true && all[ref("m")]?.viewText?.contains("SELECT") == true)
 
+            let number = try #require(try await connection.queryAll("SELECT current_setting('server_version_num')::bigint").first?.integer(0))
+            #expect(all[ref("v")]?.viewRelease != nil && all[ref("v")]?.viewRelease == PostgresIntrospector.release(number))
+            #expect(all[ref("t")]?.viewRelease == nil)
             #expect(all[ref("v")]?.options == nil && all[ref("t")]?.options == nil && all[ref("p")]?.options == ["ROW LEVEL SECURITY"])
             let checked = try await introspector.tableRules([ref("checked")])
             #expect(checked[ref("checked")]?.options == ["check_option=cascaded", "security_barrier=true"])

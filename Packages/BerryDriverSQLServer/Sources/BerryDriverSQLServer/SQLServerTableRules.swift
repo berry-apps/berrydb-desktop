@@ -30,7 +30,18 @@ extension SQLServerIntrospector: TableRulesReading {
                 return ("\(object).\(property.levels[5])", property.value)
             }, uniquingKeysWith: { first, _ in first }
         )
-        for object in found.objects { rules[object.id]?.systemNames = [] }
+        // Four levels are the schema and the object, without a part of it
+        // (https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-addextendedproperty-transact-sql).
+        let ownComments = Dictionary(
+            found.properties.compactMap { property -> (Int64, String)? in
+                guard property.name == "MS_Description", let object = property.object, property.levels.count == 4 else { return nil }
+                return (object, property.value)
+            }, uniquingKeysWith: { first, _ in first }
+        )
+        for object in found.objects {
+            rules[object.id]?.systemNames = []
+            rules[object.id]?.comment = ownComments[object.id] ?? ""
+        }
         for index in found.indexes where index.isSystemNamed { rules[index.object]?.systemNames?.insert(index.name) }
         for key in found.foreignKeys where key.isSystemNamed { rules[key.object]?.systemNames?.insert(key.name) }
         for check in found.checks + found.unreadableChecks where check.isSystemNamed {

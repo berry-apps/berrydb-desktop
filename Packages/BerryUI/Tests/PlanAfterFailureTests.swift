@@ -1,10 +1,12 @@
 import BerryDriverKit
 import BerryDriverPostgres
 import BerryDriverTestKit
+import BerryStore
 import Foundation
 import Testing
 
 @testable import BerryCore
+@testable import BerryGraph
 @testable import BerryUI
 
 /// What is left of a plan after a run that stopped where each statement
@@ -343,6 +345,93 @@ struct PlanAfterFailureTests {
         #expect(edits.tables.map(\.name) == ["u"])
         let key = try #require(edits.drafts.first { $0.original.name == "u" }?.design.foreignKeys.first)
         #expect(key.referencedTable == "a" && key.referencedColumn == "id")
+        vm.disconnect()
+    }
+
+    // MARK: Names and descriptions
+
+    /// The first table got its new name, the second one did not.
+    @Test func namesGoAlongOnlyWithTheRenamesThatRan() async throws {
+        let server = Server(
+            [[Server.table("a", ["x"]), Server.table("b", ["y"])], [Server.table("b", ["y"]), Server.table("c", ["x"])]],
+            failure: .init(statement: 2)
+        )
+        let vm = try await server.savedWorkspace()
+        let store = try #require(vm.store), profileID = try #require(vm.activeProfileID)
+        let names = SchemaAnnotations(store: store, profileID: profileID, catalog: nil, engine: .mysql)
+        let texts = ["a", "b"].map { table in
+            SchemaAnnotations.Edit(
+                place: SchemaAnnotation.Place(object: SchemaObjectKey(database: "shop", name: table, kind: "table")), field: .displayName,
+                value: "Text of \(table)", former: nil
+            )
+        }
+        #expect(try names.confirm(texts, by: nil, seen: [:], at: ObjectSamples.day).isEmpty)
+
+        let edits = try await plan(for: ["a", "b"], in: vm)
+        edits.change { edited, _ in
+            edited.tables[0].name = "c"
+            edited.tables[1].name = "d"
+        }
+        let review = try await run(edits, in: vm)
+        #expect(review.isPartlyApplied)
+        let places = Dictionary(try names.all().map { ($0.value, $0.place.object.name) }, uniquingKeysWith: { first, _ in first })
+        #expect(places == ["Text of a": "c", "Text of b": "b"])
+        vm.disconnect()
+    }
+
+    private func names(of table: String, in vm: WorkspaceViewModel) async throws -> AnnotationEditor {
+        let object = try #require(vm.objects.first { $0.name == table })
+        vm.showObject(object, at: .overview)
+        guard case .object(let page)? = vm.activeTab, let names = page.names else { throw DriverError.notConnected }
+        await page.waitUntilRead()
+        await names.load()
+        return names
+    }
+
+    /// The page of the removed table closes, so nothing can be typed on it
+    /// while the statements run. That of the other one goes on under its name.
+    @Test(arguments: [false, true])
+    func nothingIsTypedOnAPageThatCloses(isRefused: Bool) async throws {
+        let other = Server.table("b", ["y"])
+        let server = Server(
+            [[Server.table("a", ["x"]), other], [other], [Server.table("a", ["y"])]], failure: isRefused ? Server.Failure(statement: 1) : nil
+        )
+        let vm = try await server.savedWorkspace()
+        let closing = try await names(of: "a", in: vm), going = try await names(of: "b", in: vm)
+        let edits = try await plan(for: ["a", "b"], in: vm)
+        edits.change { edited, original in
+            edited = edited.removing(table: edited.tables[0].id, of: original)
+            edited.tables[1].name = "a"
+        }
+        confirm(edits)
+        let review = try #require(vm.review(edits.alteration, isPlanned: true) {})
+        await server.holdStatements()
+        let commit = review.commit()
+        let deadline = ContinuousClock.now + hangLimit
+        while await server.sent.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(await server.sent.count == 1)
+
+        let title = AnnotationEditor.Spot(column: nil, field: .displayName)
+        closing.edit(title)
+        closing.toggleNaming()
+        #expect(closing.isHeld && closing.draft == nil && !closing.isNaming)
+        going.edit(title)
+        going.draft?.text = "Bills"
+        #expect(!going.isHeld && going.hasUnsavedText)
+        await server.release()
+        await commit?.value
+
+        #expect((review.error != nil) == isRefused)
+        #expect(!closing.isHeld)
+        let pages = vm.tabs.compactMap { tab -> ObjectTabState? in
+            if case .object(let page) = tab { page } else { nil }
+        }
+        #expect(pages.map(\.object.name) == (isRefused ? ["a", "b"] : ["a"]))
+        #expect(pages.last?.names?.draft?.text == "Bills")
+        if isRefused {
+            closing.edit(title)
+            #expect(closing.draft?.spot == title)
+        }
         vm.disconnect()
     }
 

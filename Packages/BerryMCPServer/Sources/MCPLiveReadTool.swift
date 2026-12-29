@@ -60,7 +60,7 @@ struct MCPLiveReadTool: Sendable {
             let result = try await service.run(MCPLiveReadRequest(
                 profileID: connectionID, dialect: dialect, sql: sql, parameters: parameters, rowLimit: rowLimit
             ))
-            let response = try MCPToolRouter.respond(result)
+            let response = try MCPToolRouter.respond(result, as: .executeReadQuery)
             var audit = detail
             if MCPToolReply.isTooLargeRefusal(response) {
                 audit.error = "result_too_large"

@@ -20,18 +20,7 @@ struct BackupMomentTests {
     private func with(
         wal: Bool = true, _ body: (_ user: Session, _ other: Session, _ folder: URL) async throws -> Void
     ) async throws {
-        DriverRegistry.register(SQLiteDriver.self)
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-moment-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let path = folder.appendingPathComponent("shop.sqlite").path
-        FileManager.default.createFile(atPath: path, contents: nil)
-        let manager = ConnectionManager()
-        let user = try await manager.open(.sqlite(path: path)), other = try await manager.open(.sqlite(path: path))
-        if wal { _ = try await BackupRoundTrip.rows("PRAGMA journal_mode = WAL", on: user) }
-        for sql in Self.shop { _ = try await BackupRoundTrip.rows(sql, on: user) }
-        try await body(user, other, folder)
-        await manager.closeAll()
+        try await onOneFile(wal: wal, setup: Self.shop, body)
     }
 
     private func texts(_ file: URL) throws -> String { try String(contentsOf: file, encoding: .utf8) }

@@ -71,7 +71,7 @@ enum SchemaPointText {
     static func unreadable(_ failure: SchemaFile.Failure) -> String {
         switch failure {
         case let .schemasNotCovered(schemas): L("The named point does not cover these schemas: \(schemas.joined(separator: ", ")).")
-        case .newerVersion: L("A newer version of BerryDB saved this named point. Update BerryDB to compare with it.")
+        case .newerVersion, .unknownEngine: L("A newer version of BerryDB saved this named point. Update BerryDB to compare with it.")
         case .tooLarge, .notSchemaFile, .damaged: L("The stored copy of this named point cannot be read.")
         }
     }

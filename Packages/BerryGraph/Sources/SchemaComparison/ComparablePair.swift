@@ -12,6 +12,45 @@ struct ComparablePair: Sendable, Equatable {
 
     // MARK: - Columns and their types
 
+    /// What becomes of the defaults that are kept back, by the names the
+    /// columns are compared under.
+    struct KeptBackDefaults {
+        /// Of a column on both sides, where it is not known whether they
+        /// differ.
+        var open: Set<String> = []
+        /// Those of them that a side keeps back, by its own names.
+        var gaps: [SchemaComparison.Side: [String]] = [:]
+        /// Compared by what is given of them.
+        var partly: Set<String> = []
+        /// Of a column on one side only.
+        var single: Set<String> = []
+    }
+
+    func keptBackDefaults(_ one: SchemaSnapshot.Object?, _ other: SchemaSnapshot.Object?) -> KeptBackDefaults {
+        let old = one.map(source.definedColumns) ?? [:]
+        let new = other.map(target.definedColumns) ?? [:]
+        let unread = (one.map(source.unreadDefaults) ?? []).union(other.map(target.unreadDefaults) ?? [])
+        var found = KeptBackDefaults()
+        for name in Set(old.keys).union(new.keys).sorted() {
+            let (first, second) = (old[name], new[name])
+            guard first?.isDefaultKeptBack == true || second?.isDefaultKeptBack == true else { continue }
+            guard let first, let second else {
+                found.single.insert(name)
+                continue
+            }
+            // Whatever the one is, the other column has none, so they differ.
+            if first.hasNoDefault || second.hasNoDefault, !unread.contains(name) { continue }
+            guard !TableRules.areComparable(first.defaultValue, second.defaultValue) else {
+                found.partly.insert(name)
+                continue
+            }
+            found.open.insert(name)
+            if first.isDefaultKeptBack { found.gaps[.source, default: []].append(first.name) }
+            if second.isDefaultKeptBack { found.gaps[.target, default: []].append(second.name) }
+        }
+        return found
+    }
+
     func definitions(
         _ one: SchemaSnapshot.Object?, _ other: SchemaSnapshot.Object?, without covered: ComparableSpelling.Covered
     ) -> (source: SchemaDefinition?, target: SchemaDefinition?, shared: Shared) {
@@ -46,12 +85,28 @@ struct ComparablePair: Sendable, Equatable {
 
     // MARK: - Rules
 
+    /// Whether the comments of the two themselves are compared. A side that an
+    /// earlier version of the app read has none, which is no difference. For
+    /// an object on one side only the other side as a whole decides:
+    /// otherwise a new table that was accepted beside such a side would be
+    /// another one as soon as its comment is read.
+    func comparesComments(_ one: SchemaSnapshot.Object?, _ other: SchemaSnapshot.Object?) -> Bool {
+        !source.ignored.contains(.comments) && source.tellsComment(of: one) && target.tellsComment(of: other)
+    }
+
     func rules(
         _ one: SchemaSnapshot.Object?, _ other: SchemaSnapshot.Object?
     ) -> (source: TableRules?, target: TableRules?, shared: Shared) {
         let (old, new) = (one.flatMap(source.rules), other.flatMap(target.rules))
         var first = old ?? TableRules()
         var second = new ?? TableRules()
+        // Who wrote a query is no part of it. A baseline knows what was
+        // accepted by a mark of these rules.
+        (first.viewRelease, second.viewRelease) = (nil, nil)
+        if !comparesComments(one, other) {
+            first.leaveOutComment()
+            second.leaveOutComment()
+        }
         var speller = Speller(pair: self, one, other)
         speller.spellColumns(&first.columns, &second.columns)
         speller.spell(&first.constraints, &second.constraints)

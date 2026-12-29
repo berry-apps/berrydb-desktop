@@ -58,8 +58,10 @@ public struct DetachedTabWindow: View {
                 .modifier(SSHConnectionAlerts(viewModel: viewModel, place: target.tabID))
                 .modifier(ActionErrorAlert(viewModel: viewModel, place: target.tabID))
                 .modifier(SchemaScopeSheet(viewModel: viewModel, place: target.tabID))
+                .modifier(AnnotationSheets(viewModel: viewModel, place: target.tabID))
                 .environment(viewModel)
                 .connectionWaitBanner(viewModel.session)
+                .saveWaitBanner(viewModel)
                 .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel, place: target.tabID) }
                 .safeAreaInset(edge: .top, spacing: 0) { ChangedProtectionNotice(viewModel: viewModel, place: target.tabID) }
                 .safeAreaInset(edge: .top, spacing: 0) { ConnectionStrip(name: viewModel.connectionTitle) }
@@ -141,7 +143,7 @@ public struct DetachedTabWindow: View {
             )
         case .screen(let id):
             if let screen = WorkspaceScreens.screen(id), let license = viewModel.license {
-                screen.content(viewModel, license) { viewModel.closeDetachedTab(tab.id) }
+                screen.view(in: viewModel, license)
             }
         case .collection(let state):
             CollectionTabView(

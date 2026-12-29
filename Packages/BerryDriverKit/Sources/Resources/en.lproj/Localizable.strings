@@ -114,3 +114,11 @@
 "The SSH tunnel protects what is sent only as far as the SSH server. From there to the database, others may read it, including the password." = "The SSH tunnel protects what is sent only as far as the SSH server. From there to the database, others may read it, including the password.";
 "The address leads to this Mac. BerryDB cannot see whether it goes on from here, for example through a tunnel of another program." = "The address leads to this Mac. BerryDB cannot see whether it goes on from here, for example through a tunnel of another program.";
 "Others on the network can read what is sent and may get the password." = "Others on the network can read what is sent and may get the password.";
+"the engine and the character set of a table" = "the engine and the character set of a table";
+"AUTO_INCREMENT of a column" = "AUTO_INCREMENT of a column";
+"ON UPDATE of a column" = "ON UPDATE of a column";
+"KEY_BLOCK_SIZE of an index" = "KEY_BLOCK_SIZE of an index";
+"DATA DIRECTORY of a table" = "DATA DIRECTORY of a table";
+"the definer of a view" = "the definer of a view";
+"In the sql_mode %@ of this session the server leaves parts out of definitions, such as %@." = "In the sql_mode %1$@ of this session the server leaves parts out of definitions, such as %2$@.";
+"Take %@ out of the sql_mode of the session and try again." = "Take %@ out of the sql_mode of the session and try again.";

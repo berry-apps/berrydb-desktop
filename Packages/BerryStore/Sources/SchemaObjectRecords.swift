@@ -491,14 +491,17 @@ public struct SchemaStatsRecord: Codable, FetchableRecord, PersistableRecord, Se
     public var sizeBytes: Int64?
     public var seqScan: Int64?
     public var idxScan: Int64?
-    /// JSON object of per-index counters, `{"index_name": {"idxScan": n}}`.
+    /// JSON object of `SchemaIndexCounters` by index name.
     public var indexStats: String?
     public var updatedAt: Date
+    /// Since when the server has counted, in whole seconds. Nil when it does
+    /// not say.
+    public var countsSince: Date?
 
     public init(
         profileID: UUID, database: String?, name: String,
         rows: Int64? = nil, sizeBytes: Int64? = nil, seqScan: Int64? = nil, idxScan: Int64? = nil,
-        indexStats: String? = nil, updatedAt: Date
+        indexStats: String? = nil, updatedAt: Date, countsSince: Date? = nil
     ) {
         self.profileID = profileID
         self.storedDatabase = SchemaNamespace.stored(database)
@@ -509,10 +512,44 @@ public struct SchemaStatsRecord: Codable, FetchableRecord, PersistableRecord, Se
         self.idxScan = idxScan
         self.indexStats = indexStats
         self.updatedAt = updatedAt
+        self.countsSince = countsSince
     }
 
     private enum CodingKeys: String, CodingKey {
         case profileID, storedDatabase = "database", name, rows, sizeBytes, seqScan, idxScan, indexStats, updatedAt
+        case countsSince
+    }
+}
+
+/// The counters of one index in `SchemaStatsRecord.indexStats`.
+public struct SchemaIndexCounters: Codable, Sendable, Equatable {
+    public let idxScan: Int64
+    /// Since when the server has counted, in seconds since 1970. Nil when it
+    /// does not say.
+    public let countsSince: Int64?
+    /// What the server knows the index by. An index that is made again under
+    /// the same name has another one.
+    public let oid: Int64?
+    /// False while the server counts no scans, so that `idxScan` is an old
+    /// number. Nil otherwise.
+    public let isCounted: Bool?
+    /// True when somebody reset the counters at `countsSince`. Nil when they
+    /// began then for another reason, such as the first start of the server
+    /// or a crash.
+    public let wasReset: Bool?
+    /// True when the server was a standby. Nil otherwise.
+    public let isOnStandby: Bool?
+
+    public init(
+        idxScan: Int64, countsSince: Int64? = nil, oid: Int64? = nil, isCounted: Bool? = nil, wasReset: Bool? = nil,
+        isOnStandby: Bool? = nil
+    ) {
+        self.idxScan = idxScan
+        self.countsSince = countsSince
+        self.oid = oid
+        self.isCounted = isCounted
+        self.wasReset = wasReset
+        self.isOnStandby = isOnStandby
     }
 }
 

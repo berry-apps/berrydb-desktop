@@ -1471,6 +1471,8 @@ public final class BerryStore: Sendable {
             try db.execute(sql: "INSERT OR IGNORE INTO store_maintenance (task) VALUES ('erase-masked-passwords')")
         }
         migrator.registerMigration("v248-schema-points", migrate: createSchemaPoints)
+        migrator.registerMigration("v249-schema-annotations", migrate: createSchemaAnnotations)
+        migrator.registerMigration("v250-schema-stats-days", migrate: createSchemaStatsDays)
         return migrator
     }
 

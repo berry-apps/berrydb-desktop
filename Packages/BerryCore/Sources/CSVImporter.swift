@@ -423,7 +423,8 @@ public enum CSVImporter {
             )
         }
 
-        let options = TransactionScope.Options(recordHistory: false, authorization: authorization, work: .csvImport)
+        var options = TransactionScope.Options(recordHistory: false, authorization: authorization, work: .csvImport)
+        options.writes = true
         // Nil when the server did not say.
         var undoesRows: Bool? = session.supportsTransactions
         var inserted = 0

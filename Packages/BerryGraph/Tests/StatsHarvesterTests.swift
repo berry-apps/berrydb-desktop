@@ -162,15 +162,15 @@ struct StatsHarvesterConnectionTests {
     let profile = UUID()
     let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    @Test func postgresRunsBothViewsScopedAndMapsTheRows() async {
+    @Test func postgresRunsBothViewsScopedAndMapsTheRows() async throws {
         let connection = postgresStatistics()
         let records = await StatsHarvester.harvest(
             profileID: profile, connection: connection, driver: .postgres, scope: .schemas(["shop", "archive"]), now: now
-        )
+        ).rows
         let statements = connection.statements
-        #expect(statements.count == 2)
-        #expect(statements.allSatisfy { $0.contains("schemaname IN ('shop', 'archive')") })
-        #expect(statements.first?.contains("pg_total_relation_size(relid) AS size_bytes") == true)
+        try #require(statements.count == 3)
+        #expect(statements.dropFirst().allSatisfy { $0.contains("schemaname IN ('shop', 'archive')") })
+        #expect(statements[1].contains("THEN pg_total_relation_size(relid) END AS size_bytes"))
         #expect(records.count == 2)
         let shop = records.first { $0.database == "shop" }
         let archive = records.first { $0.database == "archive" }
@@ -186,7 +186,7 @@ struct StatsHarvesterConnectionTests {
         )])
         let records = await StatsHarvester.harvest(
             profileID: profile, connection: connection, driver: .mysql, scope: .schemas(["shop"]), now: now
-        )
+        ).rows
         let statements = connection.statements
         #expect(statements.count == 1)
         #expect(statements.first?.contains("TABLE_SCHEMA IN ('shop')") == true)
@@ -223,7 +223,7 @@ struct StatsHarvesterConnectionTests {
         let unknown = RecordedConnection(matching: .contains, replies: [.fails("SELECT DATABASE()"), tables])
         let records = await StatsHarvester.harvest(
             profileID: profile, connection: unknown, driver: .mysql, scope: .allUserSchemas, now: now
-        )
+        ).rows
         #expect(records.isEmpty)
         #expect(unknown.statements.count == 1)
     }
@@ -232,7 +232,7 @@ struct StatsHarvesterConnectionTests {
         let connection = RecordedConnection(matching: .contains)
         let records = await StatsHarvester.harvest(
             profileID: profile, connection: connection, driver: .sqlite, scope: .allUserSchemas, now: now
-        )
+        ).rows
         #expect(records.isEmpty)
         #expect(connection.statements.isEmpty)
     }
@@ -245,7 +245,7 @@ struct StatsHarvesterConnectionTests {
         )
         let records = await StatsHarvester.harvest(
             profileID: profile, connection: noIndexes, driver: .postgres, scope: .allUserSchemas, now: now
-        )
+        ).rows
         #expect(records.count == 2 && records.allSatisfy { $0.indexStats == nil && $0.rows != nil })
     }
 
@@ -257,8 +257,134 @@ struct StatsHarvesterConnectionTests {
         )
         #expect(await StatsHarvester.harvest(
             profileID: profile, connection: noTables, driver: .postgres, scope: .allUserSchemas, now: now
-        ).isEmpty)
-        #expect(noTables.statements.count == 1)
+        ).rows.isEmpty)
+        #expect(noTables.statements.count == 2)
+        #expect(!noTables.statements.contains { $0.contains("pg_stat_user_indexes") })
+    }
+
+    private func start(
+        server: Int64, database: Int64, counting: String = "on", version: String, isStandby: Bool = false
+    ) -> RecordedConnection.Reply {
+        .rows(
+            "FROM pg_stat_database",
+            columns: ["counts_since", "server_counts_since", "read_at", "counting", "version", "was_reset", "standby"],
+            rows: [[
+                .int(max(server, database)), .int(server), .int(1_790_000_000), .text(counting), .text(version),
+                database >= server ? .text("yes") : .null, isStandby ? .text("yes") : .null,
+            ]]
+        )
+    }
+
+    private func harvest(
+        _ replies: [RecordedConnection.Reply]
+    ) async -> (records: [SchemaStatsRecord], countedAt: Date?, statements: [String]) {
+        let connection = RecordedConnection(matching: .contains, replies: replies)
+        let (records, countedAt) = await StatsHarvester.harvest(
+            profileID: profile, connection: connection, driver: .postgres, scope: .allUserSchemas, now: now
+        )
+        return (records, countedAt, connection.statements)
+    }
+
+    /// Before version 19 the server has one time for all of its counters.
+    @Test(arguments: ["150019", "160015", "180004"])
+    func serverBefore19HasNoTimePerTable(version: String) async {
+        let (records, countedAt, statements) = await harvest([
+            start(server: 1_600_000_000, database: 1_700_000_000, version: version), postgresTables, postgresIndexes,
+        ])
+        #expect(countedAt == Date(timeIntervalSince1970: 1_790_000_000))
+        #expect(!statements.dropFirst().contains { $0.contains("stats_reset") })
+        #expect(records.count == 2)
+        #expect(records.allSatisfy { $0.countsSince == Date(timeIntervalSince1970: 1_700_000_000) })
+        #expect(records.first?.indexStats == #"{"orders_pkey":{"countsSince":1700000000,"idxScan":40,"wasReset":true}}"#)
+    }
+
+    /// There the database gets a new time when its counters are made anew.
+    @Test func before15NoResetIsClaimed() async {
+        let (records, _, _) = await harvest([
+            start(server: 1_600_000_000, database: 1_700_000_000, version: "140019"), postgresTables, postgresIndexes,
+        ])
+        #expect(records.first?.indexStats == #"{"orders_pkey":{"countsSince":1700000000,"idxScan":40}}"#)
+    }
+
+    /// The time of the server is later than the reset, as after a crash.
+    @Test func countersThatBeganWithoutAResetSaySo() async {
+        let (records, _, statements) = await harvest([
+            start(server: 1_700_000_000, database: 1_600_000_000, version: "160015", isStandby: true), postgresTables, postgresIndexes,
+        ])
+        #expect(records.first?.indexStats == #"{"orders_pkey":{"countsSince":1700000000,"idxScan":40,"isOnStandby":true}}"#)
+        #expect(statements.first?.contains("pg_is_in_recovery()") == true)
+    }
+
+    /// The time of the database is not taken for a table without one: it also
+    /// moves when another table is reset. The time of the server is, and also
+    /// for a table with an earlier one.
+    @Test func eachTableAndIndexHasItsOwnTimeSince19() async throws {
+        let (records, _, statements) = await harvest([
+            start(server: 1_600_000_000, database: 1_700_000_000, version: "190000"),
+            .rows("pg_stat_user_tables", columns: postgresTableColumns + ["counts_since"], rows: [
+                [.text("shop"), .text("orders"), .int(100), .int(7), .int(40), .int(16_384), .int(1_650_000_000)],
+                [.text("shop"), .text("lines"), .int(5), .int(1), .int(0), .int(8_192), .null],
+            ]),
+            .rows("pg_stat_user_indexes", columns: ["schemaname", "relname", "indexrelname", "idx_scan", "index_oid", "counts_since"], rows: [
+                [.text("shop"), .text("orders"), .text("orders_pkey"), .int(40), .int(16_412), .int(1_500_000_000)],
+                [.text("shop"), .text("lines"), .text("lines_pkey"), .int(0), .int(16_413), .int(1_650_000_000)],
+            ]),
+        ])
+        #expect(statements.dropFirst().allSatisfy { $0.contains("stats_reset") })
+        let orders = try #require(records.first { $0.name == "orders" }), lines = try #require(records.first { $0.name == "lines" })
+        #expect(orders.countsSince == Date(timeIntervalSince1970: 1_650_000_000))
+        #expect(lines.countsSince == Date(timeIntervalSince1970: 1_600_000_000))
+        #expect(orders.indexStats == #"{"orders_pkey":{"countsSince":1600000000,"idxScan":40,"oid":16412}}"#)
+        #expect(lines.indexStats == #"{"lines_pkey":{"countsSince":1650000000,"idxScan":0,"oid":16413,"wasReset":true}}"#)
+    }
+
+    /// The numbers of before `track_counts` was turned off are still there.
+    @Test func aServerThatDoesNotCountHasNoTime() async {
+        let (records, countedAt, _) = await harvest([
+            start(server: 1_600_000_000, database: 1_700_000_000, counting: "off", version: "160015"), postgresTables, postgresIndexes,
+        ])
+        #expect(records.map(\.seqScan) == [7, 1] && records.allSatisfy { $0.countsSince == nil })
+        #expect(records.first?.indexStats == #"{"orders_pkey":{"idxScan":40,"isCounted":false}}"#)
+        #expect(countedAt == Date(timeIntervalSince1970: 1_790_000_000))
+    }
+
+    @Test func resetTimeIsReadOnce() async {
+        let (_, _, statements) = await harvest([
+            start(server: 1_600_000_000, database: 1_600_000_000, version: "160015"), postgresTables, postgresIndexes,
+        ])
+        #expect(statements.count == 3)
+        #expect(statements.filter { $0.contains("FROM pg_stat_database") }.count == 1)
+    }
+
+    @Test func statisticsAreKeptWhenTheResetTimeIsRefused() async {
+        let (records, countedAt, _) = await harvest([.fails("FROM pg_stat_database"), postgresTables, postgresIndexes])
+        #expect(countedAt == nil)
+        #expect(records.map(\.rows) == [100, 5])
+        #expect(records.allSatisfy { $0.countsSince == nil && $0.indexStats != nil })
+    }
+
+    @Test func mysqlHasNoCounters() async {
+        let connection = RecordedConnection(matching: .contains, replies: [.rows(
+            "information_schema.TABLES", columns: ["table_schema", "table_name", "n_rows", "size_bytes"],
+            rows: [[.text("shop"), .text("orders"), .int(12), .null]]
+        )])
+        let records = await StatsHarvester.harvest(
+            profileID: profile, connection: connection, driver: .mysql, scope: .schemas(["shop"]), now: now
+        ).rows
+        #expect(connection.statements.count == 1)
+        #expect(records.map(\.rows) == [12])
+        #expect(records.allSatisfy {
+            $0.sizeBytes == nil && $0.seqScan == nil && $0.idxScan == nil && $0.indexStats == nil && $0.countsSince == nil
+        })
+    }
+
+    @Test func sqlServerRecordsNothing() async {
+        let connection = RecordedConnection(matching: .contains)
+        let records = await StatsHarvester.harvest(
+            profileID: profile, connection: connection, driver: .sqlserver, scope: .allUserSchemas, now: now
+        ).rows
+        #expect(records.isEmpty && connection.statements.isEmpty)
+        #expect(!StatsHarvester.reads(.sqlserver) && StatsHarvester.reads(.postgres) && StatsHarvester.reads(.mysql))
     }
 }
 
@@ -297,14 +423,14 @@ struct StatsHarvesterOnPostgresTests {
 
         let records = await StatsHarvester.harvest(
             profileID: UUID(), connection: connection, driver: .postgres, scope: .schemas(["bd_statistics"]), now: Date()
-        )
+        ).rows
 
         let found = Dictionary(uniqueKeysWithValues: records.map { ($0.name, $0.rows) })
         let expected: [String: Int64?] = [
             "empty": 0, "analyzed": 3, "emptied": 0, "uncounted": nil, "parted": nil, "part": 2,
         ]
         #expect(found == expected)
-        #expect(records.allSatisfy { $0.sizeBytes != nil && $0.seqScan != nil })
+        #expect(records.allSatisfy { ($0.sizeBytes == nil) == ($0.name == "parted") && $0.seqScan != nil })
         try await rows("DROP SCHEMA IF EXISTS bd_statistics CASCADE", on: connection)
     }
 }
@@ -329,7 +455,7 @@ struct StatsHarvesterCoordinatorTests {
     ) -> Task<Void, Never> {
         let profile = profile
         return Task {
-            await coordinator.requestStatistics(for: profile, connection: connection, driver: .postgres, scope: scope)
+            await coordinator.requestStatistics(for: profile, place: nil, connection: connection, driver: .postgres, scope: scope)
             finished?.log.append(finished?.marker ?? profile)
         }
     }
@@ -338,7 +464,7 @@ struct StatsHarvesterCoordinatorTests {
         let clock = ManualClock()
         let (store, coordinator) = try make(clock: clock)
         let other = UUID()
-        try store.replaceSchemaStats(profileID: other, rows: [
+        try store.replaceSchemaStats(profileID: other, place: nil, rows: [
             SchemaStatsRecord(profileID: other, database: "shop", name: "orders", rows: 1, updatedAt: clock.now),
         ])
         let connection = postgresStatistics()
@@ -349,6 +475,35 @@ struct StatsHarvesterCoordinatorTests {
         #expect(rows.first { $0.database == "shop" }?.rows == 100)
         #expect(rows.allSatisfy { $0.updatedAt == clock.now })
         #expect(try store.schemaStats(profileID: other).map(\.rows) == [1])
+    }
+
+    /// The connection is saved as another one while the refresh runs, so its
+    /// own place cannot come from the store.
+    @Test func aRefreshKeepsItsDayForThePlaceThatWasOpened() async throws {
+        let clock = ManualClock()
+        let (store, coordinator) = try make(clock: clock)
+        var saved = ConnectionProfile(id: profile, driverID: "postgres", name: "Shop", host: "db.example.com", port: 5432, database: "shop")
+        let opened = saved.placeFingerprint(database: saved.database)
+        saved.host = "other.example.com"
+        try store.save(saved)
+        try store.updateSchemaGraphState(profileID: profile) { $0.objectCount = 2 }
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .rows(
+                "FROM pg_stat_database", columns: ["counts_since", "server_counts_since", "read_at", "counting", "version"],
+                rows: [[
+                    .int(1_700_000_000), .int(1_700_000_000), .int(Int64(clock.now.timeIntervalSince1970)), .text("on"), .text("160015"),
+                ]]
+            ),
+            postgresTables, postgresIndexes,
+        ])
+        await coordinator.requestStatistics(for: profile, place: opened, connection: connection, driver: .postgres, scope: .allUserSchemas)
+        #expect(try store.schemaStatsDays(profileID: profile, database: "shop", name: "orders").isEmpty)
+
+        saved.host = "db.example.com"
+        try store.save(saved)
+        #expect(try store.schemaStatsDays(profileID: profile, database: "shop", name: "orders").map(\.rows) == [100])
+        let watches = try store.schemaIndexWatches(profileID: profile)
+        #expect(watches.map(\.scans) == [0, 40] && watches.allSatisfy { $0.watchedSince == clock.now })
     }
 
     @Test func aRefreshReplacesTheRowsOfAnEarlierOne() async throws {
@@ -372,7 +527,7 @@ struct StatsHarvesterCoordinatorTests {
         let denied = RecordedConnection(matching: .contains, replies: [.fails("pg_stat_user")])
         await refresh(coordinator, denied).value
 
-        #expect(denied.statements.count == 1)
+        #expect(denied.statements.count == 2)
         #expect(try store.schemaStats(profileID: profile).count == 2)
     }
 
@@ -382,15 +537,15 @@ struct StatsHarvesterCoordinatorTests {
         let (_, coordinator) = try make()
         let profile = profile
         let wrote = await coordinator.requestStatistics(
-            for: profile, connection: postgresStatistics(),
+            for: profile, place: nil, connection: postgresStatistics(),
             driver: .postgres, scope: .allUserSchemas
         )
         let denied = await coordinator.requestStatistics(
-            for: profile, connection: RecordedConnection(matching: .contains, replies: [.fails("pg_stat_user")]),
+            for: profile, place: nil, connection: RecordedConnection(matching: .contains, replies: [.fails("pg_stat_user")]),
             driver: .postgres, scope: .allUserSchemas
         )
         let unsupported = await coordinator.requestStatistics(
-            for: profile, connection: RecordedConnection(matching: .contains), driver: .sqlite, scope: .allUserSchemas
+            for: profile, place: nil, connection: RecordedConnection(matching: .contains), driver: .sqlite, scope: .allUserSchemas
         )
         #expect(wrote)
         #expect(!denied)
@@ -399,7 +554,7 @@ struct StatsHarvesterCoordinatorTests {
 
     @Test func aCancelledCallerWritesNothing() async throws {
         let (store, coordinator) = try make()
-        try store.replaceSchemaStats(profileID: profile, rows: [
+        try store.replaceSchemaStats(profileID: profile, place: nil, rows: [
             SchemaStatsRecord(profileID: profile, database: "shop", name: "orders", rows: 1, updatedAt: Date()),
         ])
         let gate = Gate()
@@ -427,7 +582,7 @@ struct StatsHarvesterCoordinatorTests {
             hold: { sql in if sql.contains("pg_stat_user_indexes") { await gate.wait() } }
         )
         let running = refresh(coordinator, connection)
-        try await waitUntil { connection.statements.count == 2 }
+        try await waitUntil { connection.statements.count == 3 }
         running.cancel()
         await running.value
         await gate.open()
@@ -459,7 +614,7 @@ struct StatsHarvesterCoordinatorTests {
         await gate.open()
         for pass in running { _ = await pass.value }
         await refreshing.value
-        #expect(connection.statements.count == 2)
+        #expect(connection.statements.count == 3)
         #expect(try store.schemaStats(profileID: profile).count == 2)
     }
 
@@ -584,7 +739,7 @@ struct StatsHarvesterCoordinatorTests {
         let marker = UUID()
         let refreshing = Task {
             while !Task.isCancelled { await Task.yield() }
-            await coordinator.requestStatistics(for: profile, connection: connection, driver: .postgres, scope: .allUserSchemas)
+            await coordinator.requestStatistics(for: profile, place: nil, connection: connection, driver: .postgres, scope: .allUserSchemas)
             finished.append(marker)
         }
         refreshing.cancel()
@@ -606,19 +761,18 @@ struct StatsHarvesterCoordinatorTests {
     }
 
     /// A bounded Postgres connection reads a refresh's statistics in one
-    /// transaction: both queries run in the scope the refresh opened, which
-    /// is committed when the refresh ends.
-    @Test func aRefreshReadsInOneScopeAndCommitsIt() async throws {
+    /// transaction. The time of the last reset is read in one before it: a
+    /// server ends the transaction in which a statement failed.
+    @Test func aRefreshReadsItsStatisticsInOneScopeAndCommitsIt() async throws {
         let (_, coordinator) = try make(maxConcurrent: 1, provider: { _ in ScriptedIntrospector() })
         let connection = postgresStatistics(scopesReads: true)
 
         await refresh(coordinator, connection).value
 
         let opened = connection.openedScopes
-        #expect(opened.count == 1)
-        #expect(connection.endedScopes.map(\.commit) == [true])
-        #expect(connection.statements.count == 2)
-        #expect(connection.calls.allSatisfy { $0.scope != nil && $0.scope == opened.first })
+        try #require(opened.count == 2)
+        #expect(connection.endedScopes.map(\.commit) == [true, true])
+        #expect(connection.calls.map(\.scope) == [opened[0], opened[1], opened[1]])
     }
 
     /// A refresh ranks as `.statistics`, below every reason a pass is asked
@@ -650,7 +804,48 @@ struct StatsHarvesterCoordinatorTests {
         await lateGate.open()
         _ = await (holding.value, latePass.value)
         await refreshing.value
-        #expect(connection.statements.count == 2)
+        #expect(connection.statements.count == 3)
+    }
+}
+
+@Suite("Reset times on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
+struct StatsResetTimeTests {
+    /// The table alone is reset, so that the counters which other suites read
+    /// stay. Before version 19 that moves the time of the database.
+    @Test(arguments: TestServer.postgresFamily)
+    func aResetMovesTheTime(server: TestServer) async throws {
+        let connection = try await PostgresDriverConnection(config: ConnectionConfig(
+            driver: .postgres, name: "resets", host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        ))
+        defer { Task { await connection.close() } }
+        let reset = """
+            SELECT pg_stat_reset_single_table_counters('bd_resets.orders'::regclass),
+                   pg_stat_reset_single_table_counters('bd_resets.orders_pkey'::regclass)
+            """
+        for sql in [
+            "DROP SCHEMA IF EXISTS bd_resets CASCADE", "CREATE SCHEMA bd_resets",
+            "CREATE TABLE bd_resets.orders (id int PRIMARY KEY)", "INSERT INTO bd_resets.orders VALUES (1)",
+            // What the session has not reported yet would come after the reset.
+            "SELECT pg_stat_force_next_flush()", reset,
+        ] { try await rows(sql, on: connection) }
+        func read() async throws -> (table: Date, index: Int64) {
+            let records = await StatsHarvester.harvest(
+                profileID: UUID(), connection: connection, driver: .postgres, scope: .schemas(["bd_resets"]), now: Date()
+            ).rows
+            let record = try #require(records.first), json = try #require(record.indexStats)
+            let counters = try JSONDecoder().decode([String: SchemaIndexCounters].self, from: Data(json.utf8))
+            let index = try #require(counters["orders_pkey"])
+            #expect(index.oid != nil)
+            return (try #require(record.countsSince), try #require(index.countsSince))
+        }
+        let before = try await read()
+        // The times are compared in whole seconds.
+        try await rows("SELECT pg_sleep(1.1)", on: connection)
+        try await rows(reset, on: connection)
+        let after = try await read()
+        #expect(after.table > before.table && after.index > before.index)
+        try await rows("DROP SCHEMA IF EXISTS bd_resets CASCADE", on: connection)
     }
 }
 
@@ -686,7 +881,7 @@ struct StatsHarvesterPostgresTests {
         let coordinator = HarvestCoordinator(store: store, introspector: { _ in ScriptedIntrospector() })
         let profile = UUID()
         await coordinator.requestStatistics(
-            for: profile, connection: connection, driver: .postgres, scope: .schemas(["bd_stats_a", "bd_stats_b"])
+            for: profile, place: nil, connection: connection, driver: .postgres, scope: .schemas(["bd_stats_a", "bd_stats_b"])
         )
 
         let rows = try store.schemaStats(profileID: profile)
@@ -724,7 +919,7 @@ struct StatsHarvesterMySQLTests {
         let schema = try #require(server.database)
         let records = await StatsHarvester.harvest(
             profileID: UUID(), connection: connection, driver: .mysql, scope: .schemas([schema]), now: Date()
-        )
+        ).rows
         let table = try #require(records.first { $0.name == "bd_stats_harvest_t" })
         #expect(table.database == schema)
         #expect((table.sizeBytes ?? 0) > 0)
@@ -756,7 +951,7 @@ struct StatsHarvesterMySQLTests {
         let schema = try #require(server.database)
         let records = await StatsHarvester.harvest(
             profileID: UUID(), connection: connection, driver: .mysql, scope: .schemas([schema]), now: Date()
-        )
+        ).rows
 
         #expect(records.contains { $0.database == schema && $0.name == "bd_stats_versioned" })
         try await exec("DROP TABLE IF EXISTS bd_stats_versioned")
@@ -785,13 +980,13 @@ struct StatsHarvesterMySQLTests {
 
         let mine = await StatsHarvester.harvest(
             profileID: UUID(), connection: withDatabase, driver: .mysql, scope: .allUserSchemas, now: Date()
-        )
+        ).rows
         #expect(mine.contains { $0.database == schema && $0.name == "bd_stats_mine" })
         #expect(mine.allSatisfy { $0.database == schema })
 
         let every = await StatsHarvester.harvest(
             profileID: UUID(), connection: withoutDatabase, driver: .mysql, scope: .allUserSchemas, now: Date()
-        )
+        ).rows
         #expect(every.contains { $0.database == schema && $0.name == "bd_stats_mine" })
         #expect(every.contains { $0.database == "bd_stats_other" && $0.name == "t" })
         let systemSchemas: Set<String> = ["mysql", "information_schema", "performance_schema", "sys"]

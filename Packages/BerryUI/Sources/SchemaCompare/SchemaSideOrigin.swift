@@ -56,7 +56,7 @@ struct SchemaSideFile: Equatable, Sendable {
     /// `NSFileCoordinator` would wait for that app. On macOS 27.2 a call of it
     /// can wait for ever once the files beside a SQLite database were
     /// registered in the same process (`SQLiteRelatedItems`).
-    private static func read(_ url: URL) throws -> Data {
+    static func read(_ url: URL) throws -> Data {
         var data = Data()
         for _ in 0..<3 {
             let before = state(of: url)

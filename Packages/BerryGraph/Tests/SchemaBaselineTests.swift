@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import BerryStore
 import Foundation
@@ -120,6 +121,39 @@ struct SchemaBaselineTests {
         #expect(try decide(baselines, .accept(marks), on: gone, at: day(8)).check?.counted == 0)
         let back = try decide(baselines, .countAgain(marks.map(\.key)), on: gone, at: day(8))
         #expect(back.check?.counted == 1 && back.accepted == [])
+    }
+
+    @Test("Case 5: a default with a masked password drifts by what is visible of it") func aMaskedDefault() throws {
+        func mail(_ host: String, _ password: String = SQLSecretRedactor.mask) -> Object {
+            Compared.table("mail", [Compared.column("url", "text", default: "'host=\(host) password=\(password)'::text")])
+        }
+        let (_, baselines) = try make()
+        try baselines.pin(schema([mail("db")], at: day(1)), from: .now, for: profile, at: day(1))
+        // The baseline beside itself.
+        let same = try check(baselines, schema([mail("db")], at: day(2)))
+        #expect(same.counted == 0 && same.problem == nil && same.isSure)
+        #expect(try baselines.drifts(of: profile).isEmpty)
+        let moved = schema([mail("db2")], at: day(3))
+        #expect(try check(baselines, moved).counted == 1)
+        #expect(try decide(baselines, .accept(try shown(baselines, moved)), on: moved, at: day(3)).check?.accepted == 1)
+        #expect(try check(baselines, schema([mail("db3")], at: day(4))).counted == 1)
+        let back = try check(baselines, schema([mail("db")], at: day(5)))
+        #expect(back.counted == 0 && back.isSure)
+    }
+
+    @Test("Case 5: a default that is kept back as a whole is no drift") func aDefaultThatIsKeptBack() throws {
+        func mail(_ value: String?) -> Object { Compared.table("mail", [Compared.column("smtp_password", "text", default: value)]) }
+        let (_, baselines) = try make()
+        try baselines.pin(schema([mail(TableRules.keptBack)], at: day(1)), from: .now, for: profile, at: day(1))
+        let same = try check(baselines, schema([mail(TableRules.keptBack)], at: day(2)))
+        #expect(same.counted == 0 && same.problem == nil && same.isSure)
+        // Whether the known one is the same nobody can tell.
+        let known = try check(baselines, schema([mail("'x7Kq'::text")], at: day(3)))
+        #expect(known.counted == 0 && known.problem == nil && !known.isSure)
+        // That there is none any more can be told.
+        let dropped = try check(baselines, schema([mail(nil)], at: day(4)))
+        #expect(dropped.counted == 1 && dropped.isSure)
+        #expect(try baselines.drifts(of: profile).map(\.endedAt) == [nil])
     }
 
     @Test("Case 8: a difference that changed after it was shown is not accepted")
@@ -679,6 +713,126 @@ struct SchemaBaselineTests {
         // The other way round it is the reading that is not whole.
         try baselines.pin(schema([orders()], at: day(3)), from: .now, for: profile, at: day(3))
         #expect(try check(baselines, schema([old], at: day(4))).problem == .notRead(1))
+    }
+
+    // MARK: Comments of tables
+
+    enum Copy: CaseIterable { case present, point, file }
+
+    /// `orders`, `notes` and a new table `log`, as they are read once comments
+    /// of tables are.
+    private func described(_ orders: Object, _ log: Object, isGiven: Bool = true) -> [Object] {
+        [
+            Compared.described(orders, isGiven ? "Orders of the shop" : nil, isUnknown: !isGiven), Compared.described(notes, ""),
+            Compared.described(log, isGiven ? "What happened" : nil, isUnknown: !isGiven),
+        ]
+    }
+
+    /// The baseline and what was accepted are of a version of the app that did
+    /// not read comments of tables. A schema that is not recorded is accepted
+    /// without a copy of it, so there the mark alone decides.
+    @Test("What was accepted before comments of tables were read stays so", arguments: [SchemaSnapshot.Origin.history, .server], Copy.allCases)
+    func baselineOfAnEarlierVersionHasNoDrift(origin: SchemaSnapshot.Origin, copy: Copy) throws {
+        let (store, baselines) = try make()
+        func read(_ objects: [Object], _ number: Double) -> SchemaSnapshot {
+            var snapshot = schema(objects, at: day(number))
+            snapshot.origin = origin
+            return snapshot
+        }
+        try pin(read([orders(), notes], 1), as: copy, without: "comment", in: baselines, store)
+        let log = Compared.table("log", [Compared.column("id")])
+        // One that changed and one that is new.
+        let changed = read([orders("by_id"), notes, log], 2)
+        #expect(try check(baselines, changed).counted == 2)
+        let accepted = try decide(baselines, .accept(try shown(baselines, changed)), on: changed, at: day(2))
+        #expect(accepted.check?.counted == 0 && accepted.check?.accepted == 2)
+        #expect(accepted.accepted.allSatisfy { ($0.state != nil) == (origin == .history) })
+        func marks(_ all: [SchemaBaseline.Accepted]) -> [String: String] {
+            Dictionary(all.map { ($0.key.name, $0.mark) }, uniquingKeysWith: { first, _ in first })
+        }
+
+        for (number, isGiven) in [(3.0, true), (4, false), (5, true)] {
+            let found = try check(baselines, read(described(orders("by_id"), log, isGiven: isGiven), number))
+            #expect(found.counted == 0 && found.accepted == 2 && found.problem == nil && found.isSure && found.unchecked == nil)
+            #expect(try marks(#require(try baselines.baseline(of: profile)).accepted) == marks(accepted.accepted))
+        }
+        // Any other change counts as before.
+        #expect(try check(baselines, read(described(orders("by_id", "again"), log), 6)).counted == 1)
+        let wider = Compared.table("log", [Compared.column("id"), Compared.column("note", "text")])
+        #expect(try check(baselines, read(described(orders("by_id", "again"), wider), 7)).counted == 2)
+    }
+
+    /// - Parameter key: that a file of an earlier version of the app does not
+    ///   have.
+    private func pin(_ first: SchemaSnapshot, as copy: Copy, without key: String, in baselines: SchemaBaselines, _ store: BerryStore) throws {
+        switch copy {
+        case .present: try baselines.pin(first, from: .now, for: profile, at: day(1))
+        case .point:
+            let points = SchemaPoints(store: store)
+            let point = try points.add(first, for: profile, name: "Before", note: "")
+            try baselines.pin(try points.schema(of: point.id), from: .recorded, for: profile, at: day(1))
+        case .file:
+            let data = try SchemaFile.data(of: first)
+            #expect(!String(decoding: data, as: UTF8.self).contains(key))
+            try baselines.pin(try SchemaFile.snapshot(from: data), from: .file(name: "shop"), for: profile, at: day(1))
+        }
+    }
+
+    /// The mark of what was accepted would be another one with the release in
+    /// it, for every view at once.
+    @Test("What was accepted before the release of a query was read stays so", arguments: [SchemaSnapshot.Origin.history, .server], Copy.allCases)
+    func theReleaseOfAQueryIsNoDrift(origin: SchemaSnapshot.Origin, copy: Copy) throws {
+        let (store, baselines) = try make()
+        func read(_ limit: Int, _ release: String?, _ number: Double) -> SchemaSnapshot {
+            let query = " SELECT id\n   FROM public.orders\n  WHERE id > "
+            var snapshot = schema(
+                [Compared.view("big", query + "\(limit);", release: release), Compared.view("all", query + "0;", release: release)], at: day(number)
+            )
+            snapshot.origin = origin
+            return snapshot
+        }
+        try pin(read(1, nil, 1), as: copy, without: "view_release", in: baselines, store)
+        let changed = read(2, nil, 2)
+        #expect(try check(baselines, changed).counted == 1)
+        let accepted = try decide(baselines, .accept(try shown(baselines, changed)), on: changed, at: day(2))
+        #expect(accepted.check?.counted == 0 && accepted.check?.accepted == 1)
+        for (number, release) in [(3.0, "14"), (4, "16"), (5, nil)] as [(Double, String?)] {
+            let found = try check(baselines, read(2, release, number))
+            #expect(found.counted == 0 && found.accepted == 1 && found.problem == nil, "\(release ?? "none")")
+        }
+        #expect(try check(baselines, read(3, "16", 6)).counted == 1)
+    }
+
+    /// The rules of a recorded connection can still be of an earlier version of
+    /// the app when the baseline is not. A comment that turns out to be another
+    /// than in the baseline was not shown when the difference was accepted.
+    @Test("A comment that is read after an answer counts only if it is another than in the baseline", arguments: [("A", 0), ("B", 1)])
+    func aTableCommentIsReadAfterAnAnswer(comment: String, counted: Int) throws {
+        let (_, baselines) = try make()
+        let log = Compared.table("log", [Compared.column("id")])
+        let first = schema([Compared.described(orders(), "A"), Compared.described(notes, "")], at: day(1))
+        try baselines.pin(first, from: .now, for: profile, at: day(1))
+        let changed = schema([orders("by_id"), notes, log], at: day(2))
+        #expect(try check(baselines, changed).counted == 2)
+        let answered = try decide(baselines, .accept(try shown(baselines, changed)), on: changed, at: day(2))
+        #expect(answered.check?.counted == 0 && answered.check?.accepted == 2)
+        // The baseline tells nothing of `log`, so its comment changes nothing.
+        let told = [Compared.described(orders("by_id"), comment), Compared.described(notes, ""), Compared.described(log, "What happened")]
+        let found = try check(baselines, schema(told, at: day(3)))
+        #expect(found.counted == counted && found.accepted == 2 - counted)
+    }
+
+    @Test("Another comment of a table counts beside a baseline that has them, unless comments are ignored")
+    func anotherTableCommentCounts() throws {
+        let (_, baselines) = try make()
+        try baselines.pin(schema([Compared.described(notes, "A")], at: day(1)), from: .now, for: profile, at: day(1))
+        #expect(try check(baselines, schema([Compared.described(notes, "A")], at: day(1))).counted == 0)
+        let changed = schema([Compared.described(notes, "B")], at: day(2))
+        #expect(try check(baselines, changed).counted == 1)
+        #expect(try decide(baselines, .accept(try shown(baselines, changed)), on: changed, at: day(2)).check?.counted == 0)
+        let again = schema([Compared.described(notes, "C")], at: day(3))
+        #expect(try check(baselines, again).counted == 1)
+        #expect(try decide(baselines, .ignore([.comments]), on: again, at: day(3)).check?.counted == 0)
     }
 
     @Test("Case 19: the schema of another engine is refused before anything is replaced")

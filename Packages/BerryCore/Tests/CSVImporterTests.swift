@@ -113,7 +113,7 @@ struct CSVImporterTests {
         #expect(prompt.operations.isEmpty)
         // The answer comes before the transaction, which would otherwise
         // hold its locks for as long as the dialog is open.
-        #expect(connection.statements.prefix(2) == [Self.read, "BEGIN"])
+        #expect(connection.statements.prefix(2) == [Self.read, "BEGIN IMMEDIATE"])
         #expect(inserts(connection).count == 3)
         #expect(connection.statements.last == "COMMIT")
     }
@@ -207,7 +207,7 @@ struct CSVImporterTests {
 
         #expect(result.insertedRows == 5)
         #expect(prompter.prompts.isEmpty)
-        #expect(connection.statements.first == "BEGIN")
+        #expect(connection.statements.first == "BEGIN IMMEDIATE")
     }
 
     // MARK: The approval

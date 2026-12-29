@@ -23,4 +23,20 @@ struct StatementTextTests {
         #expect(message.contains("\(line)") && message.contains("\(character)"))
         #expect(fields?.place == .utf8(byte))
     }
+
+    /// Also from a task that the reading starts, as a driver's stream does,
+    /// and not the statement that was refused.
+    @Test func theListenerHearsWhatIsHandedOver() async {
+        let (heard, listener) = AsyncStream<String>.makeStream()
+        await StatementText.$listener.withValue({ listener.yield($0) }) {
+            await Task {
+                try? StatementText.handOver("SELECT 1")
+                try? StatementText.handOver("SELECT 2\u{0}")
+            }.value
+        }
+        listener.finish()
+        var statements: [String] = []
+        for await sql in heard { statements.append(sql) }
+        #expect(statements == ["SELECT 1"])
+    }
 }

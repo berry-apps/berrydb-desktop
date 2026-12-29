@@ -89,28 +89,33 @@ public struct SchemaRun: Sendable, Equatable {
     }
 }
 
-extension TableAlteration {
-    /// What is in the database after `statements`, those of this alteration,
-    /// ended with `error`; nil when all of them ran.
+/// How far a run came that ended with an error, by the positions of its
+/// statements.
+struct RunReach: Equatable {
+    /// How many of the first ones are in the database for certain.
+    let applied: Int
+    /// Those that may be or not.
+    let open: Range<Int>
+
+    /// `error` is nil when all of the `count` statements ran.
     ///
     /// The error counts statements by their position. When it was thrown for
-    /// another number of them, nobody can tell which ones it means, so every
-    /// table counts as unknown. Taken by position all the same, a statement
-    /// that removed a column could stay planned after it ran. The limits on
-    /// waiting are not counted, so `statements` has to come without them.
-    public func run(of statements: [PlannedStatement], endedBy error: (any Error)?) -> SchemaRun {
+    /// another number of them, nobody can tell which ones it means, so all of
+    /// them are open. Taken by position all the same, a statement that removed
+    /// a column could stay planned after it ran.
+    init(of count: Int, endedBy error: (any Error)?) {
         var applied: Int
         var open = 0..<0
-        let all = 0..<statements.count
+        let all = 0..<count
         let unfinished = error as? UnfinishedChangeError
         // Looked up after the stop: the step did not do its work.
         let isUndone = if case .invalidIndex? = unfinished?.remains { true } else { false }
         switch unfinished?.cause ?? error {
-        case nil: applied = statements.count
-        case let partial as PartialApplyError where partial.total != statements.count:
+        case nil: applied = count
+        case let partial as PartialApplyError where partial.total != count:
             applied = 0
             open = all
-        case let undone as UndoneApplyError where undone.failedMayBeApplied && undone.total != statements.count:
+        case let undone as UndoneApplyError where undone.failedMayBeApplied && undone.total != count:
             applied = 0
             open = all
         case let partial as PartialApplyError:
@@ -126,20 +131,31 @@ extension TableAlteration {
         }
         // The stop came when this step had done its work.
         if case .completedStep(let done, let total)? = unfinished?.remains {
-            (applied, open) = total == statements.count ? (done, 0..<0) : (0, all)
+            (applied, open) = total == count ? (done, 0..<0) : (0, all)
         }
+        self.applied = applied
+        self.open = open.clamped(to: all)
+    }
+}
+
+extension TableAlteration {
+    /// What is in the database after `statements`, those of this alteration,
+    /// ended with `error`; nil when all of them ran. The limits on waiting are
+    /// not counted by the error, so `statements` has to come without them.
+    public func run(of statements: [PlannedStatement], endedBy error: (any Error)?) -> SchemaRun {
+        let reach = RunReach(of: statements.count, endedBy: error)
         // The names of columns in its indexes and keys are those of the
         // statements.
         let wanted = edited.settled(from: original, driver: driver)
         var run = SchemaRun(tables: original.tables)
         var notFollowed: Set<UUID> = []
-        for statement in statements.prefix(applied) {
+        for statement in statements.prefix(reach.applied) {
             let tables = run.follow(statement.changes, toward: wanted)
             if statement.changes.contains(where: \.isNotFollowed) { notFollowed.formUnion(tables) }
         }
-        if applied == statements.count { run.settle(notFollowed, as: wanted) } else { run.leaveOpen(notFollowed) }
+        if reach.applied == statements.count { run.settle(notFollowed, as: wanted) } else { run.leaveOpen(notFollowed) }
         var further = run
-        for statement in statements[open.clamped(to: all)] {
+        for statement in statements[reach.open] {
             run.leaveOpen(further.follow(statement.changes, toward: wanted))
         }
         return run

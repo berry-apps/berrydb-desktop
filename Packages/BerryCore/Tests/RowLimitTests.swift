@@ -166,19 +166,12 @@ private func check(_ config: ConnectionConfig, reads: [(sql: String, rows: Int)]
     await manager.close(session.id)
 }
 
-private func config(_ driver: DriverID, _ server: TestServer) -> ConnectionConfig {
-    ConnectionConfig(
-        driver: driver, name: server.label, host: server.host, port: server.port,
-        username: server.username, password: server.password, database: server.database
-    )
-}
-
 @Suite("Row limit on SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
 struct SQLServerRowLimitTests {
     @Test(arguments: TestServer.sqlServerFamily)
     func statementsRunAsMeant(server: TestServer) async throws {
         DriverRegistry.register(SQLServerDriver.self)
-        try await check(config(.sqlserver, server), reads: [
+        try await check(AlterationFixture.config(.sqlserver, server), reads: [
             ("SELECT * FROM {t}", 2), ("SELECT * FROM {t} -- note", 2), ("SELECT * FROM {t} ORDER BY id DESC;", 2),
             ("SELECT TOP 3 * FROM {t}", 3), ("SELECT TOP 3 * FROM {t} ORDER BY id", 3),
             ("SELECT * FROM (SELECT TOP 3 * FROM {t}) q", 2), ("SELECT * FROM {t} ORDER BY id OFFSET 1 ROWS", 4),
@@ -204,7 +197,7 @@ struct PostgresRowLimitTests {
     @Test(arguments: TestServer.postgresFamily)
     func statementsRunAsMeant(server: TestServer) async throws {
         DriverRegistry.register(PostgresDriver.self)
-        try await check(config(.postgres, server), reads: [
+        try await check(AlterationFixture.config(.postgres, server), reads: [
             ("SELECT * FROM {t}", 2), ("SELECT * FROM {t} -- note", 2), ("SELECT * FROM {t} WHERE 'limit;' <> ''", 2),
             ("SELECT * FROM {t} OFFSET 1", 2), ("SELECT * FROM {t} FOR UPDATE", 2),
             ("SELECT * FROM {t} FETCH FIRST 3 ROWS ONLY", 3), ("SELECT * FROM (SELECT * FROM {t} LIMIT 3) q", 2),
@@ -233,6 +226,6 @@ struct MySQLRowLimitTests {
             reads.append(("WITH x AS (SELECT 0 AS a) UPDATE {t} SET a = 0 WHERE (SELECT a FROM x) = 0", 0))
             reads.append(("SELECT * FROM {t} WHERE a = 0 FOR UPDATE", 5))
         }
-        try await check(config(.mysql, server), reads: reads)
+        try await check(AlterationFixture.config(.mysql, server), reads: reads)
     }
 }

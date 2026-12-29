@@ -63,8 +63,7 @@ actor DiagramReader {
             return try await Self.answer(within: bound) {
                 let introspector = try await Self.introspector(of: connection, in: database)
                 // PostgreSQL bounds its statements only inside such a scope.
-                guard let scoping = introspector as? any CatalogReadScoping else { return try await body(introspector) }
-                return try await scoping.withCatalogReads { try await body(introspector) }
+                return try await withCatalogReads(on: introspector) { try await body(introspector) }
             }
         } catch let error where Self.isGivenUp(error) {
             connection.cancelCurrentQuery()
@@ -121,33 +120,15 @@ actor DiagramReader {
     // MARK: Giving up
 
     /// What `work` answers, unless the limit passes or the caller is cancelled
-    /// before; without a limit, only until the caller is cancelled. `work` runs
-    /// in a task of its own and may go on after that; a task group would wait
-    /// for it.
-    static func answer<T: Sendable>(
-        within limit: Duration?, _ work: @escaping @Sendable () async throws -> T
-    ) async throws -> T {
-        let answer = FirstAnswer<Result<T, any Error>>()
-        let working = Task {
-            do { answer.give(.success(try await work())) } catch { answer.give(.failure(error)) }
-        }
-        let timer = Task {
-            guard let limit else { return }
+    /// before.
+    static func answer<T: Sendable>(within limit: Duration, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await promptAnswer(unless: {
             // Task.sleep(nanoseconds:) and not Task.sleep(for:), which can
             // crash in a release build
             // (https://github.com/swiftlang/swift/issues/86204).
             try await Task.sleep(nanoseconds: limit.nanoseconds)
-            answer.give(.failure(Failure.tookTooLong(limit)))
-        }
-        defer {
-            working.cancel()
-            timer.cancel()
-        }
-        return try await withTaskCancellationHandler {
-            try await answer.value().get()
-        } onCancel: {
-            answer.give(.failure(CancellationError()))
-        }
+            throw Failure.tookTooLong(limit)
+        }, of: work)
     }
 }
 

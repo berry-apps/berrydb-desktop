@@ -96,16 +96,18 @@ struct GraphAssembly {
     /// Statistics name an object by namespace and name only; they are
     /// attached to the table or view of that name, and dropped when the graph
     /// holds neither.
-    mutating func addStatistics(_ rows: [SchemaStatsRecord]) {
+    mutating func addStatistics(_ rows: [SchemaStatsRecord], watches: [SchemaIndexWatch]) {
+        let watched = Dictionary(grouping: watches) { ObjectKey(database: $0.database, name: $0.table) }
         for row in rows {
             let candidates = [NodeKind.table, .view].map { GraphID.node($0, database: row.database, name: row.name) }
             guard let id = candidates.first(where: { graph.nodes[$0] != nil }), var node = graph.nodes[id] else { continue }
             node.attrs.merge(GraphReader.counterAttributes(of: row)) { _, new in new }
             graph.addNode(node)
-            for (name, scans) in GraphReader.indexCounters(of: row) {
+            let uses = IndexUse.uses(GraphReader.indexCounters(of: row), watched[ObjectKey(database: row.database, name: row.name)] ?? [])
+            for (name, use) in uses {
                 let indexID = GraphID.node(.index, database: row.database, name: name, in: row.name)
                 guard var index = graph.nodes[indexID] else { continue }
-                index.attrs.merge(GraphReader.indexAttributes(scans: scans)) { _, new in new }
+                index.attrs.merge(use.attributes) { _, new in new }
                 graph.addNode(index)
             }
         }

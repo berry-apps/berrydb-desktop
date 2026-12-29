@@ -41,14 +41,21 @@ extension MySQLIntrospector: TableRulesReading {
             rules[table]?.options = options + [option]
         }
         for row in try await connection.queryAll(
-            "SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION, CHECK_OPTION, SECURITY_TYPE FROM information_schema.VIEWS WHERE \(condition)"
+            """
+            SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION, CHECK_OPTION, SECURITY_TYPE, VERSION()
+            FROM information_schema.VIEWS WHERE \(condition)
+            """
         ) {
             guard let table = Self.table(row) else { continue }
             // Empty for an account without SHOW VIEW
             // (https://dev.mysql.com/doc/refman/8.4/en/information-schema-views-table.html).
             let text = row.text(2) ?? ""
             rules[table]?.viewText = text.isEmpty ? nil : text
-            if text.isEmpty { rules[table]?.unknown = ["view_text"] }
+            if text.isEmpty {
+                rules[table]?.unknown = ["view_text"]
+            } else {
+                rules[table]?.viewRelease = MySQLVersion.release(row.text(5))
+            }
             let options = Self.viewOptions(check: row.text(3), security: row.text(4))
             rules[table]?.options = options.isEmpty ? nil : options
         }
@@ -85,6 +92,27 @@ extension MySQLIntrospector: TableRulesReading {
         for table in try await tablesWithHiddenChecks(among: unchecked, shape: shape) {
             rules[table.spelledOut]?.unknown = ["checks"]
         }
+        // By a statement of its own. MariaDB opens a table to answer
+        // CREATE_OPTIONS or a number such as TABLE_ROWS, and MySQL asks its
+        // engine for the number; the error of a table that does not open then
+        // stands in place of the comment
+        // (https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html).
+        // For these columns no table is opened, so a damaged MyISAM table and
+        // a MERGE table without its member keep their comment (observed on
+        // MySQL 8.4.13 and MariaDB 11.8.10).
+        for row in try await connection.queryAll(
+            """
+            SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, TABLE_COLLATION, TABLE_COMMENT
+            FROM information_schema.TABLES WHERE \(condition)
+            """
+        ) {
+            guard let table = Self.table(row) else { continue }
+            rules[table]?.comment = Self.tableComment(row.text(4), type: row.text(2), collation: row.text(3))
+        }
+        // Also of a table that was dropped since the first statement.
+        for (table, facts) in rules where facts.comment == nil {
+            rules[table]?.unknown = (facts.unknown ?? []) + ["comment"]
+        }
         var result: [TableRef: TableRules] = [:]
         for pair in resolved { result[pair.ref] = rules[pair.table.spelledOut] }
         return result
@@ -109,6 +137,20 @@ extension MySQLIntrospector: TableRulesReading {
         }
     }
 
+    /// Nil for the error that stands in place of a comment. MariaDB still
+    /// reads the definition file of a table, and gives one that it cannot read
+    /// the type BASE TABLE, also if it is a view, the error as the comment and
+    /// no collation (`get_schema_tables_record` in
+    /// https://github.com/MariaDB/server/blob/11.8/sql/sql_show.cc, observed
+    /// on 11.8.10). A table that was read always has a collation.
+    static func tableComment(_ text: String?, type: String?, collation: String?) -> String? {
+        // CREATE VIEW takes no comment
+        // (https://dev.mysql.com/doc/refman/8.4/en/create-view.html), and the
+        // server has the word VIEW or an error in its place.
+        if type?.hasSuffix("VIEW") == true { return "" }
+        return collation == nil ? nil : text ?? ""
+    }
+
     static func partitioning(_ method: String?, _ expression: String?, _ part: String?, _ partExpression: String?) -> String? {
         func words(_ method: String, _ expression: String?) -> String { method + (expression.map { " (\($0))" } ?? "") }
         guard let method else { return nil }
@@ -116,10 +158,14 @@ extension MySQLIntrospector: TableRulesReading {
     }
 
     /// From SHOW CREATE TABLE: `information_schema` has the comment of an
-    /// index and not its KEY_BLOCK_SIZE or ENGINE_ATTRIBUTE.
+    /// index and not its KEY_BLOCK_SIZE or ENGINE_ATTRIBUTE. Nil also where
+    /// the mode of the session hides them, so that no index is made again
+    /// without them.
     public func indexProperties(of table: TableRef) async throws -> [String: [String]]? {
         let object = SchemaObject(kind: .table, name: table.name, database: table.database ?? defaultDatabase)
-        return CreateTableText(try await ddl(of: object), quotesNames: true).map(Self.indexProperties)
+        let shown = try await definition(of: object)
+        guard shown.hiding.ofKeys.isEmpty else { return nil }
+        return CreateTableText(shown.sql, quotesNames: true).map(Self.indexProperties)
     }
 
     public func columnDependents(of table: TableRef, columns: [String], rules: TableRules?) async throws -> [ColumnDependent]? {
@@ -388,16 +434,23 @@ extension MySQLIntrospector: TableRulesReading {
 
 extension MySQLIntrospector: ColumnDefinitionReading {
     public func columnDefinitions(of table: TableRef) async throws -> [ColumnDefinition] {
-        let sql = try await ddl(of: SchemaObject(kind: .table, name: table.name, database: table.database ?? defaultDatabase))
-        let settings = try await connection.queryAll("SELECT @@SESSION.sql_mode, @@SESSION.explicit_defaults_for_timestamp").first
-        return Self.columnDefinitions(in: sql, mode: settings?.text(0) ?? "", timestampsAreImplicit: settings?.integer(1) == 0)
+        let object = SchemaObject(kind: .table, name: table.name, database: table.database ?? defaultDatabase)
+        let shown = try await definition(of: object)
+        let isExplicit = try await connection.queryAll("SELECT @@SESSION.explicit_defaults_for_timestamp").first?.integer(0)
+        return Self.columnDefinitions(
+            in: shown.sql, mode: shown.laterMode, timestampsAreImplicit: isExplicit == 0, hiddenBy: shown.hiding.ofColumns.first
+        )
     }
 
     /// SHOW CREATE TABLE doubles a backslash in a text also for a session that
     /// would then read it as two (observed with MariaDB 13.1), so such a
-    /// column cannot be given back there. `mode` is the session's `sql_mode`.
-    static func columnDefinitions(in sql: String, mode: String, timestampsAreImplicit: Bool) -> [ColumnDefinition] {
-        let modes = Set(mode.uppercased().split(separator: ",").map(String.init))
+    /// column cannot be given back there. `mode` is the `sql_mode` in
+    /// which a statement with the text will run, and `hiddenBy` the one that
+    /// kept attributes out of the text.
+    static func columnDefinitions(
+        in sql: String, mode: String, timestampsAreImplicit: Bool, hiddenBy hidingMode: String? = nil
+    ) -> [ColumnDefinition] {
+        let modes = SQLModeMeaning.modes(in: mode)
         let readsBackslashes = !modes.contains("NO_BACKSLASH_ESCAPES")
         let replacesValues = modes.isDisjoint(with: ["STRICT_TRANS_TABLES", "STRICT_ALL_TABLES"])
         return (CreateTableText(sql, quotesNames: true)?.columns ?? []).map { column in
@@ -407,13 +460,34 @@ extension MySQLIntrospector: ColumnDefinitionReading {
             definition.text = column
             definition.timestampsAreImplicit = timestampsAreImplicit
             definition.replacesValues = replacesValues
-            if column.has(.generated) {
+            // Before the others, since these also stand in the way of a
+            // statement that repeats the column with another comment.
+            if let mode = hidingMode ?? SQLModeMeaning.changing(type: column.type, column.expressions, in: modes) {
+                definition.obstacle = .attribute("sql_mode = \(mode)")
+            } else if let option = column.clauses.first(where: Self.isUnknownOption) {
+                definition.obstacle = .attribute(option.text)
+            } else if column.has(.generated) {
                 definition.obstacle = .generated
             } else if !readsBackslashes, column.definition.contains("\\") {
                 definition.obstacle = .attribute("NO_BACKSLASH_ESCAPES")
             }
             return definition
         }
+    }
+
+    /// MariaDB shows an option that the engine does not know in a comment, and
+    /// a statement with the comment takes it away (`append_create_options` in
+    /// https://github.com/MariaDB/server/blob/11.8/sql/sql_show.cc). One that
+    /// begins with `/*!` or `/*M!` is run.
+    private static func isUnknownOption(_ clause: ColumnClauses.Clause) -> Bool {
+        clause.text.hasPrefix("/*") && !clause.text.hasPrefix("/*!") && !clause.text.hasPrefix("/*M!")
+    }
+}
+
+extension ColumnClauses {
+    /// The clauses that hold SQL to work out, and not a word or a text.
+    fileprivate var expressions: [String] {
+        clauses.filter { [.defaultValue, .onUpdate, .generated, .other("CHECK")].contains($0.kind) }.map(\.value)
     }
 }
 
@@ -428,7 +502,18 @@ extension MySQLIntrospector: TableCheckReading {
     /// column.
     public func checks(of table: TableRef, in rules: TableRules) async throws -> [TableCheck]? {
         let object = SchemaObject(kind: .table, name: table.name, database: table.database ?? defaultDatabase)
-        return CreateTableText(try await ddl(of: object), quotesNames: true).map(Self.checks)
+        let shown = try await definition(of: object)
+        let modes = SQLModeMeaning.modes(in: shown.laterMode)
+        return CreateTableText(shown.sql, quotesNames: true).map { Self.checks(in: $0, writtenIn: modes) }
+    }
+
+    /// With the reason at those that a statement in `modes` would change.
+    static func checks(in table: CreateTableText, writtenIn modes: Set<String>) -> [TableCheck] {
+        checks(in: table).map { check in
+            var check = check
+            check.obstacle = SQLModeMeaning.changing([check.condition].compactMap { $0 }, in: modes).map { "sql_mode = \($0)" }
+            return check
+        }
     }
 
     static func checks(in table: CreateTableText) -> [TableCheck] {

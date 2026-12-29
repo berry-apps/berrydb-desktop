@@ -1,3 +1,5 @@
+import BerryDriverKit
+import BerryTunnel
 import Foundation
 
 /// What `work` returns, or nil once `bound` passes. `work` is then cancelled
@@ -40,6 +42,43 @@ func boundedResult<Value: Sendable>(
         return nil
     }
     return try result.get()
+}
+
+/// What `work` answers, or the error of `end` when that throws first. Returns
+/// at once when the caller is cancelled. `work` runs in a task of its own,
+/// which is then cancelled and not waited for, as in `boundedAnswer`.
+package func promptAnswer<Value: Sendable>(
+    unless end: (@Sendable () async throws -> Void)? = nil, of work: @escaping @Sendable () async throws -> Value
+) async throws -> Value {
+    let first = FirstAnswer<Result<Value, any Error>>()
+    let working = Task {
+        do { first.give(.success(try await work())) } catch { first.give(.failure(error)) }
+    }
+    let ending = Task {
+        do { try await end?() } catch { first.give(.failure(error)) }
+    }
+    defer {
+        working.cancel()
+        ending.cancel()
+    }
+    return try await withTaskCancellationHandler {
+        try await first.value().get()
+    } onCancel: {
+        first.give(.failure(CancellationError()))
+    }
+}
+
+/// What `work` answers, unless the SSH connection drops before: a driver can
+/// go on waiting for a server that is out of reach, and a connection that is
+/// back later does not have what was being read. `statuses` is nil without a
+/// tunnel.
+package func promptAnswer<Value: Sendable>(
+    whileConnected statuses: AsyncStream<SSHTunnelStatus>?, of work: @escaping @Sendable () async throws -> Value
+) async throws -> Value {
+    guard let statuses else { return try await promptAnswer(of: work) }
+    return try await promptAnswer(unless: {
+        for await status in statuses where !status.isConnected { throw DriverError.interrupted }
+    }, of: work)
 }
 
 /// The first of several answers, for a race whose losers keep running.

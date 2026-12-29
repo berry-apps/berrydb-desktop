@@ -174,7 +174,7 @@ final class MySQLCancelBox: @unchecked Sendable {
 }
 
 public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionIdentifying, DatabaseSwitching,
-    CurrentDatabaseAnnouncing, TransactionStateProbing, ParameterBinding {
+    CurrentDatabaseAnnouncing, TransactionStateProbing, ParameterBinding, WholeDefinitionReading {
     public nonisolated let id = UUID()
 
     private var connection: MySQLConnection
@@ -186,6 +186,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// How the server sets a variable for one statement, learned from its
     /// version the first time it matters.
     private var perStatementForm: PerStatementForm?
+    /// What `writesColumnsInANSI()` found, once the server answered.
+    private var knownToWriteColumns: Bool?
     /// Set by `boundEachStatement(by:)`.
     private var statementTimeout: Duration?
     /// The app limits the time of the statements here, by itself or, on an
@@ -234,6 +236,12 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private var current: CurrentDatabase { didSet { announce() } }
     /// The user has a transaction open. Kept only for read-only mode.
     private var holdsTransaction = false
+
+    /// `@@sql_mode` as last read, nil when a statement of the user can have
+    /// changed it since. Used only by who has the turn.
+    private var sessionMode: String?
+    /// What it was before `readDefinitionsWhole` changed it.
+    private var givenMode: String?
 
     /// The time zone of the session, nil while it is not certain which one it
     /// is.
@@ -734,8 +742,11 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     }
 
     /// For a statement that is about to run. The zone is read again only with
-    /// the database, so what may change the zone alone forgets both.
-    private func forgetDatabaseAndZone(before statement: String) {
+    /// the database, so what may change the zone alone forgets both. The mode
+    /// is read again when a definition is.
+    private func forgetSettings(before statement: String) {
+        // Also a SELECT can change it, with a function that does.
+        sessionMode = nil
         guard Self.mayChangeZone(statement) else { return }
         sessionZone = nil
         zoneName = nil
@@ -931,7 +942,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             }
             if !parameters.isEmpty { try await requirePlaceholders(in: statement, for: parameters.count) }
             let zone = zoneOfRows(in: statement)
-            forgetDatabaseAndZone(before: statement)
+            forgetSettings(before: statement)
             isAlone = try await enterReadOnlyMode(for: statement)
             var stats = try await stream(
                 bounded(statement), binds: Self.binds(for: parameters), zone: zone, owner: statementTurn, clock: clock,
@@ -1072,6 +1083,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     ) async throws -> QueryStats {
         let sql = comment + statement
         try await MySQLLongPackets.requireAccepted(sql, binds: binds, on: connection)
+        StatementText.listener?(sql)
         await beforeStatement?(sql)
         let (loop, readGate) = (loop, readGate)
         // A Stop meant for the last statement may have opened the gate after
@@ -1853,11 +1865,93 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         )
     }
 
+    /// The row of a SHOW CREATE, and what the `sql_mode` of the session hid
+    /// from it. Such a mode leaves out AUTO_INCREMENT or the engine without a
+    /// word (`HidingModes`), and ANSI_QUOTES puts names in quotes that a
+    /// session without it takes for a text. Where the server can set a mode
+    /// for a statement, the row is read in none then. The session keeps its
+    /// own.
+    ///
+    /// Only then: ProxySQL does not know SET STATEMENT and binds the session
+    /// to one group of servers from there on
+    /// (https://proxysql.com/documentation/global-variables/mysql-variables/#mysql-set_query_lock_on_hostgroup).
+    /// A server behind a proxy can also have another version than the proxy
+    /// says, so a statement that fails with the setting is sent without it.
+    ///
+    /// It takes the connection's turn, so no `SET` of the user runs between
+    /// the question for the mode and the definition.
+    func showCreate(_ sql: String) async throws -> (row: [BerryValue]?, hiding: HidingModes, laterMode: String) {
+        let form = await serverForm()
+        await turn.take()
+        defer { turn.give() }
+        let mode = try await currentMode()
+        var hiding = HidingModes(mode, hidesColumnsInANSI: true)
+        if form == .setStatement, !hiding.ofTables.isEmpty || hiding.quotesNamesAsANSI {
+            let neutral = Self.statement(
+                sql, form: form, timeout: statementTimeout, groupConcatMaxLength: nil, withoutMode: true
+            )
+            do {
+                return (try await textQuery(neutral).first, HidingModes("", hidesColumnsInANSI: true), givenMode ?? mode)
+            } catch DriverError.queryFailed {}
+        }
+        if hiding.ofColumns == ["ANSI"], await writesColumnsInANSI() { hiding = HidingModes(mode, hidesColumnsInANSI: false) }
+        return (try await queryAll(sql).first, hiding, givenMode ?? mode)
+    }
+
+    /// Whether SHOW CREATE has all of a column in the mode ANSI. Not asked of
+    /// `VERSION()`, which an administrator or a proxy can set: a server runs
+    /// what stands in a comment for its own release or an earlier one, and
+    /// only MariaDB runs `/*M!`
+    /// (https://mariadb.com/kb/en/comment-syntax/,
+    /// https://dev.mysql.com/doc/refman/8.4/en/comments.html). MariaDB
+    /// before 11.7.1 and MySQL answer 3. Any other answer, as from a proxy
+    /// that takes comments away, is no yes.
+    private func writesColumnsInANSI() async -> Bool {
+        if let knownToWriteColumns { return knownToWriteColumns }
+        let sum = try? await textQuery("SELECT 1 /*!50000 + 2 */ /*M!110701 + 4 */").first?.first?.displayString
+        guard let sum else { return false }
+        knownToWriteColumns = sum == "3"
+        return sum == "3"
+    }
+
+    /// The `sql_mode` in which a statement made of a definition will run: that
+    /// of this session, or on a connection of the app's own the one that the
+    /// server gives a session.
+    func laterMode() async throws -> String {
+        if let givenMode { return givenMode }
+        await turn.take()
+        defer { turn.give() }
+        return try await currentMode()
+    }
+
+    /// Read once for all definitions that are read in a row. The caller has
+    /// the turn.
+    private func currentMode() async throws -> String {
+        if let sessionMode { return sessionMode }
+        let mode = try await queryAll("SELECT @@SESSION.sql_mode").first?.text(0) ?? ""
+        sessionMode = mode
+        return mode
+    }
+
+    /// MySQL has no `sql_mode` for a SHOW alone, so the session is given one
+    /// that hides nothing. It keeps every other mode it began with.
+    public func readDefinitionsWhole() async {
+        await turn.take()
+        defer { turn.give() }
+        guard let mode = try? await currentMode() else { return }
+        let whole = HidingModes.takenOut(of: mode)
+        guard whole != mode.uppercased() else { return }
+        givenMode = mode
+        sessionMode = nil
+        _ = try? await queryAll("SET SESSION sql_mode = '\(whole)'")
+    }
+
     private func textQuery(_ statement: String) async throws -> [[BerryValue]] {
         guard !isClosed else { throw DriverError.notConnected }
         let sql = comment + statement
         do {
             try await MySQLLongPackets.requireAccepted(sql, on: connection)
+            StatementText.listener?(sql)
             let rows = try await connection.simpleQuery(sql).get()
             return rows.map { Self.berryValues(from: $0) }
         } catch {
@@ -1962,9 +2056,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     }
 
     /// `sql` with the given settings for itself alone, or as it is when it is
-    /// not a statement the form applies to.
+    /// not a statement the form applies to. `withoutMode` is for a SHOW, which
+    /// MySQL has no form for.
     static func statement(
-        _ sql: String, form: PerStatementForm, timeout: Duration?, groupConcatMaxLength: Int?
+        _ sql: String, form: PerStatementForm, timeout: Duration?, groupConcatMaxLength: Int?, withoutMode: Bool = false
     ) -> String {
         let trimmed = sql.drop { $0.isWhitespace }
         let keyword = trimmed.prefix { $0.isLetter }.uppercased()
@@ -1999,6 +2094,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             var settings: [String] = []
             if let seconds { settings.append("max_statement_time=\(String(format: "%g", seconds))") }
             if let groupConcatMaxLength { settings.append("group_concat_max_len=\(groupConcatMaxLength)") }
+            // A number, since '' is NULL in the mode EMPTY_STRING_IS_NULL
+            // (https://mariadb.com/kb/en/sql-mode/).
+            if withoutMode { settings.append("sql_mode=0") }
             guard !settings.isEmpty else { return sql }
             return "SET STATEMENT \(settings.joined(separator: ", ")) FOR " + trimmed
         case .none:
@@ -2209,7 +2307,7 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
         do {
             let sql = Self.statement(statement, form: form, timeout: timeout, groupConcatMaxLength: nil)
             let zone = zoneOfRows(in: statement)
-            forgetDatabaseAndZone(before: statement)
+            forgetSettings(before: statement)
             var stats = try await stream(
                 sql, binds: Self.binds(for: parameters), zone: zone, owner: statementTurn, clock: clock, started: started,
                 into: writer

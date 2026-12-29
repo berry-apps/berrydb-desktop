@@ -9,6 +9,8 @@ enum ObjectAction {
     case openDiagram(TableRef?)
     case showDetails(TableRef)
     case editTable
+    /// Of a column, or of the object itself when that is nil.
+    case editComment(column: String?)
     case openDefinitionInQueryTab
 }
 
@@ -33,16 +35,26 @@ extension WorkspaceViewModel {
     /// What a tab of the object holds, before anything is read. Nil without a
     /// connection.
     func newObjectState(of object: SchemaObject, at section: ObjectTabState.Section) -> ObjectTabState? {
-        guard let session, let catalog else { return nil }
-        // The controller is replaced on every connect and disconnect.
-        let isTransactionOpen: @MainActor @Sendable () -> Bool = { [weak self] in self?.transaction.isActive ?? false }
-        let reader = ObjectReader(
-            session: session, catalog: catalog, connections: objectConnections, isTransactionOpen: isTransactionOpen
-        )
+        guard let session, let reader = objectReader() else { return nil }
         return ObjectTabState(
             object, at: section, driver: session.config.driver, database: databaseName(of: object, in: session), reader: reader,
-            isTransactionOpen: isTransactionOpen
+            names: annotationEditor(for: object), isTransactionOpen: isTransactionOpen
         )
+    }
+
+    /// Reads on a connection of its own. Nil without a connection.
+    func objectReader() -> ObjectReader? {
+        guard let session, let catalog else { return nil }
+        var reader = ObjectReader(
+            session: session, catalog: catalog, connections: objectConnections, isTransactionOpen: isTransactionOpen
+        )
+        reader.history = { [weak self] in await self?.history(of: $0) }
+        return reader
+    }
+
+    /// The controller is replaced on every connect and disconnect.
+    private var isTransactionOpen: @MainActor @Sendable () -> Bool {
+        { [weak self] in self?.transaction.isActive ?? false }
     }
 
     /// Says what the new list means for each open object tab. One that is
@@ -118,6 +130,8 @@ extension WorkspaceViewModel {
                     state.say(Self.noDesign(of: object, error), isFailure: true)
                 }
             }
+        case .editComment(let column):
+            editComment(ofColumn: column, on: state)
         case .openDefinitionInQueryTab:
             guard let text = state.definition.value else { return }
             newEditorTab(text: text, title: object.name)

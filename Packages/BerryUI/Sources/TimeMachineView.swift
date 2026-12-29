@@ -350,7 +350,7 @@ struct TimeMachineView: View {
         return VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
             HStack(alignment: .firstTextBaseline) {
                 Label {
-                    Text(group.id.qualifiedName).font(.subheadline.weight(.semibold)).textSelection(.enabled)
+                    Text(databaseText: group.id.qualifiedName).font(.subheadline.weight(.semibold)).textSelection(.enabled)
                     Text(SchemaChangeText.caption(of: group)).font(.caption).foregroundStyle(.secondary)
                 } icon: {
                     Image(systemName: SchemaChangeText.icon(of: group)).foregroundStyle(tint(group.change))
@@ -394,7 +394,7 @@ struct TimeMachineView: View {
             VStack(alignment: .leading, spacing: 2) {
                 if let name = SchemaChangeText.name(of: row) {
                     HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.sm) {
-                        Text(name).font(.callout.monospaced()).textSelection(.enabled)
+                        Text(databaseText: name).font(.callout.monospaced()).textSelection(.enabled)
                         Text(SchemaChangeText.caption(of: row)).font(.caption).foregroundStyle(.secondary)
                     }
                 } else {
@@ -409,13 +409,13 @@ struct TimeMachineView: View {
                             GridRow {
                                 Text(SchemaChangeText.name(of: attribute.name)).foregroundStyle(.secondary)
                                 if row.kind == .changed || attribute.before != .none {
-                                    Text(SchemaChangeText.before(attribute)).strikethrough().monospaced().textSelection(.enabled)
+                                    Text(databaseText: SchemaChangeText.before(attribute)).strikethrough().monospaced().textSelection(.enabled)
                                 }
                                 if row.kind == .changed {
                                     Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityLabel(L("changed to"))
                                 }
                                 if row.kind != .removed {
-                                    Text(SchemaChangeText.after(attribute)).monospaced().textSelection(.enabled)
+                                    Text(databaseText: SchemaChangeText.after(attribute)).monospaced().textSelection(.enabled)
                                 }
                             }
                         }

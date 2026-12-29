@@ -325,7 +325,9 @@ public struct GraphReader: Sendable {
         }
         builder.addKeys(relations.map(\.keyPair))
         builder.addViewSources(asOf == nil ? try store.schemaViewSources(profileID: profileID) : [])
-        builder.addStatistics(try store.schemaStats(profileID: profileID))
+        builder.addStatistics(
+            try store.schemaStats(profileID: profileID), watches: try store.schemaIndexWatches(profileID: profileID)
+        )
         return builder.graph
     }
 
@@ -345,6 +347,67 @@ public struct GraphReader: Sendable {
     /// The statistics of one table or view, read by key.
     public func stats(profileID: UUID, database: String?, name: String) throws -> SchemaStatsRecord? {
         try store.schemaStats(profileID: profileID, database: database, name: name)
+    }
+
+    typealias SpareIndex = (table: GraphNode, name: String, use: IndexUse)
+
+    /// The indexes of `tables` without a scan that nothing is known to need,
+    /// those watched longest first, and no more than `limit` of them. One whose
+    /// definition was not read is not among them.
+    ///
+    /// The watches tell the order, so no definitions are read for indexes that
+    /// come after the last one of the list. `unread` is how many those are. A
+    /// key can need some of them.
+    func spareIndexes(
+        profileID: UUID, of tables: [(table: GraphNode, counters: [String: SchemaIndexCounters])], in graph: SchemaGraph,
+        limit: Int = .max
+    ) throws -> (found: [SpareIndex], unread: Int) {
+        let candidates = tables.filter { $0.counters.values.contains { IndexUse($0).hasNoScans } }
+        guard !candidates.isEmpty else { return ([], 0) }
+        let objects = candidates.map { (database: $0.table.database, name: $0.table.name) }
+        let watches = Dictionary(grouping: try store.schemaIndexWatches(profileID: profileID, objects: objects)) {
+            ObjectKey(database: $0.database, name: $0.table)
+        }
+        var open: [SpareIndex] = []
+        for (table, counters) in candidates {
+            let uses = IndexUse.uses(counters, watches[ObjectKey(database: table.database, name: table.name)] ?? [])
+            for (name, use) in uses where use.hasNoScans { open.append((table, name, use)) }
+        }
+        open.sort { first, second in
+            let (longer, shorter) = (first.use.timeWatched, second.use.timeWatched)
+            return longer == shorter ? (first.name, first.table.id) < (second.name, second.table.id) : longer > shorter
+        }
+
+        let decoder = JSONDecoder()
+        var listed: [ObjectKey: [SchemaDefinition.Index]] = [:]
+        var found: [SpareIndex] = []
+        var next = 0
+        while next < open.count, found.count < limit {
+            let step = open[next..<min(next + Self.sparesPerRead, open.count)]
+            let unread = Set(step.map { ObjectKey(database: $0.table.database, name: $0.table.name) }).filter { listed[$0] == nil }
+            for key in unread { listed[key] = [] }
+            for row in try store.currentSchemaDefinitions(profileID: profileID, of: unread.map { (database: $0.database, name: $0.name) }) {
+                let read = try? decoder.decode(IndexesOfDefinition.self, from: Data(row.definition.utf8))
+                listed[ObjectKey(database: row.database, name: row.name)] = read?.indexes ?? []
+            }
+            for spare in step where found.count < limit {
+                next += 1
+                let table = spare.table
+                guard let index = listed[ObjectKey(database: table.database, name: table.name)]?.first(where: { $0.name == spare.name })
+                else { continue }
+                let keys = graph.edges(of: table.id, direction: .outgoing, kinds: [.references])
+                if IndexAdvisor.isSpare(spare.use, isUnique: index.unique, columns: index.columns, keys: keys) { found.append(spare) }
+            }
+        }
+        return (found, open.count - next)
+    }
+
+    private static let sparesPerRead = 100
+
+    /// The part of a `SchemaDefinition` that tells its indexes. The columns are
+    /// most of the text, and hundreds of definitions can be read for one answer.
+    private struct IndexesOfDefinition: Decodable {
+        let indexes: [SchemaDefinition.Index]
     }
 
     /// The definition of a row, or nil while its detail is pending. A
@@ -376,23 +439,14 @@ public struct GraphReader: Sendable {
     }
 
     /// Per-index counters of a statistics row, keyed by index name.
-    static func indexCounters(of stats: SchemaStatsRecord) -> [String: Int64?] {
+    static func indexCounters(of stats: SchemaStatsRecord) -> [String: SchemaIndexCounters] {
         indexCounters(of: stats.indexStats, decoder: JSONDecoder())
     }
 
     /// Per-index counters of a row's `indexStats` text. A caller reading many
     /// rows passes one decoder for all of them.
-    static func indexCounters(of json: String?, decoder: JSONDecoder) -> [String: Int64?] {
-        struct Counters: Decodable { let idxScan: Int64? }
-        guard let json, let decoded = try? decoder.decode([String: Counters].self, from: Data(json.utf8)) else { return [:] }
-        return decoded.mapValues(\.idxScan)
-    }
-
-    /// The statistic attributes of an index: its scan count, and whether it
-    /// was never scanned.
-    static func indexAttributes(scans: Int64?) -> [String: String] {
-        guard let scans else { return [:] }
-        return ["idx_scan": String(scans), "unused": scans == 0 ? "true" : "false"]
+    static func indexCounters(of json: String?, decoder: JSONDecoder) -> [String: SchemaIndexCounters] {
+        json.flatMap { try? decoder.decode([String: SchemaIndexCounters].self, from: Data($0.utf8)) } ?? [:]
     }
 }
 

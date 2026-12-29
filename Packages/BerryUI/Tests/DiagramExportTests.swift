@@ -257,6 +257,16 @@ struct DiagramExportTests {
         #expect(DiagramExportPanel.name("shop v1.2", as: .pdf) == "shop v1.2.pdf")
     }
 
+    /// The person can choose another format after the name was suggested.
+    @Test func aLongNameFitsEveryFormat() {
+        let longest = DiagramFileFormat.allCases.map(\.fileExtension.utf8.count).max() ?? 0
+        for format in DiagramFileFormat.allCases {
+            let name = format.fileName(String(repeating: "x", count: 300))
+            #expect(name.hasSuffix("x.\(format.fileExtension)"))
+            #expect(name.utf8.count == 255 - longest + format.fileExtension.utf8.count)
+        }
+    }
+
     /// The panel shows the reason and stays open.
     @Test func thePanelDoesNotTakeAPictureThatIsTooLarge() throws {
         let options = self.options(CGSize(width: 6000, height: 5000), in: try Place())

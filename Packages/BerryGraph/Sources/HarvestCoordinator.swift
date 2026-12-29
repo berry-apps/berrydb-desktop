@@ -198,10 +198,13 @@ public actor HarvestCoordinator {
     /// and writes nothing, whether it is still waiting for a slot or already
     /// reading.
     ///
+    /// `place` is where `connection` leads, for the history of the statistics
+    /// (`BerryStore.replaceSchemaStats`), which has none without it.
+    ///
     /// Returns whether the stored statistics were replaced.
     @discardableResult
     public func requestStatistics(
-        for profileID: UUID, connection: any DriverConnection, driver: DriverID, scope: SchemaScope
+        for profileID: UUID, place: String?, connection: any DriverConnection, driver: DriverID, scope: SchemaScope
     ) async -> Bool {
         requestCount += 1
         let ticket = requestCount
@@ -224,20 +227,11 @@ public actor HarvestCoordinator {
         let gate = passGate
         let work = Task.detached { [store, now] () -> Bool in
             guard (try? await gate.enter(profileID: nil)) != nil else { return false }
-            // A bounded Postgres metadata connection reads both statistics
-            // queries in one transaction.
-            let rows: [SchemaStatsRecord]
-            if let scoping = connection as? any CatalogReadScoping {
-                rows = (try? await scoping.withCatalogReads {
-                    await StatsHarvester.harvest(profileID: profileID, connection: connection, driver: driver, scope: scope, now: now())
-                }) ?? []
-            } else {
-                rows = await StatsHarvester.harvest(
-                    profileID: profileID, connection: connection, driver: driver, scope: scope, now: now()
-                )
-            }
+            let (rows, countedAt) = await StatsHarvester.harvest(
+                profileID: profileID, connection: connection, driver: driver, scope: scope, now: now()
+            )
             let replaced = !Task.isCancelled && !rows.isEmpty
-                && (try? store.replaceSchemaStats(profileID: profileID, rows: rows)) != nil
+                && (try? store.replaceSchemaStats(profileID: profileID, place: place, rows: rows, countedAt: countedAt)) != nil
             await gate.leave(profileID: nil)
             return replaced
         }
@@ -647,12 +641,7 @@ struct HarvestPass: Sendable {
             let isOpen = check?.problem != nil
             guard !isKnown || !result.isSameVersion || reason >= .userAction || isOpen else { return }
             let scope = Self.scope(selected: try store.schemaGraphState(profileID: profileID)?.selectedSchemas)
-            let facts: CatalogFacts
-            if let scoping = result.introspector as? any CatalogReadScoping {
-                facts = try await scoping.withCatalogReads { try await reader.catalogFacts(scope: scope) }
-            } else {
-                facts = try await reader.catalogFacts(scope: scope)
-            }
+            let facts = try await withCatalogReads(on: reader) { try await reader.catalogFacts(scope: scope) }
             try Task.checkCancellation()
             reading.hasNewFacts = try store.recordCatalogFacts(try facts.json(), profileID: profileID, at: checkedAt)
         } catch {
@@ -704,14 +693,9 @@ struct HarvestPass: Sendable {
         of objects: ArraySlice<SchemaListedObject>, from reader: any TableRulesReading
     ) async throws -> [SchemaRulesRecord] {
         let refs = objects.map { TableRef(database: $0.database, name: $0.name) }
-        var rules: [TableRef: TableRules]
         // A transaction of its own for each chunk, so none stays open over
         // the whole catalog.
-        if let scoping = reader as? any CatalogReadScoping {
-            rules = try await scoping.withCatalogReads { try await reader.tableRules(refs) }
-        } else {
-            rules = try await reader.tableRules(refs)
-        }
+        var rules = try await withCatalogReads(on: reader) { try await reader.tableRules(refs) }
         if let typed = reader as? any ColumnTypeReading {
             for (ref, columns) in try await typed.columnTypes(of: refs) { rules[ref]?.take(typesOf: columns) }
         }
@@ -737,12 +721,9 @@ struct HarvestPass: Sendable {
         progress.introspector = introspector
         // A bounded Postgres metadata connection reads the whole pass in one
         // transaction, rolled back when the pass fails or is cancelled.
-        if let scoping = introspector as? any CatalogReadScoping {
-            return try await scoping.withCatalogReads {
-                try await read(introspector, state: state, checkedAt: checkedAt, progress: &progress)
-            }
+        return try await withCatalogReads(on: introspector) {
+            try await read(introspector, state: state, checkedAt: checkedAt, progress: &progress)
         }
-        return try await read(introspector, state: state, checkedAt: checkedAt, progress: &progress)
     }
 
     private func read(

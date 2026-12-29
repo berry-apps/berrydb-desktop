@@ -33,6 +33,12 @@ struct DiagramSearchTests {
         let search = DiagramSearch(tables)
         #expect(try search.matches(for: "resume").found.map(\.table) == [DiagramNodeID(tables[0])])
         #expect(try search.matches(for: " HANG ").found.map(\.table) == [DiagramNodeID(tables[1])])
+        #expect(try search.matches(for: "don_hang").found.map(\.table) == [DiagramNodeID(tables[1])])
+    }
+
+    @Test func theSameLettersComeFirst() throws {
+        let tables = [TableRef(name: "DON_VI"), TableRef(name: "Mã_đơn")]
+        #expect(try DiagramSearch(tables).matches(for: "đơn").found.map(\.table) == [DiagramNodeID(tables[1]), DiagramNodeID(tables[0])])
     }
 
     @Test func aDotLooksInTheNameBeforeIt() throws {

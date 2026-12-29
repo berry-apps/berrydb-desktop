@@ -140,25 +140,6 @@ struct SchemaSidesReaderTests {
         try await closed(manager)
         #expect(!FileManager.default.fileExists(atPath: missing.path))
     }
-
-    /// The driver can go on waiting for a server that is out of reach.
-    @Test func aDroppedTunnelEndsTheReading() async throws {
-        let (statuses, continuation) = AsyncStream<SSHTunnelStatus>.makeStream()
-        continuation.yield(SSHTunnelStatus(phase: .connected))
-        let answer = try await SchemaSidesReader.answer(whileConnected: statuses) { 1 }
-        #expect(answer == 1)
-
-        let (dropping, drop) = AsyncStream<SSHTunnelStatus>.makeStream()
-        drop.yield(SSHTunnelStatus(phase: .connected))
-        drop.yield(SSHTunnelStatus(phase: .connecting, problem: .ended(.connectionClosed)))
-        let error = await #expect(throws: DriverError.self) {
-            _ = try await SchemaSidesReader.answer(whileConnected: dropping) { () async throws -> Int in
-                try await Task.sleep(for: .seconds(600))
-                return 1
-            }
-        }
-        #expect(error?.localizedDescription == DriverError.interrupted.localizedDescription)
-    }
 }
 
 @MainActor private final class CallCount {
@@ -575,6 +556,9 @@ struct SchemaCompareModelTests {
         strict.options = ["STRICT", "WITHOUT ROWID"]
         let declared = ComparedShops.table("orders", [("total", "numeric")], rules: strict)
         #expect(SchemaCompareText.definition(of: declared, showsNames: true) == "total numeric NOT NULL\n\nOPTIONS STRICT, WITHOUT ROWID")
+        strict.comment = "Orders of the shop"
+        let described = ComparedShops.table("orders", [("total", "numeric")], rules: strict)
+        #expect(SchemaCompareText.definition(of: described, showsNames: true).hasSuffix("\n\nCOMMENT Orders of the shop"))
     }
 
     /// `equatable()` would keep the old marks otherwise.
@@ -596,6 +580,7 @@ struct SchemaCompareModelTests {
         for (engine, words) in named {
             for word in words { #expect(text(engine).contains(word), "\(engine) \(word)") }
         }
+        #expect(!text(.postgres).contains(L("Comment").lowercased()))
         // These two are compared.
         #expect(!text(.postgres).contains("NULLS NOT DISTINCT") && !text(.sqlserver).contains("IGNORE_DUP_KEY"))
         let guessed = L("Names of constraints and indexes that the server chose are not compared. Names that look numbered by the server are taken for such.")

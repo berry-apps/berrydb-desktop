@@ -687,6 +687,7 @@ final class LibSQLHTTPClient: Sendable {
         }
         var fields = ServerErrorFields()
         fields.code = payload.code
+        fields.isStop = fields.isSQLiteLock
         fields.place = place(in: payload.message)
         let rawCode = payload.code?.uppercased() ?? ""
         if rawCode == "TRANSACTION_TIMEOUT" {

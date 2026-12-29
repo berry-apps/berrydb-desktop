@@ -59,8 +59,7 @@ final class BackupReadingModel {
         case BackupConnectionError.privateDatabase:
             L("The database is in memory or temporary, so only the open connection can read it.")
         case BackupConnectionError.refused(let cause): writeFailureMessage(cause)
-        case BackupConnectionError.tableLocked:
-            L("Another session has locked a table, as while it changes it. Nothing was written. Try again when it is done.")
+        case BackupConnectionError.tableLocked: tableLockedMessage
         default: writeFailureMessage(error)
         }
     }

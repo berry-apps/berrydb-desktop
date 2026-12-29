@@ -5,7 +5,7 @@ import Foundation
 /// One number or word about a table, with where it comes from. Without a
 /// value the note says why there is none.
 struct ObjectFact: Identifiable, Equatable {
-    enum Kind: Hashable { case rows, size, engine }
+    enum Kind: Hashable { case rows, size, engine, change }
     enum Action { case count, stopCounting }
 
     let kind: Kind
@@ -19,8 +19,15 @@ struct ObjectFact: Identifiable, Equatable {
     var action: Action?
     /// What the panel of the mark says. Nil where there is no panel.
     var evidence: Evidence?
+    /// Behind the mark of a number that is not recorded, where the note alone
+    /// leaves the question why.
+    var reason: String?
 
     var id: Kind { kind }
+
+    /// Whether the words are about a number. Otherwise they say why there is
+    /// none.
+    var tellsOfNumber: Bool { mark == .estimated || mark == .measured }
 
     /// The note with the time, which is that of the value.
     /// - Parameter shown: the time that stands on the page already, and is not
@@ -34,7 +41,7 @@ struct ObjectFact: Identifiable, Equatable {
     /// The whole fact for VoiceOver.
     func spoken(now: Date = Date(), besides shown: Date? = nil) -> String {
         let readTime = time(now: now, besides: shown).map { L("Read at \($0)") }
-        return label + ": " + [value, note, readTime].compactMap(\.self).joined(separator: ", ")
+        return label + ": " + [value, note.map(ObjectText.spoken), readTime].compactMap(\.self).joined(separator: ", ")
     }
 
     /// Two readings of one minute look the same, though the numbers come a
@@ -50,6 +57,9 @@ struct ObjectFact: Identifiable, Equatable {
 /// The words of an object tab.
 enum ObjectText {
     static let systemImage = "info.circle"
+
+    /// VoiceOver would read the dot between two remarks as a symbol.
+    static func spoken(_ text: String) -> String { text.replacingOccurrences(of: " · ", with: ", ") }
 
     static func kind(_ kind: SchemaObjectKind) -> String {
         switch kind {
@@ -211,21 +221,38 @@ enum ObjectText {
         }
         fact.value = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary)
         fact.readAt = stats.readAt
+        let isMeasured: Bool
         switch driver {
         case .postgres, .sqlserver:
-            fact.mark = .measured
-            fact.note = read.partitionCount.map { L("With its indexes, all partitions (\($0.formatted()))") } ?? L("With its indexes")
+            isMeasured = true
+            fact.note = read.partitionCount.map { L("Measured, with its indexes, all partitions (\($0.formatted()))") } ?? L("Measured, with its indexes")
         case .mysql:
-            fact.mark = .estimated
+            isMeasured = false
             fact.note = L("Estimate, with its indexes")
         case .sqlite:
-            fact.mark = .measured
-            fact.note = L("Without its indexes")
+            isMeasured = true
+            fact.note = L("Measured, without its indexes")
         default:
-            fact.mark = .estimated
+            isMeasured = false
             fact.note = L("Estimate of the database")
         }
+        let evidence = sizeEvidence(isMeasured: isMeasured, besides: read.rowEvidence, readAt: stats.readAt)
+        fact.mark = evidence.mark
+        fact.evidence = evidence
         return fact
+    }
+
+    /// An estimate comes with that of the rows, from the same statistics: MySQL
+    /// keeps both for a day and refreshes both with ANALYZE TABLE
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html),
+    /// and DynamoDB updates both about every six hours
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TableDescription.html).
+    private static func sizeEvidence(isMeasured: Bool, besides rows: Evidence, readAt: Date?) -> Evidence {
+        guard !isMeasured else { return Evidence(count: .exact, source: .storedSize(nil), readAt: readAt) }
+        let age: Evidence.Age = if case .statistics(let age)? = rows.source { age } else { .notGiven }
+        return Evidence(
+            count: .estimate, source: .storedSize(age), readAt: readAt, isKeptForADay: rows.isKeptForADay, refreshCommand: rows.refreshCommand
+        )
     }
 
     static func hasComments(_ driver: DriverID) -> Bool {
@@ -235,12 +262,10 @@ enum ObjectText {
         }
     }
 
-    /// What somebody wrote about the object. MySQL and MariaDB answer VIEW
-    /// for every view, which nobody wrote.
-    static func comment(of object: SchemaObject, on driver: DriverID, _ stats: TableStats?) -> String? {
-        guard let comment = stats?.comment, !comment.isEmpty else { return nil }
-        if driver == .mysql, object.kind == .view, comment == "VIEW" { return nil }
-        return comment
+    /// Whether a comment can be written there, as far as that is known before
+    /// the server is asked.
+    static func takesComment(_ object: SchemaObject, column: String?, on driver: DriverID) -> Bool {
+        object.kind.isRelational && column != "" && CommentEdit(object, column: column).obstacle(on: driver) == nil
     }
 
     // MARK: Columns and keys

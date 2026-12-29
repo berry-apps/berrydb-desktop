@@ -14,9 +14,11 @@ extension MySQLIntrospector: CatalogFactsReading {
         let revokes = try await connection.queryAll("SHOW GLOBAL VARIABLES LIKE 'partial_revokes'").first?.text(1)
         rights.hasPartialRevokes = revokes?.uppercased() == "ON"
         if rights.canBeDenied { rights.isFreeOfDenies = try await isFreeOfDenies(rights) }
-        return CatalogFacts(
+        var facts = CatalogFacts(
             database: current, collation: nil, seesEverything: rights.seeEverything(in: schemas), version: first?.text(0)
         )
+        facts.sqlMode = try await connection.laterMode()
+        return facts
     }
 
     /// What was granted to the account itself, on the server and on databases.

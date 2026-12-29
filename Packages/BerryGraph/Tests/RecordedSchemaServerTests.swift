@@ -133,6 +133,33 @@ struct RecordedSchemaServerTests {
         await manager.close(harvested.id)
     }
 
+    @Test(arguments: pastServers)
+    func tableCommentIsReadOnEveryServer(server: TestServer) async throws {
+        try await withShop(on: server) { place in
+            let hasViewComments = place.driver != .mysql
+            try await place.exec([SchemaScriptRun.comment(on: "TABLE", "orders", in: Self.schema, "Orders of the shop", place.driver)])
+            if hasViewComments {
+                try await place.exec([SchemaScriptRun.comment(on: "VIEW", "big", in: Self.schema, "Large orders", place.driver)])
+            }
+            let objects = try await place.now().objects
+            func rules(of name: String) -> TableRules? { objects.first { $0.key.name == name }?.rules }
+            let orders = try #require(rules(of: "orders")), buyer = try #require(rules(of: "buyer"))
+            #expect(orders.comment == "Orders of the shop" && orders.unknown == nil)
+            #expect(buyer.comment == "" && buyer.unknown == nil)
+            if hasViewComments { #expect(rules(of: "big")?.comment == "Large orders") }
+        }
+    }
+
+    /// The server has the word VIEW in the place of the comment.
+    @Test(arguments: TestServer.mysqlFamily)
+    func viewOfMySQLHasNoComment(server: TestServer) async throws {
+        try await withShop(on: server) { place in
+            let objects = try await place.now().objects
+            let view = try #require(objects.first { $0.key.name == "big" })
+            #expect(view.rules?.comment == "" && view.rules?.viewText != nil)
+        }
+    }
+
     /// Named from the history, as the version of a recorded change, and as it
     /// is read where nothing is recorded.
     @Test("A named point: no difference to the schema that was named", arguments: pastServers)
@@ -257,6 +284,42 @@ struct RecordedSchemaServerTests {
             // The history of SQL Server has no length.
             let back = removal.script?.wayBack.map(\.sql) ?? []
             #expect(back.contains { $0.contains("(20)") }, "\(back)")
+        }
+    }
+
+    /// A name is confirmed against what is read of one table, and compared
+    /// with the stored schema later.
+    @Test(arguments: pastServers)
+    func factsForANameAreTheSameFromServerAndHistory(server: TestServer) async throws {
+        try await withShop(on: server) { place in
+            let date = try await place.record()
+            let stored = try RecordedSchemaReader(store: place.store).read(
+                profileID: place.profile, driver: place.driver, at: date, schemas: [Self.schema]
+            )
+            let connection = place.session.connection
+            // The scope of a pass empties the search path. Here it finds the
+            // tables of the view, which a reading outside of it would show.
+            if place.driver == .postgres { try await place.exec(["SET search_path TO \(Self.schema)"]) }
+            _ = await (connection as? any StatementBoundingConnection)?.boundEachStatement(by: .seconds(30))
+            let introspector = try #require(connection.introspector as? any TableRulesReading)
+            func scoped<T: Sendable>(_ body: () async throws -> T) async throws -> T {
+                guard let scoping = introspector as? any CatalogReadScoping else { return try await body() }
+                return try await scoping.withCatalogReads(body)
+            }
+            let engine = stored.engine
+            for name in ["orders", "buyer", "big"] {
+                let object = try #require(stored.objects.first { $0.key.name == name })
+                let ref = TableRef(database: Self.schema, name: name)
+                let rules = try await scoped { try await introspector.tableRules([ref]) }[ref]
+                let detail = try #require(try await scoped { try await introspector.tableDetails([ref]) }.first)
+                for column in [nil] + detail.columns.map({ Optional($0.name) }) {
+                    let now = AnnotationFacts(detail, rules, column: column, on: engine)
+                    let then = AnnotationFacts(object, column: column, on: engine)
+                    #expect(now.changed(since: then, engine: engine) == [], "\(name).\(column ?? ""): \(now) \(then)")
+                    #expect(column == nil || now.type != nil, "\(name).\(column ?? "")")
+                    if name == "big", column == nil { #expect(now.query != nil && then.query != nil, "\(engine)") }
+                }
+            }
         }
     }
 }

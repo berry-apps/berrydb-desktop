@@ -25,7 +25,7 @@ struct BerryGraphQueryServiceTests {
             $0.lastChangedAt = changedAt
             $0.lastCheckedAt = checkedAt
         }
-        try store.replaceSchemaStats(profileID: profileID, rows: stats)
+        try store.replaceSchemaStats(profileID: profileID, place: nil, rows: stats)
         return BerryGraphQueryService(reader: GraphReader(store: store))
     }
 
@@ -160,6 +160,7 @@ struct BerryGraphQueryServiceTests {
             objects: ["customers", "orders", "order_items", "products", "metrics"].map {
                 BerryDriverKit.SchemaObject(kind: .table, name: $0, database: "shop")
             } + [BerryDriverKit.SchemaObject(kind: .view, name: "order_summary", database: "shop")],
+            details: [Self.table("orders", indexes: ["z_idx", "a_idx"])],
             changedAt: Date(timeIntervalSince1970: 1_000),
             stats: [
                 SchemaStatsRecord(profileID: profileID, database: "shop", name: "metrics", rows: 12, sizeBytes: 40, updatedAt: Date()),
@@ -176,11 +177,83 @@ struct BerryGraphQueryServiceTests {
         let summary = try query.statistics(profileID: profileID)
         #expect(summary.tables.map(\.name) == ["customers", "metrics", "order_items", "orders", "products"])
         #expect(summary.tables.first { $0.name == "metrics" }?.fields == ["rows": "12", "size_bytes": "40"])
-        #expect(summary.unusedIndexes == ["z_idx"])
+        // Nothing was watched.
+        let scans = "0 scans in the counters of this server, and BerryDB does not know since when they count"
+        #expect(summary.unusedIndexes.isEmpty)
+        #expect(summary.indexesWithoutScans == [.init(database: "shop", table: "orders", name: "z_idx", scans: scans, unused: nil)])
 
         let table = try query.statistics(profileID: profileID, table: "orders")
         #expect(table.indexes.map(\.name) == ["a_idx", "z_idx"])
         #expect(table.indexes[0].fields == ["idx_scan": "9", "unused": "false"])
+        #expect(table.indexes[1].fields == ["idx_scan": "0", "scans": scans])
+        #expect(table.indexNote == summary.indexNote && table.indexNote?.contains("Before dropping an index") == true)
+        let metrics = try query.statistics(profileID: profileID, table: "metrics")
+        #expect(metrics.indexes.isEmpty && metrics.indexNote == nil)
+    }
+
+    private static func table(_ name: String, indexes: [String]) -> TableDetail {
+        TableDetail(
+            ref: TableRef(database: "shop", name: name),
+            columns: [ColumnInfo(name: "note", declaredType: "text", isNullable: true, defaultValue: nil, isPrimaryKey: false)],
+            indexes: indexes.map { IndexInfo(name: $0, isUnique: false, columns: ["note"]) }, foreignKeys: []
+        )
+    }
+
+    /// Whoever asks through a tool must not get more than the finding says.
+    @Test func onlyWhatTheFindingCallsUnusedIsUnused() throws {
+        let store = try BerryStore(path: ":memory:")
+        let connection = ConnectionProfile(id: profileID, driverID: "postgres", name: "Shop", host: "db.example.com", database: "shop")
+        try store.save(connection)
+        let events = TableDetail(
+            ref: TableRef(database: "shop", name: "events"),
+            columns: ["id", "customer_id", "note"].map {
+                ColumnInfo(name: $0, declaredType: "int", isNullable: false, defaultValue: nil, isPrimaryKey: $0 == "id")
+            },
+            indexes: [
+                IndexInfo(name: "events_pkey", isUnique: true, columns: ["id"]),
+                IndexInfo(name: "events_customer", isUnique: false, columns: ["customer_id"]),
+                IndexInfo(name: "events_note", isUnique: false, columns: ["note"]),
+                IndexInfo(name: "events_recent", isUnique: false, columns: ["note", "id"]),
+            ],
+            foreignKeys: [ForeignKeyInfo(column: "customer_id", referencedTable: "customers", referencedColumn: "id")]
+        )
+        try GraphReaderTests.seed(
+            store, profileID: profileID, objects: GraphReaderTests.objects + [
+                BerryDriverKit.SchemaObject(kind: .table, name: "events", database: "shop"),
+            ],
+            details: [GraphReaderTests.customers, events], at: Date(timeIntervalSince1970: 1_000)
+        )
+        let start: Int64 = 1_796_126_400
+        // `events_recent` was made ten days before the last reading.
+        for (day, names) in [(0, ["pkey", "customer", "note"]), (20, ["pkey", "customer", "note", "recent"]),
+                             (30, ["pkey", "customer", "note", "recent"])] {
+            let time = Date(timeIntervalSince1970: TimeInterval(start) + TimeInterval(day) * 86_400)
+            let counters = names.enumerated().map { place, name in
+                ("events_" + name, SchemaIndexCounters(idxScan: 0, countsSince: start, oid: Int64(place + 1)))
+            }
+            let json = String(decoding: try JSONEncoder().encode(Dictionary(uniqueKeysWithValues: counters)), as: UTF8.self)
+            try store.replaceSchemaStats(profileID: profileID, place: connection.placeFingerprint(database: "shop"), rows: [
+                SchemaStatsRecord(profileID: profileID, database: "shop", name: "events", rows: 5, indexStats: json, updatedAt: time),
+            ], countedAt: time)
+        }
+
+        let reader = GraphReader(store: store), query = BerryGraphQueryService(reader: GraphReader(store: store))
+        let summary = try query.statistics(profileID: profileID)
+        #expect(summary.unusedIndexes == ["events_note"])
+        #expect(summary.indexesWithoutScans.map(\.name) == ["events_note", "events_recent"])
+        #expect(summary.indexesWithoutScans.map(\.unused) == [true, nil])
+
+        let findings = IndexAdvisor.analyze(try reader.fullGraph(profileID: profileID, asOf: nil), dialect: nil)
+        #expect(findings.map(\.targetIndex) == ["events_note", "events_recent"])
+        #expect(findings.map(\.severity) == [.warning, .info])
+        for (finding, index) in zip(findings, summary.indexesWithoutScans) { #expect(finding.detail.contains(index.scans)) }
+
+        let table = try query.statistics(profileID: profileID, table: "events")
+        let fields = Dictionary(uniqueKeysWithValues: table.indexes.map { ($0.name, $0.fields) })
+        #expect(fields["events_note"]?["unused"] == "true")
+        #expect(fields["events_pkey"]?["unused"] == nil && fields["events_customer"]?["unused"] == nil)
+        #expect(fields["events_recent"]?["unused"] == nil && fields["events_recent"]?["scans"]?.contains("this server") == true)
+        #expect(table.indexNote?.contains("Primary keys") == true && table.indexNote?.contains("standby") == true)
     }
 
     /// A summary held to a number of tables reads the statistics of those
@@ -193,9 +266,9 @@ struct BerryGraphQueryServiceTests {
         try GraphReaderTests.seed(
             store, profileID: profileID,
             objects: names.map { BerryDriverKit.SchemaObject(kind: .table, name: $0, database: "shop") },
-            details: [], at: Date(timeIntervalSince1970: 1_000)
+            details: names.map { Self.table($0, indexes: ["\($0)_idx"]) }, at: Date(timeIntervalSince1970: 1_000)
         )
-        try store.replaceSchemaStats(profileID: profileID, rows: names.map {
+        try store.replaceSchemaStats(profileID: profileID, place: nil, rows: names.map {
             SchemaStatsRecord(
                 profileID: profileID, database: "shop", name: $0, rows: 1,
                 indexStats: #"{"\#($0)_idx":{"idxScan":0}}"#, updatedAt: Date()
@@ -206,13 +279,46 @@ struct BerryGraphQueryServiceTests {
         let limited = try StatementLog.recording(store) { try query.statistics(profileID: profileID, limit: 2) }
         #expect(limited.result.tables.map(\.name) == ["a", "b"])
         #expect(limited.result.tables.map(\.fields) == [["rows": "1"], ["rows": "1"]])
-        #expect(limited.result.unusedIndexes == ["a_idx", "b_idx"])
+        #expect(limited.result.indexesWithoutScans.map(\.name) == ["a_idx", "b_idx"])
         let statisticsReads = limited.statements.filter { $0.contains("FROM schema_stats") }
         #expect(!statisticsReads.isEmpty && statisticsReads.allSatisfy { !$0.contains("SELECT *") }, "\(statisticsReads)")
 
         let whole = try query.statistics(profileID: profileID)
         #expect(whole.tables.map(\.name) == names)
-        #expect(whole.unusedIndexes == ["a_idx", "b_idx", "c_idx"])
+        #expect(whole.indexesWithoutScans.map(\.name) == ["a_idx", "b_idx", "c_idx"])
+    }
+
+    /// The day after a crash no index has a scan.
+    @Test func aLongListOfIndexesWithoutScansIsCut() throws {
+        let store = try BerryStore(path: ":memory:")
+        let connection = ConnectionProfile(id: profileID, driverID: "postgres", name: "Shop", host: "db.example.com", database: "shop")
+        try store.save(connection)
+        let names = (0..<150).map { String(format: "t%03d", $0) }
+        try GraphReaderTests.seed(
+            store, profileID: profileID,
+            objects: names.map { BerryDriverKit.SchemaObject(kind: .table, name: $0, database: "shop") },
+            details: names.map { Self.table($0, indexes: ["\($0)_idx"]) }, at: Date(timeIntervalSince1970: 1_000)
+        )
+        // The last table is the only one that both readings have.
+        for (time, tables) in [(1_800_000_000, names.suffix(1)), (1_800_086_400, names[...])] as [(TimeInterval, ArraySlice<String>)] {
+            let readAt = Date(timeIntervalSince1970: time)
+            try store.replaceSchemaStats(
+                profileID: profileID, place: connection.placeFingerprint(database: "shop"), rows: tables.map {
+                    SchemaStatsRecord(
+                        profileID: profileID, database: "shop", name: $0, rows: 1,
+                        indexStats: #"{"\#($0)_idx":{"countsSince":1799000000,"idxScan":0,"oid":1}}"#, updatedAt: readAt
+                    )
+                }, countedAt: readAt
+            )
+        }
+        let query = BerryGraphQueryService(reader: GraphReader(store: store))
+
+        let summary = try query.statistics(profileID: profileID)
+
+        #expect(summary.tables.count == 150 && summary.indexesWithoutScans.count == 100)
+        #expect(summary.indexesWithoutScans.prefix(2).map(\.name) == ["t149_idx", "t000_idx"])
+        #expect(summary.indexNote?.hasPrefix("The list has the 100 that were watched longest. 50 more have no scans") == true)
+        #expect(try query.statistics(profileID: profileID, limit: 100).indexNote?.contains("The list has") == false)
     }
 
     /// A graph that outlives a statistics refresh, as a cached one does,
@@ -225,14 +331,14 @@ struct BerryGraphQueryServiceTests {
             objects: ["orders", "metrics"].map { BerryDriverKit.SchemaObject(kind: .table, name: $0, database: "shop") },
             details: [], at: Date(timeIntervalSince1970: 1_000)
         )
-        try store.replaceSchemaStats(profileID: profileID, rows: [
+        try store.replaceSchemaStats(profileID: profileID, place: nil, rows: [
             SchemaStatsRecord(profileID: profileID, database: "shop", name: "orders", rows: 10, updatedAt: Date()),
             SchemaStatsRecord(profileID: profileID, database: "shop", name: "metrics", rows: 5, updatedAt: Date()),
         ])
         let reader = GraphReader(store: store)
         let reused = try reader.tableGraph(profileID: profileID)
         let query = BerryGraphQueryService(reader: reader, tableGraph: { _ in reused })
-        try store.replaceSchemaStats(profileID: profileID, rows: [
+        try store.replaceSchemaStats(profileID: profileID, place: nil, rows: [
             SchemaStatsRecord(profileID: profileID, database: "shop", name: "orders", rows: 20, updatedAt: Date()),
         ])
 
@@ -505,7 +611,8 @@ struct BerryGraphQueryServiceTests {
             .hasPrefix(#"{"count":3,"impacted":["order_items","order_summary","orders"],"impacted_objects":[{"database":"shop","kind":"table","name":"order_items"},{"database":"shop","kind":"view","name":"order_summary"}"#))
         #expect(try json(query.topCentrality(profileID: profileID, limit: 1))
             == #"[{"database":"shop","in_degree":2,"kind":"table","node":"orders"}]"#)
-        #expect(try json(stored.statistics(profileID: profileID)).contains(#""unused_indexes":["z_idx"]"#))
+        #expect(try json(stored.statistics(profileID: profileID)).contains(#""unused_indexes":[]"#))
+        #expect(try json(stored.statistics(profileID: profileID)).contains(#""indexes_without_scans":[{"database":"shop","name":"z_idx","#))
         #expect(try json(stored.statistics(profileID: profileID, table: "orders")).contains(#""indexes":["#))
 
         let detailed = try schema(stored, names: ["orders"], detail: .full)
@@ -514,7 +621,8 @@ struct BerryGraphQueryServiceTests {
         #expect(text.contains(#""harvested_at":"#))
         #expect(text.contains(#""total":1"#))
         #expect(text.contains(#""stale":true"#))
-        #expect(text.contains(#""detail_pending":true"#))
+        #expect(text.contains(#""detail_pending":false"#))
+        #expect(try json(schema(stored, names: ["customers"], detail: .full)).contains(#""detail_pending":true"#))
         #expect(text.contains(#""next_offset":null"#))
         #expect(text.contains(#""checked_at":null"#))
         let column = BerryGraphQueryService.SchemaObject.Column(name: "id", type: "int", nullable: false, primaryKey: true)

@@ -158,6 +158,23 @@ struct SessionGateTests {
         #expect(gate.isFree)
     }
 
+    /// Those who wait for the end hear of it, also when they come later.
+    @Test func theEndOfASessionIsTold() async throws {
+        let gate = SessionGate()
+        let changes = gate.waitingChanges()
+        let end = Task { for await _ in changes {} }
+        try gate.requireOpen()
+        gate.close()
+        try await within { await end.value }
+        #expect(isNotConnected(#expect(throws: DriverError.self) { try gate.requireOpen() }))
+        try await within { await gate.untilClosed() }
+
+        let open = SessionGate()
+        let left = Task { await open.untilClosed() }
+        left.cancel()
+        try await within { await left.value }
+    }
+
     @Test func refusesBehindAChangeThatRunsOrWaits() async throws {
         let gate = SessionGate()
         func isRefused() async -> Bool {

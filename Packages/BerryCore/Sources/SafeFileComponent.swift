@@ -5,8 +5,8 @@ import Foundation
 /// `appendingPathComponent` treats a `/` inside its argument as a separator
 /// and keeps `..` as written, for the file system to resolve when the path
 /// is opened, so an unfiltered name can point outside the directory it is
-/// appended to (`appendingAnUnfilteredNameCanLeaveTheBundleDirectory` in
-/// DataSourceBackupServicePathSafetyTests shows this).
+/// appended to (`appendingAnUnfilteredNameCanLeaveTheDirectory` in
+/// SafeFileComponentTests shows this).
 ///
 /// The result never contains `/`, `\` or NUL and is never empty, `.` or `..`,
 /// so appending it adds exactly one entry directly inside the directory.
@@ -19,7 +19,7 @@ import Foundation
 /// file named `a:b`), and restore recomputes each file name from the
 /// manifest, so replacing a further character would leave existing backups
 /// of such names unrestored.
-func safeFileComponent(_ name: String) -> String {
+package func safeFileComponent(_ name: String) -> String {
     var scalars = String.UnicodeScalarView()
     for scalar in name.unicodeScalars {
         switch scalar {

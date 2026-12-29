@@ -26,6 +26,26 @@ extension Session {
     }
 }
 
+/// Another program or connection kept the lock that a transaction needs to
+/// begin or to be saved, or a statement on its own needs, for longer than this
+/// connection waits. Nothing was saved.
+public struct DatabaseLockedError: LocalizedError, Sendable, Equatable {
+    public init() {}
+
+    public var errorDescription: String? {
+        "The database is in use by another program. Nothing was changed. Try again, or close it there first."
+    }
+}
+
+extension Error {
+    /// This error where it is certain that it left nothing saved, which a
+    /// refusal for a lock then says.
+    var savingNothing: any Error {
+        guard case .queryFailed(_, _, let fields?)? = self as? DriverError, fields.isSQLiteLock else { return self }
+        return DatabaseLockedError()
+    }
+}
+
 /// A run stopped at a failed statement, and statements before it stay
 /// applied: the engine has no transactions, or commits each schema change on
 /// its own.

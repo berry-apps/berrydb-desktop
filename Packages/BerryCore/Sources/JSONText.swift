@@ -51,6 +51,31 @@ public enum JSONText {
         }
     }
 
+    /// How deep `data` nests its arrays and objects, and how many values it has
+    /// with them, the names of keys left out. Nil when it is no valid document.
+    /// A parser that follows the nesting with its own calls can run out of
+    /// stack on a small text, so ask this before one gets a text from outside.
+    public static func extent(of data: Data) -> (levels: Int, values: Int)? {
+        data.withUnsafeBytes { raw in
+            var scanner = Scanner(raw.bindMemory(to: UInt8.self))
+            var level = 0, levels = 0, values = 0
+            let failure = scanner.run { token in
+                switch token {
+                case .open:
+                    level += 1
+                    levels = max(levels, level)
+                    values += 1
+                case .close: level -= 1
+                case .scalar: values += 1
+                // What stands before a colon is the name of a key.
+                case .colon: values -= 1
+                case .comma: break
+                }
+            }
+            return failure == nil ? (levels: levels, values: values) : nil
+        }
+    }
+
     private static func problem(_ reason: Problem.Reason, at offset: Int, in bytes: UnsafeBufferPointer<UInt8>) -> Problem {
         let before = bytes[..<offset]
         let start = before.lastIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? 0

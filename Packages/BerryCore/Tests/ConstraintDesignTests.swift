@@ -307,6 +307,11 @@ struct ConstraintDesignTests {
         table.checks?[0].extras = ["NOCHECK CONSTRAINT"]
         #expect(reasons(table, on: driver) { $0.checks?[0].condition = "total > 5" } == [.checkHas(["NOCHECK CONSTRAINT"])])
         #expect(plan(table, on: driver) { $0.checks = [] }.blocked.isEmpty)
+        table.checks?[0].extras = []
+        table.checks?[0].obstacle = "sql_mode = ORACLE"
+        #expect(reasons(table, on: driver) { $0.checks?[0].condition = "total > 5" } == [.checkHas(["sql_mode = ORACLE"])])
+        #expect(plan(table, on: driver) { $0.checks = [] }.blocked.isEmpty)
+        #expect(!table.hasSameDefinition(as: orders(on: driver)))
         table.checks?[0].ownColumn = "total"
         #expect(reasons(table, on: driver) { $0.checks = [] } == [.checkOfColumn])
         table.checks?[0].ownColumn = nil

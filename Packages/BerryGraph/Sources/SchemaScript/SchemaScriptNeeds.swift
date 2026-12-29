@@ -68,7 +68,7 @@ extension SchemaScriptItems {
             let change = entry.rules.first { $0.part == .foreignKey && ($0.relation ?? $0.name ?? "") == relation }
             guard let change, let key = lookup.foreignKey(of: change, named: item.sourceName, in: entry, .source) else { return [] }
             return made(key.columns, of: entry).union(target(of: key, from: entry))
-        case .tableName, .columnName, .columnOrder, .exclusion, .options: return []
+        case .tableName, .columnName, .columnOrder, .exclusion, .options, .comment: return []
         }
     }
 
@@ -180,7 +180,7 @@ extension SchemaScriptItems {
             users.formUnion(keys(to: other.key, columns: nil, orAnyOf: name))
             users.formUnion(parts(with: name, entry, other))
             return users
-        case .tableName, .columnName, .columnOrder, .check, .exclusion, .foreignKey, .options: return []
+        case .tableName, .columnName, .columnOrder, .check, .exclusion, .foreignKey, .options, .comment: return []
         }
     }
 

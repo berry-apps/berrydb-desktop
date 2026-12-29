@@ -128,7 +128,7 @@ struct DesignEditTests {
         ])
         #expect(parts(ColumnDesign()) == ["id", "name", "type", "isNullable", "isPrimaryKey", "defaultValue", "definition", "placement"])
         #expect(parts(IndexDesign()) == ["id", "name", "columns", "isUnique", "extras", "constraint", "wording"])
-        #expect(parts(CheckDesign()) == ["id", "name", "condition", "ownColumn", "extras", "attributes", "isRead"])
+        #expect(parts(CheckDesign()) == ["id", "name", "condition", "ownColumn", "extras", "obstacle", "attributes", "isRead"])
         #expect(parts(ForeignKeyDesign()) == [
             "id", "constraintName", "pairs", "referencedSchema", "referencedTable", "onDelete", "onUpdate", "match", "attributes",
             "obstacle", "isReadWhole",

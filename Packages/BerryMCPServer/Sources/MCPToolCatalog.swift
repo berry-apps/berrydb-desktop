@@ -78,7 +78,7 @@ public enum MCPToolCatalog {
             input = object([:])
             output = object(["connections": array(of: connectionItem)], required: ["connections"])
         case .getSchema:
-            description = "Lists tables and views of one connection from its last harvested schema, one page per call: at most 200, and fewer at full detail once a page reaches about 512 KB. Overview returns names; full adds columns, indexes and foreign keys, one entry per column; entries with the same key number form one foreign key. Full also adds rules: constraints, how each index is built, what each foreign key does on delete and update, collations, generated and identity columns and the query of a view, in the server's own words. unknown lists what the server did not give, and rules_pending marks rules that were not read yet. (kept back) stands for a default, comment, check, expression, condition or query that exists and that the user has not allowed agents to read in the AI Agents settings of BerryDB, or that may hold a password, such as the default of a column named after one. Pass next_offset as offset for the next page; detail_pending marks an object whose columns were not read yet."
+            description = "Lists tables and views of one connection from its last harvested schema, one page per call: at most 200, and fewer at full detail once a page reaches about 512 KB. Overview returns names; full adds columns, indexes and foreign keys, one entry per column; entries with the same key number form one foreign key. Full also adds rules: constraints, how each index is built, what each foreign key does on delete and update, collations, generated and identity columns and the query of a view, in the server's own words. exact_type is the type of a column with its length, precision or schema where type leaves that out, as on SQL Server. unknown lists what the server did not give, and rules_pending marks rules that were not read yet. (kept back) stands for a default, comment, check, expression, condition or query that exists and that the user has not allowed agents to read in the AI Agents settings of BerryDB, or that may hold a password, such as the default of a column named after one. Pass next_offset as offset for the next page; detail_pending marks an object whose columns were not read yet."
             input = object(
                 [
                     "connection_id": connectionID,
@@ -124,7 +124,7 @@ public enum MCPToolCatalog {
                 required: ["operation", "result", "checked_at", "stale"]
             )
         case .getGraphStats:
-            description = "Harvested statistics (rows, size, scans) for every table, or for one table and its indexes when object is given."
+            description = "Harvested statistics (rows, size, scans) for every table, or for one table and its indexes when object is given. indexes_without_scans says since when this one server has counted no scan of an index, for the 100 watched longest; those marked unused were watched for 30 days, and unused_indexes has their names. Neither proves that an index can go: index_note says what to confirm first. Primary keys, unique indexes and indexes of foreign keys are left out, since they are needed without scans."
             input = object(["connection_id": connectionID, "object": ["type": "string"]], required: ["connection_id"])
             output = statsOutput
         case .getSchemaChanges:
@@ -351,14 +351,46 @@ public enum MCPToolCatalog {
         )
     }()
 
-    /// `TableRules` as its own keys spell it.
+    /// Keeps of an answer of `tool` what its output schema describes. The
+    /// answers are made of what the store holds, which has facts for the app
+    /// alone and gets new ones. An answer has to conform to its schema
+    /// (https://modelcontextprotocol.io/specification/2025-11-25/server/tools#output-schema),
+    /// and a client can refuse the whole of one with an unknown key.
+    static func described(_ answer: Value, of tool: MCPToolName) -> Value {
+        definition(tool).outputSchema.map { described(answer, by: $0) } ?? answer
+    }
+
+    /// Reads `properties`, `additionalProperties` and `items`, all that the
+    /// schemas here use. What a closed object describes only in `anyOf`,
+    /// `oneOf` or `$ref` would be taken out.
+    static func described(_ value: Value, by schema: Value) -> Value {
+        guard let schema = schema.objectValue else { return value }
+        switch value {
+        case .array(let items):
+            guard let item = schema["items"] else { return value }
+            return .array(items.map { described($0, by: item) })
+        case .object(let members):
+            let properties = schema["properties"]?.objectValue ?? [:]
+            let others = schema["additionalProperties"] ?? .bool(true)
+            var kept: [String: Value] = [:]
+            for (key, member) in members where properties[key] != nil || others != .bool(false) {
+                kept[key] = described(member, by: properties[key] ?? others)
+            }
+            return .object(kept)
+        default:
+            return value
+        }
+    }
+
+    /// What `TableRules` gives to a reader outside the app, as its own keys
+    /// spell it.
     private static let tableRules: Value = {
         let names = array(of: text)
         let column = object(
             [
                 "name": text, "collation": text, "comment": text, "expression": text,
                 "generation": ["type": "string", "enum": ["stored", "virtual"]],
-                "identity": text, "on_update": text, "invisible": boolean, "unknown": names,
+                "identity": text, "on_update": text, "invisible": boolean, "exact_type": text, "unknown": names,
             ],
             required: ["name"]
         )
@@ -390,7 +422,7 @@ public enum MCPToolCatalog {
             [
                 "columns": array(of: column), "constraints": array(of: constraint), "indexes": array(of: index),
                 "foreign_keys": array(of: foreignKey), "view_text": text, "options": names, "collation": text,
-                "unknown": names,
+                "comment": text, "unknown": names,
             ],
             required: ["columns", "constraints", "indexes", "foreign_keys"]
         )
@@ -488,9 +520,13 @@ public enum MCPToolCatalog {
     private static let statsOutput: Value = {
         let fields: Value = ["type": "object", "additionalProperties": ["type": "string"]]
         let node = object(["name": text, "fields": fields], required: ["name", "fields"])
+        let idle = object(
+            ["database": text, "table": text, "name": text, "scans": text, "unused": boolean], required: ["table", "name", "scans"]
+        )
         return object(
             [
                 "tables": array(of: node), "unused_indexes": array(of: text),
+                "indexes_without_scans": array(of: idle), "index_note": text,
                 "table": text, "fields": fields, "indexes": array(of: node),
                 "checked_at": checkedAt, "stale": boolean,
             ],
@@ -538,7 +574,8 @@ public struct MCPToolRouter: Sendable {
         guard let tool = MCPToolName(rawValue: name) else { throw MCPError.invalidParams("Unknown tool") }
         if tool == .status {
             _ = try MCPToolArguments(arguments, allowing: MCPToolArguments.allowedKeys(for: tool))
-            return MCPToolReply(result: status(context), audit: MCPAuditDetail())
+            let result = try? Self.respond(structured: status(context), as: tool)
+            return MCPToolReply(result: result ?? Self.failure(Self.storeFailureText), audit: MCPAuditDetail())
         }
         guard case let .selected(project, _, _) = context else {
             return .failure(Self.noProjectText, code: "no_project")
@@ -546,10 +583,10 @@ public struct MCPToolRouter: Sendable {
         let arguments = try MCPToolArguments(arguments, allowing: MCPToolArguments.allowedKeys(for: tool))
         let detail = MCPAuditDetail(profileID: try? arguments.connectionID())
         do {
-            let result = try run(tool, arguments, in: project, context: context)
-            if tool == .executeReadQuery || tool == .dynamodbQuery {
+            guard let answer = try payload(of: tool, arguments, in: project, context: context) else {
                 return .failure(Self.noLiveReadsText, code: "live_reads_unavailable", audit: detail)
             }
+            let result = try Self.respond(structured: answer, as: tool)
             var audit = detail
             if MCPToolReply.isTooLargeRefusal(result) { audit.error = "result_too_large" }
             return MCPToolReply(result: result, audit: audit)
@@ -562,56 +599,60 @@ public struct MCPToolRouter: Sendable {
         }
     }
 
-    private func run(
-        _ tool: MCPToolName, _ arguments: MCPToolArguments, in project: MCPVerifiedProject, context: MCPProjectContext
-    ) throws -> CallTool.Result {
+    /// The whole answer of `tool`, of which `respond` gives what the output
+    /// schema describes. Nil for the live reads, which have tools of their own.
+    func payload(
+        of tool: MCPToolName, _ arguments: MCPToolArguments, in project: MCPVerifiedProject, context: MCPProjectContext
+    ) throws -> Value? {
         switch tool {
         case .status:
             return status(context)
         case .listConnections:
             let connections = try metadata.listConnections(in: project)
-            return try Self.respond(ConnectionList(connections: connections))
+            return try MCPStructuredEncoding.value(ConnectionList(connections: connections))
         case .getSchema:
             let listing = try metadata.schema(
                 in: project, connectionID: try arguments.connectionID(),
                 objectNames: try arguments.objectNames(), detail: try arguments.schemaDetail(),
                 offset: try arguments.offset()
             )
-            return try Self.respond(Noted(listing))
+            return try MCPStructuredEncoding.value(Noted(listing))
         case .searchSchema:
             let matches = try metadata.searchSchema(
                 in: project, connectionID: try arguments.connectionID(),
                 query: try arguments.query(), limit: try arguments.searchLimit()
             )
-            return try Self.respond(Noted(MatchList(matches: matches.value, checkedAt: matches.checkedAt, stale: matches.stale)))
+            return try MCPStructuredEncoding.value(
+                Noted(MatchList(matches: matches.value, checkedAt: matches.checkedAt, stale: matches.stale))
+            )
         case .graphQuery:
             let result = try metadata.graphQuery(
                 in: project, connectionID: try arguments.connectionID(), operation: try arguments.graphOperation()
             )
-            return try Self.respond(Noted(Fresh(result)))
+            return try MCPStructuredEncoding.value(Noted(Fresh(result)))
         case .getGraphStats:
             let stats = try metadata.graphStats(
                 in: project, connectionID: try arguments.connectionID(), object: try arguments.statisticsObject()
             )
-            return try Self.respond(Noted(Fresh(stats)))
+            return try MCPStructuredEncoding.value(Noted(Fresh(stats)))
         case .getSchemaChanges:
             let changes = try metadata.schemaChanges(
                 in: project, connectionID: try arguments.connectionID(),
                 since: try arguments.since(), limit: try arguments.changesLimit()
             )
-            return try Self.respond(Noted(changes))
+            return try MCPStructuredEncoding.value(Noted(changes))
         case .getERDiagram:
             let diagram = try metadata.diagram(
                 in: project, connectionID: try arguments.connectionID(), scope: try arguments.diagramScope(),
                 format: try arguments.diagramFormat(), detail: try arguments.diagramDetail()
             )
-            return try Self.respond(Noted(Fresh(diagram)))
+            return try MCPStructuredEncoding.value(Noted(Fresh(diagram)))
         case .executeReadQuery, .dynamodbQuery:
-            return Self.failure(Self.noLiveReadsText)
+            return nil
         }
     }
 
-    private func status(_ context: MCPProjectContext) -> CallTool.Result {
+    func status(_ context: MCPProjectContext) -> Value {
         var fields: [String: Value]
         switch context {
         case let .selected(verified, source, workspace):
@@ -632,8 +673,7 @@ public struct MCPToolRouter: Sendable {
             ]
         }
         fields["live_reads"] = liveReadsAvailable(context) ? "available" : "not_available"
-        guard let result = try? Self.respond(Value.object(fields)) else { return Self.failure(Self.storeFailureText) }
-        return result
+        return .object(fields)
     }
 
     /// Whether the selected project has a connection the SQL live read or
@@ -691,35 +731,31 @@ public struct MCPToolRouter: Sendable {
         }
     }
 
-    /// Returns the payload as `structuredContent` and its serialized JSON as
-    /// the text content: the protocol asks a tool that returns structured
-    /// content to also return the serialized JSON in a text block, because
-    /// hosts that ignore `structuredContent` would otherwise get no data at
-    /// all. `structuredContent` is built from that same JSON and encodes back
-    /// to the text's bytes. The size ceiling applies to that one JSON.
-    static func respond<T: Encodable>(_ payload: T) throws -> CallTool.Result {
-        let data = try MCPStructuredEncoding.data(payload)
-        guard data.count <= MCPToolCatalog.maximumResultBytes else { return Self.failure(Self.tooLargeText) }
-        return CallTool.Result(
-            content: [.text(text: String(decoding: data, as: UTF8.self), annotations: nil, _meta: nil)],
-            structuredContent: Optional.some(try MCPStructuredEncoding.value(from: data))
-        )
+    /// The payload as an answer of `tool`, with snake_case keys.
+    static func respond<T: Encodable>(_ payload: T, as tool: MCPToolName) throws -> CallTool.Result {
+        try respond(structured: try MCPStructuredEncoding.value(payload), as: tool)
     }
 
-    /// As `respond(_:)` for a payload already built as a `Value`, serialized
-    /// with sorted keys and unescaped slashes and no key conversion, so keys
-    /// the caller spelled, such as DynamoDB's `BOOL` and `SS` tags, reach
-    /// the host as written. The tree is the `structuredContent` itself, and
-    /// every case it holds encodes to the JSON it was built from: callers
-    /// never put `.data` in it.
-    static func respond(structured value: Value) throws -> CallTool.Result {
+    /// Returns what the output schema of `tool` describes of `value` as
+    /// `structuredContent` and its serialized JSON as the text content: the
+    /// protocol asks a tool that returns structured content to also return the
+    /// serialized JSON in a text block, because hosts that ignore
+    /// `structuredContent` would otherwise get no data at all. The size ceiling
+    /// applies to that one JSON.
+    ///
+    /// It is serialized with sorted keys and unescaped slashes and no key
+    /// conversion, so keys the caller spelled, such as DynamoDB's `BOOL` and
+    /// `SS` tags, reach the host as written. Every case in `value` encodes to
+    /// the JSON it was built from: callers never put `.data` in it.
+    static func respond(structured value: Value, as tool: MCPToolName) throws -> CallTool.Result {
+        let answer = MCPToolCatalog.described(value, of: tool)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(value)
+        let data = try encoder.encode(answer)
         guard data.count <= MCPToolCatalog.maximumResultBytes else { return Self.failure(Self.tooLargeText) }
         return CallTool.Result(
             content: [.text(text: String(decoding: data, as: UTF8.self), annotations: nil, _meta: nil)],
-            structuredContent: Optional.some(value)
+            structuredContent: Optional.some(answer)
         )
     }
 

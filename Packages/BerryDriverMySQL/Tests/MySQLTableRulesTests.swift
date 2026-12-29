@@ -72,6 +72,17 @@ struct MySQLColumnRulesTests {
     /// What the server does with each check of
     /// `(a int CHECK (a > 0), b int CHECK (a < b), CONSTRAINT pair CHECK (a < c))`
     /// when a column goes. Nil is left to the plan, which knows what else goes.
+    @Test func anErrorIsNotTheCommentOfATable() {
+        func comment(_ text: String?, _ type: String, _ collation: String?) -> String? {
+            MySQLIntrospector.tableComment(text, type: type, collation: collation)
+        }
+        #expect(comment("stock", "BASE TABLE", "utf8mb4_general_ci") == "stock" && comment("", "BASE TABLE", "utf8mb4_general_ci") == "")
+        #expect(comment("stock", "SYSTEM VERSIONED", "utf8mb4_general_ci") == "stock")
+        #expect(comment("VIEW", "VIEW", nil) == "" && comment("", "SYSTEM VIEW", "utf8mb3_general_ci") == "")
+        // MariaDB 11.8.10, of a table or a view with a damaged file.
+        #expect(comment("Incorrect information in file: './d/dmg.frm'", "BASE TABLE", nil) == nil)
+    }
+
     @Test func whichChecksGoWithAColumnDependsOnTheServer() {
         var alone = TableRules.Constraint(name: "a", kind: .check, definition: "`a` > 0")
         var ofB = TableRules.Constraint(name: "b", kind: .check, definition: "`a` < `b`")
@@ -190,6 +201,9 @@ struct MySQLTableRulesTests {
             let all = try await introspector.tableRules([ref("t"), ref("v"), ref("p"), ref("gone")])
             #expect(Set(all.keys) == Set(["t", "v", "p"].map(ref)))
             #expect(all[ref("v")]?.viewText?.lowercased().contains("select") == true && all[ref("v")]?.options == nil)
+            let version = try await connection.queryAll("SELECT VERSION()").first?.text(0)
+            #expect(all[ref("v")]?.viewRelease != nil && all[ref("v")]?.viewRelease == MySQLVersion.release(version))
+            #expect(all[ref("t")]?.viewRelease == nil)
             let checked = try await introspector.tableRules([ref("checked")])
             #expect(checked[ref("checked")]?.options == ["SQL SECURITY INVOKER", "WITH LOCAL CHECK OPTION"])
 
@@ -305,7 +319,7 @@ struct MySQLTableRulesTests {
     /// other columns. From version 8.0 on MySQL is asked only of MyISAM, which
     /// needs damaged files.
     @Test(arguments: TestServer.mysqlFamily.filter { $0.label.contains("MARIADB") })
-    func aTableThatCannotBeOpenedHasNoNumbers(server: TestServer) async throws {
+    func aTableThatCannotBeOpenedHasNoNumbersAndKeepsItsComment(server: TestServer) async throws {
         let connection = try await MySQLDriverConnection(config: ConnectionConfig(
             driver: .mysql, name: "unopened", host: server.host, port: server.port,
             username: server.username, password: server.password, database: server.database
@@ -319,6 +333,9 @@ struct MySQLTableRulesTests {
                 drop, "CREATE DATABASE \(Self.database)", "USE \(Self.database)", "CREATE TABLE part (id int) ENGINE = MyISAM",
                 "CREATE TABLE whole (id int) ENGINE = MERGE UNION = (part) COMMENT = 'stock'",
             ])
+            let introspector = try #require(connection.introspector as? any TableRulesReading)
+            let commented = try await introspector.tableRules([ref("whole"), ref("part")])
+            #expect(commented[ref("whole")]?.comment == "stock" && commented[ref("part")]?.comment == "")
             let opened = try await connection.introspector.tableStats(ref("whole"))
             #expect(opened.estimatedRowCount == 0 && opened.comment == "stock")
             try await exec(["ALTER TABLE part ADD extra int"])
@@ -326,6 +343,10 @@ struct MySQLTableRulesTests {
             #expect(found.estimatedRowCount == nil && found.sizeBytes == nil && found.comment == nil)
             guard case .failed(let words)? = found.rowEvidence.reason else { throw ConformanceFailure("\(found.rowEvidence)") }
             #expect(!words.isEmpty && words != "stock")
+            // The rules read no numbers, so they have the comment all the same,
+            // and the table beside it has no error for one.
+            let unopened = try await introspector.tableRules([ref("whole"), ref("part")])
+            #expect(unopened[ref("whole")]?.comment == "stock" && unopened[ref("part")]?.comment == "")
         } catch {
             try? await exec([drop])
             await connection.close()

@@ -74,6 +74,13 @@ public struct SchemaComparison: Sendable, Equatable {
         public let part: String?
         /// Named as in `TableRules`, or nil for all of it.
         public let fact: String?
+
+        /// Whether it is a default that was read and is kept back.
+        /// - Parameter object: that of its side.
+        package func isKeptBackDefault(of object: SchemaSnapshot.Object?) -> Bool {
+            let column = object?.definition?.columns.first { $0.name == part }
+            return fact == "default" && column?.isDefaultKeptBack == true
+        }
     }
 
     /// A type or function in the schema of one side that the other side names
@@ -117,6 +124,9 @@ public struct SchemaComparison: Sendable, Equatable {
         /// What a past version or a file does not hold. It is not compared, and
         /// unlike a gap no other account and no second try would tell it.
         public var unrecorded: [Gap] = []
+        /// The columns whose defaults are the same in all that is given of
+        /// them, while a part of both is kept back.
+        public var partlyCompared: [String] = []
 
         public func object(_ side: Side) -> SchemaSnapshot.Object? { side == .source ? source : target }
 
@@ -130,6 +140,14 @@ public struct SchemaComparison: Sendable, Equatable {
                 )
             }
             return (definition.map { [entry(.changed, $0, nil)] } ?? []) + (rules.isEmpty ? [] : [entry(.rulesChanged, nil, rules)])
+        }
+
+        /// Whether the table or view itself has another comment.
+        var hasOtherComment: Bool { rules.contains { $0.part == .table && $0.facts.contains { $0.name == "comment" } } }
+
+        /// Whether more than its own comment differs.
+        var differsBesidesComment: Bool {
+            definition != nil || rules.contains { $0.part != .table || $0.facts.contains { $0.name != "comment" } }
         }
 
         /// Its name in the target when that is another one: a rename was
@@ -211,7 +229,34 @@ public struct SchemaComparison: Sendable, Equatable {
     /// lacks something.
     public var unrecordedCount: Int { entries.filter { !$0.unrecorded.isEmpty && $0.source != nil && $0.target != nil }.count }
 
-    /// Whether a past version or a file holds everything that is compared.
+    /// The columns, with their tables, whose defaults were compared but for a
+    /// part that is kept back on both sides. Such a pair is no difference and
+    /// leaves the comparison clean: else no schema with one would be the same
+    /// as itself.
+    public var partlyComparedDefaults: [String] {
+        entries.flatMap { entry in entry.partlyCompared.map(entry.id.path) }
+    }
+
+    /// The columns, with their tables, whose defaults were not compared because
+    /// a side keeps its own back.
+    package var uncomparedDefaults: [String] {
+        entries.flatMap { entry -> [String] in
+            let gaps = (entry.gaps + entry.unrecorded).filter { $0.isKeptBackDefault(of: entry.object($0.side)) }
+            return Set(gaps.compactMap(\.part)).sorted().map(entry.id.path)
+        }
+    }
+
+    /// The sides that an earlier version of the app read without the comments
+    /// of tables and views themselves. Those comments are left out then. It is
+    /// told once and not at each table, and does not make a table one that was
+    /// not compared: else nothing would be equal to an old version any more.
+    public var sidesWithoutTableComments: Set<Side> {
+        guard !spelling.source.ignored.contains(.comments) else { return [] }
+        return Set(Side.allCases.filter { side in entries.contains { $0.object(side)?.rules?.isWithoutCommentFact == true } })
+    }
+
+    /// Whether a past version or a file holds everything that is compared,
+    /// but for `sidesWithoutTableComments`.
     public var isWholeRecord: Bool { uncovered.isEmpty && unrecordedCount == 0 }
 
     public func count(_ outcome: Outcome) -> Int { entries.filter { $0.outcome == outcome }.count }
@@ -250,7 +295,8 @@ public struct SchemaComparison: Sendable, Equatable {
             object.listed = nil
             return Entry(
                 id: entry.id, source: entry.source, target: object, outcome: entry.outcome, definition: entry.definition,
-                rules: entry.rules, gaps: entry.gaps, suggestions: entry.suggestions, shared: entry.shared, unrecorded: entry.unrecorded
+                rules: entry.rules, gaps: entry.gaps, suggestions: entry.suggestions, shared: entry.shared, unrecorded: entry.unrecorded,
+                partlyCompared: entry.partlyCompared
             )
         }
         return comparison
@@ -367,6 +413,7 @@ private struct Matching {
         func own(_ schema: String?, in snapshot: SchemaSnapshot) -> ComparableSpelling {
             var side = ComparableSpelling(engine: snapshot.engine, ignored: settings.ignored, ownSchema: schema)
             side.ownDatabase = snapshot.engine == .sqlserver ? snapshot.facts?.database : nil
+            side.tellsTableComments = snapshot.objects.contains { $0.rules?.isWithoutCommentFact == false }
             if let database = side.ownDatabase?.lowercased() {
                 let namesakes = snapshot.objects.filter { $0.key.database?.lowercased() == database }
                 side.objectsInNamesake = Set(namesakes.map { $0.key.name.lowercased() })
@@ -523,20 +570,28 @@ private struct Matching {
     }
 
     func entry(_ first: SchemaSnapshot.Object?, _ second: SchemaSnapshot.Object?) -> Comparison.Entry {
-        let own = first.map { Self.gaps(in: $0, .source) } ?? []
-        let theirs = second.map { Self.gaps(in: $0, .target) } ?? []
-        let gaps = (origins.source == .server ? own : []) + (origins.target == .server ? theirs : [])
-        let unrecorded = (origins.source == .server ? [] : own) + (origins.target == .server ? [] : theirs)
+        let comparesComments = spelling.comparesComments(first, second)
         let followsPath = source.engine == .postgres && (origins.source == .history || origins.target == .history)
         let (old, new) = SchemaSnapshot.Object.alike(first, second, followsPath: followsPath)
+        let keptBack = spelling.keptBackDefaults(old, new)
+        func open(_ object: SchemaSnapshot.Object?, _ side: Comparison.Side) -> [Comparison.Gap] {
+            var all = object.map { Self.gaps(in: $0, side) } ?? []
+            // It was read, so the object is read whole all the same.
+            all += (keptBack.gaps[side] ?? []).map { Comparison.Gap(side: side, part: $0, fact: "default") }
+            return comparesComments ? all : all.filter { $0.part != nil || $0.fact != "comment" }
+        }
+        let own = open(first, .source)
+        let theirs = open(second, .target)
+        let gaps = (origins.source == .server ? own : []) + (origins.target == .server ? theirs : [])
+        let unrecorded = (origins.source == .server ? [] : own) + (origins.target == .server ? [] : theirs)
         let id = first?.key ?? second?.key ?? SchemaObjectKey(database: nil, name: "", kind: "table")
         func make(
             _ outcome: Comparison.Outcome, _ definition: SchemaDefinitionDiff? = nil, _ rules: [TableRuleChange] = [],
-            _ suggestions: [Comparison.Rename] = [], _ shared: Set<Comparison.SharedName> = []
+            _ suggestions: [Comparison.Rename] = [], _ shared: Set<Comparison.SharedName> = [], _ partly: [String] = []
         ) -> Comparison.Entry {
             Comparison.Entry(
                 id: id, source: old, target: new, outcome: outcome, definition: definition, rules: rules, gaps: gaps,
-                suggestions: suggestions, shared: shared, unrecorded: unrecorded
+                suggestions: suggestions, shared: shared, unrecorded: unrecorded, partlyCompared: partly
             )
         }
         guard let one = old else { return make(.onlyInTarget) }
@@ -544,10 +599,10 @@ private struct Matching {
 
         let (oldRules, newRules, sharedByRules) = spelling.rules(one, other)
         var covered = ComparableSpelling.Covered()
+        covered.defaults = source.unreadDefaults(of: one).union(target.unreadDefaults(of: other)).union(keptBack.open)
         if let oldRules, let newRules {
             covered.indexes = true
             covered.keys = oldRules.unknown?.contains("constraints") != true && newRules.unknown?.contains("constraints") != true
-            covered.defaults = source.unreadDefaults(of: one).union(target.unreadDefaults(of: other))
         }
         var definition: SchemaDefinitionDiff?
         var suggestions: [Comparison.Rename] = []
@@ -555,7 +610,7 @@ private struct Matching {
         if let old = spelled.source, let new = spelled.target {
             let diff = SchemaDefinition.diff(from: old, to: new).ignoringOrder(settings.ignored.contains(.columnOrder))
             if !diff.isEmpty { definition = diff }
-            suggestions = columnRenames(in: diff, old, new, of: one.key)
+            suggestions = columnRenames(in: diff, old, new, of: one.key, unread: covered.defaults.union(keptBack.single))
         }
         var rules: [TableRuleChange] = []
         if let oldRules, let newRules {
@@ -578,7 +633,9 @@ private struct Matching {
         }
         let isDifferent = definition != nil || !rules.isEmpty
         let unchanged: Comparison.Outcome = gaps.isEmpty && unrecorded.isEmpty ? .equal : .notCompared
-        return make(isDifferent ? .different : unchanged, definition, rules, suggestions, sharedByRules.union(spelled.shared))
+        let differing = Set((definition?.columnsChanged ?? []).filter { $0.from.defaultValue != $0.to.defaultValue }.map(\.name))
+        let partly = keptBack.partly.subtracting(differing).subtracting(covered.defaults).sorted()
+        return make(isDifferent ? .different : unchanged, definition, rules, suggestions, sharedByRules.union(spelled.shared), partly)
     }
 
     /// Lists that a table, view or column is written in another case.
@@ -652,8 +709,11 @@ private struct Matching {
     /// A column of the source and one of the target that are on one side
     /// only and have the same type, nullability and default. Of several the
     /// one with the most similar name.
+    /// - Parameter unread: the columns whose default is not known, so that it
+    ///   speaks neither for a rename nor against one.
     private func columnRenames(
-        in diff: SchemaDefinitionDiff, _ old: SchemaDefinition, _ new: SchemaDefinition, of table: SchemaObjectKey
+        in diff: SchemaDefinitionDiff, _ old: SchemaDefinition, _ new: SchemaDefinition, of table: SchemaObjectKey,
+        unread: Set<String>
     ) -> [Comparison.Rename] {
         guard !diff.columnsRemoved.isEmpty, !diff.columnsAdded.isEmpty else { return [] }
         let gone = Set(diff.columnsRemoved)
@@ -663,10 +723,10 @@ private struct Matching {
         for column in old.columns where gone.contains(column.name) {
             let alike = free.filter { other in
                 let rename = Comparison.Rename(schema: table.database, table: table.name, column: column.name, target: other.name)
-                return other.type == column.type && other.nullable == column.nullable && other.defaultValue == column.defaultValue
-                    && !settings.declined.contains(rename)
+                let hasSameDefault = other.defaultValue == column.defaultValue || unread.contains(other.name) || unread.contains(column.name)
+                return other.type == column.type && other.nullable == column.nullable && hasSameDefault && !settings.declined.contains(rename)
             }
-            let ranked = alike.map { (column: $0, likeness: Self.likeness($0.name, column.name)) }
+            let ranked = alike.map { (column: $0, likeness: NameLikeness.of($0.name, column.name)) }
             guard let best = ranked.max(by: { $0.likeness < $1.likeness }) else { continue }
             // Two columns of one type are common; without a likeness of the
             // names only the last pair that is left says something.
@@ -695,7 +755,7 @@ private struct Matching {
                 let rename = Comparison.Rename(schema: entry.id.database, table: entry.id.name, target: key.name)
                 guard share >= 0.7, share > best?.share ?? 0, !settings.declined.contains(rename) else { continue }
                 // Tables of one or two columns are alike by chance.
-                guard own.count > 2 || Self.likeness(key.name, entry.id.name) >= 0.4 else { continue }
+                guard own.count > 2 || NameLikeness.of(key.name, entry.id.name) >= 0.4 else { continue }
                 best = (place, key.name, share)
             }
             guard let best else { continue }
@@ -707,18 +767,6 @@ private struct Matching {
             )
         }
         return result
-    }
-
-    /// The share of letter pairs two names have in common, from 0 to 1.
-    private static func likeness(_ one: String, _ other: String) -> Double {
-        func pairs(_ name: String) -> Set<String> {
-            let letters = Array(name.lowercased().filter { $0.isLetter || $0.isNumber })
-            guard letters.count > 1 else { return Set(letters.map(String.init)) }
-            return Set((1..<letters.count).map { String([letters[$0 - 1], letters[$0]]) })
-        }
-        let (first, second) = (pairs(one), pairs(other))
-        guard !first.isEmpty, !second.isEmpty else { return 0 }
-        return 2 * Double(first.intersection(second).count) / Double(first.count + second.count)
     }
 }
 
@@ -732,6 +780,11 @@ extension SchemaSnapshot.Object {
     /// Whether the history holds everything of it that it can. The type of a
     /// generated column on SQLite is never recorded.
     var isRecordedWhole: Bool { unrecorded.subtracting(["generated_type"]).isEmpty }
+}
+
+extension SchemaObjectKey {
+    /// `public.orders.id`
+    func path(ofColumn name: String) -> String { [database, self.name, name].compactMap { $0 }.joined(separator: ".") }
 }
 
 extension SchemaDefinitionDiff {

@@ -23,7 +23,7 @@ public struct TabNotice<Buttons: View>: View {
         VStack(spacing: 0) {
             HStack(spacing: BerryTheme.Space.sm) {
                 Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
-                Text(verbatim: text)
+                Text(databaseText: text)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: BerryTheme.Space.sm)

@@ -19,6 +19,21 @@ public final class ServerVersion: Sendable {
         }
     }
 
+    /// What the server of `connection` answers. Nil for an engine without a
+    /// statement for it.
+    package static func read(on connection: any DriverConnection, driver: DriverID) async throws -> String? {
+        guard let query = Self.query(driver) else { return nil }
+        return try await text(of: connection.execute(query))
+    }
+
+    fileprivate static func text(of answer: AsyncThrowingStream<ResultEvent, any Error>) async throws -> String? {
+        var text: String?
+        for try await event in answer {
+            if case .rows(let rows) = event, text == nil { text = rows.first?.first?.displayString }
+        }
+        return text
+    }
+
     fileprivate func keep(_ version: String) { stored.withLock { $0 = version } }
 }
 
@@ -31,20 +46,12 @@ extension PlanRouter {
         let version: String?
         if ReadOnlyConnections.supports(session) {
             guard let lease = try? await readOnly.lease(for: session) else { return nil }
-            version = try? await Self.text(of: lease.connection.executeReadOnly(query, timeout: Self.backgroundTimeout))
+            version = try? await ServerVersion.text(of: lease.connection.executeReadOnly(query, timeout: Self.backgroundTimeout))
             await lease.finish(failed: version == nil)
         } else {
-            version = try? await plain.withLease(for: session) { try await Self.text(of: $0.execute(query)) }
+            version = try? await plain.withLease(for: session) { try await ServerVersion.text(of: $0.execute(query)) }
         }
         if let version { session.serverVersion.keep(version) }
         return version
-    }
-
-    private static func text(of answer: AsyncThrowingStream<ResultEvent, any Error>) async throws -> String? {
-        var text: String?
-        for try await event in answer {
-            if case .rows(let rows) = event, text == nil { text = rows.first?.first?.displayString }
-        }
-        return text
     }
 }

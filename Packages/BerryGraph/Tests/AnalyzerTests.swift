@@ -200,7 +200,8 @@ struct IndexAdvisorTests {
 
     private func index(_ name: String, table: String, unused: Bool, unique: Bool) -> (GraphNode, GraphEdge) {
         let node = GraphNode(id: "idx:\(name)", kind: .index, name: name,
-                             attrs: ["unique": String(unique), "unused": String(unused), "idx_scan": unused ? "0" : "9"])
+                             attrs: (unused ? Self.watched(days: 30) : IndexUse(scans: 9)).attributes
+                                .merging(["unique": String(unique)]) { $1 })
         return (node, GraphEdge(src: "tbl:\(table)", dst: "idx:\(name)", kind: .hasIndex))
     }
 
@@ -212,17 +213,30 @@ struct IndexAdvisorTests {
         return g
     }
 
+    /// Noon of 1 December 2026 on this Mac, by whose calendar the findings
+    /// name a day.
+    private static let first = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 12)) ?? .distantPast
+
+    /// No scan in the readings of so many days, on a server that counts since
+    /// 1 December.
+    private static func watched(days: Int, wasReset: Bool = true, isOnStandby: Bool = false) -> IndexUse {
+        IndexUse(
+            scans: 0, countsSince: first, wasReset: wasReset, watchedSince: first + 2 * 86_400,
+            watchedUntil: first + TimeInterval(2 + days) * 86_400, isOnStandby: isOnStandby
+        )
+    }
+
     /// The findings about `name`, an index of the table `Orders` over
     /// `columns` that was never scanned, where the table has a foreign key
     /// over each of `keys`.
     private func unused(
         _ columns: [String], keys: [[String]] = [], name: String = "Orders_idx", schema: String = "Sales",
-        dialect: (any SQLDialect)?
+        use: IndexUse = IndexAdvisorTests.watched(days: 30), dialect: (any SQLDialect)?
     ) -> [Insight] {
         let table = GraphNode(id: "tbl:Orders", kind: .table, name: "Orders", database: schema)
         let index = GraphNode(
             id: "idx:Orders_idx", kind: .index, name: name, database: schema,
-            attrs: ["unique": "false", "unused": "true", "columns": columns.joined(separator: ",")]
+            attrs: use.attributes.merging(["unique": "false", "columns": columns.joined(separator: ",")]) { $1 }
         )
         var g = base(table, (index, GraphEdge(src: table.id, dst: index.id, kind: .hasIndex)))
         for key in keys {
@@ -237,7 +251,54 @@ struct IndexAdvisorTests {
         let insight = try #require(unused(["note"], dialect: postgres).first)
         #expect(insight.id == "index.unused.Sales.Orders_idx" && insight.severity == .warning)
         #expect(insight.suggestedSQL == #"DROP INDEX "Sales"."Orders_idx";"#)
-        #expect(insight.detail.contains("BerryDB does not know since when"))
+    }
+
+    @Test func unusedIndexSaysSinceWhen() throws {
+        func detail(_ use: IndexUse) throws -> String {
+            let insight = try #require(unused(["note"], use: use, dialect: postgres).first)
+            #expect(insight.id == "index.unused.Sales.Orders_idx")
+            #expect(insight.detail.contains("a job at the end of a month or a year"))
+            #expect(insight.detail.contains("this server"))
+            return insight.detail
+        }
+        let first = Self.first, third = first + 2 * 86_400
+        let counted = "Orders_idx on Orders has 0 scans on this server since the counters "
+        #expect(try detail(IndexUse(scans: 0, countsSince: first, wasReset: true))
+            .hasPrefix(counted + "were reset on 1 Dec 2026 (the index may be newer). "))
+        #expect(try detail(IndexUse(scans: 0, countsSince: first)).hasPrefix(counted + "began on 1 Dec 2026 (the index may be newer). "))
+        #expect(try detail(Self.watched(days: 30)).contains("(the index may be newer), and in every reading since 3 Dec 2026. "))
+        #expect(try !detail(IndexUse(scans: 0, countsSince: first, watchedSince: first, watchedUntil: third)).contains("every reading"))
+        #expect(try detail(IndexUse(scans: 0, watchedSince: third, watchedUntil: third))
+            .hasPrefix("Orders_idx on Orders has 0 scans on this server in every reading since 3 Dec 2026. "))
+        #expect(try detail(IndexUse(scans: 0)).contains("BerryDB does not know since when"))
+        #expect(try detail(Self.watched(days: 30)).contains("queries on a standby, whose scans this server does not count"))
+    }
+
+    /// The day after a crash every index has no scan.
+    @Test func anIndexIsDroppedOnlyAfterThirtyDaysInOnePeriod() throws {
+        let first = Self.first
+        let uses = [
+            IndexUse(scans: 0), IndexUse(scans: 0, countsSince: first, wasReset: true), Self.watched(days: 29),
+            // The server no longer says whether it was one period.
+            IndexUse(scans: 0, watchedSince: first, watchedUntil: first + 90 * 86_400),
+        ]
+        for use in uses {
+            let insight = try #require(unused(["note"], use: use, dialect: postgres).first)
+            #expect(insight.severity == .info && insight.suggestedSQL == nil && insight.id == "index.unused.Sales.Orders_idx")
+            #expect(insight.title == "No scans counted yet: Orders_idx" && insight.detail.contains("only after 30 days"))
+        }
+        let insight = try #require(unused(["note"], use: Self.watched(days: 30), dialect: postgres).first)
+        #expect(insight.severity == .warning && insight.title == "Unused index Orders_idx" && insight.suggestedSQL != nil)
+        #expect(!insight.detail.contains("only after 30 days"))
+        #expect(unused(["note"], use: IndexUse(scans: 0, isCounted: false), dialect: postgres).isEmpty)
+        #expect(unused(["note"], use: IndexUse(scans: 1, countsSince: first), dialect: postgres).isEmpty)
+    }
+
+    @Test func onAStandbyThePrimaryCountsElsewhere() throws {
+        let insight = try #require(unused(["note"], use: Self.watched(days: 30, isOnStandby: true), dialect: postgres).first)
+        #expect(insight.detail.contains("queries on the primary, whose scans this standby does not count"))
+        #expect(insight.suggestedSQL == nil && insight.severity == .info)
+        #expect(insight.title == "No scans counted on this standby: Orders_idx" && !insight.detail.contains("only after 30 days"))
     }
 
     @Test func theSuggestedStatementIsAboutThatIndexAlone() throws {
@@ -317,7 +378,7 @@ struct InsightIDTests {
         logs.attrs = ["seq_scan": "200", "idx_scan": "1", "rows": "5000"]
         graph.addNode(logs)
         var old = try #require(graph.nodes[GraphID.node(.index, database: schema, name: "old", in: "logs")])
-        old.attrs["unused"] = "true"
+        old.attrs.merge(IndexUse(scans: 0).attributes) { $1 }
         graph.addNode(old)
         return InsightEngine.analyze(graph, dialect: .postgres) + ConventionMemory.namingMismatches(graph)
     }

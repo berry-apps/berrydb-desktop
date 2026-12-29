@@ -274,27 +274,45 @@ public struct MySQLIntrospector: TableTriggerReading {
         )
     }
 
+    /// Behind a comment that says so where the mode of the session hides a
+    /// part of it. Only for reading: what takes the text apart asks
+    /// `definition(of:)`.
     public func ddl(of object: SchemaObject) async throws -> String {
+        let shown = try await definition(of: object)
+        return shown.hiding.marking(shown.sql, object.kind)
+    }
+
+    /// What SHOW CREATE says of an object.
+    struct ShownDefinition {
+        let sql: String
+        /// The `sql_mode` a routine or a trigger was made in.
+        let ownMode: String?
+        let hiding: HidingModes
+        /// The `sql_mode` in which a statement made of it will run.
+        let laterMode: String
+    }
+
+    /// The only reader of SHOW CREATE. `kind` is for a sequence, which is
+    /// listed as a table.
+    func definition(of object: SchemaObject, as kind: String? = nil) async throws -> ShownDefinition {
         let qualified = object.database.map {
             "\(dialect.quoteIdentifier($0)).\(dialect.quoteIdentifier(object.name))"
         } ?? dialect.quoteIdentifier(object.name)
 
         // The DDL column differs per statement: TABLE/VIEW put it at index 1,
         // while FUNCTION/PROCEDURE/TRIGGER add a sql_mode column first (index 2).
-        let statement: String
-        let ddlColumn: Int
-        switch object.kind {
-        case .view: (statement, ddlColumn) = ("SHOW CREATE VIEW", 1)
-        case .function: (statement, ddlColumn) = ("SHOW CREATE FUNCTION", 2)
-        case .procedure: (statement, ddlColumn) = ("SHOW CREATE PROCEDURE", 2)
-        case .trigger: (statement, ddlColumn) = ("SHOW CREATE TRIGGER", 2)
-        default: (statement, ddlColumn) = ("SHOW CREATE TABLE", 1)
+        let (shown, ddlColumn): (String, Int) = switch object.kind {
+        case .view: ("VIEW", 1)
+        case .function: ("FUNCTION", 2)
+        case .procedure: ("PROCEDURE", 2)
+        case .trigger: ("TRIGGER", 2)
+        default: ("TABLE", 1)
         }
-        let rows = try await connection.queryAll("\(statement) \(qualified)")
-        guard let row = rows.first, row.count > ddlColumn, case .text(let ddl) = row[ddlColumn] else {
+        let (row, hiding, laterMode) = try await connection.showCreate("SHOW CREATE \(kind ?? shown) \(qualified)")
+        guard let row, row.count > ddlColumn, case .text(let ddl) = row[ddlColumn] else {
             throw DriverError.queryFailed(message: "Cannot fetch DDL of \(object.name)", code: nil)
         }
-        return ddl
+        return ShownDefinition(sql: ddl, ownMode: ddlColumn == 2 ? row.text(1) : nil, hiding: hiding, laterMode: laterMode)
     }
 
     // MARK: - Bulk introspection

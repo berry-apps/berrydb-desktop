@@ -62,6 +62,39 @@ struct SchemaPointsTests {
         #expect(result.entries.map(\.outcome) == [.different])
     }
 
+    /// An earlier version of the app kept points without the comments of
+    /// tables. That is no difference to a table that has one.
+    @Test func pointBeforeTableCommentsShowsNoDifference() throws {
+        let (store, points) = try make()
+        let point = try points.add(Compared.snapshot(.postgres, [orders("id"), notes]), for: profile, name: "Before", note: "")
+        let copy = try #require(try store.schemaPointCopy(id: point.id))
+        #expect(!copy.contains("comment"))
+        let old = try points.schema(of: point.id)
+        let now = Compared.snapshot(.postgres, [Compared.described(orders("id"), "A"), Compared.described(notes, "")])
+        for (source, target, side) in [(old, now, SchemaComparison.Side.source), (now, old, .target)] {
+            let result = try SchemaComparison(source: source, target: target)
+            #expect(result.entries.map(\.outcome) == [.equal, .equal] && result.isClean)
+            #expect(result.sidesWithoutTableComments == [side])
+        }
+    }
+
+    /// Points and files of an earlier version of the app do not say which
+    /// release wrote the query of a view, and those of now do.
+    @Test func whoWroteAQueryIsNoDifference() throws {
+        let (store, points) = try make()
+        func shop(_ release: String?) -> SchemaSnapshot { Compared.snapshot(.postgres, [Compared.view("big", " SELECT id\n   FROM public.t;", release: release)]) }
+        let point = try points.add(shop(nil), for: profile, name: "Before", note: "")
+        #expect(try #require(try store.schemaPointCopy(id: point.id)).contains("view_release") == false)
+        let data = try SchemaFile.data(of: shop(nil))
+        for old in [try points.schema(of: point.id), try SchemaFile.snapshot(from: data), shop("14")] {
+            for (source, target) in [(old, shop("16")), (shop("16"), old)] {
+                let result = try SchemaComparison(source: source, target: target)
+                #expect(result.entries.map(\.outcome) == [.equal] && result.isClean)
+            }
+        }
+        #expect(try SchemaFile.snapshot(from: SchemaFile.data(of: shop("16"))).objects.first?.rules?.viewRelease == "16")
+    }
+
     @Test func whatCouldNotBeReadIsSaidAndNotTakenForDropped() throws {
         let (_, points) = try make()
         var hidden = TableRules()

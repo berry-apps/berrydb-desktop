@@ -54,7 +54,8 @@ public enum MCPResourceCatalog {
         guard case let .summary(summary) = stats.value else { throw unknownResource() }
         let payload = GraphPayload(
             harvestedAt: connection.graphHarvestedAt, checkedAt: stats.checkedAt, stale: stats.stale,
-            tables: summary.tables, unusedIndexes: summary.unusedIndexes
+            tables: summary.tables, unusedIndexes: summary.unusedIndexes,
+            indexesWithoutScans: summary.indexesWithoutScans, indexNote: summary.indexNote
         )
         return [try content(MCPToolRouter.Noted(payload), uri: uri)]
     }
@@ -75,9 +76,11 @@ public enum MCPResourceCatalog {
         let stale: Bool
         let tables: [BerryGraphQueryService.NodeStatistics]
         let unusedIndexes: [String]
+        let indexesWithoutScans: [BerryGraphQueryService.IndexWithoutScans]
+        let indexNote: String?
 
         private enum CodingKeys: String, CodingKey {
-            case harvestedAt, checkedAt, stale, tables, unusedIndexes
+            case harvestedAt, checkedAt, stale, tables, unusedIndexes, indexesWithoutScans, indexNote
         }
 
         /// `checkedAt` is written as null when nil, as in every tool's
@@ -91,6 +94,8 @@ public enum MCPResourceCatalog {
             try container.encode(stale, forKey: .stale)
             try container.encode(tables, forKey: .tables)
             try container.encode(unusedIndexes, forKey: .unusedIndexes)
+            try container.encode(indexesWithoutScans, forKey: .indexesWithoutScans)
+            try container.encodeIfPresent(indexNote, forKey: .indexNote)
         }
     }
 

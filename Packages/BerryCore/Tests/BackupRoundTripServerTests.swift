@@ -423,6 +423,63 @@ struct BackupRoundTripServerTests {
         }
     }
 
+    /// A mode can keep the engine, AUTO_INCREMENT or the rights of a view out
+    /// of SHOW CREATE. A backup has a connection of its own, where such a
+    /// mode is taken out, also when it is the server's default.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aModeThatHidesDefinitionsLosesNothing(server: TestServer) async throws {
+        let setup = MySQLBackupFixture.tables + ["CREATE SQL SECURITY INVOKER VIEW asker AS SELECT id FROM customers"]
+        try await BackupRoundTrip.run(.mysql, server, setup: setup, copy: { source, target in
+            let own = try await BackupConnection.open(for: source, driverType: { _ in MySQLInANSIDriver.self })
+            do {
+                let mode = try await BackupRoundTrip.rows("SELECT @@SESSION.sql_mode", on: own.session).first?.first?.displayString
+                #expect(mode?.contains("ANSI") == false && mode?.contains("STRICT_ALL_TABLES") == true, "\(mode ?? "")")
+                let text = try await BackupRoundTrip.backUpAndRestore(nil, from: own.session, into: target)
+                await BackupConnection.end(own.session).value
+                return text
+            } catch {
+                await BackupConnection.end(own.session).value
+                throw error
+            }
+        }) { trip in
+            #expect(trip.text.contains("CREATE TABLE `customers`") && !trip.text.contains("ANSI_QUOTES"))
+            try await trip.expectSameCatalog(MySQLBackupFixture.catalog)
+            try await trip.expectSameRows([
+                "SELECT * FROM customers ORDER BY id", "SELECT * FROM a_orders ORDER BY id",
+                "SELECT TABLE_NAME, SECURITY_TYPE, DEFINER FROM information_schema.VIEWS WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME",
+            ])
+        }
+    }
+
+    /// The session of a person keeps its mode. MariaDB reads a definition in
+    /// another one for the statement; MySQL cannot, and there is no backup
+    /// on that connection rather than one of other tables.
+    @Test(arguments: TestServer.mysqlFamily)
+    func theSessionOfAPersonKeepsTheModeThatHides(server: TestServer) async throws {
+        try await BackupRoundTrip.run(.mysql, server, setup: MySQLBackupFixture.tables, copy: { source, target in
+            let version = try await BackupRoundTrip.rows("SELECT VERSION()", on: source).first?.first?.displayString
+            let own = try await BackupRoundTrip.rows("SELECT @@SESSION.sql_mode", on: source).first?.first?.displayString ?? ""
+            if version?.contains("MariaDB") == true {
+                _ = try await BackupRoundTrip.rows("SET SESSION sql_mode = 'ORACLE'", on: source)
+            } else {
+                _ = try await BackupRoundTrip.rows("SET SESSION sql_mode = 'ANSI'", on: source)
+                await #expect(throws: DriverError.self) {
+                    try await BackupRoundTrip.backUpAndRestore(nil, from: source, into: target)
+                }
+                // It hides nothing, and the file has to say how names are quoted.
+                _ = try await BackupRoundTrip.rows("SET SESSION sql_mode = 'ANSI_QUOTES'", on: source)
+            }
+            let mode = try await BackupRoundTrip.rows("SELECT @@SESSION.sql_mode", on: source)
+            let text = try await BackupRoundTrip.backUpAndRestore(nil, from: source, into: target)
+            #expect(try await BackupRoundTrip.rows("SELECT @@SESSION.sql_mode", on: source) == mode)
+            _ = try await BackupRoundTrip.rows("SET SESSION sql_mode = '\(own)'", on: source)
+            return text
+        }) { trip in
+            try await trip.expectSameCatalog(MySQLBackupFixture.catalog)
+            try await trip.expectSameRows(["SELECT * FROM customers ORDER BY id", "SELECT * FROM a_orders ORDER BY id"])
+        }
+    }
+
     private static let moments: [String] = {
         let columns = "id int NOT NULL PRIMARY KEY, at timestamp(3) NULL, since timestamp NOT NULL DEFAULT '2020-07-01 10:00:00', wall datetime"
         let rows = [
@@ -839,6 +896,20 @@ struct LibSQLBackupServerTests {
 }
 
 // MARK: - The round trip
+
+/// Connects as to a server whose default mode is ANSI.
+private struct MySQLInANSIDriver: DatabaseDriver {
+    static let id = MySQLDriver.id
+    static let displayName = MySQLDriver.displayName
+    static let capabilities = MySQLDriver.capabilities
+    static let dialect = MySQLDriver.dialect
+
+    func connect(_ config: ConnectionConfig) async throws -> any DriverConnection {
+        let connection = try await MySQLDriver().connect(config)
+        for try await _ in connection.execute("SET SESSION sql_mode = 'ANSI,STRICT_ALL_TABLES'") {}
+        return connection
+    }
+}
 
 /// Two databases of one server: the one backed up and the one restored into.
 struct BackupRoundTrip: Sendable {

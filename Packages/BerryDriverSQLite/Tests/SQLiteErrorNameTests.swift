@@ -1,4 +1,6 @@
 import BerryDriverKit
+import Foundation
+import SQLite3
 import Testing
 
 @testable import BerryDriverSQLite
@@ -23,7 +25,34 @@ struct SQLiteErrorNameTests {
             Issue.record("\(String(describing: error))")
             return
         }
-        #expect(fields.code == name)
+        #expect(fields.code == name && !fields.isStop)
+    }
+
+    /// Another connection writes, or has saved since this one read
+    /// (https://www.sqlite.org/rescode.html#busy_snapshot).
+    @Test(arguments: [["BEGIN IMMEDIATE"], ["INSERT INTO t VALUES (1)"]])
+    func aRefusalForALockIsNoFaultOfTheStatement(others: [String]) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-lock-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("t.sqlite").path
+        FileManager.default.createFile(atPath: path, contents: nil)
+        let connection = try SQLiteConnection(path: path, registrar: nil), other = try SQLiteConnection(path: path, registrar: nil)
+        for sql in ["PRAGMA journal_mode = WAL", "PRAGMA busy_timeout = 0", "CREATE TABLE t (id INT)", "BEGIN", "SELECT * FROM t"] {
+            for try await _ in connection.execute(sql) {}
+        }
+        for sql in others { for try await _ in other.execute(sql) {} }
+        let error = await #expect(throws: DriverError.self) {
+            for try await _ in connection.execute("INSERT INTO t VALUES (2)") {}
+        }
+        await connection.close()
+        await other.close()
+        #expect(error?.isStopByServer == true)
+        guard case .queryFailed(_, SQLITE_BUSY, let fields?)? = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        #expect(fields.code == "SQLITE_BUSY")
     }
 
     /// Counted from the start of the text, also in a later statement of it.

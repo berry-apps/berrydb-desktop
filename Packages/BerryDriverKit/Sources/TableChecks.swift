@@ -11,6 +11,9 @@ public struct TableCheck: Sendable, Hashable {
     /// What it is beyond its name and condition, in the words of SQL, such as
     /// NOT VALID.
     public var extras: [String]
+    /// Why the condition as it was read cannot be written back, as in
+    /// `ColumnDefinition.Obstacle.attribute`. No part of the check.
+    public var obstacle: String?
 
     public init(name: String?, condition: String?, ownColumn: String? = nil, extras: [String] = []) {
         self.name = name

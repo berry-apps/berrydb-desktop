@@ -18,7 +18,11 @@ package struct SQLiteRules: Sendable {
         var tables: [String: TableRules] = [:]
         for row in try await query("SELECT type, name, sql FROM sqlite_schema WHERE type IN ('table', 'view') AND name IN (\(names))") {
             guard let name = row.text(1) else { continue }
-            tables[name.spelledOut] = Self.rules(isView: row.text(0) == "view", sql: row.text(2))
+            var rules = Self.rules(isView: row.text(0) == "view", sql: row.text(2))
+            // SQLite has no comments but those in the statement
+            // (https://www.sqlite.org/lang_comment.html).
+            rules.comment = ""
+            tables[name.spelledOut] = rules
         }
         // `coll` and `desc` are those of the index, `cid` is -2 for an
         // expression (https://www.sqlite.org/pragma.html#pragma_index_xinfo).

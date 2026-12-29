@@ -112,7 +112,7 @@ struct GraphReaderTests {
     }
 
     func seedStats(_ store: BerryStore) throws {
-        try store.replaceSchemaStats(profileID: profile, rows: [
+        try store.replaceSchemaStats(profileID: profile, place: nil, rows: [
             SchemaStatsRecord(
                 profileID: profile, database: "shop", name: "customers", rows: 10, sizeBytes: 4096, seqScan: 3, idxScan: 7,
                 indexStats: #"{"customers_email_key":{"idxScan":7}}"#, updatedAt: t1
@@ -1210,6 +1210,77 @@ struct GraphReaderTests {
             "unique": "false", "columns": "customer_id,placed_at", "idx_scan": "0", "unused": "true",
         ])
         #expect(graph.nodes["index:shop.customers.customers_email_key"]?.attrs["unused"] == "false")
+    }
+
+    // MARK: - Recorded numbers
+
+    /// One reading of `orders` at noon, `day` days after the first.
+    private func read(
+        _ store: BerryStore, day: Int, rows: Int64, scans: Int64 = 0, oid: Int64 = 7, counted: Bool = true, place: String
+    ) throws {
+        let time = Date(timeIntervalSince1970: 1_796_126_400 + TimeInterval(day) * 86_400)
+        let counters = SchemaIndexCounters(
+            idxScan: scans, countsSince: counted ? 1_790_000_000 : nil, oid: oid, isCounted: counted ? nil : false
+        )
+        let json = String(decoding: try JSONEncoder().encode(["orders_customer_idx": counters]), as: UTF8.self)
+        try store.replaceSchemaStats(profileID: profile, place: place, rows: [
+            SchemaStatsRecord(profileID: profile, database: "shop", name: "orders", rows: rows, indexStats: json, updatedAt: time),
+        ], countedAt: time)
+    }
+
+    /// The store with the connection saved, and where it leads.
+    private func saved() throws -> (BerryStore, String) {
+        let store = try seeded()
+        let connection = ConnectionProfile(id: profile, driverID: "postgres", name: "Shop", host: "db.example.com", database: "shop")
+        try store.save(connection)
+        return (store, connection.placeFingerprint(database: "shop"))
+    }
+
+    @Test func anIndexSaysSinceWhenItIsCountedAndWatched() throws {
+        let (store, place) = try saved()
+        func attributes() throws -> [String: String]? {
+            try GraphReader(store: store).fullGraph(profileID: profile, asOf: nil).nodes["index:shop.orders.orders_customer_idx"]?.attrs
+        }
+        try read(store, day: 0, rows: 100, place: place)
+        try read(store, day: 2, rows: 100, place: place)
+        let counted = try attributes()
+        #expect(counted?["counts_since"] == "1790000000" && counted?["watched_since"] == "1796126400")
+        #expect(counted?["watched_until"] == "1796299200" && counted?["unused"] == "true")
+        #expect(counted.flatMap(IndexUse.init(attributes:))?.watchedUntil == Date(timeIntervalSince1970: 1_796_299_200))
+
+        try read(store, day: 3, rows: 100, counted: false, place: place)
+        let uncounted = try attributes()
+        #expect(uncounted?["idx_scan"] == "0" && uncounted?["unused"] == nil)
+        #expect(uncounted?["counts_since"] == nil && uncounted?["watched_since"] == nil)
+    }
+
+    @Test func aWatchCountsOnlyForTheSameIndexPeriodAndNumber() {
+        let start = Date(timeIntervalSince1970: 1_790_000_000), seen = start + 86_400
+        func use(scans: Int64 = 0, since: Int64? = 1_790_000_000, oid: Int64? = 7) -> IndexUse {
+            IndexUse(SchemaIndexCounters(idxScan: scans, countsSince: since, oid: oid), watch: SchemaIndexWatch(
+                database: "shop", table: "orders", index: "i", watchedSince: seen, countsSince: start, scans: 0, lastReadAt: seen, oid: 7
+            ))
+        }
+        #expect(use() == IndexUse(scans: 0, countsSince: start, watchedSince: seen, watchedUntil: seen))
+        #expect(use(since: nil) == IndexUse(scans: 0, watchedSince: seen, watchedUntil: seen))
+        #expect(use(scans: 1).watchedSince == nil && use(since: 1_790_000_001).watchedSince == nil)
+        #expect(use(oid: 8).watchedSince == nil && use(oid: nil).watchedSince == nil)
+    }
+
+    @Test func theHistoryOfATableIsOfThePlaceThatWasOpened() throws {
+        let (store, place) = try saved()
+        try read(store, day: 0, rows: 100, place: place)
+        try read(store, day: 2, rows: 900, place: place)
+        let reader = GraphReader(store: store)
+        let history = try reader.history(profileID: profile, place: place, database: "shop", name: "orders")
+        #expect(history.days.map(\.rows) == [100, 900] && !history.hasDaysOfAnotherPlace)
+        #expect(history.indexes["orders_customer_idx"]?.hasNoScans == true)
+
+        // The last numbers are of the first server, and are not this one's.
+        let elsewhere = try reader.history(profileID: profile, place: "elsewhere", database: "shop", name: "orders")
+        #expect(elsewhere == TableHistory(days: [], hasDaysOfAnotherPlace: true))
+        let none = try reader.history(profileID: profile, place: place, database: "shop", name: "customers")
+        #expect(none == TableHistory(days: []))
     }
 
     @Test func fullGraphAsOfReadsTheVersionsCurrentThen() throws {

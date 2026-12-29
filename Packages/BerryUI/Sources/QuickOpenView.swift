@@ -12,6 +12,9 @@ import SwiftUI
 struct QuickOpenView: View {
     let objects: [SchemaObject]
     let collections: [CollectionRef]
+    /// Prepared for `objects`, with the names that were given to them. Without
+    /// it, the view prepares its own.
+    var search: ObjectSearch?
     var prompt = L("Go to table or collection…")
     var listHeight: CGFloat = 320
     /// Lists nothing before something is typed, and leaves the keyboard where
@@ -25,10 +28,17 @@ struct QuickOpenView: View {
     @State private var query = ""
     @State private var selectedID: String?
     @FocusState private var searchFocused: Bool
+    @State private var ownSearch = ObjectSearch()
+    @State private var collectionNames: [CollectionRef: SearchText] = [:]
+
+    private var names: ObjectSearch { search ?? ownSearch }
 
     private var items: [QuickOpenItem] {
         if isCompact, query.isEmpty { return [] }
-        return QuickOpenItem.filter(objects: objects, collections: collections, query: query, matchesSchema: showsSchema)
+        return QuickOpenItem.filter(
+            objects: objects, collections: collections, query: query, matchesSchema: showsSchema, search: names,
+            collectionNames: collectionNames
+        )
     }
 
     var body: some View {
@@ -57,6 +67,12 @@ struct QuickOpenView: View {
             searchFocused = !isCompact
             selectedID = items.first?.id
         }
+        .onChange(of: objects, initial: true) {
+            if search == nil { ownSearch = ObjectSearch(objects) }
+        }
+        .onChange(of: collections, initial: true) {
+            collectionNames = Dictionary(collections.map { ($0, SearchText($0.name)) }, uniquingKeysWith: { first, _ in first })
+        }
         .onChange(of: query) { _, _ in selectedID = items.first?.id }
         .onKeyPress(.escape) {
             query = ""
@@ -70,6 +86,7 @@ struct QuickOpenView: View {
 
     @ViewBuilder
     private var results: some View {
+        let items = self.items
         if items.isEmpty {
             Text(L("No matches")).foregroundStyle(.secondary).padding(24)
         } else {
@@ -79,7 +96,7 @@ struct QuickOpenView: View {
                         Button { onSelect(item) } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: item.iconName).accessibilityHidden(true).frame(width: 16)
-                                Text(item.name)
+                                ObjectNameText(name: item.name, given: givenName(of: item))
                                 if showsSchema, case .object(let object) = item, let schema = object.database {
                                     Text(schema).font(.caption).foregroundStyle(.secondary)
                                 }
@@ -94,12 +111,29 @@ struct QuickOpenView: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .help(tooltip(of: item))
+                        .accessibilityLabel(spokenName(of: item))
                     }
                 }
                 .padding(4)
             }
             .frame(maxHeight: listHeight)
         }
+    }
+
+    private func givenName(of item: QuickOpenItem) -> String? {
+        guard case .object(let object) = item else { return nil }
+        return names.givenName(of: object)
+    }
+
+    private func tooltip(of item: QuickOpenItem) -> String {
+        guard case .object(let object) = item else { return "" }
+        return names.tooltip(of: object)
+    }
+
+    private func spokenName(of item: QuickOpenItem) -> String {
+        guard case .object(let object) = item else { return item.name }
+        return [names.spokenName(of: object), showsSchema ? object.database : nil].compactMap { $0 }.joined(separator: ", ")
     }
 
     private func moveSelection(by delta: Int) {
@@ -112,5 +146,34 @@ struct QuickOpenView: View {
     private func selectHighlightedOrFirst() {
         guard let item = items.first(where: { $0.id == selectedID }) ?? items.first else { return }
         onSelect(item)
+    }
+}
+
+/// The name of a table and, behind it, the one that a person gave it. That one
+/// makes room first where both do not fit, but keeps a few letters: it can be
+/// the reason why the row was found. A row without room for a few letters of
+/// both has the name of the table alone, and the tooltip has both.
+struct ObjectNameText: View {
+    let name: String
+    let given: String?
+
+    /// About four letters and the dots behind them.
+    private static let fewLetters: CGFloat = 48
+    private static let spacing: CGFloat = 6
+
+    var body: some View {
+        if let given {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Self.spacing) {
+                    Text(name).lineLimit(1).layoutPriority(1)
+                    Text(given).lineLimit(1).foregroundStyle(.secondary).frame(minWidth: Self.fewLetters, alignment: .leading)
+                }
+                // Not the width of both names, but the least that will do.
+                .frame(idealWidth: 2 * Self.fewLetters + Self.spacing)
+                Text(name).lineLimit(1)
+            }
+        } else {
+            Text(name)
+        }
     }
 }

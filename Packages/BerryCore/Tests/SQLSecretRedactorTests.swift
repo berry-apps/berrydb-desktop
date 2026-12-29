@@ -64,6 +64,131 @@ struct SQLSecretRedactorTests {
         }
     }
 
+    @Test func redactsAPasswordInPlainWords() {
+        for (text, expected) in [
+            ("Filled by a job with password=hunter3", "Filled by a job with password=\(mask)"),
+            ("The job (password=hunter3) fills it", "The job (password=\(mask)) fills it"),
+            ("Uses password=hunter3, then stops.", "Uses password=\(mask), then stops."),
+            ("Uses password = hunter3.", "Uses password = \(mask)."),
+            ("Uses Password: hunter3; user: ann", "Uses Password: \(mask); user: ann"),
+            ("Uses pwd:hunter3 user:ann", "Uses pwd:\(mask) user:ann"),
+            ("Export DB_PASSWORD=hun,ter3 first", "Export DB_PASSWORD=\(mask) first"),
+            ("Uses password='hun ter3', then stops", "Uses password='\(mask)', then stops"),
+            (#"Uses password: "hun ter3"."#, #"Uses password: "\#(mask)"."#),
+            (#"Uses {"user": "ann", "password": "hun\"ter3"}"#, #"Uses {"user": "ann", "password": "\#(mask)"}"#),
+            ("Uses password: 'it's hunter3' now", "Uses password: '\(mask)' now"),
+            ("Uses password: 'hunter3 and no end", "Uses password: '\(mask)"),
+            ("Uses password = crypt('hun ter3', salt)", "Uses password = crypt('\(mask)', salt)"),
+            ("Uses password = N'hun ter3'", "Uses password = N'\(mask)'"),
+            ("Uses password = $pw$hun ter3$pw$ now", "Uses password = $pw$\(mask)$pw$ now"),
+            ("See the **password:** hunter3", "See the **password:** \(mask)"),
+            ("The password:\nhunter3", "The password:\n\(mask)"),
+            ("Uses password=\n'hunter3'", "Uses password=\n'\(mask)'"),
+            ("Uses 'password' = hunter3, 'user' = ann", "Uses 'password' = \(mask), 'user' = ann"),
+            // Between two quotes, so it can be a connection string.
+            ("The 'main' password= hunter3 of 'db1'", "The 'main' password= \(mask)"),
+            ("Uses password=a, old_password=b", "Uses password=\(mask), old_password=\(mask)"),
+            (#"Uses {"password": ["hunter3", "hunter4"], "user": "ann"}"#, #"Uses {"password": [\#(mask)], "user": "ann"}"#),
+            (#"Uses {"password": {"value": "hunter3"}, "user": "ann"}"#, #"Uses {"password": {\#(mask)}, "user": "ann"}"#),
+            // Whatever stands between a name in quotes and the next quote.
+            (#"Uses "password": - hunter3, "user""#, #"Uses "password": \#(mask), "user""#),
+            (#"Uses "password": text hunter3, "user""#, #"Uses "password": \#(mask), "user""#),
+            ("Uses password: text(hunter3)", "Uses password: \(mask))"),
+            // What follows the value stays, and is read as well.
+            (#"Uses {"user": "app", "password": "hunter3"} of the customer's login"#,
+             #"Uses {"user": "app", "password": "\#(mask)"} of the customer's login"#),
+            (#"Uses {"password": "hunter3"}, isn't all: IDENTIFIED BY 'hun ter4'"#,
+             #"Uses {"password": "\#(mask)"}, isn't all: IDENTIFIED BY '\#(mask)"#),
+            (#"Uses "password": 'hun' || 'ter3', "user""#, #"Uses "password": \#(mask), "user""#),
+            ("Uses token: Bearer hun.ter3, then stops", "Uses token: \(mask), then stops"),
+            ("Uses token=basic hunter3", "Uses token=\(mask)"),
+            ("Uses DB_PASSWORD_2=hunter3", "Uses DB_PASSWORD_2=\(mask)"),
+            // Not known as anything else, so it can be one.
+            ("The password: sunshine", "The password: \(mask)"),
+            ("The password: sunshine for db1", "The password: \(mask) for db1"),
+            ("The password=text", "The password=\(mask)"),
+            ("Job nạp bảng, password=hunter3, chạy mỗi đêm", "Job nạp bảng, password=\(mask), chạy mỗi đêm"),
+            ("Đăng nhập bằng mật khẩu: hunter3.", "Đăng nhập bằng mật khẩu: \(mask)."),
+            ("Dùng Mật khẩu = “hoa sen”, đổi hằng năm", "Dùng Mật khẩu = “\(mask)”, đổi hằng năm"),
+            ("Dùng mật khẩu: hoasen (cũ)", "Dùng mật khẩu: \(mask) (cũ)"),
+            ("Dùng mat_khau=hunter3", "Dùng mat_khau=\(mask)"),
+            ("Dùng mật khẩu đăng nhập: hunter3", "Dùng mật khẩu đăng nhập: \(mask)"),
+            ("密码 password：hunter3", "密码 password：\(mask)"),
+            ("Dùng mật khẩu: hunter3".decomposedStringWithCanonicalMapping,
+             "Dùng mật khẩu: \(mask)".decomposedStringWithCanonicalMapping),
+        ] {
+            #expect(SQLSecretRedactor.redact(prose: text) == expected)
+            #expect(SQLSecretRedactor.redact(prose: expected) == expected)
+        }
+    }
+
+    @Test(arguments: [
+        "pass=", "PASS=", "pw: ", "passphrase: ", "passwords: ", "password2=", "api_key=", "apiKey: ", "X-Api-Key: ", "API key: ", "client_secret=",
+        "clientSecret=", "AWS_SECRET_ACCESS_KEY=", "token=", "accessToken: ", "refresh_token=", "PIN: ", "credentials: ",
+    ])
+    func redactsWhatStandsBehindTheNameOfASecret(name: String) {
+        #expect(SQLSecretRedactor.redact(prose: "The job uses \(name)hunter3, then stops") == "The job uses \(name)\(mask), then stops")
+        #expect(SQLSecretRedactor.redact(prose: "\(name)<your value>") == "\(name)<your value>")
+        // One list says what is a secret, here and for what is sent.
+        #expect(ValueMask.isAboutSecrets("\(name)hunter3"))
+    }
+
+    /// Each starts like a parameter, a list or a type.
+    @Test(arguments: [
+        "$uperSecret1", "@topsecret", "$MyPass1", "$1]Kq7", "[x9]Kq7", "[x]Kq7", "[]Kq7", "{}Kq7", "[no]Kq7", "[x9],Kq7", "text.Kq7", "hash;x9",
+        "string,Kq7", "text;;Kq7", "varchar(20).Kq7", "text\"Kq7",
+        "text\"\"Kq7", "text;'Kq7", "[no]\"$(Kq7", "[x]}'Kq7", "$1}'Kq7", "{}\"\"@topsecret",
+    ])
+    func redactsAPasswordThatStartsLikeAnotherValue(password: String) {
+        for sign in ["=", ": "] {
+            #expect(SQLSecretRedactor.redact(prose: "The job uses password\(sign)\(password) for db1")
+                == "The job uses password\(sign)\(mask) for db1")
+        }
+    }
+
+    @Test(arguments: [
+        "password: [see wiki]", "password: [ask Ann]", "password: [hashed]", "secretary: Ann", "token: Bearer <token>",
+        "Binds password=$1,user=$2", "Binds password = $DB_PASSWORD.",
+        "token: varchar(64)", "access token expires after 5 minutes", "Access token: expires after 5 minutes", "token: JWT, signed",
+        "password: SHA-256 hash", "password: min 8 characters", "PIN: 4 digits", "reset_password: whether to reset", "password_hash: x1",
+        "compass=north", "primary key: order_no", "public key: ed25519", "total_tokens: 512", "token_type: x1",
+        "mật khẩu: mã hoá", "mật khẩu: tối thiểu 8 ký tự", "mật khẩu: bắt buộc nhập",
+        "The customer's password is never stored", "password: see the vault", "The password: ask the owner.", "Empty where password = NULL",
+        "password: text", "password: varchar(64), hashed", "password: hashed, never shown", "The password: none", "Rows with password = ''",
+        "Needs password=, and a user", "Sends password=<your password> to the job", "Sends password=${DB_PASSWORD}", "Sends password=****",
+        "Compares password = $1 and password = :password", "Casts password::text", "The password:\nuser: ann", "Filled with password=\nuser=ann",
+        "Time: 10:30, state=open",
+        "Mật khẩu của khách không bao giờ được lưu", "Mật khẩu: xem trong két", "Mật khẩu: không lưu ở đây", "Mật khẩu: được băm",
+        "Mật khẩu = NULL",
+    ])
+    func keepsPlainWordsAboutPasswords(_ text: String) {
+        #expect(SQLSecretRedactor.redact(prose: text) == text)
+    }
+
+    /// Quotes that do not pair up, tags that do not close and line breaks.
+    @Test func readsShortTextsInAnyOrder() {
+        let pieces = ["'", "'", "\"", "$", "$a$", "\n", " ", " ", "a", "password=", "pwd="]
+        var numbers = ValueMaskTests.Numbers(state: 2)
+        var changing: [String] = []
+        for _ in 0..<20_000 {
+            let text = (0..<Int.random(in: 4...12, using: &numbers)).map { _ in pieces.randomElement(using: &numbers)! }.joined()
+            let masked = SQLSecretRedactor.redact(prose: text)
+            if SQLSecretRedactor.redact(prose: masked) != masked { changing.append(text) }
+        }
+        #expect(changing.isEmpty)
+    }
+
+    /// In a statement the same words compare columns.
+    @Test func plainWordsAreNotLookedForInStatements() {
+        for sql in [
+            "SELECT * FROM users WHERE password = old_password", "SELECT * FROM jobs WHERE token = 'x1' AND pass = 5", "SELECT 1 -- with password=hunter3",
+            "COMMENT ON COLUMN a.b IS 'Filled by a job with password=hunter3'",
+        ] {
+            #expect(redact(sql, .postgres) == sql)
+            #expect(redact(sql, nil) == sql)
+        }
+    }
+
     @Test func redactsMySQLIdentifiedBy() {
         #expect(redact("CREATE USER `app`@`%` IDENTIFIED BY 'hunter2'", .mysql)
             == "CREATE USER `app`@`%` IDENTIFIED BY '\(mask)'")
@@ -343,7 +468,7 @@ struct SQLSecretRedactorTests {
     /// Each piece makes the scan look for what follows it.
     @Test(arguments: [
         "'password=' /* ", "'password=' -- ", "'password=' -- a\n", "PASSWORD /* ", "-- PASSWORD\n", "pwd= ", "'password=' || ",
-        "CONCAT('password=', ", "-- 'password=' )\n) ",
+        "CONCAT('password=', ", "-- 'password=' )\n) ", "PASSWORD 'a' ",
     ])
     func readsALongTextInLinearTime(piece: String) {
         // The quote that never closes keeps the lexer from reading it.
@@ -356,11 +481,24 @@ struct SQLSecretRedactorTests {
         expectLinearTime { "SELECT '" + String(repeating: piece, count: $0) + #"', 'y\''"# }
     }
 
-    private func expectLinearTime(_ text: (Int) -> String) {
+    /// Every password word is one that the reading can go on from.
+    @Test(arguments: [(#""password": "#, #"'"'"#), ("password:text(", ""), ("password:[ ", ""), ("password=<a ", ""),
+                      (#""password": "x1" "#, "'"), ("token: bearer ", "")])
+    func readsLongPlainWordsInLinearTime(piece: String, end: String) {
+        expectLinearTime({ String(repeating: piece, count: $0) + end }, redact: { SQLSecretRedactor.redact(prose: $0) })
+    }
+
+    @Test func readsManyDollarTagsInLinearTime() {
+        expectLinearTime { "x " + (0..<$0).map { "OPENROWSET($a\($0)$ " }.joined() + "\n'" }
+    }
+
+    private func expectLinearTime(
+        _ text: (Int) -> String, redact: (String) -> String = { SQLSecretRedactor.redact($0, driver: .mysql) }
+    ) {
         let clock = ContinuousClock()
         func time(_ count: Int) -> Duration {
-            let sql = text(count)
-            return (0..<3).map { _ in clock.measure { _ = SQLSecretRedactor.redact(sql, driver: .mysql) } }.min() ?? .zero
+            let long = text(count)
+            return (0..<3).map { _ in clock.measure { _ = redact(long) } }.min() ?? .zero
         }
         let short = time(2_000), long = time(16_000)
         #expect(long < short * 32, "\(short), then \(long)")

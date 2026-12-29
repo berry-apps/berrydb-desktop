@@ -53,6 +53,16 @@ extension OwnSessionRole {
         case .mcpRelay, .mcpHelper: OwnServerSessions.mcpApplicationName
         }
     }
+
+    /// Whether a connection of this role reads definitions of objects and
+    /// runs no statement of a person or of the assistant. What those mean,
+    /// and their plan, follows the settings of the session.
+    var readsDefinitions: Bool {
+        switch self {
+        case .metadata, .diagram, .backup: true
+        case .main, .plan, .aiReadOnly, .mcpRelay, .mcpHelper, .monitor, .privilegeCheck: false
+        }
+    }
 }
 
 /// The server sessions this process holds, so a list of a server's sessions

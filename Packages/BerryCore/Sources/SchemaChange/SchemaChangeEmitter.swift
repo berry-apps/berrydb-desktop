@@ -17,6 +17,9 @@ public struct PlannedStatement: Sendable, Equatable {
         self.online = online
     }
 
+    /// The text of an ALTER TABLE of MySQL or MariaDB with one more clause.
+    func sql(adding clause: String) -> String { sql + (changes.count > 1 ? ",\n  " : ", ") + clause }
+
     /// Whether both run the same and say the same about it.
     public static func == (left: PlannedStatement, right: PlannedStatement) -> Bool {
         left.sql == right.sql && left.risks == right.risks

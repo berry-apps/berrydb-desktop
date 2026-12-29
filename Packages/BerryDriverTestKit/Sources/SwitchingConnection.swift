@@ -24,6 +24,7 @@ public actor SwitchingConnection: DatabaseSwitching, TransactionStateReporting {
     private var tables: [String: [String]]
     private let databases: @Sendable () throws -> [DatabaseInfo]
     private var isInTransaction = false
+    private var answers: [(part: String, columns: [String], rows: [[BerryValue]])] = []
     /// Databases to move to, one after each half of a list.
     private var movesDuringLists: [String] = []
 
@@ -51,6 +52,10 @@ public actor SwitchingConnection: DatabaseSwitching, TransactionStateReporting {
     public func moveDuringLists(to databases: [String]) {
         movesDuringLists = databases
     }
+
+    /// Answers each statement that contains `part` with these rows, in every
+    /// database.
+    public func answer(_ part: String, columns: [String], rows: [[BerryValue]]) { answers.append((part, columns, rows)) }
 
     public func use(_ database: String) { current = database }
 
@@ -85,6 +90,9 @@ public actor SwitchingConnection: DatabaseSwitching, TransactionStateReporting {
         let stats = ResultEvent.complete(QueryStats(
             rowsAffected: RowCountStub.rowsAffected(by: sql), duration: .zero, database: startedIn == current ? current : nil
         ))
+        if let answer = answers.first(where: { sql.contains($0.part) }) {
+            return [.columns(answer.columns.map { ColumnMeta(name: $0, declaredType: "text") }), .rows(answer.rows), stats]
+        }
         guard sql.hasPrefix("SELECT") else { return [stats] }
         return [
             .columns([ColumnMeta(name: "id", declaredType: "int"), ColumnMeta(name: "name", declaredType: "text")]),

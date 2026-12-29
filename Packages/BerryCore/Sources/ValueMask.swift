@@ -950,18 +950,13 @@ extension ValueMask {
 // MARK: - Secrets
 
 extension ValueMask {
-    private static let secretWords: Set<String> = [
-        "addlogin", "addrolemember", "addsrvrolemember", "adduser", "apikey", "apikeys", "attach", "attached", "authid", "authn",
-        "authorization", "bearer", "cvc", "cvv", "deny", "detach", "droplogin", "dropuser", "grant", "grants", "hexkey", "identified", "jwt", "matkhau",
-        "oauth", "otp", "pass", "passe", "pin", "privatekey", "psw", "pswd", "pw", "pwd", "reassign", "rekey", "revoke", "salt", "secretkey", "senha", "shadow",
-        "sshkey", "textkey",
+    /// Besides `SecretNames`: they are about accounts, rights and files, and
+    /// name no value.
+    private static let accountWords: Set<String> = [
+        "addlogin", "addrolemember", "addsrvrolemember", "adduser", "attach", "attached", "authid", "authn", "authorization", "deny", "detach",
+        "droplogin", "dropuser", "grant", "grants", "identified", "oauth", "reassign", "rekey", "revoke", "salt", "shadow",
     ]
-    private static let secretParts = ["passw", "pasw", "passphrase", "passcode", "kennwort", "contrase", "secret", "credential", "crypt", "authent"]
-    /// Before "key".
-    private static let keyKinds: Set<String> = [
-        "access", "api", "asymmetric", "auth", "encryption", "gpg", "host", "license", "master", "pgp", "pragma", "private", "public", "rsa",
-        "session", "shared", "signing", "ssh", "symmetric",
-    ]
+    private static let accountParts = ["crypt", "authent"]
     /// Before "tokens" that are counted.
     private static let counts: Set<String> = ["completion", "input", "max", "output", "prompt", "total", "used"]
     private static let accounts: Set<String> = ["login", "logins", "principal", "role", "roles", "user", "users"]
@@ -1001,7 +996,6 @@ extension ValueMask {
         let source = Array(text.folding(options: .diacriticInsensitive, locale: nil).unicodeScalars)
         var last = "", lastButFillers = "", start = 0, index = 0
         func isLetter(_ index: Int) -> Bool { source.indices.contains(index) && (source[index].properties.isAlphabetic || Piece.isDigit(source[index])) }
-        func isUpper(_ index: Int) -> Bool { source.indices.contains(index) && source[index].properties.isUppercase }
         /// The blanks, quotes or other signs from `index` on, a few of them.
         func signs(from index: Int) -> String { string(source[min(index, source.count)..<min(index + 4, source.count)].prefix { !Piece.isWord($0) || $0 == "_" }) }
         while index < source.count {
@@ -1012,19 +1006,19 @@ extension ValueMask {
             let gap = string(source[max(start, index - 4)..<index]), begin = index
             index += 1
             // Up to the next word of `accessToken` and of `APIKey`.
-            while isLetter(index), !isUpper(index) || isUpper(index - 1) && !(isUpper(index + 1) == false && isLetter(index + 1)) { index += 1 }
+            while isLetter(index), !SecretNames.startsWord(source, at: index) { index += 1 }
             start = index
             let word = string(source[begin..<index]).lowercased(), after = signs(from: index)
             let isJoined = !last.isEmpty && ["", "_", "-"].contains(gap), isJoinedNext = isLetter(index) || after == "_" || after == "-"
-            if secretWords.contains(word) || secretParts.contains(where: word.contains) { return true }
+            if SecretNames.contains(word) || accountWords.contains(word) || accountParts.contains(where: word.contains) { return true }
             // `auth.users` is a table like any other.
             if word == "auth", !after.hasPrefix(".") { return true }
             if word == "tokens", isJoined, counts.contains(last) { continue }
-            if word.hasSuffix("token") || word.hasSuffix("tokens"), !isMessage || isJoined || isJoinedNext || keyKinds.contains(last) || !word.hasPrefix("token") {
+            if word.hasSuffix("token") || word.hasSuffix("tokens"), !isMessage || isJoined || isJoinedNext || SecretNames.keyKinds.contains(last) || !word.hasPrefix("token") {
                 return true
             }
-            if word == "key" || word == "keys", keyKinds.contains(last), isJoined || gap == " " { return true }
-            if ["mat khau", "owner to", "users info"].contains("\(last) \(word)") { return true }
+            if word == "key" || word == "keys", SecretNames.keyKinds.contains(last), isJoined || gap == " " { return true }
+            if [SecretNames.vietnamese, "owner to", "users info"].contains("\(last) \(word)") { return true }
             if accounts.contains(word) {
                 let isSet = lastButFillers == "set" && after.drop { " \"'`]".contains($0) }.hasPrefix("=")
                 if accountVerbs.contains(lastButFillers), !isJoinedNext || isJoined, !isSet { return true }

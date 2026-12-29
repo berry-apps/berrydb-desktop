@@ -6,8 +6,8 @@ import Foundation
 ///
 /// Texts are the server's own. A value the server has and did not give, for
 /// example to an account without the right to see it, is named in `unknown`;
-/// a value that is neither set nor named there does not exist. The JSON is
-/// what the app stores and what the assistant receives.
+/// a value that is neither set nor named there does not exist, apart from
+/// `comment`. The JSON is what the app stores and what the assistant receives.
 public struct TableRules: Codable, Sendable, Hashable {
     public struct Column: Codable, Sendable, Hashable {
         public enum Generation: String, Codable, Sendable { case stored, virtual }
@@ -151,6 +151,11 @@ public struct TableRules: Codable, Sendable, Hashable {
         /// `TableRules.namingWhatKeysLack`. Nil in what is stored.
         public var unknown: [String]?
 
+        public init(columns: [String], referencedColumns: [String]) {
+            self.columns = columns
+            self.referencedColumns = referencedColumns
+        }
+
         public init(_ key: ForeignKeyConstraint) {
             name = key.name
             columns = key.pairs.map(\.column)
@@ -180,6 +185,15 @@ public struct TableRules: Codable, Sendable, Hashable {
     public var foreignKeys: [ForeignKey]
     /// The query of a view.
     public var viewText: String?
+    /// The release of the server that wrote `viewText`, such as `16`, `8.4` or
+    /// `11.8`, where a server writes it in its own words: two releases can
+    /// write one view differently. It stands beside the text because a pass
+    /// reads the rules in parts, and one that ends early leaves texts of two
+    /// releases. It says nothing about the view, so it is no difference. Nil
+    /// on SQL Server and SQLite, which keep the text as it was typed, where
+    /// the release is not known, and in the rules of an earlier version of
+    /// the app.
+    public var viewRelease: String?
     /// What the table or view as a whole is declared with and decides which
     /// rows it takes or shows, in the words of the engine: `STRICT`,
     /// `ROW LEVEL SECURITY`, `WITH CASCADED CHECK OPTION`. In one order, so
@@ -191,6 +205,11 @@ public struct TableRules: Codable, Sendable, Hashable {
     /// The collation of columns that name none, where a table has one of its
     /// own, as on MySQL and MariaDB.
     public var collation: String?
+    /// The comment of the table or view itself. Empty where there is none,
+    /// also on an engine that has no such comments: nil that `unknown` does not
+    /// name is of rules that an earlier version of the app stored, which did
+    /// not read it.
+    public var comment: String?
     /// `checks` where the server gave the other constraints, as MariaDB does
     /// to an account with rights on single tables. Rules stored by an earlier
     /// version of the app have `constraints` there.
@@ -225,8 +244,8 @@ public struct TableRules: Codable, Sendable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case columns, constraints, indexes, options, collation, unknown
-        case foreignKeys = "foreign_keys", viewText = "view_text"
+        case columns, constraints, indexes, options, collation, comment, unknown
+        case foreignKeys = "foreign_keys", viewText = "view_text", viewRelease = "view_release"
     }
 }
 

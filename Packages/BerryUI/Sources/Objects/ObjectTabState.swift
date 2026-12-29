@@ -109,7 +109,13 @@ public final class ObjectTabState {
 
     private(set) var detail = ObjectReading<TableDetail>()
     private(set) var keys = ObjectReading<ObjectKeys>()
+    /// The comments of the columns, and the query of a view, with which the
+    /// names of people are compared.
+    private(set) var rules = ObjectReading<TableRules>()
     private(set) var stats = ObjectReading<TableStats>()
+    /// How the numbers were before. Nil until the columns are read, and where
+    /// nothing is said about it.
+    private(set) var history: ObjectHistory?
     private(set) var definition = ObjectReading<String>()
     /// Lines of `definition`, counted once for a text of any length.
     private(set) var lineCount = 0
@@ -148,6 +154,9 @@ public final class ObjectTabState {
 
     /// By which the text view keeps the size of its letters.
     @ObservationIgnored let documentID = UUID()
+    /// The names and descriptions that people gave the object. Nil for a
+    /// routine or a trigger, and where none can be kept.
+    let names: AnnotationEditor?
     @ObservationIgnored private let reader: ObjectReader
     @ObservationIgnored private let pasteboard: NSPasteboard
     @ObservationIgnored private let now: @MainActor () -> Date
@@ -162,7 +171,7 @@ public final class ObjectTabState {
 
     init(
         _ object: SchemaObject, at section: Section, driver: DriverID, database: String, reader: ObjectReader,
-        isTransactionOpen: @escaping @MainActor () -> Bool = { false }, pasteboard: NSPasteboard = .general,
+        names: AnnotationEditor? = nil, isTransactionOpen: @escaping @MainActor () -> Bool = { false }, pasteboard: NSPasteboard = .general,
         now: @escaping @MainActor () -> Date = { Date() },
         typedIn: @escaping @MainActor () -> ObjectIdentifier? = { ObjectTabState.textWithKeyboardNow() }
     ) {
@@ -170,12 +179,18 @@ public final class ObjectTabState {
         self.driver = driver
         self.database = database
         self.reader = reader
+        self.names = names
         self.isTransactionOpen = isTransactionOpen
         self.pasteboard = pasteboard
         self.now = now
         self.typedIn = typedIn
         self.section = object.kind.isRelational ? section : .definition
         if !ObjectText.countsByItself(driver) { uncounted = .readsWholeTable }
+        names?.structure = { [weak self] in
+            guard let self, let detail = self.detail.value else { return nil }
+            return (detail: detail, rules: self.currentRules)
+        }
+        names?.say = { [weak self] text, isFailure in self?.say(text, isFailure: isFailure) }
     }
 
     /// A routine or a trigger has no columns, keys or rows to show.
@@ -193,7 +208,7 @@ public final class ObjectTabState {
 
     var isReading: Bool {
         switch section {
-        case .overview: detail.isReading || keys.isReading || stats.isReading
+        case .overview: detail.isReading || keys.isReading || rules.isReading || stats.isReading
         case .definition: definition.isReading
         }
     }
@@ -239,6 +254,8 @@ public final class ObjectTabState {
     /// The engine has foreign keys, and the object can have them.
     var hasForeignKeys: Bool { object.kind == .table && WorkspaceViewModel.hasDiagrams(driver) }
 
+    private var readsRules: Bool { names != nil || ObjectText.hasComments(driver) }
+
     /// SQLite and libSQL count the rows, and to count those of a view they
     /// have to run it.
     var readsStats: Bool { !(object.kind == .view && ObjectText.countsRows(driver)) }
@@ -268,6 +285,58 @@ public final class ObjectTabState {
     struct ReadingKey: Hashable {
         let revision: Int
         let isTransactionOpen: Bool
+    }
+
+    // MARK: Comments
+
+    /// Those that came with the last reading: a name must not be compared
+    /// with a comment of an earlier one.
+    private var currentRules: TableRules? { rules.failure == nil ? rules.value : nil }
+
+    enum CommentReading: Equatable {
+        case text(String)
+        case absent
+        /// The server did not give it, which says nothing about whether there
+        /// is one.
+        case notRead
+    }
+
+    func comment(ofColumn name: String) -> CommentReading { Self.comment(ofColumn: name, in: currentRules) }
+
+    /// That of the table or view itself.
+    var comment: CommentReading { Self.comment(in: currentRules) }
+
+    static func comment(ofColumn name: String, in rules: TableRules?) -> CommentReading {
+        guard let rules, rules.unknown?.contains("columns") != true else { return .notRead }
+        // Rules name only the columns that have more to tell.
+        let column = rules.columns.first { $0.name == name }
+        guard column?.unknown?.contains("comment") != true else { return .notRead }
+        guard let text = column?.comment, !text.isEmpty else { return .absent }
+        return .text(text)
+    }
+
+    static func comment(in rules: TableRules?) -> CommentReading {
+        guard let text = rules?.comment, rules?.unknown?.contains("comment") != true else { return .notRead }
+        return text.isEmpty ? .absent : .text(text)
+    }
+
+    /// Why the comment of the table or view itself is missing, once that is
+    /// known.
+    var whyNoComment: String? {
+        comment == .notRead ? whyNoRules(orElse: L("The database did not give it.")) : nil
+    }
+
+    /// The same for the comments of all columns.
+    var whyNoComments: String? {
+        let isGiven = currentRules.map { $0.unknown?.contains("columns") != true } ?? false
+        return isGiven ? nil : whyNoRules(orElse: L("The database did not give them."))
+    }
+
+    private func whyNoRules(orElse notGiven: String) -> String? {
+        guard ObjectText.hasComments(driver), detail.value != nil, !rules.isReading else { return nil }
+        if let failure = rules.failure { return failure.message }
+        if rules.value == nil, let waiting { return ObjectText.reason(for: waiting, keepsContent: false) }
+        return notGiven
     }
 
     // MARK: Reading
@@ -331,6 +400,7 @@ public final class ObjectTabState {
         case .overview:
             detail.begin()
             if hasForeignKeys { keys.begin() }
+            if readsRules { rules.begin() }
             if withStats { stats.begin() }
         case .definition:
             definition.begin()
@@ -397,6 +467,7 @@ public final class ObjectTabState {
         case .overview:
             detail.stop()
             keys.stop()
+            rules.stop()
             guard withStats else { return }
             numbers?.cancel()
             stats.stop()
@@ -405,17 +476,23 @@ public final class ObjectTabState {
         }
     }
 
-    /// One after another, since they share a connection, and with the
-    /// numbers last, which can take long.
+    /// One after another, since they share a connection. The comments of the
+    /// columns take several statements, so the numbers come before them, but
+    /// not where the rows are counted for them, which can take long.
     private func readOverview(_ access: ObjectReader.Access, withStats: Bool) async {
-        let reader = reader, ref = object.ref
+        let reader = reader, object = object, ref = object.ref
+        // It comes on the page with the columns, so that it does not push
+        // them down later.
+        async let recorded = reader.history(object)
         let columns = await Self.outcome { try await reader.detail(ref, access) }
         guard !Task.isCancelled else { return }
         switch columns {
         case .success(let found):
             // SQLite answers for a table that does not exist with no columns.
             if found.columns.isEmpty, await noteIfGone(.overview, access) { return }
+            let told = await recorded
             guard !Task.isCancelled else { return }
+            if history != told { history = told }
             noteRead(.overview, access)
             detail.finish(found, at: now())
         case .failure(let failure):
@@ -441,11 +518,35 @@ public final class ObjectTabState {
                 noteUnseen(.overview, access)
             case .stopped(let failure):
                 keys.fail(failure)
+                if readsRules { rules.fail(failure) }
                 return markStopped(.overview, withStats: withStats)
             case .refused: return wait(.noConnection, in: .overview)
             }
         }
-        if withStats { readNumbers(access, isAsked: false) }
+        let countsRows = ObjectText.countsRows(driver)
+        if withStats, !countsRows {
+            readNumbers(access, isAsked: false)
+            await numbers?.value
+            // Not while the comments are not wanted any more: without a
+            // connection, or when the person ended the wait for it.
+            guard !Task.isCancelled, rules.isReading else { return }
+        }
+        if readsRules {
+            let told = await Self.outcome { try await reader.rules(ref, access) }
+            guard !Task.isCancelled else { return }
+            switch told {
+            case .success(let found?): rules.finish(found, at: now())
+            case .success(nil): rules.stop()
+            case .failure(let failure):
+                rules.fail(failure)
+                noteUnseen(.overview, access)
+            case .stopped(let failure):
+                rules.fail(failure)
+                return markStopped(.overview, withStats: withStats)
+            case .refused: return wait(.noConnection, in: .overview)
+            }
+        }
+        if withStats, countsRows { readNumbers(access, isAsked: false) }
     }
 
     private func readNumbers(_ access: ObjectReader.Access, isAsked: Bool) {
@@ -475,6 +576,7 @@ public final class ObjectTabState {
                 self.noteUnseen(.overview, access)
             case .stopped(let failure):
                 self.stats.fail(failure)
+                if !isAsked, self.rules.isReading { self.rules.fail(failure) }
             case .refused(.transactionIsOpen):
                 self.wait(.noConnection, in: .overview)
             case .refused(let refusal):

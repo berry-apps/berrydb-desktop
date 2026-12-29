@@ -30,7 +30,7 @@ struct ObjectTabStateTests {
 
     // MARK: Reading
 
-    @Test func theOverviewReadsColumnsThenKeysThenNumbers() async throws {
+    @Test func theOverviewReadsColumnsThenKeysThenNumbersThenComments() async throws {
         let server = ObjectServer(), state = makeState(server)
         #expect(server.asked.isEmpty)
         state.show(.overview)
@@ -38,12 +38,57 @@ struct ObjectTabStateTests {
         #expect(!state.hasContent)
         await state.waitUntilRead()
 
-        #expect(server.asked == [.detail, .keys, .stats])
+        #expect(server.asked == [.detail, .keys, .stats, .rules])
         #expect(!state.isReading)
         #expect(state.detail.value?.columns.count == 5)
         #expect(state.stats.value?.estimatedRowCount == 1_284_000)
         #expect(state.readAt == ObjectSamples.day)
         #expect(!state.wantsFocus)
+    }
+
+    /// It would push the columns down if it came after them.
+    @Test func theHistoryComesWithTheColumns() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.change { $0.history = .production }
+        server.ignore([.detail])
+        state.show(.overview)
+        try await wait { server.isHolding }
+        #expect(state.history == nil)
+        server.answer()
+        server.ignore([.keys])
+        try await wait { state.detail.value != nil }
+        #expect(state.history == .production)
+        server.answer()
+        await state.waitUntilRead()
+
+        server.change { $0.history = ObjectSamples.history(until: ObjectSamples.day) }
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.history == ObjectSamples.history(until: ObjectSamples.day))
+        #expect(server.asked == [.detail, .keys, .stats, .rules, .detail, .keys, .stats, .rules])
+    }
+
+    @Test func theHistoryStaysWhenTheColumnsAreNotReadAgain() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.change { $0.history = .production }
+        state.show(.overview)
+        await state.waitUntilRead()
+
+        server.change { $0.history = .unreadable }
+        server.fail(.detail, with: DriverError.queryFailed(message: "permission denied", code: nil))
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.history == .production && state.failure != nil)
+
+        server.fail(.detail, with: nil)
+        server.ignore([.detail])
+        state.read()
+        let reading = Task { await state.waitUntilRead() }
+        try await wait { server.isHolding }
+        state.close()
+        server.answer()
+        await reading.value
+        #expect(state.history == .production)
     }
 
     @Test func keysAreToldApartByTheirDirection() {
@@ -60,13 +105,13 @@ struct ObjectTabStateTests {
         await state.waitUntilRead()
         state.section = .definition
         await state.waitUntilRead()
-        #expect(server.asked == [.detail, .keys, .stats, .definition])
+        #expect(server.asked == [.detail, .keys, .stats, .rules, .definition])
         #expect(state.lineCount == 3)
 
         state.section = .overview
         state.section = .definition
         #expect(!state.isReading)
-        #expect(server.asked.count == 4)
+        #expect(server.asked.count == 5)
     }
 
     /// The menu asks for what the server says now, also when the tab is open.
@@ -203,7 +248,7 @@ struct ObjectTabStateTests {
 
         state.read()
         await state.waitUntilRead()
-        #expect(server.askedInTransaction == [.detail, .keys, .stats])
+        #expect(server.askedInTransaction == [.detail, .keys, .stats, .rules])
         #expect(state.waiting == nil)
         #expect(state.includesOpenChanges == true)
         // The definition still waits.
@@ -216,7 +261,7 @@ struct ObjectTabStateTests {
         state.readIfNeeded()
         #expect(state.isReading)
         await state.waitUntilRead()
-        #expect(server.askedInTransaction.count == 3)
+        #expect(server.askedInTransaction.count == 4)
     }
 
     /// The transaction changed the table before the tab was opened, so the
@@ -256,7 +301,7 @@ struct ObjectTabStateTests {
         state.readIfNeeded()
         server.answer()
         await state.waitUntilRead()
-        #expect(server.asked == [.detail, .detail, .keys, .stats])
+        #expect(server.asked == [.detail, .detail, .keys, .stats, .rules])
         #expect(state.hasContent)
     }
 
@@ -375,7 +420,7 @@ struct ObjectTabStateTests {
         state.show(.overview)
         await state.waitUntilRead()
         let isAsked = driver == .postgres
-        let questions: [ObjectServer.Question] = isAsked ? [.detail, .stats] : [.detail]
+        let questions: [ObjectServer.Question] = isAsked ? [.detail, .stats, .rules] : [.detail]
         #expect(server.asked == questions)
         let rows = ObjectText.facts(of: state.object, on: driver, state.stats, isRead: state.readsStats).first
         let mark: EvidenceMark = isAsked ? .estimated : .notChecked
@@ -518,7 +563,7 @@ struct ObjectTabStateTests {
         let mark: EvidenceMark = passed > 0 ? .measured : .notChecked
         #expect(found.value == value)
         #expect(found.mark == mark)
-        #expect(found.note == "The count was stopped")
+        #expect(found.note == (passed > 0 ? "Counted up to here, then stopped" : "The count was stopped"))
         #expect(found.action == .count)
         #expect(found.evidence?.rowsRead == read)
 
@@ -544,7 +589,7 @@ struct ObjectTabStateTests {
         await state.waitUntilRead()
         try await wait { state.passedRows != nil }
         #expect(rows(of: state)?.value == "At least \(58_000_000.formatted())")
-        #expect(rows(of: state)?.note == "Stopped after a second")
+        #expect(rows(of: state)?.note == "Counted up to here, then stopped after a second")
     }
 
     /// The size is read after the count and can take longer.
@@ -665,6 +710,74 @@ struct ObjectTabStateTests {
         #expect(rows.value == nil)
         #expect(rows.mark == .notChecked)
         #expect(rows.note?.contains("no numbers") == true)
+    }
+
+    /// Also without names of people beside them.
+    @Test func theCommentsOfTheColumnsAreReadWhereTheEngineHasThem() async {
+        for driver in [DriverID.postgres, .sqlite] {
+            let server = ObjectServer(), state = makeState(driver: driver, server)
+            var status = TableRules.Column(name: "status")
+            status.comment = "open, paid or sent"
+            server.change { $0.rules?.columns = [status] }
+            state.show(.overview)
+            await state.waitUntilRead()
+            let isRead = driver == .postgres
+            let comment: ObjectTabState.CommentReading = isRead ? .text("open, paid or sent") : .notRead
+            #expect(state.comment(ofColumn: "status") == comment)
+            #expect(server.asked.contains(.rules) == isRead && state.whyNoComments == nil)
+
+            server.fail(.rules, with: DriverError.queryFailed(message: "no comments", code: nil))
+            state.read()
+            await state.waitUntilRead()
+            #expect((state.whyNoComments?.contains("no comments") ?? false) == isRead)
+        }
+    }
+
+    /// The page, the field and the check of the names take it from the same
+    /// reading, whatever became of the numbers.
+    @Test(arguments: [true, false])
+    func theCommentOfTheTableDoesNotComeFromTheNumbers(hasNumbers: Bool) async {
+        let server = ObjectServer(), state = makeState(server), refusal = DriverError.queryFailed(message: "refused", code: nil)
+        server.change { $0.rules?.comment = "Orders" }
+        server.fail(hasNumbers ? .rules : .stats, with: refusal)
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.comment == (hasNumbers ? .notRead : .text("Orders")))
+        #expect((state.whyNoComment?.contains("refused") ?? false) == hasNumbers)
+        #expect((state.stats.value?.comment != nil) == hasNumbers)
+    }
+
+    /// Those of the columns can be there without it.
+    @Test func aCommentThatTheServerLeftOutIsSaidToBeMissing() async {
+        let server = ObjectServer(), state = makeState(server)
+        server.change { $0.rules?.unknown = ["comment"] }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.comment == .notRead && state.whyNoComment == "The database did not give it.")
+        #expect(state.whyNoComments == nil)
+    }
+
+    /// They take several statements, and the numbers are there before them.
+    @Test func theNumbersDoNotWaitForTheComments() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.ignore([.rules])
+        state.show(.overview)
+        try await wait { server.isHolding }
+        #expect(state.stats.value != nil && !state.stats.isReading && state.whyNoComments == nil)
+        server.answer()
+        await state.waitUntilRead()
+        #expect(state.comment(ofColumn: "status") == .absent)
+    }
+
+    /// The person ended the wait of the question before it.
+    @Test(arguments: [ObjectServer.Question.keys, .stats])
+    func commentsThatWereNotAskedForAreNotSaidToBeMissing(after question: ObjectServer.Question) async {
+        let server = ObjectServer(), state = makeState(server)
+        server.fail(question, with: ObjectReader.Refusal.waitWasStopped)
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(!server.asked.contains(.rules))
+        #expect(state.whyNoComments == DriverError.cancelled.localizedDescription)
     }
 
     @Test(arguments: ObjectTabState.Section.allCases)
@@ -808,6 +921,39 @@ struct ObjectTabStateTests {
     }
 }
 
+@MainActor
+@Suite("Page of an object")
+struct ObjectPageTests {
+    /// The page has several lists in one lazy stack. A row that is not drawn
+    /// leaves the same picture whatever its name is.
+    @Test func everyListDrawsItsRows() async throws {
+        func picture(index: String = "a", key: String = "b", column: String = "c") async throws -> Data {
+            let server = ObjectServer()
+            server.change {
+                $0.detail = ObjectSamples.detail(
+                    "orders", [ObjectSamples.column(column, "integer")], indexes: [IndexInfo(name: index, isUnique: true, columns: ["id"])]
+                )
+                $0.keys = [ObjectSamples.key("orders", ["id"], to: key)]
+            }
+            let state = ObjectTabState(
+                ObjectSamples.object(), at: .overview, driver: .postgres, database: "shop", reader: server.reader,
+                isTransactionOpen: { false }, pasteboard: .withUniqueName(), now: { ObjectSamples.day }
+            )
+            state.show(.overview)
+            await state.waitUntilRead()
+            state.wantsFocus = false
+            let page = ObjectTabView(state: state, isConnectionLost: false) { _ in }
+            let bitmap = try await ViewSnapshot.picture(of: page, size: CGSize(width: 900, height: 900), settle: .milliseconds(400))
+            return try #require(bitmap.tiffRepresentation)
+        }
+        let first = try await picture()
+        #expect(try await picture() == first, "the same page has to give the same picture")
+        #expect(try await picture(index: "another") != first, "the row of an index is not drawn")
+        #expect(try await picture(key: "another") != first, "the row of a key is not drawn")
+        #expect(try await picture(column: "another") != first, "the row of a column is not drawn")
+    }
+}
+
 @Suite("Texts of an object tab")
 struct ObjectTextTests {
     private func facts(
@@ -890,7 +1036,7 @@ struct ObjectTextTests {
     /// The parent holds no rows, so whose they are has to be said.
     @Test func thePartitionsOfATableAreNamed() {
         let stats = TableStats(estimatedRowCount: 1_500, sizeBytes: 1_024, engine: nil, comment: nil, partitionCount: 12)
-        #expect(facts(.postgres, stats).map(\.note) == ["Estimate for all partitions (12)", "With its indexes, all partitions (12)"])
+        #expect(facts(.postgres, stats).map(\.note) == ["Estimate for all partitions (12)", "Measured, with its indexes, all partitions (12)"])
     }
 
     private func lines(_ evidence: Evidence, now: Date) -> [String] {
@@ -925,6 +1071,37 @@ struct ObjectTextTests {
         #expect(note(.notGiven, isKept: true, "ANALYZE TABLE") == "The server can keep this number for up to a day. ANALYZE TABLE refreshes this number.")
         #expect(note(.approximate, nil) == "The server calls this number approximate and gives no time for it.")
         #expect(note(.aboutSixHours, nil) == nil)
+    }
+
+    @Test func aMissingNumberIsAskedAboutAsMissing() {
+        #expect(EvidenceText.question(about: Evidence(count: .notCounted, reason: .failed("permission denied"))) == "Why is this not known?")
+        #expect(EvidenceText.question(about: Evidence(count: .estimate, source: .statistics(.approximate))) == "How is this known?")
+    }
+
+    /// The size says how it is known as the rows do.
+    @Test func theSizeSaysHowItIsKnown() throws {
+        let now = ObjectSamples.day.addingTimeInterval(60), read = "Read at: " + ReadTime.text(ObjectSamples.day, now: now)
+        for (driver, note) in [(DriverID.postgres, "Measured, with its indexes"), (.sqlserver, "Measured, with its indexes"), (.sqlite, "Measured, without its indexes")] {
+            let size = try #require(facts(driver, stats()).first { $0.kind == .size }), evidence = try #require(size.evidence)
+            #expect(size.note == note && size.mark == .measured)
+            #expect(EvidenceText.summary(of: evidence) == "This is the space that the table takes, measured and not estimated.")
+            #expect(lines(evidence, now: now) == ["Source: What the database measures of the stored data", read])
+            #expect(EvidenceText.note(on: evidence) == nil)
+        }
+        let kept = Evidence(count: .estimate, source: .statistics(.notGiven), isKeptForADay: true, refreshCommand: "ANALYZE TABLE")
+        let hourly = Evidence(count: .estimate, source: .statistics(.aboutSixHours))
+        for (driver, rows, age, note) in [
+            (DriverID.mysql, kept, "The server does not say", "The server can keep this number for up to a day. ANALYZE TABLE refreshes this number."),
+            (.dynamodb, hourly, "About the last six hours", nil),
+        ] as [(DriverID, Evidence, String, String?)] {
+            let size = try #require(facts(driver, stats(rows)).first { $0.kind == .size }), evidence = try #require(size.evidence)
+            #expect(size.mark == .estimated)
+            #expect(EvidenceText.summary(of: evidence) == "This is an estimate. The real size can be higher or lower.")
+            #expect(lines(evidence, now: now) == ["Source: Statistics that the server keeps", "Statistics from: " + age, read])
+            #expect(EvidenceText.note(on: evidence) == note)
+        }
+        // Why there is none stands with the rows.
+        #expect(facts(.postgres, stats(size: nil)).first { $0.kind == .size }?.evidence == nil)
     }
 
     /// An empty table is no estimate.
@@ -1008,14 +1185,6 @@ struct ObjectTextTests {
         let innoDB = try #require(facts(.mysql, stats(engine: "InnoDB", undoes: true)).first { $0.kind == .engine })
         #expect(innoDB.note == nil)
         #expect(!facts(.postgres, stats(engine: "heap")).contains { $0.kind == .engine })
-    }
-
-    /// MySQL answers VIEW as the comment of each view.
-    @Test func aCommentIsOneSomebodyWrote() {
-        let view = ObjectSamples.object("daily", .view), table = ObjectSamples.object()
-        #expect(ObjectText.comment(of: view, on: .mysql, stats(comment: "VIEW")) == nil)
-        #expect(ObjectText.comment(of: table, on: .mysql, stats(comment: "VIEW")) == "VIEW")
-        #expect(ObjectText.comment(of: table, on: .postgres, stats(comment: "")) == nil)
     }
 
     @Test func theLineBelowTheNameSaysWhatItIsAndWhere() {

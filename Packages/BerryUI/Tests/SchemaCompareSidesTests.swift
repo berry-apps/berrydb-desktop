@@ -222,8 +222,9 @@ struct SchemaCompareSidesTests {
             (String(whole.prefix(whole.count / 2)), SchemaCompareText.reason(SchemaFile.Failure.damaged)),
             (newer, SchemaCompareText.reason(SchemaFile.Failure.newerVersion(7))),
             ("[1]", SchemaCompareText.reason(SchemaFile.Failure.notSchemaFile)),
+            (whole.replacing(#""engine" : "\#(shop.engine.rawValue)""#, with: #""engine" : "abacus""#), SchemaCompareText.reason(SchemaFile.Failure.unknownEngine("abacus"))),
         ]
-        #expect(Set(texts.map(\.1)).count == 3)
+        #expect(Set(texts.map(\.1)).count == 4)
         for (text, reason) in texts {
             let file = try written(Data(text.utf8))
             defer { try? FileManager.default.removeItem(at: file) }
@@ -288,6 +289,7 @@ struct SchemaCompareSidesTests {
         #expect(SchemaFileSaver.fileName(of: dev, schema: "shop") == "shop.berryschema.json")
         let local = ConnectionProfile(driverID: "sqlite", name: "Mine", filePath: "/data/notes.sqlite")
         #expect(SchemaFileSaver.fileName(of: local, schema: nil) == "notes.berryschema.json")
+        #expect(SchemaFileSaver.fileName(of: dev, database: "old", schema: nil, fileExtension: "berrynames.json") == "old.berrynames.json")
     }
 
     // MARK: Words
@@ -317,9 +319,24 @@ struct SchemaCompareSidesTests {
         ])
         #expect(SchemaCompareText.doubts(of: result, "Then", "Now").last?.contains(SchemaCompareText.text(day(0.5))) == true)
         let lines = SchemaCompareText.unrecorded(in: result, "Then", "Now")
-        #expect(lines.count == 2 && lines[0].contains("Then") && lines[0].contains("audit"))
+        #expect(lines.count == 3 && lines[0].contains("Then") && lines[0].contains("audit"))
         // Which facts, in words.
         #expect(lines[1].contains(L("Length and precision of types")) && !lines[1].contains("_"), "\(lines[1])")
+        // Nor the comment of any table, on either side.
+        #expect(lines[2] == L("Comments of tables and views were not recorded in \("“Then”, “Now”"), so they are not compared."))
+        // A side that has them of a part of its tables.
+        var read = TableRules()
+        read.comment = "Shown"
+        func pair(_ rules: TableRules) -> SchemaSnapshot {
+            ComparedShops.snapshot([
+                ComparedShops.table("orders", [("id", "integer")], rules: rules), ComparedShops.table("lines", [("id", "integer")], rules: TableRules()),
+            ])
+        }
+        let mixed = try SchemaComparison(source: pair(read), target: pair(TableRules()))
+        #expect(SchemaCompareText.unrecorded(in: mixed, "Then", "Now") == [
+            L("Comments of tables and views were not recorded in \("“Now”"), so they are not compared."),
+            L("Comments of some tables and views were not recorded in \("“Then”"), so those are not compared."),
+        ])
         let entry = try #require(result.entries.first)
         #expect(SchemaCompareModel.Row(entry).hasGaps && entry.unrecorded.count == 2)
         for gap in entry.unrecorded {

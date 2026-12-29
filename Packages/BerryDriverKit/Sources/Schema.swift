@@ -80,6 +80,8 @@ package extension String {
     /// and PostgreSQL and SQLite keep them as two names. The backslash is
     /// written as a code too, or the name `\u{e9}` would read as `é`.
     var spelledOut: String {
+        // Most names have nothing to write as a code.
+        if utf8.allSatisfy({ (0x20..<0x80).contains($0) && $0 != UInt8(ascii: "\\") }) { return self }
         var result = ""
         for scalar in unicodeScalars {
             if scalar.isASCII, scalar.value >= 0x20, scalar != "\\" {
@@ -196,6 +198,16 @@ public struct TableDetail: Sendable {
 public enum SchemaScope: Sendable, Hashable {
     case allUserSchemas
     case schemas([String])
+}
+
+/// An introspector of an engine that has schemas in a database and lists them
+/// without their objects. On SQL Server `objects(in:)` reads one schema, so
+/// the others have to be known by name first.
+public protocol SchemaNamesReading: Introspector {
+    /// By name: the schemas that people made and the default one, also when
+    /// they are empty. One that the server made is there when it holds a table
+    /// or a view, but never those of its catalog.
+    func schemaNames() async throws -> [String]
 }
 
 /// One table or view as the catalog lists it, with the engine's own

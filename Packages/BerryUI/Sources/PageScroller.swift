@@ -48,11 +48,14 @@ final class PageScroller {
 extension View {
     /// Lets the keys that scroll text move this `ScrollView`, which does not
     /// take them itself.
-    func scrolledByKeys(_ scroller: PageScroller) -> some View { modifier(KeyScrolling(scroller: scroller)) }
+    func scrolledByKeys(_ scroller: PageScroller, isOn: Bool = true) -> some View {
+        modifier(KeyScrolling(scroller: scroller, isOn: isOn))
+    }
 }
 
 private struct KeyScrolling: ViewModifier {
     @Bindable var scroller: PageScroller
+    let isOn: Bool
 
     func body(content: Content) -> some View {
         content
@@ -70,6 +73,6 @@ private struct KeyScrolling: ViewModifier {
             // Like other scrolling text, it draws no focus ring.
             .focusable()
             .focusEffectDisabled()
-            .onKeyPress(keys: PageScroller.keys, phases: [.down, .repeat]) { scroller.scroll($0) }
+            .onKeyPress(keys: PageScroller.keys, phases: [.down, .repeat]) { isOn ? scroller.scroll($0) : .ignored }
     }
 }

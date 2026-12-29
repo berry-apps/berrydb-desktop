@@ -489,6 +489,12 @@ struct LibSQLDriverTests {
         #expect(error.detail == LibSQLHTTPClient.transactionTimeLimit)
     }
 
+    @Test(arguments: [("SQLITE_BUSY", true), ("SQLITE_LOCKED", true), ("SQLITE_CONSTRAINT", false)])
+    func aRefusalForALockIsAStopByTheServer(code: String, isStop: Bool) throws {
+        let payload = try JSONDecoder().decode(HranaErrorPayload.self, from: JSONEncoder().encode(["message": "refused", "code": code]))
+        #expect(LibSQLHTTPClient.mapHranaError(payload).isStopByServer == isStop)
+    }
+
     @Test("STREAM_EXPIRED clears dead baton and surfaces inactivity message")
     func streamExpiredRecovery() async throws {
         let host = "expired-\(UUID().uuidString).test"

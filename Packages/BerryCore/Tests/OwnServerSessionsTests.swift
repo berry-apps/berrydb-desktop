@@ -283,6 +283,21 @@ struct OwnServerSessionsTests {
         await manager.close(session.id)
     }
 
+    /// What a statement of a person means follows the settings of its session.
+    @Test(arguments: [
+        (.metadata, true), (.diagram, true), (.backup, true), (.main, false), (.plan, false), (.aiReadOnly, false), (.mcpRelay, false),
+    ] as [(OwnSessionRole, Bool)])
+    func onlyAConnectionThatReadsDefinitionsIsSetUpForThem(role: OwnSessionRole, isSetUp: Bool) async throws {
+        let server = OwnConnectionServer()
+        let driver = try #require(OwnConnectionServer.driverType(.mysql))
+        _ = try await OwnConnection.open(
+            server.config(.mysql), named: role.applicationName, role: role, sessionID: nil, profileID: nil,
+            driver: driver, ownSessions: OwnServerSessions()
+        )
+        let connection = try #require(server.connections.first)
+        #expect(await connection.readsDefinitionsWhole == isSetUp)
+    }
+
     /// The setup is a statement on the server like any other, so the list
     /// marks the session while it runs.
     @Test func aSideConnectionIsRegisteredBeforeItsSetup() async throws {

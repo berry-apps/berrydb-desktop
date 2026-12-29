@@ -6,7 +6,7 @@ import BerryStore
 /// What a step that closes tabs or the connection would take with it.
 @MainActor
 struct UnsavedWork {
-    enum Step: Sendable {
+    enum Step: Equatable, Sendable {
         case closingTabs
         case closingWindow
         case disconnecting
@@ -65,6 +65,9 @@ struct UnsavedWork {
     enum Item: Equatable, Sendable {
         case rowChanges(count: Int, in: String)
         case text(of: String)
+        /// A name or a description that is typed on the page of a table, or a
+        /// text of a `WorkspaceScreen`, in the words of the page.
+        case annotation(String)
         case tableDesign(of: String)
         case newTable
         /// What the diagrams plan for the tables of a database.
@@ -88,12 +91,23 @@ struct UnsavedWork {
         /// The statements that run in the editor with this title. What they
         /// did in an open transaction goes with `openTransaction`.
         case runningScript(in: String)
+        /// Work of a screen with this title that reads the database and writes
+        /// a file (`startWork`). Its unfinished file is removed.
+        case runningWork(String)
 
         /// Work that the step stops, not something typed that it loses.
         var isRunning: Bool {
             switch self {
-            case .rowChanges, .text, .tableDesign, .newTable, .plannedChanges, .document, .cellText, .openTransaction: false
-            case .runningBackup, .runningRestore, .runningReplace, .runningImport, .runningClient, .runningScript: true
+            case .rowChanges, .text, .annotation, .tableDesign, .newTable, .plannedChanges, .document, .cellText, .openTransaction: false
+            case .runningBackup, .runningRestore, .runningReplace, .runningImport, .runningClient, .runningScript, .runningWork: true
+            }
+        }
+
+        /// Whether the question can offer to save it, when nothing else goes.
+        fileprivate var hasPlaceToSave: Bool {
+            switch self {
+            case .text, .annotation: true
+            default: false
             }
         }
 
@@ -113,6 +127,8 @@ struct UnsavedWork {
     enum Answer: Sendable {
         case save
         case discard
+        /// Writes a file of what goes, and leaves everything as it is.
+        case export
         case cancel
     }
 
@@ -129,7 +145,20 @@ struct UnsavedWork {
     /// when it could not be counted.
     var contents: ConnectionContents? = ConnectionContents()
     /// Saves all of `items` without a further question, when that is possible.
-    var save: (@MainActor () -> Void)?
+    /// Returns nil when it is done, or what to wait for, which is false when
+    /// something could not be saved.
+    var save: (@MainActor () -> Task<Bool, Never>?)?
+    /// Writes the names and descriptions of the connection to a file, when it
+    /// has any.
+    var export: (@MainActor () -> Void)?
+}
+
+/// A step that comes once a text is saved.
+struct WaitingStep {
+    let id = UUID()
+    let saving: Task<Bool, Never>
+    /// Runs when the step does not come.
+    let refusal: @MainActor () -> Void
 }
 
 extension WorkspaceViewModel {
@@ -147,8 +176,9 @@ extension WorkspaceViewModel {
         }
         work.mayFinishOnServer = session?.capabilities.cancelQuery != true && work.items.contains(where: \.keepsWhatFinishes)
         // Saving into a connection that is about to go keeps nothing.
-        if work.items.count == 1, !step.alwaysAsks, let only = affected.first(where: { !$0.items.isEmpty }), case .text = work.items[0] {
-            work.save = savingText(of: only.tab, before: step)
+        let losing = affected.filter { !$0.items.isEmpty }
+        if losing.count == 1, losing[0].items == work.items, !step.alwaysAsks, work.items.allSatisfy(\.hasPlaceToSave) {
+            work.save = savingText(of: losing[0].tab, before: step)
         }
         return work
     }
@@ -207,7 +237,14 @@ extension WorkspaceViewModel {
             if case .replacingResults = step { return [] }
             let item: [UnsavedWork.Item] = state.editor?.isDirty == true ? [.document(in: tab.title)] : []
             return item + (state.hasUnsentText ? [.text(of: tab.title)] : [])
-        case .tool, .screen, .mermaidDiagram, .diagram, .object, .chart:
+        case .object(let state):
+            if case .rereading = step { return [] }
+            guard let names = state.names, names.hasUnsavedText, let spot = names.draft?.spot else { return [] }
+            let name = [state.object.name, spot.column].compactMap(\.self).joined(separator: ".")
+            return [.annotation(AnnotationScreenText.label(spot.field, of: name))]
+        case .screen(let id):
+            return WorkspaceScreens.screen(id)?.unsaved(self)?.labels.map(UnsavedWork.Item.annotation) ?? []
+        case .tool, .mermaidDiagram, .diagram, .chart:
             return []
         }
     }
@@ -233,7 +270,7 @@ extension WorkspaceViewModel {
     }
 
     /// Nil when the text has no place yet, so that saving asks for a name.
-    private func savingText(of tab: WorkspaceTab, before step: UnsavedWork.Step) -> (@MainActor () -> Void)? {
+    private func savingText(of tab: WorkspaceTab, before step: UnsavedWork.Step) -> (@MainActor () -> Task<Bool, Never>?)? {
         if case .editor(let document) = tab, document.fileURL != nil {
             return { [weak self] in
                 do {
@@ -241,10 +278,35 @@ extension WorkspaceViewModel {
                 } catch {
                     self?.fileOpenError = error.localizedDescription
                 }
+                return nil
+            }
+        }
+        if let saveLater = savingLater(tab) {
+            switch step {
+            // The answer is needed before the text would be saved.
+            case .quitting, .resetting: return nil
+            default: return { Task { await saveLater() } }
             }
         }
         guard !step.deletesStore, linkedSavedQuery(of: tab) != nil else { return nil }
-        return { [weak self] in self?.updateLinkedSavedQuery(of: tab) }
+        return { [weak self] in
+            self?.updateLinkedSavedQuery(of: tab)
+            return nil
+        }
+    }
+
+    /// For texts that are written off the main actor.
+    private func savingLater(_ tab: WorkspaceTab) -> (@MainActor () async -> Bool)? {
+        switch tab {
+        case .object(let state):
+            return {
+                state.names?.save()
+                await state.names?.saving?.value
+                return true
+            }
+        case .screen(let id): return WorkspaceScreens.screen(id)?.unsaved(self)?.save
+        default: return nil
+        }
     }
 
     /// Runs `action`, after a question when `step` would lose something: one
@@ -253,10 +315,14 @@ extension WorkspaceViewModel {
     ///
     /// The text of a cell still being edited counts too, so it is staged
     /// first. `elsewhere` is what the step also ends in other windows.
+    /// `refusal` runs in place of `action` when the step is not taken.
+    ///
+    /// - Parameter discardsTexts: false when the step can still fail to come
+    ///   after the answer. `action` discards them itself then.
     func confirmingUnsavedWork(
-        in tabs: [WorkspaceTab]? = nil, before step: UnsavedWork.Step, elsewhere: UnsavedWork? = nil,
+        in tabs: [WorkspaceTab]? = nil, before step: UnsavedWork.Step, elsewhere: UnsavedWork? = nil, discardsTexts: Bool = true,
         window: NSWindow? = NSApp?.keyWindow ?? NSApp?.mainWindow,
-        then action: @escaping @MainActor () -> Void
+        then action: @escaping @MainActor () -> Void, otherwise refusal: @escaping @MainActor () -> Void = {}
     ) {
         let isTyping = window.map { GridEditStaging.isEditingCell(in: $0) } ?? false
         // An earlier refusal says nothing about this text.
@@ -264,27 +330,102 @@ extension WorkspaceViewModel {
         GridEditStaging.endAnyCellEditing(in: window) { [self] in
             // A text that its cell refuses is not staged, so no question would
             // name it. The grid says why, and the next attempt goes on.
-            guard !isTyping || editableGrids.allSatisfy({ $0.editError == nil }) else { return }
+            guard !isTyping || editableGrids.allSatisfy({ $0.editError == nil }) else { return refusal() }
             var work = unsavedWork(in: tabs, before: step)
             if let elsewhere {
                 work.items += elsewhere.items
                 work.contents = elsewhere.contents
+                work.export = elsewhere.export
                 if elsewhere.mayFinishOnServer { work.mayFinishOnServer = true }
             }
             guard !work.items.isEmpty || step.alwaysAsks else { return action() }
+            // The person decides anew, so an earlier step does not come after
+            // this one.
+            stopWaitingForSave()
             askAboutUnsavedWork(work, window) { [self] answer in
                 switch answer {
                 case .cancel:
-                    return
+                    return refusal()
                 case .save:
-                    work.save?()
+                    if let saving = work.save?() { return wait(for: saving, before: step, in: tabs, then: action, otherwise: refusal) }
                     // A save that failed has said why, and the text is still
                     // only here.
-                    guard unsavedWork(in: tabs, before: step).items.isEmpty else { return }
+                    guard unsavedWork(in: tabs, before: step).items.isEmpty else {
+                        showUnsavedTab(of: tabs, before: step)
+                        return refusal()
+                    }
+                case .export:
+                    work.export?()
+                    return refusal()
                 case .discard:
+                    if discardsTexts { discardTexts(in: tabs, before: step) }
                     discardPlannedChanges(before: step)
                 }
                 action()
+            }
+        }
+    }
+
+    /// Nothing that the person chose to lose is stored after that, by a view
+    /// that saves when it goes away or by a save that has begun.
+    private func discardTexts(in tabs: [WorkspaceTab]? = nil, before step: UnsavedWork.Step) {
+        for tab in tabs ?? tabsEnding(with: step) {
+            switch tab {
+            case .object(let state) where state.names?.hasUnsavedText == true: state.names?.discard()
+            case .screen(let id): WorkspaceScreens.screen(id)?.unsaved(self)?.discard()
+            default: break
+            }
+        }
+    }
+
+    /// Runs `action` once `saving` has ended well, unless the person has given
+    /// the step up, answered another question or changed the connection.
+    private func wait(
+        for saving: Task<Bool, Never>, before step: UnsavedWork.Step, in tabs: [WorkspaceTab]?,
+        then action: @escaping @MainActor () -> Void, otherwise refusal: @escaping @MainActor () -> Void
+    ) {
+        // Two questions can stand in two windows, and both be answered so.
+        stopWaitingForSave()
+        let waiting = WaitingStep(saving: saving, refusal: refusal), sessions = openSessionIDs
+        waitingStep = waiting
+        Task {
+            let isSaved = await saving.value
+            guard waitingStep?.id == waiting.id else { return }
+            waitingStep = nil
+            guard openSessionIDs == sessions else { return refusal() }
+            guard isSaved, unsavedWork(in: tabs, before: step).items.isEmpty else {
+                showUnsavedTab(of: tabs, before: step)
+                return refusal()
+            }
+            action()
+        }
+    }
+
+    /// The step that waits for a save does not come. The save goes on.
+    func stopWaitingForSave() {
+        guard let waiting = waitingStep else { return }
+        waitingStep = nil
+        waiting.refusal()
+    }
+
+    private var openSessionIDs: [UUID?] { [session?.id, dataSourceSession?.id, keyValueSession?.id] }
+
+    /// Why a text was not saved stands beside it.
+    private func showUnsavedTab(of tabs: [WorkspaceTab]?, before step: UnsavedWork.Step) {
+        guard let tab = (tabs ?? tabsEnding(with: step)).first(where: { !unsavedItems(of: $0, before: step).isEmpty }),
+              !groups.contains(where: { $0.activeTabID == tab.id })
+        else { return }
+        activeTabID = tab.id
+    }
+
+    /// Closes `tabs` after the question about what is unsaved in them, those
+    /// of the main window in the pane `groupID` or, without it, in every pane.
+    /// A tab that is opened while a text is saved was not asked about and
+    /// stays.
+    func confirmingClose(of tabs: [WorkspaceTab], inGroup groupID: String? = nil) {
+        confirmingUnsavedWork(in: tabs, before: .closingTabs) { [self] in
+            for id in tabs.map(\.id) {
+                if detachedTabIDs.contains(id) { closeDetachedTab(id) } else { closeTab(id: id, inGroup: groupID) }
             }
         }
     }
@@ -321,11 +462,29 @@ extension WorkspaceViewModel {
             if work.mayFinishOnServer { elsewhere.mayFinishOnServer = true }
         }
         elsewhere.contents = try? store?.contents(ofConnection: profile.id)
-        guard activeProfileID != profile.id else {
-            return confirmingUnsavedWork(before: step, elsewhere: elsewhere, window: window) { [self] in delete(profile: profile) }
+        if (elsewhere.contents?.annotations ?? 0) > 0 {
+            elsewhere.export = { [weak self] in
+                Task {
+                    // The question comes again, since only its Delete deletes.
+                    // Who stopped the export wanted no deletion without it.
+                    guard let self, await self.exportAllAnnotations(of: profile) else { return }
+                    self.confirmingDeletion(of: profile, window: window)
+                }
+            }
         }
-        askAboutUnsavedWork(elsewhere, window) { [self] answer in
-            if case .discard = answer { delete(profile: profile) }
+        let deleteProfile: @MainActor () -> Void = { [self] in
+            for other in others { other.discardTexts(before: step) }
+            delete(profile: profile)
+        }
+        guard activeProfileID != profile.id else {
+            return confirmingUnsavedWork(before: step, elsewhere: elsewhere, window: window, then: deleteProfile)
+        }
+        askAboutUnsavedWork(elsewhere, window) { answer in
+            switch answer {
+            case .discard: deleteProfile()
+            case .export: elsewhere.export?()
+            case .save, .cancel: break
+            }
         }
     }
 
@@ -410,12 +569,14 @@ extension WorkspaceViewModel {
         // Without a window the answer is there when `ask` returns.
         ask(work, nil) { answer in
             switch answer {
-            case .cancel:
+            case .cancel, .export:
                 mayQuit = false
             case .save:
-                work.save?()
+                // Nothing that takes longer is offered here.
+                _ = work.save?()
                 mayQuit = workspaces.allSatisfy { $0.unsavedWork(before: step).items.isEmpty }
             case .discard:
+                for workspace in workspaces { workspace.discardTexts(before: step) }
                 mayQuit = true
             }
         }
@@ -456,7 +617,8 @@ enum UnsavedWorkAlert {
     }
 
     private static func answers(for work: UnsavedWork) -> [UnsavedWork.Answer] {
-        work.save == nil ? [.discard, .cancel] : [.save, .discard, .cancel]
+        let export: [UnsavedWork.Answer] = work.export == nil ? [] : [.export]
+        return (work.save == nil ? [.discard] : [.save, .discard]) + export + [.cancel]
     }
 
     static func make(for work: UnsavedWork, bundle: Bundle = berryModuleBundle) -> NSAlert {
@@ -484,6 +646,8 @@ enum UnsavedWorkAlert {
                 button.keyEquivalent = work.save == nil ? "" : "d"
                 button.keyEquivalentModifierMask = work.save == nil ? [] : .command
                 button.hasDestructiveAction = true
+            // AppKit gives keys to some titles by itself.
+            case .export: button.keyEquivalent = ""
             case .cancel: button.keyEquivalent = work.save == nil ? "\r" : "\u{1b}"
             }
         }
@@ -546,6 +710,7 @@ enum UnsavedWorkAlert {
             default: String(localized: "Close Anyway", bundle: bundle)
             }
         case .discard: String(localized: "Discard Changes", bundle: bundle)
+        case .export: String(localized: "Export Names…", bundle: bundle)
         case .cancel: String(localized: "Cancel", bundle: bundle)
         }
     }
@@ -561,7 +726,7 @@ enum UnsavedWorkAlert {
             gone += counts(of: contents, bundle: bundle)
         } else {
             gone.append(String(
-                localized: "Statement history, artifacts, saved plans and diagrams, named points of the schema, conversations with the assistant", bundle: bundle
+                localized: "Statement history, artifacts, saved plans and diagrams, named points of the schema, names and descriptions of tables and columns, conversations with the assistant", bundle: bundle
             ))
         }
         let title = String(localized: "What BerryDB keeps for this connection goes with it:", bundle: bundle)
@@ -594,6 +759,9 @@ enum UnsavedWorkAlert {
         if contents.schemaPoints > 0 {
             gone.append(String(localized: "Named points of the schema: \(contents.schemaPoints)", bundle: bundle))
         }
+        if contents.annotations > 0 {
+            gone.append(String(localized: "Names and descriptions of tables and columns: \(contents.annotations)", bundle: bundle))
+        }
         if contents.conversations > 0 {
             gone.append(String(localized: "Conversations with the assistant: \(contents.conversations)", bundle: bundle))
         }
@@ -625,6 +793,8 @@ enum UnsavedWorkAlert {
             String(localized: "Row changes in “\(title)”: \(count)", bundle: bundle)
         case .text(let title):
             String(localized: "Text of “\(title)”", bundle: bundle)
+        case .annotation(let label):
+            label
         case .tableDesign(let table):
             String(localized: "Edited structure of “\(table)”", bundle: bundle)
         case .newTable:
@@ -653,6 +823,8 @@ enum UnsavedWorkAlert {
             String(localized: "\(client) with “\(file)”: BerryDB cannot stop it, so it may go on by itself", bundle: bundle)
         case .runningScript(let title):
             String(localized: "Statements in “\(title)”: they stop, and what is already committed stays", bundle: bundle)
+        case .runningWork(let title):
+            String(localized: "“\(title)”: it stops, and no file is saved", bundle: bundle)
         }
     }
 }

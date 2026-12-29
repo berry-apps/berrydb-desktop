@@ -168,7 +168,7 @@ public struct TableAlteration: Sendable {
         let standsAlone = steps.contains { $0.online?.standsAlone == true }
         // Nothing else may use the connection while its limit differs.
         return try await session.alone(for: .schemaChange) { () async throws -> Int in
-            let before = OSAllocatedUnfairLock<String?>(initialState: nil)
+            let wait = LockWaitLimit(online, on: session, isLocal: online == .postgres && !standsAlone)
             let begun = OSAllocatedUnfairLock<Int?>(initialState: nil)
             let check: @Sendable () async throws -> Void = { [original] in
                 for table in original.tables {
@@ -176,44 +176,26 @@ public struct TableAlteration: Sendable {
                     guard current.hasSameDefinition(as: table) else { throw TableChangedError(table: table.ref) }
                 }
                 if online == .postgres, standsAlone { try await refuseBrokenRules(of: steps, on: session) }
-                // Not known, it could not be put back.
-                guard let value = try await rows(online.waitQuery, on: session).first?.first?.displayString else {
-                    try Task.checkCancellation()
-                    throw DriverError.notConnected
-                }
-                before.withLock { $0 = value }
+                try await wait.readFormer()
             }
             let beforeEach: @Sendable (Int) async throws -> Void = { step in
                 let place = places[step]
                 // While the limit is set, the step before has ended and this
                 // one was not sent, so a failure leaves nothing to explain.
                 begun.withLock { $0 = nil }
-                if place > 0, planned[place - 1].online?.isSetting == true {
-                    _ = try await rows(planned[place - 1].sql, on: session)
-                    try Task.checkCancellation()
-                }
+                if place > 0, planned[place - 1].online?.isSetting == true { try await wait.set(planned[place - 1].sql) }
                 begun.withLock { $0 = step }
                 await onStep?(place)
-            }
-            func restoreWait() async {
-                // A limit of the transaction alone is over with it, unless
-                // the user opened it and goes on.
-                let isLocal = online == .postgres && !standsAlone
-                if isLocal, await session.serverTransactionState() != .open { return }
-                guard let value = before.withLock({ $0 }) else { return }
-                let sql = online.restoringWait(value, isLocal: isLocal, dialect: session.dialect)
-                // In a task of its own: a cancelled run has to put it back too.
-                await Task { _ = try? await rows(sql, on: session) }.value
             }
             do {
                 let count = try await TransactionScope.run(
                     steps.map(\.sql), on: session, changesSchema: true, standsAlone: standsAlone, authorization: approval,
                     namesFailure: namesFailure, check: check, beforeEach: beforeEach
                 )
-                await restoreWait()
+                await wait.putBack()
                 return count
             } catch {
-                await restoreWait()
+                await wait.putBack()
                 guard let failed = begun.withLock({ $0 }) else { throw error }
                 throw await explained(error, at: failed, of: steps, on: session)
             }
@@ -371,11 +353,5 @@ public struct TableAlteration: Sendable {
         guard objects.isEmpty else { throw UncheckedObjectsError(objects: objects) }
     }
 
-    private func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
-        var rows: [[BerryValue]] = []
-        for try await event in try session.connectionOfTurn().execute(sql) {
-            if case .rows(let batch) = event { rows += batch }
-        }
-        return rows
-    }
+    private func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] { try await session.rowsOfTurn(sql) }
 }

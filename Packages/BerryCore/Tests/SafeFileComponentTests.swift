@@ -1,15 +1,13 @@
+import BerryCore
 import Foundation
 import Testing
 
-@testable import BerryUI
-
-/// A collection/table name is data from the connected server, not trusted
-/// input — a malicious/compromised server could return one shaped like a
-/// path-traversal payload. `DataSourceBackupService` uses this name to build
-/// a filesystem path for both backup and restore, and the backup sheets build
-/// one from free text in their Name field.
-@Suite("DataSourceBackupService path safety")
-struct DataSourceBackupServicePathSafetyTests {
+/// The name of a table or a collection comes from the connected server, which
+/// could send one that leads out of a directory. A backup makes a path of it
+/// when it is written and when it is restored, and of the free text in the
+/// name field of its sheet.
+@Suite("Names as one part of a path")
+struct SafeFileComponentTests {
     private let bundleURL = URL(fileURLWithPath: "/backups/some-backup-bundle", isDirectory: true)
 
     /// Whether `component` resolves to an entry directly inside `bundleURL`.
@@ -22,7 +20,7 @@ struct DataSourceBackupServicePathSafetyTests {
 
     /// Why the helper is needed: the separator inside the argument is kept
     /// and `..` is left for the file system to resolve.
-    @Test func appendingAnUnfilteredNameCanLeaveTheBundleDirectory() {
+    @Test func appendingAnUnfilteredNameCanLeaveTheDirectory() {
         #expect(!staysDirectlyInsideBundle("../x.ndjson"))
     }
 
@@ -77,16 +75,5 @@ struct DataSourceBackupServicePathSafetyTests {
         let safe = safeFileComponent(name)
         #expect(Array(safe.unicodeScalars) == Array(name.unicodeScalars))
         #expect(staysDirectlyInsideBundle("\(safe).ndjson"))
-    }
-
-    @Test(arguments: [".", ".."])
-    func backupsFolderKeyIsNeverADotComponent(key: String) {
-        #expect(![".", ".."].contains(BackupsFolder.sanitize(key)))
-    }
-
-    @Test func backupsFolderKeyKeepsItsExistingMapping() {
-        #expect(BackupsFolder.sanitize("3F2504E0-4F89-11D3-9A0C-0305E82C3301") == "3F2504E0-4F89-11D3-9A0C-0305E82C3301")
-        #expect(BackupsFolder.sanitize("My DB/eu") == "My_DB_eu")
-        #expect(BackupsFolder.sanitize("") == "default")
     }
 }

@@ -38,7 +38,7 @@ struct SchemaGraphReadTests {
         _ = try store.applySchemaDetails(profileID: other, details: [
             SchemaDetailWrite(database: "shop", name: "keep", kind: "table", fingerprint: "f", definitionHash: "h-keep", definition: "{}"),
         ], now: t1, changeID: listing.changeID)
-        try store.replaceSchemaStats(profileID: other, rows: [
+        try store.replaceSchemaStats(profileID: other, place: nil, rows: [
             SchemaStatsRecord(profileID: other, database: "shop", name: "keep", rows: 1, updatedAt: t1),
         ])
     }
@@ -605,9 +605,9 @@ struct SchemaGraphReadTests {
         func stat(_ owner: UUID, _ name: String, rows: Int64) -> SchemaStatsRecord {
             SchemaStatsRecord(profileID: owner, database: nil, name: name, rows: rows, updatedAt: t1)
         }
-        try store.replaceSchemaStats(profileID: profile, rows: [stat(profile, "a", rows: 1), stat(profile, "b", rows: 2)])
-        try store.replaceSchemaStats(profileID: other, rows: [stat(other, "x", rows: 9)])
-        try store.replaceSchemaStats(profileID: profile, rows: [stat(profile, "b", rows: 3)])
+        try store.replaceSchemaStats(profileID: profile, place: nil, rows: [stat(profile, "a", rows: 1), stat(profile, "b", rows: 2)])
+        try store.replaceSchemaStats(profileID: other, place: nil, rows: [stat(other, "x", rows: 9)])
+        try store.replaceSchemaStats(profileID: profile, place: nil, rows: [stat(profile, "b", rows: 3)])
         let mine = try store.schemaStats(profileID: profile)
         #expect(mine.map(\.name) == ["b"])
         #expect(mine.map(\.rows) == [3])

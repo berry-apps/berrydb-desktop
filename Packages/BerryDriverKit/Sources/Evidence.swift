@@ -21,6 +21,9 @@ public struct Evidence: Sendable, Hashable {
         case emptyStorage
         /// A query that read the rows.
         case query
+        /// The space that the stored data takes. With an age it is from
+        /// statistics, and without one the server measured it just now.
+        case storedSize(Age?)
     }
 
     /// How old the statistics are.

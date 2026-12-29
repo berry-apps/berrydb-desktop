@@ -23,6 +23,17 @@ struct MySQLVersion {
         isOther = ["tidb", "vitess"].contains { name.contains($0) }
     }
 
+    /// The first two numbers, by which MySQL and MariaDB count their releases.
+    /// Nil where the text does not say them, and for TiDB and Vitess, whose
+    /// number is that of a MySQL and not their own. MariaDB can put a number
+    /// of MySQL before its own, as in 5.5.5-10.11.6-MariaDB
+    /// (https://mariadb.com/kb/en/server-system-variables/#version).
+    static func release(_ text: String?) -> String? {
+        let prefix = "5.5.5-", text = text ?? "", version = MySQLVersion(text)
+        let own = version.isMariaDB && text.hasPrefix(prefix) ? MySQLVersion(String(text.dropFirst(prefix.count))) : version
+        return own.isOther || own.major == 0 ? nil : "\(own.major).\(own.minor)"
+    }
+
     /// How the server sets a variable for one statement.
     var perStatementForm: MySQLDriverConnection.PerStatementForm {
         guard let release else { return .none }

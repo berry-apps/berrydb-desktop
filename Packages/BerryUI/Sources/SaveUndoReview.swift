@@ -142,8 +142,8 @@ struct RowsLeftOutList: View {
             .accessibilityAddTraits(.isHeader)
             ForEach(rows) { row in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: row.name).font(.system(.callout, design: .monospaced)).lineLimit(2)
-                    Text(verbatim: row.reason).font(.caption).foregroundStyle(.secondary)
+                    Text(databaseText: row.name).font(.system(.callout, design: .monospaced)).lineLimit(2)
+                    Text(databaseText: row.reason).font(.caption).foregroundStyle(.secondary)
                     if !row.cells.isEmpty { cells(of: row) }
                 }
                 .textSelection(.enabled)

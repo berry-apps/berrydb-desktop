@@ -7,6 +7,8 @@ import SwiftUI
 /// of it runs, with where it will run and what it takes to confirm it.
 struct ReviewChangesSheet: View {
     @Bindable var model: ReviewChangesSheetModel
+    /// Off over another sheet, which would keep the settings from opening.
+    var linksToSettings = true
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -27,18 +29,18 @@ struct ReviewChangesSheet: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(verbatim: model.title).font(.headline)
+                Text(databaseText: model.title).font(.headline)
                 if let label = model.session.protection.label { EnvironmentBadge(label: label) }
                 Spacer()
                 if let summary = model.summary {
                     Text(verbatim: summary).font(.callout)
                 }
             }
-            Text(verbatim: AlertWritePrompter.location(of: model.target))
+            Text(databaseText: AlertWritePrompter.location(of: model.target))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let explanation = model.explanation {
-                Text(verbatim: explanation)
+                Text(databaseText: explanation)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -112,7 +114,7 @@ struct ReviewChangesSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             WriteQuestionView(
                 level: model.level, protection: model.session.protection, sessionID: model.session.id,
-                isRunning: model.isCommitting, typedName: $model.typedName
+                isRunning: model.isCommitting, typedName: $model.typedName, linksToSettings: linksToSettings
             )
             if let error = model.error {
                 // The end of a long message names what was not applied.
@@ -120,7 +122,7 @@ struct ReviewChangesSheet: View {
             }
             if let error = model.fileError { errorText(error) }
             if model.isPartlyApplied {
-                Text(verbatim: model.partialNote ?? SchemaReviewText.cannotRunAgain())
+                Text(databaseText: model.partialNote ?? SchemaReviewText.cannotRunAgain())
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
@@ -180,7 +182,7 @@ struct ReviewChangesSheet: View {
     }
 
     private func errorText(_ error: String) -> some View {
-        Label(error, systemImage: "xmark.octagon.fill")
+        Label { Text(databaseText: error) } icon: { Image(systemName: "xmark.octagon.fill") }
             .foregroundStyle(.red)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
@@ -245,7 +247,7 @@ struct WriteQuestionView: View {
         }
         if let name = level.expectedName {
             HStack {
-                Text(L("Type “\(name)” to confirm."))
+                Text(databaseText: L("Type “\(name)” to confirm."))
                 TextField(name, text: $typedName)
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 260)
@@ -275,14 +277,14 @@ struct ReviewedStatementRow: View {
                 .frame(minWidth: 28, alignment: .trailing)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(shown.highlighted)
+                Text(databaseText: shown.highlighted)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(number.map { L("Statement \($0) of \(total)") } ?? L("Setting for the next statements"))
                     .accessibilityValue(([shown.text] + costs.map(\.text)).joined(separator: "\n"))
                 if let note {
-                    Text(verbatim: note).font(.caption).foregroundStyle(.secondary)
+                    Text(databaseText: note).font(.caption).foregroundStyle(.secondary)
                 }
                 SchemaStatementNotes(notes: costs, open: open)
                 if shown.isShortened {

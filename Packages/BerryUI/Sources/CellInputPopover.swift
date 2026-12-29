@@ -47,7 +47,7 @@ final class CellInputPopover: NSObject, NSPopoverDelegate {
                 guard let self, let window = self.popover.contentViewController?.view.window, window.windowNumber == number
                 else { return false }
                 // An input method takes these keys for the text it composes.
-                if (window.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
+                if window.isComposingText { return false }
                 return self.handle(key, modifiers, letter: letter)
             }
             return isHandled ? nil : event
@@ -124,4 +124,10 @@ final class CellInputPopover: NSObject, NSPopoverDelegate {
         if Self.open === self { Self.open = nil }
         onEnd(end ?? .left)
     }
+}
+
+extension NSWindow {
+    /// Whether an input method composes a text in the field with the keyboard,
+    /// and needs the keys for it.
+    var isComposingText: Bool { (firstResponder as? NSTextView)?.hasMarkedText() == true }
 }

@@ -231,7 +231,10 @@ package struct ColumnClauses: Sendable, Hashable {
         }
         if kind == .collation { removeCharacterSet() }
         guard let text else { return }
-        clauses.insert(Clause(kind: kind, text: text, value: text), at: kind == .collation ? 0 : clauses.count)
+        // MariaDB takes the check of a column only behind everything else
+        // (`field_spec` in https://github.com/MariaDB/server/blob/11.8/sql/sql_yacc.yy).
+        let end = clauses.firstIndex { $0.kind == .other("CHECK") } ?? clauses.count
+        clauses.insert(Clause(kind: kind, text: text, value: text), at: kind == .collation ? 0 : end)
     }
 
     /// The character set belongs directly behind the type.

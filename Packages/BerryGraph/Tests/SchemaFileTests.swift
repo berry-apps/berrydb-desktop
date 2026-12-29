@@ -92,7 +92,7 @@ struct SchemaFileTests {
         #expect(failure(whole) == nil)
         #expect(failure(String(whole.prefix(whole.count / 2))) == .damaged)
         #expect(failure(whole.replacing(#""nullable" : true"#, with: #""nullable" : "perhaps""#)) == .damaged)
-        #expect(failure(whole.replacing(#""engine" : "postgres""#, with: #""engine" : "abacus""#)) == .damaged)
+        #expect(failure(whole.replacing(#""engine" : "postgres""#, with: #""engine" : "abacus""#)) == .unknownEngine("abacus"))
         #expect(failure(whole.replacing(#""schema" : "archive""#, with: #""schema" : "public""#)) == .damaged, "one table twice")
         // Whatever else a newer version has.
         let newer = whole.replacing(#""format_version" : 1"#, with: #""format_version" : 2"#).replacing(#""objects""#, with: #""tables""#)
@@ -160,15 +160,27 @@ struct SchemaFileTests {
             columns: [column], constraints: [check], indexes: [index], foreignKeys: [Compared.key(to: "customers", onDelete: .cascade)],
             viewText: "SELECT 1"
         )
-        (rules.options, rules.collation, rules.unknown) = (["STRICT"], "C", ["columns"])
+        (rules.options, rules.collation, rules.unknown, rules.viewRelease) = (["STRICT"], "C", ["columns"], "16")
         let whole = try text(Compared.snapshot(.postgres, [Compared.table("t", [], rules: rules)]))
         let names = [
             "comment", "expression", "generation", "identity", "on_update", "invisible", "constraints", "definition", "enforced", "validated",
             "method", "unique", "parts", "text", "options", "included", "filter", "properties", "valid", "foreign_keys", "referenced_database",
-            "referenced_table", "referenced_columns", "on_delete", "view_text", "collation", "unknown",
+            "referenced_table", "referenced_columns", "on_delete", "view_text", "view_release", "collation", "unknown",
         ]
         for name in names { #expect(whole.contains("\"\(name)\" :"), "\(name)") }
         #expect(try SchemaFile.snapshot(from: Data(whole.utf8)).objects.first?.rules == rules)
+    }
+
+    /// An empty comment says that there is none, and one that is left out that
+    /// it was not read.
+    @Test func schemaFileKeepsTheTableComment() throws {
+        for comment in ["Orders of the shop", "", nil] {
+            var rules = TableRules()
+            rules.comment = comment
+            let whole = try text(Compared.snapshot(.postgres, [Compared.table("t", [], rules: rules)]))
+            #expect(whole.contains(#""format_version" : 1"#) && whole.contains(#""comment" :"#) == (comment != nil))
+            #expect(try SchemaFile.snapshot(from: Data(whole.utf8)).objects.first?.rules == rules)
+        }
     }
 
     @Test("Case 14: the version in a file is shown as one short line")

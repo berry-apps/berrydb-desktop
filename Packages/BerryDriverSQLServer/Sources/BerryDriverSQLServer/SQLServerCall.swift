@@ -10,7 +10,7 @@ enum SQLServerCall {
     /// the server goes through here, and is refused when `dbcmd` would read
     /// only a part of it.
     static func send(_ sql: String, binding: [TypedParameter] = [], on dbproc: OpaquePointer) throws -> RETCODE {
-        try StatementText.requireWhole(sql)
+        try StatementText.handOver(sql)
         guard !binding.isEmpty else {
             dbcmd(dbproc, sql)
             return dbsqlexec(dbproc)

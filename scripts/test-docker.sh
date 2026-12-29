@@ -119,6 +119,9 @@ Backup round trip
 Client tools sign in with a password read from a file
 Collections of MongoDB copied on servers
 Collections of Qdrant copied on servers
+Comment plan on MySQL
+Comment plan on Postgres
+Comment plan on SQL Server
 Comparison with the past on servers
 Costly statements on MySQL and MariaDB
 Costly statements on Postgres
@@ -210,6 +213,7 @@ MySQL cancel between prepare and execute
 MySQL connection in read-only mode
 MySQL connection lost during a statement
 MySQL current database
+MySQL definitions in every mode
 MySQL driver conformance
 MySQL errors told apart by number
 MySQL family smoke
@@ -259,6 +263,7 @@ Quitting during a statement
 Redis connections on their database
 Redis console connection
 Redis driver conformance
+Reset times on Postgres
 Row limit on MySQL
 Row limit on Postgres
 Row limit on SQL Server
@@ -350,6 +355,7 @@ Workspace Redis key-value"
 # prints them: a function name with the labels of its parameters, or a display
 # name in quotes.
 REQUIRED_TESTS="aKeyValueStoreComesBackInTheChosenDatabase()
+aNeededCopyIsToldAndCanBeMadeByHand(server:checked:)
 aPostgresSessionGetsANamedReadOnlyConnection()
 aPreparedStatementOfPostgresRunsAsWritten()
 aSQLDatabaseComesBack()
@@ -361,6 +367,8 @@ failedProbeDoesNotAbortUserTransaction()
 mongoOpensADatabaseOfTheServer(server:)
 mysqlKeepsQueriesInTheirWorkspace(server:)
 mysqlMetadataStatementsLeaveTheSessionUnbounded()
+namesFollowOnlyWhatWasCommitted(server:)
+namesGoAlongWithARenameThatWasCommitted(server:)
 pgDumpInsertsOutputImports()
 postgresCommitAfterFailedStatementIsReported()
 postgresContinueOnErrorReportsEveryFailureAndRollsBack()
@@ -372,6 +380,7 @@ routinesTriggersAndRawBinaryValuesImport()
 sqlServerEstimatesForTheValues()
 sqlServerKeepsQueriesInTheirWorkspace(server:)
 sqlServerMeasuresWithTheValues(server:)
+writingACommentDoesNotMakeAConfirmationOld(server:)
 \"Through a real SSH tunnel psql dials the port opened for it and reaches the server\""
 
 usage() {

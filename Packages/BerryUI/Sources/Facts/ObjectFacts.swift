@@ -92,7 +92,7 @@ extension TabFacts {
         if let engine = stats.engine { lines.append("Engine: \(engine).") }
         // That of a table on another server can say where the server is.
         let isRemote = QueryToolExecutor.remoteEngines.contains(stats.engine?.uppercased() ?? "")
-        if !isRemote, let comment = ObjectText.comment(of: tab.object, on: tab.driver, stats) { lines.append("Comment: \(reader.words(comment))") }
+        if !isRemote, case .text(let comment) = tab.comment { lines.append("Comment: \(reader.words(comment))") }
         return lines
     }
 

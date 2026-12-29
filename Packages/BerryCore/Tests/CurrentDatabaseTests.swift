@@ -72,6 +72,25 @@ struct CurrentDatabaseTests {
         }
     }
 
+    /// Both databases have the table without a comment, so nothing else tells
+    /// that the review was about the other one.
+    @Test(arguments: ["a", nil]) func aReviewedCommentIsRefused(catalog: String?) async throws {
+        let columns = ["place", "kind", "is_there", "may_comment", "in_memory", "is_text", "has_comment", "comment"]
+        await connection.answer("AS may_comment", columns: columns, rows: [
+            [.int(0), .text("t"), .int(1), .int(1), .int(0), .int(1), .int(0), .null],
+        ])
+        let session = makeSession()
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let edit = CommentEdit(object: TableRef(database: "dbo", name: "t", catalog: catalog), kind: .table, new: "New")
+        let plan = try await CommentPlan.read([edit], on: session)
+        #expect(plan.database == "a" && plan.statements.count == 1)
+
+        await connection.use("b")
+        await #expect { _ = try await plan.run(on: session) } throws: { Self.isRefusal($0) }
+        #expect(await ranElsewhere() == [])
+        #expect(await connection.serverTransactionState() == .none)
+    }
+
     @Test func aTableIsNotRead() async {
         await expectRefused { session in
             for try await _ in QueryService.selectAll(table: Self.listed.ref, on: session) {}

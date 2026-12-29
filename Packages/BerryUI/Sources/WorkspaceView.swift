@@ -416,6 +416,7 @@ public struct WorkspaceView: View {
             QuickOpenView(
                 objects: viewModel.objects,
                 collections: viewModel.collections,
+                search: viewModel.nameSearch,
                 onSelect: { item in
                     switch item {
                     case .object(let object): open(object)
@@ -471,6 +472,7 @@ public struct WorkspaceView: View {
             )
         }
         .modifier(SchemaScopeSheet(viewModel: viewModel, place: nil))
+        .modifier(AnnotationSheets(viewModel: viewModel, place: nil))
         .modifier(ConnectionForms(viewModel: viewModel, place: nil, target: $connectionSheetTarget))
         .modifier(SSHConnectionAlerts(viewModel: viewModel, place: nil))
     }
@@ -760,7 +762,7 @@ public struct WorkspaceView: View {
         let subject: DiagramSubject? = viewModel.diagramTarget.map(DiagramSubject.table) ?? viewModel.diagramSchema
         let openDiagram: (() -> Void)? = subject.map { subject in { viewModel.openDiagram(subject) } }
         let closeConnection: (() -> Void)? = isConnected ? { disconnect() } : nil
-        return WorkspaceMenuActions(
+        var actions = WorkspaceMenuActions(
             hasSession: viewModel.session != nil,
             // Any SQL or data-source session: `newQueryTab()` opens the
             // matching query surface, so document, vector and search
@@ -867,6 +869,8 @@ public struct WorkspaceView: View {
             commandPalette: { showCommandPalette = true },
             importLegacyData: importLegacyData
         )
+        actions.annotations = viewModel.annotationCommands
+        return actions
     }
 
     // MARK: - Sidebar
@@ -1523,14 +1527,7 @@ public struct WorkspaceView: View {
     }
 
     private func filteredObjects(in objects: [SchemaObject], kind: SchemaObjectKind) -> [SchemaObject] {
-        let base = objects.filter { $0.kind == kind }
-        let query = objectSearch.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return base }
-        return base.filter {
-            $0.name.localizedCaseInsensitiveContains(query)
-                || ($0.database?.localizedCaseInsensitiveContains(query) ?? false)
-                || "\($0.database ?? "").\($0.name)".localizedCaseInsensitiveContains(query)
-        }
+        viewModel.nameSearch.found(objectSearch, in: objects.filter { $0.kind == kind }, withSchema: true)
     }
 
     private var currentVisibleObjectIDs: [String] {
@@ -1725,7 +1722,7 @@ public struct WorkspaceView: View {
                 .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                 .frame(width: 18)
                 .allowsHitTesting(false)
-            Text(object.name)
+            ObjectNameText(name: object.name, given: viewModel.nameSearch.givenName(of: object))
                 .font(BerryTheme.Typeface.sidebarRow)
                 .allowsHitTesting(false)
             Spacer(minLength: 0)
@@ -1737,7 +1734,8 @@ public struct WorkspaceView: View {
         .clipShape(RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(object.name)
+        .help(viewModel.nameSearch.tooltip(of: object))
+        .accessibilityLabel(viewModel.nameSearch.spokenName(of: object))
         .accessibilityValue(isSelected ? L("selected") : "")
         .onTapGesture {
             #if os(macOS)
@@ -2075,6 +2073,7 @@ public struct WorkspaceView: View {
             .safeAreaInset(edge: .top, spacing: 0) { UnopenedTextsNotice(viewModel: viewModel) }
             .safeAreaInset(edge: .top, spacing: 0) { LostDatabaseNotice(viewModel: viewModel, onChoose: showDatabaseList) }
             .connectionWaitBanner(viewModel.session)
+            .saveWaitBanner(viewModel)
     }
 
     @ViewBuilder
@@ -2431,11 +2430,7 @@ public struct WorkspaceView: View {
                 .lineLimit(1)
                 .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
                 .accessibilityAction { viewModel.focusTab(tab.id, inGroup: group.id) }
-            Button {
-                viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs) {
-                    viewModel.closeTab(id: tab.id, inGroup: group.id)
-                }
-            } label: {
+            Button { viewModel.confirmingClose(of: [tab], inGroup: group.id) } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
                     .frame(width: 20, height: 20)
@@ -2466,22 +2461,9 @@ public struct WorkspaceView: View {
                 }
                 Divider()
             }
-            Button(L("Close Tab")) {
-                viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs) {
-                    viewModel.closeTab(id: tab.id, inGroup: group.id)
-                }
-            }
-            Button(L("Close Other Tabs")) {
-                let otherTabs = viewModel.tabs.filter { $0.id != tab.id }
-                viewModel.confirmingUnsavedWork(in: otherTabs, before: .closingTabs) {
-                    viewModel.closeOtherTabs(except: tab.id)
-                }
-            }
-            Button(L("Close All Tabs")) {
-                viewModel.confirmingUnsavedWork(in: viewModel.tabs, before: .closingTabs) {
-                    viewModel.closeAllTabs()
-                }
-            }
+            Button(L("Close Tab")) { viewModel.confirmingClose(of: [tab], inGroup: group.id) }
+            Button(L("Close Other Tabs")) { viewModel.confirmingClose(of: viewModel.tabs.filter { $0.id != tab.id }) }
+            Button(L("Close All Tabs")) { viewModel.confirmingClose(of: viewModel.tabs) }
         }
         // Drag a tab to another pane to move it there (VS Code).
         .draggable("\(group.id)::\(tab.id)")
@@ -2536,8 +2518,7 @@ public struct WorkspaceView: View {
             toolTabView(kind, groupID: groupID)
         case .screen(let id):
             if let screen = WorkspaceScreens.screen(id) {
-                screen.content(viewModel, license) { viewModel.closeTab(id: WorkspaceTab.screen(id).id, inGroup: groupID) }
-                    .id(id)
+                screen.view(in: viewModel, license, group: groupID).id(id)
             }
         case .alterTable(let draft):
             AlterTableTabView(viewModel: viewModel, draft: draft, onClose: {

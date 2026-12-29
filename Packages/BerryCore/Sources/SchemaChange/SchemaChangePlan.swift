@@ -184,6 +184,20 @@ public struct BlockedEdit: Sendable, Equatable, Identifiable {
 
 extension BlockedEdit: Hashable {}
 
+extension BlockedEdit {
+    /// The `sql_mode` that stands in the way, where it is one that hides a
+    /// part of the definition or gives it another meaning.
+    public var sqlMode: String? {
+        let named: String? = switch reason {
+        case .columnHas(let attribute): attribute
+        case .checkHas(let properties): properties.first
+        default: nil
+        }
+        guard let named, named.hasPrefix("sql_mode = ") else { return nil }
+        return String(named.dropFirst("sql_mode = ".count))
+    }
+}
+
 // MARK: - Undoing one blocked edit
 
 extension BlockedEdit {
@@ -324,12 +338,12 @@ public struct UncheckedObjectsError: LocalizedError, Sendable, Equatable {
     }
 }
 
-/// The table no longer matches the design the edits were made from, so
-/// nothing was sent.
+/// The table no longer matches what the edits were made from, so nothing was
+/// sent for it. Inside a `PartialApplyError` the statements before stay.
 public struct TableChangedError: LocalizedError, Sendable {
     public let table: TableRef
 
     public var errorDescription: String? {
-        "The table \"\(table.name)\" has changed since it was opened, so nothing was applied."
+        "The table \"\(table.name)\" was changed in the database in the meantime, so what was planned for it was not run."
     }
 }

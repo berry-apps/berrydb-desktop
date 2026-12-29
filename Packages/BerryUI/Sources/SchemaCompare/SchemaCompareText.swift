@@ -210,7 +210,7 @@ enum SchemaCompareText {
     /// more than it is.
     static func limits(of engine: SchemaSnapshot.Engine) -> [String] {
         var limits = [
-            L("Not compared: functions, procedures, triggers, permissions, sequences, custom types, partitions, foreign tables, storage options other than the engine of a MySQL or MariaDB table, comments of tables and views, whether a view is materialized, and whether a foreign key can be deferred."),
+            L("Not compared: functions, procedures, triggers, permissions, sequences, custom types, partitions, foreign tables, storage options other than the engine of a MySQL or MariaDB table, whether a view is materialized, and whether a foreign key can be deferred."),
             L("Passwords in definitions are hidden before the comparison, so two different passwords look the same."),
         ]
         switch engine {
@@ -253,9 +253,16 @@ enum SchemaCompareText {
             case .noAnswer, nil: return L("\(side): listed, but the server did not describe it. It may have been dropped meanwhile.")
             }
         }
+        if let text = keptBack(gap, of: object, in: side) { return text }
         let fact = gap.fact.map { $0 == "rules" ? L("Constraints, indexes and foreign keys") : SchemaChangeText.ruleName($0) } ?? ""
         let what = [gap.part, fact].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": ")
         return L("\(side): the server did not give “\(what)”.")
+    }
+
+    /// Of a default that was read, and that BerryDB does not keep as it is.
+    static func keptBack(_ gap: SchemaComparison.Gap, of object: SchemaSnapshot.Object?, in side: String) -> String? {
+        guard let name = gap.part, gap.isKeptBackDefault(of: object) else { return nil }
+        return L("\(side): the default of “\(name)” can hold a password and is not kept, so it is not compared.")
     }
 
     static func rename(_ rename: SchemaComparison.Rename) -> String {
@@ -331,6 +338,7 @@ enum SchemaCompareText {
             "\(index.unique ? "UNIQUE INDEX" : "INDEX") \(index.name) (\(index.columns.joined(separator: ", ")))"
         }
         if let options = object.rules?.options { lines += ["", "OPTIONS \(options.joined(separator: ", "))"] }
+        if let comment = object.rules?.comment, !comment.isEmpty { lines += ["", "COMMENT \(comment)"] }
         guard let rules = object.rules else { return lines.joined(separator: "\n") }
         func called(_ name: String?) -> String {
             guard showsNames, let name, !name.isEmpty else { return "" }

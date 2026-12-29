@@ -83,7 +83,6 @@ extension FailedStatementTests {
     @Test(arguments: [
         server { $0.isStop = true }, server { $0.code = "25P02" }, server { $0.code = "40P01" }, server { $0.code = "40001" },
         server(1213) { $0.sqlState = "40001" }, server(1205) { $0.severity = 13 },
-        server(5) { $0.code = "SQLITE_BUSY" }, server { $0.code = "SQLITE_BUSY_SNAPSHOT" }, server(6) { $0.code = "SQLITE_LOCKED" },
         DriverError.queryFailed(message: "m", code: nil),
         DriverError.connectionLost("m"), DriverError.connectionFailed("m"), DriverError.notConnected,
         DriverError.databaseChanged(expected: "a", current: "b"), DriverError.transactionUndone, DriverError.changeRunning,

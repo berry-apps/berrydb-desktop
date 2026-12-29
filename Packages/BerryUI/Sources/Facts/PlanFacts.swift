@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDriverKit
+import BerryGraph
 import Foundation
 
 extension TabFacts {
@@ -146,7 +147,7 @@ extension TabFacts {
             for condition in parts.conditions {
                 // A part of a statement, which can have the values of it.
                 let text = boundNames.contains(condition.name)
-                    ? "(kept back)" : statements.masked(condition: condition.values.joined(separator: ", "))
+                    ? TableRules.keptBack : statements.masked(condition: condition.values.joined(separator: ", "))
                 lines.append("  \(condition.name): \(cut(text, to: 1_000))")
             }
             // Counts of the server. Anything else can repeat a value, also a

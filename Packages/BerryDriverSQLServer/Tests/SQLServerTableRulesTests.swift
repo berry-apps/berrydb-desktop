@@ -25,6 +25,24 @@ struct SQLServerIndexRulesTests {
         let view = TableRef(database: "dbo", name: "v")
         #expect(SQLServerIntrospector.rules(of: [view], in: catalog)[view]?.viewText == "SELECT 1")
     }
+
+    @Test func aDescriptionBelongsToTheTableOrToItsColumn() {
+        var catalog = SQLServerCatalog()
+        catalog.objects = [
+            .init(id: 7, schema: "dbo", name: "orders", type: "U"), .init(id: 8, schema: "dbo", name: "buyer", type: "U"),
+        ]
+        func property(_ name: String, _ value: String, of object: Int64, _ levels: [String]) -> SQLServerCatalog.Property {
+            .init(name: name, value: value, object: object, levels: ["SCHEMA", "dbo", "TABLE"] + levels)
+        }
+        catalog.properties = [
+            property("MS_Description", "a column", of: 7, ["orders", "COLUMN", "id"]),
+            property("Owner", "sales", of: 7, ["orders"]), property("MS_Description", "Orders of the shop", of: 7, ["orders"]),
+            property("MS_Description", "a key", of: 8, ["buyer", "CONSTRAINT", "buyer_key"]),
+        ]
+        let refs = ["orders", "buyer"].map { TableRef(database: "dbo", name: $0) }
+        let rules = SQLServerIntrospector.rules(of: refs, in: catalog)
+        #expect(refs.map { rules[$0]?.comment } == ["Orders of the shop", ""])
+    }
 }
 
 /// Serialized and named for the same reason as `SQLServerForeignKeyConstraintTests`.

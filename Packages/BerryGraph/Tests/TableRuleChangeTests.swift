@@ -160,6 +160,35 @@ struct TableRuleChangeTests {
         #expect(names(generated, generated).isEmpty)
     }
 
+    @Test func tableCommentIsAChangeOfTheTable() {
+        func rules(_ comment: String?, unknown: [String]? = nil) -> TableRules {
+            var rules = TableRules()
+            (rules.comment, rules.unknown) = (comment, unknown)
+            return rules
+        }
+        func compared(_ old: TableRules, _ new: TableRules) -> [TableRuleChange] { TableRuleChange.all(from: old, to: new, comments: true) }
+        func fact(_ before: String?, _ after: String?) -> TableRuleChange.Fact {
+            .init(name: "comment", before: before, after: after, isUnreadable: nil)
+        }
+        let changed = compared(rules("A"), rules("B"))
+        #expect(changed.map(\.part) == [.table] && changed.map(\.kind) == [.changed] && changed.flatMap(\.facts) == [fact("A", "B")])
+        // An empty one is none.
+        #expect(compared(rules(""), rules("B")).flatMap(\.facts) == [fact(nil, "B")])
+        #expect(compared(rules("A"), rules("")).flatMap(\.facts) == [fact("A", nil)])
+        #expect(compared(rules("A"), rules("A")).isEmpty)
+        // Not told by one side: stored by an earlier version of the app, or not
+        // given by the server.
+        #expect(compared(rules(nil), rules("A")).isEmpty && compared(rules("A"), rules(nil)).isEmpty)
+        #expect(!compared(rules("A"), rules(nil, unknown: ["comment"])).flatMap(\.facts).contains { $0.isUnreadable != true })
+        // The history does not ask for it.
+        #expect(changes(rules("A"), rules("B")).isEmpty)
+        // One row for what differs of the table itself.
+        var strict = rules("B")
+        strict.options = ["STRICT"]
+        let both = TableRuleChange.all(from: rules("A"), to: strict, comments: true, options: true)
+        #expect(both.count == 1 && both.first?.facts.map(\.name) == ["options", "comment"])
+    }
+
     /// The columns of an index are names, unless one of its parts is an
     /// expression.
     @Test func theColumnsOfAnIndexAreGivenWithoutItsExpressions() {

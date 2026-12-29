@@ -1,5 +1,7 @@
 import BerryDriverKit
 import BerryDriverTestKit
+import BerryGraph
+import BerryStore
 import SwiftUI
 import Testing
 
@@ -18,6 +20,8 @@ struct ObjectTabPictures {
         of object: SchemaObject = ObjectSamples.object(), at section: ObjectTabState.Section = .overview, driver: DriverID = .postgres,
         database: String = "shop", _ server: ObjectServer = ObjectServer()
     ) async -> ObjectTabState {
+        // The servers give the same comment beside the numbers.
+        server.change { $0.rules?.comment = $0.stats.comment ?? "" }
         let state = ObjectTabState(
             object, at: section, driver: driver, database: database, reader: server.reader,
             isTransactionOpen: { server.isTransactionOpen }, pasteboard: .withUniqueName(), now: { ObjectSamples.day }
@@ -85,8 +89,43 @@ struct ObjectTabPictures {
         try await write("object-dynamodb", await makeState(of: ObjectSamples.object(schema: nil), driver: .dynamodb, database: "eu-west-1", dynamo))
     }
 
-    /// The panel of the mark beside the rows.
-    @Test func howTheRowsAreKnown() async throws {
+    /// How a table has changed and which index has no scan, or the one line
+    /// that says why this is not known.
+    @Test func changeOverTime() async throws {
+        let first = SchemaStatsDay(day: 1, readAt: Date(), rows: 1_284_000, sizeBytes: 268_435_456)
+        let scanned = ["orders_pkey", "orders_customer_id_placed_at_idx"].map { ($0, IndexUse(scans: 41)) }
+        let histories: [(String, ObjectHistory)] = [
+            ("changed", ObjectSamples.history()),
+            ("first-reading", .recorded(TableHistory(days: [first], indexes: Dictionary(uniqueKeysWithValues: scanned)))),
+            ("no-reading", .recorded(TableHistory(days: []))),
+            ("production", .production),
+        ]
+        for (name, history) in histories {
+            let server = ObjectServer()
+            server.change { $0.history = history }
+            let state = await makeState(server)
+            try await write("object-history-\(name)", state, looks: ViewSnapshot.Look.allCases)
+            try await write("object-history-\(name)-narrow", state, size: Self.narrowest, looks: ViewSnapshot.Look.allCases)
+        }
+        for (engine, name) in [(DriverID.sqlite, "SQLite"), (.libsql, "libSQL")] {
+            let server = ObjectServer()
+            server.change {
+                $0.stats = ObjectSamples.counted
+                $0.history = .notCovered(engine: name)
+            }
+            let state = await makeState(of: ObjectSamples.object(schema: nil), driver: engine, server)
+            try await write("object-history-not-recorded-\(engine.rawValue)", state)
+            try await write("object-history-not-recorded-\(engine.rawValue)-narrow", state, size: Self.narrowest)
+        }
+        let reason = try #require(ObjectText.change(in: .production, on: .postgres)?.reason)
+        try await ViewSnapshot.write(
+            "object-history-why-production", size: CGSize(width: 340, height: 180),
+            MarkPanel(question: L("Why is this not recorded?"), answer: reason)
+        )
+    }
+
+    /// The panel of the mark beside the rows and the size.
+    @Test func howTheNumbersAreKnown() async throws {
         let day = ObjectSamples.day
         let panels: [(String, Evidence)] = [
             ("dated", Evidence(
@@ -99,6 +138,10 @@ struct ObjectTabPictures {
             ("empty", Evidence(count: .exact, source: .emptyStorage, readAt: day)),
             ("counted", Evidence(count: .exact, source: .query, readAt: day, rowsRead: 1_204)),
             ("stopped", Evidence(count: .atLeast, source: .query, readAt: day, rowsRead: 41_000_000, reason: .stopped)),
+            ("size", Evidence(count: .exact, source: .storedSize(nil), readAt: day)),
+            ("size-estimated", Evidence(
+                count: .estimate, source: .storedSize(.notGiven), readAt: day, isKeptForADay: true, refreshCommand: "ANALYZE TABLE"
+            )),
             ("failed", Evidence(count: .notCounted, reason: .failed("permission denied for schema crm"))),
         ]
         for (name, evidence) in panels {

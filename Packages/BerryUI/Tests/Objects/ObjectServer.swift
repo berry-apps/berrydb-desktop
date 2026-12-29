@@ -1,4 +1,6 @@
 import BerryDriverKit
+import BerryGraph
+import BerryStore
 import Foundation
 
 @testable import BerryUI
@@ -6,14 +8,17 @@ import Foundation
 /// Answers what the tab of an object asks, records each question, and can
 /// leave one without an answer.
 final class ObjectServer: @unchecked Sendable {
-    enum Question: Sendable, Hashable { case detail, keys, stats, definition, listing }
+    enum Question: Sendable, Hashable { case detail, keys, rules, stats, definition, listing }
 
     struct Answers: Sendable {
         var detail = ObjectSamples.orders
         var keys = ObjectSamples.orderKeys
+        var rules: TableRules? = TableRules()
         var stats = ObjectSamples.stats
         var definition = "CREATE TABLE orders (\n  id integer\n);"
         var isListed = true
+        /// Not asked of a server.
+        var history: ObjectHistory?
         /// The person has a transaction open.
         var isTransactionOpen = false
         /// Why the rows are not counted unless somebody asks for it.
@@ -100,9 +105,11 @@ final class ObjectServer: @unchecked Sendable {
         ObjectReader(
             detail: { _, access in try await self.ask(.detail, access).detail },
             foreignKeys: { _, access in try await self.ask(.keys, access).keys },
+            rules: { _, access in try await self.ask(.rules, access).rules },
             stats: { _, access, isAsked in try await self.count(access, isAsked: isAsked) },
             definition: { _, access in try await self.ask(.definition, access).definition },
-            isListed: { _, access in try await self.ask(.listing, access).isListed }
+            isListed: { _, access in try await self.ask(.listing, access).isListed },
+            history: { _ in self.lock.withLock { self.answers.history } }
         )
     }
 }
@@ -166,6 +173,17 @@ enum ObjectSamples {
         estimatedRowCount: 1_284_000, sizeBytes: 268_435_456, engine: nil, comment: nil,
         rowEvidence: Evidence(count: .exact, source: .query, rowsRead: 1_284_000)
     )
+
+    /// Read 25 days before `now` and then: the rows have doubled, and nothing
+    /// has scanned the second index.
+    static func history(until now: Date = Date()) -> ObjectHistory {
+        let start = now.addingTimeInterval(-25 * 86_400)
+        let use = IndexUse(scans: 0, countsSince: start.addingTimeInterval(-3 * 86_400), watchedSince: start, watchedUntil: now)
+        return .recorded(TableHistory(days: [
+            SchemaStatsDay(day: 1, readAt: start, rows: 642_000, sizeBytes: 134_217_728),
+            SchemaStatsDay(day: 2, readAt: now, rows: 1_284_000, sizeBytes: 268_435_456),
+        ], indexes: ["orders_pkey": IndexUse(scans: 0), "orders_customer_id_placed_at_idx": use]))
+    }
 
     static let day = Date(timeIntervalSince1970: 1_767_225_600)
 }

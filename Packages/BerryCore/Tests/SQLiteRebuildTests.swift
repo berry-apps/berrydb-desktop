@@ -394,7 +394,7 @@ struct SQLiteRebuildTests {
 
             let other = try await SQLiteDriver().connect(.sqlite(path: path))
             for try await _ in other.execute("BEGIN IMMEDIATE") {}
-            await #expect(throws: TableRebuildError.fileLocked) { try await change.apply(on: fixture.session) }
+            await #expect(throws: DatabaseLockedError()) { try await change.apply(on: fixture.session) }
             for try await _ in other.execute("ROLLBACK") {}
             await other.close()
             #expect(try await contents(fixture) == before)

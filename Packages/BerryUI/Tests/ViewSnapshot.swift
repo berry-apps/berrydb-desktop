@@ -92,4 +92,19 @@ enum ViewSnapshot {
             try #require(bitmap.representation(using: .png, properties: [:])).write(to: file)
         }
     }
+
+    /// In the light look only: drawn outside a window on the screen, an alert
+    /// has no background of its own, and its light text on none cannot be
+    /// read.
+    static func write(_ name: String, _ alert: NSAlert) throws {
+        guard let folder else { return }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        alert.window.appearance = Look.light.appearance
+        alert.layout()
+        let view = try #require(alert.window.contentView)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let file = folder.appendingPathComponent("\(name).\(Look.light.rawValue).png")
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: file)
+    }
 }

@@ -34,6 +34,8 @@ struct SchemaScriptDesigns {
     private(set) var edited = SchemaDesign(tables: [])
     /// Statements for what is no part of a design.
     private(set) var adjustments: [Adjustment] = []
+    /// The removed ones. Their module makes them again, and no CREATE TABLE.
+    private(set) var virtualTables: Set<TableRef> = []
     private(set) var columnsAtEnd: [Item.ID] = []
     /// Items that cannot be applied because their table is not there.
     private(set) var missing: Set<Item.ID> = []
@@ -135,9 +137,12 @@ struct SchemaScriptDesigns {
         let table = builder.source.table(object)
         register(table.id, [table.name], table.database, items)
         edited.tables.append(table)
+        if let item = items.first?.id, object.commentObstacle(on: builder.driver) == nil {
+            adjustments.append(Adjustment(forward: commenting(nil, of: table, from: nil, to: object.comment, item)))
+        }
         guard !engine.hasColumnComments else { return }
         for column in object.rules?.columns ?? [] {
-            guard let comment = column.comment, let item = items.first?.id else { continue }
+            guard let comment = column.givenComment, let item = items.first?.id else { continue }
             // It goes with the table on the way back.
             adjustments.append(Adjustment(forward: commenting(column.name, of: table, from: nil, to: comment, item)))
         }
@@ -148,9 +153,20 @@ struct SchemaScriptDesigns {
         register(table.id, [table.name], table.database, items)
         original.tables.append(table)
         edited.dropped.insert(table.id)
-        guard !engine.hasColumnComments, let item = items.first?.id else { return }
+        guard let item = items.first?.id else { return }
+        if let module = object.module(on: engine) {
+            virtualTables.insert(table.plainRef)
+            guard !TableRules.isKeptBack(module) else { return }
+            let sql = "CREATE VIRTUAL TABLE \(dialect.qualifiedName(of: table.plainRef)) \(module)"
+            adjustments.append(Adjustment(restoring: SchemaScriptStep(sql, [item], notes: [.tableWithoutData])))
+            return
+        }
+        if object.commentObstacle(on: builder.driver) == nil {
+            adjustments.append(Adjustment(restoring: commenting(nil, of: table, from: nil, to: object.comment, item)))
+        }
+        guard !engine.hasColumnComments else { return }
         for column in object.rules?.columns ?? [] {
-            guard let comment = column.comment else { continue }
+            guard let comment = column.givenComment else { continue }
             adjustments.append(Adjustment(restoring: commenting(column.name, of: table, from: nil, to: comment, item)))
         }
     }
@@ -171,7 +187,7 @@ struct SchemaScriptDesigns {
             now.columns[place].isNullable = whole.isNullable
             now.columns[place].defaultValue = whole.defaultValue
             now.columns[place].placement = formerPlace(of: name, in: now, items)
-            guard !engine.hasColumnComments, let comment = facts[name]?.comment else { continue }
+            guard !engine.hasColumnComments, let comment = facts[name]?.givenComment else { continue }
             adjustments.append(Adjustment(restoring: commenting(name, of: now, from: nil, to: comment, item.id)))
         }
         var table = now
@@ -336,7 +352,7 @@ struct SchemaScriptDesigns {
             table.columns.append(new)
             own(.column(table.id, name), item.id)
             parts[new.id, default: []].insert(item.id)
-            if !engine.hasColumnComments, let comment = facts?.comment {
+            if !engine.hasColumnComments, let comment = facts?.givenComment {
                 adjustments.append(Adjustment(forward: commenting(name, of: table, from: nil, to: comment, item.id)))
             }
         case (.column(let name), .drop):
@@ -346,6 +362,12 @@ struct SchemaScriptDesigns {
             own(.column(table.id, name), item.id)
         case (.column(let name), .change): change(name, item, in: &table, now, one, other)
         case (.options, _): changeOptions(item, of: table, one.rules?.options ?? [], other.rules?.options ?? [])
+        case (.comment, _):
+            let isRestorable = other.commentObstacle(on: builder.driver) == nil
+            adjustments.append(Adjustment(
+                forward: commenting(nil, of: table, from: other.comment, to: one.comment, isAsRead: true, item.id),
+                back: isRestorable ? commenting(nil, of: table, from: one.comment, to: other.comment, item.id) : nil
+            ))
         default: return
         }
     }
@@ -364,11 +386,13 @@ struct SchemaScriptDesigns {
         if let change = entry.definition?.columnsChanged.first(where: { $0.name == name }) {
             if change.from.type != change.to.type { table.columns[place].type = builder.source.text(column.type) }
             if change.from.nullable != change.to.nullable { table.columns[place].isNullable = column.nullable }
-            if change.from.defaultValue != change.to.defaultValue {
+            // The one that is there stays where the other one is kept back.
+            let hasOtherDefault = change.from.defaultValue != change.to.defaultValue && !column.isDefaultKeptBack
+            if hasOtherDefault {
                 table.columns[place].defaultValue = column.defaultValue.map(builder.source.text)
             }
             // Another type makes the default again too.
-            if change.from.defaultValue != change.to.defaultValue || change.from.type != change.to.type {
+            if hasOtherDefault || change.from.type != change.to.type {
                 nameDefault(of: &table.columns[place], in: table.name)
             }
         }
@@ -376,12 +400,15 @@ struct SchemaScriptDesigns {
         let theirs = other.rules?.columns.first { $0.name == old }
         for fact in entry.rules.filter({ $0.part == .column && $0.name == name }).flatMap(\.facts) {
             switch fact.name {
+            // The one that is there stays.
+            case "comment" where TableRules.isKeptBack(facts?.comment): continue
             case "collation": setCollation(facts?.collation.map(builder.source.text), of: &table.columns[place])
             case "comment" where !engine.hasColumnComments:
                 let column = table.columns[place].name
                 adjustments.append(Adjustment(
                     forward: commenting(column, of: table, from: theirs?.comment, to: facts?.comment, item.id),
-                    back: commenting(column, of: table, from: facts?.comment, to: theirs?.comment, item.id)
+                    back: TableRules.isKeptBack(theirs?.comment) ? nil
+                        : commenting(column, of: table, from: facts?.comment, to: theirs?.comment, item.id)
                 ))
             case "comment":
                 let text = facts?.comment.map { "COMMENT \(dialect.plainQuotedString($0))" }
@@ -577,23 +604,12 @@ struct SchemaScriptDesigns {
 
     // MARK: - What no design has
 
+    /// - Parameter column: nil for the table itself.
     private func commenting(
-        _ column: String, of table: TableDesign, from old: String?, to new: String?, _ item: Item.ID
-    ) -> SchemaScriptStep {
-        guard engine == .sqlserver else {
-            let name = "\(dialect.qualifiedName(of: table.plainRef)).\(dialect.quoteIdentifier(column))"
-            let text = new.map { dialect.stringLiteral($0) } ?? "NULL"
-            return SchemaScriptStep("COMMENT ON COLUMN \(name) IS \(text)", [item])
-        }
-        // https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-addextendedproperty-transact-sql
-        var procedure = "sp_updateextendedproperty"
-        if old == nil { procedure = "sp_addextendedproperty" }
-        if new == nil { procedure = "sp_dropextendedproperty" }
-        let value = new.map { ", @value = \(SQLQuoting.unicode($0))" } ?? ""
-        let schema = SQLQuoting.unicode(table.database ?? "dbo")
-        let place = "@level0type = N'SCHEMA', @level0name = \(schema), @level1type = N'TABLE', @level1name = \(SQLQuoting.unicode(table.name))"
-        let sql = "EXEC sys.\(procedure) @name = N'MS_Description'\(value), \(place), @level2type = N'COLUMN', @level2name = \(SQLQuoting.unicode(column))"
-        return SchemaScriptStep(sql, [item])
+        _ column: String?, of table: TableDesign, from old: String?, to new: String?, isAsRead: Bool = false, _ item: Item.ID
+    ) -> SchemaScriptStep? {
+        let edit = CommentEdit(object: table.plainRef, kind: .table, column: column, old: old, new: new)
+        return builder.commentStep(edit, isAsRead: isAsRead, [item])
     }
 
     /// Whether PostgreSQL takes a value for an identity column from an INSERT.
@@ -613,5 +629,41 @@ struct SchemaScriptDesigns {
             forward: SchemaScriptStep(statement(wanted), [item.id], risks: [.tableRewritten]),
             back: SchemaScriptStep(statement(now), [item.id], risks: [.tableRewritten])
         ))
+    }
+}
+
+extension SchemaSnapshot.Object {
+    /// Of a virtual table on SQLite: all that follows its name in the
+    /// statement that made it, `USING fts5(body)`, or a text with a mark. No
+    /// other option of a table there can hold a text.
+    func module(on engine: SchemaSnapshot.Engine) -> String? {
+        guard engine == .sqlite else { return nil }
+        return rules?.options?.first { $0.uppercased().hasPrefix("USING") || TableRules.isKeptBack($0) }
+    }
+
+    /// Its own comment. Nil for none, which no server keeps apart from an
+    /// empty one but SQL Server, and for one that is not known.
+    var comment: String? { rules?.comment.flatMap { $0.isEmpty ? nil : $0 } }
+
+    var commentKind: CommentEdit.Kind {
+        guard SchemaScriptLookup.isView(key) else { return .table }
+        return rules?.options?.contains("MATERIALIZED") == true ? .materializedView : .view
+    }
+
+    /// Why its comment cannot be written as it was read.
+    func commentObstacle(on driver: DriverID) -> SchemaScriptObstacle? {
+        guard let comment else { return nil }
+        if TableRules.isKeptBack(comment) { return .password }
+        let place = TableRef(database: key.database, name: key.name)
+        // As the old text first: one that was cut off is also a long one.
+        for (old, new) in [(comment, nil), (nil, comment)] as [(String?, String?)] {
+            switch CommentEdit(object: place, kind: commentKind, old: old, new: new).obstacle(on: driver) {
+            case nil: continue
+            case .cutOff?: return .notRead(key.name)
+            case .notOnThisServer?, .notForViews?, .tooLong?, .characterNotSupported?, .memoryOptimized?, .notFound?, .notRead?, .column?,
+                 .notOwner?, .missingPrivilege?: return .noStatement
+            }
+        }
+        return nil
     }
 }

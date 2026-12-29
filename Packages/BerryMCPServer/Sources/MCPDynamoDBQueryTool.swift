@@ -78,11 +78,15 @@ struct MCPDynamoDBQueryTool: Sendable {
     /// spells in snake_case itself, plus `items` with attribute names as
     /// stored. This is the object `MCPPartitionQueryService` measured
     /// against its byte ceiling, so a result it returned fits.
-    static func respond(_ result: MCPPartitionQueryResult) throws -> CallTool.Result {
+    static func payload(_ result: MCPPartitionQueryResult) throws -> Value {
         guard case var .object(fields) = try MCPStructuredEncoding.value(result) else {
             throw EncodingError.invalidValue(result, .init(codingPath: [], debugDescription: "Not a JSON object"))
         }
         fields["items"] = .array(result.items.map(MCPAttributeValueJSON.value))
-        return try MCPToolRouter.respond(structured: .object(fields))
+        return .object(fields)
+    }
+
+    static func respond(_ result: MCPPartitionQueryResult) throws -> CallTool.Result {
+        try MCPToolRouter.respond(structured: payload(result), as: .dynamodbQuery)
     }
 }

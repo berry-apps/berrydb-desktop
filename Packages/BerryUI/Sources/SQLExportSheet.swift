@@ -11,6 +11,13 @@ struct SQLExportSheet: View {
         var ddl: String?
         var rules = TableInsertRules()
 
+        /// The comment in front of `ddl`, in which the reader of a definition
+        /// says that parts of it are missing.
+        var warning: String? {
+            guard let ddl, ddl.hasPrefix("-- ") else { return nil }
+            return String(ddl.dropFirst(3).prefix { !$0.isNewline })
+        }
+
         /// `zones` are those of the rows that are loaded.
         static func read(of object: SchemaObject, rowsIn zones: Set<String> = [], on session: Session?) async -> Definition {
             guard let session else { return .init() }
@@ -98,6 +105,9 @@ struct SQLExportSheet: View {
             Toggle(L("Include CREATE TABLE"), isOn: $includeDDL)
                 .disabled(definition.ddl == nil)
                 .help(definition.ddl != nil ? "" : L("Schema not available"))
+            if includeDDL, let warning = definition.warning {
+                AccessNote(text: warning, symbol: "exclamationmark.triangle", color: .orange)
+            }
         }
     }
 }

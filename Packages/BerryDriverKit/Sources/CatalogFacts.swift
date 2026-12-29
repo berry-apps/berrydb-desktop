@@ -12,6 +12,12 @@ public struct CatalogFacts: Sendable, Equatable, Codable {
     /// The version of the server in its own words, where it came with the
     /// others.
     public var version: String?
+    /// MySQL and MariaDB: the `sql_mode` in which a statement made of what
+    /// was read will run. It is the one of a session and not of the database,
+    /// so it is not kept with the others.
+    public var sqlMode: String?
+
+    private enum CodingKeys: String, CodingKey { case database, collation, seesEverything, version }
 
     public init(database: String?, collation: String?, seesEverything: Bool, version: String? = nil) {
         self.database = database
