@@ -11,7 +11,7 @@ import Testing
 /// What the Import CSV tab says about a file and when it lets the rows be
 /// written.
 @MainActor
-@Suite("Import CSV model")
+@Suite("Import CSV model", .oneKeyboard)
 struct ImportCSVModelTests {
     private func open(_ data: Data, on driver: DriverID = .postgres, _ body: @MainActor (ImportCSVModel) async throws -> Void) async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("berry-\(UUID().uuidString).csv")
