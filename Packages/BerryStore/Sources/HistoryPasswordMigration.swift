@@ -1,58 +1,102 @@
 import Foundation
 import GRDB
 
-/// Masks the account passwords that history and saved replays recorded in
-/// the clear. This is the work of the migration
-/// `v40-mask-history-passwords`.
+/// Masks passwords in the statements of history and saved replays. A `Rule`
+/// says which.
 ///
-/// Frozen: a registered migration must do the same thing in every build, so
-/// nothing here is shared with, or follows, the code that masks a statement
-/// before it is recorded, and nothing here may change.
+/// `Rule.accounts` is the work of the migration `v40-mask-history-passwords`,
+/// which masks the account passwords that were recorded in the clear. It is
+/// frozen: a registered migration must do the same thing in every build, so
+/// it does not share or follow the code that masks a statement before it is
+/// recorded, and what it finds may not change.
 ///
-/// Only statements that create or change an account are touched, and in them
+/// It touches only statements that create or change an account, and in them
 /// only the characters between the quotes of a password. A query on a column
 /// called `password`, or text that merely quotes such a statement, stays as
 /// it was recorded.
 enum HistoryPasswordMigration {
     static let mask = "••••••"
 
-    static func maskPasswords(_ db: Database) throws {
-        try maskHistory(db)
-        try maskReplays(db)
+    /// Which statements are read, and what is masked in them.
+    struct Rule: Sendable {
+        /// One of these stands in each statement to read. `LIKE` ignores the
+        /// case of ASCII letters
+        /// (https://www.sqlite.org/lang_expr.html#like).
+        let words: [String]
+        /// One of these as well, when there are any.
+        var heads: [String] = []
+        /// Whether a replay with a mask in its statement loses its plan, which
+        /// can repeat what the mask stands for. One that is nothing but a plan
+        /// goes as a whole, unless a person wrote a note on it.
+        var losesPlan = false
+        /// Reads a statement as the engine of its connection does, nil when
+        /// that connection is gone.
+        let read: @Sendable (_ sql: String, _ driver: String?) -> Masked
+        /// Reads each statement in the result of a script, also when the script
+        /// stays. Without it `read` does, and only when the script changes.
+        var readInResult: (@Sendable (_ sql: String, _ driver: String?) -> Masked)?
+
+        func candidate(_ column: String) -> String {
+            [words, heads].filter { !$0.isEmpty }
+                .map { "(" + $0.map { "\(column) LIKE '%\($0)%'" }.joined(separator: " OR ") + ")" }
+                .joined(separator: " AND ")
+        }
+
+        static let accounts = Rule(words: ["password", "identified"]) { sql, driver in
+            let found = passwords(in: sql, driver: driver)
+            return Masked(sql: masked(sql, found), hasPassword: !found.ranges.isEmpty) { masked(message: $0, sql: sql, found) }
+        }
     }
 
-    private static func maskHistory(_ db: Database) throws {
+    struct Masked {
+        let sql: String
+        /// Whether a password was found, else the row stays.
+        let hasPassword: Bool
+        /// What the server said about the statement, without the passwords.
+        let message: (String) -> String
+    }
+
+    static func maskPasswords(_ db: Database) throws { _ = try maskPasswords(db, by: .accounts) }
+
+    /// Whether a row changed.
+    static func maskPasswords(_ db: Database, by rule: Rule) throws -> Bool {
+        let history = try maskHistory(db, by: rule), replays = try maskReplays(db, by: rule)
+        return history || replays
+    }
+
+    private static func maskHistory(_ db: Database, by rule: Rule) throws -> Bool {
+        var hasMasked = false
         // One row at a time: a statement can be megabytes long.
-        for id in try Int64.fetchAll(db, sql: "SELECT rowid FROM query_history WHERE \(candidate)") {
+        for id in try Int64.fetchAll(db, sql: "SELECT rowid FROM query_history WHERE \(rule.candidate("sql"))") {
             guard let row = try Row.fetchOne(db, sql: """
                 SELECT entry.sql AS sql, entry.errorMessage AS errorMessage, profile.driverID AS driverID
                 FROM query_history entry LEFT JOIN connection_profile profile ON profile.id = entry.profileID
                 WHERE entry.rowid = ?
                 """, arguments: [id])
             else { continue }
-            let sql: String = row["sql"]
-            let found = passwords(in: sql, driver: row["driverID"])
-            guard !found.ranges.isEmpty else { continue }
+            let kept = rule.read(row["sql"], row["driverID"])
+            guard kept.hasPassword else { continue }
             let message: String? = row["errorMessage"]
             try db.execute(
                 sql: "UPDATE query_history SET sql = ?, errorMessage = ? WHERE rowid = ?",
-                arguments: [masked(sql, found), message.map { masked(message: $0, sql: sql, found) }, id]
+                arguments: [kept.sql, message.map(kept.message), id]
             )
+            hasMasked = true
         }
+        return hasMasked
     }
 
-    private static func maskReplays(_ db: Database) throws {
-        for id in try Int64.fetchAll(db, sql: "SELECT rowid FROM query_replay WHERE \(candidate)") {
+    private static func maskReplays(_ db: Database, by rule: Rule) throws -> Bool {
+        var hasMasked = false
+        for id in try Int64.fetchAll(db, sql: "SELECT rowid FROM query_replay WHERE \(rule.candidate("sql"))") {
             guard let row = try Row.fetchOne(db, sql: """
                 SELECT replay.sql AS sql, profile.driverID AS driverID
                 FROM query_replay replay LEFT JOIN connection_profile profile ON profile.id = replay.profileID
                 WHERE replay.rowid = ?
                 """, arguments: [id])
             else { continue }
-            let sql: String = row["sql"]
-            let found = passwords(in: sql, driver: row["driverID"])
-            guard !found.ranges.isEmpty else { continue }
-            let kept = masked(sql, found)
+            let kept = rule.read(row["sql"], row["driverID"])
+            guard kept.hasPassword else { continue }
             // The hash groups the snapshots of one statement, and it is an
             // unkeyed 64-bit hash of its text: a short password can be found
             // by hashing guesses. It is taken again from the masked text,
@@ -60,14 +104,22 @@ enum HistoryPasswordMigration {
             // under.
             try db.execute(
                 sql: "UPDATE query_replay SET sql = ?, queryHash = ? WHERE rowid = ?",
-                arguments: [kept, hash(of: kept), id]
+                arguments: [kept.sql, hash(of: kept.sql), id]
             )
+            hasMasked = true
         }
+        guard rule.losesPlan else { return hasMasked }
+        try db.execute(sql: "DELETE FROM query_replay WHERE isPlanOnly AND note IS NULL AND instr(sql, ?) > 0", arguments: [mask])
+        hasMasked = hasMasked || db.changesCount > 0
+        try db.execute(
+            sql: """
+                UPDATE query_replay SET planJSON = NULL, keptPlan = NULL, planKind = NULL
+                WHERE instr(sql, ?) > 0 AND (planJSON IS NOT NULL OR keptPlan IS NOT NULL)
+                """,
+            arguments: [mask]
+        )
+        return hasMasked || db.changesCount > 0
     }
-
-    /// `LIKE` ignores the case of ASCII letters
-    /// (https://www.sqlite.org/lang_expr.html#like).
-    private static let candidate = "sql LIKE '%password%' OR sql LIKE '%identified%'"
 
     // MARK: Masking
 

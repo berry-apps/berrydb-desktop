@@ -75,6 +75,7 @@ struct SchemaBaselineView: View {
             Group {
                 if let check = baseline.check { Text(SchemaBaselineText.times(check)) }
                 Text(SchemaBaselineText.source(baseline) + " " + SchemaBaselineText.pinned(baseline))
+                Text(SchemaBaselineText.covers)
                 if let manual = model.manual { Text(SchemaBaselineText.manual(manual)) }
             }
             .font(.caption).foregroundStyle(.secondary)

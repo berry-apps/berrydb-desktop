@@ -170,7 +170,7 @@ struct PlanComparisonText {
     /// A save in a menu or a list. `hasDatabases` is false for an engine
     /// without them, whose saves of an earlier version lack no name.
     func save(_ record: SavedPlanRecord, hasDatabases: Bool = true) -> String {
-        let kind = record.planKind == .actual ? text("Measured") : text("Estimated")
+        let kind = record.planKind.map { $0 == .actual ? text("Measured") : text("Estimated") }
         let time = record.isPlanOnly && record.planKind != .actual ? nil : PlanNumberText.time(record.durationMS)
         let isMissing = hasDatabases && record.isDatabaseKnown != true
         let database = record.databaseName ?? (isMissing ? text("Database not recorded") : nil)
@@ -191,6 +191,7 @@ struct PlanComparisonText {
     static func problem(_ problem: KeptPlan.Problem, _ text: (String.LocalizationValue) -> String = { L($0) }) -> String {
         switch problem {
         case .damaged: text("This plan is damaged and cannot be read.")
+        case .missing: text("This plan is no longer kept.")
         case .unknownFile: text("This file holds no plan that BerryDB can read.")
         case .tooLarge: text("This plan is too large to show as steps.")
         case .noSteps: text("This plan has no steps.")

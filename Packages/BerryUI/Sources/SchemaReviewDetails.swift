@@ -18,6 +18,8 @@ final class SchemaReviewDetails {
         var check: @MainActor (RowRequirement, Int64?) async -> RowCheckResult
         /// Opens a query in a tab.
         var open: @MainActor (String) -> Void
+        /// Nil when they are not known.
+        var routines: @MainActor ([ChangedName], SchemaReach) async -> RoutineReach? = { _, _ in nil }
     }
 
     let statements: [PlannedStatement]
@@ -35,9 +37,15 @@ final class SchemaReviewDetails {
     private(set) var isChecking = false
     private var loading: Task<Void, Never>?
     var isLoading: Bool { loading != nil }
+    /// Apart from `loading`: it reads no table of the server, so neither the
+    /// other notes nor Commit wait for it.
+    private var readingRoutines: Task<Void, Never>?
+    var isReadingRoutines: Bool { readingRoutines != nil }
+    /// Whether `sources.routines` answered, also when they are not known.
+    @ObservationIgnored private var didReadRoutines = false
 
     @ObservationIgnored private let sources: Sources
-    @ObservationIgnored private let driver: DriverID
+    @ObservationIgnored let driver: DriverID
     @ObservationIgnored private let dialect: any SQLDialect
     @ObservationIgnored private var checking: Task<Void, Never>?
 
@@ -63,19 +71,46 @@ final class SchemaReviewDetails {
     var canCheck: Bool { requirements.contains { !$0.isEmpty } }
 
     /// Reads what is known without touching a row that belongs to somebody.
-    /// Called by the sheet once it is on screen.
+    /// Called by the sheet once it is on screen, and again when it comes back
+    /// to these statements. What was cut short then is read again.
     func load() async {
-        guard facts == nil, !isLoading else { return }
-        let work = Task {
-            await read()
-            loading = nil
+        if let loading, loading.isCancelled { await loading.value }
+        guard !isLoading else { return }
+        if facts == nil {
+            let work = Task {
+                await read()
+                loading = nil
+            }
+            loading = work
+            await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
         }
-        loading = work
-        await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        await loadRoutines()
+    }
+
+    private func loadRoutines() async {
+        if let readingRoutines, readingRoutines.isCancelled { await readingRoutines.value }
+        if readingRoutines == nil, !didReadRoutines, let reach { readRoutines(besides: reach) }
+        guard let readingRoutines else { return }
+        await withTaskCancellationHandler { await readingRoutines.value } onCancel: { readingRoutines.cancel() }
+    }
+
+    private func readRoutines(besides reach: SchemaReach) {
+        readingRoutines = Task {
+            let routines = await sources.routines(changedNames, reach)
+            if !Task.isCancelled {
+                self.reach?.routines = routines
+                didReadRoutines = true
+            }
+            readingRoutines = nil
+        }
     }
 
     private func read() async {
-        if reach == nil, !changedNames.isEmpty { reach = await sources.reach(changedNames) }
+        if reach == nil, !changedNames.isEmpty {
+            let found = await sources.reach(changedNames)
+            reach = found
+            readRoutines(besides: found)
+        }
         guard !tables.isEmpty else { return }
         let server = SchemaServer(driver: driver, version: await sources.version())
         let read = await sources.facts(tables, server)

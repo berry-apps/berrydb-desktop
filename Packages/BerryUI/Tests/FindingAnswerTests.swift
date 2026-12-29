@@ -1199,7 +1199,7 @@ struct FindingAnswerTests {
         rows.newReading = { reading, _ in stand.model(of: reading.table, reading.measures) }
         model.setOpen(.finding(finding), true)
         let asked = try #require(await workspace.rows(of: .columns(subject)))
-        rows.openCheck(.columns(subject), asked)
+        rows.openCheck(.columns(subject), asked, in: .finding(finding))
         let reading = try #require(rows.open?.reading)
         reading.load()
         await reading.settle()
@@ -1214,7 +1214,7 @@ struct FindingAnswerTests {
             #expect(model.openRow(of: place) == .finding(finding))
             // Asked for again, it is the same one.
             let again = try #require(await workspace.rows(of: place))
-            rows.openCheck(place, again)
+            rows.openCheck(place, again, in: .finding(finding))
             #expect(rows.open?.reading === reading)
 
             reading.start()

@@ -724,7 +724,7 @@ struct SchemaStatsDayTests {
         do {
             let queue = try DatabaseQueue(path: path, configuration: BerryStoreMigrationRecoveryTests.configuration)
             try BerryStore.migrator.migrate(queue, upTo: "v247-connection-names")
-            try BerryStore(dbQueue: queue).save(connection())
+            try queue.write { try connection().insertKnownColumns($0) }
             try queue.write { db in
                 try db.execute(
                     sql: "INSERT INTO schema_graph_state (profileID, objectCount, detailedCount) VALUES (?, 1, 1)", arguments: [profile]
@@ -768,7 +768,7 @@ struct SchemaStatsDayTests {
         do {
             let queue = try DatabaseQueue(path: path, configuration: BerryStoreMigrationRecoveryTests.configuration)
             try BerryStore.migrator.migrate(queue, upTo: "v250-schema-stats-days")
-            try BerryStore(dbQueue: queue).save(connection())
+            try queue.write { try connection().insertKnownColumns($0) }
             try queue.write { db in
                 try db.execute(
                     sql: "INSERT INTO schema_graph_state (profileID, objectCount, detailedCount) VALUES (?, 1, 1)", arguments: [profile]
@@ -904,7 +904,7 @@ struct SchemaStatsDayTests {
         do {
             let queue = try DatabaseQueue(path: path, configuration: BerryStoreMigrationRecoveryTests.configuration)
             try BerryStore.migrator.migrate(queue, upTo: "v249-schema-annotations")
-            try BerryStore(dbQueue: queue).save(connection())
+            try queue.write { try connection().insertKnownColumns($0) }
             try queue.write { db in
                 try db.execute(
                     sql: "INSERT INTO schema_stats (profileID, database, name, rows, updatedAt) VALUES (?, 'public', 'orders', 7, ?)",

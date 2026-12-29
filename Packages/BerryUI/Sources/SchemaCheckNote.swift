@@ -12,8 +12,8 @@ public enum SchemaCheckNote: Equatable, Sendable {
         case production
     }
 
-    /// `count` objects and foreign keys were added, changed or removed since
-    /// `since`, the last check of an earlier session. `firstChangeID` is the
+    /// `count` tables, views, routines and foreign keys were added, changed or
+    /// removed since `since`, the last check of an earlier session. `firstChangeID` is the
     /// oldest recorded change among them, where the history opens.
     case changed(count: Int, since: Date, firstChangeID: Int64)
     /// Nothing was recorded since `since`, the last check of an earlier
@@ -37,10 +37,10 @@ public enum SchemaCheckNote: Equatable, Sendable {
             // The count comes first: after the time it would read as its
             // seconds.
             return count == 1
-                ? L("1 schema change since \(Self.date(since))")
-                : L("\(count) schema changes since \(Self.date(since))")
+                ? L("1 schema change since \(ReadTime.withDay(since))")
+                : L("\(count) schema changes since \(ReadTime.withDay(since))")
         case let .unchanged(since):
-            return L("No schema changes since the last check on \(Self.date(since))")
+            return L("No schema changes since the last check on \(ReadTime.withDay(since))")
         case .recorded:
             return L("Schema recorded for the first time")
         case let .notChecked(cause):
@@ -48,8 +48,11 @@ public enum SchemaCheckNote: Equatable, Sendable {
         }
     }
 
-    private static func date(_ date: Date) -> String {
-        date.formatted(date: .abbreviated, time: .shortened)
+    /// `isWithoutRoutines` for a check that did not read the routines: a text
+    /// about the whole schema would then say more than was looked at.
+    func text(isWithoutRoutines: Bool) -> String {
+        if case .notChecked = self { return text }
+        return isWithoutRoutines ? L("\(text). Only tables and views were checked.") : text
     }
 
     static func reason(_ cause: Cause) -> String {
@@ -70,6 +73,7 @@ public enum SchemaCheckNote: Equatable, Sendable {
 /// it is a button that opens Time Machine at the oldest of them.
 struct SchemaCheckLine: View {
     let note: SchemaCheckNote
+    var isWithoutRoutines = false
     let open: (Int64) -> Void
 
     var body: some View {
@@ -98,7 +102,7 @@ struct SchemaCheckLine: View {
     }
 
     private var label: some View {
-        Label(note.text, systemImage: note.symbol)
+        Label(note.text(isWithoutRoutines: isWithoutRoutines), systemImage: note.symbol)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)

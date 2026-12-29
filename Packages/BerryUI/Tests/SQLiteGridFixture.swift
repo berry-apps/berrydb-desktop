@@ -14,9 +14,11 @@ struct SQLiteGridFixture {
 
     /// - Parameter namesFile: the configuration names the file, so that the
     ///   app can open other connections to it.
+    /// - Parameter profileID: the saved connection, or nil for a session of
+    ///   one that is not saved.
     static func with(
         _ setup: [String], isProduction: Bool = false, protection: ConnectionProtection? = nil, recordHistory: Bool = false,
-        namesFile: Bool = false, _ body: @MainActor (SQLiteGridFixture) async throws -> Void
+        namesFile: Bool = false, profileID: UUID? = UUID(), _ body: @MainActor (SQLiteGridFixture) async throws -> Void
     ) async throws {
         let path = NSTemporaryDirectory() + "berrydb-grid-\(UUID().uuidString).sqlite"
         FileManager.default.createFile(atPath: path, contents: nil)
@@ -24,7 +26,7 @@ struct SQLiteGridFixture {
         let connection = try SQLiteConnection(path: path)
         let observer = try SQLiteConnection(path: path)
         let session = Session(
-            id: UUID(), profileID: UUID(), isProduction: isProduction, protection: protection,
+            id: UUID(), profileID: profileID, isProduction: isProduction, protection: protection,
             config: ConnectionConfig(driver: .sqlite, name: "grid", filePath: namesFile ? path : nil, database: "shop"),
             connection: connection,
             capabilities: SQLiteDriver.capabilities, dialect: SQLiteDriver.dialect,

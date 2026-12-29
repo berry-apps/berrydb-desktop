@@ -8,7 +8,7 @@ struct SchemaReviewSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if details.isLoading {
+            if details.isLoading || details.isReadingRoutines {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
                     Text(L("Checking what this touches…")).foregroundStyle(.secondary)
@@ -18,6 +18,8 @@ struct SchemaReviewSection: View {
             if let reach = details.reach {
                 group(L("What this touches")) {
                     lines(SchemaReviewText.notes(of: reach))
+                    if let routines = reach.routines { lines(SchemaReviewText.notes(of: routines, on: details.driver)) }
+                    SchemaNoteLine(note: SchemaReviewText.queries(in: reach))
                     ForEach((reach.queries ?? []).prefix(SchemaReviewText.listedQueries), id: \.self) { query in
                         Text(verbatim: Self.oneLine(query))
                             .font(.system(.caption, design: .monospaced))
@@ -30,6 +32,9 @@ struct SchemaReviewSection: View {
                         Text(verbatim: SchemaReviewText.more(count - SchemaReviewText.listedQueries))
                             .foregroundStyle(.secondary)
                             .padding(.leading, 18)
+                    }
+                    if reach.routines != nil || !details.isReadingRoutines {
+                        SchemaNoteLine(note: SchemaReviewText.others(besides: reach.routines))
                     }
                 }
             }

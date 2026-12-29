@@ -117,7 +117,12 @@ public struct RelationshipCheck: Sendable, Equatable {
     /// What to read of the rows. Nil when the other side is a view, or no key
     /// that finds one row at most: a row could then have several matches.
     public static func reading(of key: ForeignKeyConstraint, in snapshot: SchemaSnapshot) -> TableReading? {
-        guard let ends = Ends(of: key, in: snapshot) else { return nil }
+        reading(of: key, in: AnnotatedSchema(snapshot))
+    }
+
+    /// Looks at the two tables alone, so one `schema` serves many keys.
+    static func reading(of key: ForeignKeyConstraint, in schema: AnnotatedSchema) -> TableReading? {
+        guard let ends = Ends(of: key, in: schema) else { return nil }
         var measures = [ReadingMeasure.rows] + ends.key.columns.map(ReadingMeasure.filled) + [.withoutParent(ends.key)]
         if let column = ends.wholeNumber { measures.append(.values(column, atMost: fewValues)) }
         measures += ends.limits.map { .longest($0.column) }
@@ -135,7 +140,7 @@ public struct RelationshipCheck: Sendable, Equatable {
     ///   tables of `snapshot` can be others by now.
     public init(_ key: ForeignKeyConstraint, _ result: ReadingResult, in snapshot: SchemaSnapshot) {
         self.key = key
-        let ends = Ends(of: key, in: snapshot)
+        let ends = Ends(of: key, in: AnnotatedSchema(snapshot))
         let found = result.numbers.first { $0.measure.parentKey != nil }, compared = found?.measure.parentKey
         let rows = result.number(.rows)?.value
         self.rows = rows
@@ -183,8 +188,8 @@ public struct RelationshipCheck: Sendable, Equatable {
         let limits: [(column: String, limit: Int)]
         let declaration: Declaration?
 
-        init?(of key: ForeignKeyConstraint, in snapshot: SchemaSnapshot) {
-            let schema = AnnotatedSchema(snapshot), names = NameRule(snapshot)
+        init?(of key: ForeignKeyConstraint, in schema: AnnotatedSchema) {
+            let snapshot = schema.snapshot, names = NameRule(snapshot)
             func object(_ table: TableRef, _ kind: SchemaObjectKind) -> CatalogChecker.Table? {
                 schema.object(SchemaObjectKey(database: table.database, name: table.name, kind: kind.rawValue)).map(CatalogChecker.Table.init)
             }
@@ -231,9 +236,7 @@ public struct RelationshipCheck: Sendable, Equatable {
                 }
                 return table.knows(["foreign_keys"]) && !isHidden ? .notDeclared : nil
             }
-            if declared.isEnforced == false { return .notEnforced }
-            if declared.isValidated == false { return .notChecked }
-            return declared.isEnforced == true && declared.isValidated == true ? .enforced : .declared
+            return declared.declaration
         }
     }
 
@@ -246,6 +249,15 @@ public struct RelationshipCheck: Sendable, Equatable {
             (name, type) = (column.name, column.type)
             self.column = ReadingColumn(column.asRead, driver: driver)
         }
+    }
+}
+
+extension TableRules.ForeignKey {
+    /// What the server says of it.
+    var declaration: RelationshipCheck.Declaration {
+        if isEnforced == false { return .notEnforced }
+        if isValidated == false { return .notChecked }
+        return isEnforced == true && isValidated == true ? .enforced : .declared
     }
 }
 

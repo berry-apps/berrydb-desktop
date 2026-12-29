@@ -36,8 +36,8 @@ extension EditorSessionRecord {
 
 extension BerryStore {
     /// Stores the encrypted form of a text that was stored as it is. The file
-    /// is rewritten at the next start, so that it keeps no copy of the text
-    /// (`eraseMaskedPasswords`).
+    /// is rewritten at a later start, so that it keeps no copy of the text
+    /// (`BerryStore.eraseDeletedContent()`).
     public func replaceEditorText(with record: EditorSessionRecord) throws {
         try write { db in
             try record.update(db)

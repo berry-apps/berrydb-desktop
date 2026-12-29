@@ -49,8 +49,8 @@ struct EditorTextSealTests {
         #expect(both.openedText(key: key) == "SELECT 2")
     }
 
-    /// SQLite can leave copies of the earlier text in the file, which go at
-    /// the next start. A store that is opened before does not wait for that.
+    /// SQLite can leave copies of the earlier text in the file, which go when
+    /// it is rewritten. Opening the store does not wait for that.
     @Test func anEarlierTextLeavesTheFile() throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("editor-text-\(UUID().uuidString).sqlite").path
         defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) } }
@@ -67,8 +67,8 @@ struct EditorTextSealTests {
             #expect(try pendingTasks(store) == ["erase-masked-passwords"])
             #expect(try pendingTasks(BerryStore(path: path)) == ["erase-masked-passwords"])
         }
-        BerryStore.openedPaths.withLock { _ = $0.remove(path) }
         let store = try BerryStore(path: path)
+        store.eraseDeletedContent()
         #expect(try pendingTasks(store).isEmpty)
         for suffix in ["", "-wal"] {
             #expect(FileManager.default.contents(atPath: path + suffix)?.range(of: Data("hunter2".utf8)) == nil)

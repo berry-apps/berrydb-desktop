@@ -558,11 +558,15 @@ final class LibSQLHTTPClient: Sendable {
         return octets[0] == 127
     }
 
+    /// - Parameter isHandshake: whether the request finds out if there is a
+    ///   server. One without an answer is then a failed connection, and else,
+    ///   when it only reads, a statement that took too long.
     func executePipeline(
         _ requests: [HranaStreamRequest],
         baton: String?,
         stickyBaseURL: URL?,
         effect: HTTPRequestEffect,
+        isHandshake: Bool = false,
         timeoutOverride: TimeInterval? = nil,
         isUserQuery: Bool = false,
         ignoreTaskCancellation: Bool = false
@@ -586,19 +590,27 @@ final class LibSQLHTTPClient: Sendable {
         urlRequest.httpBody = try JSONEncoder().encode(payload)
 
         let (data, response) = try await effect.send(urlRequest) { request, onNewConnection in
-            guard onNewConnection else {
+            do {
+                guard onNewConnection else {
+                    return try await performDataRequest(
+                        request, in: session, delegate: delegate,
+                        isUserQuery: isUserQuery, ignoreTaskCancellation: ignoreTaskCancellation
+                    )
+                }
+                let ownDelegate = PipelineSessionDelegate()
+                let ownSession = URLSession(configuration: session.configuration, delegate: ownDelegate, delegateQueue: nil)
+                defer { ownSession.finishTasksAndInvalidate() }
                 return try await performDataRequest(
-                    request, in: session, delegate: delegate,
+                    request, in: ownSession, delegate: ownDelegate,
                     isUserQuery: isUserQuery, ignoreTaskCancellation: ignoreTaskCancellation
                 )
+            } catch let late as URLError where late.code == .timedOut && effect == .reads && !isHandshake {
+                // What a write did until then is not known, so it stays the
+                // error of the request.
+                var fields = ServerErrorFields()
+                fields.isStop = true
+                throw DriverError.queryFailed(message: late.localizedDescription, code: nil, fields: fields)
             }
-            let ownDelegate = PipelineSessionDelegate()
-            let ownSession = URLSession(configuration: session.configuration, delegate: ownDelegate, delegateQueue: nil)
-            defer { ownSession.finishTasksAndInvalidate() }
-            return try await performDataRequest(
-                request, in: ownSession, delegate: ownDelegate,
-                isUserQuery: isUserQuery, ignoreTaskCancellation: ignoreTaskCancellation
-            )
         }
         guard let http = response as? HTTPURLResponse else {
             throw DriverError.connectionFailed("Invalid non-HTTP response from libSQL server")

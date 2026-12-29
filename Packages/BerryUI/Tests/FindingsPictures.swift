@@ -82,7 +82,7 @@ struct FindingsPictures {
             try await self.write("check-\(name)", model, relationships: rows) { FoundThings.report([finding]) }
         }
         try await write("button")
-        rows.openCheck(place, asked)
+        rows.openCheck(place, asked, in: .finding(finding.id))
         let reading = try #require(rows.open?.reading)
         reading.load()
         await reading.settle()
@@ -96,6 +96,41 @@ struct FindingsPictures {
         try await write("finished")
         rows.close()
         try await write("closed")
+    }
+
+    /// The relationships whose rows nobody has read: the first of many, one
+    /// with a count of before, and one with its panel.
+    @Test func rowsToCheck() async throws {
+        let own = FoundThings.toCheck("orders", isDeclared: false), counted = FoundThings.toCheck("bills")
+        let entries = [FoundThings.decision("orders", "customer", "customers", confirmed: true)]
+        var report = FoundThings.report([FindingsReport.Item](), relationships: FoundThings.decided(entries, in: FoundThings.shop))
+        report.rowsToCheck = RowsToCheck(
+            items: [own] + (1...23).map { FoundThings.toCheck("table_\($0)", rows: Int64($0) * 4_200) } + [FoundThings.toCheck(FoundThings.longName), counted], neverCounted: 25
+        )
+        let stand = ReadingStand(), model = FindingsModel(), place = RelationshipPlace(own), row = FindingsModel.RowID.toCheck(place)
+        let rows = RelationshipRowsModel(
+            canRead: { true }, newReading: { reading, _ in stand.model(of: reading.table, reading.measures) }, dialect: { TestSQLDialect() }
+        )
+        let evidence = Evidence(count: .exact, source: .query, readAt: FoundThings.day, rowsRead: 12)
+        rows.known.note(RelationshipCheck(key: counted.subject.key, rows: 12, withoutParent: 0, evidence: evidence), of: counted.subject)
+        model.canReadRows = { true }
+        @MainActor func write(_ name: String) async throws {
+            let shown = report
+            try await self.write("rows-\(name)", model, relationships: rows) { shown }
+        }
+        try await write("to-check")
+        model.setOpen(row, true)
+        try await write("to-check-open")
+        let asked = try #require(place.rows(in: FoundThings.shop))
+        rows.openCheck(place, asked, in: row)
+        let reading = try #require(rows.open?.reading)
+        reading.load()
+        await reading.settle()
+        try await write("to-check-panel")
+        rows.close()
+        model.setOpen(row, false)
+        report.rowsToCheck = RowsToCheck(items: [FoundThings.toCheck(FoundThings.longName), counted], neverCounted: 1)
+        try await write("few-to-check")
     }
 
     @Test func nothingFound() async throws {
@@ -301,13 +336,13 @@ struct FindingsPictures {
         )
         let check = ProductionCheck(), checked = try CheckedSchema.once(ComparedShops.snapshot([]), StatsReading(), dialect: nil)
         let number = try check.begin().number
-        #expect(check.keep(checked, of: UUID(), number: number))
+        #expect(check.keep(checked, of: UUID(), number: number, counts: 0))
         try await writeProduction("checked", check) { report }
         let large = ProductionCheck(), first = try large.begin().number
         large.end(first, with: SchemaSnapshotReader.TooMany(schemas: [.init(name: "public", count: 15_000), .init(name: "crm", count: 9_000)]))
         large.chosen = ["crm"]
         let second = try large.begin().number
-        #expect(large.keep(checked, of: UUID(), number: second))
+        #expect(large.keep(checked, of: UUID(), number: second, counts: 0))
         large.start()
         try await writeProduction("checked-schemas", large) { report }
         let again = try check.begin().number

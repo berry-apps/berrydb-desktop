@@ -188,6 +188,18 @@ enum SearchPath {
         return left == first.count && right == second.count
     }
 
+    /// `type` as it reads where the search path finds each of its names, so
+    /// that one type gives one text whoever reads it.
+    static func withoutSchemas(_ type: String) -> String {
+        let tokens = CatalogToken.all(in: type)
+        var text = "", copied = type.startIndex
+        for place in tokens.indices where name(behindSchemaAt: place, in: tokens) != nil {
+            text += type[copied..<tokens[place].source.startIndex]
+            copied = tokens[place + 2].source.startIndex
+        }
+        return text + type[copied...]
+    }
+
     private static func name(behindSchemaAt place: Int, in tokens: [CatalogToken]) -> String? {
         guard place + 2 < tokens.count, tokens[place + 1].text == "." else { return nil }
         let isName = tokens[place].kind == .quotedName || (tokens[place].kind == .word && tokens[place].text.first?.isNumber == false)

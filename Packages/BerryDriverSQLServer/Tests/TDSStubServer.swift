@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryDriverTestKit
 import Darwin
 import Foundation
@@ -67,11 +68,23 @@ final class TDSStubServer: @unchecked Sendable {
         case failThenKill = "berry_batch_kill"
         /// One row of a result, then the end.
         case rowThenClose = "berry_row_close"
+        /// One row of a result, then error 2020, and the connection goes on,
+        /// as for the references of a module with a name that is not found.
+        case rowThenError = "berry_row_error"
         /// Success, then the end while the client is idle.
         case answerThenClose = "berry_idle_close"
     }
 
+    /// What a script answers to a batch. The connection goes on.
+    enum Reply {
+        case rows([[BerryValue]])
+        /// Error 1222, as after a wait for a lock.
+        case lockTimeout
+    }
+
     static let missingObject = "Invalid object name 'nowhere'."
+    static let unresolved = "The dependencies reported for entity \"dbo.secret\" might not include references to all columns."
+    static let lockedOut = "Lock request time out period exceeded."
     static let refusal = "Login failed for user 'sa'."
     static let notice = "A notice of the server."
     static let killed = "Cannot continue the execution because the session is in the kill state."
@@ -80,6 +93,7 @@ final class TDSStubServer: @unchecked Sendable {
     private let listener: Int32
     private let login: Login
     private let answersSessionShort: Bool
+    private let script: (@Sendable (String) -> Reply?)?
     private let lock = NSLock()
     private var isStopped = false
     private var connected = 0
@@ -88,8 +102,13 @@ final class TDSStubServer: @unchecked Sendable {
     private var named: [String?] = []
 
     /// `answersSessionShort` gives the question for the session's number one
-    /// column in place of two.
-    init(login: Login = .accepted, encryption: Encryption = .none, answersSessionShort: Bool = false) throws {
+    /// column in place of two. `script` gets the text of each batch, and nil
+    /// leaves the answer to `Order`.
+    init(
+        login: Login = .accepted, encryption: Encryption = .none, answersSessionShort: Bool = false,
+        script: (@Sendable (String) -> Reply?)? = nil
+    ) throws {
+        self.script = script
         self.login = login
         self.encryption = encryption
         self.answersSessionShort = answersSessionShort
@@ -192,6 +211,16 @@ final class TDSStubServer: @unchecked Sendable {
                 send(client, Self.row + Self.done())
                 continue
             }
+            switch script?(Self.string(batch)) {
+            case nil:
+                break
+            case .rows(let rows):
+                send(client, Self.result(rows) + Self.done())
+                continue
+            case .lockTimeout:
+                send(client, Self.message(0xAA, 1222, severity: 16, Self.lockedOut) + Self.done(error: true))
+                continue
+            }
             let order = Order.allCases.first { batch.firstRange(of: Self.text($0.rawValue)) != nil }
             switch order {
             case nil:
@@ -224,6 +253,8 @@ final class TDSStubServer: @unchecked Sendable {
             case .rowThenClose:
                 send(client, Self.row, isLast: false)
                 return
+            case .rowThenError:
+                send(client, Self.row + Self.message(0xAA, 2020, severity: 16, Self.unresolved) + Self.done(error: true))
             case .answerThenClose:
                 send(client, Self.done())
                 return
@@ -386,6 +417,12 @@ final class TDSStubServer: @unchecked Sendable {
         string.utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] }
     }
 
+    /// The headers in front of the text have an even length, so it can still
+    /// be found behind them.
+    private static func string(_ batch: [UInt8]) -> String {
+        String(decoding: stride(from: 0, to: batch.count - 1, by: 2).map { UInt16(batch[$0]) | UInt16(batch[$0 + 1]) << 8 }, as: UTF16.self)
+    }
+
     private static func bytes(_ value: Int, _ count: Int) -> [UInt8] {
         (0..<count).map { UInt8((value >> (8 * $0)) & 0xFF) }
     }
@@ -425,6 +462,39 @@ final class TDSStubServer: @unchecked Sendable {
         var result: [UInt8] = [0x81, 1, 0, 0, 0, 0, 0, 0, 0, 0x38, 1]
         result += text("n")
         result += [0xD1, 1, 0, 0, 0]
+        return result
+    }
+
+    /// The columns "c", each of the type of its first value that is not NULL,
+    /// then the rows. It has to fit into one packet
+    /// (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/58880b9f-381c-43b2-bf8b-0727a98c4f4c).
+    private static func result(_ rows: [[BerryValue]]) -> [UInt8] {
+        guard let first = rows.first else { return [] }
+        let kinds = first.indices.map { index in rows.lazy.map { $0[index] }.first { $0 != .null } ?? .int(0) }
+        var result: [UInt8] = [0x81] + bytes(first.count, 2)
+        for kind in kinds {
+            result += [0, 0, 0, 0, 1, 0]
+            switch kind {
+            case .text: result += [0xE7] + bytes(8000, 2) + [9, 4, 0xD0, 0, 0x34]
+            case .bytes: result += [0xA5] + bytes(8000, 2)
+            case .bool: result += [0x68, 1]
+            default: result += [0x26, 8]
+            }
+            result += [1] + text("c")
+        }
+        for row in rows {
+            result.append(0xD1)
+            for (value, kind) in zip(row, kinds) {
+                switch (value, kind) {
+                case (.text(let string), _): result += bytes(2 * string.utf16.count, 2) + text(string)
+                case (.bytes(let data), _): result += bytes(data.count, 2) + Array(data)
+                case (.bool(let flag), _): result += [1, flag ? 1 : 0]
+                case (.int(let number), _): result += [8] + bytes(Int(number), 8)
+                case (_, .text), (_, .bytes): result += [0xFF, 0xFF]
+                default: result.append(0)
+                }
+            }
+        }
         return result
     }
 

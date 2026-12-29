@@ -1,4 +1,5 @@
 import AppKit
+import BerryDriverKit
 import BerryStore
 import Foundation
 import SwiftUI
@@ -139,6 +140,121 @@ struct SchemaHistoryPictures {
             schema: .checked, marks: { _ in throw Unreadable() }, entries: { _, _, _ in ([], nil) }, reveal: { _ in nil }, onClose: {}
         ))
     }
+
+    // MARK: Functions, procedures and triggers
+
+    private static let body = (1...60).map { line in
+        line == 1 ? "CREATE PROCEDURE shop.close_month AS" : line == 60 ? "END" : "  UPDATE shop.orders SET step = \(line) WHERE closed_at IS NULL;"
+    }.joined(separator: "\n")
+
+    private static let noFacts = RoutineFacts(settings: [], events: [])
+
+    /// One of everything that can be said about a routine.
+    private var routineRows: [(row: RoutineChangeRow, texts: [Int64: String])] {
+        typealias Changed = ChangedRoutines
+        func id(_ name: String, _ kind: RoutineID.Kind = .procedure) -> RoutineID { ListedRoutines.id(name, kind, on: kind == .trigger ? "orders" : nil) }
+        func trigger(isDisabled: Bool) -> RoutineFacts {
+            RoutineFacts(settings: [], timing: "AFTER", events: [.insert], isDisabled: isDisabled)
+        }
+        func row(
+            _ number: Int64, _ id: RoutineID, _ kind: RoutineChange.Kind, from old: RoutineFacts? = Self.noFacts, to new: RoutineFacts? = Self.noFacts,
+            gap: RoutineGap? = nil, texts: (String?, String?) = (nil, nil)
+        ) -> (row: RoutineChangeRow, texts: [Int64: String]) {
+            var kept: [Int64: String] = [:]
+            kept[number] = texts.0
+            kept[number + 1] = texts.1
+            let before = old.map { Changed.version(number, of: id, $0) }, after = new.map { Changed.version(number + 1, of: id, $0, gap: gap) }
+            return (Changed.row(kind, before, after), kept)
+        }
+        var owned = Self.noFacts, other = Self.noFacts
+        owned.signature = "(customer_id integer)"
+        owned.runsAs = .caller
+        other.signature = "(customer_id bigint)"
+        other.runsAs = .owner(nil)
+        other.settings = ["search_path=shop"]
+        let changed = Self.body.replacingOccurrences(of: "step = 30 WHERE", with: "step = 31, note = 'late' WHERE")
+        return [
+            row(10, id("close_month"), .changed, texts: (Self.body, changed)),
+            row(20, id("customer_total", .function), .changed, from: owned, to: other, texts: ("x", "x")),
+            row(30, id("log_insert", .trigger), .changed, from: trigger(isDisabled: false), to: trigger(isDisabled: true), texts: ("x", "x")),
+            row(40, id("daily_mail"), .added, from: nil),
+            row(50, id("old_import"), .removed, to: nil, texts: (Self.body, nil)),
+            row(60, id("sealed"), .changed, gap: .encrypted, texts: ("x", nil)),
+            row(70, id("tabs"), .changed, texts: ("BEGIN\n  x;\nEND", "BEGIN\n    x;\nEND")),
+            row(80, id("sync_users"), .changed, from: nil),
+        ]
+    }
+
+    private func writeRoutines(
+        _ name: String, size: CGSize = CGSize(width: 1_000, height: 1_400), marks: [SchemaChangeRecord],
+        rows: [(row: RoutineChangeRow, texts: [Int64: String])], only routine: RoutineID? = nil, openAt: Int64? = nil,
+        entries: [Entry] = [], prepare: (NSView) async throws -> Void = { _ in }
+    ) async throws {
+        let list = rows.map(\.row), texts = rows.reduce(into: [Int64: String]()) { $0.merge($1.texts) { first, _ in first } }
+        let history = RoutineHistory(
+            marks: { _ in marks.filter { $0.routineCount > 0 } }, rows: { _, _ in list }, text: { try RoutineTextChange($0, texts: texts) },
+            recorded: { list.map(\.routine) }
+        )
+        let schema = StoredSchemaPanel.showing(checked: Self.day, objects: 12, routinesFrom: marks.last?.at.addingTimeInterval(60))
+        try await ViewSnapshot.write(name, size: size, settle: .milliseconds(600), prepare: prepare, TimeMachineView(
+            schema: schema, start: openAt.map { .init(changeID: $0, serial: 1) }, marks: { _ in marks },
+            entries: { _, _, _ in (entries, nil) }, reveal: { _ in {} }, routine: .constant(routine), routines: history,
+            openRoutine: { id in id.name == "sealed" ? nil : {} }, onClose: {}
+        ))
+    }
+
+    @Test func routines() async throws {
+        let rows = routineRows
+        var marks = [
+            ChangedRoutines.mark(4, changed: 5), ChangedRoutines.mark(3, tables: 1, changed: 5),
+            ChangedRoutines.mark(2, added: 1, removed: 2, gaps: #"[{"missingRight":{}}]"#), ChangedRoutines.mark(1, tables: 9, changed: 1),
+        ]
+        marks[1].isAfterMove = true
+        let table = [entry(.added, "bills")]
+        try await writeRoutines("history-routines", marks: marks, rows: rows)
+        try await writeRoutines("history-routines-narrow", size: CGSize(width: 620, height: 1_000), marks: marks, rows: rows)
+        try await writeRoutines("history-routines-beside-tables", marks: marks, rows: rows, openAt: 3, entries: table)
+        try await writeRoutines("history-routines-first-record", size: Self.wide, marks: marks, rows: Array(rows.prefix(1)), openAt: 1)
+        let one = ChangedRoutines.procedure
+        try await writeRoutines("history-one-routine", size: Self.wide, marks: marks, rows: Array(rows.prefix(1)), only: one)
+        try await writeRoutines("history-one-routine-unchanged", size: Self.narrow, marks: [ChangedRoutines.mark(1, tables: 9)], rows: [], only: one)
+
+        let unseen = [RoutineChange.Kind.noLongerListed, .nowListed].enumerated().map { number, kind in
+            let version = ChangedRoutines.version(Int64(number + 1), of: ListedRoutines.id("total_\(number)", .function))
+            return (row: ChangedRoutines.row(kind, kind == .nowListed ? nil : version, kind == .nowListed ? version : nil), texts: [Int64: String]())
+        }
+        try await writeRoutines("history-routines-not-listed", size: Self.wide, marks: marks, rows: unseen, openAt: 2)
+
+        let choices = rows.map(\.row.routine)
+        try await ViewSnapshot.write("history-picker-routines", size: CGSize(width: 320, height: 300), settle: .milliseconds(300), SchemaObjectPicker(load: {
+            [SchemaObjectKey(database: "shop", name: "orders", kind: "table")]
+        }, routines: { choices }, onChoose: { _ in }))
+    }
+
+    /// At its start and scrolled to its end.
+    @Test func thousandsOfRoutines() async throws {
+        let changed = Self.body.replacingOccurrences(of: "step = 30 WHERE", with: "step = 31 WHERE")
+        let rows = (0..<5_000).map { number in
+            let first = Int64(number * 2 + 1), id = ListedRoutines.id("routine_\(number)")
+            return (
+                row: ChangedRoutines.row(.changed, ChangedRoutines.version(first, of: id), ChangedRoutines.version(first + 1, of: id)),
+                texts: [first: Self.body, first + 1: changed]
+            )
+        }
+        let marks = [ChangedRoutines.mark(2, changed: 5_000), ChangedRoutines.mark(1, tables: 9)]
+        try await writeRoutines("history-routines-large", size: Self.wide, marks: marks, rows: rows)
+        try await writeRoutines("history-routines-large-end", size: Self.wide, marks: marks, rows: rows) { view in
+            let scroll = try #require(Self.scrollViews(in: view).max { $0.frame.width < $1.frame.width })
+            let end = (scroll.documentView?.bounds.height ?? 0) - scroll.contentSize.height
+            scroll.contentView.scroll(to: CGPoint(x: 0, y: max(end, 0)))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await Task.sleep(for: .milliseconds(600))
+        }
+    }
+
+    private static func scrollViews(in view: NSView) -> [NSScrollView] {
+        ([view as? NSScrollView].compactMap(\.self)) + view.subviews.flatMap { scrollViews(in: $0) }
+    }
 }
 
 /// The line above the object list, at the width of the sidebar.
@@ -152,9 +268,13 @@ struct SchemaCheckLinePictures {
             .unchanged(since: day), .recorded,
             .notChecked(.failed(.timeout)), .notChecked(.failed(.connectionFailed)), .notChecked(.production),
         ]
-        try await ViewSnapshot.write("check-line", size: CGSize(width: 260, height: 340), VStack(alignment: .leading, spacing: 0) {
+        try await ViewSnapshot.write("check-line", size: CGSize(width: 260, height: 460), VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
                 SchemaCheckLine(note: note) { _ in }
+                Divider()
+            }
+            ForEach(Array(notes.prefix(4).enumerated()), id: \.offset) { _, note in
+                SchemaCheckLine(note: note, isWithoutRoutines: true) { _ in }
                 Divider()
             }
             Spacer()

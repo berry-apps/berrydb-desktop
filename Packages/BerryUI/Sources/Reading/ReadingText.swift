@@ -34,7 +34,9 @@ public enum ReadingText {
         let known = switch (cost.rowEvidence.count, cost.rowEvidence.source) {
         case (.exact, _): rows(count)
         case (_, .statistics?): L("The statistics say about \(rows(count))")
-        default: L("About \(rows(count))")
+        case (_, .tableCount?), (_, .emptyStorage?), (_, .query?), (_, .storedSize?), (_, .catalog?), (_, .counters?), (_, .names?),
+             (_, .definitionText?), (_, .unknown?), (_, nil):
+            L("About \(rows(count))")
         }
         return [known, size].compactMap(\.self).joined(separator: ", ")
     }

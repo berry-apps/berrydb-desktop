@@ -2,6 +2,7 @@ import AppKit
 import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import BerryCore
@@ -97,6 +98,226 @@ struct ObjectTabStateTests {
         await reading.value
         #expect(state.history == .production)
     }
+
+    // MARK: The column it was opened for
+
+    @Test func thePageGoesToTheColumnOnceItIsThere() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.ignore([.detail])
+        state.seek(column: "status")
+        state.show(.overview)
+        try await wait { server.isHolding }
+        #expect(state.soughtColumn == "status" && state.columnGoal == nil)
+        server.answer()
+        server.ignore([.rules])
+        try await wait { server.isHolding }
+        // The comments can still push it down.
+        #expect(state.columnGoal == ObjectTabState.ColumnGoal(place: 2, isSettled: false))
+        server.answer()
+        await state.waitUntilRead()
+        #expect(state.columnGoal == ObjectTabState.ColumnGoal(place: 2, isSettled: true))
+
+        // It is gone to once, and stays marked.
+        state.endSeeking()
+        #expect(state.columnGoal == nil && state.soughtColumn == "status")
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.columnGoal == nil && state.soughtColumn == "status")
+
+        state.seek(column: "status")
+        #expect(state.columnGoal != nil)
+        state.seek(column: nil)
+        #expect(state.columnGoal == nil && state.soughtColumn == nil)
+    }
+
+    /// The columns on an open page can be older than the click.
+    @Test func aColumnThatIsNewSinceThePageWasReadIsFound() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        state.show(.overview)
+        await state.waitUntilRead()
+        server.change { $0.detail = ObjectSamples.detail("orders", [ObjectSamples.column("id", "bigint"), ObjectSamples.column("note", "text")]) }
+        state.seek(column: "note")
+        state.show(.overview)
+        #expect(state.columnGoal == nil && state.soughtColumn == "note")
+        await state.waitUntilRead()
+        #expect(state.columnGoal == ObjectTabState.ColumnGoal(place: 1, isSettled: true))
+    }
+
+    @Test func aColumnThatIsGoneIsPassedOver() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        state.seek(column: "colour")
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.soughtColumn == nil && state.columnGoal == nil)
+        #expect(state.message == nil && state.failure == nil)
+    }
+
+    /// Trying again is still about the same column.
+    @Test func aFailedReadingKeepsTheColumn() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.fail(.detail, with: DriverError.queryFailed(message: "permission denied", code: nil))
+        state.seek(column: "total")
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.failure != nil && state.columnGoal == nil)
+        server.fail(.detail, with: nil)
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.columnGoal == ObjectTabState.ColumnGoal(place: 3, isSettled: true))
+    }
+
+    /// 300 columns, of which the first have a comment.
+    private func fill(_ server: ObjectServer, commented: Int = 300, comment: String = "What it is for.") {
+        let names = (0..<300).map { "column_\($0)" }
+        server.change {
+            $0.detail = ObjectSamples.detail("orders", names.map { ObjectSamples.column($0, "text") })
+            var rules = $0.rules ?? TableRules()
+            rules.columns = names.prefix(commented).map { name in
+                var column = TableRules.Column(name: name)
+                column.comment = comment
+                return column
+            }
+            $0.rules = rules
+        }
+    }
+
+    /// It fills the window, so the window is the pane.
+    private func page(_ state: ObjectTabState, _ scroller: PageScroller) -> some View {
+        ObjectOverviewView(state: state, detail: state.detail.value, isUsable: true, scroller: scroller, onAction: { _ in }) { EmptyView() }
+    }
+
+    /// Where the row with the mark is drawn, in points from the top of the
+    /// pane: what changes left of the texts when the mark goes from a page at
+    /// rest. Nil when that is nothing.
+    private func markedRow(of state: ObjectTabState, in view: NSView) async throws -> ClosedRange<CGFloat>? {
+        func edge() throws -> [NSColor?] {
+            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let x = Int((ObjectListWidths.margin - 3) * CGFloat(bitmap.pixelsWide) / view.bounds.width)
+            return (0..<bitmap.pixelsHigh).map { bitmap.colorAt(x: x, y: $0) }
+        }
+        var marked = try edge()
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(20))
+            view.layoutSubtreeIfNeeded()
+            let next = try edge()
+            if next == marked { break }
+            marked = next
+        }
+        state.seek(column: nil)
+        var changed: [Int] = []
+        for _ in 0..<100 where changed.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+            view.layoutSubtreeIfNeeded()
+            let plain = try edge()
+            changed = marked.indices.filter { marked[$0] != plain[$0] }
+        }
+        guard let first = changed.first, let last = changed.last else { return nil }
+        let points = view.bounds.height / CGFloat(marked.count)
+        return CGFloat(first) * points...CGFloat(last + 1) * points
+    }
+
+    /// Far below, in a table that does not fit the pane, and still in sight
+    /// after the comments have made all rows higher, or only the first ones,
+    /// from which the height of the others is guessed.
+    @Test(arguments: [true, false]) func theColumnComesIntoSight(isEven: Bool) async throws {
+        let server = ObjectServer(), state = makeState(server), scroller = PageScroller()
+        if isEven { fill(server) } else { fill(server, commented: 40, comment: String(repeating: "What it is for, in many words. ", count: 20)) }
+        server.ignore([.rules])
+        state.seek(column: "column_200")
+        state.show(.overview)
+        try await wait { server.isHolding }
+        @MainActor func expectTheRow(in view: NSView, _ time: String) async throws {
+            let row = try await markedRow(of: state, in: view), height = view.bounds.height
+            let isWhole = row.map { $0.lowerBound > 0 && $0.upperBound < height } ?? false
+            let place = row.map { "\($0.lowerBound) to \($0.upperBound)" } ?? "nowhere"
+            #expect(isWhole, "\(time): \(place) in a pane of \(height), after \(scroller.steps) steps")
+        }
+        _ = try await ViewSnapshot.picture(of: page(state, scroller), size: CGSize(width: 900, height: 500)) { view in
+            try await ViewSnapshot.wait(for: view) { scroller.steps > 0 && scroller.goal == nil }
+            #expect(state.columnGoal?.isSettled == false)
+            try await expectTheRow(in: view, "before the comments")
+
+            let steps = scroller.steps
+            state.seek(column: "column_200")
+            try await ViewSnapshot.wait(for: view) { scroller.steps > steps && scroller.goal == nil }
+            server.answer()
+            await state.waitUntilRead()
+            // The page says itself when it is there.
+            try await ViewSnapshot.wait(for: view) { state.columnGoal == nil }
+            #expect(state.soughtColumn == "column_200")
+            try await expectTheRow(in: view, "after the comments")
+        }
+    }
+
+    /// Comments that come later do not take a person back to the column, who
+    /// has pressed a key that scrolls or types a name by then.
+    @Test(arguments: [true, false]) func aPersonWhoTurnsElsewhereStaysThere(byKey: Bool) async throws {
+        let orders = try NamedOrders(), server = orders.server, scroller = PageScroller()
+        fill(server)
+        let state = await orders.page(), names = try #require(state.names)
+        server.ignore([.rules])
+        state.seek(column: "column_200")
+        state.show(.overview)
+        try await wait { server.isHolding }
+        _ = try await ViewSnapshot.picture(of: page(state, scroller), size: CGSize(width: 900, height: 500)) { view in
+            try await ViewSnapshot.wait(for: view) { scroller.steps > 0 && scroller.goal == nil }
+            #expect(state.columnGoal?.isSettled == false)
+            let steps = scroller.steps
+            if byKey {
+                #expect(scroller.scroll(.home) == .handled)
+            } else {
+                names.edit(AnnotationEditor.Spot(column: "column_3", field: .displayName))
+            }
+            try await ViewSnapshot.wait(for: view) { state.columnGoal == nil && scroller.goal == nil && (byKey || scroller.steps > steps) }
+            server.answer()
+            await state.waitUntilRead()
+            // Time in which the page could go back.
+            for _ in 0..<30 {
+                view.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let scroll = try #require(ViewSnapshot.scrollView(in: view)), content = try #require(scroll.documentView)
+            let top = scroll.documentVisibleRect.minY, height = content.frame.height
+            #expect(top < height / 10, "\(top) of \(height), after \(scroller.steps) steps")
+        }
+    }
+
+    /// The panel grows once it is known what the count takes. That can be
+    /// seconds after the click.
+    @Test(arguments: [true, false]) func aCountLeavesAPersonWhoWentOn(hasMoved: Bool) async throws {
+        let server = ObjectServer(), stand = ReadingStand(), scroller = PageScroller()
+        fill(server)
+        stand.cost = .failure(SideConnectionInUse())
+        let state = ObjectTabState(
+            ObjectSamples.object(), at: .overview, driver: .postgres, database: "shop", reader: server.reader,
+            newRowCount: { stand.model(of: $0.object.ref) }, pasteboard: .withUniqueName(), now: { ObjectSamples.day }
+        )
+        state.show(.overview)
+        await state.waitUntilRead()
+        _ = try await ViewSnapshot.picture(of: page(state, scroller), size: CGSize(width: 900, height: 500)) { view in
+            state.countRows()
+            let count = try #require(state.rowCount)
+            // The panel asks as it appears, and has no answer yet.
+            try await ViewSnapshot.wait(for: view) { count.problem != nil && scroller.extent.end > 1_000 }
+            if hasMoved {
+                #expect(scroller.scroll(.end) == .handled)
+                try await ViewSnapshot.wait(for: view) { scroller.extent.offset > 1_000 }
+            }
+            stand.cost = .success(ReadingStand.cost())
+            count.load()
+            try await ViewSnapshot.wait(for: view) { count.cost != nil && (hasMoved || scroller.steps > 0) }
+            // Time in which the page could go back.
+            for _ in 0..<30 {
+                view.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let offset = scroller.extent.offset
+            #expect((scroller.steps == 0) == hasMoved && (offset > 1_000) == hasMoved, "at \(offset), after \(scroller.steps) steps")
+        }
+    }
+
+    // MARK: Keys
 
     @Test func keysAreToldApartByTheirDirection() {
         let own = ObjectSamples.key("orders", ["parent_id"], to: "orders")
@@ -411,13 +632,133 @@ struct ObjectTabStateTests {
     // MARK: Kinds of objects
 
     @Test(arguments: [SchemaObjectKind.function, .procedure, .trigger])
-    func aRoutineHasOnlyItsDefinition(_ kind: SchemaObjectKind) async {
+    func aRoutineOpensAtItsOverview(_ kind: SchemaObjectKind) async {
         let server = ObjectServer(), state = makeState(of: ObjectSamples.object("refresh", kind), server)
-        #expect(!state.hasOverview)
+        server.change { $0.routines = [ListedRoutines.closeMonth] }
+        #expect(!state.hasRows)
         state.show(.overview)
         await state.waitUntilRead()
-        #expect(state.section == .definition)
-        #expect(server.asked == [.definition])
+        #expect(state.section == .overview)
+        #expect(state.hasContent && !state.isReading)
+        #expect(state.readAt == ObjectSamples.day)
+        #expect(server.asked == [.routine])
+        state.show(.definition)
+        await state.waitUntilRead()
+        #expect(server.asked == [.routine, .definition])
+    }
+
+    /// Neither a number nor the way to one.
+    @Test func aProcedureHasNoNumberOfRows() async {
+        let server = ObjectServer(), state = makeState(of: ObjectSamples.object("close_month", .procedure), driver: .sqlite, server)
+        server.change { $0.routines = [ListedRoutines.closeMonth] }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(!state.canCountRows)
+        #expect(state.stats.value == nil && state.detail.value == nil)
+        #expect(!server.asked.contains(.stats) && server.refusedCounts == 0)
+    }
+
+    @Test func aRoutineThatTheServerDoesNotListIsGone() async {
+        let server = ObjectServer(), state = makeState(of: ObjectSamples.object("refresh", .function), server)
+        server.change { $0.isListed = false }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.isGone)
+
+        // It is there, and the server says no more.
+        server.change { $0.isListed = true }
+        state.read()
+        await state.waitUntilRead()
+        #expect(!state.isGone && state.routines.value?.isEmpty == true)
+    }
+
+    @Test func aRoutineThatCannotBeReadSaysWhy() async {
+        let server = ObjectServer(), state = makeState(of: ObjectSamples.object("refresh", .function), server)
+        server.fail(.routine, with: DriverError.queryFailed(message: "canceling statement", code: nil))
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.failure != nil && !state.isGone && !state.hasContent)
+        // A statement that took too long, which nobody cancelled.
+        server.fail(.routine, with: DriverError.cancelled)
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.failure?.message == "The server did not answer in time.")
+    }
+
+    /// A routine is read on the connection of a transaction only when somebody
+    /// asks for that.
+    @Test func anOpenTransactionIsRespected() async {
+        let server = ObjectServer(), state = makeState(of: ObjectSamples.object("close_month", .procedure), server)
+        server.change {
+            $0.routines = [ListedRoutines.closeMonth]
+            $0.isTransactionOpen = true
+            $0.hasOneConnection = true
+        }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.waiting == .noConnection && !state.hasContent && !state.isReading)
+        #expect(server.asked.isEmpty)
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.hasContent && state.includesOpenChanges == true)
+        #expect(server.askedInTransaction == [.routine])
+    }
+
+    /// The page of a table is there before anything stored is looked up.
+    @Test func whatIsStoredIsReadApart() async {
+        let server = ObjectServer(), state = makeState(server)
+        let table = ListedRoutines.table("orders"), use = ListedRoutines.catalog(ListedRoutines.shop).using(table)
+        server.change { $0.routinesUsing = .read(TableRoutines(use, on: table)) }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.hasContent && state.routinesUsing == nil)
+        await state.readStored()
+        #expect(state.routinesUsing?.value?.searched == 4)
+        #expect(state.recorded == nil)
+        #expect(!server.asked.contains(.routine))
+    }
+
+    /// Two tables have a trigger of one name, and the list of the server
+    /// begins with the other one.
+    @Test func theClickedTriggerStandsFirst() async {
+        let ids = ["bills", "orders", "customers"].map { ListedRoutines.id("log", .trigger, on: $0) }
+        let server = ObjectServer(), state = makeState(of: ObjectSamples.object("log", .trigger, schema: "shop"), server)
+        server.change { $0.routines = ids.map { ListedRoutines.info($0) } }
+        state.show(.overview)
+        await state.waitUntilRead()
+        #expect(state.chosen == nil && state.routinesInOrder.map(\.id) == ids)
+        state.choose(ids[1])
+        #expect(state.routinesInOrder.map(\.id) == [ids[1], ids[0], ids[2]])
+        // The sidebar does not say which one is meant.
+        state.choose(nil)
+        #expect(state.chosen == ids[1])
+        state.choose(ids[2])
+        #expect(state.routinesInOrder.first?.id == ids[2])
+    }
+
+    /// The server and the store answer in either order.
+    @Test(arguments: [true, false])
+    func aLaterChangeWithTheSameTextIsFound(storeIsFirst: Bool) async {
+        let id = ListedRoutines.id("close_month"), text = "CREATE PROCEDURE close_month AS SELECT 1"
+        let server = ObjectServer(), state = makeState(of: ObjectSamples.object("close_month", .procedure, schema: "shop"), server)
+        var recorded = RecordedRoutine()
+        recorded.versions[id] = .init(text: text, since: ListedRoutines.readAt.addingTimeInterval(-60))
+        let stored = recorded
+        server.change {
+            $0.routines = [ListedRoutines.info(id, text: text, changedAt: ListedRoutines.readAt)]
+            $0.recorded = .read(stored)
+        }
+        if storeIsFirst { await state.readStored() }
+        #expect(state.unexplainedChanges[id] == nil)
+        state.show(.overview)
+        await state.waitUntilRead()
+        if !storeIsFirst { await state.readStored() }
+        #expect(state.unexplainedChanges[id]?.count == 1)
+        // The next reading finds another text.
+        server.change { $0.routines = [ListedRoutines.info(id, text: text + "0", changedAt: ListedRoutines.readAt)] }
+        state.read()
+        await state.waitUntilRead()
+        #expect(state.unexplainedChanges[id] == [])
     }
 
     /// SQLite counts the rows, and for a view that means to run it.
@@ -427,7 +768,7 @@ struct ObjectTabStateTests {
         state.show(.overview)
         await state.waitUntilRead()
         let isAsked = driver == .postgres
-        let questions: [ObjectServer.Question] = isAsked ? [.detail, .stats, .rules] : [.detail]
+        let questions: [ObjectServer.Question] = isAsked ? [.detail, .stats, .rules, .sources] : [.detail, .sources]
         #expect(server.asked == questions)
         let rows = ObjectText.facts(of: state.object, on: driver, state.stats, isRead: state.readsStats).first
         let mark: EvidenceMark = isAsked ? .estimated : .notChecked
@@ -1067,6 +1408,7 @@ struct ObjectTextTests {
         let repeated: [Evidence.Reason] = [
             .onlyWhenAsked, .readsWholeTable, .tookTooLong, .stopped, .runsView, .viewHoldsNoRows, .noStatistics, .notGiven,
             .stoppedByServer, .connectionLost, .cannotCompare, .serverError(code: "42501"),
+            .rowsNotChecked, .rowsCheckedInPart, .tableChanged,
         ]
         for reason in repeated { #expect(!EvidenceText.hasPanel(Evidence(count: .notCounted, reason: reason)), "\(reason)") }
         #expect(EvidenceText.hasPanel(Evidence(count: .notCounted, reason: .failed("disk I/O error"))))
@@ -1185,6 +1527,10 @@ struct ObjectTextTests {
                 "An estimate from the counters of the server, which does not say for certain since when it counts.", "Counters of the server"
             ),
             (.names, .estimate, "Concluded from names and types. Nothing was compared.", "Names and types of the columns"),
+            (
+                .definitionText, .estimate, "BerryDB found this in the text of the definition. The server did not confirm it.",
+                "The text of the definition"
+            ),
         ]
         for (source, count, summary, origin) in cases {
             let evidence = Evidence(count: count, source: source, readAt: day)
@@ -1192,6 +1538,19 @@ struct ObjectTextTests {
             #expect(lines(evidence, now: day) == ["Source: " + origin, "Read at: " + ReadTime.text(day, now: day)])
             #expect(!summary.contains("row") && EvidenceText.hasPanel(evidence))
         }
+    }
+
+    /// Only what the server answers has the mark of a measured thing.
+    @Test func definitionTextIsNotMeasured() {
+        func use(_ basis: RoutineUse.Basis) -> Evidence {
+            RoutineUse(target: .object(TableRef(database: "shop", name: "orders")), action: .writes, basis: basis).evidence(readAt: ObjectSamples.day)
+        }
+        #expect(use(.text).mark == .estimated)
+        #expect(use(.server).mark == .measured)
+        for count in [Evidence.Count.exact, .estimate, .atLeast, .sample] {
+            #expect(Evidence(count: count, source: .definitionText).mark == .estimated, "\(count)")
+        }
+        #expect(Evidence(count: .notCounted, source: .definitionText, reason: .notGiven).mark == .notChecked)
     }
 
     @Test func whatWasNotCheckedSaysWhy() {

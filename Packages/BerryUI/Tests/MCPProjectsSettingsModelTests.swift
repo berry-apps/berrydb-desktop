@@ -505,12 +505,9 @@ struct MCPProjectsSettingsModelTests {
         try store.executeForTesting("UPDATE connection_profile SET host = 'other' WHERE id = ?", arguments: [reporting.id])
         let model = makeModel(store, box)
         let draft = try #require(model.draft(for: seeded.id))
-        func scrollView(in view: NSView) -> NSScrollView? {
-            (view as? NSScrollView) ?? view.subviews.lazy.compactMap { scrollView(in: $0) }.first
-        }
         for (name, offset) in [("top", CGFloat(0)), ("middle", 260), ("low", 520)] {
             try await ViewSnapshot.write("mcp-schema-texts-\(name)", size: CGSize(width: 540, height: 500), prepare: { root in
-                let scroll = try #require(scrollView(in: root))
+                let scroll = try #require(ViewSnapshot.scrollView(in: root))
                 scroll.contentView.scroll(to: CGPoint(x: 0, y: offset))
                 scroll.reflectScrolledClipView(scroll.contentView)
             }, MCPProjectEditorSheet(model: model, draft: draft, isNew: false))
@@ -1815,6 +1812,7 @@ struct MCPProjectsSettingsModelTests {
         ledger.groupName = "Finance"
         ledger.sortOrder = 7
         ledger.historyEnabled = false
+        ledger.keepsRoutineTexts = false
         try store.save(ledger)
 
         #expect(model.save(liveReadDraft(model, ledger)))

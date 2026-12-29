@@ -28,6 +28,13 @@ public enum FindingWords {
         explanation(finding, spoken: Speech(language, timeZone: timeZone))
     }
 
+    /// - Parameter shown: what `RelationshipWords` say beside it about the
+    ///   relationship of the finding, of several the first. It is not said twice.
+    /// - Returns: an empty text when nothing is left to say.
+    package static func explanation(_ finding: Finding, in language: Language = .ofTheApp, beside shown: RelationshipCheck?) -> String {
+        explanation(finding, spoken: Speech(language), beside: shown)
+    }
+
     /// What only somebody who knows the work can answer.
     public static func question(_ check: Finding.Check, in language: Language = .ofTheApp) -> String {
         question(check, spoken: Speech(language))
@@ -78,7 +85,8 @@ public enum FindingWords {
     public static func coverage(
         _ coverage: FindingsReport.Coverage, saysWhole: Bool = true, in language: Language = .ofTheApp
     ) -> [String] {
-        let text = Speech(language), ran = coverage.ran.count, isWhole = ran == Finding.Check.Known.allCases.count
+        let text = Speech(language), ran = coverage.ran.count
+        let isWhole = ran + coverage.notAskedFor.count == Finding.Check.Known.allCases.count
         var lines = isWhole && !saysWhole ? [] : [text("\(ran) of \(coverage.possible) checks ran.")]
         if let schemas = coverage.schemas, !schemas.isEmpty { lines.append(text("Covers only these schemas: \(shown(schemas)).")) }
         if coverage.seesEverything == false {
@@ -202,6 +210,13 @@ public enum FindingWords {
             return text("The server cannot use index \(part) of \(table)")
         case .noPrimaryKey:
             return text("\(table) has no primary key")
+        case .rowsWithoutParent(let checks, _):
+            let own = checks.first?.key.pairs.map(\.column) ?? []
+            let columns = own.count == 1 ? table + "." + shown(own) : table + " (" + shown(own) + ")"
+            let targets = firstNames(checks.map { shown($0.key.target, beside: finding) })
+            return text("\(columns) has values without a match in \(targets)")
+        case .columnAlwaysEmpty:
+            return text("No value was found in \(column)")
         case .likelyRelationship(let target, let key):
             return text("\(column) seems to refer to \(shown(key, of: target, beside: finding))")
         case .keyTypeDiffers(_, let key, let keyColumn, _, _):
@@ -224,7 +239,7 @@ public enum FindingWords {
 
     // MARK: What it means
 
-    static func explanation(_ finding: Finding, spoken text: Speech) -> String {
+    static func explanation(_ finding: Finding, spoken text: Speech, beside said: RelationshipCheck? = nil) -> String {
         let table = shown(finding.table.name)
         let sentences: [String] = switch finding.detail {
         case .keyNearLimit(let type, let last, let limit, _, let isCycling):
@@ -265,11 +280,14 @@ public enum FindingWords {
                 text("An index that is still being built looks the same."),
             ]
         case .noPrimaryKey(let uniqueKey, let isEveryColumnNullable): identity(uniqueKey, isEveryColumnNullable, text)
+        case .rowsWithoutParent(let checks, _):
+            withoutParent(isTold(checks.first, by: said) ? checks.dropFirst() : checks[...], of: checks.count, text)
+        case .columnAlwaysEmpty(let rows):
+            [text("Rows with a value in this column: 0 of \(text.number(rows)).")] + countedOn(finding.evidence, text)
         case .likelyRelationship(let target, let key):
             [
                 text("The name of the column leads to \(shown(key, of: target, beside: finding)), and values of the two types can be compared."),
-                text("No foreign key is declared, and no rows were read."),
-            ]
+            ] + (isTold(finding.counted?.check, by: said) ? [] : rows(ofGuess: finding.counted, text))
         case .keyTypeDiffers(let type, let key, let keyColumn, let keyType, let isDeclared):
             [
                 text("\(table + "." + shown(finding.place.column)) has the type \(shown(type)), and \(shown(keyColumn, of: key, beside: finding)) has the type \(shown(keyType))."),
@@ -300,6 +318,39 @@ public enum FindingWords {
         case .upkeepBehind(let health): upkeep(health, text)
         }
         return (sentences + aboutDropping(finding, text)).joined(separator: " ")
+    }
+
+    /// - Parameter count: of all relationships of the finding. What declares them
+    ///   is said only where none is left out.
+    private static func withoutParent(_ checks: ArraySlice<RelationshipCheck>, of count: Int, _ text: Speech) -> [String] {
+        let counted = checks.flatMap { RelationshipWords.matches($0, text) + countedOn($0.evidence, text) }
+        return counted + (checks.count == count ? checks.first.map { [RelationshipWords.declaration($0.declaration, text)] } ?? [] : [])
+    }
+
+    private static func rows(ofGuess counted: Finding.Counted?, _ text: Speech) -> [String] {
+        guard let counted else { return [text("No foreign key is declared, and no rows were read.")] }
+        return [text("No foreign key is declared.")] + RelationshipWords.matches(counted.check, text)
+            + countedOn(counted.check.evidence, before: counted.change, text)
+    }
+
+    /// Whether `shown` leaves nothing to say about `check`, or about rows that
+    /// were not counted. An earlier count can be of the table before a change,
+    /// so the finding stands on another one and says which.
+    private static func isTold(_ check: RelationshipCheck?, by shown: RelationshipCheck?) -> Bool {
+        guard let shown, shown.withoutParent != nil else { return false }
+        func time(_ check: RelationshipCheck) -> Date { check.evidence.readAt(by: Date()) ?? .distantPast }
+        return check.map { time(shown) >= time($0) } ?? true
+    }
+
+    /// When the rows were read, since they can be others by now. Empty where
+    /// that is not known.
+    private static func countedOn(_ evidence: Evidence, before change: RelationshipCheck.Change? = nil, _ text: Speech) -> [String] {
+        guard let day = evidence.readAt(by: Date()).map({ text.day($0) }) else { return [] }
+        return switch change {
+        case nil: [text("Counted on \(day).")]
+        case .table?: [text("Counted on \(day), before the columns of the table changed.")]
+        case .target?: [text("Counted on \(day), before the columns of the table it refers to changed.")]
+        }
     }
 
     /// What `DROP INDEX` does besides, wherever the statement is offered.
@@ -420,6 +471,8 @@ public enum FindingWords {
         case .constraintUnchecked: text("Do all rows keep this rule?")
         case .indexBroken: text("Was a build stopped, or was it disabled on purpose?")
         case .noPrimaryKey: text("Which columns identify one row?")
+        case .rowsWithoutParent: text("Were the missing rows deleted on purpose?")
+        case .columnAlwaysEmpty: text("Is this column still needed?")
         case .likelyRelationship: text("Does this column refer to that table?")
         case .keyTypeDiffers: text("Can this column hold every value of the key?")
         case .referenceCycle: text("In which order are rows added and removed?")
@@ -450,6 +503,11 @@ public enum FindingWords {
             isOne ? text("1 index cannot be used by the server") : text("\(count) indexes cannot be used by the server")
         case .noPrimaryKey:
             isOne ? text("1 table has no primary key") : text("\(count) tables have no primary key")
+        case .rowsWithoutParent:
+            // One finding can be about several relationships of one column.
+            isOne ? text("1 column or key has values without a match") : text("\(count) columns or keys have values without a match")
+        case .columnAlwaysEmpty:
+            isOne ? text("No value was found in 1 column") : text("No value was found in \(count) columns")
         case .likelyRelationship:
             isOne ? text("1 column seems to refer to another table") : text("\(count) columns seem to refer to another table")
         case .keyTypeDiffers:
@@ -484,6 +542,8 @@ public enum FindingWords {
         case .constraintUnchecked: text("Foreign keys and checks that not every row was checked against")
         case .indexBroken: text("Indexes that the server cannot use")
         case .noPrimaryKey: text("Tables without a primary key")
+        case .rowsWithoutParent: text("Relationships with rows without a match")
+        case .columnAlwaysEmpty: text("Columns without any value")
         case .likelyRelationship: text("Columns that seem to refer to another table")
         case .keyTypeDiffers: text("Columns with a different type from the key that they refer to or share a name with")
         case .referenceCycle: text("Tables that refer to each other in a circle")
@@ -522,6 +582,9 @@ public enum FindingWords {
             isPartial ? text("Counted up to here, then the server reported an error") : text("The server reported an error")
         case .overLimit(let most):
             text("BerryDB found no right to the whole database for this login, so it asks for tables one by one, at most \(most) in one reading.")
+        case .rowsNotChecked: text("Nobody has checked the rows yet")
+        case .rowsCheckedInPart: text("Not every row or column was checked")
+        case .tableChanged: text("Counted before the columns of a table changed")
         case .unknown: text("The reason is not known to this version of BerryDB")
         }
     }
@@ -532,10 +595,11 @@ public enum FindingWords {
     }
 
     static func notChecked(_ gap: FindingGap, spoken text: Speech) -> String {
+        let isPart = gap.reason == .rowsCheckedInPart
         let extent = switch gap.tables {
         case nil: text("Not checked.")
-        case 1?: text("Not checked for 1 table.")
-        case let tables?: text("Not checked for \(tables) tables.")
+        case 1?: isPart ? text("Checked in part for 1 table.") : text("Not checked for 1 table.")
+        case let tables?: isPart ? text("Checked in part for \(tables) tables.") : text("Not checked for \(tables) tables.")
         }
         // A check needs more than numbers.
         return extent + " " + (gap.reason == .notGiven ? text("What this check needs was not read.") : whyNotRead(gap.reason, spoken: text))

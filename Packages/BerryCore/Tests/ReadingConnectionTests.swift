@@ -5,7 +5,6 @@ import BerryDriverSQLServer
 import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
-import Synchronization
 import Testing
 
 @testable import BerryCore
@@ -447,13 +446,6 @@ struct ReadingConnectionTests {
         ])
         await scene.pool.closeAll()
     }
-}
-
-/// The statements that drivers handed on.
-final class Heard: Sendable {
-    private let all = Mutex<[String]>([])
-    var texts: [String] { all.withLock { $0 } }
-    func add(_ text: String) { all.withLock { $0.append(text) } }
 }
 
 /// Waits until the server lists the statement of `work`, or `work` has ended:

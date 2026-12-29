@@ -27,6 +27,10 @@ byte order mark, with one value on a line and a line break at the end.
 - the type of a column and the columns of a primary key as they were when a name
   was confirmed, and the release of the server that wrote the query of a view.
 
+An entry that this version of BerryDB cannot show, such as one in a field of a
+later version, can hold anything, also values from rows. It is written only when
+the person who saves the file asks for it.
+
 BerryDB adds no host, port, account, connection name, path or ID. Comments of
 the database, queries of views, and definitions that a finding is about are not
 in the file, only a mark that tells whether they changed. It is no protection:
@@ -184,10 +188,11 @@ dismissed.
 
 A later version can add keys to an entry, facts to `seen`, and words for `kind`,
 `field`, `state` and `source`. They do not raise `format_version`. An earlier
-version keeps them and writes them again when it saves a file. A number of up to
-38 digits among them keeps its value and can get another spelling, a longer one
-is rounded. They are left out when the names of people are, since they could name
-somebody.
+version keeps them and writes them again when it saves a file, but an entry that
+it cannot show only when the person asks for it. A number of up to 38 digits
+among them keeps its value and can get another spelling, a longer one is
+rounded. Keys and facts of a later version are left out when the names of people
+are, since they could name somebody.
 
 An entry with a `kind` that a version does not know is kept as well. That version
 cannot look for its place, so it does not list the entry as one without a table.

@@ -37,6 +37,9 @@ private enum ConnectionIntegrity {
         let asksForOwner: Bool
         let sshAcceptsNewHostKeys: Bool
         let historyEnabled: Bool
+        /// Nil for the default, which is then not in the sealed text: a seal
+        /// from before this option was there stays valid.
+        let keepsRoutineTexts: Bool?
     }
 
     private struct Assistant: Encodable {
@@ -69,7 +72,8 @@ private enum ConnectionIntegrity {
             profileID: profile.id.uuidString, name: profile.name, envColor: profile.envColor,
             environmentName: profile.environmentName, writeConfirmation: profile.writeConfirmation,
             isReadOnly: profile.isReadOnly, asksForOwner: profile.asksForOwner,
-            sshAcceptsNewHostKeys: profile.sshAcceptsNewHostKeys, historyEnabled: profile.historyEnabled
+            sshAcceptsNewHostKeys: profile.sshAcceptsNewHostKeys, historyEnabled: profile.historyEnabled,
+            keepsRoutineTexts: profile.keepsRoutineTexts ? nil : false
         ))
     }
 
@@ -173,6 +177,7 @@ extension ConnectionProfile {
         strict.asksForOwner = true
         strict.sshAcceptsNewHostKeys = false
         strict.historyEnabled = false
+        strict.keepsRoutineTexts = false
         return strict
     }
 
@@ -183,6 +188,7 @@ extension ConnectionProfile {
         (copy.writeConfirmation, copy.asksForOwner) = (other.writeConfirmation, other.asksForOwner)
         (copy.isReadOnly, copy.historyEnabled) = (other.isReadOnly, other.historyEnabled)
         copy.sshAcceptsNewHostKeys = other.sshAcceptsNewHostKeys
+        copy.keepsRoutineTexts = other.keepsRoutineTexts
         return copy
     }
 

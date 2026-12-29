@@ -857,6 +857,30 @@ struct StatsHarvesterConnectionTests {
         }
     }
 
+    /// The empty tables keep their 0, and the one that MySQL cannot open has no
+    /// number that the history could show as a change.
+    @Test func mysqlHasNoNumbersForATableThatDoesNotOpen() async {
+        let version = BerryValue.text("8.4.13")
+        let connection = RecordedConnection(matching: .contains, replies: [.rows(
+            "information_schema.TABLES",
+            columns: ["table_schema", "table_name", "n_rows", "size_bytes", "engine", "largest_size", "version"],
+            rows: [
+                [.text("shop"), .text("gone"), .int(0), .int(0), .text("MyISAM"), .int(0), version],
+                [.text("shop"), .text("empty"), .int(0), .int(1_024), .text("MyISAM"), .int(1_970_324_836_974_591), version],
+                [.text("shop"), .text("orders"), .int(0), .int(16_384), .text("InnoDB"), .int(0), version],
+            ]
+        )])
+        let records = await StatsHarvester.harvest(
+            profileID: profile, connection: connection, driver: .mysql, scope: .schemas(["shop"]), now: now
+        ).rows
+        #expect(records.map(\.name) == ["gone", "empty", "orders"])
+        #expect(records.map(\.rows) == [nil, 0, 0] && records.map(\.sizeBytes) == [nil, 1_024, 16_384])
+        let read = connection.statements.first { $0.contains("information_schema.TABLES") } ?? ""
+        for column in ["ENGINE AS engine", "MAX_DATA_LENGTH AS largest_size", "VERSION() AS version"] {
+            #expect(read.contains(column), "\(column)")
+        }
+    }
+
     @Test func sqliteRecordsNothing() async {
         let connection = RecordedConnection(matching: .contains)
         let records = await StatsHarvester.harvest(

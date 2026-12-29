@@ -187,6 +187,19 @@ struct SchemaChangeGroupsTests {
         #expect(SchemaChangeText.summary(of: open) == "Changes not counted")
     }
 
+    @Test func aChangeOfRoutinesAloneIsCounted() {
+        func mark(added: Int = 0, routinesAdded: Int = 0) -> SchemaChangeRecord {
+            SchemaChangeRecord(
+                profileID: UUID(), at: at, added: added, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0,
+                routinesAdded: routinesAdded, routinesChanged: 1, routinesRemoved: 1
+            )
+        }
+        #expect(SchemaChangeText.summary(of: mark(routinesAdded: 2)) == "Changes to functions, procedures and triggers: 4")
+        #expect(SchemaChangeText.summary(of: mark(added: 1)) == "1 added · Changes to functions, procedures and triggers: 2")
+        // The first check records the tables that it finds, and no routines.
+        #expect(!mark().addsOnly && mark(added: 1).addsOnly)
+    }
+
     /// In English a missing entry reads the same as a present one, so every
     /// key is looked up in both files.
     @Test(arguments: ["en", "vi"])
@@ -202,7 +215,7 @@ struct SchemaChangeGroupsTests {
             "Type", "Nullable", "Default", "Primary key", "Columns", "Unique", "yes", "no", "none",
             "%@: was %@, now %@", "Foreign keys added: %lld", "Foreign keys removed: %lld",
             "Reading the recorded changes…", "The recorded changes could not be read", "Try Again", "No recorded changes yet",
-            "First recorded check: %lld objects", "Nothing earlier to compare against.",
+            "First recorded check: %lld objects", "Changes to functions, procedures and triggers: %lld", "Nothing earlier to compare against.",
             "The schema is recorded when the connection opens and each time it is refreshed. Every change found then is listed here.",
             "Sample", "Recorded schema changes",
             "Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again.",
@@ -210,7 +223,7 @@ struct SchemaChangeGroupsTests {
             "The details of this change are no longer kept.", "Select a change", "Pick a date to see what changed.",
             "Not in the object list of this connection.",
             "Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample.", "Show in the sidebar", "Reveal %@",
-            "All Tables and Views", "Show the changes of one table or view", "Show All Changes", "Name of a table or view",
+            "Show All Changes",
             "Show only the changes of %@", "No recorded changes of %@", "The history of this connection starts on %@.",
             "Details of old changes are not kept, so some can be missing here.",
             "%@ is not recorded",

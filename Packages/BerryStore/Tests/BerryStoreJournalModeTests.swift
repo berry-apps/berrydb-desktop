@@ -183,6 +183,63 @@ struct BerryStoreJournalModeTests {
         #expect(try helper.schemaGraphState(profileID: profile)?.objectCount == 1)
     }
 
+    /// The write comes while the rewrite has the lock and runs no statement,
+    /// so that its first interruption has no effect. The statement after that
+    /// would run for minutes.
+    @Test func aWriteEndsARewriteThatHasNotStartedYet() async throws {
+        let path = tempPath()
+        defer { removeStore(at: path) }
+        let store = try BerryStore(path: path)
+        let profile = UUID()
+        let (count, code) = try await offThePool { () -> (Int?, CInt?) in
+            let rewrite = try DatabaseQueue(path: path)
+            let locked = DispatchSemaphore(value: 0)
+            let ended = DispatchSemaphore(value: 0)
+            let code = Mutex<CInt?>(nil)
+            onItsOwnThread {
+                do {
+                    try BerryStore.givingWay(rewrite, at: path) { db in
+                        try db.inTransaction(.immediate) {
+                            locked.signal()
+                            Thread.sleep(forTimeInterval: 0.2)
+                            _ = try Int.fetchOne(db, sql: """
+                                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 5000000000)
+                                SELECT COUNT(*) FROM n
+                                """)
+                            return .commit
+                        }
+                    }
+                } catch {
+                    code.withLock { $0 = (error as? DatabaseError)?.resultCode.rawValue }
+                }
+                ended.signal()
+            }
+            locked.wait()
+            try store.updateSchemaGraphState(profileID: profile) { $0.objectCount = 1 }
+            ended.wait()
+            return (try store.schemaGraphState(profileID: profile)?.objectCount, code.withLock { $0 })
+        }
+        #expect(count == 1)
+        #expect(code == ResultCode.SQLITE_INTERRUPT.rawValue)
+    }
+
+    /// The last step of a rewrite cannot be interrupted. A write waits for its
+    /// end, however long that is, and for any other lock until the timeout.
+    @Test func theTimeOfARewriteDoesNotCountForAWaitingWrite() throws {
+        let path = tempPath()
+        defer { removeStore(at: path) }
+        let queue = try DatabaseQueue(path: path)
+        let waits = BerryStore.waitForLock(on: path, timeout: 0)
+        let during = try BerryStore.givingWay(queue, at: path) { _ in [waits(0), waits(1), waits(2)] }
+        #expect(during == [true, true, true])
+        let after = waits(3)
+        #expect(!after)
+
+        let patient = BerryStore.waitForLock(on: path, timeout: 60)
+        let first = patient(0), second = patient(1)
+        #expect(first && second)
+    }
+
     @Test func aHeldReadNeverBlocksAnAppCommit() throws {
         let path = tempPath()
         defer { removeStore(at: path) }

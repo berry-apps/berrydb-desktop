@@ -46,7 +46,9 @@ struct PlanLibrary {
     }
 
     func load(_ record: SavedPlanRecord) throws(KeptPlan.Problem) -> ComparedPlan {
-        guard let text = try? store?.keptPlan(id: record.id) else { throw .damaged }
+        let kept: String?
+        do { kept = try store?.keptPlan(id: record.id) } catch { throw .damaged }
+        guard let text = kept else { throw .missing }
         return ComparedPlan(plan: try KeptPlan(stored: text), place: .saved(record))
     }
 

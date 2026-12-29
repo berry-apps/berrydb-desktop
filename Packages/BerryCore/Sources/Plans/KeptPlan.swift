@@ -71,6 +71,8 @@ public struct KeptPlan: Codable, Sendable, Equatable {
     public enum Problem: Error, Sendable, Equatable {
         /// Cut off, changed, or not a plan at all.
         case damaged
+        /// The save is there without its plan, or is gone.
+        case missing
         /// Text that is no plan of an engine whose plans are read.
         case unknownFile
         case tooLarge

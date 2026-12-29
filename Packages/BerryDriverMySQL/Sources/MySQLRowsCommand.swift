@@ -25,6 +25,13 @@ extension MySQLConnection {
         run(MySQLRowsCommand(sql, binds: binds, onRow: onRow, onOK: onOK))
     }
 
+    /// The columns that `sql` would return. The server prepares it and is not
+    /// told to run it.
+    func describe(_ sql: String) -> EventLoopFuture<[MySQLProtocol.ColumnDefinition41]> {
+        let command = MySQLRowsCommand(sql, binds: [], isRun: false)
+        return run(command).map { command.columns }
+    }
+
     /// Sends `command` from the event loop, where the connection cannot end
     /// in between. `send` of MySQLNIO 1.10.0 looks whether it is open and then
     /// hands the command over: from another thread the end can come in
@@ -36,7 +43,8 @@ extension MySQLConnection {
     }
 }
 
-/// Runs one statement, as text or prepared, and reads its result.
+/// Runs one statement, as text or prepared, and reads its result, or only
+/// asks what columns that has.
 ///
 /// It takes the place of two commands of MySQLNIO 1.10.0. A number or length
 /// that the protocol or the packet has no room for ends the statement with an
@@ -57,6 +65,9 @@ final class MySQLRowsCommand: MySQLCommand, @unchecked Sendable {
         case answerToPrepare
         /// A definition of a parameter or a column that follows that answer.
         case prepared(left: Int)
+        /// The same of a statement that is only described. The parameters
+        /// come first.
+        case described(parameters: Int, left: Int)
         case columnCount
         case column(left: Int)
         case row
@@ -78,6 +89,8 @@ final class MySQLRowsCommand: MySQLCommand, @unchecked Sendable {
     private let sql: String
     /// Nil for a statement sent as text.
     private let binds: [MySQLData]?
+    /// False for a statement that is prepared, described and closed.
+    private let isRun: Bool
     private let onRow: (@Sendable (MySQLRow) -> Void)?
     private let onOK: (@Sendable (MySQLProtocol.OK_Packet) -> Void)?
     /// The rows when there is no `onRow`.
@@ -86,7 +99,7 @@ final class MySQLRowsCommand: MySQLCommand, @unchecked Sendable {
     private var step: Step
     /// The prepared statement the server keeps until it is closed.
     private var statementID: UInt32?
-    private var columns: [MySQLProtocol.ColumnDefinition41] = []
+    private(set) var columns: [MySQLProtocol.ColumnDefinition41] = []
     /// `fixedLength` of each column, looked up once and not for every value.
     private var fixedLengths: [Int?] = []
     /// Why a row could not be read. The rows after it are dropped, and the
@@ -95,11 +108,12 @@ final class MySQLRowsCommand: MySQLCommand, @unchecked Sendable {
     private var failure: (any Error)?
 
     init(
-        _ sql: String, binds: [MySQLData]? = nil, onRow: (@Sendable (MySQLRow) -> Void)? = nil,
+        _ sql: String, binds: [MySQLData]? = nil, isRun: Bool = true, onRow: (@Sendable (MySQLRow) -> Void)? = nil,
         onOK: (@Sendable (MySQLProtocol.OK_Packet) -> Void)? = nil
     ) {
         self.sql = sql
         self.binds = binds
+        self.isRun = isRun
         self.onRow = onRow
         self.onOK = onOK
         step = binds == nil ? .columnCount : .answerToPrepare
@@ -138,6 +152,11 @@ final class MySQLRowsCommand: MySQLCommand, @unchecked Sendable {
         case .prepared(let left):
             _ = try Self.definition(in: packet)
             step = left > 1 ? .prepared(left: left - 1) : .columnCount
+        case .described(let parameters, let left):
+            let definition = try Self.definition(in: packet)
+            if parameters == 0 { columns.append(definition) }
+            guard left > 1 else { return end(with: nil) }
+            step = .described(parameters: max(0, parameters - 1), left: left - 1)
         case .columnCount:
             // A statement without a result is answered with OK.
             guard !packet.isOK else {
@@ -180,6 +199,11 @@ final class MySQLRowsCommand: MySQLCommand, @unchecked Sendable {
         else { throw MySQLError.protocolError }
         statementID = id
         let definitions = Int(columns) + Int(parameters)
+        guard isRun else {
+            guard definitions > 0 else { return end(with: nil) }
+            step = .described(parameters: Int(parameters), left: definitions)
+            return Reply()
+        }
         step = definitions > 0 ? .prepared(left: definitions) : .columnCount
         return Reply(packets: [MySQLPacket(executing: id, binds: binds ?? [])])
     }

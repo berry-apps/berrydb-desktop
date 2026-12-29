@@ -5,7 +5,7 @@ import Foundation
 /// migration nodes arrive with the harvesters (later chunk).
 public enum NodeKind: String, Sendable, Hashable, Codable {
     case database, schema, table, column, index, constraint
-    case view, trigger, function
+    case view, trigger, function, procedure
     case query, plan, migration
  // UI-state only — built fresh per AI tool call
     // from live WorkspaceViewModel state + the bounded workspace_action log.
@@ -23,6 +23,10 @@ public enum EdgeKind: String, Sendable, Hashable, Codable {
     case derivesFrom    // view → source table
     // Workload / plan / migration (harvested later).
     case joins, reads, writes, usesIndex, migratedBy
+    case calls          // routine or view → routine
+    /// Routine → table or view, when it is not known whether it reads or
+    /// writes.
+    case uses
  /// UI-state only: pane → tab containment.
     case hasTab
 }

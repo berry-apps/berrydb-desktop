@@ -70,18 +70,34 @@ package struct SQLiteSchemaDump: Sendable {
         return TableTrigger.reading(rows.map { row in [row[0], .text(Self.event(ofTrigger: row.text(1) ?? ""))] })
     }
 
-    /// The word before the table's name
-    /// (https://www.sqlite.org/lang_createtrigger.html); empty when the
-    /// statement reads in another way.
-    static func event(ofTrigger sql: String) -> String {
-        let quoted = #""(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'"#
+    /// The word before the table's name; empty when the statement reads in
+    /// another way.
+    static func event(ofTrigger sql: String) -> String { head(ofTrigger: sql).event }
+
+    /// What stands between the names of a trigger and of its table
+    /// (https://www.sqlite.org/lang_createtrigger.html). A trigger without a
+    /// timing is a BEFORE one. The timing is nil when the event is none of
+    /// SQLite's.
+    static func head(ofTrigger sql: String) -> (timing: String?, event: String) {
+        let quoted = #""[^"]*(?:""[^"]*)*"|`[^`]*(?:``[^`]*)*`|\[[^\]]*\]|'[^']*(?:''[^']*)*'"#
         let comment = #"--[^\n]*|/\*[\s\S]*?\*/"#
-        let plain = sql.replacingOccurrences(of: quoted, with: "x", options: .regularExpression)
-            .replacingOccurrences(of: comment, with: " ", options: .regularExpression).uppercased()
+        // Both in one pass: a comment can hold a quote, and a name `--`.
+        let plain = sql.replacingOccurrences(of: "(\(quoted))|\(comment)", with: "$1 ", options: .regularExpression)
+            .replacingOccurrences(of: quoted, with: "x", options: .regularExpression).uppercased()
         let name = #"TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\S+\s*\.\s*)?[^\s.]+\s+"#
-        let start = #"^\s*CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?"# + name + #"(?:BEFORE\s+|AFTER\s+|INSTEAD\s+OF\s+)?"#
-        guard let head = plain.range(of: start, options: .regularExpression) else { return "" }
-        return String(plain[head.upperBound...].prefix { $0.isLetter })
+        let start = #"^\s*CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?"# + name
+        guard let found = plain.range(of: start, options: .regularExpression) else { return (nil, "") }
+        var words = plain[found.upperBound...].split(maxSplits: 3, whereSeparator: \.isWhitespace).map(String.init)
+        var timing = "BEFORE"
+        if let first = words.first, ["BEFORE", "AFTER"].contains(first) {
+            timing = first
+            words.removeFirst()
+        } else if words.starts(with: ["INSTEAD", "OF"]) {
+            timing = "INSTEAD OF"
+            words.removeFirst(2)
+        }
+        let event = String((words.first ?? "").prefix { $0.isLetter })
+        return (TableTrigger.Event(rawValue: event) == nil ? nil : timing, event)
     }
 
     /// `PRAGMA table_xinfo` lists a generated column with 2 or 3 in `hidden`,

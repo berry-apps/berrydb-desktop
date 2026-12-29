@@ -119,6 +119,9 @@ Backup round trip
 Client tools sign in with a password read from a file
 Collections of MongoDB copied on servers
 Collections of Qdrant copied on servers
+Columns of a view on MySQL and MariaDB
+Columns of a view on Postgres
+Columns of a view on SQL Server
 Comment plan on MySQL
 Comment plan on Postgres
 Comment plan on SQL Server

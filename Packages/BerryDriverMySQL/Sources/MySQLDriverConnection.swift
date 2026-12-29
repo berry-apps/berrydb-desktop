@@ -1957,11 +1957,28 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             let rows = try await connection.simpleQuery(sql).get()
             return rows.map { Self.berryValues(from: $0) }
         } catch {
-            // Interrupted, it may have met the KILL sent for the statement
-            // before it (`sendCancel(to:)`).
-            let isOwnStop = isLimitedByApp || Task.isCancelled || !Self.isPastTimeLimit(error)
-            throw Self.mapError(error, isOwnStop: isOwnStop)
+            throw mapped(error)
         }
+    }
+
+    /// The columns of `statement` with where they come from. It is prepared
+    /// and never run.
+    func describe(_ statement: String) async throws -> [MySQLProtocol.ColumnDefinition41] {
+        guard !isClosed else { throw DriverError.notConnected }
+        let sql = comment + statement
+        do {
+            try await MySQLLongPackets.requireAccepted(sql, on: connection)
+            StatementText.listener?(sql)
+            return try await connection.describe(sql).get()
+        } catch {
+            throw mapped(error)
+        }
+    }
+
+    /// Interrupted, a statement may have met the KILL sent for the one before
+    /// it (`sendCancel(to:)`).
+    private func mapped(_ error: any Error) -> DriverError {
+        Self.mapError(error, isOwnStop: isLimitedByApp || Task.isCancelled || !Self.isPastTimeLimit(error))
     }
 
     // MARK: - Asking for the transaction state

@@ -633,3 +633,19 @@ extension LibSQLIntrospector: TableRulesReading {
         SQLiteRules(dialect: dialect) { [connection] in try await connection.queryAll($0) }
     }
 }
+
+extension LibSQLIntrospector: RoutineReading {
+    /// No gap for attached databases and temporary triggers. They belong to
+    /// one SQLite connection, each stream has its own
+    /// (https://github.com/tursodatabase/libsql/blob/main/docs/HRANA_3_SPEC.md),
+    /// and `queryAll` opens a new stream.
+    func routines(in scope: SchemaScope) async throws -> RoutineListing { try await catalogTriggers.listing() }
+
+    func routineTexts(of routines: [RoutineID], in listing: RoutineListing) async throws -> [RoutineID: RoutineText] {
+        try await catalogTriggers.texts(of: routines)
+    }
+
+    private var catalogTriggers: SQLiteTriggers {
+        SQLiteTriggers(catalog: "sqlite_master") { [connection] in try await connection.queryAll($0) }
+    }
+}

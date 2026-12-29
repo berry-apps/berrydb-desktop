@@ -64,7 +64,7 @@ struct ConnectionSealTests {
     @Test(arguments: [
         "isReadOnly = 1", "writeConfirmation = 'never'", "writeConfirmation = NULL", "asksForOwner = 1",
         "envColor = NULL", "environmentName = 'x'", "sshAcceptsNewHostKeys = 1", "protectionSeal = NULL",
-        "name = 'Other'", "historyEnabled = 0",
+        "name = 'Other'", "historyEnabled = 0", "keepsRoutineTexts = 0",
     ])
     func aProtectionWrittenByAnythingElseCountsAsTheStrictestOne(assignment: String) throws {
         let (store, _) = try makeStore()
@@ -79,6 +79,36 @@ struct ConnectionSealTests {
         #expect(profile.protection.confirmation == .everyWrite)
         #expect(!profile.sshAcceptsNewHostKeys)
         #expect(!profile.historyEnabled)
+        #expect(!profile.keepsRoutineTexts)
+    }
+
+    /// The text that version 1.4.0 seals, written out here so that it does not
+    /// come from the code under test.
+    @Test func aSealOfTheReleasedVersionStaysValid() throws {
+        let (store, profile) = try makeStore()
+        let sealed = """
+            {"asksForOwner":false,"domain":"berrydb.connection.protection.v1","envColor":"staging","historyEnabled":true,\
+            "isReadOnly":false,"name":"Shop","profileID":"\(profile.id.uuidString)","sshAcceptsNewHostKeys":false,\
+            "writeConfirmation":"destructive"}
+            """
+        try store.executeForTesting(
+            "UPDATE connection_profile SET protectionSeal = ?", arguments: [MCPAccessIntegrity.tag(Data(sealed.utf8), key: key)]
+        )
+        let saved = try connection(store)
+        #expect(saved.isProtectionSealed)
+        #expect(saved.profile.keepsRoutineTexts)
+    }
+
+    @Test func turningTextsBackOnFromOutsideBreaksTheSeal() throws {
+        let (store, profile) = try makeStore()
+        try store.updateConnection(id: profile.id, key: key) { $0.keepsRoutineTexts = false }
+        #expect(try connection(store).isProtectionSealed)
+        #expect(try !connection(store).profile.hasProtection(of: profile))
+
+        try change(store, "keepsRoutineTexts = 1")
+        let changed = try connection(store)
+        #expect(!changed.isProtectionSealed)
+        #expect(!changed.profile.keepsRoutineTexts)
     }
 
     @Test(arguments: ["groupName = 'Team'", "sortOrder = 9"])

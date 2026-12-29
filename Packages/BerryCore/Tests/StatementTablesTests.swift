@@ -76,4 +76,27 @@ struct StatementTablesTests {
         #expect(names(read("UPDATE main.orders SET id = 1", objects, driver: .sqlite)) == ["orders"])
         #expect(read("SELECT * FROM temp.orders", objects, driver: .sqlite).unknown == ["temp.orders"])
     }
+
+    @Test func everyTableThatANameCanMeanIsGiven() {
+        func candidates(_ path: [String], _ driver: DriverID, kinds: Set<SchemaObjectKind> = [.table, .view]) -> [String] {
+            TableNames(Self.objects, kinds: kinds, driver: driver, database: nil).candidates(path).map { ($0.database ?? "") + "." + $0.name }
+        }
+        #expect(candidates(["orders"], .postgres) == ["public.orders", "sales.orders"])
+        #expect(candidates(["sales", "orders"], .postgres) == ["sales.orders"])
+        #expect(candidates(["open_orders"], .postgres) == ["public.open_orders"])
+        #expect(candidates(["open_orders"], .postgres, kinds: [.table]).isEmpty)
+        #expect(candidates(["ORDERS"], .postgres).isEmpty)
+        #expect(candidates(["ORDERS"], .mysql) == ["public.orders", "sales.orders"])
+        #expect(candidates(["Tags"], .mysql) == ["public.Tags"])
+        #expect(candidates(["TAGS"], .mysql) == ["public.Tags", "public.tags"])
+        #expect(candidates([], .mysql).isEmpty)
+    }
+
+    /// The exact spelling decides within one schema only: the other one has a
+    /// table that is meant as well.
+    @Test func theSpellingDecidesWithinASchema() {
+        let objects = [("shop", "Orders"), ("archive", "orders")].map { SchemaObject(kind: .table, name: $0.1, database: $0.0) }
+        let names = TableNames(objects, kinds: [.table], driver: .mysql, database: nil)
+        #expect(names.candidates(["orders"]).map(\.database) == ["shop", "archive"])
+    }
 }

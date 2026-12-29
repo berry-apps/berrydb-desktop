@@ -119,7 +119,8 @@ struct SQLiteTableRulesTests {
             "CREATE VIEW direct AS SELECT t.b FROM t -- not c", "CREATE VIEW over AS SELECT B FROM direct",
             #"CREATE VIEW quoted AS SELECT a, "b" AS x FROM t"#, #"CREATE VIEW qualified AS SELECT t."b" FROM t"#,
             "CREATE VIEW elsewhere AS SELECT b FROM other",
-            "CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO other VALUES (NEW.b); END",
+            // The catalog keeps the name of the table as it is written here.
+            "CREATE TRIGGER tr AFTER INSERT ON T BEGIN INSERT INTO other VALUES (NEW.b); END",
         ] { for try await _ in connection.execute(sql) {} }
         let introspector = try #require(connection.introspector as? any TableRulesReading)
         let table = TableRef(name: "t")
@@ -130,6 +131,10 @@ struct SQLiteTableRulesTests {
         ])
         #expect(found.filter { $0.outcome == .broken }.map(\.name) == ["view quoted"])
         #expect(found.allSatisfy { !$0.isCertain })
+        #expect(found.compactMap(\.routine) == [RoutineID(kind: .trigger, name: "tr", table: table)])
+        let reading = try #require(connection.introspector as? any RoutineReading)
+        let listed = try await reading.routines(in: .allUserSchemas)
+        #expect(listed.entries.map(\.id) == found.compactMap(\.routine))
         #expect(try await introspector.columnDependents(of: table, columns: ["a"], rules: nil) == nil)
         await connection.close()
     }
@@ -168,6 +173,10 @@ struct SQLiteTableRulesTests {
         .init(text: "AFTER INSERT ON l BEGIN INSERT INTO t (b) VALUES (NEW.b); END", outcome: .refused),
         .init(text: "AFTER INSERT ON t BEGIN UPDATE l SET c = b; END", outcome: .refused),
         .init(text: "AFTER INSERT ON t BEGIN DELETE FROM l WHERE b = 1; END", outcome: .refused),
+        // Each statement has a table and columns of its own.
+        .init(
+            text: "AFTER INSERT ON t BEGIN UPDATE t SET x = (SELECT 1), b = 2; INSERT INTO l (a) VALUES (3); UPDATE l SET c = 1, b = 1; END",
+            outcome: .broken),
     ]
 
     /// SQLite itself says what becomes of the trigger, so what is announced

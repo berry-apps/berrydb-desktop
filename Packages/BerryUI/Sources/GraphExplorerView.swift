@@ -21,6 +21,8 @@ struct GraphExplorerView: View {
     let simulateImpact: (String) async -> ImpactSimulator.Report?
     /// By node id; nil while the rules of the object have not been read.
     let rules: (String) async -> TableRules?
+    /// Nil on an engine without functions, procedures and triggers.
+    let routines: GraphRoutinesSource?
     /// The ids of those that the object list of the connection has.
     let revealable: ([GraphObject]) -> Set<String>
     let onReveal: (GraphObject) -> Void
@@ -47,6 +49,11 @@ struct GraphExplorerView: View {
         let rulesRevision: Int
     }
 
+    private struct RoutinesKey: Equatable {
+        let id: String?
+        let stored: WorkspaceViewModel.ObjectRoutinesKey?
+    }
+
     /// Whether the driver of the connection reads rules at all.
     private let readsRules: Bool
 
@@ -54,6 +61,8 @@ struct GraphExplorerView: View {
     @State private var isLoaded = false
     @State private var selected: String?
     @State private var detailShown: Detail?
+    /// Apart from the rest, which does not wait for them.
+    @State private var routinesShown: (id: String, routines: GraphRoutines?)?
     /// The id of the object to scroll to.
     @State private var arrived: String?
 
@@ -62,7 +71,8 @@ struct GraphExplorerView: View {
     private var shown: ToolScreens.GraphExplorer {
         let isGone = selected != nil && detailShown?.id == selected && detailShown?.overview == nil
         return ToolScreens.GraphExplorer(
-            objects: isLoaded ? listed : nil, selected: isGone ? nil : selected, overview: detailShown?.overview, impact: detailShown?.impact
+            objects: isLoaded ? listed : nil, selected: isGone ? nil : selected, overview: detailShown?.overview, impact: detailShown?.impact,
+            listsRoutines: routinesShown.map { $0.id == selected && $0.routines?.stored.value != nil } ?? false
         )
     }
 
@@ -70,7 +80,7 @@ struct GraphExplorerView: View {
         schema: StoredSchemaPanel, rulesRevision: Int = 0, selected: String? = nil, objects: @escaping () async -> [GraphObject],
         overview: @escaping (String) async -> TableGraphOverview?,
         simulateImpact: @escaping (String) async -> ImpactSimulator.Report?,
-        rules: @escaping (String) async -> TableRules? = { _ in nil }, readsRules: Bool = true,
+        rules: @escaping (String) async -> TableRules? = { _ in nil }, readsRules: Bool = true, routines: GraphRoutinesSource? = nil,
         revealable: @escaping ([GraphObject]) -> Set<String> = { Set($0.map(\.id)) },
         onReveal: @escaping (GraphObject) -> Void, onShow: @escaping (ToolScreens.GraphExplorer) -> Void = { _ in },
         target: ScreenTarget? = nil, onArrive: @escaping (Bool) -> Void = { _ in }, onClose: @escaping () -> Void
@@ -82,6 +92,7 @@ struct GraphExplorerView: View {
         self.simulateImpact = simulateImpact
         self.rules = rules
         self.readsRules = readsRules
+        self.routines = routines
         self.revealable = revealable
         self.onReveal = onReveal
         self.onShow = onShow
@@ -136,6 +147,14 @@ struct GraphExplorerView: View {
                 id: selected, overview: dependencies, impact: impact, rules: text, revealable: revealable(shown)
             )
         }
+        .task(id: RoutinesKey(id: selected, stored: routines?.key)) {
+            guard let selected, let routines else {
+                routinesShown = nil
+                return
+            }
+            let found = await routines.load(selected)
+            if !Task.isCancelled { routinesShown = (selected, found) }
+        }
         .onChange(of: shown, initial: true) { _, shown in onShow(shown) }
         .onChange(of: target, initial: true) { goToTarget() }
         .onChange(of: isLoaded) { goToTarget() }
@@ -182,6 +201,7 @@ struct GraphExplorerView: View {
                           notKnown: targetsNotKnown(overview, shown.rules))
                     group(L("Depended on by"), systemImage: "arrow.down.left", overview.dependents,
                           empty: L("No table or view refers to this one."), notKnown: viewsNotKnown(overview))
+                    routinesGroup(of: shown.id)
                     group(L("Blast radius"), systemImage: "burst",
                           overview.blastRadius.map { .init(object: $0, keys: []) },
                           empty: L("Changing it affects nothing downstream."), notKnown: viewsNotKnown(overview))
@@ -201,6 +221,13 @@ struct GraphExplorerView: View {
                 description: Text(L("Pick a table to see its dependencies."))
             )
             .scrollsWhereLow()
+        }
+    }
+
+    @ViewBuilder private func routinesGroup(of id: String) -> some View {
+        if let routines {
+            let found = routinesShown?.id == id ? routinesShown : nil
+            if found == nil || found?.routines != nil { GraphRoutinesGroup(routines: found?.routines, source: routines) }
         }
     }
 

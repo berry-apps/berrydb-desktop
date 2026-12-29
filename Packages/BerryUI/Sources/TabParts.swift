@@ -65,14 +65,18 @@ final class PassingMessage {
     }
 }
 
-/// When something was read, with the day unless that is today.
+/// When something was read.
 enum ReadTime {
+    /// With the day unless that is today.
     static func text(_ date: Date, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String {
         let isToday = calendar.isDate(date, inSameDayAs: now)
         return date.formatted(Date.FormatStyle(
             date: isToday ? .omitted : .abbreviated, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone
         ))
     }
+
+    /// With the day also when that is today, for a sentence that says "on".
+    static func withDay(_ date: Date) -> String { date.formatted(date: .abbreviated, time: .shortened) }
 }
 
 /// Shown from half a second on, so that what comes at once does not flash a
@@ -93,5 +97,29 @@ struct LateProgress: View {
             try? await Task.sleep(nanoseconds: 500_000_000)
             if !Task.isCancelled { isLate = true }
         }
+    }
+}
+
+/// In place of the content of a tab while a reading runs that a person began.
+struct StoppableProgress: View {
+    let text: String
+    /// Nil when it is not known how much is left.
+    let done: Int?
+    let total: Int
+    let stop: () -> Void
+
+    var body: some View {
+        VStack(spacing: BerryTheme.Space.md) {
+            Group {
+                if let done { ProgressView(value: Double(min(done, total)), total: Double(max(total, 1))) } else { ProgressView() }
+            }
+            .progressViewStyle(.linear)
+            .accessibilityLabel(text)
+            Text(verbatim: text).monospacedDigit().foregroundStyle(.secondary).accessibilityHidden(true)
+            Button(L("Stop"), action: stop)
+        }
+        .frame(maxWidth: 360)
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

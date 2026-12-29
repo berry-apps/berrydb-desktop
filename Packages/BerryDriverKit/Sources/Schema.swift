@@ -54,7 +54,7 @@ public struct SchemaObject: Sendable, Hashable, Identifiable {
     }
 }
 
-public struct TableRef: Sendable, Hashable {
+public struct TableRef: Codable, Sendable, Hashable {
     public let database: String?
     public let name: String
     /// Same meaning as `SchemaObject.catalog`. No statement text holds it:

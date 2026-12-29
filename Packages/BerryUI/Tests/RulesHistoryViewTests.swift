@@ -139,6 +139,9 @@ struct RulesHistoryViewTests {
         let long = (0..<TextComparison.maximumWords).map { "column\($0)," }
         let lines = TextComparison(long.joined(separator: "\n"), (long + ["last"]).joined(separator: "\n"))
         #expect(lines.after.filter(\.isDifferent).map(\.text) == ["last\n"])
+        // The line ends of Windows end a line as well.
+        let windows = TextComparison(long.joined(separator: "\r\n"), (long + ["last"]).joined(separator: "\r\n"))
+        #expect(windows.after.filter(\.isDifferent).map(\.text) == ["last\n"])
     }
 }
 

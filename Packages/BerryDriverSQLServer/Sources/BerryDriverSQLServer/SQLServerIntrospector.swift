@@ -114,6 +114,14 @@ public struct SQLServerIntrospector: ValueTypeReading, CheckConditionReading, Ta
         ))
     }
 
+    /// The right without which the catalog leaves out objects and texts.
+    static let viewDefinition = "VIEW DEFINITION"
+
+    /// Whether the login has it on the whole database.
+    func mayViewDefinitions() async throws -> Bool {
+        try await queryAll("SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', '\(Self.viewDefinition)')").first?.integer(0) == 1
+    }
+
     /// The catalog leaves out what a login has no permission on
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration).
     ///
@@ -125,9 +133,8 @@ public struct SQLServerIntrospector: ValueTypeReading, CheckConditionReading, Ta
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/row-level-security).
     public func rowLimits(of table: TableRef, followedBy others: [TableRef]) async throws -> RowLimits {
         var limits = RowLimits()
-        let sight = try await queryAll("SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION')")
-        guard sight.first?.integer(0) == 1 else {
-            limits.missingPermission = "VIEW DEFINITION"
+        guard try await mayViewDefinitions() else {
+            limits.missingPermission = Self.viewDefinition
             return limits
         }
         guard try await queryAll("SELECT OBJECT_ID('sys.masked_columns')").first?.first?.isNull == false else { return limits }
@@ -513,6 +520,27 @@ public struct SQLServerIntrospector: ValueTypeReading, CheckConditionReading, Ta
         }
     }
 
+    /// What a name in a definition stands for, of a row `d` with the columns
+    /// `referenced_*` of `sys.sql_expression_dependencies`. A synonym `y`
+    /// stands for the object it names, whose parts are in `n`. `o` is the
+    /// object of this database. An object of another one has no row in `o`,
+    /// and its database is in `n`. Indented to go into a subquery.
+    static let namedObject = """
+        LEFT JOIN sys.synonyms y ON y.object_id = d.referenced_id
+            CROSS APPLY (
+                SELECT NULLIF(CASE WHEN y.object_id IS NULL THEN d.referenced_database_name
+                                   ELSE PARSENAME(y.base_object_name, 3) END, DB_NAME()) AS database_name,
+                       CASE WHEN y.object_id IS NULL THEN d.referenced_schema_name
+                            ELSE PARSENAME(y.base_object_name, 2) END AS schema_name,
+                       CASE WHEN y.object_id IS NULL THEN d.referenced_entity_name
+                            ELSE PARSENAME(y.base_object_name, 1) END AS entity_name
+            ) n
+            LEFT JOIN sys.objects o ON n.database_name IS NULL AND o.object_id = ISNULL(
+                CASE WHEN y.object_id IS NULL THEN d.referenced_id END,
+                OBJECT_ID(ISNULL(QUOTENAME(n.schema_name) + '.', '') + QUOTENAME(n.entity_name))
+            )
+        """
+
     /// SQL Server records the names a view uses. Only an account with
     /// `VIEW DEFINITION` on the database sees them all, so any other gets no
     /// view at all
@@ -533,19 +561,7 @@ public struct SQLServerIntrospector: ValueTypeReading, CheckConditionReading, Ta
                             ELSE ISNULL(n.database_name + '.', '') + ISNULL(n.schema_name, 'dbo') END AS source_schema,
                        ISNULL(o.name, n.entity_name) AS source_name, o.type
                 FROM sys.sql_expression_dependencies d
-                LEFT JOIN sys.synonyms y ON y.object_id = d.referenced_id
-                CROSS APPLY (
-                    SELECT NULLIF(CASE WHEN y.object_id IS NULL THEN d.referenced_database_name
-                                       ELSE PARSENAME(y.base_object_name, 3) END, DB_NAME()) AS database_name,
-                           CASE WHEN y.object_id IS NULL THEN d.referenced_schema_name
-                                ELSE PARSENAME(y.base_object_name, 2) END AS schema_name,
-                           CASE WHEN y.object_id IS NULL THEN d.referenced_entity_name
-                                ELSE PARSENAME(y.base_object_name, 1) END AS entity_name
-                ) n
-                LEFT JOIN sys.objects o ON n.database_name IS NULL AND o.object_id = ISNULL(
-                    CASE WHEN y.object_id IS NULL THEN d.referenced_id END,
-                    OBJECT_ID(ISNULL(QUOTENAME(n.schema_name) + '.', '') + QUOTENAME(n.entity_name))
-                )
+                \(Self.namedObject)
                 WHERE d.referencing_class = 1 AND d.referenced_class = 1
             ) s ON s.referencing_id = v.object_id AND (s.type IS NULL OR s.type IN ('U', 'V'))
             WHERE HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') = 1

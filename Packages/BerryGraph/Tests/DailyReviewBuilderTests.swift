@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import BerryStore
 import Foundation
@@ -99,6 +100,27 @@ struct DailyReviewBuilderTests {
         #expect(DailyReviewBuilder.decode(DailyReviewBuilder.encode(summary)) == summary)
         let whole = DailyReviewBuilder.summarize(FindingsReport(items: [], ran: checks, schemaReadAt: Annotated.now))
         #expect(whole.checksNotRun == [] && whole.checksRunInPart == [])
+    }
+
+    /// Nobody asked for the values of a column, so that is no check that is
+    /// missing.
+    @Test func columnsThatNobodyCountedAreNotNamed() throws {
+        let orders = Compared.table("orders", [Compared.column("id", key: true), Compared.column("note", "text", nullable: true)])
+        func summary(_ numbers: [TableRef: [Measurements.Kept]]) throws -> DailyReviewSummary {
+            DailyReviewBuilder.summarize(try FindingsReport.once(
+                Compared.snapshot(.sqlite, [orders]), StatsReading(), answers: [], measurements: numbers, dialect: nil
+            ))
+        }
+        let before = try summary([:])
+        #expect(before.warningCount == 0 && before.checksNotRun == [] && before.checksRunInPart == [])
+
+        let evidence = Evidence(count: .exact, source: .query, readAt: Annotated.now, rowsRead: 12)
+        let number = ReadingResult.Number(measure: .filled("note"), value: 0, evidence: evidence)
+        let after = try summary([
+            TableRef(database: "public", name: "orders"): [Measurements.Kept(number: number, tableMark: Measurements.mark(of: orders))],
+        ])
+        #expect(after.warningCount == 1 && after.checksNotRun == [] && after.checksRunInPart == [])
+        #expect(after.topInsightTitles == ["No value was found in orders.note"])
     }
 
     /// Its counts were of other things.

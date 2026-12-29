@@ -117,6 +117,9 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     public var createdAt: Date
  /// Whether executed statements are logged to query history.
     public var historyEnabled: Bool
+    /// Whether the texts of functions, procedures and triggers are kept, with
+    /// their passwords masked. The store deletes them when it is turned off.
+    public var keepsRoutineTexts: Bool
 
     public init(
         id: UUID = UUID(),
@@ -153,7 +156,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         sshAgentKey: String? = nil,
         sshAsksForSecrets: Bool = false,
         createdAt: Date = Date(),
-        historyEnabled: Bool = true
+        historyEnabled: Bool = true,
+        keepsRoutineTexts: Bool = true
     ) {
         self.id = id
         self.driverID = driverID
@@ -190,6 +194,7 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         self.sshAsksForSecrets = sshAsksForSecrets
         self.createdAt = createdAt
         self.historyEnabled = historyEnabled
+        self.keepsRoutineTexts = keepsRoutineTexts
     }
 
     public var driver: DriverID? { DriverID(rawValue: driverID) }

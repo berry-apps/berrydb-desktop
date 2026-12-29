@@ -9,14 +9,36 @@ struct AnnotationQuestions {
     /// The name to confirm with, given one to begin with and whether another
     /// one is changed. Empty for none, nil to leave it as it is.
     var author: @MainActor (String, Bool) -> String? = AnnotationAlerts.askAuthor
-    /// Whether the names of these people go into the file. Nil to stop.
-    var withAuthors: @MainActor ([String]) -> Bool? = AnnotationAlerts.askWithAuthors
+    /// What goes into the file with the texts. Nil to stop.
+    var export: @MainActor (AnnotationExport) -> AnnotationExport.Answer? = AnnotationAlerts.askExport
     var choosePlace: @MainActor (String) async -> URL? = SchemaFilePanel.choosePlace
     var chooseFile: @MainActor () async -> URL? = { await SchemaFilePanel.chooseFile(L("Choose a file of names that BerryDB saved.")) }
-    /// What is to be known about a file that was saved.
-    var tell: @MainActor (String) -> Void = AnnotationAlerts.tell
+    /// What came of an export, and what is to be known about it.
+    var tell: @MainActor (String, String) -> Void = AnnotationAlerts.tell
     /// Where the name of the person is kept.
     var defaults = UserDefaults.standard
+}
+
+/// What a person decides about before texts go into a file.
+struct AnnotationExport: Equatable {
+    /// Who confirmed the texts.
+    var people: [String] = []
+    /// How many entries have a screen and hold values from rows.
+    var withRowValues = 0
+    /// How many entries this version cannot show, see
+    /// `SchemaAnnotation.isShown(by:)`.
+    var notShown = 0
+    /// Whether the connection is deleted next, with all that is not in the
+    /// file.
+    var isBeforeDeletion = false
+    /// Where one question follows another, each about another database.
+    var database: String?
+
+    struct Answer {
+        var withAuthors = false
+        var withRowValues = false
+        var withNotShown = false
+    }
 }
 
 /// What another database of the connection has for the tables of this one.
@@ -387,10 +409,14 @@ extension WorkspaceViewModel {
                 quickActionError = L("The names cannot be exported: this version does not know the kind of server.")
                 return false
             }
-            for (catalog, _) in try await offMainActor({ try store.annotatedCatalogs(profileID: profile.id) }) {
+            let catalogs = try await offMainActor { try store.annotatedCatalogs(profileID: profile.id) }
+            for (catalog, _) in catalogs {
                 let names = SchemaAnnotations(store: store, profileID: profile.id, catalog: catalog, engine: engine)
                 let all = try await offMainActor { try names.all() }
-                guard try await saveAnnotations(all, engine, of: profile, catalog: catalog) else { return false }
+                let isSaved = try await saveAnnotations(
+                    all, engine, of: profile, catalog: catalog, isBeforeDeletion: true, isOneOfSeveral: catalogs.count > 1
+                )
+                guard isSaved else { return false }
             }
             return true
         } catch {
@@ -399,30 +425,51 @@ extension WorkspaceViewModel {
         }
     }
 
-    /// False when the person stopped it.
+    /// False when the person stopped it. Without a text to write there is no
+    /// file, and the person is told why.
     private func saveAnnotations(
-        _ annotations: [SchemaAnnotation], _ engine: SchemaSnapshot.Engine, of profile: ConnectionProfile, catalog: String?
+        _ annotations: [SchemaAnnotation], _ engine: SchemaSnapshot.Engine, of profile: ConnectionProfile, catalog: String?,
+        isBeforeDeletion: Bool = false, isOneOfSeveral: Bool = false
     ) async throws -> Bool {
-        let people = Set(annotations.compactMap(\.author)).sorted()
-        var withAuthors = false
-        if !people.isEmpty {
-            guard let answer = annotationQuestions.withAuthors(people) else { return false }
-            withAuthors = answer
+        let screens = annotationScreens
+        let shown = annotations.filter { $0.isShown(by: screens) }
+        let export = AnnotationExport(
+            people: Set(annotations.compactMap(\.author)).sorted(),
+            withRowValues: shown.count(where: { screens.fieldsWithRowValues.contains($0.field) }),
+            notShown: annotations.count - shown.count, isBeforeDeletion: isBeforeDeletion, database: isOneOfSeveral ? catalog : nil
+        )
+        var answer = AnnotationExport.Answer()
+        if !export.people.isEmpty || export.withRowValues > 0 || export.notShown > 0 {
+            guard let given = annotationQuestions.export(export) else { return false }
+            answer = given
+        }
+        let (withRowValues, withNotShown) = (answer.withRowValues, answer.withNotShown)
+        let shared = annotations.filter { entry in
+            guard entry.isShown(by: screens) else { return withNotShown }
+            return withRowValues || !screens.fieldsWithRowValues.contains(entry.field)
+        }
+        let leftOut = [
+            export.withRowValues > 0 && !withRowValues ? AnnotationScreenText.withRowValues(export.withRowValues) : nil,
+            export.notShown > 0 && !withNotShown ? AnnotationScreenText.notShown(export.notShown) : nil,
+        ].compactMap { $0 }
+        let database = [export.database.map { AnnotationScreenText.database($0) }].compactMap { $0 }
+        if shared.isEmpty, !leftOut.isEmpty {
+            annotationQuestions.tell(L("Nothing was exported"), (database + leftOut).joined(separator: "\n\n"))
+            return true
         }
         let name = SchemaFileSaver.fileName(of: profile, database: catalog, schema: nil, fileExtension: AnnotationFile.fileExtension)
         guard let place = await annotationQuestions.choosePlace(name) else { return false }
-        let goesAlong = withAuthors
+        let withAuthors = answer.withAuthors
         let file = try await offMainActor {
-            let file = try AnnotationFile.data(of: annotations, engine: engine, database: catalog, withAuthors: goesAlong)
+            let file = try AnnotationFile.data(of: shared, engine: engine, database: catalog, withAuthors: withAuthors)
             try file.data.write(to: place, options: .atomic)
             return (masked: file.masked, leftOut: file.leftOut)
         }
-        let remarks = [
-            file.masked > 0
-                ? L("Texts in which a password was replaced in the file: \(file.masked). They stay as they are in BerryDB.") : nil,
-            file.leftOut.count > 0 ? AnnotationScreenText.notInFile(file.leftOut) : nil,
-        ].compactMap { $0 }
-        if !remarks.isEmpty { annotationQuestions.tell(remarks.joined(separator: "\n\n")) }
+        let masked = file.masked > 0
+            ? [L("Texts in which a password was replaced in the file: \(file.masked). They stay as they are in BerryDB.")] : []
+        let notInFile = file.leftOut.count > 0 ? [AnnotationScreenText.notInFile(file.leftOut)] : []
+        let remarks = masked + leftOut + notInFile
+        if !remarks.isEmpty { annotationQuestions.tell(L("The names were exported"), (database + remarks).joined(separator: "\n\n")) }
         return true
     }
 
@@ -509,6 +556,7 @@ extension WorkspaceViewModel {
         work.find = { [weak self] in
             guard let self, let open = await self.openAnnotations(target) else { throw AnnotationScreenText.NotKept.connection }
             guard let known = await self.knownSchema(of: target, engine: open.engine, collation: open.collation) else { return nil }
+            let screens = self.annotationScreens
             return try await offMainActor {
                 let lost = try open.names.unattached(in: known.snapshot)
                 let own = zip(lost, try open.names.texts(at: lost.map { $0.place })).map { found, texts in
@@ -516,11 +564,11 @@ extension WorkspaceViewModel {
                         place: found.place, texts: texts, target: found.candidate, because: found.reason.map(AnnotationScreenText.proposal)
                     )
                 }
-                let all = try open.names.all(), ofLaterKinds = all.count(where: { !$0.place.isOfKnownKind })
+                let all = try open.names.all(), ofLaterKinds = all.count(where: { !$0.place.isOfKnownKind && !$0.isShown(by: screens) })
                 let basis = known.basis.looking(for: all, in: known.snapshot)
                 guard listsOthers else { return AnnotationPlacing.Found(rows: own, basis: basis, ofLaterKinds: ofLaterKinds) }
                 let here = Set(known.snapshot.objects.map(\.key))
-                let databases = try open.names.ofOtherDatabases()
+                let databases = try open.names.ofOtherDatabases(shownBy: screens)
                 let others = databases.flatMap { other in
                     Dictionary(grouping: other.annotations, by: \.place.owner).map { object, texts -> AnnotationPlacing.Row in
                         let place = SchemaAnnotation.Place(object: object)

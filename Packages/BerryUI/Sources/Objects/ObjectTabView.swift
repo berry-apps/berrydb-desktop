@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDriverKit
+import BerryGraph
 import SwiftUI
 
 /// The tab of an object with what the workspace does for it.
@@ -9,7 +10,8 @@ struct WorkspaceObjectTab: View {
 
     var body: some View {
         ObjectTabView(
-            state: state, isConnectionLost: viewModel.isConnectionLost, openFindings: viewModel.openFindings(about: state.object)
+            state: state, isConnectionLost: viewModel.isConnectionLost, openFindings: viewModel.openFindings(about: state.object),
+            hasHistory: viewModel.canHaveHistory(state.object), routineReading: viewModel.routineReadingNotice
         ) { action in
             viewModel.open(from: WorkspaceTab.object(state).id) { viewModel.perform(action, on: state) }
         }
@@ -17,6 +19,7 @@ struct WorkspaceObjectTab: View {
             // while another tab was shown here.
             .task(id: state.readingKey) { state.readIfNeeded() }
             .task(id: state.names?.work.revision()) { await state.names?.load() }
+            .task(id: viewModel.objectRoutinesKey(of: state.object)) { await state.readStored() }
             .task(id: viewModel.findingsKey.checked) { await viewModel.countFindings(about: state.object) }
     }
 }
@@ -29,6 +32,9 @@ struct ObjectTabView: View {
     /// How many findings about the object are open. Nil where there is nothing
     /// to say.
     var openFindings: Int?
+    /// Whether the schema history can have the object.
+    var hasHistory = false
+    var routineReading = RoutineReadingNotice()
     let onAction: (ObjectAction) -> Void
 
     @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = true
@@ -59,7 +65,7 @@ struct ObjectTabView: View {
         HStack(spacing: BerryTheme.Space.xs) {
             ReloadButton { state.read() }
                 .disabled(isConnectionLost)
-            if state.hasOverview { sectionPicker }
+            sectionPicker
             switch state.section {
             case .overview: overviewButtons
             case .definition: definitionButtons
@@ -92,7 +98,7 @@ struct ObjectTabView: View {
     @ViewBuilder
     private var overviewButtons: some View {
         Group {
-            button(L("Open Data"), "tablecells", help: L("Show the rows")) { onAction(.openData(nil)) }
+            if state.hasRows { button(L("Open Data"), "tablecells", help: L("Show the rows")) { onAction(.openData(nil)) } }
             if state.hasForeignKeys {
                 button(L("Diagram"), DiagramText.systemImage, help: L("Show the tables that foreign keys connect to this one")) {
                     onAction(.openDiagram(nil))
@@ -106,6 +112,13 @@ struct ObjectTabView: View {
             }
         }
         .disabled(state.isGone || isConnectionLost)
+        // It is read from the store, and one that is gone has its last text
+        // there.
+        if !state.hasRows, hasHistory {
+            button(L("Time Machine"), WorkspaceToolKind.timeline.systemImage, help: L("Show Changes in Time Machine")) {
+                onAction(.showHistory(nil))
+            }
+        }
     }
 
     @ViewBuilder
@@ -164,10 +177,14 @@ struct ObjectTabView: View {
     @ViewBuilder
     private var content: some View {
         switch state.section {
+        case .overview where !state.hasRows:
+            RoutineOverview(
+                state: state, isUsable: !state.isGone && !isConnectionLost, hasHistory: hasHistory, reading: routineReading, onAction: onAction
+            ) { missing }
         case .overview:
             ObjectOverviewView(
                 state: state, detail: state.detail.value, isUsable: !state.isGone && !isConnectionLost,
-                openFindings: openFindings, onAction: onAction
+                openFindings: openFindings, routineReading: routineReading, onAction: onAction
             ) { missing }
         case .definition:
             if let text = state.definition.value {
@@ -212,15 +229,14 @@ struct ObjectTabView: View {
                 readNow
             }
         default:
-            LateProgress(text: state.section == .overview ? L("Reading the columns…") : L("Reading the definition…"))
+            LateProgress(text: ObjectText.reading(state.section, hasRows: state.hasRows))
         }
     }
 
     /// The button stands right below the message, which scrolls only when it
     /// is longer than the pane.
     private func failed(_ failure: QueryFailure) -> some View {
-        let title = state.section == .overview ? L("The columns could not be read") : L("The definition could not be read")
-        let error = QueryErrorView(failure: failure, title: title)
+        let error = QueryErrorView(failure: failure, title: ObjectText.notRead(state.section, hasRows: state.hasRows))
         return VStack(alignment: .leading, spacing: 0) {
             ViewThatFits(in: .vertical) {
                 error.fixedSize(horizontal: false, vertical: true)

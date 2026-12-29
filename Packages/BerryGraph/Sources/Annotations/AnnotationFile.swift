@@ -75,6 +75,9 @@ public enum AnnotationFile {
 
     // MARK: Writing
 
+    /// - Parameter annotations: all of them are written. Ask a person before
+    ///   those go along that `SchemaAnnotation.isShown(by:)` is false for, or
+    ///   whose field holds values from rows.
     /// - Parameter database: as the server calls it, never a path or the name
     ///   of the connection.
     /// - Parameter withAuthors: whether the names of people go along. Without

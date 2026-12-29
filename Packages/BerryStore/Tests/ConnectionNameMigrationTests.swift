@@ -118,13 +118,33 @@ struct ConnectionNameMigrationTests {
     /// The key that seals is not at hand, so the connection is as strict as
     /// any whose name something else changed.
     @Test func aSealedNameThatChangesHasToBeConfirmed() throws {
-        let queue = try queueBeforeMigration()
-        let ids = try [insert(Self.url, into: queue), insert("Shop", into: queue)]
-        let key = SymmetricKey(size: .bits256)
-        let store = BerryStore(dbQueue: queue)
-        try store.sealAllConnections(key: key) { _ in false }
+        let queue = try queueBeforeMigration(), key = SymmetricKey(size: .bits256)
+        let profiles = [Self.url, "Shop"].map { ConnectionProfile(driverID: "postgres", name: $0) }
+        // The record names columns that the old store does not have, so the
+        // seals are made in one of today. They cover the same there: an option
+        // that came later is left out while it has its default.
+        let today = try queueBeforeMigration()
+        try BerryStore.migrator.migrate(today)
+        try today.write { db in for profile in profiles { try profile.insertKnownColumns(db) } }
+        try BerryStore(dbQueue: today).sealAllConnections(key: key) { _ in false }
+        for profile in profiles {
+            let row = try today.read { db in
+                try Row.fetchOne(db, sql: "SELECT addressSeal, protectionSeal FROM connection_profile WHERE id = ?", arguments: [profile.id])
+            }
+            let seals = try #require(row)
+            let (address, protection): (Data?, Data?) = (seals["addressSeal"], seals["protectionSeal"])
+            #expect(address != nil && protection != nil)
+            try queue.write { db in
+                try profile.insertKnownColumns(db)
+                try db.execute(
+                    sql: "UPDATE connection_profile SET addressSeal = ?, protectionSeal = ? WHERE id = ?",
+                    arguments: [address, protection, profile.id]
+                )
+            }
+        }
         try BerryStore.migrator.migrate(queue)
-        let saved = try ids.map { id in try #require(try store.sealedConnection(id: id, key: key)) }
+        let store = BerryStore(dbQueue: queue)
+        let saved = try profiles.map { profile in try #require(try store.sealedConnection(id: profile.id, key: key)) }
         #expect(saved.map(\.isAddressSealed) == [true, true])
         #expect(saved.map(\.isProtectionSealed) == [false, true])
     }
@@ -149,6 +169,7 @@ struct ConnectionNameMigrationTests {
         }
         #expect(holdsPassword())
         let store = try BerryStore(path: path)
+        store.eraseDeletedContent()
         #expect(try store.allProfiles().map(\.name) == ["ann@db.example"])
         #expect(!holdsPassword())
         #expect(try store.read { try String.fetchAll($0, sql: "SELECT task FROM store_maintenance") } == [])

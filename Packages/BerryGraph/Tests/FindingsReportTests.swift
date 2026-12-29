@@ -32,7 +32,7 @@ struct FindingsReportTests {
     ) throws -> FindingsReport {
         try FindingsReport.once(
             Compared.snapshot(.postgres, objects), StatsReading(rows: rows, gaps: gaps), answers: answers, dismissals: dismissals,
-            dialect: nil
+            measurements: [:], dialect: nil
         )
     }
 
@@ -208,7 +208,7 @@ struct FindingsReportTests {
         ])
         // The first left out every table, and the third did not run at all.
         #expect(Set(Self.numberChecks).intersection(report.ran) == [.oldTransactionIDs, .upkeepBehind])
-        #expect(report.pending.isEmpty && report.ran.count == 11)
+        #expect(report.pending.isEmpty && report.ran.count == 13)
     }
 
     /// It has two sequences that were not read, each for a reason of its own.
@@ -270,13 +270,15 @@ struct FindingsReportTests {
             (rows: [], gaps: nil), (rows: [try Self.row("orders")], gaps: nil), (rows: [try Self.row("orders", health: nil)], gaps: stale),
         ]
         for reading in readings {
-            let report = try CheckedSchema(snapshot, rows: reading.rows, gaps: reading.gaps, dialect: nil).report(answers: [])
+            let report = try CheckedSchema(snapshot, rows: reading.rows, gaps: reading.gaps, measurements: [:], dialect: nil)
+                .report(answers: [])
             #expect(report.gaps == Self.numberChecks.map { FindingGap(check: $0, reason: .notGiven) })
-            #expect(Set(report.ran).isDisjoint(with: Self.numberChecks) && report.ran.count == 9)
+            #expect(Set(report.ran).isDisjoint(with: Self.numberChecks) && report.ran.count == 11)
             // The sizes were known before.
             #expect((report.sizes == nil) == reading.rows.isEmpty)
         }
-        let file = try CheckedSchema(Compared.snapshot(.sqlite, [orders]), rows: [], gaps: nil, dialect: nil).report(answers: [])
+        let file = try CheckedSchema(Compared.snapshot(.sqlite, [orders]), rows: [], gaps: nil, measurements: [:], dialect: nil)
+            .report(answers: [])
         #expect(Self.numberChecks.allSatisfy { file.gaps.contains(FindingGap(check: $0, reason: .engineHasNone)) })
         #expect(!file.gaps.contains { $0.reason == .notGiven })
     }
@@ -377,8 +379,9 @@ struct FindingsReportTests {
             #expect(report.items.isEmpty && report.decided == 1 && report.relationships?.unsettled.isEmpty == true)
             let standing = report.relationships?.standing ?? []
             #expect(standing.map(\.entry) == [entry] && standing.map(\.isConfirmed) == [isConfirmed])
-            // The check ran all the same.
-            #expect(report.ran == open.ran)
+            // The check ran all the same. Nobody counted the rows of what is
+            // confirmed.
+            #expect(report.ran == open.ran.filter { !isConfirmed || $0 != .rowsWithoutParent })
         }
     }
 
@@ -424,7 +427,10 @@ struct FindingsReportTests {
         try store.recordRecommendationFeedback(RecommendationFeedbackRecord(
             profileID: profile, insightID: "schema.missing_pk.logs", action: .dismissed, ts: Self.readAt
         ))
-        let stored = try FindingsReport.stored(store, profileID: profile, driver: .postgres, place: nil, answers: [], dialect: nil)
+        let stored = try FindingsReport.stored(
+            store, profileID: profile, driver: .postgres, place: nil, answers: [],
+            measurements: Measurements(store: store, profileID: profile, catalog: nil, placeFingerprint: "here"), dialect: nil
+        )
         let fresh = try Self.once(objects)
         #expect(stored.items.map(\.finding.id) == fresh.items.map(\.finding.id) && stored.ran == fresh.ran && stored.gaps == fresh.gaps)
         #expect(stored.items.map(\.finding.mark) == fresh.items.map(\.finding.mark))

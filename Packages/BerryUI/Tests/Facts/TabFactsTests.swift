@@ -788,6 +788,23 @@ struct TabFactsTests {
         #expect(text(TabFacts(shown, everything)).contains(example))
     }
 
+    /// What was worked out is not told as if the server had said it.
+    @Test(arguments: [
+        (Evidence(count: .exact, source: .catalog), "exact, from the catalog of the server"),
+        (
+            Evidence(count: .estimate, source: .definitionText),
+            "estimated, from the text of a definition, which the app read and not the server"
+        ),
+        (Evidence(count: .estimate, source: .unknown), "estimated, from a source that this version of the app does not know"),
+        (Evidence(count: .sample, source: .query, sampleKind: .pages), "worked out from a sample, from a query that read some of the rows"),
+    ])
+    func aFindingSaysHowItIsKnown(evidence: Evidence, words: String) {
+        let place = SchemaAnnotation.Place(object: FoundThings.table("orders"))
+        let finding = Finding(place: place, detail: .noPrimaryKey(uniqueKey: nil, isEveryColumnNullable: false), evidence: evidence)
+        let said = text(TabFacts(ToolScreens.Insights(findings: [finding], isLoading: false), masked))
+        #expect(said.contains("evidence: \(words)\n"), "\(said)")
+    }
+
     /// Requests hold the values of items and documents, which is not what is
     /// said of the history.
     @Test func theHistoryGivesNoRequest() {
@@ -822,6 +839,9 @@ struct TabFactsTests {
         #expect(facts.entries.first?.text().contains("referred to or read by 1: app.orders") == true)
         #expect(facts.entries.first?.text().contains("Views of which it is not known what they read: 1.") == true)
         #expect(facts.summary.contains("Selected: the table app.users."))
+        #expect(!text(facts).contains("procedures"))
+        shown.listsRoutines = true
+        #expect(text(TabFacts(shown, masked)).contains("Which functions, procedures and triggers use it is on the screen too"))
         #expect(text(facts).contains("Run 3 times: SELECT * FROM users WHERE NAME_1 = "))
         #expect(!text(facts).contains("example.com"))
         shown.impact = ImpactSimulator.Report(
@@ -848,16 +868,45 @@ struct TabFactsTests {
             diff: SchemaDefinition.diff(from: before, to: after), relation: nil
         )])
         detail.isLoading = false
-        let marks = ([2, 1] as [Int64]).map { id in
-            SchemaChangeRecord(id: id, profileID: UUID(), at: at, added: 0, changed: 1, removed: 0, relationsAdded: 0, relationsRemoved: 0)
+        var marks = ([2, 1] as [Int64]).map { id in
+            SchemaChangeRecord(
+                id: id, profileID: UUID(), at: at, added: 0, changed: 1, removed: 0, relationsAdded: 0, relationsRemoved: 0, isAfterMove: id == 1
+            )
         }
+        marks.append(SchemaChangeRecord(
+            id: 3, profileID: UUID(), at: at, added: 0, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0, routinesAdded: 2
+        ))
         let shown = ToolScreens.SchemaHistory(marks: .loaded(marks), shown: marks, detail: detail)
         let said = text(TabFacts(shown, masked))
         #expect(said.contains("app.users, changed"))
         #expect(said.contains("changed column email: type from varchar(64) to text; default from none to "))
         #expect(said.contains("Another change, of "))
+        #expect(said.contains(": 2 functions, procedures or triggers added, changed or no longer listed"))
+        #expect(!said.contains("nothing counted"))
+        #expect(said.components(separatedBy: "1 changed; before it the connection led to another database").count == 2, "\(said)")
         #expect(!said.contains("example.com"), "\(said)")
         #expect(text(TabFacts(shown, everything)).contains("'ann@example.com'"))
+
+        // What happened to routines in the first record came after it.
+        var first = SchemaHistoryModel.Detail(markID: 3, object: nil)
+        first.isFirstRecord = true
+        first.isLoading = false
+        let began = text(TabFacts(ToolScreens.SchemaHistory(marks: .loaded(marks), shown: marks, detail: first), masked))
+        #expect(began.contains("its tables and views were there when the app looked for the first time"), "\(began)")
+
+        // Functions, procedures and triggers are counted and never named, not
+        // even with everything given.
+        let routine = RoutineID(kind: .procedure, name: "zq918273", database: "app")
+        func version(_ id: Int64, _ setting: String) -> RoutineVersion {
+            let facts = RoutineFacts(settings: [setting], events: [])
+            return RoutineVersion(id: id, entry: RoutineEntry(id: routine, facts: facts, isRebuilt: false), firstSeen: at)
+        }
+        var ofRoutine = SchemaHistoryModel.Detail(markID: 3, object: nil, routine: routine)
+        ofRoutine.routines = [RoutineChangeRow(RoutineChange(kind: .changed, before: version(1, "zq1"), after: version(2, "zq2")))]
+        ofRoutine.isLoading = false
+        let one = ToolScreens.SchemaHistory(marks: .loaded(marks), shown: [marks[2]], isOfOneRoutine: true, detail: ofRoutine)
+        let told = text(TabFacts(one, everything))
+        #expect(told.contains("Only the changes of one function, procedure or trigger are shown.") && !told.contains("zq"), "\(told)")
     }
 
     @Test func theAccountsOfADocumentStore() {

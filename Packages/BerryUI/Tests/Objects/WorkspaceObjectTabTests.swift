@@ -2,6 +2,7 @@ import AppKit
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryDriverTestKit
+import BerryGraph
 import BerryStore
 import Foundation
 import SwiftUI
@@ -24,8 +25,10 @@ struct WorkspaceObjectTabTests {
         "CREATE TRIGGER touch AFTER INSERT ON orders BEGIN SELECT 1; END",
     ]
 
-    private func withWorkspace(_ body: (WorkspaceViewModel, SQLiteGridFixture) async throws -> Void) async throws {
-        try await SQLiteGridFixture.with(Self.setup) { fixture in
+    private func withWorkspace(
+        profileID: UUID? = UUID(), _ body: (WorkspaceViewModel, SQLiteGridFixture) async throws -> Void
+    ) async throws {
+        try await SQLiteGridFixture.with(Self.setup, profileID: profileID) { fixture in
             let vm = try WorkspaceViewModel(storePath: ":memory:")
             vm.session = fixture.session
             vm.catalog = SchemaCatalog(session: fixture.session)
@@ -90,6 +93,35 @@ struct WorkspaceObjectTabTests {
             #expect(state.section == .definition)
             await state.waitUntilRead()
             #expect(state.definition.value?.contains("CREATE TABLE customers") == true)
+        }
+    }
+
+    @Test func aTableIsRevealedAtAColumn() async throws {
+        try await withWorkspace { vm, _ in
+            let customers = try listed("customers", in: vm), key = SchemaObjectKey(customers)
+            vm.reveal(key)
+            #expect(vm.activeTabID == WorkspaceTab.tableID(of: customers))
+
+            vm.reveal(key, column: "name")
+            let state = try shown(vm)
+            #expect(state.section == .overview && state.soughtColumn == "name")
+            await state.waitUntilRead()
+            #expect(state.columnGoal?.place == 1)
+
+            // The same page, from another section and for another column.
+            vm.showObject(customers, at: .definition)
+            #expect(state.soughtColumn == nil)
+            vm.reveal(key, column: "id")
+            #expect(try shown(vm) === state && vm.tabs.count == 2)
+            #expect(state.section == .overview && state.soughtColumn == "id")
+            await state.waitUntilRead()
+
+            vm.reveal(key, column: "gone")
+            await state.waitUntilRead()
+            #expect(state.soughtColumn == nil && state.message == nil && vm.quickActionError == nil)
+
+            vm.reveal(SchemaObjectKey(database: nil, name: "nowhere", kind: "table"), column: "id")
+            #expect(vm.quickActionError != nil && vm.tabs.count == 2)
         }
     }
 
@@ -260,13 +292,66 @@ struct WorkspaceObjectTabTests {
         }
     }
 
-    @Test func whatHasNoColumnsOpensAtItsDefinition() async throws {
+    @Test func whatHasNoColumnsHasADefinitionAndWhatItUses() async throws {
         try await withWorkspace { vm, _ in
-            vm.showObject(try listed("touch", in: vm), at: .definition)
+            let touch = try listed("touch", in: vm)
+            vm.showObject(touch, at: .definition)
             let state = try shown(vm)
             await state.waitUntilRead()
-            #expect(!state.hasOverview)
+            #expect(!state.hasRows)
+            #expect(state.section == .definition)
             #expect(state.definition.value?.contains("CREATE TRIGGER touch") == true)
+
+            vm.showObject(touch, at: .overview)
+            await state.waitUntilRead()
+            #expect(state.section == .overview)
+            #expect(state.routines.value?.map(\.id.name) == ["touch"])
+            #expect(state.stats.value == nil)
+        }
+    }
+
+    /// From the page of a table, from the screen of all routines, and back.
+    @Test func aRoutineIsOpenedAtItsPage() async throws {
+        try await withWorkspace { vm, _ in
+            let orders = try listed("orders", in: vm), touch = try listed("touch", in: vm)
+            let id = RoutineID(kind: .trigger, name: "touch", database: touch.database, table: orders.ref)
+            vm.showObject(orders, at: .overview)
+            let table = try shown(vm)
+            vm.perform(.showRoutine(id), on: table)
+            let trigger = try shown(vm)
+            #expect(trigger.object == touch && trigger.section == .overview && trigger.chosen == id)
+            vm.perform(.showDetails(orders.ref), on: trigger)
+            let back = try shown(vm)
+            #expect(back === table)
+            vm.openRoutine(id)
+            let again = try shown(vm)
+            #expect(again === trigger)
+            // One tab stands for all of a name, and shows the one of the click.
+            let other = RoutineID(kind: .trigger, name: "touch", database: touch.database, table: try listed("customers", in: vm).ref)
+            vm.openRoutine(other)
+            #expect(trigger.chosen == other)
+            vm.showObject(touch, at: .overview)
+            #expect(trigger.chosen == other)
+
+            // The page of one that is not listed says so itself.
+            vm.openRoutine(RoutineID(kind: .trigger, name: "dropped", database: touch.database, table: orders.ref))
+            let dropped = try shown(vm)
+            await dropped.waitUntilRead()
+            #expect(dropped.object.name == "dropped" && dropped.isGone)
+        }
+    }
+
+    /// The connection is not saved, so nothing is stored of it.
+    @Test func withoutASavedConnectionTheReasonIsGiven() async throws {
+        try await withWorkspace(profileID: nil) { vm, _ in
+            vm.showObject(try listed("customers", in: vm), at: .overview)
+            let state = try shown(vm)
+            await state.readStored()
+            guard case .notRead(let status)? = state.routinesUsing else {
+                Issue.record("nothing says why")
+                return
+            }
+            #expect(status.situation == .unsaved)
         }
     }
 
@@ -394,7 +479,7 @@ struct WorkspaceObjectTabTests {
             vm.selectedObjectIDs = [trigger.id]
             #expect(vm.objectTarget == trigger)
             #expect(vm.showDDL != nil)
-            #expect(vm.quickInfo == nil)
+            #expect(vm.quickInfo != nil)
 
             vm.select(customers)
             #expect(vm.objectTarget == customers)

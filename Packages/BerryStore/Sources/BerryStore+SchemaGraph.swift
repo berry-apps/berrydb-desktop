@@ -351,7 +351,7 @@ extension BerryStore {
 
     /// Overwrites the counts of a change row once the pass that wrote it knows
     /// them; the row is inserted with zero counts because a pass learns what
-    /// changed only as it goes.
+    /// changed only as it goes. Those of routines are not its own.
     public func finishSchemaChange(
         id: Int64, added: Int, changed: Int, removed: Int, relationsAdded: Int, relationsRemoved: Int,
         finishedAt: Date? = nil
@@ -386,7 +386,8 @@ extension BerryStore {
                     relationsRemoved = (SELECT COUNT(*) FROM (
                         SELECT DISTINCT srcDatabase, srcName, \(Self.oneKeySQL) FROM schema_relation
                         WHERE profileID = ?1 AND removedByChangeID = ?2)),
-                    rulesChanged = (SELECT COUNT(*) FROM schema_rules_change WHERE profileID = ?1 AND changeID = ?2 AND isCounted)
+                    rulesChanged = (SELECT COUNT(*) FROM schema_rules_change WHERE profileID = ?1 AND changeID = ?2 AND isCounted),
+                    \(Self.routineCountsSQL)
                 WHERE id = ?2 AND profileID = ?1
                 """, arguments: [profileID, id])
         }
@@ -424,7 +425,7 @@ extension BerryStore {
     ///
     /// Shrinking deletes every version of every object, current or closed,
     /// outside the selected schemas, the relations whose source table is
-    /// outside them and the statistics of the objects outside them. Nothing
+    /// outside them, and the statistics and routines outside them. Nothing
     /// is closed instead, because the objects still exist in the database:
     /// the next listing does not contain them, and a closed row or a stale
     /// relation would be recorded there as a drop that never happened. A
@@ -450,7 +451,13 @@ extension BerryStore {
         let json = try selectedSchemas.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
         try write { db in
             try Self.recordScopeChange(profileID: profileID, to: json, db)
-            try Self.upsertState(db, profileID: profileID) { $0.selectedSchemas = json }
+            try Self.upsertState(db, profileID: profileID) {
+                let listed = RoutineListScope($0)
+                $0.selectedSchemas = json
+                if $0.routinesCheckedAt != nil, let selectedSchemas {
+                    $0.routinesScope = String(decoding: try JSONEncoder().encode(selectedSchemas.filter(listed.has)), as: UTF8.self)
+                }
+            }
             guard let keep = selectedSchemas else { return }
             let outside = SchemaObjectRecord
                 .filter(Column("profileID") == profileID)
@@ -478,6 +485,8 @@ extension BerryStore {
                 .filter(!keep.contains(Column("database")))
                 .deleteAll(db)
             try Self.deleteStatsSeries(profileID: profileID, place: place, outside: keep, db)
+            // A trigger of the whole database is in every scope.
+            try Self.deleteRoutines(profileID: profileID, where: "database NOT IN \(keep + [""])", db)
             // Read once rather than per removed name, since a shrink can drop
             // thousands of objects at a time.
             let currentNames = try String.fetchSet(db, sql: """
@@ -940,7 +949,7 @@ extension BerryStore {
         let source = "AND srcDatabase = ?2 AND srcName = ?3 AND ?4 = 'table'"
         return """
             SELECT * FROM (
-                SELECT c.id, c.profileID, c.at, c.previousCheckAt, c.finishedAt, c.place,
+                SELECT c.id, c.profileID, c.at, c.previousCheckAt, c.finishedAt, c.place, c.isAfterMove,
                     (SELECT COUNT(*) FROM \(introduced) AND previousID IS NULL) AS added,
                     (SELECT COUNT(*) FROM \(introduced) AND previousID IS NOT NULL) AS changed,
                     (SELECT COUNT(*) FROM schema_object INDEXED BY schema_object_dropped_change
@@ -950,7 +959,8 @@ extension BerryStore {
                     (SELECT COUNT(DISTINCT \(oneKeySQL)) FROM schema_relation INDEXED BY schema_relation_removed_change
                      WHERE profileID = ?1 AND removedByChangeID = c.id \(source)) AS relationsRemoved,
                     (SELECT COUNT(*) FROM schema_rules_change INDEXED BY schema_rules_change_object
-                     WHERE profileID = ?1 AND changeID = c.id \(object) AND isCounted) AS rulesChanged
+                     WHERE profileID = ?1 AND changeID = c.id \(object) AND isCounted) AS rulesChanged,
+                    0 AS routinesAdded, 0 AS routinesChanged, 0 AS routinesRemoved, NULL AS routineListGaps
                 FROM schema_change c INDEXED BY schema_change_profile WHERE c.profileID = ?1
             )
             WHERE added + changed + removed + relationsAdded + relationsRemoved + rulesChanged > 0
@@ -1434,8 +1444,9 @@ extension BerryStore {
     /// `olderThan`, then the oldest closed ones beyond `cap` of each kind, so a
     /// connection that changes constantly cannot grow its history without
     /// bound. Current rows are never deleted. Of recorded rules, those of
-    /// changes before `olderThan` go, and all but the newest `cap`. A change
-    /// row older than `olderThan` goes once nothing refers to it.
+    /// changes before `olderThan` go, and all but the newest `cap`. Routines
+    /// go like objects. A change row older than `olderThan` goes once nothing
+    /// refers to it.
     ///
     /// A surviving version's `previousID` can point at a deleted row, so a
     /// reader that follows it must expect the link to end.
@@ -1451,6 +1462,11 @@ extension BerryStore {
             // Without them the rules of that time are not known, which the
             // reader of the past says.
             try Self.pruneClosedRows(db, table: "schema_rules_version", profileID: profileID, olderThan: olderThan, cap: cap)
+            if let last = try Self.pruneClosedRows(db, table: "schema_routine", profileID: profileID, olderThan: olderThan, cap: cap) {
+                try db.execute(
+                    sql: "UPDATE schema_graph_state SET routinesFrom = MAX(routinesFrom, ?) WHERE profileID = ?", arguments: [last, profileID]
+                )
+            }
             try db.execute(sql: """
                 DELETE FROM schema_rules_change WHERE profileID = ?1 AND (
                     changeID IN (SELECT id FROM schema_change WHERE profileID = ?1 AND at < ?2)
@@ -1459,14 +1475,16 @@ extension BerryStore {
                 """, arguments: [profileID, olderThan, cap])
             try db.execute(sql: """
                 DELETE FROM schema_change
-                WHERE profileID = ? AND at < ? AND id NOT IN (
-                    SELECT changeID FROM schema_object WHERE profileID = ? AND changeID IS NOT NULL
-                    UNION SELECT removedByChangeID FROM schema_object WHERE profileID = ? AND removedByChangeID IS NOT NULL
-                    UNION SELECT changeID FROM schema_relation WHERE profileID = ? AND changeID IS NOT NULL
-                    UNION SELECT removedByChangeID FROM schema_relation WHERE profileID = ? AND removedByChangeID IS NOT NULL
-                    UNION SELECT changeID FROM schema_rules_change WHERE profileID = ?
+                WHERE profileID = ?1 AND at < ?2 AND id NOT IN (
+                    SELECT changeID FROM schema_object WHERE profileID = ?1 AND changeID IS NOT NULL
+                    UNION SELECT removedByChangeID FROM schema_object WHERE profileID = ?1 AND removedByChangeID IS NOT NULL
+                    UNION SELECT changeID FROM schema_relation WHERE profileID = ?1 AND changeID IS NOT NULL
+                    UNION SELECT removedByChangeID FROM schema_relation WHERE profileID = ?1 AND removedByChangeID IS NOT NULL
+                    UNION SELECT changeID FROM schema_rules_change WHERE profileID = ?1
+                    UNION SELECT changeID FROM schema_routine WHERE profileID = ?1 AND changeID IS NOT NULL
+                    UNION SELECT removedByChangeID FROM schema_routine WHERE profileID = ?1 AND removedByChangeID IS NOT NULL
                 )
-                """, arguments: [profileID, olderThan, profileID, profileID, profileID, profileID, profileID])
+                """, arguments: [profileID, olderThan])
         }
     }
 
@@ -1479,14 +1497,22 @@ extension BerryStore {
     static let schemaTables = [
         "schema_object", "schema_object_rules", "schema_rules_change", "schema_relation", "schema_view_sources", "schema_stats",
         "schema_change", "schema_graph_state", "schema_rules_version", "schema_catalog_facts", "schema_scope_change",
-        "schema_stats_series", "schema_stats_failure", "measurement",
+        "schema_stats_series", "schema_stats_failure", "measurement", "schema_routine_use", "schema_routine",
     ]
 
     /// Removes everything the store holds about a profile's schema: versions,
-    /// relations, statistics, numbers read from the rows, change rows, harvest
-    /// state and name embeddings. `deleteProfile` runs it in the same
-    /// transaction as the profile row.
+    /// relations, routines with their texts, statistics, numbers read from the
+    /// rows, change rows, harvest state and name embeddings. `deleteProfile`
+    /// runs it in the same transaction as the profile row.
+    ///
+    /// The texts of routines can hold passwords that the mask did not find, so
+    /// a later start rewrites the file (`eraseDeletedContent()`). The trigger
+    /// on `schema_routine` does not order that for closed versions alone.
     static func deleteSchemaGraphRows(_ db: Database, profileID: UUID) throws {
+        try db.execute(sql: """
+            INSERT OR IGNORE INTO store_maintenance (task) SELECT 'erase-masked-passwords'
+            WHERE EXISTS (SELECT 1 FROM schema_routine WHERE profileID = ? AND text IS NOT NULL)
+            """, arguments: [profileID])
         for table in schemaTables {
             try db.execute(sql: "DELETE FROM \(table) WHERE profileID = ?", arguments: [profileID])
         }
@@ -1502,9 +1528,12 @@ extension BerryStore {
     static func deleteOrphanedSchemaRows(_ db: Database) throws {
         for table in [
             "schema_object_rules", "schema_rules_change", "schema_view_sources", "schema_rules_version", "schema_catalog_facts",
-            "schema_scope_change", "schema_stats_series", "schema_stats_failure",
+            "schema_scope_change", "schema_stats_series", "schema_stats_failure", "schema_routine",
         ] {
-            let orphaned = "FROM \(table) WHERE profileID NOT IN (SELECT profileID FROM schema_graph_state)"
+            // The schema can have been read again since. The new state then
+            // knows of no routines.
+            let known = table == "schema_routine" ? "WHERE routinesFrom IS NOT NULL" : ""
+            let orphaned = "FROM \(table) WHERE profileID NOT IN (SELECT profileID FROM schema_graph_state \(known))"
             guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 \(orphaned))") == true else { continue }
             try db.execute(sql: "DELETE \(orphaned)")
         }
@@ -1558,12 +1587,16 @@ struct SchemaChangeStamp {
 
     mutating func resolve(_ db: Database) throws -> Int64 {
         if let id { return id }
+        let place = try place ?? BerryStore.presentPlace(of: profileID, db)
+        let placeBefore = try String.fetchOne(db, sql: """
+            SELECT place FROM schema_change WHERE profileID = ? AND place IS NOT NULL ORDER BY at DESC, id DESC LIMIT 1
+            """, arguments: [profileID])
         var record = SchemaChangeRecord(
             profileID: profileID, at: now, added: 0, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0,
             previousCheckAt: try Date.fetchOne(
                 db, sql: "SELECT lastCheckedAt FROM schema_graph_state WHERE profileID = ?", arguments: [profileID]
             ),
-            place: try place ?? BerryStore.presentPlace(of: profileID, db)
+            place: place, isAfterMove: place != nil && placeBefore != nil && place != placeBefore
         )
         try record.insert(db)
         let inserted = db.lastInsertedRowID
@@ -1719,11 +1752,11 @@ extension BerryStore {
     }
 
     static func upsertState(
-        _ db: Database, profileID: UUID, _ update: (inout SchemaGraphStateRecord) -> Void
+        _ db: Database, profileID: UUID, _ update: (inout SchemaGraphStateRecord) throws -> Void
     ) throws {
         var state = try SchemaGraphStateRecord.fetchOne(db, key: profileID) ?? SchemaGraphStateRecord(profileID: profileID)
         let (selected, checked) = (state.selectedSchemas, state.lastCheckedAt)
-        update(&state)
+        try update(&state)
         // A token describes the catalog of one scope. Kept across a change of
         // scope, it would stop the next pass before it lists the new one.
         if state.selectedSchemas != selected { state.versionToken = nil }

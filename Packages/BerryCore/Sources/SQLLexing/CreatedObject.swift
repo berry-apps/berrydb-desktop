@@ -60,9 +60,19 @@ public struct CreatedObject: Hashable, Sendable {
         case ("EVENT", _, _) where driver == .sqlserver: return nil
         default: break
         }
-        var end = start
+        // A name of SQL Server can have `#` and `@` in it, such as `load#1`,
+        // where a token of its own begins
+        // (https://learn.microsoft.com/en-us/sql/relational-databases/databases/database-identifiers).
+        func endOfPart(from first: Int) -> Int {
+            var end = first
+            guard driver == .sqlserver, tokens[first].kind == .word else { return end }
+            while end + 1 < tokens.count, tokens[end + 1].range.lowerBound == tokens[end].range.upperBound,
+                  [.word, .punctuation("#"), .punctuation("@")].contains(tokens[end + 1].kind) { end += 1 }
+            return end
+        }
+        var end = endOfPart(from: start)
         // The parts of the name, joined by periods.
-        while end + 2 < tokens.count, tokens[end + 1].kind == .punctuation(".") { end += 2 }
+        while end + 2 < tokens.count, tokens[end + 1].kind == .punctuation(".") { end = endOfPart(from: end + 2) }
         switch tokens[start].kind {
         case .word, .quotedIdentifier: break
         default: return nil

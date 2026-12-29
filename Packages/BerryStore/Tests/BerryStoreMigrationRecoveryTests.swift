@@ -250,7 +250,7 @@ struct BerryStoreMigrationRecoveryTests {
         do {
             let queue = try DatabaseQueue(path: path, configuration: Self.configuration)
             try BerryStore.migrator.migrate(queue, upTo: "v248-schema-points")
-            try BerryStore(dbQueue: queue).save(profile)
+            try queue.write { try profile.insertKnownColumns($0) }
         }
         let before = try schemaObjectNames(at: path)
         #expect(!before.contains("schema_annotation"))
@@ -285,5 +285,20 @@ struct BerryStoreMigrationRecoveryTests {
         #expect(try appliedIdentifiers(at: path).contains("v30-mcp-project-grant"))
         let names = try schemaObjectNames(at: path)
         #expect(names.isSuperset(of: ["mcp_project", "mcp_project_profile", "mcp_project_grant"]))
+    }
+}
+
+extension ConnectionProfile {
+    /// Writes the connection into a store that is migrated only in part.
+    /// `insert` names every column of the record, also those that a later
+    /// migration adds.
+    func insertKnownColumns(_ db: Database) throws {
+        let known = Set(try db.columns(in: Self.databaseTableName).map(\.name))
+        let values = try databaseDictionary.filter { known.contains($0.key) }
+        let names = values.keys.map { "\"\($0)\"" }.joined(separator: ", ")
+        let marks = Array(repeating: "?", count: values.count).joined(separator: ", ")
+        try db.execute(
+            sql: "INSERT INTO \(Self.databaseTableName) (\(names)) VALUES (\(marks))", arguments: StatementArguments(values.values)
+        )
     }
 }

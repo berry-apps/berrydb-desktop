@@ -8,19 +8,29 @@ import Foundation
 /// Answers what the tab of an object asks, records each question, and can
 /// leave one without an answer.
 final class ObjectServer: @unchecked Sendable {
-    enum Question: Sendable, Hashable { case detail, keys, rules, stats, definition, listing }
+    enum Question: Sendable, Hashable { case detail, keys, sources, sourcesBehind, rules, stats, definition, listing, routine }
 
     struct Answers: Sendable {
         var detail = ObjectSamples.orders
         var keys = ObjectSamples.orderKeys
+        /// Of each view, by its name. Nil on an engine for which that is not
+        /// known.
+        var sources: [String: ViewColumns]?
+        var listed: [TableRef: SchemaObjectKind] = [:]
         var rules: TableRules? = TableRules()
         var stats = ObjectSamples.stats
         var definition = "CREATE TABLE orders (\n  id integer\n);"
         var isListed = true
+        var routines: [RoutineInfo] = []
+        /// From the store, like `history`.
+        var routinesUsing: StoredRoutines<TableRoutines>?
+        var recorded: StoredRoutines<RecordedRoutine>?
         /// Not asked of a server.
         var history: ObjectHistory?
         /// The person has a transaction open.
         var isTransactionOpen = false
+        /// The connection was labelled Production after the page was opened.
+        var isProduction = false
         /// Counts that are in the store.
         var counted: [Measurements.Kept]?
         /// Why the rows are not counted as the page opens.
@@ -40,16 +50,22 @@ final class ObjectServer: @unchecked Sendable {
     private var silent: Set<Question> = []
     private var held: [CheckedContinuation<Void, Never>] = []
     private var refusals = 0
+    private var views: [String] = []
 
     var asked: [Question] { lock.withLock { questions } }
 
     /// Those that were asked on the connection of the open transaction.
     var askedInTransaction: [Question] { lock.withLock { inTransaction } }
 
+    /// The views whose sources were asked for.
+    var askedViews: [String] { lock.withLock { views } }
+
     /// How often a count was refused.
     var refusedCounts: Int { lock.withLock { refusals } }
 
     var isTransactionOpen: Bool { lock.withLock { answers.isTransactionOpen } }
+
+    var isProduction: Bool { lock.withLock { answers.isProduction } }
 
     func change(_ change: (inout Answers) -> Void) { lock.withLock { change(&answers) } }
 
@@ -112,7 +128,16 @@ final class ObjectServer: @unchecked Sendable {
             definition: { _, access in try await self.ask(.definition, access).definition },
             isListed: { _, access in try await self.ask(.listing, access).isListed },
             history: { _ in self.lock.withLock { self.answers.history } },
-            counted: { _ in self.lock.withLock { self.answers.counted } }
+            counted: { _ in self.lock.withLock { self.answers.counted } },
+            routine: { _, access in try await self.ask(.routine, access).routines },
+            routinesUsing: { _ in self.lock.withLock { self.answers.routinesUsing } },
+            recorded: { _ in self.lock.withLock { self.answers.recorded } },
+            sources: { view, isBehind, access in
+                self.lock.withLock { self.views.append(view.name) }
+                let known = try await self.ask(isBehind ? .sourcesBehind : .sources, access).sources
+                return known.map { $0[view.name] ?? ViewColumns(gap: .notGiven) }
+            },
+            listed: { _ in self.lock.withLock { self.answers.listed } }
         )
     }
 }
@@ -187,6 +212,19 @@ enum ObjectSamples {
             SchemaStatsDay(day: 2, readAt: now, rows: 1_284_000, sizeBytes: 268_435_456),
         ], indexes: ["orders_pkey": IndexUse(scans: 0), "orders_customer_id_placed_at_idx": use]))
     }
+
+    /// Of the view `daily_revenue`: one column through another view, and one
+    /// that comes from no single column.
+    static let sources = [
+        "daily_revenue": ViewColumns(placed: [
+            ("day", .column(ViewColumnStep(table: table("open_orders"), column: "placed_at"))), ("total", .noSingleColumn),
+        ]),
+        "open_orders": ViewColumns(placed: [("placed_at", .column(ViewColumnStep(table: table("orders"), column: "placed_at")))]),
+    ]
+
+    static let listed: [TableRef: SchemaObjectKind] = [table("daily_revenue"): .view, table("open_orders"): .view, table("orders"): .table]
+
+    static func table(_ name: String) -> TableRef { TableRef(database: "public", name: name) }
 
     static let day = Date(timeIntervalSince1970: 1_767_225_600)
 }

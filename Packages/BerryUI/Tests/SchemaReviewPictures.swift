@@ -1,5 +1,6 @@
 import BerryDriverKit
 import BerryDriverPostgres
+import BerryGraph
 import Foundation
 import SwiftUI
 import Testing
@@ -39,6 +40,13 @@ struct SchemaReviewPictures {
             reach.isSchemaRead = true
             reach.views = [TableRef(database: "shop", name: "open_orders"), TableRef(database: "reports", name: "orders_by_month")]
             reach.unreadViews = 1
+            let shop = ListedRoutines.catalog(ListedRoutines.shop, views: ListedRoutines.views).using(orders)
+            reach.routines = RoutineReach(
+                of: [PlannedStatement(sql: "x", changes: [.dropColumn(orders, ColumnSpec(name: "total", type: "numeric"))])],
+                users: RoutineReach.User.all(in: shop, of: orders),
+                canBeMissing: shop.canBeMissing, searched: shop.searched, listGaps: [], views: reach.views, driver: .postgres
+            )
+            reach.routines?.readAt = shop.readAt
             reach.queries = (1...7).map { "SELECT legacy_code, total FROM shop.orders WHERE shop_id = \($0) ORDER BY total DESC LIMIT 50" }
             let use = SchemaFacts.Use(sessions: 2, oldest: .seconds(754))
             facts = SchemaFacts(tables: [orders: .init(rows: 1_284_000, bytes: 734_003_200, use: use)], replicas: 1)
@@ -93,7 +101,7 @@ struct SchemaReviewPictures {
                 // Below the statements, where the sheet has to be scrolled.
                 for width in [720, 400] {
                     let section = SchemaReviewSection(details: details)
-                    try await ViewSnapshot.write("\(name)-section-\(width)", size: CGSize(width: width, height: 420), section)
+                    try await ViewSnapshot.write("\(name)-section-\(width)", size: CGSize(width: width, height: 560), section)
                 }
             }
         }

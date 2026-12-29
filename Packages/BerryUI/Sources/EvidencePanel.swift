@@ -105,10 +105,12 @@ struct MarkPanel: View {
 
 extension Evidence {
     var mark: EvidenceMark {
-        switch count {
-        case .exact, .atLeast: .measured
-        case .estimate, .sample: .estimated
-        case .notCounted: .notChecked
+        switch (count, source) {
+        case (.notCounted, _): .notChecked
+        // Only what the server answers counts as measured.
+        case (_, .definitionText?): .estimated
+        case (.exact, _), (.atLeast, _): .measured
+        case (.estimate, _), (.sample, _): .estimated
         }
     }
 }
@@ -143,6 +145,7 @@ public enum EvidenceText {
                 ?? L("Taken from a sample. The rest of the table was not read.")
         case (.atLeast, _): L("The count ended early, so there can be more rows.")
         case (_, .unknown?): L("This version of BerryDB does not know how this was read.")
+        case (_, .definitionText?): L("BerryDB found this in the text of the definition. The server did not confirm it.")
         case (.estimate, .catalog?): L("Read from the catalog of the server, which may be behind.")
         case (_, .catalog?): L("Read from the catalog of the server.")
         case (.estimate, .counters(let since?)?): L("An estimate that the server has kept since \(ReadTime.text(since)).")
@@ -174,13 +177,14 @@ public enum EvidenceText {
         case .catalog: L("The catalog of the server")
         case .counters: L("Counters of the server")
         case .names: L("Names and types of the columns")
+        case .definitionText: L("The text of the definition")
         case .unknown: L("Not known to this version of BerryDB")
         }
         var lines = [Line(label: L("Source"), value: origin)]
         let age: Evidence.Age? = switch source {
         case .statistics(let age): age
         case .storedSize(let age): age
-        case .tableCount, .emptyStorage, .query, .catalog, .counters, .names, .unknown: nil
+        case .tableCount, .emptyStorage, .query, .catalog, .counters, .names, .definitionText, .unknown: nil
         }
         if let age, let text = text(for: age, now: now) {
             lines.append(Line(label: L("Statistics from"), value: text))
@@ -229,7 +233,8 @@ public enum EvidenceText {
         case .stopped: return L("The sample was stopped before its end.")
         case .tookTooLong: return L("The sample ended early, because it took too long.")
         case .stoppedByServer, .connectionLost, .serverError, .cannotCompare, .onlyWhenAsked, .readsWholeTable, .runsView, .viewHoldsNoRows,
-             .noStatistics, .notGiven, .failed, .missingRight, .serverDoesNotCount, .engineHasNone, .overLimit, .unknown:
+             .noStatistics, .notGiven, .failed, .missingRight, .serverDoesNotCount, .engineHasNone, .overLimit, .rowsNotChecked,
+             .rowsCheckedInPart, .tableChanged, .unknown:
             let words = FindingWords.reason(reason)
             return L("The sample ended early.") + " " + words + (words.hasSuffix(".") ? "" : ".")
         }

@@ -21,6 +21,10 @@ public enum HarvestErrorCode: String, Sendable, Equatable {
     case cancelled
     case storeWriteFailed = "store_write_failed"
     case introspectionFailed = "introspection_failed"
+
+    /// Why a reading of the server or a pass ended with `error`. Its words can
+    /// hold names and values, and this holds none.
+    public init(_ error: any Error) { self = HarvestPass.code(for: error) }
 }
 
 public enum HarvestOutcome: Sendable, Equatable {

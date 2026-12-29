@@ -968,6 +968,8 @@ extension PostgresColumnChangeTests {
             CREATE FUNCTION \(schema).labels() RETURNS SETOF text LANGUAGE sql
             BEGIN ATOMIC SELECT \(schema).trimmed(label) FROM \(schema).t; END
             """,
+            "CREATE FUNCTION \(schema).touch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+            "CREATE TRIGGER touched BEFORE UPDATE OF id ON \(schema).t FOR EACH ROW EXECUTE FUNCTION \(schema).touch()",
         ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
             #expect(try await fixture.uses(of: "deleted_at", in: table) == (["one_active"], []))
             #expect(try await fixture.uses(of: "code", in: table) == (["folded"], []))
@@ -978,6 +980,14 @@ extension PostgresColumnChangeTests {
             let label = try await fixture.uses(of: "label", in: table)
             #expect(label.removed.isEmpty && label.refused.count == 1)
             #expect(label.refused.first?.contains("labels()") == true)
+            // As the list of routines has them, so that each is told once.
+            let routines = try await fixture.design(table).dependents?.compactMap(\.routine) ?? []
+            #expect(Set(routines) == [
+                RoutineID(kind: .function, name: "labels()", database: schema), RoutineID(kind: .trigger, name: "touched", database: schema, table: table),
+            ])
+            let reading = try #require(fixture.session.connection.introspector as? any RoutineReading)
+            let listed = try await reading.routines(in: .schemas([schema])).entries.map(\.id)
+            #expect(Set(routines).isSubset(of: listed))
             // Before PostgreSQL 15 it would go too.
             let base = try await fixture.uses(of: "base", in: table)
             #expect(base.removed + base.refused == ["twice"])

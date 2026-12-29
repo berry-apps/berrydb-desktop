@@ -697,4 +697,38 @@ struct SchemaGraphWriteTests {
         try store.updateSchemaGraphState(profileID: profile, scope: current) { $0.versionToken = "fresh" }
         #expect(try store.schemaGraphState(profileID: profile)?.versionToken == "fresh")
     }
+
+    /// The counts of one change come from two passes.
+    @Test func theCountsOfRoutinesAreNotThoseOfTheTables() throws {
+        let store = try BerryStore(path: ":memory:")
+        try store.save(ConnectionProfile(id: profile, driverID: "postgres", name: "Shop"))
+        func list(_ names: [String], at date: Date) throws {
+            let entries = names.map {
+                (key: SchemaRoutineKey(database: "shop", name: $0, kind: "function"), mark: Optional("1"), maskedFacts: "{}", isRebuilt: false)
+            }
+            _ = try store.applyRoutineListing(
+                profileID: profile, entries: entries, isWhole: true, listGaps: nil, place: "db.example", scope: nil, now: date
+            )
+        }
+        try store.updateSchemaGraphState(profileID: profile) { $0.lastCheckedAt = t1 }
+        try list(["old"], at: t1)
+        let listing = try store.applySchemaListing(profileID: profile, objects: [listed("orders")], relations: [], now: t2)
+        let id = try #require(listing.changeID)
+        try store.updateSchemaGraphState(profileID: profile) { $0.lastCheckedAt = t2 }
+        try list(["new", "newer"], at: t2)
+
+        func check(_ comment: Comment) throws {
+            let marks = try store.schemaChangeMarks(profileID: profile)
+            #expect(marks.map(\.id) == [id], comment)
+            #expect(marks.map(\.itemCount) == [1] && marks.map(\.routineCount) == [3], comment)
+            #expect(marks.first?.routinesAdded == 2 && marks.first?.routinesRemoved == 1, comment)
+        }
+        try store.finishSchemaChange(id: id, added: 1, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0)
+        try check("finished")
+        try store.recountSchemaChange(id: id, profileID: profile)
+        try check("counted again")
+        // Those of one table are of that table alone.
+        let ofOne = try store.schemaChangeMarks(profileID: profile, of: SchemaObjectKey(database: "shop", name: "orders", kind: "table"))
+        #expect(ofOne.map(\.itemCount) == [1] && ofOne.map(\.routineCount) == [0])
+    }
 }

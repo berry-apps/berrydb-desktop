@@ -40,6 +40,9 @@ public struct Evidence: Codable, Sendable, Hashable {
         case counters(since: Date?)
         /// The names and types of columns, without a look at their values.
         case names
+        /// The text of a view, a routine or a trigger, which the app searched
+        /// for names. The server did not say what they mean.
+        case definitionText
         /// A later version of the app stored one that this version cannot
         /// read.
         case unknown
@@ -89,6 +92,13 @@ public struct Evidence: Codable, Sendable, Hashable {
         /// It takes a statement for each table, and the reading had used the
         /// most that it runs. That number is the value.
         case overLimit(Int)
+        /// Rows are read only when a person asks for it, and nobody did.
+        case rowsNotChecked
+        /// Somebody had some of the rows or columns read, and nothing was found
+        /// in them. That says nothing about the others.
+        case rowsCheckedInPart
+        /// There is a number, from before the table changed.
+        case tableChanged
         /// A later version of the app stored one that this version cannot
         /// read.
         case unknown

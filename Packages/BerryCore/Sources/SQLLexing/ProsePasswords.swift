@@ -29,7 +29,7 @@ enum ProsePasswords {
             let end = all[index...].firstIndex { !isWord($0) } ?? all.endIndex
             words = words.suffix(mostWordsOfAName - 1) + [all[index..<end]]
             index = end
-            if let (sign, start) = sign(in: all[end...]), namesSecret(words),
+            if let (sign, start) = sign(in: all[end...]), SecretNames.namesSecret(words) || isSignature(words, in: all),
                let value = value(in: all[start...], behind: sign) {
                 found.append(value)
                 index = value.upperBound
@@ -57,59 +57,23 @@ enum ProsePasswords {
         if let end = endOfNoPassword(value, behind: sign), value[end...].allSatisfy(isSeparator) { return (nil, rest.endIndex) }
         var written = value.drop { isBlank($0) || "[{".unicodeScalars.contains($0) }
         while let last = written.last, isSeparator(last) { written.removeLast() }
-        guard !isNoValue(written), !none.contains(folded(written)) else { return (nil, rest.endIndex) }
+        guard !isNoValue(written), !none.contains(SecretNames.folded(written)) else { return (nil, rest.endIndex) }
         return (written.startIndex..<written.endIndex, rest.endIndex)
     }
 
     // MARK: The word and its sign
 
+    /// `sig=…` in an address of Azure storage, which gives access to it
+    /// (https://learn.microsoft.com/en-us/rest/api/storageservices/create-service-sas).
+    private static func isSignature(_ words: [Scalars], in text: Scalars) -> Bool {
+        guard let name = words.last, name.elementsEqual("sig".unicodeScalars), text[name.endIndex...].first == "=" else { return false }
+        return name.startIndex == text.startIndex || "?&".unicodeScalars.contains(text[text.index(before: name.startIndex)])
+    }
+
     private enum Sign { case equals, colon }
 
     /// Those of `mat khau dang nhap`, a login password in Vietnamese.
     private static let mostWordsOfAName = 4
-
-    /// `word` is folded. Only these names are taken for one of a parameter, as
-    /// in `$DB_PASSWORD`: `$uperSecret1` can be a password.
-    private static func namesPassword(_ word: String) -> Bool {
-        SecretWords.namesPassword(word.uppercased()) || word.hasSuffix("matkhau") || word.hasSuffix("mat_khau")
-    }
-
-    /// Whether the last of `words` names a password, a key or a token, as in
-    /// `password`, `DB_PASS`, `clientSecret`, `API key` or `mat khau`. What
-    /// `password_hash` names is none.
-    private static func namesSecret(_ words: [Scalars]) -> Bool {
-        var words = words
-        if words.count > 2, words.suffix(2).map(folded) == ["dang", "nhap"] { words.removeLast(2) }
-        guard let name = words.last else { return false }
-        if namesPassword(folded(name)) { return true }
-        var parts = parts(of: name)
-        // The number of `DB_PASS_2` and of `pass2`.
-        while parts.count > 1, let number = parts.last, number.allSatisfy({ $0.isNumber }) { parts.removeLast() }
-        guard var last = parts.last else { return false }
-        while last.last?.isNumber == true { last.removeLast() }
-        // A secretary is a person.
-        if SecretNames.contains(last), !last.hasPrefix("secretar") { return true }
-        if last.hasSuffix("token") { return true }
-        guard last == "key" || last == "khau" else { return false }
-        let before = parts.dropLast().last ?? words.dropLast().last.flatMap { Self.parts(of: $0).last } ?? ""
-        return last == "key" ? before != "public" && SecretNames.keyKinds.contains(before) : "\(before) \(last)" == SecretNames.vietnamese
-    }
-
-    /// The words of `name` in lower case. Accents go first, since a mark of
-    /// its own would end a word.
-    private static func parts(of name: Scalars) -> [String] {
-        var plain = String(name.suffix(longestName))
-        if !isASCII(plain) { plain = plain.folding(options: .diacriticInsensitive, locale: nil) }
-        return plain.unicodeScalars.split(separator: "_").flatMap { piece in
-            let scalars = Array(piece)
-            let starts = [0] + scalars.indices.dropFirst().filter { SecretNames.startsWord(scalars, at: $0) }
-            return zip(starts, starts.dropFirst() + [scalars.count]).map { start, end in
-                String(String.UnicodeScalarView(scalars[start..<end])).lowercased()
-            }
-        }
-    }
-
-    private static let longestName = 64
 
     /// Also the wide forms of a Chinese or Japanese keyboard.
     private static func isSign(_ scalar: Unicode.Scalar) -> Bool { "=:\u{FF1D}\u{FF1A}".unicodeScalars.contains(scalar) }
@@ -150,7 +114,7 @@ enum ProsePasswords {
         if let end = endOfNoPassword(value, behind: sign), endsWord(value[end...]) { return nil }
         if sign == .colon, opensSentence(value) { return nil }
         if let all = inBrackets(value) {
-            return isNoValue(all) || none.contains(folded(all)) ? nil : all.startIndex..<all.endIndex
+            return isNoValue(all) || none.contains(SecretNames.folded(all)) ? nil : all.startIndex..<all.endIndex
         }
         if let quoted = quoted(value) {
             return isNoValue(quoted) ? nil : quoted.startIndex..<quoted.endIndex
@@ -158,7 +122,7 @@ enum ProsePasswords {
         let token = value.prefix { !isBlank($0) && !isLineEnd($0) }
         let written = withoutClosingSigns(token)
         guard !isNoValue(written) else { return nil }
-        let word = folded(written.drop { "([".unicodeScalars.contains($0) })
+        let word = SecretNames.folded(written.drop { "([".unicodeScalars.contains($0) })
         if none.contains(word) { return nil }
         if ["bearer", "basic"].contains(word), written.endIndex == token.endIndex {
             // `Bearer` only says what kind of token follows.
@@ -180,7 +144,7 @@ enum ProsePasswords {
     private static func opensSentence(_ value: Scalars) -> Bool {
         let value = value.drop { isBlank($0) || "([".unicodeScalars.contains($0) }
         let word = value.prefix(longestOpening + 1).prefix { !isBlank($0) && !isLineEnd($0) }
-        guard openings.contains(folded(word)) else { return false }
+        guard openings.contains(SecretNames.folded(word)) else { return false }
         return value[word.endIndex...].drop(while: isBlank).first?.properties.isAlphabetic == true
     }
 
@@ -208,9 +172,9 @@ enum ProsePasswords {
         var literal = value[word.endIndex...]
         if literal.first == "(", !word.isEmpty {
             literal = literal.dropFirst().drop(while: isBlank)
-        } else if literal.first == "&", folded(word) == "u" {
+        } else if literal.first == "&", SecretNames.folded(word) == "u" {
             literal = literal.dropFirst()
-        } else if !word.isEmpty, !["n", "e", "x", "b"].contains(folded(word)) {
+        } else if !word.isEmpty, !["n", "e", "x", "b"].contains(SecretNames.folded(word)) {
             literal = value
         }
         if let tag = dollarTag(literal) { return dollarBody(literal, tag: tag) }
@@ -287,7 +251,7 @@ enum ProsePasswords {
         let isPlace = switch first {
         case "$" where name.allSatisfy { ("0"..."9").contains($0) }: true
         case "%": name.elementsEqual("s".unicodeScalars)
-        case "$", ":", "@": namesPassword(folded(name))
+        case "$", ":", "@": SecretNames.namesPassword(SecretNames.folded(name))
         default: false
         }
         return isPlace ? name.endIndex : nil
@@ -298,7 +262,7 @@ enum ProsePasswords {
     private static func endOfDescription(_ value: Scalars) -> String.Index? {
         let value = value.drop { "([".unicodeScalars.contains($0) }
         let name = value.prefix(longestDescription + 1).prefix { isWord($0) || $0 == "-" }
-        guard descriptions.contains(folded(name)) else { return nil }
+        guard descriptions.contains(SecretNames.folded(name)) else { return nil }
         var rest = value[name.endIndex...]
         if rest.first == "(" {
             let length = rest.dropFirst().prefix(longestDescription).prefix { ("0"..."9").contains($0) || ", maxMAX".unicodeScalars.contains($0) }
@@ -311,9 +275,9 @@ enum ProsePasswords {
     /// `min 8 characters`, `8-20 characters`, `toi thieu 8 ky tu`.
     private static func endOfLength(_ value: Scalars) -> String.Index? {
         var words = value.prefix(longestLength).split(maxSplits: 4, whereSeparator: isBlank)[...]
-        words = words.drop { bounds.contains(folded($0)) }
+        words = words.drop { bounds.contains(SecretNames.folded($0)) }
         guard words.count > 1, let number = words.popFirst(), number.count < 10, let unit = words.first?.prefix(while: isWord),
-              number.allSatisfy({ ("0"..."9").contains($0) || $0 == "-" || $0 == "\u{2013}" }), units.contains(folded(unit))
+              number.allSatisfy({ ("0"..."9").contains($0) || $0 == "-" || $0 == "\u{2013}" }), units.contains(SecretNames.folded(unit))
         else { return nil }
         return unit.endIndex
     }
@@ -368,16 +332,6 @@ enum ProsePasswords {
     private static let longestOpening = openings.map(\.unicodeScalars.count).max() ?? 0
 
     // MARK: Characters
-
-    /// In lower case and without accents.
-    private static func folded(_ word: Scalars) -> String {
-        let word = String(word)
-        // Much faster, and a long text can have many names.
-        guard !isASCII(word) else { return word.lowercased() }
-        return word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).replacingOccurrences(of: "\u{111}", with: "d")
-    }
-
-    private static func isASCII(_ word: String) -> Bool { word.utf8.allSatisfy { $0 < 0x80 } }
 
     private static func isWord(_ scalar: Unicode.Scalar) -> Bool {
         scalar == "_" || scalar.properties.isAlphabetic || scalar.properties.numericType != nil

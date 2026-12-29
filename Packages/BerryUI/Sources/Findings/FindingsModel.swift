@@ -43,6 +43,10 @@ final class FindingsModel {
         case unreadTables
         case unread(SchemaObjectKey)
         case allUnread
+        /// A relationship whose rows only a reading can tell about, which can
+        /// have a finding too, and the way to all of them.
+        case toCheck(RelationshipPlace)
+        case allToCheck
     }
 
     /// What one check found, in one line.
@@ -61,12 +65,26 @@ final class FindingsModel {
         case finding(FindingsReport.Item, isAlone: Bool)
         /// The way to all of them, with their number.
         case rest(Finding.Check, count: Int)
+        case toCheck(RowsToCheck.Item)
+        /// The same for these.
+        case allToCheck(count: Int)
 
         var id: RowID {
             switch self {
             case .heading(let heading): .check(heading.check)
             case .finding(let item, _): .finding(item.finding.id)
             case .rest(let check, _): .rest(check)
+            case .toCheck(let item): .toCheck(RelationshipPlace(item))
+            case .allToCheck: .allToCheck
+            }
+        }
+
+        /// Nil for one that is about no relationship.
+        var place: RelationshipPlace? {
+            switch self {
+            case .finding(let item, _): RelationshipPlace(item.finding)
+            case .toCheck(let item): RelationshipPlace(item)
+            case .heading, .rest, .allToCheck: nil
             }
         }
     }
@@ -145,6 +163,9 @@ final class FindingsModel {
     let answers: FindingAnswerEditor
     /// Hears that rows can have left the list, or were opened or closed.
     @ObservationIgnored var onArrange: @MainActor () -> Void = {}
+    /// Whether the rows of the open database can be read. Without it none are
+    /// listed to check.
+    @ObservationIgnored var canReadRows: @MainActor () -> Bool = { false }
     private(set) var report: FindingsReport? { didSet { sortOut() } }
     @ObservationIgnored private var found: [Finding.Check: [FindingsReport.Item]] = [:]
     /// Made once for a report, since it is compared whenever the screen
@@ -161,6 +182,9 @@ final class FindingsModel {
     private var queryReadings = Readings()
 
     private(set) var sections: [Section] = []
+    /// The relationships whose rows only a reading can tell about, as far as
+    /// they are listed.
+    private(set) var toCheck: [Row] = []
     private(set) var lost: [Lost] = []
     /// What was decided about relationships, for the filter: what does not
     /// count beside the open findings, and what counts beside the answers.
@@ -181,7 +205,18 @@ final class FindingsModel {
             arrange()
         }
     }
-    var selection: RowID?
+    var selection: RowID? {
+        didSet {
+            if selection != oldValue { hasScrolled = false }
+        }
+    }
+    /// How often a finding opened by itself, which moves the rows below it down
+    /// and can take the selected one out of sight. One that opens after the
+    /// person has scrolled is not counted.
+    private(set) var timesPushed = 0
+    /// Whether the person looked at another part of the list since a row was
+    /// selected, or since a check in it was closed.
+    @ObservationIgnored var hasScrolled = false
     private(set) var open = FindingsModel.openAtFirst
     /// A search opens the checks that have what it found.
     private var closedInSearch: Set<RowID> = []
@@ -193,6 +228,7 @@ final class FindingsModel {
     /// What the part about sizes shows, which is kept with the rest.
     var showsGrown = false { didSet { dropHiddenSelection() } }
     private var showsAllUnread = false
+    private var showsAllToCheck = false
 
     /// What can stop work is seen without a click.
     private static let openAtFirst = Set(Finding.Group.stopsWork.checks.map { RowID.check($0) })
@@ -200,7 +236,7 @@ final class FindingsModel {
     var isLoading: Bool { readings.current != nil }
     var isLoadingQueries: Bool { queryReadings.current != nil }
     var isSearching: Bool { !wanted.isEmpty }
-    var canSearch: Bool { isSearching || counts[filter, default: 0] > Self.firstRows }
+    var canSearch: Bool { isSearching || counts[filter, default: 0] > Self.firstRows || allToCheck.count > Self.firstRows }
     private var wanted: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     init(answers: FindingAnswerEditor = FindingAnswerEditor()) {
@@ -238,18 +274,49 @@ final class FindingsModel {
         self.report = report
         failure = nil
         hasLoaded = true
-        let before = shownRows, selected = selection
+        let before = shownRows, places = toCheck.map(\.id), selected = selection, isElsewhere = hasScrolled
         arrange()
         answers.listWasRead()
-        if selection == nil, let selected { goOn(from: selected, in: before) }
+        if openWhatWasCounted(selected), !isElsewhere { timesPushed += 1 }
+        guard selection == nil, let selected else { return }
+        if case .toCheck(let place) = selected {
+            // The finding stands in another part of the list, and the person
+            // goes on with the relationships as long as there are any.
+            guard !isElsewhere else { return }
+            let next = Self.row(inPlaceOf: selected, in: places, now: toCheck.map(\.id))
+            selection = next ?? openFindings.first(where: place.isFound).map { RowID.finding($0.id) }
+            dropHiddenSelection()
+        } else {
+            // Once a finding was answered it leaves the list.
+            selection = Self.row(inPlaceOf: selected, in: before, now: shownRows)
+        }
     }
 
-    /// Once a finding was answered it leaves the list, and the next one is
-    /// selected in its place.
-    private func goOn(from row: RowID, in before: [RowID]) {
-        guard let place = before.firstIndex(of: row) else { return }
-        let now = Set(shownRows)
-        selection = before[place...].first(where: now.contains) ?? before[..<place].last(where: now.contains)
+    /// A relationship whose count found something leaves the list of those to
+    /// check, and its finding is open in its stead. The row is forgotten then,
+    /// so that a finding that a person closes stays closed.
+    ///
+    /// - Parameter selected: its row counts as an open one.
+    /// - Returns: whether there was one.
+    private func openWhatWasCounted(_ selected: RowID?) -> Bool {
+        guard let listed = report?.rowsToCheck.items else { return false }
+        var isOpened = false
+        for case .toCheck(let place) in open.union([selected].compactMap(\.self)) {
+            guard !listed.contains(where: { RelationshipPlace($0) == place }), let found = openFindings.first(where: place.isFound) else { continue }
+            open.remove(.toCheck(place))
+            setOpen(.finding(found.id), true)
+            isOpened = true
+        }
+        return isOpened
+    }
+
+    /// The row that stands where `row` was before it left the list, which is
+    /// the last one where none follows.
+    private static func row(inPlaceOf row: RowID, in before: [RowID], now: [RowID]) -> RowID? {
+        guard let place = before.firstIndex(of: row) else { return nil }
+        let left = Set(now)
+        guard let last = before[..<place].last(where: left.contains), let index = now.firstIndex(of: last) else { return now.first }
+        return index + 1 < now.count ? now[index + 1] : last
     }
 
     private var shownRows: [RowID] {
@@ -330,7 +397,7 @@ final class FindingsModel {
         selection = nil
         open = Self.openAtFirst
         whole = []
-        (showsGrown, showsAllUnread) = (false, false)
+        (showsGrown, showsAllUnread, showsAllToCheck) = (false, false, false)
         arrange()
     }
 
@@ -351,7 +418,7 @@ final class FindingsModel {
         switch selection {
         case .finding(let id): shown.selectedFinding = id
         case .query(let place): shown.selectedPlace = place
-        case .unchecked, .notForEngine, .check, .rest, .lost, .queries, .sized, .unreadTables, .unread, .allUnread, nil: break
+        case .unchecked, .notForEngine, .check, .rest, .lost, .queries, .sized, .unreadTables, .unread, .allUnread, .toCheck, .allToCheck, nil: break
         }
         return shown
     }
@@ -363,21 +430,23 @@ final class FindingsModel {
         return open.contains(row)
     }
 
-    /// The row of the finding about `place`. Nil when it is not in the list,
-    /// or not open.
-    func openRow(of place: RelationshipPlace) -> RowID? {
-        let found = sections.flatMap(\.rows).first { row in
-            guard case .finding(let item, _) = row, isOpen(row.id) else { return false }
-            return RelationshipPlace(item.finding) == place
-        }
-        return found?.id
+    /// The row about `place`. Nil when it is not in the list, or not open.
+    ///
+    /// - Parameter row: the only one that counts, since several can be about one
+    ///   relationship. Nil for the first of them.
+    func openRow(of place: RelationshipPlace, in row: RowID? = nil) -> RowID? {
+        (sections.flatMap(\.rows) + toCheck).first { ($0.id == row || row == nil) && isOpen($0.id) && $0.place == place }?.id
     }
 
-    /// Whether nobody closed the row of the finding about `place`, also while a
-    /// filter or a search hides it.
-    func holdsRow(of place: RelationshipPlace) -> Bool {
-        report?.items.contains { item in
-            open.contains(.finding(item.finding.id)) && isOpen(.check(item.finding.check)) && RelationshipPlace(item.finding) == place
+    /// Whether nobody closed the row about `place`, also while a filter or a
+    /// search hides it.
+    func holdsRow(of place: RelationshipPlace, in row: RowID? = nil) -> Bool {
+        if case .toCheck(_)? = row {
+            return row.map { open.contains($0) } == true && report?.rowsToCheck.items.contains { RelationshipPlace($0) == place } == true
+        }
+        return report?.items.contains { item in
+            let own = RowID.finding(item.finding.id)
+            return (own == row || row == nil) && open.contains(own) && isOpen(.check(item.finding.check)) && RelationshipPlace(item.finding) == place
         } == true
     }
 
@@ -409,7 +478,7 @@ final class FindingsModel {
     /// A click or Return. False where there is nothing to open in the list.
     func use(_ row: RowID) -> Bool {
         switch row {
-        case .unchecked, .notForEngine, .check, .finding, .queries, .unreadTables:
+        case .unchecked, .notForEngine, .check, .finding, .queries, .unreadTables, .toCheck:
             setOpen(row, !isOpen(row))
         case .rest(let check):
             let next = shown(check).dropFirst(Self.firstRows).first
@@ -419,6 +488,10 @@ final class FindingsModel {
         case .allUnread:
             showsAllUnread = true
             selection = report?.sizes?.unread.dropFirst(Self.firstRows).first.map { .unread($0.table) }
+        case .allToCheck:
+            showsAllToCheck = true
+            arrange()
+            selection = toCheck.dropFirst(Self.firstRows).first?.id
         case .lost, .query, .sized, .unread: return false
         }
         return true
@@ -463,7 +536,7 @@ final class FindingsModel {
         case .rest(let check): .check(check)
         case .query: .queries
         case .unread, .allUnread: .unreadTables
-        case .unchecked, .notForEngine, .check, .lost, .queries, .sized, .unreadTables: nil
+        case .unchecked, .notForEngine, .check, .lost, .queries, .sized, .unreadTables, .toCheck, .allToCheck: nil
         }
     }
 
@@ -514,7 +587,7 @@ final class FindingsModel {
     func table(of row: RowID) -> SchemaObjectKey? {
         switch row {
         case .sized(let table), .unread(let table): report?.sizes?.notInSchema.contains(table) == false ? table : nil
-        case .unchecked, .notForEngine, .check, .finding, .rest, .lost, .queries, .query, .unreadTables, .allUnread: nil
+        case .unchecked, .notForEngine, .check, .finding, .rest, .lost, .queries, .query, .unreadTables, .allUnread, .toCheck, .allToCheck: nil
         }
     }
 
@@ -525,7 +598,7 @@ final class FindingsModel {
         case .unreadTables: !sizes.unread.isEmpty
         case .unread(let table): unread(in: report).contains { $0.table == table }
         case .allUnread: isOpen(.unreadTables) && unread(in: report).count < sizes.unread.count
-        case .unchecked, .notForEngine, .check, .finding, .rest, .lost, .queries, .query: false
+        case .unchecked, .notForEngine, .check, .finding, .rest, .lost, .queries, .query, .toCheck, .allToCheck: false
         }
     }
 
@@ -558,9 +631,23 @@ final class FindingsModel {
         }
         lost = (report?.noLongerFound ?? []).filter { isWanted([$0.entry.place.object.qualifiedName]) }
             .map { Lost(entry: $0.entry, candidate: $0.candidate) }
+        toCheck = listedToCheck
         decided = (allDecided[filter] ?? []).filter { isWanted([$0.entry.place.owner.qualifiedName]) }
         dropHiddenSelection()
         onArrange()
+    }
+
+    /// Whatever the search is for.
+    private var allToCheck: [RowsToCheck.Item] {
+        guard filter == .open, let all = report?.rowsToCheck.items, !all.isEmpty, canReadRows() else { return [] }
+        return all
+    }
+
+    private var listedToCheck: [Row] {
+        let all = allToCheck.filter { isWanted([$0.subject.table.qualifiedName]) }
+        let listed = showsAllToCheck ? all[...] : all.prefix(Self.firstRows)
+        let rest: [Row] = listed.count < all.count ? [.allToCheck(count: all.count)] : []
+        return listed.map { .toCheck($0) } + rest
     }
 
     /// The keys would open and close a row that nobody sees.
@@ -569,6 +656,7 @@ final class FindingsModel {
         case .check, .finding, .rest, .lost: selection.map(shownRows.contains) ?? true
         case .queries, .query: filter == .open && !isSearching && queries?.insights.isEmpty == false
         case .sized, .unreadTables, .unread, .allUnread: selection.map { isListed($0) } ?? true
+        case .toCheck, .allToCheck: toCheck.contains { $0.id == selection }
         case .unchecked, .notForEngine, nil: true
         }
         if !isShown { selection = nil }

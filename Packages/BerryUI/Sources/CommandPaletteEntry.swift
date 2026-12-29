@@ -59,7 +59,7 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.openDiagram != nil, action: "open_diagram", perform: actions.openDiagram ?? {}
             ),
             CommandPaletteEntry(
-                title: L("Quick Info"), subtitle: L("Columns, indexes, keys and size of the open or selected table"),
+                title: L("Quick Info"), subtitle: L("The main facts about the open or selected object"),
                 isEnabled: actions.quickInfo != nil, action: "quick_info", perform: actions.quickInfo ?? {}
             ),
             CommandPaletteEntry(

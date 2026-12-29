@@ -65,6 +65,20 @@ public struct SchemaDefinition: Codable, Equatable, Sendable {
         )
     }
 
+    /// The columns that can hold NULL. The catalog of SQLite lists the ID of
+    /// the row as one of them, which it never is
+    /// (`TableDetail.markingRowID()`).
+    func columnsWithNull(on engine: SchemaSnapshot.Engine) -> [Column] {
+        let listed = columns.filter(\.nullable)
+        guard engine == .sqlite, listed.contains(where: \.primaryKey) else { return listed }
+        let detail = TableDetail(
+            ref: TableRef(name: ""), columns: columns.map(\.asRead),
+            indexes: indexes.map { IndexInfo(name: $0.name, isUnique: $0.unique, columns: $0.columns) }, foreignKeys: []
+        )
+        let withNull = Set(detail.markingRowID().columns.filter(\.isNullable).map(\.name))
+        return listed.filter { withNull.contains($0.name) }
+    }
+
     private static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

@@ -16,6 +16,8 @@ struct FindingsView<Key: Equatable & Sendable>: View {
     let load: (_ isWhole: Bool) async throws -> FindingsReport?
     let loadQueries: () async -> InsightsReport
     let onReveal: (SchemaObjectKey) -> Void
+    /// See `FindingTableButtons`.
+    var onRevealColumn: ((SchemaObjectKey, String) -> Void)?
     /// Hears of what the assistant is given, so that it can be read while the
     /// tab is not in sight.
     var onShow: (ToolScreens.Insights) -> Void = { _ in }
@@ -200,6 +202,7 @@ struct FindingsView<Key: Equatable & Sendable>: View {
                     if model.filter != .open { decided(in: report) }
                 }
                 if isEmpty { nothing(in: report) }
+                if model.filter == .open { rowsToCheck(report) }
                 if model.filter == .open, !model.isSearching {
                     waiting(report)
                     queries
@@ -243,11 +246,12 @@ struct FindingsView<Key: Equatable & Sendable>: View {
                     if inSight.isOpen { proxy.scrollTo(FindingsLine.ID(row: row, isDetail: true)) }
                 }
             }
+            .background(ListScrollObserver { model.hasScrolled = true })
             // A click in the text of a row does not select it. With another row
             // selected, a key that is pressed in the panel would act on that.
-            .onChange(of: relationships.open?.place) {
-                if let panelRow { model.selection = panelRow }
-            }
+            .onChange(of: relationships.open?.place) { selectPanelRow() }
+            // The panel can move to another row about the same relationship.
+            .onChange(of: relationships.open?.row) { selectPanelRow() }
         }
     }
 
@@ -259,20 +263,22 @@ struct FindingsView<Key: Equatable & Sendable>: View {
         /// The field makes the line higher.
         let hasField: Bool
         let timesAskedFor: Int
+        /// A row that is in sight already stays where it is.
+        let timesPushed: Int
     }
 
     private var inSight: InSight {
         let row = model.selection
         return InSight(
             row: row, isOpen: row.map { model.isOpen($0) || model.answers.draftRow == $0 } ?? false,
-            hasField: row != nil && model.answers.draftRow == row, timesAskedFor: model.answers.timesAskedFor
+            hasField: row != nil && model.answers.draftRow == row, timesAskedFor: model.answers.timesAskedFor, timesPushed: model.timesPushed
         )
     }
 
     /// Whether the row is one of `FindingsLine`.
     private func isLine(_ row: FindingsModel.RowID) -> Bool {
         switch row {
-        case .check, .finding, .rest: true
+        case .check, .finding, .rest, .toCheck, .allToCheck: true
         case .unchecked, .notForEngine, .lost, .queries, .query, .sized, .unreadTables, .unread, .allUnread: false
         }
     }
@@ -291,7 +297,7 @@ struct FindingsView<Key: Equatable & Sendable>: View {
                 }
                 FindingActions(item: item, model: model, onRemove: { ask(.finding(item)) }, isMenu: true)
                 Divider()
-                FindingTableButtons(item: item, onReveal: onReveal, onOpenSQL: onOpenSQL)
+                FindingTableButtons(item: item, onReveal: onReveal, onRevealColumn: onRevealColumn, onOpenSQL: onOpenSQL)
             }
         case .lost:
             if let lost = model.lost.first(where: { $0.id == row }) {
@@ -305,7 +311,11 @@ struct FindingsView<Key: Equatable & Sendable>: View {
             }
         case .sized, .unread:
             if let table = model.table(of: row) { Button(L("Open Table")) { onReveal(table) } }
-        case .unchecked, .notForEngine, .rest, .queries, .unreadTables, .allUnread:
+        case .toCheck:
+            if case .toCheck(let item)? = model.toCheck.first(where: { $0.id == row }) {
+                RelationshipTableButton(subject: item.subject, onReveal: onReveal, onRevealColumn: onRevealColumn)
+            }
+        case .unchecked, .notForEngine, .rest, .queries, .unreadTables, .allUnread, .allToCheck:
             EmptyView()
         }
     }
@@ -344,8 +354,8 @@ struct FindingsView<Key: Equatable & Sendable>: View {
         }
         guard model.isOpen(row) != isOpen else { return .ignored }
         switch row {
-        case .unchecked, .notForEngine, .check, .finding, .queries, .unreadTables: model.setOpen(row, isOpen)
-        case .rest, .lost, .query, .sized, .unread, .allUnread: return .ignored
+        case .unchecked, .notForEngine, .check, .finding, .queries, .unreadTables, .toCheck: model.setOpen(row, isOpen)
+        case .rest, .lost, .query, .sized, .unread, .allUnread, .allToCheck: return .ignored
         }
         return .handled
     }
@@ -358,14 +368,18 @@ struct FindingsView<Key: Equatable & Sendable>: View {
     private func hasPanel(_ row: FindingsModel.RowID) -> Bool { panelRow == row }
 
     /// The row in which a check of the rows is open.
-    private var panelRow: FindingsModel.RowID? { relationships.open.flatMap { model.openRow(of: $0.place) } }
+    private var panelRow: FindingsModel.RowID? { relationships.open.flatMap { model.openRow(of: $0.place, in: $0.row) } }
+
+    private func selectPanelRow() {
+        if let panelRow { model.selection = panelRow }
+    }
 
     private var isEmpty: Bool {
         switch model.filter {
         case .noLongerFound: model.lost.isEmpty
         // What does not count is no finding, so that there is none is still
         // said.
-        case .open: model.sections.isEmpty
+        case .open: model.sections.isEmpty && !(model.isSearching && !model.toCheck.isEmpty)
         case .answered, .setAside: model.sections.isEmpty && model.decided.isEmpty
         }
     }
@@ -481,8 +495,8 @@ struct FindingsView<Key: Equatable & Sendable>: View {
         rows.flatMap { row in
             let hasDetail = switch row {
             case .heading(let heading): model.answers.draftRow == row.id || heading.withoutText.count > 1
-            case .finding: model.isOpen(row.id)
-            case .rest: false
+            case .finding, .toCheck: model.isOpen(row.id)
+            case .rest, .allToCheck: false
             }
             return [FindingsLine(row: row, hasDetail: hasDetail)] + (hasDetail ? [FindingsLine(row: row, isDetail: true)] : [])
         }
@@ -516,6 +530,10 @@ struct FindingsView<Key: Equatable & Sendable>: View {
             .padding(.leading, isAlone ? 0 : BerryTheme.Space.lg)
         case .rest(_, let count):
             Button(L("Show All \(count)")) { model.click(row.id) }.buttonStyle(.link).padding(.leading, BerryTheme.Space.lg)
+        case .toCheck(let item):
+            RelationshipToCheckRow(item: item, checks: relationships.known, isOpen: model.isOpen(row.id)) { model.click(row.id) }
+        case .allToCheck(let count):
+            Button(L("Show All \(count)")) { model.click(row.id) }.buttonStyle(.link)
         }
     }
 
@@ -527,11 +545,32 @@ struct FindingsView<Key: Equatable & Sendable>: View {
                 .padding(.leading, BerryTheme.Space.lg)
         case .finding(let item, let isAlone):
             FindingDetail(
-                item: item, model: model, relationships: relationships, readRows: readRows, onReveal: onReveal, onOpenSQL: onOpenSQL,
-                onRemove: { ask(.finding(item)) }
+                item: item, model: model, relationships: relationships, readRows: readRows, onReveal: onReveal,
+                onRevealColumn: onRevealColumn, onOpenSQL: onOpenSQL, onRemove: { ask(.finding(item)) }
             )
                 .padding(.leading, isAlone ? 0 : BerryTheme.Space.lg)
-        case .rest: EmptyView()
+        case .toCheck(let item):
+            RelationshipToCheckDetail(
+                item: item, model: model, relationships: relationships, readRows: readRows, onReveal: onReveal, onRevealColumn: onRevealColumn
+            )
+        case .rest, .allToCheck: EmptyView()
+        }
+    }
+
+    /// Nothing is read for it: each row has the way to a reading of its own.
+    @ViewBuilder private func rowsToCheck(_ report: FindingsReport) -> some View {
+        if !model.toCheck.isEmpty {
+            Section {
+                VStack(alignment: .leading, spacing: 1) {
+                    // It is of all of them, and not of what a search found.
+                    if !model.isSearching, let count = FindingsText.neverCounted(report.rowsToCheck) { AnnotationCaption(count) }
+                    AnnotationCaption(FindingsText.aboutRowsToCheck)
+                }
+                .selectionDisabled()
+                ForEach(lines(of: model.toCheck)) { line($0) }
+            } header: {
+                Text(L("Relationships to check")).accessibilityAddTraits(.isHeader)
+            }
         }
     }
 
@@ -582,6 +621,48 @@ private struct FindingsLine: Identifiable {
     var isDetail = false
 
     var id: ID { ID(row: row.id, isDetail: isDetail) }
+}
+
+/// Hears when a person scrolls the list that it is behind. AppKit posts the
+/// notification for that, and not for a scroll that `scrollTo` makes
+/// (NSScrollView.h).
+private struct ListScrollObserver: NSViewRepresentable {
+    let onScroll: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> ObserverView { ObserverView(onScroll: onScroll) }
+
+    func updateNSView(_ view: ObserverView, context: Context) { view.onScroll = onScroll }
+
+    final class ObserverView: NSView {
+        var onScroll: @MainActor () -> Void
+
+        init(onScroll: @escaping @MainActor () -> Void) {
+            self.onScroll = onScroll
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("not decoded from a nib") }
+
+        /// The notification center drops the observer itself when the view goes
+        /// away, see `WindowCloseObserver`.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            guard window != nil else { return }
+            center.addObserver(self, selector: #selector(didScroll), name: NSScrollView.didLiveScrollNotification, object: nil)
+        }
+
+        /// SwiftUI does not give the scroll view of a list, so it is known by
+        /// its place in front of this view. Other lists, in this window and in
+        /// others, post the same.
+        @objc private func didScroll(_ notification: Notification) {
+            guard let scroll = notification.object as? NSScrollView, scroll.window === window, scroll.documentView is NSTableView,
+                  scroll.convert(scroll.bounds, to: nil).intersects(convert(bounds, to: nil)) else { return }
+            onScroll()
+        }
+    }
 }
 
 private extension Insight {

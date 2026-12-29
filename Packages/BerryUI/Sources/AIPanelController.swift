@@ -671,9 +671,10 @@ public final class AIPanelController {
 
     /// Local chat history and sqlite-vec RAG, on a connection independent of
     /// `WorkspaceViewModel`'s own `BerryStore` (GRDB/SQLite is fine with multiple
-    /// connections to the same store.sqlite). Falls back to an in-memory store
-    /// if `store.sqlite` can't be opened, so a rare disk error degrades to
-    /// "chat doesn't persist" instead of the whole AI panel breaking.
+    /// connections to the same store.sqlite). When it cannot be opened, as
+    /// while another process holds its lock, the window's own store takes its
+    /// place. Without that one either, which the window says, the chat goes on
+    /// in memory and is not kept.
     private let store: BerryStore
     private let conversationSaves: ConversationSaves
 
@@ -933,10 +934,11 @@ public final class AIPanelController {
         return mentionCandidates?(query) ?? []
     }
 
-    public convenience init(license: LicenseManager, backendURL: URL?) {
+    /// `windowStore` is that of the window's `WorkspaceViewModel`.
+    public convenience init(license: LicenseManager, backendURL: URL?, windowStore: BerryStore?) {
         self.init(
             license: license, backendURL: backendURL,
-            store: (try? BerryStore.open()) ?? (try! BerryStore(path: ":memory:"))
+            store: (try? BerryStore.open()) ?? windowStore ?? (try! BerryStore(path: ":memory:"))
         )
     }
 

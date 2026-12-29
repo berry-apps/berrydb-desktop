@@ -401,12 +401,21 @@ enum SchemaReviewText {
             parts.append(String(localized: "Views: \(reach.views.count)", bundle: bundle))
             parts.append(String(localized: "Tables: \(reach.tables.count)", bundle: bundle))
         }
+        if let routines = reach.routines {
+            let found = routines.found, notKnown = routines.notKnown
+            if notKnown > 0 {
+                parts.append(String(localized: "Functions, procedures and triggers: \(found), not known: \(notKnown)", bundle: bundle))
+            } else if found > 0 || (routines.uncheckedTables.isEmpty && routines.listGaps.isEmpty) {
+                parts.append(String(localized: "Functions, procedures and triggers: \(found)", bundle: bundle))
+            }
+        }
         if let queries = reach.queries { parts.append(String(localized: "Your queries: \(queries.count)", bundle: bundle)) }
         if parts.isEmpty { parts.append(String(localized: "Not checked", bundle: bundle)) }
         return String(localized: "What this touches", bundle: bundle) + ": " + parts.joined(separator: " · ")
     }
 
-    /// The queries themselves are listed by the view.
+    /// The views and tables. The functions, procedures and triggers follow,
+    /// since one that fails matters more than an old query.
     static func notes(of reach: SchemaReach, bundle: Bundle = berryModuleBundle) -> [SchemaNote] {
         var notes: [SchemaNote] = []
         func add(_ mark: EvidenceMark, _ text: String) { notes.append(SchemaNote(mark: mark, text: text)) }
@@ -427,22 +436,102 @@ enum SchemaReviewText {
         } else {
             add(.notChecked, String(localized: "Views and foreign keys were not checked, because the schema has not been read yet.", bundle: bundle))
         }
-        switch reach.queries?.count {
-        case nil:
-            add(.notChecked, String(localized: "Your queries were not checked, because queries of this connection are not logged.", bundle: bundle))
-        case 0?:
-            add(.estimated, String(localized: "None of your last \(DiagramText.checkedQueries) queries names it.", bundle: bundle))
-        case let count?:
-            add(.estimated, String(localized: "Queries of yours that name it: \(count)", bundle: bundle))
-        }
-        add(.notChecked, String(localized: "Triggers, routines and other applications were not checked. They may use it too.", bundle: bundle))
         return notes
     }
 
+    /// What was found in the logged queries. The view lists them below it.
+    static func queries(in reach: SchemaReach, bundle: Bundle = berryModuleBundle) -> SchemaNote {
+        switch reach.queries?.count {
+        case nil:
+            SchemaNote(mark: .notChecked, text: String(
+                localized: "Your queries were not checked, because queries of this connection are not logged.", bundle: bundle
+            ))
+        case 0?:
+            SchemaNote(mark: .estimated, text: String(
+                localized: "None of your last \(DiagramText.checkedQueries) queries names it.", bundle: bundle
+            ))
+        case let count?: SchemaNote(mark: .estimated, text: String(localized: "Queries of yours that name it: \(count)", bundle: bundle))
+        }
+    }
+
+    /// None says that nothing uses the changed names: what was not read, or is
+    /// not known, has a line of its own.
+    static func notes(of routines: RoutineReach, on driver: DriverID, bundle: Bundle = berryModuleBundle) -> [SchemaNote] {
+        var notes: [SchemaNote] = []
+        func add(_ mark: EvidenceMark, _ text: String) { notes.append(SchemaNote(mark: mark, text: text)) }
+        func matches(_ basis: RoutineReach.Match.Basis) -> [RoutineReach.Match] { routines.matches.filter { $0.basis == basis } }
+        let told = matches(.server), read = matches(.text), byView = matches(.view)
+        if !routines.removed.isEmpty {
+            add(.measured, String(localized: "Triggers that are removed with the table: \(names(routines.removed, bundle))", bundle: bundle))
+        }
+        if !told.isEmpty {
+            add(.measured, String(localized: "Functions, procedures and triggers that use it, as the server says: \(names(told, bundle))", bundle: bundle))
+        }
+        if !read.isEmpty {
+            add(.estimated, String(localized: "Functions, procedures and triggers whose text names it: \(names(read, bundle))", bundle: bundle))
+        }
+        if !byView.isEmpty {
+            add(.estimated, String(localized: "Functions, procedures and triggers that use a view of it: \(names(byView, bundle))", bundle: bundle))
+        }
+        if !routines.namedAbove.isEmpty {
+            add(routines.isNamedAboveCertain ? .measured : .estimated, String(
+                localized: "Functions, procedures and triggers in the warnings above: \(routines.namedAbove.count)", bundle: bundle
+            ))
+        } else if routines.found == 0, routines.searched > 0 {
+            add(.estimated, String(
+                localized: "Found no function, procedure or trigger that names it, among the \(routines.searched) that were read.", bundle: bundle
+            ))
+        } else if routines.found == 0, routines.notKnown == 0 {
+            add(.measured, RoutinesText.noneListed(driver, bundle: bundle) + ".")
+        }
+        if routines.withoutColumn > 0 {
+            add(.notChecked, String(
+                localized: "Functions, procedures and triggers that use the table, perhaps without what is changed: \(routines.withoutColumn)",
+                bundle: bundle
+            ))
+        }
+        if !routines.notReadInFull.isEmpty {
+            add(.notChecked, String(localized: "Not read in full, so they can use it too: \(routines.notReadInFull.count)", bundle: bundle))
+        }
+        if let readAt = routines.readAt, let first = notes.first {
+            let date = String(localized: "Last read on \(RoutinesText.date(readAt)).", bundle: bundle)
+            notes[0] = SchemaNote(mark: first.mark, text: first.text + (first.text.hasSuffix(".") ? " " : " · ") + date)
+        }
+        if !routines.uncheckedTables.isEmpty {
+            add(.notChecked, String(
+                localized: "Tables whose functions, procedures and triggers were not checked: \(names(routines.uncheckedTables, bundle))", bundle: bundle
+            ))
+        }
+        for line in RoutineWording.listGaps(routines.listGaps, on: driver) { add(.notChecked, line) }
+        return notes
+    }
+
+    /// The last line. Nil for routines that are not known for any changed
+    /// table.
+    static func others(besides routines: RoutineReach?, bundle: Bundle = berryModuleBundle) -> SchemaNote {
+        SchemaNote(mark: .notChecked, text: routines == nil
+            ? String(localized: "Functions, procedures, triggers and other applications were not checked. They may use it too.", bundle: bundle)
+            : String(localized: "Other applications were not checked and may use it too.", bundle: bundle))
+    }
+
     private static func names(_ tables: [TableRef], _ bundle: Bundle) -> String {
-        let listed = tables.prefix(listedNames).map { table in table.database.map { "\($0).\(table.name)" } ?? table.name }
-        let rest = tables.count - listed.count
-        return listed.joined(separator: ", ") + (rest > 0 ? " " + more(rest, bundle) : "")
+        listed(tables, bundle) { table in table.database.map { "\($0).\(table.name)" } ?? table.name }
+    }
+
+    /// Two tables can each have a trigger of one name.
+    private static func names(_ routines: [RoutineReach.Match], _ bundle: Bundle) -> String {
+        listed(routines, bundle) { routine in
+            var name = RoutinesText.name(of: routine.id)
+            if let table = routine.id.table { name = String(localized: "\(name) on \(RoutinesText.name(of: table))", bundle: bundle) }
+            if routine.isDisabled { name += " " + String(localized: "(off)", bundle: bundle) }
+            return routine.isReadInFull ? name : String(localized: "\(name) (not read in full)", bundle: bundle)
+        }
+    }
+
+    /// Names only those that are shown: a table can have thousands of users.
+    private static func listed<Item>(_ all: [Item], _ bundle: Bundle, name: (Item) -> String) -> String {
+        let named = all.prefix(listedNames).map(name), rest = all.count - named.count
+        return named.joined(separator: ", ") + (rest > 0 ? " " + more(rest, bundle) : "")
     }
 
     static func more(_ count: Int, _ bundle: Bundle = berryModuleBundle) -> String {

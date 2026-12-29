@@ -201,10 +201,9 @@ package enum SQLReadProof {
         "VERSION_TOKENS_LOCK_SHARED", "VERSION_TOKENS_LOCK_EXCLUSIVE", "VERSION_TOKENS_UNLOCK",
     ]
 
-    /// Functions that run a text argument as a query, like `query_to_xml`
-    /// and the `dblink` functions above. The lexer never reads inside a
-    /// literal, so any call in that text, a denied one included, would run
-    /// unchecked. Some run the text read-only, but a function it calls still
+    /// Functions that run a text argument as a query. The lexer never reads
+    /// inside a literal, so any call in that text, a denied one included, would
+    /// run unchecked. Some run the text read-only, but a function it calls still
     /// does its work. The three-argument `ts_rewrite` and the `crosstab`
     /// forms that take a category query are listed with the rest, since
     /// telling the forms apart by arity is not worth the risk.
@@ -221,8 +220,17 @@ package enum SQLReadProof {
     ]
 
     /// Families of query-text functions, matched by name prefix: `crosstab`
-    /// and its `crosstabN` forms, Citus `run_command_on_…`, and pg_background.
-    private static let queryTextFunctionPrefixes: [String] = ["CROSSTAB", "RUN_COMMAND_ON_", "PG_BACKGROUND_"]
+    /// and its `crosstabN` forms, Citus `run_command_on_…`, pg_background,
+    /// `dblink` and `query_to_xml`.
+    private static let queryTextFunctionPrefixes: [String] = [
+        "CROSSTAB", "RUN_COMMAND_ON_", "PG_BACKGROUND_", "DBLINK", "QUERY_TO_XML",
+    ]
+
+    /// Whether the function with this name, in capitals, runs a text that it is
+    /// given.
+    static func takesQueryText(_ name: String) -> Bool {
+        queryTextFunctions.contains(name) || queryTextFunctionPrefixes.contains { name.hasPrefix($0) }
+    }
 
     /// Sequence advances, denied wherever the word appears: MariaDB also
     /// accepts `seq.NEXTVAL` without parentheses.
@@ -230,7 +238,7 @@ package enum SQLReadProof {
 
     /// Families of the same kinds, matched by name prefix.
     private static let sideEffectFunctionPrefixes: [String] = [
-        "DBLINK", "QUERY_TO_XML", "POSTGRES_FDW_DISCONNECT",
+        "POSTGRES_FDW_DISCONNECT",
         "PG_CREATE_", "PG_COPY_", "PG_LOGICAL_", "PG_REPLICATION_ORIGIN_", "PG_BACKUP_",
         "PG_WAL_REPLAY_", "PG_XLOG_REPLAY_", "PG_STAT_RESET", "PG_RESTORE_", "PG_CLEAR_",
         "LO_", "PG_READ_", "PG_LS_", "PG_FILE_",
@@ -268,9 +276,7 @@ package enum SQLReadProof {
 
     static func isSideEffectFunction(_ name: String) -> Bool {
         if sideEffectFunctions.contains(name) || extensionSideEffectFunctions.contains(name) { return true }
-        if queryTextFunctions.contains(name) || queryTextFunctionPrefixes.contains(where: { name.hasPrefix($0) }) {
-            return true
-        }
+        if takesQueryText(name) { return true }
         if name.hasPrefix("GROUP_REPLICATION_GET_") { return false }
         if policyVerbs.contains(where: { name.hasPrefix($0) }), policyNouns.contains(where: { name.hasSuffix($0) }) {
             return true

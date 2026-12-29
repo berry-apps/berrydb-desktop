@@ -1,6 +1,6 @@
 /// A trigger of a table and the statements that run it.
 public struct TableTrigger: Sendable, Hashable {
-    public enum Event: String, Sendable, CaseIterable {
+    public enum Event: String, Codable, Sendable, CaseIterable {
         case insert = "INSERT", update = "UPDATE", delete = "DELETE"
     }
 

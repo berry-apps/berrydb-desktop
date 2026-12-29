@@ -318,6 +318,97 @@ struct PageScrollerTests {
         scroller.extent = .init(offset: 0, page: 500, end: 0)
         for key in PageScroller.keys { #expect(scroller.target(of: key) == 0) }
     }
+
+    @Observable
+    @MainActor
+    final class Rows {
+        struct End: Hashable {
+            let row: Int
+            let isFound: Bool?
+        }
+
+        var count = 10
+        var wanted: Int? = 200
+        var ends: [End] = []
+    }
+
+    /// On its way to the wanted row from the first moment.
+    private struct RowsPage: View {
+        let rows: Rows
+        let scroller: PageScroller
+
+        var body: some View {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(0..<rows.count, id: \.self) { row in
+                            Text(verbatim: "\(row)").frame(height: row < 10 ? 120 : 20).comesIntoSight(as: row, of: scroller)
+                        }
+                    }
+                }
+                .scrolledByKeys(scroller)
+                .task(id: rows.wanted) {
+                    guard let row = rows.wanted else { return }
+                    let isFound = await scroller.bring(row, anchor: .center, by: proxy)
+                    rows.ends.append(Rows.End(row: row, isFound: isFound))
+                }
+            }
+        }
+    }
+
+    /// The first step leads nowhere whatever SwiftUI guesses, since the row is
+    /// not there yet. So one step is not enough.
+    @Test(arguments: [1, 20]) func aRowThatIsNotThereYetIsFoundByTheNextStep(most: Int) async throws {
+        let rows = Rows(), scroller = PageScroller(most: most)
+        _ = try await ViewSnapshot.picture(of: RowsPage(rows: rows, scroller: scroller), size: CGSize(width: 300, height: 300)) { view in
+            try await ViewSnapshot.wait(for: view) { !rows.ends.isEmpty || scroller.steps > 1 }
+            rows.count = 300
+            try await ViewSnapshot.wait(for: view) { !rows.ends.isEmpty }
+        }
+        #expect(rows.ends == [Rows.End(row: 200, isFound: most > 1)], "after \(scroller.steps) steps")
+    }
+
+    /// Neither does it wait for a layout that does not come.
+    @Test func aRowThatNeverComesEndsTheWay() async throws {
+        let rows = Rows(), scroller = PageScroller(most: 3)
+        _ = try await ViewSnapshot.picture(of: RowsPage(rows: rows, scroller: scroller), size: CGSize(width: 300, height: 300)) { view in
+            try await ViewSnapshot.wait(for: view) { !rows.ends.isEmpty }
+        }
+        #expect(rows.ends == [Rows.End(row: 200, isFound: false)] && scroller.steps == 3 && scroller.goal == nil)
+    }
+
+    @Test func aKeyEndsTheWay() async throws {
+        let rows = Rows(), scroller = PageScroller(most: 1_000)
+        _ = try await ViewSnapshot.picture(of: RowsPage(rows: rows, scroller: scroller), size: CGSize(width: 300, height: 300)) { view in
+            try await ViewSnapshot.wait(for: view) { scroller.steps > 0 }
+            #expect(scroller.scroll(.home) == .handled)
+            try await ViewSnapshot.wait(for: view) { !rows.ends.isEmpty }
+        }
+        #expect(rows.ends == [Rows.End(row: 200, isFound: nil)] && scroller.timesMoved == 1, "after \(scroller.steps) steps")
+    }
+
+    /// As when the page goes away. It is not said to be out of sight then.
+    @Test func aCancelledTaskEndsTheWay() async throws {
+        let rows = Rows(), scroller = PageScroller(most: 1_000)
+        _ = try await ViewSnapshot.picture(of: RowsPage(rows: rows, scroller: scroller), size: CGSize(width: 300, height: 300)) { view in
+            try await ViewSnapshot.wait(for: view) { scroller.steps > 0 }
+            let steps = scroller.steps
+            rows.wanted = nil
+            try await ViewSnapshot.wait(for: view) { !rows.ends.isEmpty }
+            #expect(scroller.steps <= steps + 1 && scroller.goal == nil)
+        }
+        #expect(rows.ends == [Rows.End(row: 200, isFound: nil)])
+    }
+
+    @Test func anotherRowTakesThePlaceOfTheFirst() async throws {
+        let rows = Rows(), scroller = PageScroller(most: 1_000)
+        _ = try await ViewSnapshot.picture(of: RowsPage(rows: rows, scroller: scroller), size: CGSize(width: 300, height: 300)) { view in
+            try await ViewSnapshot.wait(for: view) { scroller.steps > 0 }
+            (rows.count, rows.wanted) = (300, 250)
+            try await ViewSnapshot.wait(for: view) { rows.ends.count == 2 }
+        }
+        #expect(Set(rows.ends) == [Rows.End(row: 200, isFound: nil), Rows.End(row: 250, isFound: true)], "after \(scroller.steps) steps")
+    }
 }
 
 @Suite("Acknowledgements wording")

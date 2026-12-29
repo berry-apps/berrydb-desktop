@@ -238,6 +238,28 @@ struct RecordedSchemaTests {
         #expect(try store.recordedSchema(profileID: profile, asOf: day(0))?.rows == nil)
     }
 
+    /// Routines are read after the tables and tell nothing about them.
+    @Test func aChangeOfRoutinesLeavesNoDoubtAboutTheTables() throws {
+        let store = try BerryStore(path: ":memory:")
+        try store.save(ConnectionProfile(id: profile, driverID: "postgres", name: "Shop"))
+        let total = SchemaRoutineKey(database: "shop", name: "total", kind: "procedure")
+        func list(_ keys: [SchemaRoutineKey], at date: Date) throws {
+            let entries = keys.map { (key: $0, mark: Optional("1"), maskedFacts: "{}", isRebuilt: false) }
+            _ = try store.applyRoutineListing(
+                profileID: profile, entries: entries, isWhole: true, listGaps: nil, place: "db.example", scope: nil, now: date
+            )
+        }
+        try pass(["orders": ("v0", "x")], at: day(1), in: store)
+        try list([], at: day(1))
+        try pass(["orders": ("v0", "x")], at: day(3), in: store)
+        try list([total], at: day(3))
+
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        #expect(marks.map(\.at) == [day(3), day(1)] && marks.map(\.routinesAdded) == [1, 0])
+        #expect(try rows(store, at: day(2)).unchecked == nil)
+        #expect(try store.recordedSchemaSpan(profileID: profile) == RecordedSchemaSpan(from: day(1), to: day(3)))
+    }
+
     @Test("Case 21: the next pass over SQL Server reads the rules of every table, for their lengths")
     func theVersionOfSQLServerConnectionsIsForgotten() throws {
         let queue = try DatabaseQueue(configuration: BerryStoreMigrationRecoveryTests.configuration)

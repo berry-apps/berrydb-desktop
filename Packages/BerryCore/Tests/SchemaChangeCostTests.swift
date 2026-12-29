@@ -382,3 +382,228 @@ struct SchemaReachTests {
         #expect(ChangedName.all(in: [added]).isEmpty)
     }
 }
+
+/// Which functions, procedures and triggers a change can break.
+@Suite("Functions, procedures and triggers that a schema change reaches")
+struct RoutineReachTests {
+    private static let orders = TableRef(database: "shop", name: "orders")
+    private static let renamed = SchemaChange.renameTable(orders, to: "sales")
+    private static let dropped = SchemaChange.dropColumn(orders, ColumnSpec(name: "total", type: "int"))
+
+    private static func id(_ name: String, _ kind: RoutineID.Kind = .function, on table: TableRef? = nil) -> RoutineID {
+        RoutineID(kind: kind, name: name, database: "shop", table: table)
+    }
+
+    private static func user(
+        _ id: RoutineID, _ basis: RoutineUse.Basis? = .text, column: String? = nil, gaps: [RoutineGap] = [], texts: [String] = [],
+        through: [RoutineReach.User.View] = [], allColumns: RoutineUse.AllColumns? = nil
+    ) -> RoutineReach.User {
+        var uses = basis.map { [RoutineUse(target: .object(orders), column: column, action: .writes, basis: $0)] } ?? []
+        // The server has a row of the table beside those of its columns.
+        if let allColumns { uses.append(RoutineUse(target: .object(orders), action: .writes, basis: .server, allColumns: allColumns)) }
+        return RoutineReach.User(id: id, uses: RoutineUses(uses: uses, gaps: gaps), texts: texts, views: through)
+    }
+
+    private func reach(
+        of change: SchemaChange, _ users: [RoutineReach.User], canBeMissing: [RoutineID] = [], views: [TableRef] = [],
+        dependents: [ColumnDependent] = [], driver: DriverID = .postgres
+    ) -> RoutineReach {
+        let uses = RemovedColumnUses(table: Self.orders, column: "total", dependents: dependents)
+        return RoutineReach(
+            of: [PlannedStatement(sql: "x", risks: [.columnUsed(uses)], changes: [change])], users: users, canBeMissing: canBeMissing,
+            searched: 12, listGaps: [], views: views, driver: driver
+        )
+    }
+
+    @Test func aRoutineThatWritesTheTableIsNamed() {
+        let told = Self.user(Self.id("close_month"), .server), read = Self.user(Self.id("import"))
+        let found = reach(of: Self.renamed, [told, read])
+        #expect(found.matches.map(\.id) == [told.id, read.id])
+        #expect(found.matches.map(\.basis) == [.server, .text])
+        #expect(found.withoutColumn == 0 && found.searched == 12)
+    }
+
+    @Test func aRoutineNotReadInFullIsAlwaysCounted() {
+        let hidden = Self.id("run_any"), builds = Self.user(Self.id("export"), gaps: [.runTimeStatement])
+        for change in [Self.renamed, Self.dropped] {
+            let found = reach(of: change, [builds], canBeMissing: [hidden])
+            #expect(found.notReadInFull.contains(hidden))
+            // One that is named has the mark beside its name.
+            #expect(found.matches.contains { $0.id == builds.id && !$0.isReadInFull } != found.notReadInFull.contains(builds.id))
+        }
+    }
+
+    @Test func aColumnNamedByTheServerIsCertain() {
+        let told = Self.user(Self.id("told"), .server, column: "total", texts: ["SELECT total FROM orders"])
+        let other = Self.user(Self.id("other"), .server, column: "id", texts: ["SELECT id, total FROM orders JOIN bills"])
+        let read = Self.user(Self.id("read"), texts: ["SELECT o.\"Total\" FROM orders o"])
+        let without = Self.user(Self.id("without"), texts: ["INSERT INTO orders SELECT * FROM new_orders -- total"])
+        let found = reach(of: Self.dropped, [told, other, read, without], driver: .sqlserver)
+        #expect(found.matches.map(\.id.name) == ["told", "read"])
+        #expect(found.matches.map(\.basis) == [.server, .text])
+        // `*` can stand for the column. The server names the columns of
+        // `other`, and this is none of them.
+        #expect(found.withoutColumn == 1)
+        #expect(found.found == 2 && found.notKnown == 1)
+        #expect(!told.needsText(for: [ChangedName(table: Self.orders, column: "total")], on: .sqlserver))
+        #expect(!other.needsText(for: [ChangedName(table: Self.orders, column: "total")], on: .sqlserver))
+        #expect(read.needsText(for: [ChangedName(table: Self.orders, column: "total")], on: .sqlserver))
+        #expect(!read.needsText(for: [ChangedName(table: Self.orders, column: nil)], on: .sqlserver))
+    }
+
+    /// PostgreSQL has a dependency on `id` alone for this one.
+    @Test func aUseOfTheWholeRowOnPostgresStaysOpen() {
+        let whole = Self.user(Self.id("export"), .server, column: "id", texts: ["SELECT to_jsonb(o) FROM orders o WHERE o.id = i"])
+        let found = reach(of: Self.dropped, [whole])
+        #expect(found.matches.isEmpty && found.withoutColumn == 1 && found.notKnown == 1)
+        #expect(whole.needsText(for: [ChangedName(table: Self.orders, column: "total")], on: .postgres))
+        let named = Self.user(Self.id("sum"), .server, column: "id", texts: ["SELECT o.id, (o).total FROM orders o"])
+        #expect(reach(of: Self.dropped, [named]).matches.map(\.basis) == [.text])
+    }
+
+    /// Its columns are not known then, and it hides nothing else.
+    @Test func aRoutineThatWaitsForItsDetailsHasNoMark() {
+        let uses = RoutineUses(uses: [RoutineUse(target: .object(Self.orders), action: .writes, basis: .text)], gaps: [.notReadYet])
+        let found = reach(of: Self.dropped, [RoutineReach.User(id: Self.id("import"), uses: uses, isReadInFull: true)], driver: .sqlserver)
+        #expect(found.notReadInFull.isEmpty && found.withoutColumn == 1)
+    }
+
+    /// `SELECT *` breaks with any column, also beside columns that are named.
+    @Test func aUseOfAllColumnsIsAUseOfEachColumn() {
+        let all = Self.user(Self.id("all"), .server, column: "id", allColumns: .used)
+        let found = reach(of: Self.dropped, [all], driver: .sqlserver)
+        #expect(found.matches.map(\.basis) == [.server] && found.withoutColumn == 0)
+        // An older server does not say it of an INSERT.
+        let unknown = Self.user(Self.id("unknown"), .server, column: "id", allColumns: .notKnown)
+        let open = reach(of: Self.dropped, [unknown], driver: .sqlserver)
+        #expect(open.matches.isEmpty && open.withoutColumn == 1)
+    }
+
+    /// A column that the server names is no word about one that it could not
+    /// resolve.
+    @Test func columnsThatWereNotResolvedStayUnknown() {
+        let part = Self.user(Self.id("part"), .server, column: "id", gaps: [.columnsNotResolved])
+        let found = reach(of: Self.dropped, [part], driver: .sqlserver)
+        #expect(found.matches.isEmpty && found.withoutColumn == 0 && found.notReadInFull == [part.id])
+    }
+
+    /// SQL Server can give a name as the text has it, which by the collation
+    /// can be that of another column. PostgreSQL can have both in one table.
+    @Test func aColumnNamedInAnotherCaseIsNotCertain() {
+        let told = Self.user(Self.id("told"), .server, column: "Total"), exact = Self.user(Self.id("exact"), .server, column: "total")
+        #expect(reach(of: Self.dropped, [told, exact], driver: .sqlserver).matches.map(\.basis) == [.text, .server])
+        #expect(reach(of: Self.dropped, [told, exact]).matches.map(\.id) == [exact.id])
+    }
+
+    /// They go with the table, so none of them breaks.
+    @Test func theTriggersOfARemovedTableGoWithIt() {
+        let trigger = Self.user(Self.id("log_total", .trigger, on: Self.orders), nil), other = Self.user(Self.id("import"))
+        let found = reach(of: .dropTable(Self.orders, TableSpec(columns: [])), [trigger, other])
+        #expect(found.removed.map(\.id) == [trigger.id] && found.matches.map(\.id) == [other.id])
+        #expect(found.found == 2)
+        #expect(reach(of: Self.renamed, [trigger]).removed.isEmpty)
+    }
+
+    @Test func aTriggerThatIsTurnedOffIsMarked() {
+        let trigger = RoutineReach.User(
+            id: Self.id("log_total", .trigger, on: Self.orders), uses: RoutineUses(uses: [], gaps: []), isDisabled: true
+        )
+        #expect(reach(of: Self.renamed, [trigger]).matches.map(\.isDisabled) == [true])
+    }
+
+    /// PostgreSQL keeps a body as a string, and a statement can stand in one
+    /// inside it.
+    @Test func aColumnIsFoundInABodyThatIsAString() {
+        let bodies = [
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT sum(total) FROM orders $$",
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT sum(total) FROM orders'",
+            "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN EXECUTE 'UPDATE orders SET total = 0'; END $f$",
+        ]
+        for body in bodies { #expect(reach(of: Self.dropped, [Self.user(Self.id("f"), texts: [body])]).matches.count == 1, "\(body)") }
+        let other = "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT subtotal FROM orders /* total */ $$"
+        #expect(reach(of: Self.dropped, [Self.user(Self.id("f"), texts: [other])]).matches.isEmpty)
+    }
+
+    /// A trigger names its table nowhere, and on PostgreSQL its function reads
+    /// the column of the changed row.
+    @Test func aTriggerOfTheTableIsFoundByWhatItRuns() {
+        let trigger = Self.id("log_total", .trigger, on: Self.orders)
+        let reads = Self.user(trigger, nil, texts: [
+            "CREATE TRIGGER log_total AFTER UPDATE ON shop.orders FOR EACH ROW EXECUTE FUNCTION log()",
+            "CREATE FUNCTION log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM note(NEW.total); RETURN NEW; END $$",
+        ])
+        #expect(reach(of: Self.dropped, [reads]).matches == [.init(id: trigger, basis: .text, isReadInFull: true)])
+        #expect(reach(of: Self.renamed, [reads]).matches.map(\.basis) == [.server])
+        #expect(reach(of: Self.dropped, [Self.user(trigger, nil)]).withoutColumn == 1)
+        let calls = RoutineUses(uses: [RoutineUse(target: .routine(Self.id("log()")), action: .calls, basis: .server)], gaps: [])
+        #expect(RoutineReach.User(id: trigger, uses: calls).sources(on: .postgres) == [trigger, Self.id("log()")])
+        #expect(RoutineReach.User(id: Self.id("p"), uses: calls).sources(on: .postgres) == [Self.id("p")])
+        // A procedure that a trigger calls elsewhere has no changed row, and
+        // is found by its own text.
+        #expect(RoutineReach.User(id: trigger, uses: calls).sources(on: .sqlserver) == [trigger])
+    }
+
+    @Test func aViewLeadsToARoutineOnlyWhenItNamesTheColumn() {
+        let view = TableRef(database: "shop", name: "open_orders")
+        let mail = Self.user(Self.id("mail"), nil, through: [.init(view: view, table: Self.orders)])
+        #expect(reach(of: Self.renamed, [mail]).matches.map(\.basis) == [.view])
+        #expect(reach(of: Self.dropped, [mail], views: [view]).matches.map(\.id) == [mail.id])
+        let unknown = reach(of: Self.dropped, [mail])
+        #expect(unknown.matches.isEmpty && unknown.withoutColumn == 1)
+    }
+
+    /// The warnings above name what the server said of a removed column.
+    @Test func whatIsNamedAboveIsNotNamedAgain() {
+        let told = Self.user(Self.id("told"), texts: ["SELECT total FROM orders"]), read = Self.user(Self.id("read"), texts: ["SELECT total"])
+        var dependent = ColumnDependent(column: "total", kind: .other, name: "function told()", outcome: .refused)
+        dependent.routine = told.id
+        let found = reach(of: Self.dropped, [told, read], canBeMissing: [], dependents: [dependent])
+        #expect(found.namedAbove == [told.id] && found.matches.map(\.id) == [read.id] && found.notReadInFull.isEmpty)
+        #expect(found.found == 2 && found.notKnown == 0 && found.isNamedAboveCertain)
+        // Of a partition only some are named there.
+        dependent.table = "shop.orders_2026"
+        let inPartition = reach(of: Self.dropped, [told], dependents: [dependent])
+        #expect(inPartition.namedAbove.isEmpty && inPartition.matches.map(\.id) == [told.id])
+    }
+
+    /// It can use another changed name, which the warnings do not say.
+    @Test func oneNamedAboveKeepsWhatElseIsKnownOfIt() {
+        let note = SchemaChange.dropColumn(Self.orders, ColumnSpec(name: "note", type: "text"))
+        var dependent = ColumnDependent(column: "total", kind: .other, name: "function told()", outcome: .refused)
+        dependent.routine = Self.id("told")
+        func found(_ user: RoutineReach.User, canBeMissing: [RoutineID] = []) -> RoutineReach {
+            let uses = RemovedColumnUses(table: Self.orders, column: "total", dependents: [dependent])
+            return RoutineReach(
+                of: [PlannedStatement(sql: "x", risks: [.columnUsed(uses)], changes: [Self.dropped, note])], users: [user],
+                canBeMissing: canBeMissing, searched: 1, listGaps: [], views: [], driver: .postgres
+            )
+        }
+        let both = found(Self.user(Self.id("told"), texts: ["SELECT total, note FROM orders"]))
+        #expect(both.namedAbove == [Self.id("told")] && both.matches.map(\.id) == [Self.id("told")] && both.found == 1)
+        let part = found(Self.user(Self.id("told"), gaps: [.runTimeStatement], texts: ["SELECT total FROM orders"]))
+        #expect(part.matches.isEmpty && part.notReadInFull == [Self.id("told")])
+        // It is counted among those that are known already.
+        #expect(part.found == 1 && part.notKnown == 0)
+        // Its text is not kept, so it can use `note`.
+        let open = found(Self.user(Self.id("told")))
+        #expect(open.matches.isEmpty && open.withoutColumn == 1 && open.found == 1 && open.notKnown == 0)
+        let unlisted = found(Self.user(Self.id("other"), texts: ["SELECT 1"]), canBeMissing: [Self.id("told")])
+        #expect(unlisted.notReadInFull == [Self.id("told")])
+    }
+
+    /// SQLite tells no dependents, so its warnings come from the text.
+    @Test func aWarningFromATextIsNotTheWordOfTheServer() {
+        for isCertain in [true, false] {
+            var dependent = ColumnDependent(column: "total", kind: .other, name: "trigger t", outcome: .refused, isCertain: isCertain)
+            dependent.routine = Self.id("told")
+            #expect(reach(of: Self.dropped, [], dependents: [dependent]).isNamedAboveCertain == isCertain)
+        }
+    }
+
+    /// One that two changed tables have in common stands once, with the surer
+    /// of its two reasons.
+    @Test func aRoutineIsListedOnce() {
+        let users = [Self.user(Self.id("both")), Self.user(Self.id("both"), .server)]
+        #expect(reach(of: Self.renamed, users).matches.map(\.basis) == [.server])
+    }
+}

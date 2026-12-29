@@ -18,6 +18,15 @@ struct FindingsKey: Equatable, Sendable {
         let statisticsReadAt: Date?, statisticsFailedAt: Date?
         /// Of what was read of a production database, which is not stored.
         let production: Int
+        /// Of what was counted in the rows, at which only few checks look.
+        var measurements: Int
+
+        /// Whether nothing else is another one.
+        func differsAtMostInCounts(from other: Checked) -> Bool {
+            var same = self
+            same.measurements = other.measurements
+            return same == other
+        }
     }
 
     let checked: Checked
@@ -88,7 +97,7 @@ extension WorkspaceViewModel {
             checked: FindingsKey.Checked(
                 profileID: isChecked ? schemaProfileID : nil, schema: schemaStatus.revision, rules: rulesRevision,
                 statisticsReadAt: statisticsReadAt, statisticsFailedAt: statisticsFailedAt,
-                production: isSchemaReadOff ? productionCheck.revision : 0
+                production: isSchemaReadOff ? productionCheck.revision : 0, measurements: measurementsRevision
             ),
             answers: annotationsRevision
         )
@@ -101,7 +110,8 @@ extension WorkspaceViewModel {
     ///
     /// The checks run off the main actor. While a graph view is open they run
     /// once for each state of the schema and its statistics, so an answer
-    /// changes the report without another run.
+    /// changes the report without another run, and what was counted in the rows
+    /// lets only the checks of the rows run again.
     ///
     /// - Parameter isWhole: false for a report without the search for likely
     ///   relationships, which takes about as long as all other checks. It is
@@ -114,7 +124,7 @@ extension WorkspaceViewModel {
         guard let session, let store else { return nil }
         let checked: CheckedSchema, profileID: UUID
         if isSchemaReadOff {
-            guard intelligenceEntitled, let id = session.profileID, let once = productionCheck.checked(of: session.id) else { return nil }
+            guard intelligenceEntitled, let id = session.profileID, let once = try await checkedOnce(of: session) else { return nil }
             (checked, profileID) = (once, id)
         } else {
             guard let id = key.profileID else { return nil }
@@ -127,7 +137,7 @@ extension WorkspaceViewModel {
         }
         let report = try await self.report(on: checked, of: session, profileID: profileID, in: store)
         // The schema can have been read again meanwhile.
-        await showKeptChecks(in: findingsKey.checked == key ? checked.snapshot : nil, of: session)
+        await showKeptChecks(in: findingsKey.checked.differsAtMostInCounts(from: key) ? checked.snapshot : nil, of: session)
         var counts: TableFindings?
         // Without the slow check there would be fewer than the list shows.
         if report.pending.isEmpty { counts = try await offMainActor { TableFindings(report, key: key) } }
@@ -185,14 +195,28 @@ extension WorkspaceViewModel {
             let read = try await LiveReading.read(session, schemas: schemas, most: SchemaSnapshotReader.mostUnasked) { step in
                 Task { @MainActor in check.note(step, of: number) }
             }
-            let checked = try await offMainActor { try CheckedSchema.once(read.snapshot, read.statistics, dialect: dialect) }
+            let measurements = self.measurements(in: session.openedIn.name), counts = measurementsRevision
+            let checked = try await offMainActor {
+                try CheckedSchema.once(read.snapshot, read.statistics, measurements: measurements?.all(), dialect: dialect)
+            }
             try Task.checkCancellation()
-            guard self.session?.id == session.id, check.keep(checked, of: session.id, number: number) else { throw CancellationError() }
+            guard self.session?.id == session.id, check.keep(checked, of: session.id, number: number, counts: counts) else { throw CancellationError() }
             return try await self.report(on: checked, of: session, profileID: profileID, in: store)
         } catch {
             check.end(number, with: error)
             throw error
         }
+    }
+
+    /// What `checkOnce` read, with what was counted in the rows since. Those
+    /// numbers are in the store, so the server is asked nothing.
+    private func checkedOnce(of session: Session) async throws -> CheckedSchema? {
+        let check = productionCheck, counts = measurementsRevision, revision = check.revision
+        guard let once = check.checked(of: session.id), check.counts != counts else { return check.checked(of: session.id) }
+        let measurements = self.measurements(in: session.openedIn.name)
+        let counted = try await offMainActor { try once.withMeasurements(measurements?.all()) }
+        check.recount(counted, of: revision, counts: counts)
+        return counted
     }
 
     // MARK: The page of a table
@@ -315,7 +339,7 @@ extension WorkspaceViewModel {
     ) async throws -> CheckedSchema {
         let known = findingChecks.flatMap { $0.key == key ? $0 : nil }
         if let whole = known?.whole { return whole }
-        var checks = known ?? newChecks(key, of: session, profileID: profileID, in: store)
+        var checks = known ?? recounted(for: key, of: session) ?? newChecks(key, of: session, profileID: profileID, in: store)
         let task = checks.run(isWhole: isWhole)
         // As with the graphs: what a large schema gives is not held for the
         // whole session.
@@ -338,13 +362,24 @@ extension WorkspaceViewModel {
         }
     }
 
+    /// The checks that are kept, with what was counted in the rows since. Nil
+    /// where anything else has changed, and while they still run.
+    private func recounted(for key: FindingsKey.Checked, of session: Session) -> FindingChecks? {
+        guard let kept = findingChecks, let whole = kept.whole, kept.key.differsAtMostInCounts(from: key) else { return nil }
+        let measurements = self.measurements(in: session.openedIn.name)
+        return FindingChecks(key: key) { try whole.withMeasurements(measurements?.all()) }
+    }
+
     private func newChecks(
         _ key: FindingsKey.Checked, of session: Session, profileID: UUID, in store: BerryStore
     ) -> FindingChecks {
         findingRuns += 1
         let driver = session.config.driver, dialect = session.dialect, place = graphPlace
+        let measurements = self.measurements(in: session.openedIn.name)
         return FindingChecks(key: key) {
-            try CheckedSchema.stored(store, profileID: profileID, driver: driver, place: place, dialect: dialect, isWhole: false)
+            try CheckedSchema.stored(
+                store, profileID: profileID, driver: driver, place: place, measurements: measurements, dialect: dialect, isWhole: false
+            )
         }
     }
 

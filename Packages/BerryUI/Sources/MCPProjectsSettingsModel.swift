@@ -488,6 +488,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         endpoint.sortOrder = 0
         endpoint.createdAt = .distantPast
         endpoint.historyEnabled = false
+        endpoint.keepsRoutineTexts = false
         return endpoint
     }
 

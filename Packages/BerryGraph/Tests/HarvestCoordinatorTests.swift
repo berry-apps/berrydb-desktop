@@ -932,6 +932,9 @@ struct HarvestCoordinatorTests {
         #expect(try await code(introspector: { _ in refused }) == .failed(.permissionDenied))
         #expect(try await code(introspector: { _ in throw denied }) == .failed(.permissionDenied))
         #expect(try await code(introspector: { _ in lost }) == .failed(.connectionFailed))
+        // A reading that stores nothing has the same codes.
+        #expect(HarvestErrorCode(denied) == .permissionDenied)
+        #expect(HarvestErrorCode(DriverError.connectionFailed("connect timed out")) == .timeout)
 
         let httpTimeout = ScriptedIntrospector()
         httpTimeout.tokenError = URLError(.timedOut)

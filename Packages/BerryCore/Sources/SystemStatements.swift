@@ -88,19 +88,11 @@ extension ListedStatementText {
     }
 }
 
-/// The tables and functions that a query names.
-private struct SystemTables {
-    let tokens: [SQLToken]
-    let words: [String]
-    let text: String
+/// The schemas and tables that a server makes itself. Every name is in the
+/// form of `spelled`.
+struct ServerNames {
     let driver: DriverID
 
-    private static let changes: Set<String> = ["INSERT", "UPDATE", "DELETE", "MERGE", "INTO"]
-    /// `FROM` belongs to the call in these.
-    private static let calls: Set<String> = ["EXTRACT", "SUBSTRING", "TRIM", "OVERLAY"]
-    private static let ends: Set<String> = [
-        "WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "UNION", "EXCEPT", "INTERSECT", "WINDOW", "SELECT", "OFFSET", "FETCH", "FOR",
-    ]
     /// The schemas that the server makes, by engine. One of these names can be
     /// a person's on another engine.
     private static let schemas: [DriverID: Set<String>] = [
@@ -123,6 +115,42 @@ private struct SystemTables {
         "PG_STAT_PROGRESS_COPY", "PG_STAT_PROGRESS_CREATE_INDEX", "PG_STAT_PROGRESS_VACUUM", "PG_STAT_REPLICATION",
         "PG_STAT_USER_INDEXES", "PG_STAT_USER_TABLES", "PG_SUBSCRIPTION", "PG_TABLESPACE", "PG_TRANSFORM", "PG_TRIGGER", "PG_TS_CONFIG",
         "PG_TS_DICT", "PG_TS_PARSER", "PG_TS_TEMPLATE", "PG_TYPE", "PG_USER_MAPPINGS",
+    ]
+
+    /// PostgreSQL has capitals in no name of its own, and `"Orders"` is not
+    /// `orders`. The quotes keep such a name apart from every word.
+    /// - Parameter name: without its quotes. On PostgreSQL a word without
+    ///   quotes is in lower case already, as the server reads it.
+    func spelled(_ name: String) -> String {
+        driver == .postgres && name != name.lowercased() ? "\"\(name)\"" : name.uppercased()
+    }
+
+    func isSchema(_ name: String) -> Bool { Self.schemas[driver]?.contains(name) == true }
+
+    /// - Parameter path: the parts of the name, the one of the table last.
+    func isTable(_ path: [String]) -> Bool {
+        guard let last = path.last else { return false }
+        if path.count > 1 { return isSchema(path[path.count - 2]) }
+        // A name for no table
+        // (https://dev.mysql.com/doc/refman/8.4/en/select.html,
+        // https://mariadb.com/docs/server/reference/sql-statements/data-manipulation/selecting-data/dual).
+        if driver == .mysql { return last == "DUAL" }
+        return driver == .postgres && Self.catalogTables.contains(last)
+    }
+}
+
+/// The tables and functions that a query names.
+private struct SystemTables {
+    let tokens: [SQLToken]
+    let words: [String]
+    let text: String
+    let driver: DriverID
+
+    private static let changes: Set<String> = ["INSERT", "UPDATE", "DELETE", "MERGE", "INTO"]
+    /// `FROM` belongs to the call in these.
+    private static let calls: Set<String> = ["EXTRACT", "SUBSTRING", "TRIM", "OVERLAY"]
+    private static let ends: Set<String> = [
+        "WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "UNION", "EXCEPT", "INTERSECT", "WINDOW", "SELECT", "OFFSET", "FETCH", "FOR",
     ]
 
     var areAllThatIsRead: Bool {
@@ -205,24 +233,16 @@ private struct SystemTables {
         switch tokens[index].kind {
         case .word: return words[index]
         case .quotedIdentifier:
-            let name = SQLStatementClassifier.unquoted(tokens[index].text(in: text))
-            // PostgreSQL has capitals in no name of its own, and `"Orders"` is
-            // not `orders`. The quotes keep it apart from every word.
-            return driver == .postgres && name != name.lowercased() ? "\"\(name)\"" : name.uppercased()
+            return server.spelled(SQLStatementClassifier.unquoted(tokens[index].text(in: text)))
         default: return nil
         }
     }
 
     private func isSystem(_ parts: [String]) -> Bool {
-        guard let last = parts.last else { return false }
-        if parts.count > 1 { return isServers(schema: parts[parts.count - 2]) || isRecord(last) }
-        // A name for no table
-        // (https://dev.mysql.com/doc/refman/8.4/en/select.html).
-        if driver == .mysql { return last == "DUAL" }
-        return driver == .postgres && Self.catalogTables.contains(last)
+        server.isTable(parts) || parts.count > 1 && isRecord(parts[parts.count - 1])
     }
 
-    private func isServers(schema: String) -> Bool { Self.schemas[driver]?.contains(schema) == true }
+    private var server: ServerNames { ServerNames(driver: driver) }
 
     /// Whether `table` is the record that the list of statements itself comes
     /// from. The extension is in a schema of the person, so only BerryDB's own
@@ -347,7 +367,7 @@ private struct SystemTables {
         if SQLReadProof.isSideEffectFunction(called), !Self.sessionFunctions.contains(called) { return false }
         guard index > 0 else { return true }
         if index > 1, tokens[index - 1].kind == .punctuation("."), let schema = name(at: index - 2) {
-            return isServers(schema: schema)
+            return server.isSchema(schema)
         }
         if isAlias(index) || own[called] != nil { return true }
         // A function of the user has its schema in front on SQL Server

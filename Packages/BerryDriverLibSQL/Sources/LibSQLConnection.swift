@@ -42,7 +42,8 @@ public actor LibSQLConnection: TransactionStateReporting, TransactionLosingOnSto
             [.execute(HranaStatement(sql: "SELECT 1", args: nil, want_rows: true)), .close],
             baton: nil,
             stickyBaseURL: nil,
-            effect: .reads
+            effect: .reads,
+            isHandshake: true
         )
         guard let first = response.results.first else {
             throw DriverError.connectionFailed("Empty pipeline response during libSQL handshake")
@@ -164,6 +165,8 @@ public actor LibSQLConnection: TransactionStateReporting, TransactionLosingOnSto
         return try results.map { try $0.get() }
     }
 
+    /// A statement that the server refused has its error in the answer.
+    /// Throws when the answer as a whole is not one to these statements.
     func queryBatchAllowingStepErrors(
         _ queries: [(sql: String, binds: [SQLParameter])]
     ) async throws -> [Result<[[BerryValue]], DriverError>] {
@@ -181,25 +184,16 @@ public actor LibSQLConnection: TransactionStateReporting, TransactionLosingOnSto
             effect: .reads,
             isUserQuery: false
         )
-        var allRows: [Result<[[BerryValue]], DriverError>] = []
-        allRows.reserveCapacity(queries.count)
-        for idx in 0..<queries.count {
-            guard idx < response.results.count else {
-                allRows.append(.success([]))
-                continue
-            }
-            let outcome = response.results[idx]
-            if let err = outcome.error {
-                allRows.append(.failure(LibSQLHTTPClient.mapHranaError(err)))
-                continue
-            }
-            if case .execute(let result) = outcome.response {
-                allRows.append(.success(result.rows.map { row in row.map { $0.toBerryValue() } }))
-            } else {
-                allRows.append(.success([]))
-            }
+        // An answer for each request, in their order
+        // (https://github.com/tursodatabase/libsql/blob/main/docs/HRANA_3_SPEC.md).
+        // One that is missing or answers something else says nothing about the
+        // database. Read as no rows it would mean that there is nothing.
+        guard response.results.count >= queries.count else { throw DriverError.incompleteCatalogAnswer }
+        return try response.results.prefix(queries.count).map { outcome in
+            if let error = outcome.error { return .failure(LibSQLHTTPClient.mapHranaError(error)) }
+            guard case .execute(let result) = outcome.response else { throw DriverError.incompleteCatalogAnswer }
+            return .success(result.rows.map { row in row.map { $0.toBerryValue() } })
         }
-        return allRows
     }
 
     // MARK: - Execution
