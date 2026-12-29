@@ -158,7 +158,7 @@ struct EditorTextAcrossConnectionsTests {
 
 /// What closing a tab would take with it.
 @MainActor
-@Suite("Unsaved work in tabs", .serialized)
+@Suite("Unsaved work in tabs", .serialized, .oneKeyboard)
 struct UnsavedTabsTests {
     /// Closing a tab deletes its stored text, which for a tab brought back
     /// from the store is the only copy.
@@ -366,7 +366,7 @@ struct UnsavedTabsTests {
 
 /// When the question comes, what it names and what each answer does.
 @MainActor
-@Suite("Question about unsaved work", .serialized)
+@Suite("Question about unsaved work", .serialized, .oneKeyboard)
 struct UnsavedWorkQuestionTests {
     /// Answers in place of a person and keeps what was asked.
     @MainActor
@@ -1507,7 +1507,7 @@ struct UnsavedWorkQuestionTests {
 
 /// The sheet in which a document is typed.
 @MainActor
-@Suite("Unsaved document")
+@Suite("Unsaved document", .oneKeyboard)
 struct UnsavedDocumentTests {
     /// An attempt that the connection was lost on may have reached the
     /// server, so the next one has to be the same document.

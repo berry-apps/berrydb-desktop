@@ -13,7 +13,7 @@ import Testing
 /// A card that waits in the panel answers Return only while it has the
 /// keyboard, and one of its buttons does what it says.
 @MainActor
-@Suite("Return key and the approval card", .serialized)
+@Suite("Return key and the approval card", .serialized, .oneKeyboard)
 struct ApprovalCardKeyTests {
     @MainActor private struct Panel {
         let controller: AIPanelController

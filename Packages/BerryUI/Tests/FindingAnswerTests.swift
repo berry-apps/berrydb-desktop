@@ -9,7 +9,7 @@ import Testing
 /// Answers, and reasons to set findings aside, from the field to the store.
 /// `DriverRegistry` is shared, so these run one after another.
 @MainActor
-@Suite("Answers to findings", .serialized)
+@Suite("Answers to findings", .serialized, .oneKeyboard)
 struct FindingAnswerTests {
     private struct Refused: LocalizedError {
         var errorDescription: String? { "the store is locked" }

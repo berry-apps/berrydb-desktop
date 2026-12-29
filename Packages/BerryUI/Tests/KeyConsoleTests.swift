@@ -97,7 +97,7 @@ extension GateTestSessions {
 }
 
 @MainActor
-@Suite("Key-value console", .serialized)
+@Suite("Key-value console", .serialized, .oneKeyboard)
 struct KeyConsoleTests {
     private let server = FakeKeyChannels()
 

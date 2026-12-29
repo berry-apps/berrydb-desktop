@@ -11,7 +11,7 @@ import Testing
 /// Run and Measure in an editor tab: what is said before, and what the tab
 /// shows afterwards.
 @MainActor
-@Suite("Measuring in an editor tab", .serialized)
+@Suite("Measuring in an editor tab", .serialized, .oneKeyboard)
 struct EditorMeasurementTests {
     private struct Answers: WritePrompter {
         let isApproved: Bool
