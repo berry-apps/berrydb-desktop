@@ -696,6 +696,8 @@ public final class WorkspaceViewModel {
     /// Whether it has a baseline that this version of the app cannot read.
     var isBaselineUnreadable = false
     var schemaDrifts: [SchemaDriftRecord] = []
+    /// How many readings of it have begun, and which of them is shown.
+    @ObservationIgnored var baselineReadings = (begun: 0, shown: 0)
     /// The stored schema of the active profile, as of the last pass.
     private var storedSchema: GraphReader.State?
     /// Passes this workspace waits for, by session.
