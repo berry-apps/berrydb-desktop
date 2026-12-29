@@ -7,6 +7,7 @@ import BerryDataSourceKit
 import BerryDriverKit
 import BerryGraph
 import BerryKeyValueKit
+import BerryLicense
 import BerryStore
 import BerryTunnel
 import CryptoKit
@@ -38,8 +39,6 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
     case timeline
     /// The schemas of two connections side by side.
     case compareSchemas
-    /// The schema the open connection should have, and what differs from it.
-    case schemaBaseline
  /// User & permission management — a tab,
     /// not a modal, same reasoning as `.insights`.
     case users
@@ -58,7 +57,6 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .graphExplorer: "point.3.connected.trianglepath.dotted"
         case .timeline: "clock.arrow.2.circlepath"
         case .compareSchemas: "square.split.2x1"
-        case .schemaBaseline: "pin"
         case .users: "person.2"
         }
     }
@@ -77,7 +75,6 @@ public enum WorkspaceToolKind: String, Sendable, CaseIterable {
         case .graphExplorer: L("Graph Explorer")
         case .timeline: L("Time Machine")
         case .compareSchemas: L("Compare Schemas")
-        case .schemaBaseline: L("Schema Baseline")
         case .users: L("Users")
         }
     }
@@ -106,6 +103,8 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
     case table(TableTabState)
     case editor(EditorDocument)
     case tool(WorkspaceToolKind)
+    /// One of `WorkspaceScreens`, by its id.
+    case screen(String)
     /// ALTER designer for an existing table, a tab and not a modal, with what
     /// was edited in it.
     case alterTable(TableDesignDraft)
@@ -135,6 +134,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .table(let state): Self.tableID(of: state.object)
         case .editor(let document): "editor:\(document.id.uuidString)"
         case .tool(let kind): "tool:\(kind.rawValue)"
+        case .screen(let screen): "tool:\(screen)"
         case .alterTable(let draft):
             draft.windowID ?? (draft.createsTable ? "newTable:\(draft.original.id)" : Self.alterID(of: draft.original))
         case .collection(let state): "collection:\(state.ref.id)"
@@ -188,6 +188,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
             }
         case .editor(let document): document.title
         case .tool(let kind): kind.title
+        case .screen(let screen): WorkspaceScreens.screen(screen)?.title ?? screen
         case .alterTable(let draft) where draft.createsTable: L("New Table")
         case .alterTable(let draft):
             if let db = draft.original.database, !db.isEmpty, db != "public" && db != "dbo" {
@@ -218,6 +219,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .table: "tablecells"
         case .editor: "curlybraces.square"
         case .tool(let kind): kind.systemImage
+        case .screen(let screen): WorkspaceScreens.screen(screen)?.systemImage ?? "macwindow"
         case .alterTable: "tablecells.badge.ellipsis"
         case .collection(let state): state.kind == .vector ? "point.3.filled.connected.trianglepath.dotted" : "tray.full"
         case .mongoShell: "curlybraces.square"
@@ -228,6 +230,15 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .diagram: DiagramText.systemImage
         case .object: ObjectText.systemImage
         case .chart: "chart.bar"
+        }
+    }
+
+    /// Whether the tab cannot have a window of its own.
+    var staysInMainWindow: Bool {
+        switch self {
+        case .tool: true
+        case .screen(let screen): WorkspaceScreens.screen(screen)?.staysInMainWindow == true
+        default: false
         }
     }
 }
@@ -522,7 +533,7 @@ public final class WorkspaceViewModel {
     private var editorCounter = 0
     private var mermaidDiagramCounter = 0
 
-    private(set) var store: BerryStore?
+    public private(set) var store: BerryStore?
     private var snapshotSink: (any SchemaSnapshotSink)?
 
     // MARK: Schema graph
@@ -591,7 +602,7 @@ public final class WorkspaceViewModel {
     public private(set) var graphChangedAt: Date?
     /// Moves when a pass of the active profile stored rules, which come after
     /// the schema and leave `graphChangedAt` as it was.
-    private(set) var rulesRevision = 0
+    public private(set) var rulesRevision = 0
     /// What the schema check of this session found, for the line above the
     /// object list. Nil while the first pass runs, and on a connection whose
     /// schema is not recorded.
@@ -958,7 +969,7 @@ public final class WorkspaceViewModel {
             case .object(let state): state.close()
             case .tool(.importCSV): csvImport?.stop()
             // A chart draws from rows it holds, without the connection.
-            case .tool, .alterTable, .mermaidDiagram, .chart: break
+            case .tool, .screen, .alterTable, .mermaidDiagram, .chart: break
             }
         }
     }
@@ -1655,11 +1666,21 @@ public final class WorkspaceViewModel {
     /// changed the schema, which ranks the graph refresh just below one the
     /// user asked for.
     public func refreshSchema(harvestReason: HarvestReason = .userAction) {
-        Task {
-            await catalog?.invalidate()
-            try? await refreshObjects(harvestReason: harvestReason)
-            try? await refreshCollections()
-        }
+        Task { await refreshSchemaAndWait(harvestReason: harvestReason) }
+    }
+
+    /// Does what `refreshSchema(harvestReason:)` does, and returns once the
+    /// pass over the stored schema is over, with the rules it reads last.
+    /// `schemaStatus` then tells how the pass ended. Where the objects cannot
+    /// be listed, no pass runs.
+    public func refreshSchemaAndWait(harvestReason: HarvestReason = .userAction) async {
+        await catalog?.invalidate()
+        let pass = try? await listObjectsAndStartPass(harvestReason: harvestReason)
+        let profileID = schemaProfileID
+        try? await refreshCollections()
+        guard let pass else { return }
+        await pass.value
+        if let profileID { await harvestCoordinator?.waitUntilIdle(profileID: profileID) }
     }
 
     public typealias ConnectionGroup = (name: String?, profiles: [ConnectionProfile])
@@ -2440,7 +2461,17 @@ public final class WorkspaceViewModel {
     /// fails — drives a one-off alert. Separate from `errorMessage` (a whole
     /// detail-pane replacement for connection failures, not a transient
     /// action result).
-    public var quickActionError: String?
+    public var quickActionError: String? {
+        didSet { quickActionErrorOrigin = openingTabID }
+    }
+    /// The tab in a window of its own in which the failed action was asked for.
+    private var quickActionErrorOrigin: String?
+    /// The tab whose window shows `quickActionError`, or nil for the main one,
+    /// which can be behind the window of that tab or closed.
+    var quickActionErrorPlace: String? {
+        if let quickActionErrorOrigin, detachedTabIDs.contains(quickActionErrorOrigin) { return quickActionErrorOrigin }
+        return isClosed ? sshPlace : nil
+    }
 
     public struct LargeFileWarning: Equatable, Sendable {
         public let url: URL
@@ -2620,6 +2651,9 @@ public final class WorkspaceViewModel {
     /// the panel of that and a tab's own window.
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored weak var assistant: AIPanelController?
+    /// The license of that window. A tab in a window of its own needs it also
+    /// when that one is closed.
+    @ObservationIgnored var license: LicenseManager?
     /// The last statement the assistant put into a tab.
     @ObservationIgnored var proposal: AssistantProposal?
     @ObservationIgnored var showAssistant: (() -> Void)?
@@ -2867,7 +2901,13 @@ public final class WorkspaceViewModel {
     /// refresh requested from the UI, or one after a statement of this
     /// workspace changed the schema.
     public func refreshObjects(harvestReason: HarvestReason = .userAction) async throws {
-        guard let catalog else { return }
+        _ = try await listObjectsAndStartPass(harvestReason: harvestReason)
+    }
+
+    /// The pass runs in the task it returns. Nil without a connection that
+    /// lists objects.
+    private func listObjectsAndStartPass(harvestReason: HarvestReason) async throws -> Task<Void, Never>? {
+        guard let catalog else { return nil }
         if harvestReason == .ownDDL, transaction.isActive { schemaAwaitsCommit = true }
         do {
             try await readObjects(of: catalog)
@@ -2876,10 +2916,11 @@ public final class WorkspaceViewModel {
             throw error
         }
         // Never blocks or fails the refresh.
-        Task { await harvestGraphNow(reason: harvestReason) }
+        let pass = Task { await harvestGraphNow(reason: harvestReason) }
  // Daily Review digest — same off-UI-path pattern; only does
         // real work when due, so this is a cheap no-op most of the time.
         Task { await maybeGenerateDailyReview() }
+        return pass
     }
 
     private func readObjects(of catalog: SchemaCatalog) async throws {
@@ -2919,7 +2960,7 @@ public final class WorkspaceViewModel {
     var isSchemaReadOff: Bool { session?.isProduction == true || isProductionSession }
 
     /// What the screens that work from the stored schema say about it.
-    var schemaStatus: StoredSchemaStatus {
+    public var schemaStatus: StoredSchemaStatus {
         guard let session else {
             let isOther = dataSourceSession != nil || keyValueSession != nil
             return StoredSchemaStatus(connection: isOther ? .notCovered : .notOpen, state: nil)
@@ -2930,6 +2971,19 @@ public final class WorkspaceViewModel {
             connection: isSchemaReadOff ? .production : .saved(hasSchemas: !availableSchemas.isEmpty),
             state: storedSchema, isReading: schemaReads[session.id, default: 0] > 0
         )
+    }
+
+    /// What a screen that works from the stored schema says about it and can
+    /// do, for `StoredSchemaFrame`.
+    public var schemaPanel: StoredSchemaPanel {
+        StoredSchemaPanel(status: schemaStatus) { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case .read: Task { await self.harvestGraphNow() }
+            case .chooseSchemas: self.schemaScope = self.schemaProfileID.flatMap(self.schemaScopeModel)
+            case .deleteCopy: Task { await self.deleteStoredSchema() }
+            }
+        }
     }
 
     /// Reads what is stored again, for a screen that opens: another window
@@ -3152,6 +3206,16 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// What the open "Schemas to Index" sheet shows, nil while it is closed.
+    var schemaScope: SchemaScopeModel? {
+        didSet { schemaScopeOrigin = detachedWindows.keyTabID }
+    }
+    /// The tab in a window of its own in which the sheet was asked for.
+    private var schemaScopeOrigin: String?
+    /// The tab whose window shows the sheet, or nil for the main one, which
+    /// can be behind the window of that tab.
+    var schemaScopePlace: String? { schemaScopeOrigin.flatMap { detachedTabIDs.contains($0) ? $0 : nil } }
+
     /// The schema scope sheet's model for a saved profile, or nil without a
     /// store. Saving stops the profile's passes first; for the active profile
     /// it then publishes the new change time and runs a pass over the new
@@ -3311,7 +3375,7 @@ public final class WorkspaceViewModel {
         guard intelligenceEntitled, let session else { return InsightsReport(insights: [], workloadSkipped: nil) }
         var result: [Insight] = []
         if let profileID = schemaProfileID, let store, let graph = await latestGraph() {
-            let dialect = session.config.driver
+            let dialect = session.config.driver, sql = session.dialect
             result += await Task.detached(priority: .userInitiated) {
                 let reader = GraphReader(store: store)
                 let marks = ((try? reader.changeMarks(profileID: profileID)) ?? []).dropFirst().prefix(Self.conventionHistoryLimit)
@@ -3320,7 +3384,7 @@ public final class WorkspaceViewModel {
                     judge: ConventionMemory.hasIndexNamingConvention
                 )
                 let rules = (try? reader.rules(profileID: profileID)) ?? []
-                return InsightEngine.analyze(graph, dialect: dialect) + InsightEngine.analyze(rules: rules, dialect: dialect)
+                return InsightEngine.analyze(graph, dialect: dialect, sql: sql) + InsightEngine.analyze(rules: rules, dialect: dialect)
                     + ConventionMemory.namingMismatches(graph, historyHeldConvention: history)
             }.value
         }
@@ -3342,12 +3406,31 @@ public final class WorkspaceViewModel {
         }
         if let profileID = activeProfileID, let dismissed = try? store?.dismissedInsightIDs(profileID: profileID),
            !dismissed.isEmpty {
-            result = result.filter { !dismissed.contains(feedbackID(of: $0.id)) }
+            result = withoutDismissed(result, dismissed)
         }
         let sorted = result.sorted {
             $0.severity != $1.severity ? $0.severity > $1.severity : $0.id < $1.id
         }
         return InsightsReport(insights: sorted, workloadSkipped: workloadSkipped)
+    }
+
+    /// All findings of one run without the dismissed ones. A dismissal that an
+    /// earlier version stored under `formerID` counts only while one finding
+    /// has that id: with tables of one name in two schemas, nothing says which
+    /// of them was meant. Nor does it count while the id is that of another
+    /// finding: for a table `shop.logs` the former id is the one that `logs`
+    /// in the schema `shop` has.
+    func withoutDismissed(_ insights: [Insight], _ dismissed: Set<String>) -> [Insight] {
+        var sharers: [String: Set<String>] = [:]
+        for insight in insights {
+            if let former = insight.formerID { sharers[former, default: []].insert(insight.id) }
+        }
+        let ids = Set(insights.map(\.id))
+        return insights.filter { insight in
+            guard !dismissed.contains(feedbackID(of: insight.id)) else { return false }
+            guard let former = insight.formerID, sharers[former]?.count == 1, !ids.contains(former) else { return true }
+            return !dismissed.contains(feedbackID(of: former))
+        }
     }
 
     /// Whether a plan probe may be sent on `session` now. A session this
@@ -3383,8 +3466,13 @@ public final class WorkspaceViewModel {
     }
 
     /// Opens the table or view that a finding, the graph or an answer of the
-    /// assistant names, or says why it cannot.
-    func reveal(_ key: SchemaObjectKey) {
+    /// assistant names, or says why it cannot. Asked for in a tab with a window
+    /// of its own, both happen there, since the main window can be closed.
+    public func reveal(_ key: SchemaObjectKey) {
+        open(from: detachedWindows.keyTabID ?? "") { show(key) }
+    }
+
+    private func show(_ key: SchemaObjectKey) {
         let named = objects.filter { $0.name == key.name && isOfProfileDatabase($0) }
         if let object = named.first(where: { $0.database == key.database }) {
             select(object)
@@ -4652,6 +4740,10 @@ public final class WorkspaceViewModel {
     /// The baseline of the open connection, while its tab is open.
     private(set) var schemaBaselineScreen: SchemaBaselineModel?
 
+    func openSchemaBaseline() {
+        schemaBaselineScreen = makeSchemaBaselineScreen()
+    }
+
     private func closeSchemaBaseline() {
         schemaBaselineScreen?.close()
         schemaBaselineScreen = nil
@@ -5057,8 +5149,7 @@ public final class WorkspaceViewModel {
         }
         guard let openingTabID else { return false }
         let isInMainWindow = groups.contains { $0.tabIDs.contains(id) }
-        // A tool stays with the main window.
-        if case .tool? = tab(for: id) {
+        if tab(for: id)?.staysInMainWindow == true {
             window?.makeKeyAndOrderFront(nil)
             return false
         }
@@ -5168,12 +5259,23 @@ public final class WorkspaceViewModel {
             if kind == .importCSV { csvImport = makeCSVImport() }
             if kind == .processes { processes = makeProcessList() }
             if kind == .compareSchemas { schemaCompare = makeSchemaCompare() }
-            if kind == .schemaBaseline { schemaBaselineScreen = makeSchemaBaselineScreen() }
             if kind == .statements { statements = session.map(makeStatementList) }
             tabs.append(.tool(kind))
         }
         // In a pane as well, it would be two views with a selection each.
         if detachedTabIDs.contains(tabID) { showDetachedTab?(tabID) } else { activeTabID = tabID }
+    }
+
+    /// Opens one of `WorkspaceScreens`, or shows its tab when that is open.
+    /// Nothing happens when no screen has that id.
+    public func openScreen(_ id: String) {
+        guard let screen = WorkspaceScreens.screen(id) else { return }
+        let opened = WorkspaceTab.screen(id)
+        if tab(for: opened.id) == nil {
+            screen.onOpen(self)
+            tabs.append(opened)
+        }
+        activeTabID = opened.id
     }
 
     private func makeCSVImport() -> ImportCSVModel {
@@ -5376,7 +5478,7 @@ public final class WorkspaceViewModel {
             closeProcessList()
         case .tool(.compareSchemas):
             closeSchemaCompare()
-        case .tool(.schemaBaseline):
+        case .screen(WorkspaceScreen.schemaBaselineID):
             closeSchemaBaseline()
         case .tool(.statements):
             closeStatementList()
@@ -5393,7 +5495,7 @@ public final class WorkspaceViewModel {
             forgetUnlessHeld(draft)
         case .tool(let kind):
             toolScreens.forget(kind)
-        case .mermaidDiagram:
+        case .screen, .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
             state.cancel()
@@ -5709,7 +5811,7 @@ public final class WorkspaceViewModel {
         case .mongoShell(let state): state.initialText = state.text
         case .qdrantQuery(let state): state.markSaved()
         case .elasticsearchQuery(let state): state.initialText = state.rawJSON
-        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection, .dynamoDBQuery: break
+        case .table, .tool, .screen, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection, .dynamoDBQuery: break
         }
     }
 
@@ -6343,7 +6445,7 @@ public final class WorkspaceViewModel {
             linked = (state.rawJSON, state.title, state.savedQueryID)
         case .elasticsearchQuery(let state):
             linked = (state.rawJSON, state.title, state.savedQueryID)
-        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection, .dynamoDBQuery:
+        case .table, .tool, .screen, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection, .dynamoDBQuery:
             return nil
         }
         guard let linkedID = linked.savedQueryID,

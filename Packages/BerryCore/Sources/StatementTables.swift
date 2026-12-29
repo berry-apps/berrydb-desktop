@@ -40,6 +40,19 @@ public struct TableNames: Sendable {
         self.defaultSchema = defaultSchema
     }
 
+    /// With the schema that a name without one usually means on the engine.
+    /// - Parameter database: the one the connection uses, which is the schema
+    ///   on MySQL and MariaDB.
+    public init(_ objects: [SchemaObject], driver: DriverID, database: String?) {
+        let usual: String? = switch driver {
+        case .postgres: "public"
+        case .sqlserver: "dbo"
+        case .mysql: database
+        default: nil
+        }
+        self.init(objects, defaultSchema: usual)
+    }
+
     /// - Parameter path: the parts of a name, the one of the table last.
     func table(_ path: [String]) -> TableRef? {
         guard let name = path.last else { return nil }

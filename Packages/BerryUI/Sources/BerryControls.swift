@@ -203,12 +203,19 @@ extension View {
 // MARK: - Filter field
 
 /// What is typed here narrows the list below it.
-struct FilterField: View {
+public struct FilterField: View {
     let prompt: String
     @Binding var text: String
     var focus: FocusState<Bool>.Binding?
 
-    var body: some View {
+    /// `focus` puts the cursor in the field, and tells whether it is there.
+    public init(prompt: String, text: Binding<String>, focus: FocusState<Bool>.Binding? = nil) {
+        self.prompt = prompt
+        _text = text
+        self.focus = focus
+    }
+
+    public var body: some View {
         HStack(spacing: 5) {
             Image(systemName: "magnifyingglass").accessibilityHidden(true)
                 .font(.caption)

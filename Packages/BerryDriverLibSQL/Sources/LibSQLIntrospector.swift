@@ -531,16 +531,14 @@ struct LibSQLIntrospector: Introspector {
 
     func tableStats(_ table: TableRef) async throws -> TableStats {
         let quoted = dialect.quoteIdentifier(table.name)
-        var rowCount: Int64?
-        if let rows = try? await connection.queryAll("SELECT COUNT(*) FROM \(quoted)"),
-           let first = rows.first?.first {
-            rowCount = Self.int64Value(first)
-        }
+        let rows = try await connection.queryAll("SELECT COUNT(*) FROM \(quoted)")
+        let rowCount = rows.first?.first.flatMap { Self.int64Value($0) }
         return TableStats(
             estimatedRowCount: rowCount,
             sizeBytes: nil,
             engine: "libSQL",
-            comment: nil
+            comment: nil,
+            rowEvidence: Evidence(count: .exact, source: .query, rowsRead: rowCount)
         )
     }
 

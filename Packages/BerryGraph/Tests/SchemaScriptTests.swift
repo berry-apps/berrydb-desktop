@@ -554,6 +554,19 @@ struct SchemaScriptTests {
         ])
     }
 
+    @Test("Case 14: a backslash at the end of a line stays in a view of SQL Server") func aBackslashInAViewOfSQLServer() throws {
+        func view(_ path: String, _ limit: Int) -> [SchemaSnapshot.Object] {
+            [Compared.view("big", in: "dbo", "CREATE VIEW dbo.big AS -- \(path)\nSELECT id FROM dbo.orders WHERE id > \(limit)")]
+        }
+        // The server leaves out the last backslash and the break behind it.
+        for (path, written) in [("C:\\temp", "C:\\temp"), ("C:\\temp\\", "C:\\temp\\\\\n")] {
+            let builder = try compare(view(path, 1), view(path, 2), on: .sqlserver)
+            #expect(sqls(builder.script(for: builder.usual, read: [:])) == [
+                "EXEC sys.sp_executesql N'CREATE OR ALTER VIEW [dbo].[big] AS -- \(written)\nSELECT id FROM dbo.orders WHERE id > 1'",
+            ])
+        }
+    }
+
     @Test("Case 9: a view made again with the same query is no other view") func theHeadOfAView() throws {
         func view(_ head: String, _ limit: Int) -> [SchemaSnapshot.Object] {
             [Compared.view("big", in: "dbo", "-- large ones\n\(head) AS SELECT id FROM dbo.orders WHERE id > \(limit)")]

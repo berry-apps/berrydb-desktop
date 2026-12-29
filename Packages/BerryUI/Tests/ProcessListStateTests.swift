@@ -450,6 +450,12 @@ struct ProcessListStateTests {
         #expect(model.arrangement.groups.flatMap(\.entries).count == 2)
     }
 
+    @Test func theTimeOfTheReadStandsLastBelowAList() {
+        let date = Date(timeIntervalSince1970: 1_797_000_000), time = L("Read at \(ProcessListText.time(date))")
+        #expect(ProcessListText.origin(["pg_stat_activity"], readAt: date) == "pg_stat_activity · \(time)")
+        #expect(ProcessListText.origin([nil], readAt: date) == time)
+    }
+
     @Test func hiddenSessionsAreCountedAndOneClickBringsThemBack() async {
         let server = Server()
         server.sessions = [Self.session(1), Self.session(2, state: "idle"), Self.session(3, state: "idle", role: .main)]
@@ -755,6 +761,8 @@ struct ProcessListStateTests {
             "Your login lacks %@, so the server does not say who blocks whom.",
             "The server did not say who blocks whom. Reload to ask again.",
             "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause.",
+            "To have it reported, the owner of the server sets performance_schema=ON and performance-schema-instrument='wait/lock/metadata/sql/mdl=ON' in the server's configuration and restarts the server.",
+            "An administrator can turn on wait/lock/metadata/sql/mdl in performance_schema.setup_instruments. The server then reports it for new locks, until it restarts.",
             "No session is blocked",
             "Blocked sessions may be hidden",
             "Without %@ the server hides sessions that wait for a lock, and who blocks them.",
@@ -1084,7 +1092,11 @@ struct ProcessListPictures {
         try await writeBlocking("prepared", [first], LockWaits([nightly]))
         let lacking = LockWaits([wait(readers[0], first)], missingPrivilege: "SELECT ON performance_schema.*")
         try await writeBlocking("hidden", [first, readers[0]], lacking)
-        try await writeBlocking("unreported", [change], LockWaits(omitsTableLocks: true))
+        for missing in TableLockSwitch.allCases {
+            let waits = LockWaits(omitsTableLocks: true, tableLockSwitch: missing)
+            let access = ActivityAccess(login: "alice", source: "performance_schema.processlist")
+            try await writeBlocking("unreported-\(missing.rawValue)", [change], waits, access: access)
+        }
         try await writeBlocking("unread", [change], LockWaits(isRead: false))
         try await writeBlocking("free", [Self.session(4204, .active, running: 2)], LockWaits())
         try await writeBlocking("unnamed", [change], LockWaits())

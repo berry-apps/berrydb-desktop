@@ -195,6 +195,62 @@ struct SQLServerStopTests {
         }
     }
 
+    /// A backup that is cancelled must not leave its read waiting on the
+    /// server, for a lock as here or for memory. XACT_ABORT alone, or a
+    /// transaction alone, is no reason to go on.
+    @Test(arguments: TestServer.sqlServerFamily, ["", "SET XACT_ABORT ON", "SET XACT_ABORT OFF; BEGIN TRANSACTION"])
+    func aCatalogReadEndsWithItsTask(server: TestServer, before: String) async throws {
+        try await withTable(on: server) { connection, observer, table in
+            if !before.isEmpty { try await rows(before, on: connection) }
+            try await rows("BEGIN TRANSACTION; UPDATE \(table) SET v = 5 WHERE id = 500", on: observer)
+            let reading = Task { try await connection.readCatalog("SELECT v FROM \(table) WHERE id = 500", in: nil) }
+            try await wait(for: Self.isBlocked, of: connection, seenBy: observer)
+            reading.cancel()
+            guard case .failure(DriverError.cancelled) = await reading.result else {
+                Issue.record("the read was not cancelled")
+                return
+            }
+            #expect(try await connection.readCatalog("SELECT v FROM \(table) WHERE id = 1", in: nil) == [[.int(0)]])
+            #expect(await connection.serverTransactionState() == (before.contains("BEGIN") ? .open : .none))
+        }
+    }
+
+    /// A backup of a whole database starts with reads of the introspector.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aReadOfTheIntrospectorEndsWithItsTask(server: TestServer) async throws {
+        try await withTable(on: server) { connection, observer, table in
+            try await rows("BEGIN TRANSACTION; ALTER TABLE \(table) ADD w INT", on: observer)
+            let reading = Task { try await connection.introspector.tableDetail(TableRef(database: "dbo", name: table)) }
+            try await wait(for: Self.isBlocked, of: connection, seenBy: observer)
+            reading.cancel()
+            guard case .failure(DriverError.cancelled) = await reading.result else {
+                Issue.record("the read was not cancelled")
+                return
+            }
+            try await expect([[.int(1)]], from: "SELECT 1", on: connection)
+        }
+    }
+
+    /// Under XACT_ABORT the server would undo the user's transaction with the
+    /// read, so the read goes on.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aCancelledCatalogReadKeepsTheTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { connection, observer, table in
+            try await rows("BEGIN TRANSACTION; UPDATE \(table) SET v = 5 WHERE id = 500", on: observer)
+            try await rows("SET XACT_ABORT ON", on: connection)
+            try await rows("BEGIN TRANSACTION; UPDATE \(table) SET v = 1 WHERE id = 1", on: connection)
+            let reading = Task { try await connection.readCatalog("SELECT v FROM \(table) WHERE id = 500", in: nil) }
+            try await wait(for: Self.isBlocked, of: connection, seenBy: observer)
+            reading.cancel()
+            // Longer than the interrupt handler leaves the server silent.
+            try await Task.sleep(for: .milliseconds(1500))
+            try await rows("ROLLBACK", on: observer)
+            #expect(try await reading.value == [[.int(0)]])
+            #expect(await connection.serverTransactionState() == .open)
+            try await rows("ROLLBACK", on: connection)
+        }
+    }
+
     /// The server can go on with a batch for hours and send small answers all
     /// the time, so that the interrupt handler is never called. Statements
     /// that are done leave a count, which must not pass for the end of the
@@ -224,12 +280,15 @@ struct SQLServerStopTests {
 
     // MARK: - The next statement
 
-    @Test(arguments: TestServer.sqlServerFamily)
-    func aLateStopDoesNotEndTheNextStatement(server: TestServer) async throws {
+    @Test(arguments: TestServer.sqlServerFamily, [false, true])
+    func aLateStopDoesNotEndTheNextStatement(server: TestServer, readsCatalog: Bool) async throws {
         try await withTable(on: server) { connection, _, _ in
             // Its reader is gone before it starts, and at any moment after.
             for round in 0..<200 {
-                let first = Task { try await rows("SELECT \(round)", on: connection) }
+                let first = Task { () async throws -> [[BerryValue]] in
+                    if readsCatalog { return try await connection.readCatalog("SELECT \(round)", in: nil) }
+                    return try await rows("SELECT \(round)", on: connection)
+                }
                 let stopper = Task {
                     try? await Task.sleep(for: .microseconds(round * 20))
                     connection.cancelCurrentQuery()
@@ -253,8 +312,11 @@ struct SQLServerStopTests {
             try await wait(for: Self.isBlocked, of: connection, seenBy: observer)
             let waiting = start("UPDATE \(table) SET v = 1", on: connection)
             waiting.cancel()
+            let reading = Task { try await connection.readCatalog("UPDATE \(table) SET v = 3", in: nil) }
+            reading.cancel()
             try await rows("ROLLBACK", on: observer)
             #expect(try await ahead.value?.rowsAffected == 1000)
+            await #expect(throws: DriverError.self) { try await reading.value }
             try await expect([[.int(1000)]], from: "SELECT COUNT(*) FROM \(table) WHERE v = 2", on: connection)
         }
     }

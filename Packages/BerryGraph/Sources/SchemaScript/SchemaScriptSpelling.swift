@@ -47,7 +47,8 @@ struct SchemaScriptSpelling: Sendable {
             guard reference.rest.isEmpty else {
                 // `'app.orders_id_seq'::regclass`
                 // The rest has the quote that ends the text.
-                let name = SQLQuoting.quoted(dialect.quoteIdentifier(targetSchema ?? ""), open: "'", close: "'").dropLast()
+                let schema = dialect.quoteIdentifier(targetSchema ?? "")
+                let name = (engine == .sqlserver ? SQLQuoting.transactSQL(schema) : SQLQuoting.quoted(schema, open: "'", close: "'")).dropLast()
                 return piece.space + "\(name)." + reference.rest.dropFirst()
             }
             let isDatabase = own.ownDatabase.map { reference.name.hasPrefix("\($0).") && !isSchema(piece.text) } ?? false
@@ -202,15 +203,7 @@ struct SchemaScriptSpelling: Sendable {
 
     /// MySQL and SQL Server give the condition in parentheses.
     private static func unwrapped(_ condition: String, _ engine: SchemaSnapshot.Engine) -> String {
-        let tokens = CatalogToken.all(in: condition, readsBackslashes: engine.readsBackslashes)
-        guard tokens.count > 2, tokens.first?.text == "(", tokens.last?.text == ")" else { return condition }
-        var depth = 0
-        for (place, token) in tokens.enumerated() {
-            if token.text == "(" { depth += 1 }
-            if token.text == ")" { depth -= 1 }
-            if depth == 0, place < tokens.count - 1 { return condition }
-        }
-        return tokens[1..<(tokens.count - 1)].sourceText
+        CatalogToken.all(in: condition, readsBackslashes: engine.readsBackslashes).insideParentheses?.sourceText ?? condition
     }
 
     func foreignKey(_ key: TableRules.ForeignKey, made: Set<String>? = nil) -> ForeignKeyDesign {

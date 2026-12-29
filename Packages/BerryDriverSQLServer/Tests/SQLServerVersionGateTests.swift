@@ -77,4 +77,14 @@ struct SQLServerVersionGateTests {
         #expect(refusal(" 10.50.6000.34 \n", edition: " 3 ") != nil)
         #expect(decide("11.0.2100.60 ", edition: "3\n") == .supported)
     }
+
+    /// Azure and Fabric have version 12 and the features of the newest
+    /// server, so 12 without an edition says nothing.
+    @Test(arguments: [
+        ("16.0.4135.4", "3", 16), (" 12.0.2000.8 ", "2", 12), ("12.0.2000.8", "5", .max), ("12.0.2000.8", "8", .max),
+        ("12.0.2000.8", "12", .max), ("x.1", "3", nil), ("12.0.2000.8", nil, nil), (nil, nil, nil),
+    ] as [(String?, String?, Int64?)])
+    func theVersionSaysWhatTheServerCanDo(version: String?, edition: String?, expected: Int64?) {
+        #expect(SQLServerVersionGate.featureVersion(productVersion: version, engineEdition: edition) == expected)
+    }
 }

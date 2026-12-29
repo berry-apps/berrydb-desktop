@@ -1,4 +1,5 @@
 import BerryDriverKit
+import Foundation
 import Testing
 
 @testable import BerryDiagram
@@ -78,6 +79,14 @@ struct LikelyRelationshipsTests {
             == ["cities.country_code → countries.code"])
     }
 
+    /// No column of such a key identifies a row by itself.
+    @Test func aKeyOverSeveralColumnsIsNoTargetAndItsColumnsCanRefer() throws {
+        #expect(try find([
+            Self.table("orders", "id*"), Self.table("order_lines", "order_id*", "line_no*"),
+            Self.table("returns", "id*", "order_line_line_no", "order_id"),
+        ]) == ["order_lines.order_id → orders.id", "returns.order_id → orders.id"])
+    }
+
     @Test func aTableCanReferToItself() throws {
         #expect(try find([Self.table("categories", "id*", "parent_category_id")]) == ["categories.parent_category_id → categories.id"])
         #expect(try find([Self.table("customers", "customer_id*", "name text")]).isEmpty)
@@ -142,6 +151,48 @@ struct LikelyRelationshipsTests {
         #expect(found.map(\.evidence) == [DiagramEvidence(matchesName: true, queryCount: 2)])
         // The same line whatever led to it, or one that was hidden comes back.
         #expect(try LikelyRelationships.find(in: DiagramModel(details: tables, constraints: [])).map(\.id) == found.map(\.id))
+    }
+
+    // MARK: Many tables
+
+    /// Names that several keys share, in every way that decides between them.
+    @Test func aMixedSchemaIsReadInOneOrder() throws {
+        let tables = [
+            Self.table("customers", "recid*", schema: "a"), Self.table("customers", "recid*", schema: "b"),
+            // The key of every table has this name, so it leads nowhere.
+            Self.table("orders", "recid*", "customer_recid", "parent_order_recid", "RECID", schema: "a"),
+            Self.table("orders", "RecId*", "customer_recid", schema: "b"),
+            Self.table("users", "user_id*", schema: "a"), Self.table("profiles", "user_id*", schema: "b"),
+            Self.table("books", "isbn* text", "code! text", schema: "a"),
+            Self.table("posts", "recid*", "userId", "user_id", "isbn text", "book_code text", schema: "a"),
+            Self.table("notes", "recid*", "customer_recid", "user_id", "writer", schema: "c"),
+        ]
+        let writer = DiagramJoin(
+            .init(table: TableRef(database: "c", name: "notes"), column: "writer"), .init(table: TableRef(database: "a", name: "users"), column: "user_id")
+        )
+        let found = try LikelyRelationships.find(in: DiagramModel(details: tables, constraints: []), joins: [writer: 3]).map { key in
+            let (from, to, pair) = (key.constraint.source, key.constraint.target, key.constraint.pairs[0])
+            return "\(from.database ?? "").\(from.name).\(pair.column) → \(to.database ?? "").\(to.name).\(pair.referencedColumn ?? "?")"
+        }
+        #expect(found == [
+            "a.orders.customer_recid → a.customers.recid", "a.orders.parent_order_recid → a.orders.recid",
+            "a.posts.book_code → a.books.code", "a.posts.isbn → a.books.isbn",
+            "a.posts.userId → a.users.user_id", "a.posts.user_id → a.users.user_id",
+            "b.orders.customer_recid → b.customers.recid", "b.profiles.user_id → a.users.user_id",
+            "c.notes.user_id → a.users.user_id", "c.notes.writer → a.users.user_id",
+        ])
+    }
+
+    /// A search that looks at every key again for each table takes 6.6 s of
+    /// this in a release build and 31 s in a debug one; this one takes 0.02
+    /// and 0.1 s. The limit is on the processor time of the thread, which other
+    /// tests that run at once do not add to.
+    @Test func manyTablesWithOneNameForTheirKeyAreReadFast() throws {
+        let model = DiagramModel(details: (0..<2_000).map { Self.table("t\($0)x", "recid*", "note text") }, constraints: [])
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        #expect(try LikelyRelationships.find(in: model).isEmpty)
+        let seconds = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
+        #expect(seconds < 2, "2,000 tables took \(seconds) s")
     }
 
     @Test func aSchemaOf500TablesIsRead() throws {

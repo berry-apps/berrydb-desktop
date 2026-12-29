@@ -69,11 +69,12 @@ struct ObjectTabPictures {
         try await write("object-mysql", await makeState(of: ObjectSamples.object(schema: "shop"), driver: .mysql, mysql))
 
         let sqlite = ObjectServer()
-        sqlite.change { $0.stats = TableStats(estimatedRowCount: 1_204, sizeBytes: nil, engine: nil, comment: nil) }
+        let counted = Evidence(count: .exact, source: .query, rowsRead: 1_204)
+        sqlite.change { $0.stats = TableStats(estimatedRowCount: 1_204, sizeBytes: nil, engine: nil, comment: nil, rowEvidence: counted) }
         try await write("object-sqlite", await makeState(of: ObjectSamples.object(schema: nil), driver: .sqlite, database: "shop.sqlite", sqlite))
 
         let libsql = ObjectServer()
-        libsql.change { $0.stats = TableStats(estimatedRowCount: 1_204, sizeBytes: nil, engine: "libSQL", comment: nil) }
+        libsql.change { $0.stats = TableStats(estimatedRowCount: 1_204, sizeBytes: nil, engine: "libSQL", comment: nil, rowEvidence: counted) }
         try await write("object-libsql", await makeState(of: ObjectSamples.object(schema: nil), driver: .libsql, database: "shop", libsql))
 
         let dynamo = ObjectServer()
@@ -82,6 +83,29 @@ struct ObjectTabPictures {
             $0.stats = TableStats(estimatedRowCount: 91_000, sizeBytes: 73_400_320, engine: nil, comment: nil)
         }
         try await write("object-dynamodb", await makeState(of: ObjectSamples.object(schema: nil), driver: .dynamodb, database: "eu-west-1", dynamo))
+    }
+
+    /// The panel of the mark beside the rows.
+    @Test func howTheRowsAreKnown() async throws {
+        let day = ObjectSamples.day
+        let panels: [(String, Evidence)] = [
+            ("dated", Evidence(
+                count: .estimate, source: .statistics(.refreshed(day.addingTimeInterval(-700 * 86_400))), readAt: day, refreshCommand: "ANALYZE"
+            )),
+            ("undated", Evidence(
+                count: .estimate, source: .statistics(.notGiven), readAt: day, isKeptForADay: true, refreshCommand: "ANALYZE TABLE"
+            )),
+            ("approximate", Evidence(count: .estimate, source: .statistics(.approximate), readAt: day)),
+            ("empty", Evidence(count: .exact, source: .emptyStorage, readAt: day)),
+            ("counted", Evidence(count: .exact, source: .query, readAt: day, rowsRead: 1_204)),
+            ("stopped", Evidence(count: .atLeast, source: .query, readAt: day, rowsRead: 41_000_000, reason: .stopped)),
+            ("failed", Evidence(count: .notCounted, reason: .failed("permission denied for schema crm"))),
+        ]
+        for (name, evidence) in panels {
+            try await ViewSnapshot.write(
+                "evidence-\(name)", size: CGSize(width: 340, height: 220), EvidencePanel(evidence: evidence, now: day.addingTimeInterval(600))
+            )
+        }
     }
 
     /// Just above the width from which the columns stand in a table. The words
@@ -207,6 +231,7 @@ struct ObjectTabPictures {
         // The rows of a SQLite table are counted while the rest is shown.
         let counting = ObjectServer()
         counting.ignore([.stats])
+        counting.change { $0.passedRows = 41_000_000 }
         let state = ObjectTabState(
             ObjectSamples.object(schema: nil), at: .overview, driver: .sqlite, database: "shop.sqlite", reader: counting.reader,
             now: { ObjectSamples.day }
@@ -215,8 +240,9 @@ struct ObjectTabPictures {
         try await write("object-overview-counting", state, settle: .milliseconds(900))
         state.stopCounting()
         try await write("object-overview-count-stopped", state)
-        state.close()
         counting.answer()
+        try await write("object-overview-count-stopped-at-least", state)
+        state.close()
 
         for (name, refusal) in [("slow", ObjectReader.Refusal.countTookTooLong), ("on-request", .countsOnlyWhenAsked)] {
             let server = ObjectServer()

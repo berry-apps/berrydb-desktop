@@ -388,11 +388,14 @@ struct ObjectTabStateTests {
     @Test(arguments: [ObjectReader.Refusal.countsOnlyWhenAsked, .countTookTooLong])
     func aCountThatHoldsUpOthersWaitsForAClick(_ refusal: ObjectReader.Refusal) async throws {
         let server = ObjectServer(), state = makeState(driver: .sqlite, server)
-        server.change { $0.countRefusal = refusal }
+        server.change {
+            $0.countRefusal = refusal
+            $0.stats = ObjectSamples.counted
+        }
         state.show(.overview)
         await state.waitUntilRead()
         #expect(server.asked == [.detail, .keys])
-        let reason: ObjectTabState.Uncounted = refusal == .countTookTooLong ? .tookTooLong : .onlyWhenAsked
+        let reason: Evidence.Reason = refusal == .countTookTooLong ? .tookTooLong : .onlyWhenAsked
         #expect(state.uncounted == reason)
         func rows() throws -> ObjectFact {
             let facts = ObjectText.facts(
@@ -478,6 +481,106 @@ struct ObjectTabStateTests {
         for _ in 0..<20 { await Task.yield() }
         #expect(state.stats.value == nil)
         #expect(state.hasContent)
+        // It passed no row, so there is no number, and not 0.
+        #expect(rows(of: state)?.value == nil)
+        #expect(rows(of: state)?.note == "The count was stopped")
+    }
+
+    private func rows(of state: ObjectTabState) -> ObjectFact? {
+        ObjectText.facts(
+            of: state.object, on: state.driver, state.stats, isRead: state.readsStats, uncounted: state.uncounted, passed: state.passedRows
+        ).first
+    }
+
+    /// The number comes after the stop.
+    @Test(arguments: [Int64(0), 41_000])
+    func aStoppedCountSaysAtLeast(_ passed: Int64) async throws {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        server.ignore([.stats])
+        // An error of an earlier try is not what is said about this one.
+        server.fail(.stats, with: DriverError.queryFailed(message: "disk I/O error", code: nil))
+        state.show(.overview)
+        try await wait { server.isHolding }
+        server.answer()
+        await state.waitUntilRead()
+        #expect(rows(of: state)?.note?.contains("disk I/O error") == true)
+
+        server.fail(.stats, with: nil)
+        server.change { $0.passedRows = passed }
+        server.ignore([.stats])
+        state.countRows()
+        try await wait { server.isHolding }
+        state.stopCounting()
+        server.answer()
+        if passed > 0 { try await wait { state.passedRows != nil } } else { for _ in 0..<50 { await Task.yield() } }
+        let found = try #require(rows(of: state))
+        let value: String? = passed > 0 ? "At least \(passed.formatted())" : nil, read: Int64? = passed > 0 ? passed : nil
+        let mark: EvidenceMark = passed > 0 ? .measured : .notChecked
+        #expect(found.value == value)
+        #expect(found.mark == mark)
+        #expect(found.note == "The count was stopped")
+        #expect(found.action == .count)
+        #expect(found.evidence?.rowsRead == read)
+
+        // The next count begins without it.
+        server.change {
+            $0.passedRows = nil
+            $0.stats = ObjectSamples.counted
+        }
+        state.countRows()
+        #expect(state.passedRows == nil)
+        await state.waitUntilRead()
+        #expect(rows(of: state)?.evidence?.count == .exact)
+    }
+
+    /// Nobody asked for it, and it still says how far it came.
+    @Test func aCountThatTookTooLongSaysAtLeast() async throws {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        server.change {
+            $0.countRefusal = .countTookTooLong
+            $0.passedRows = 58_000_000
+        }
+        state.show(.overview)
+        await state.waitUntilRead()
+        try await wait { state.passedRows != nil }
+        #expect(rows(of: state)?.value == "At least \(58_000_000.formatted())")
+        #expect(rows(of: state)?.note == "Stopped after a second")
+    }
+
+    /// The size is read after the count and can take longer.
+    @Test(arguments: [Int64(0), 15_000_000])
+    func aCountThatDidEndIsWholeWithoutTheSize(_ count: Int64) async throws {
+        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
+        server.change {
+            $0.countRefusal = .countTookTooLong
+            $0.passedRows = count
+            $0.isCountComplete = true
+        }
+        state.show(.overview)
+        await state.waitUntilRead()
+        try await wait { state.passedRows != nil }
+        let facts = ObjectText.facts(
+            of: state.object, on: .sqlite, state.stats, isRead: true, uncounted: state.uncounted, passed: state.passedRows
+        )
+        #expect(facts.map(\.value) == [count.formatted(), nil])
+        #expect(facts.map(\.mark) == [.measured, .notChecked])
+        #expect(facts.map(\.note) == ["Counted", "Not read"])
+        let evidence = try #require(facts.first?.evidence)
+        #expect(EvidenceText.summary(of: evidence) == "Every row was counted.")
+    }
+
+    /// The words of the server say what it refuses, and can be copied from
+    /// the panel.
+    @Test func aRefusalIsSaidInTheWordsOfTheServer() async throws {
+        let server = ObjectServer(), state = makeState(server)
+        server.fail(.stats, with: DriverError.queryFailed(message: "permission denied for schema crm", code: nil))
+        state.show(.overview)
+        await state.waitUntilRead()
+        let found = try #require(rows(of: state)), evidence = try #require(found.evidence)
+        #expect(found.value == nil)
+        #expect(found.mark == .notChecked)
+        #expect(found.note?.contains("permission denied for schema crm") == true)
+        #expect(EvidenceText.summary(of: evidence) == found.note)
     }
 
     /// The help says so before the click, and the count then belongs to what
@@ -715,12 +818,20 @@ struct ObjectTextTests {
         return ObjectText.facts(of: ObjectSamples.object("orders", kind), on: driver, reading, isRead: true)
     }
 
-    private func stats(rows: Int64? = 1_500, size: Int64? = 1_024, engine: String? = nil, undoes: Bool? = nil, comment: String? = nil) -> TableStats {
-        TableStats(estimatedRowCount: rows, sizeBytes: size, engine: engine, engineSupportsTransactions: undoes, comment: comment)
+    private func stats(
+        rows: Int64? = 1_500, size: Int64? = 1_024, engine: String? = nil, undoes: Bool? = nil, comment: String? = nil,
+        _ evidence: Evidence = Evidence(count: .estimate, source: .statistics(.notGiven))
+    ) -> TableStats {
+        TableStats(
+            estimatedRowCount: rows, sizeBytes: size, engine: engine, engineSupportsTransactions: undoes, comment: comment,
+            rowEvidence: evidence
+        )
     }
 
+    private static let counted = Evidence(count: .exact, source: .query, rowsRead: 1_500)
+
     @Test func aNumberSaysWhetherItIsAnEstimate() {
-        #expect(facts(.sqlite, stats()).map(\.mark) == [.measured, .measured])
+        #expect(facts(.sqlite, stats(Self.counted)).map(\.mark) == [.measured, .measured])
         #expect(facts(.postgres, stats(comment: "x")).map(\.mark) == [.estimated, .measured])
         #expect(facts(.mysql, stats(engine: "InnoDB", undoes: true, comment: "x")).map(\.mark) == [.estimated, .estimated, nil])
         #expect(facts(.libsql, stats(size: nil)).map(\.kind) == [.rows])
@@ -731,7 +842,7 @@ struct ObjectTextTests {
     /// were counted before.
     @Test func aNumberSaysWhenItWasRead() throws {
         let now = ObjectSamples.day.addingTimeInterval(60)
-        for fact in facts(.sqlite, stats()) {
+        for fact in facts(.sqlite, stats(Self.counted)) {
             #expect(fact.readAt == ObjectSamples.day)
             let note = try #require(fact.note), detail = try #require(fact.detail(now: now))
             #expect(detail == note + " · " + ReadTime.text(ObjectSamples.day, now: now))
@@ -743,7 +854,7 @@ struct ObjectTextTests {
     @Test func aTimeThatIsOnThePageIsNotSaidAgain() throws {
         // At noon, so that no time zone puts a minute into the next day.
         let read = ObjectSamples.day.addingTimeInterval(12 * 3_600), now = read.addingTimeInterval(600)
-        let rows = try #require(facts(.sqlite, stats(), at: read.addingTimeInterval(20)).first)
+        let rows = try #require(facts(.sqlite, stats(Self.counted), at: read.addingTimeInterval(20)).first)
         #expect(rows.detail(now: now, besides: read) == "Counted")
         #expect(rows.spoken(now: now, besides: read).hasSuffix("Counted"))
         let time = ReadTime.text(read.addingTimeInterval(20), now: now), earlier = read.addingTimeInterval(-120)
@@ -780,6 +891,105 @@ struct ObjectTextTests {
     @Test func thePartitionsOfATableAreNamed() {
         let stats = TableStats(estimatedRowCount: 1_500, sizeBytes: 1_024, engine: nil, comment: nil, partitionCount: 12)
         #expect(facts(.postgres, stats).map(\.note) == ["Estimate for all partitions (12)", "With its indexes, all partitions (12)"])
+    }
+
+    private func lines(_ evidence: Evidence, now: Date) -> [String] {
+        EvidenceText.lines(of: evidence, now: now).map { $0.label + ": " + $0.value }
+    }
+
+    /// A date that the server does not give is said to be missing.
+    @Test func anEstimateSaysHowOldItsStatisticsAre() throws {
+        let now = ObjectSamples.day.addingTimeInterval(60), refreshed = ObjectSamples.day.addingTimeInterval(-40 * 86_400)
+        let source = "Source: Statistics that the server keeps", read = "Read at: " + ReadTime.text(ObjectSamples.day, now: now)
+        let ages: [(Evidence.Age, [String])] = [
+            (.refreshed(refreshed), ["Statistics from: " + ReadTime.text(refreshed, now: now)]),
+            (.notGiven, ["Statistics from: The server does not say"]),
+            (.aboutSixHours, ["Statistics from: About the last six hours"]),
+            (.approximate, []),
+        ]
+        for (age, line) in ages {
+            let found = try #require(facts(.postgres, stats(Evidence(count: .estimate, source: .statistics(age)))).first?.evidence)
+            #expect(found.mark == .estimated)
+            #expect(EvidenceText.summary(of: found) == "This is an estimate, not a count. The real number can be higher or lower.")
+            #expect(lines(found, now: now) == [source] + line + [read])
+        }
+    }
+
+    /// Also for statistics of today: a large import can have come after them.
+    @Test func anEstimateSaysWhatRefreshesIt() {
+        func note(_ age: Evidence.Age, isKept: Bool = false, _ command: String?) -> String? {
+            let evidence = Evidence(count: .estimate, source: .statistics(age), isKeptForADay: isKept, refreshCommand: command)
+            return EvidenceText.note(on: evidence)
+        }
+        #expect(note(.refreshed(ObjectSamples.day), "ANALYZE") == "ANALYZE refreshes this number.")
+        #expect(note(.notGiven, isKept: true, "ANALYZE TABLE") == "The server can keep this number for up to a day. ANALYZE TABLE refreshes this number.")
+        #expect(note(.approximate, nil) == "The server calls this number approximate and gives no time for it.")
+        #expect(note(.aboutSixHours, nil) == nil)
+    }
+
+    /// An empty table is no estimate.
+    @Test func aTableThatStoresNothingHasNoRows() throws {
+        let rows = try #require(facts(.postgres, stats(rows: 0, size: 0, Evidence(count: .exact, source: .emptyStorage))).first)
+        let evidence = try #require(rows.evidence)
+        #expect(rows.value == "0")
+        #expect(rows.mark == .measured)
+        #expect(rows.note == "No data is stored")
+        #expect(EvidenceText.summary(of: evidence) == "No data is stored, so there are no rows.")
+        #expect(evidence.source == .emptyStorage)
+        #expect(EvidenceText.note(on: evidence) == nil)
+    }
+
+    /// MyISAM counts its rows, so the number is not called an estimate.
+    @Test func aCountThatTheTableKeepsIsNotCalledAnEstimate() throws {
+        let kept = Evidence(count: .estimate, source: .tableCount, isKeptForADay: true, refreshCommand: "ANALYZE TABLE")
+        let rows = try #require(facts(.mysql, stats(engine: "MyISAM", undoes: false, kept)).first), evidence = try #require(rows.evidence)
+        #expect(rows.note == "A count that the table keeps")
+        #expect(EvidenceText.summary(of: evidence) == "This count was not made just now, so the number can have changed.")
+        #expect(EvidenceText.lines(of: evidence).map(\.label) == ["Source", "Read at"])
+    }
+
+    /// A panel that would only repeat the words is not offered.
+    @Test func onlyAPanelThatSaysMoreIsOffered() {
+        let repeated: [Evidence.Reason] = [
+            .onlyWhenAsked, .readsWholeTable, .tookTooLong, .stopped, .runsView, .viewHoldsNoRows, .noStatistics, .notGiven,
+        ]
+        for reason in repeated { #expect(!EvidenceText.hasPanel(Evidence(count: .notCounted, reason: reason)), "\(reason)") }
+        #expect(EvidenceText.hasPanel(Evidence(count: .notCounted, reason: .failed("disk I/O error"))))
+        #expect(EvidenceText.hasPanel(Evidence(count: .atLeast, source: .query, rowsRead: 7, reason: .stopped)))
+        let view = facts(.postgres, stats(rows: nil, size: 0), .view).first
+        #expect(view?.note == "A view holds no rows of its own")
+        #expect(view?.evidence == nil)
+    }
+
+    /// The words of the server stand once, with the rows, and can be copied.
+    @Test func aTableThatCannotBeOpenedShowsWhatTheServerSays() throws {
+        let unopened = Evidence(count: .notCounted, reason: .failed("Incorrect file format 't'"))
+        let found = facts(.mysql, stats(rows: nil, size: nil, engine: "MyISAM", undoes: false, unopened))
+        #expect(found.map(\.note) == ["Not read: Incorrect file format 't'", "Not read", "Cannot undo changes"])
+        #expect(found.first?.value == nil && found.first?.mark == .notChecked)
+        let evidence = try #require(found.first?.evidence)
+        #expect(EvidenceText.hasPanel(evidence))
+    }
+
+    /// A count has no statistics to date.
+    @Test func aCountSaysHowManyRowsWereRead() throws {
+        let found = try #require(facts(.sqlite, stats(Self.counted)).first?.evidence)
+        #expect(EvidenceText.summary(of: found) == "Every row was counted.")
+        let lines = EvidenceText.lines(of: found, now: ObjectSamples.day)
+        #expect(lines.map(\.label) == ["Source", "Rows read", "Read at"])
+        #expect(lines[1].value == 1_500.formatted())
+    }
+
+    /// Without statistics PostgreSQL has no number, and ANALYZE makes one.
+    @Test func missingStatisticsAreNamed() throws {
+        let table = try #require(facts(.postgres, stats(rows: nil)).first)
+        #expect(table.value == nil)
+        #expect(table.note == "Statistics are missing. ANALYZE collects them.")
+        let view = try #require(facts(.postgres, stats(rows: nil, size: 0), .view).first)
+        #expect(view.note == "A view holds no rows of its own")
+        // A materialized one is stored.
+        #expect(facts(.postgres, stats(rows: nil), .view).first?.note == table.note)
+        #expect(facts(.mysql, stats(rows: nil)).first?.note == "The database gives no number")
     }
 
     /// Never a dash without a reason.

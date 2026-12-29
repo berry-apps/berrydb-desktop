@@ -199,26 +199,20 @@ struct SQLServerCatalogReader: Sendable {
     /// Only what belongs to these objects; nil reads the whole database.
     let objects: [Int64]?
     private let dialect = SQLServerDialect()
-    /// The major version, or `Int64.max` on Azure, which has every feature
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql).
     private let version: Int64
 
-    init(connection: SQLServerConnection, database: String?, objects: [Int64]? = nil) async throws {
+    /// Refuses a server of unknown version: what only a newer one has would be
+    /// missing in a backup or in the rules of a table, and nothing would say so.
+    init(connection: SQLServerConnection, database: String?, objects: [Int64]? = nil) throws {
+        guard let version = connection.version else { throw DriverError.incompleteCatalogAnswer }
         self.connection = connection
         self.database = database
         self.objects = objects
-        let row = try await connection.queryAll(
-            """
-            SELECT CONVERT(int, SERVERPROPERTY('EngineEdition')),
-                   CONVERT(int, PARSENAME(CONVERT(varchar(50), SERVERPROPERTY('ProductVersion')), 4))
-            """,
-            in: database
-        ).first
-        version = [5, 8].contains(row?.integer(0) ?? 0) ? .max : row?.integer(1) ?? 0
+        self.version = version
     }
 
     private func queryAll(_ sql: String) async throws -> [[BerryValue]] {
-        try await connection.queryAll(sql, in: database)
+        try await connection.readCatalog(sql, in: database)
     }
 
     private func only(_ column: String) -> String {
@@ -234,7 +228,7 @@ struct SQLServerCatalogReader: Sendable {
     /// The object, its columns, keys, checks and indexes.
     func table() async throws -> SQLServerCatalog {
         var catalog = SQLServerCatalog()
-        let names = try await texts()
+        let names = try Self.texts(from: await queryAll(textsSQL))
         catalog.objects = try await objects(names)
         catalog.columns = try await columns(names)
         catalog.indexes = try await indexes(names)
@@ -271,44 +265,50 @@ struct SQLServerCatalogReader: Sendable {
     }
 
     /// The long texts of the catalog, by a key that says what each belongs
-    /// to. They are read as pieces of their bytes: a session cuts an
-    /// `nvarchar(max)` value at its TEXTSIZE, 4096 bytes on DB-Library
+    /// to, as the bytes of their UTF-16 and with their length on the server.
+    ///
+    /// Nothing here may sort or number these values. The server reserves
+    /// memory for a sort before it starts, by the number of rows it guesses,
+    /// and waits (RESOURCE_SEMAPHORE) while it has too little
+    /// (https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/troubleshoot-memory-grant-issues).
+    /// For the texts of eight small tables, cut into numbered pieces and
+    /// sorted, SQL Server 2022 and 2025 wanted 216 and 223 MB, got 152 and
+    /// 163 MB, the most one query may have on a server with 2 GB, and used
+    /// 16 KB. For this query they want 2.5 MB.
+    var textsSQL: String {
+        """
+        SELECT texts.id, DATALENGTH(texts.body), texts.body FROM (
+            SELECT 'm' + CONVERT(varchar(12), object_id) AS id, CONVERT(varbinary(max), definition) AS body
+            FROM sys.sql_modules WHERE \(only("object_id"))
+            UNION ALL
+            SELECT 'd' + CONVERT(varchar(12), object_id), CONVERT(varbinary(max), definition)
+            FROM sys.default_constraints WHERE \(only("parent_object_id"))
+            UNION ALL
+            SELECT 'k' + CONVERT(varchar(12), object_id), CONVERT(varbinary(max), definition)
+            FROM sys.check_constraints WHERE \(only("parent_object_id"))
+            UNION ALL
+            SELECT 'c' + CONVERT(varchar(12), object_id) + '.' + CONVERT(varchar(12), column_id), CONVERT(varbinary(max), definition)
+            FROM sys.computed_columns WHERE \(only("object_id"))
+            UNION ALL
+            SELECT 'i' + CONVERT(varchar(12), object_id) + '.' + CONVERT(varchar(12), index_id), CONVERT(varbinary(max), filter_definition)
+            FROM sys.indexes WHERE has_filter = 1 AND \(only("object_id"))
+        ) texts
+        """
+    }
+
+    /// The rows of `textsSQL`. The server says nothing when it cuts a value at
+    /// the session's TEXTSIZE
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-textsize-transact-sql),
-    /// and a piece of text could end inside a character.
-    private func texts() async throws -> [String: String] {
-        let rows = try await queryAll(
-            """
-            WITH texts AS (
-                SELECT 'm' + CONVERT(varchar(12), object_id) AS id, CONVERT(varbinary(max), definition) AS body
-                FROM sys.sql_modules WHERE \(only("object_id"))
-                UNION ALL
-                SELECT 'd' + CONVERT(varchar(12), object_id), CONVERT(varbinary(max), definition)
-                FROM sys.default_constraints WHERE \(only("parent_object_id"))
-                UNION ALL
-                SELECT 'k' + CONVERT(varchar(12), object_id), CONVERT(varbinary(max), definition)
-                FROM sys.check_constraints WHERE \(only("parent_object_id"))
-                UNION ALL
-                SELECT 'c' + CONVERT(varchar(12), object_id) + '.' + CONVERT(varchar(12), column_id), CONVERT(varbinary(max), definition)
-                FROM sys.computed_columns WHERE \(only("object_id"))
-                UNION ALL
-                SELECT 'i' + CONVERT(varchar(12), object_id) + '.' + CONVERT(varchar(12), index_id), CONVERT(varbinary(max), filter_definition)
-                FROM sys.indexes WHERE has_filter = 1 AND \(only("object_id"))
-            ), pieces AS (
-                SELECT TOP (SELECT ISNULL(MAX(DATALENGTH(body)), 0) / 4000 + 1 FROM texts)
-                       ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) - 1 AS piece
-                FROM sys.all_columns a CROSS JOIN sys.all_columns b
-            )
-            SELECT texts.id, CONVERT(varbinary(4000), SUBSTRING(texts.body, pieces.piece * 4000 + 1, 4000))
-            FROM texts JOIN pieces ON pieces.piece * 4000 < DATALENGTH(texts.body)
-            ORDER BY texts.id, pieces.piece
-            """
-        )
-        var bytes: [String: Data] = [:]
-        for row in rows {
-            guard let id = row.text(0), let piece = row.bytes(1) else { continue }
-            bytes[id, default: Data()].append(piece)
+    /// so a text that is not as long as it was there is an error. One the login
+    /// may not see is NULL and left out.
+    static func texts(from rows: [[BerryValue]]) throws -> [String: String] {
+        var texts: [String: String] = [:]
+        for row in try rows.requiring(columns: 3) {
+            guard let id = row.text(0), let length = row.integer(1) else { continue }
+            guard let bytes = row.bytes(2), Int64(bytes.count) == length else { throw DriverError.incompleteCatalogAnswer }
+            texts[id] = String(data: bytes, encoding: .utf16LittleEndian)
         }
-        return bytes.compactMapValues { String(data: $0, encoding: .utf16LittleEndian) }
+        return texts
     }
 
     /// What a table is that has no statement here, as pairs of a name and a
@@ -644,7 +644,9 @@ struct SQLServerCatalogReader: Sendable {
         let rows: [[BerryValue]]
         do {
             rows = try await queryAll("\(typed)\n\(expressions)")
-        } catch DriverError.queryFailed {
+        } catch DriverError.queryFailed(_, let code, _) where ![701, 8645].contains(code) {
+            // Not when the server had no memory for it, which says nothing
+            // about the rights of the login.
             rows = try await queryAll(typed)
         }
         return rows.compactMap { row in

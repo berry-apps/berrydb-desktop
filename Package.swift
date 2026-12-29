@@ -48,6 +48,12 @@ let package = Package(
         .library(name: "BerryAppGroup", targets: ["BerryAppGroup"]),
         .library(name: "BerryMCPTransport", targets: ["BerryMCPTransport"]),
         .library(name: "BerryDriverBootstrap", targets: ["BerryDriverBootstrap"]),
+        .library(name: "BerryAppShell", targets: ["BerryAppShell"]),
+        .library(name: "BerryUI", targets: ["BerryUI"]),
+        .library(name: "BerryStore", targets: ["BerryStore"]),
+        .library(name: "BerryGraph", targets: ["BerryGraph"]),
+        .library(name: "BerryDiagram", targets: ["BerryDiagram"]),
+        .library(name: "BerryLicense", targets: ["BerryLicense"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
@@ -76,7 +82,14 @@ let package = Package(
         // to the v7.2.4 fork point). Requires macOS 15+ (its own AvailabilityMacro)
         // — BerryDriverRedis is @available(macOS 15, *) throughout; the app's own
  // minimum is macOS 15 as well.
-        .package(url: "https://github.com/valkey-io/valkey-swift.git", from: "1.0.0"),
+        //
+        // Below 1.6.0, which needs Swift 6.2
+        // (https://github.com/valkey-io/valkey-swift/pull/404); CI compiles
+        // with Swift 6.1. Since 1.5.0 a connection that closes before the
+        // server has answered HELLO fails that command. Earlier releases drop
+        // its promise, which ends a debug build
+        // (https://github.com/valkey-io/valkey-swift/pull/401).
+        .package(url: "https://github.com/valkey-io/valkey-swift.git", "1.5.0" ..< "1.6.0"),
         // Already in the graph through the database drivers; named here so
         // BerryDriverTestKit can run a TLS stub server for their tests.
         // Not 2.105.2 to 2.106.0: on macOS 27 they report the end of a TCP
@@ -84,7 +97,10 @@ let package = Package(
         // relies on the other order (taken back by
         // https://github.com/apple/swift-nio/pull/3824).
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.106.1"),
-        .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.30.0"),
+        // Below 2.38.0, which needs Swift 6.2
+        // (https://github.com/apple/swift-nio-ssl/pull/626); CI compiles with
+        // Swift 6.1.
+        .package(url: "https://github.com/apple/swift-nio-ssl.git", "2.37.8" ..< "2.38.0"),
         // Already in the graph through the SSH transport; named here for two
         // products. `_CryptoExtras` has the ChaCha20 keystream that reads
         // private keys encrypted with chacha20-poly1305@openssh.com, and the
@@ -497,9 +513,10 @@ let package = Package(
             swiftSettings: appStoreSettings
         ),
 
-        // MARK: App target — the only place that wires drivers into the registry
-        .executableTarget(
-            name: "BerryApp",
+        // MARK: App shell — the app's scenes and launch steps, and the only
+        // place that wires drivers into the registry
+        .target(
+            name: "BerryAppShell",
             // BerryMCPRelay serves MCP sessions to the berrydb-mcp helper over
             // a local socket; BerryMCP and BerryStore compose those sessions;
             // BerryAppGroup locates the socket the helper connects to.
@@ -511,8 +528,14 @@ let package = Package(
                 // See the Sparkle dependency comment above.
                 .product(name: "Sparkle", package: "Sparkle"),
             ]),
-            path: "App/Sources",
+            path: "App/Shell",
             swiftSettings: appStoreSettings
+        ),
+        // MARK: App target — starts the shell
+        .executableTarget(
+            name: "BerryApp",
+            dependencies: ["BerryAppShell"],
+            path: "App/Sources"
         ),
         .target(
             name: "BerryMCP",
@@ -583,16 +606,12 @@ let package = Package(
                 ]),
             ]
         ),
-        // BerryApp has no other consumer to exercise its launch-time
-        // scheduling logic (UpdaterAutoStart) against — Sparkle itself can't
-        // be driven in a test, but the decision of *when* to call
-        // `startIfNeeded()` can via an injected scheduler + a recording
-        // UpdaterControlling double. `@testable import BerryApp` needs an
-        // executable-target test, hence this lives here rather than in a
-        // Packages/*/Tests directory.
+        // The app shell's tests. Sparkle itself can't be driven in a test, but
+        // the decision of *when* to call `startIfNeeded()` can, via an injected
+        // scheduler and a recording UpdaterControlling double (UpdaterAutoStart).
         .testTarget(
             name: "BerryAppTests",
-            dependencies: ["TestBrokenPipeGuard", "BerryApp", "BerryDriverBootstrap", "BerryUI", "BerryCore"],
+            dependencies: ["TestBrokenPipeGuard", "BerryAppShell", "BerryDriverBootstrap", "BerryUI", "BerryCore"],
             path: "App/Tests"
         ),
 

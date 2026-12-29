@@ -31,9 +31,11 @@ struct ConnectionSheetKeyTests {
         }
         try await settle()
         let content = try #require(window.contentView)
-        let first = try #require(Self.textFields(in: content).first { $0.stringValue == profile.name })
-        window.makeFirstResponder(first)
-        try await settle()
+        // A window that another test opens meanwhile can take the keyboard.
+        for _ in 0..<20 where !(window.firstResponder is NSTextView) {
+            window.makeFirstResponder(try #require(Self.textFields(in: content).first { $0.stringValue == profile.name }))
+            try await settle()
+        }
         var texts: [String] = []
         for _ in 0..<12 {
             let text = (window.firstResponder as? NSTextView)?.string ?? window.firstResponder.map { "\(type(of: $0))" } ?? "nothing"

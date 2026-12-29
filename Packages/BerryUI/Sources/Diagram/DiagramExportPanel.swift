@@ -25,8 +25,8 @@ final class DiagramExportPanel: NSObject, NSOpenSavePanelDelegate {
         })
         accessory.frame.size = accessory.fittingSize
         panel.accessoryView = accessory
-        let answer = if let window = NSApp.keyWindow { await panel.beginSheetModal(for: window) } else { await panel.begin() }
-        return withExtendedLifetime(delegate) { answer == .OK ? panel.url : nil }
+        let place = await panel.chosenPlace()
+        return withExtendedLifetime(delegate) { place }
     }
 
     /// Keeps the panel open, and says why.

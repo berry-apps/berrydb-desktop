@@ -35,6 +35,19 @@ struct StatementTablesTests {
         #expect(names(read("SELECT * FROM tags")) == ["public.tags"])
     }
 
+    @Test func aNameWithoutASchemaIsReadAsTheEngineDoes() {
+        let objects = ["dbo", "public", "shop"].map { SchemaObject(kind: .table, name: "orders", database: $0) }
+        func schema(_ driver: DriverID, _ database: String?) -> String? {
+            StatementTables(in: "SELECT * FROM orders", among: TableNames(objects, driver: driver, database: database), driver: driver).tables.first?.database
+        }
+        #expect(schema(.postgres, "shop") == "public")
+        #expect(schema(.sqlserver, "shop") == "dbo")
+        #expect(schema(.mysql, "shop") == "shop")
+        // Nothing says which of the three is meant.
+        #expect(schema(.mysql, nil) == nil)
+        #expect(schema(.sqlite, "shop") == nil)
+    }
+
     @Test func whatIsNoTableIsNamed() {
         let tables = read("SELECT * FROM orders JOIN open_orders USING (id) JOIN staging s USING (id)")
         #expect(names(tables) == ["public.orders"])

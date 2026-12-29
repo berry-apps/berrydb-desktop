@@ -1,7 +1,7 @@
 import BerryCore
 import BerryUI
 import Testing
-@testable import BerryApp
+@testable import BerryAppShell
 
 struct WritePrompterInstallTests {
     /// The app's composition root is the only place the NSAlert-based

@@ -38,8 +38,10 @@ public struct SchemaSnapshot: Sendable, Equatable {
 
         /// A name as this engine compares it where it takes two that differ in
         /// upper and lower case for one. SQLite does so for ASCII alone
-        /// (https://www.sqlite.org/c3ref/stricmp.html).
-        func folded(_ name: String) -> String {
+        /// (https://www.sqlite.org/c3ref/stricmp.html). Accents stay, also
+        /// where a collation ignores them. It folds for every engine, so
+        /// `takesCasesForOne` has to be asked first whether case counts.
+        public func folded(_ name: String) -> String {
             guard self == .sqlite else { return name.lowercased() }
             return String(name.map { $0.isASCII ? Character($0.lowercased()) : $0 })
         }
@@ -118,8 +120,10 @@ public struct SchemaSnapshot: Sendable, Equatable {
     /// and then the pair is one that a person should see: it is listed unless
     /// the case of names is ignored
     /// (https://dev.mysql.com/doc/refman/8.4/en/identifier-case-sensitivity.html).
-    /// On SQL Server the collation of the database decides.
-    var takesCasesForOne: Bool {
+    /// On SQL Server the collation of the database decides, and an unknown one
+    /// counts as one that tells them apart. It says nothing about accents.
+    /// Where it is true, `Engine.folded(_:)` gives the text to compare.
+    public var takesCasesForOne: Bool {
         switch engine {
         case .mysql, .mariadb, .sqlite: true
         case .sqlserver: facts?.collation?.uppercased().contains("_CI_") == true

@@ -35,6 +35,10 @@ struct StatementListView: View {
                 Divider()
                 notices
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let remainder = model.listing?.remainder {
+                    Divider()
+                    self.remainder(remainder)
+                }
                 if let statement = model.selected {
                     Divider()
                     detail(statement)
@@ -79,16 +83,16 @@ struct StatementListView: View {
     @ViewBuilder
     private var notices: some View {
         if case .failed(let message) = model.state, let listing = model.listing {
-            notice(
+            TabNotice(
                 L("This list is from \(ProcessListText.time(listing.readAt)). It could not be read again: \(message)"),
                 symbol: "wifi.exclamationmark", color: .red
             ) {}
         }
         if let listing = model.listing {
             if let privilege = listing.missingPrivilege {
-                notice(
+                TabNotice(
                     L("This list is not complete: your login lacks \(privilege), so the server leaves out the statements of others."),
-                    symbol: "eye.slash", color: .secondary
+                    symbol: "eye.slash"
                 ) {
                     if let grant = grant(privilege, listing.login, listing.request.database) {
                         CopyTextButton(title: L("Copy Statement for the Administrator"), text: grant)
@@ -96,16 +100,16 @@ struct StatementListView: View {
                 }
             }
             if listing.isPaused {
-                notice(
+                TabNotice(
                     StatementListText.paused(source, isFull: listing.isFull),
                     symbol: "pause.circle", color: .orange
                 ) {}
             }
             // An empty list says it in its place.
             if model.hiddenCount > 0, !model.shown.isEmpty || !model.search.trimmingCharacters(in: .whitespaces).isEmpty {
-                notice(
+                TabNotice(
                     StatementListText.hiddenNote(model.hiddenCount, share: model.hiddenShare),
-                    symbol: "line.3.horizontal.decrease.circle", color: .secondary
+                    symbol: "line.3.horizontal.decrease.circle"
                 ) {
                     Button { showsKinds = true } label: { Image(systemName: "info.circle") }
                         .buttonStyle(.borderless)
@@ -124,30 +128,14 @@ struct StatementListView: View {
         }
     }
 
-    private func notice<Actions: View>(
-        _ text: String, symbol: String, color: Color, @ViewBuilder actions: () -> Actions
-    ) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: BerryTheme.Space.sm) {
-                Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
-                Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                actions().controlSize(.small)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            Divider()
-        }
-        .accessibilityElement(children: .contain)
-    }
-
     private var footer: some View {
         HStack(spacing: BerryTheme.Space.sm) {
             if let listing = model.listing {
                 Text(StatementListText.summary(listing)).lineLimit(1).truncationMode(.tail)
                 if model.hasMore { Button(L("Read More")) { model.readMore() }.buttonStyle(.link).disabled(model.state == .loading) }
                 Spacer()
-                Text(times(of: listing)).lineLimit(1)
+                let origin = ProcessListText.origin([source, listing.since.map(StatementListText.since)], readAt: listing.readAt)
+                Text(origin).lineLimit(1).truncationMode(.head).help(origin)
             } else {
                 Spacer()
             }
@@ -156,12 +144,6 @@ struct StatementListView: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .padding(10)
-    }
-
-    private func times(of listing: StatementListing) -> String {
-        let readAt = L("Read at \(ProcessListText.time(listing.readAt))")
-        guard let since = listing.since else { return readAt }
-        return StatementListText.since(since) + " · " + readAt
     }
 
     // MARK: The list
@@ -255,6 +237,20 @@ struct StatementListView: View {
             if let statement = model.shown.first(where: { ids.contains($0.id) }) { onOpen(statement.text) }
         }
         .opacity(model.state == .loaded ? 1 : 0.6)
+    }
+
+    /// Below the table and not in it, since a row there can be selected, opened
+    /// and planned.
+    private func remainder(_ remainder: StatementRemainder) -> some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+            Text(StatementListText.remainder(remainder)).font(.callout)
+            Text(StatementListText.remainderReason()).font(.caption).foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     /// The highest first, as the list opens.

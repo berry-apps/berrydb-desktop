@@ -1,21 +1,6 @@
 import Foundation
 
-/// `Bundle.module`'s generated accessor traps if it can't find this
-/// package's resource bundle in a packaged, signed `.app` — see the same
-/// note on `berryModuleBundle` in BerryUI/Sources/Localization.swift, and
-/// for the real crash this caused. Checks the correct
-/// packaged-app and dev-run locations first; `.module` itself is only a last
-/// resort (in practice, `swift test`, where it's already safe).
-let driverKitModuleBundle: Bundle = {
-    let name = "BerryDB_BerryDriverKit.bundle"
-    if let url = Bundle.main.resourceURL?.appendingPathComponent(name), let bundle = Bundle(url: url) {
-        return bundle
-    }
-    if let bundle = Bundle(url: Bundle.main.bundleURL.appendingPathComponent(name)) {
-        return bundle
-    }
-    return .module
-}()
+let driverKitModuleBundle: Bundle = resourceBundle(named: "BerryDB_BerryDriverKit.bundle") ?? .module
 
 /// Driver-layer errors that can be classified — required by the conformance
 /// suite: cancel → `.cancelled`, dropped connection → `.connectionLost`.
@@ -205,7 +190,10 @@ extension DriverError {
         ), code: nil)
     }
 
-    /// A row of the server's catalog with fewer columns than were asked for.
+    /// A part of what the server says of itself and its tables is missing: a
+    /// row of the catalog has fewer columns than were asked for, a definition
+    /// is shorter than its stated length, or the server's version could not be
+    /// read.
     public static var incompleteCatalogAnswer: DriverError {
         .queryFailed(message: String(
             localized: "The server's description of its tables is incomplete, so it was not used. Connect again. If this comes back, check the server and any proxy in front of it.",

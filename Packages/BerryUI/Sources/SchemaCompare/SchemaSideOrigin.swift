@@ -7,10 +7,17 @@ enum SchemaSideOrigin: Equatable, Sendable {
     case now
     /// The recorded history of the connection.
     case recorded(at: Date)
+    /// A named point of the connection.
+    case point(SchemaPoint)
     case file(copy: SchemaSideFile)
 
     var date: Date? {
         if case let .recorded(date) = self { return date }
+        return nil
+    }
+
+    var point: SchemaPoint? {
+        if case let .point(point) = self { return point }
         return nil
     }
 

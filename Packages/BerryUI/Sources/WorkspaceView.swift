@@ -27,8 +27,6 @@ public struct WorkspaceView: View {
     @State private var showImportSQLSheet = false
     @State private var showRestoreDumpSheet = false
     @State private var importSQLInitialURL: URL?
-    /// The open "Schemas to Index" sheet's model, nil while it is closed.
-    @State private var schemaScope: SchemaScopeModel?
     @State private var license: LicenseManager
     @State private var aiController: AIPanelController
     /// Forwarded to `AboutSheetView`'s "Check for Updates…" button — kept as
@@ -154,6 +152,7 @@ public struct WorkspaceView: View {
             aiController.useFix = { viewModel.use($0) }
             aiController.openScreenItem = { viewModel.go(to: $0, from: $1) }
             viewModel.assistant = aiController
+            viewModel.license = license
             viewModel.showAssistant = { showAIPanel = true }
             viewModel.showDetachedTabs(with: openWindow)
             aiController.onRefreshSchema = { viewModel.refreshSchema(harvestReason: .ownDDL) }
@@ -471,13 +470,7 @@ public struct WorkspaceView: View {
                 }
             )
         }
-        .sheet(item: $schemaScope) { model in
-            SchemaScopeView(
-                model: model,
-                connectionName: viewModel.profiles.first { $0.id == model.id }?.name ?? "",
-                onClose: { schemaScope = nil }
-            )
-        }
+        .modifier(SchemaScopeSheet(viewModel: viewModel, place: nil))
         .modifier(ConnectionForms(viewModel: viewModel, place: nil, target: $connectionSheetTarget))
         .modifier(SSHConnectionAlerts(viewModel: viewModel, place: nil))
     }
@@ -760,6 +753,7 @@ public struct WorkspaceView: View {
         // the compiler works out in one expression.
         let newItemQuery: (() -> Void)? = viewModel.hasItemAPI ? { viewModel.newDynamoDBQueryTab() } : nil
         let showStatements: (() -> Void)? = viewModel.statementListSupported ? { viewModel.openTool(.statements) } : nil
+        let enabledScreens = Set(WorkspaceScreens.all.filter { $0.isEnabled(viewModel) }.map(\.id))
         let openDatabaseList: (() -> Void)? = viewModel.hasDatabaseList ? { showDatabaseList() } : nil
         let askAboutScreen: (() -> Void)? = viewModel.hasAskableTab ? { viewModel.askAboutScreen() } : nil
         let importLegacyData: (() -> Void)? = LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
@@ -846,7 +840,8 @@ public struct WorkspaceView: View {
             showGraphExplorer: { viewModel.openTool(.graphExplorer) },
             showTimeline: { viewModel.openTool(.timeline) },
             compareSchemas: { viewModel.openTool(.compareSchemas) },
-            schemaBaseline: { viewModel.openTool(.schemaBaseline) },
+            enabledScreens: enabledScreens,
+            openScreen: { viewModel.openScreen($0) },
             unlockIntelligence: { showLicense = true },
             newTable: { viewModel.openTool(.newTable) },
             importCSV: { viewModel.openTool(.importCSV) },
@@ -1632,7 +1627,7 @@ public struct WorkspaceView: View {
             Spacer(minLength: 4)
             if viewModel.profilesNeedingSchemaScope.contains(profile.id) {
                 Button {
-                    schemaScope = viewModel.schemaScopeModel(profileID: profile.id)
+                    viewModel.schemaScope = viewModel.schemaScopeModel(profileID: profile.id)
                 } label: {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption)
@@ -1693,7 +1688,7 @@ public struct WorkspaceView: View {
             }
             if viewModel.intelligenceEntitled, Self.harvestsSchema(profile) {
                 Button(L("Schemas to Index…")) {
-                    schemaScope = viewModel.schemaScopeModel(profileID: profile.id)
+                    viewModel.schemaScope = viewModel.schemaScopeModel(profileID: profile.id)
                 }
             }
             Divider()
@@ -2464,9 +2459,7 @@ public struct WorkspaceView: View {
         .contentShape(Rectangle())
         .onTapGesture { viewModel.focusTab(tab.id, inGroup: group.id) }
         .contextMenu {
-            // A tab can live in its own window; tools stay in the main
-            // window (singleton chrome).
-            if case .tool = tab {} else {
+            if !tab.staysInMainWindow {
                 Button(L("Move to New Window")) {
                     let window = viewModel.detachTab(tab.id)
                     openWindow(id: "detached-tab", value: viewModel.detachedTarget(window))
@@ -2541,6 +2534,11 @@ public struct WorkspaceView: View {
             )
         case .tool(let kind):
             toolTabView(kind, groupID: groupID)
+        case .screen(let id):
+            if let screen = WorkspaceScreens.screen(id) {
+                screen.content(viewModel, license) { viewModel.closeTab(id: WorkspaceTab.screen(id).id, inGroup: groupID) }
+                    .id(id)
+            }
         case .alterTable(let draft):
             AlterTableTabView(viewModel: viewModel, draft: draft, onClose: {
                 viewModel.closeTab(id: WorkspaceTab.alterTable(draft).id, inGroup: groupID)
@@ -2716,7 +2714,7 @@ public struct WorkspaceView: View {
             BackupManagerView(viewModel: viewModel, onClose: close)
         case .insights:
             InsightPanelView(
-                schema: schemaPanel,
+                schema: viewModel.schemaPanel,
                 load: { await viewModel.analyzeInsights() },
                 dailyReview: { viewModel.latestDailyReview() },
                 onReveal: { viewModel.reveal($0) },
@@ -2732,7 +2730,7 @@ public struct WorkspaceView: View {
             .task { await viewModel.reloadSchemaStatus() }
         case .graphExplorer:
             GraphExplorerView(
-                schema: schemaPanel, rulesRevision: viewModel.rulesRevision,
+                schema: viewModel.schemaPanel, rulesRevision: viewModel.rulesRevision,
                 objects: { await viewModel.graphObjects() },
                 overview: { await viewModel.graphOverview(of: $0) },
                 simulateImpact: { await viewModel.simulateImpact(ofNode: $0) },
@@ -2751,13 +2749,9 @@ public struct WorkspaceView: View {
             if let model = viewModel.schemaCompare {
                 SchemaCompareView(model: model, onClose: close)
             }
-        case .schemaBaseline:
-            if let model = viewModel.schemaBaselineScreen {
-                SchemaBaselineView(model: model, onClose: close)
-            }
         case .timeline:
             TimeMachineView(
-                schema: schemaPanel,
+                schema: viewModel.schemaPanel,
                 start: viewModel.timelineStart,
                 object: Binding(get: { viewModel.timelineObject }, set: { viewModel.timelineObject = $0 }),
                 marks: { try await viewModel.timelineSnapshots(of: $0) },
@@ -2770,7 +2764,8 @@ public struct WorkspaceView: View {
                 onShow: { viewModel.toolScreens.history = $0 },
                 target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
                 drifts: viewModel.schemaDrifts, unchecked: viewModel.pinnedSchema?.check?.unchecked,
-                openBaseline: { viewModel.openTool(.schemaBaseline) },
+                openBaseline: { viewModel.openScreen(WorkspaceScreen.schemaBaselineID) },
+                points: viewModel.schemaPointsWork(),
                 onClose: close
             )
             .task { await viewModel.reloadSchemaStatus() }
@@ -2781,21 +2776,9 @@ public struct WorkspaceView: View {
     @ViewBuilder private var baselineBadge: some View {
         if viewModel.session != nil {
             if viewModel.isBaselineUnreadable {
-                SchemaBaselineBadge(check: nil) { viewModel.openTool(.schemaBaseline) }
+                SchemaBaselineBadge(check: nil) { viewModel.openScreen(WorkspaceScreen.schemaBaselineID) }
             } else if let check = viewModel.pinnedSchema?.check, SchemaBaselineBadge.isShown(check) {
-                SchemaBaselineBadge(check: check) { viewModel.openTool(.schemaBaseline) }
-            }
-        }
-    }
-
-    /// What Graph Explorer, Time Machine and Insights say about the stored
-    /// schema they work from.
-    private var schemaPanel: StoredSchemaPanel {
-        StoredSchemaPanel(status: viewModel.schemaStatus) { action in
-            switch action {
-            case .read: Task { await viewModel.harvestGraphNow() }
-            case .chooseSchemas: schemaScope = viewModel.schemaProfileID.flatMap(viewModel.schemaScopeModel)
-            case .deleteCopy: Task { await viewModel.deleteStoredSchema() }
+                SchemaBaselineBadge(check: check) { viewModel.openScreen(WorkspaceScreen.schemaBaselineID) }
             }
         }
     }

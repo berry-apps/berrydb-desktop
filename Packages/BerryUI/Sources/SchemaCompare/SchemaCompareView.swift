@@ -81,8 +81,9 @@ struct SchemaCompareView: View {
                 name = ""
                 isNaming = true
             }
-            .disabled(!model.canCompare || model.hasFile)
+            .disabled(!model.canCompare || model.hasFile || model.hasPoint)
             if model.hasFile { Text(L("A comparison with a file cannot be saved.")) }
+            if model.hasPoint { Text(L("A comparison with a named point cannot be saved.")) }
             if !model.saved.isEmpty {
                 Menu(L("Delete")) {
                     ForEach(model.saved) { comparison in Button(comparison.name) { model.delete(comparison) } }

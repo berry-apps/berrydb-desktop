@@ -135,7 +135,7 @@ expect_fail "a package the notices do not list fails" \
 D="$(make_sandbox)"
 edit "$D/THIRD-PARTY-NOTICES.md" '"\n".join(l for l in text.split("\n") if "(https://github.com/groue/GRDB.swift)" not in l)'
 expect_fail "a pinned package whose row was removed fails" \
-    "grdb.swift 7.11.1 (https://github.com/groue/GRDB.swift): THIRD-PARTY-NOTICES.md has no table row" "$D"
+    "grdb.swift 7.12.1 (https://github.com/groue/GRDB.swift): THIRD-PARTY-NOTICES.md has no table row" "$D"
 
 D="$(make_sandbox)"
 json_edit "$D/Package.resolved" '
@@ -161,9 +161,9 @@ expect_fail "a fork's row that does not link its upstream fails" \
     "does not link the upstream https://github.com/apple/swift-nio-ssh" "$D"
 
 D="$(make_sandbox)"
-edit "$D/deploy/third-party-notices/NOTICE-SwiftPackages.txt" 'text.replace("\nvalkey-swift 1.4.0 (", "\nvalkey-swift 1.3.0 (")'
+edit "$D/deploy/third-party-notices/NOTICE-SwiftPackages.txt" 'text.replace("\nvalkey-swift 1.5.0 (", "\nvalkey-swift 1.3.0 (")'
 expect_fail "a package missing from the licence texts fails" \
-    "NOTICE-SwiftPackages.txt has no line starting 'valkey-swift 1.4.0 ('" "$D"
+    "NOTICE-SwiftPackages.txt has no line starting 'valkey-swift 1.5.0 ('" "$D"
 
 # The texts also name a package's version where they say which package
 # carries code from another project. A line left at the earlier version fails,

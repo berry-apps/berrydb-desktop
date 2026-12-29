@@ -87,7 +87,7 @@ extension SQLServerDialect: LoginMapping {
     /// procedure works in the database its name is written with
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-executesql-transact-sql).
     private func run(_ sql: String, in database: String) -> String {
-        "EXEC \(quoteIdentifier(database)).sys.sp_executesql N\(SQLQuoting.quoted(sql, open: "'", close: "'"))"
+        "EXEC \(quoteIdentifier(database)).sys.sp_executesql \(SQLQuoting.unicode(sql))"
     }
 
     public func statements(opening database: String, for login: AccountName, user: DatabaseUser?, roles: Set<String>) -> [String] {

@@ -18,7 +18,7 @@ struct ViewMenuTests {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         var read = 0
-        for folder in ["App/Sources", "Packages/BerryUI/Sources"] {
+        for folder in ["App/Sources", "App/Shell", "Packages/BerryUI/Sources"] {
             let files = try #require(FileManager.default.enumerator(at: root.appendingPathComponent(folder), includingPropertiesForKeys: nil))
             for case let file as URL in files where file.pathExtension == "swift" {
                 read += 1

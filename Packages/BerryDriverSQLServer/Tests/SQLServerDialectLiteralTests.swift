@@ -52,6 +52,21 @@ struct SQLServerDialectLiteralTests {
         #expect(Array(login.utf8) == Array("CREATE LOGIN [u] WITH PASSWORD = N'p''\u{0301}'".utf8))
     }
 
+    /// The server leaves out a backslash and the line break behind it, so
+    /// every constant is written with one more of both.
+    @Test func backslashBeforeALineBreakIsKept() {
+        #expect(dialect.literal(.text("C:\\\nb")) == "'C:\\\\\n\nb'")
+        #expect(dialect.literal(.text("Ấn\\\nb")) == "N'Ấn\\\\\n\nb'")
+        #expect(
+            dialect.nullSafeEquals("path", .text("C:\\\nb"), catalogType: "nvarchar")
+                == "[path] = N'C:\\\\\n\nb' COLLATE Latin1_General_100_BIN2"
+        )
+        #expect(
+            dialect.createUserSQL(username: "u", password: "a\\\nb", host: nil) == "CREATE LOGIN [u] WITH PASSWORD = 'a\\\\\n\nb'"
+        )
+        #expect(dialect.literal(.text("C:\\temp\\")) == "'C:\\temp\\'")
+    }
+
     @Test func quotedValuesOfOtherTypesArePlainLiterals() throws {
         let uuid = try #require(UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF"))
         #expect(dialect.literal(.uuid(uuid)) == "'6f9619ff-8b86-d011-b42d-00c04fc964ff'")

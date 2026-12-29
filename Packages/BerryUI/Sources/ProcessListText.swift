@@ -73,6 +73,22 @@ enum ProcessListText {
         }
     }
 
+    /// That the server does not say who holds a table, and what its owner
+    /// would have to turn on.
+    static func omittedTableLocks(
+        _ missing: TableLockSwitch?, _ text: (String.LocalizationValue) -> String = { L($0) }
+    ) -> String {
+        let notice = text("This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause.")
+        switch missing {
+        case .performanceSchema:
+            return notice + " " + text("To have it reported, the owner of the server sets performance_schema=ON and performance-schema-instrument='wait/lock/metadata/sql/mdl=ON' in the server's configuration and restarts the server.")
+        case .instrument:
+            return notice + " " + text("An administrator can turn on wait/lock/metadata/sql/mdl in performance_schema.setup_instruments. The server then reports it for new locks, until it restarts.")
+        case nil:
+            return notice
+        }
+    }
+
     static func symbol(of progress: SessionActionProgress) -> String {
         switch progress {
         case .sending, .underWay, .still: "ellipsis.circle"
@@ -97,6 +113,12 @@ enum ProcessListText {
 
     static func time(_ date: Date) -> String {
         date.formatted(date: .omitted, time: .standard)
+    }
+
+    /// Below a list: where it is from and when it was read. The time is last,
+    /// since a narrow pane cuts off the beginning.
+    static func origin(_ parts: [String?], readAt: Date) -> String {
+        (parts + [L("Read at \(time(readAt))")]).compactMap(\.self).joined(separator: " · ")
     }
 
     /// What a moment of the chart shows, for VoiceOver.

@@ -1470,6 +1470,7 @@ public final class BerryStore: Sendable {
             guard try ConnectionNameMigration.removePasswords(db) else { return }
             try db.execute(sql: "INSERT OR IGNORE INTO store_maintenance (task) VALUES ('erase-masked-passwords')")
         }
+        migrator.registerMigration("v248-schema-points", migrate: createSchemaPoints)
         return migrator
     }
 

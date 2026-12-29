@@ -23,7 +23,8 @@ import Foundation
 public enum SQLQuoting {
     /// `text` between `open` and `close`, with each `close` in it doubled,
     /// the escape SQL uses inside `'…'`, `"…"`, and T-SQL's `[…]`. Both
-    /// delimiters must be ASCII.
+    /// delimiters must be ASCII. A string constant for SQL Server needs more,
+    /// see `transactSQL(_:)`.
     public static func quoted(_ text: String, open: Unicode.Scalar, close: Unicode.Scalar) -> String {
         let openByte = UInt8(ascii: open)
         let closeByte = UInt8(ascii: close)
@@ -40,7 +41,38 @@ public enum SQLQuoting {
 
     /// A text of any characters for SQL Server
     /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/nchar-and-nvarchar-transact-sql).
-    public static func unicode(_ text: String) -> String { "N" + quoted(text, open: "'", close: "'") }
+    public static func unicode(_ text: String) -> String { "N" + transactSQL(text) }
+
+    /// `'…'` for SQL Server, which reads it back as `text`.
+    ///
+    /// In a constant the server leaves out a backslash in front of a line
+    /// feed, or of a carriage return and a line feed, together with that
+    /// break
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/sql-server-utilities-statements-backslash).
+    /// In front of a carriage return alone it leaves out the backslash and
+    /// keeps the return (SQL Server 2022 and 2025). So one more backslash and
+    /// line feed go in between, for the server to leave out. A backslash at
+    /// the end of the text is kept.
+    public static func transactSQL(_ text: String) -> String {
+        let quote = UInt8(ascii: "'")
+        let backslash = UInt8(ascii: "\\")
+        let lineFeed = UInt8(ascii: "\n")
+        let carriageReturn = UInt8(ascii: "\r")
+        guard text.utf8.contains(backslash) else { return quoted(text, open: "'", close: "'") }
+        let source = Array(text.utf8)
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(source.count + 8)
+        bytes.append(quote)
+        for (place, byte) in source.enumerated() {
+            bytes.append(byte)
+            if byte == quote { bytes.append(quote) }
+            guard byte == backslash, place + 1 < source.count else { continue }
+            let next = source[place + 1]
+            if next == lineFeed || next == carriageReturn { bytes += [backslash, lineFeed] }
+        }
+        bytes.append(quote)
+        return String(decoding: bytes, as: UTF8.self)
+    }
 
     /// A text for PostgreSQL that every session reads back as `text`.
     ///

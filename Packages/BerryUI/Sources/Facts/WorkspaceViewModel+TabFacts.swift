@@ -15,6 +15,7 @@ extension WorkspaceViewModel {
         case .table(let state): return TabFacts(state, reader)
         case .editor(let document): return TabFacts(document, reader)
         case .tool(let kind): return facts(of: kind, reader)
+        case .screen(let id): return TabFacts(WorkspaceScreens.screen(id)?.facts(self) ?? [])
         case .alterTable(let draft):
             let statements = draft.createsTable
                 ? creation(of: draft.design) : plannedAlteration(original: draft.original, edited: draft.design).map(\.sql)
@@ -54,10 +55,6 @@ extension WorkspaceViewModel {
         case .compareSchemas:
             // The other side can be a connection the assistant is off for.
             return TabFacts(["The comparison of the schemas of two connections.", "Neither they nor what differs is given here."])
-        case .schemaBaseline:
-            // The baseline can be the schema of a connection the assistant is
-            // off for.
-            return TabFacts(["The baseline of the schema of this connection.", "Neither it nor what differs from it is given here."])
         case .backup: return TabFacts(backups: backupFiles)
         case .insights: return TabFacts(toolScreens.insights, reader)
         case .graphExplorer: return TabFacts(toolScreens.graph, reader)
@@ -154,7 +151,7 @@ extension WorkspaceViewModel {
             (text, cursor, selection) = (state.rawJSON, state.rawJSON.count, NSRange(location: state.rawJSON.count, length: 0))
         // The text of a DynamoDB request is among the facts of its tab: the
         // tools that write into a query tab know no form.
-        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection, .dynamoDBQuery: return nil
+        case .table, .tool, .screen, .alterTable, .mermaidDiagram, .diagram, .object, .chart, .collection, .dynamoDBQuery: return nil
         }
         return ActiveTabSnapshot(
             tabID: tab.id, tabTitle: tab.title, text: text, cursorLocation: cursor, selectedRange: selection, pane: paneNumber(ofTab: tab.id)
@@ -168,7 +165,7 @@ extension WorkspaceTab {
         switch self {
         case .editor: "editor"
         case .table: "table"
-        case .tool: "tool"
+        case .tool, .screen: "tool"
         case .alterTable: "alterTable"
         case .collection: "collection"
         case .mongoShell: "mongoShell"

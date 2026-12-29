@@ -199,28 +199,78 @@ public struct MySQLIntrospector: TableTriggerReading {
     /// `DATA_LENGTH + INDEX_LENGTH` is on-disk size, `ENGINE` and
     /// `TABLE_COMMENT` are exact. `ENGINES.TRANSACTIONS` is `YES` or `NO`
     /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-engines-table.html).
+    ///
+    /// The view does not say how old the estimate is: `UPDATE_TIME` is the
+    /// last change of a row. MyISAM stores the exact count. From version 8.0
+    /// MySQL itself keeps what the engine said for a day, unless it is set
+    /// otherwise or ANALYZE TABLE runs
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html,
+    /// https://mariadb.com/docs/server/reference/system-tables/information-schema/information-schema-tables/information-schema-tables-table).
+    /// InnoDB writes a time into `mysql.innodb_table_stats`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/innodb-persistent-stats.html),
+    /// which is not read: an account without access to it would be refused the
+    /// whole query.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
         let schemaExpr = (ref.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
         let table = MySQLStringLiteral.render(ref.name)
         let rows = try await connection.queryAll(
             """
             SELECT T.TABLE_ROWS, T.DATA_LENGTH + T.INDEX_LENGTH, T.ENGINE, NULLIF(T.TABLE_COMMENT, ''),
-                (SELECT E.TRANSACTIONS FROM information_schema.ENGINES E WHERE E.ENGINE = T.ENGINE)
+                (SELECT E.TRANSACTIONS FROM information_schema.ENGINES E WHERE E.ENGINE = T.ENGINE), VERSION(),
+                T.TABLE_TYPE, T.MAX_DATA_LENGTH
             FROM information_schema.TABLES T
             WHERE T.TABLE_SCHEMA = \(schemaExpr) AND T.TABLE_NAME = \(table)
             """
-        ).requiring(columns: 5)
+        ).requiring(columns: 8)
         guard let row = rows.first else {
             return TableStats(estimatedRowCount: nil, sizeBytes: nil, engine: nil, comment: nil)
         }
+        return Self.tableStats(from: row)
+    }
+
+    /// Reads a row of `tableStats(_:)`.
+    ///
+    /// Of a table that it cannot open the server gives the error as the
+    /// comment
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html).
+    /// MariaDB, and MySQL before 8.0, then give no number of rows, which every
+    /// other table has (`get_schema_tables_record` in
+    /// https://github.com/MariaDB/server/blob/11.8/sql/sql_show.cc). MySQL
+    /// from 8.0 on answers 0 for every number. Only for MyISAM does that tell
+    /// the two apart: the largest size of a table that opens is never 0 there
+    /// (observed on 8.4.13 and 26.10.0), as it is for MEMORY or CSV.
+    static func tableStats(from row: [BerryValue]) -> TableStats {
         let rowCount: Int64? = if case .int(let n) = row[0] { n } else { nil }
         let size: Int64? = if case .int(let n) = row[1] { n } else { nil }
         let engine: String? = if case .text(let e) = row[2] { e } else { nil }
         let comment: String? = if case .text(let c) = row[3] { c } else { nil }
         let supportsTransactions: Bool? = if case .text(let answer) = row[4] { answer.uppercased() == "YES" } else { nil }
+        let version = MySQLVersion(row[5].displayString)
+        let isView = row[6].displayString?.hasSuffix("VIEW") == true
+        let givesZeros = version.major >= 8 && !version.isMariaDB
+        let isUnopened = givesZeros ? engine == "MyISAM" && row[7] == .int(0) : rowCount == nil
+        if isUnopened, !isView, !version.isOther {
+            return TableStats(
+                estimatedRowCount: nil, sizeBytes: nil, engine: engine, engineSupportsTransactions: supportsTransactions, comment: nil,
+                rowEvidence: Evidence(count: .notCounted, reason: comment.map(Evidence.Reason.failed) ?? .notGiven)
+            )
+        }
         return TableStats(
             estimatedRowCount: rowCount, sizeBytes: size, engine: engine,
-            engineSupportsTransactions: supportsTransactions, comment: comment
+            engineSupportsTransactions: supportsTransactions, comment: comment,
+            rowEvidence: rowEvidence(engine: engine, version: version)
+        )
+    }
+
+    /// ANALYZE TABLE is named for engines that it works with
+    /// (https://dev.mysql.com/doc/refman/8.4/en/analyze-table.html), and for
+    /// MyISAM only where the server keeps an earlier count.
+    static func rowEvidence(engine: String?, version: MySQLVersion) -> Evidence {
+        let isKept = version.major >= 8 && !version.isMariaDB && !version.isOther
+        let isMyISAM = engine == "MyISAM"
+        return Evidence(
+            count: .estimate, source: isMyISAM ? .tableCount : .statistics(.notGiven), isKeptForADay: isKept,
+            refreshCommand: engine == "InnoDB" || (isMyISAM && isKept) ? "ANALYZE TABLE" : nil
         )
     }
 
@@ -501,7 +551,7 @@ public struct MySQLIntrospector: TableTriggerReading {
     /// Before 8.0 `CURRENT_TIMESTAMP` of a date is not marked. It stays as it
     /// is, or it would differ from the same default on a newer server.
     static func exactDefault(_ value: String?, type: String, extra: String?, version: String?) -> String? {
-        guard let value, version?.range(of: "mariadb", options: .caseInsensitive) == nil else { return nil }
+        guard let value, !MySQLVersion(version).isMariaDB else { return nil }
         let kind = type.lowercased()
         let isDate = kind.hasPrefix("datetime") || kind.hasPrefix("timestamp")
         if isDate, value.uppercased().hasPrefix("CURRENT_TIMESTAMP") { return value }

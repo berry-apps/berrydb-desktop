@@ -315,6 +315,21 @@ package struct CatalogToken: Sendable {
     }
 }
 
+package extension [CatalogToken] {
+    /// What stands in the parentheses that hold all of it. Nil without them,
+    /// and for `(a + b) * c`, which only begins with one.
+    var insideParentheses: ArraySlice<CatalogToken>? {
+        guard count > 2, first?.text == "(", last?.text == ")" else { return nil }
+        var depth = 0
+        for (place, token) in enumerated() {
+            if token.text == "(" { depth += 1 }
+            if token.text == ")" { depth -= 1 }
+            if depth == 0, place < count - 1 { return nil }
+        }
+        return self[1..<(count - 1)]
+    }
+}
+
 package extension ArraySlice where Element == CatalogToken {
     /// The characters from the first token to the last, spaces included.
     var sourceText: String {

@@ -125,7 +125,9 @@ struct ObjectOverviewView<Missing: View>: View {
     }
 
     private var facts: [ObjectFact] {
-        ObjectText.facts(of: object, on: state.driver, state.stats, isRead: state.readsStats, uncounted: state.uncounted)
+        ObjectText.facts(
+            of: object, on: state.driver, state.stats, isRead: state.readsStats, uncounted: state.uncounted, passed: state.passedRows
+        )
     }
 
     // MARK: Lists
@@ -300,6 +302,8 @@ private struct ObjectFactView: View {
             words
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(fact.spoken(besides: pageReadAt))
+            // Beside the words, which are one element for VoiceOver.
+            if let evidence = fact.evidence, let note { small(EvidenceButton(evidence: evidence, text: note)) }
             if let action = fact.action { button(action) }
         }
     }
@@ -331,19 +335,25 @@ private struct ObjectFactView: View {
                     .monospacedDigit()
                     .textSelection(.enabled)
             }
-            if let note = fact.detail(besides: pageReadAt) {
-                Group {
+            if fact.evidence == nil, let note {
+                small(Group {
                     if let mark = fact.mark {
                         EvidenceLabel(mark: mark, text: note)
                     } else {
                         Text(verbatim: note)
                     }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                })
             }
         }
+    }
+
+    private var note: String? { fact.detail(besides: pageReadAt) }
+
+    private func small(_ content: some View) -> some View {
+        content
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

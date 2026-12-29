@@ -91,9 +91,9 @@ Compiled into the application binary, except Sparkle, which is embedded as `Spar
 | Package | Version | License | Copyright |
 | :--- | :--- | :--- | :--- |
 | [EventSource](https://github.com/mattt/eventsource) | 1.5.1 | MIT | 2025 Mattt (https://mat.tt) |
-| [GRDB.swift](https://github.com/groue/GRDB.swift) | 7.11.1 | MIT; contains other code, see section 10 | (C) 2015-2025 Gwendal Roué |
+| [GRDB.swift](https://github.com/groue/GRDB.swift) | 7.12.1 | MIT; contains other code, see section 10 | (C) 2015-2025 Gwendal Roué |
 | [MySQLNIO](https://github.com/quangtaned/mysql-nio), a fork of [vapor/mysql-nio](https://github.com/vapor/mysql-nio); see the note below | `57697742d2a4e127791274bd1a25a51b5affc4bb` | MIT | (c) 2023 Qutheory, LLC |
-| [PostgresNIO](https://github.com/vapor/postgres-nio) | 1.33.0 | MIT; contains other code, see section 10 | (c) 2019 Tanner Nelson; (c) 2017-2023 Vapor project authors |
+| [PostgresNIO](https://github.com/vapor/postgres-nio) | 1.33.3 | MIT; contains other code, see section 10 | (c) 2019 Tanner Nelson; (c) 2017-2023 Vapor project authors |
 | [Sparkle](https://github.com/sparkle-project/Sparkle), direct download build only | 2.11.1 | MIT AND BSD-2-Clause AND Zlib; its LICENSE includes the licenses of the bsdiff, sais-lite, Ed25519 and SUSignatureVerifier.m code it bundles | (c) 2006-2013 Andy Matuschak; (c) 2009-2013 Elgato Systems GmbH; (c) 2011-2014 Kornel Lesiński; (c) 2015-2017 Mayur Pawashe; (c) 2014 C.W. Betts; (c) 2014 Petroules Corporation; (c) 2014 Big Nerd Ranch; 2003-2005 Colin Percival (bsdiff); (c) 2008-2010 Yuta Mori (sais-lite); (c) 2015 Orson Peters <orsonpeters@gmail.com> (portable Ed25519); (c) 2011 Mark Hamlin. (SUSignatureVerifier.m) |
 | [Swift Algorithms](https://github.com/apple/swift-algorithms) | 1.2.1 | Apache-2.0 WITH Swift-exception | (c) 2020-2021 Apple Inc. and the Swift project authors |
 | [SwiftASN1](https://github.com/apple/swift-asn1) | 1.7.1 | Apache-2.0 | 2022 The SwiftASN1 Project |
@@ -107,14 +107,14 @@ Compiled into the application binary, except Sparkle, which is embedded as `Spar
 | [Swift Metrics](https://github.com/apple/swift-metrics) | 2.11.0 | Apache-2.0 | 2018, 2019 The SwiftMetrics Project |
 | [SwiftNIO](https://github.com/apple/swift-nio) | 2.106.1 | Apache-2.0; contains other code, see section 10 | 2017, 2018 The SwiftNIO Project |
 | [SwiftNIO SSH](https://github.com/quangtaned/swift-nio-ssh), a fork of [apple/swift-nio-ssh](https://github.com/apple/swift-nio-ssh); see the note below | `b1ed3a86ef1cd3ad6d3ae8e3f9e100f6ccfba1be` | Apache-2.0 | (c) 2019-2026 Apple Inc. and the SwiftNIO project authors |
-| [SwiftNIO SSL](https://github.com/apple/swift-nio-ssl) | 2.37.2 | Apache-2.0; contains other code, see section 10 | 2017, 2018 The SwiftNIO Project |
+| [SwiftNIO SSL](https://github.com/apple/swift-nio-ssl) | 2.37.8 | Apache-2.0; contains other code, see section 10 | 2017, 2018 The SwiftNIO Project |
 | [SwiftNIO Transport Services](https://github.com/apple/swift-nio-transport-services) | 1.28.0 | Apache-2.0 | (c) 2017-2025 Apple Inc. and the SwiftNIO project authors |
 | [Swift Numerics](https://github.com/apple/swift-numerics) | 1.1.1 | Apache-2.0 WITH Swift-exception | (c) 2017-2025 Apple Inc. and the Swift Numerics project authors |
 | [Model Context Protocol Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) | 0.12.1 | Apache-2.0 AND MIT; in transition from MIT, as its LICENSE says; its documentation is CC-BY-4.0 | (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC |
 | [Swift Service Context](https://github.com/apple/swift-service-context) | 1.3.0 | Apache-2.0 | 2024 The Swift Service Context Project |
 | [Swift Service Lifecycle](https://github.com/swift-server/swift-service-lifecycle) | 2.11.0 | Apache-2.0 | 2019-2023 The ServiceLifecycle Project |
 | [Swift System](https://github.com/apple/swift-system) | 1.7.4 | Apache-2.0 WITH Swift-exception | (c) 2020-2026 Apple Inc. and the Swift System project authors |
-| [Valkey-Swift](https://github.com/valkey-io/valkey-swift) | 1.4.0 | Apache-2.0; contains other code, see section 10 | 2025 The valkey-swift Project |
+| [Valkey-Swift](https://github.com/valkey-io/valkey-swift) | 1.5.0 | Apache-2.0; contains other code, see section 10 | 2025 The valkey-swift Project |
 
 **Sparkle** installs updates for the direct download build. The Mac App Store build is compiled without the package and its bundle holds no `Sparkle.framework`; `scripts/check-app-store-bundle.sh` fails an App Store bundle that does.
 
@@ -160,7 +160,7 @@ Some packages carry code from other projects in their sources. The code below is
 | [llhttp](https://github.com/nodejs/llhttp) | 9.4.3 | SwiftNIO: `Sources/CNIOLLHTTP` | MIT | © 2018 Fedor Indutny |
 | [sha1.c and sha1.h from FreeBSD](https://github.com/freebsd/freebsd-src) | not stated by the package | SwiftNIO: `Sources/CNIOSHA1` | BSD-3-Clause | (C) 1995, 1996, 1997, and 1998 WIDE Project |
 | [cpp_magic.h from uSHET](https://github.com/18sg/uSHET) | commit `c09e0acafd86720efe42dc15c63e0cc228244c32` | SwiftNIO: `Sources/CNIOAtomics/src/cpp_magic.h` | MIT | (c) 2014 Thomas Nixon, Jonathan Heathcote |
-| [BoringSSL](https://boringssl.googlesource.com/boringssl) | commit `817ab07ebb53da35afea409ab9328f578492832d` | SwiftNIO SSL: `Sources/CNIOBoringSSL` | OpenSSL AND ISC AND MIT | The OpenSSL Project Authors; The BoringSSL Authors; (c) 1998-2011 The OpenSSL Project; (C) 1995-1998 Eric Young (eay@cryptsoft.com); (c) 2015-2020 the fiat-crypto authors |
+| [BoringSSL](https://boringssl.googlesource.com/boringssl) | commit `8eb25be6fa18d475291122887a7bccd3762ff236` | SwiftNIO SSL: `Sources/CNIOBoringSSL` | Apache-2.0 | The OpenSSL Project Authors; The BoringSSL Authors; 2015-2020 the fiat-crypto authors |
 | [crc16 by Georges Menie, in the Redis coding style](https://redis.io/docs/reference/cluster-spec/#appendix-a-crc16-reference-implementation-in-ansi-c) | not stated by the package | Valkey-Swift: `Sources/Valkey/Cluster/HashSlot.swift` | BSD-3-Clause | 2001-2010 Georges Menie (www.menie.org); 2010 Salvatore Sanfilippo (adapted to Redis coding style) |
 | [Hash slot and RESP3 code derived from RediStack](https://github.com/swift-server/RediStack) | commit `2df32390e2366b58cc15c2612bb324b3fc37a190` | Valkey-Swift: `Sources/Valkey` | Apache-2.0 | (c) 2023 the RediStack project authors; 2019 The RediStack Project |
 | [SplitStringSequences.swift adapted from Hummingbird](https://github.com/hummingbird-project/hummingbird) | commit `814c496c25132e2f0a892c404ed90740f45cc154` | Valkey-Swift: `Sources/Valkey/Utils/SplitStringSequences.swift` | Apache-2.0 | (c) the Hummingbird authors; 2024 The Hummingbird Project |

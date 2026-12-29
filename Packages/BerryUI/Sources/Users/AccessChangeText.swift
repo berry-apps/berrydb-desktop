@@ -80,7 +80,7 @@ enum AccessChangeText {
         }
         lines += administrator(change.after)
         if change.canApply, !change.members.isEmpty {
-            lines.append(Line(L("It is also a role for others, and the change reaches them: \(shortened(change.members.map(\.text)))"), .warning))
+            lines.append(Line(L("It is also a role for others, and the change reaches them: \(firstNames(Set(change.members.map(\.text)).sorted()))"), .warning))
         }
         lines += changes(change)
         lines += afterwards(change)
@@ -180,7 +180,7 @@ enum AccessChangeText {
         var lines: [Line] = []
         let routines = change.own.filter { $0.object.level == .routine && $0.privileges.contains("EXECUTE") }.compactMap(\.object.name)
         if !routines.isEmpty {
-            lines.append(Line(L("It may still run these routines. One that runs with the rights of its owner can reach the rows: \(shortened(routines))"), .warning))
+            lines.append(Line(L("It may still run these routines. One that runs with the rights of its owner can reach the rows: \(firstNames(Set(routines).sorted()))"), .warning))
         }
         guard change.request.preset == .readOnly else { return lines }
         let passable = Set(change.own.filter { $0.isGrantable && $0.object.level <= .column }.flatMap(\.privileges)).sorted()
@@ -191,11 +191,6 @@ enum AccessChangeText {
             lines.append(Line(L("It may still make schemas in this database, with tables of its own."), .warning))
         }
         return lines
-    }
-
-    private static func shortened(_ names: [String]) -> String {
-        let names = Set(names).sorted()
-        return names.prefix(5).joined(separator: ", ") + (names.count > 5 ? ", …" : "")
     }
 
     /// The accounts that can take back what the reader cannot, or perhaps

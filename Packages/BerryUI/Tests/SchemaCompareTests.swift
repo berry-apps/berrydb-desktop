@@ -35,6 +35,21 @@ enum ComparedShops {
     ) -> ConnectionProfile {
         ConnectionProfile(driverID: driver, name: name, host: host ?? name.lowercased(), port: port, database: database)
     }
+
+    /// An empty database file. `run` is a second client that changes it.
+    static func makeFile() throws -> URL {
+        DriverRegistry.register(SQLiteDriver.self)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("schema-\(UUID().uuidString).sqlite")
+        try Data().write(to: file)
+        return file
+    }
+
+    static func run(_ statement: String, on file: URL) async throws {
+        let manager = ConnectionManager()
+        let session = try await manager.open(ConnectionConfig.sqlite(path: file.path))
+        for try await _ in session.connection.execute(statement) {}
+        await manager.close(session.id)
+    }
 }
 
 /// `DriverRegistry` is shared, so these run one after another.
@@ -535,6 +550,17 @@ struct SchemaCompareModelTests {
             INDEX orders_total (total DESC) USING btree WHERE (total > 0)
             """)
         #expect(!SchemaCompareText.definition(of: orders, showsNames: false).contains("orders_"))
+        let key = ForeignKeyConstraint(
+            source: TableRef(name: "orders"), target: TableRef(database: "shop", name: "customers"), name: "orders_customer", ordinal: 0,
+            pairs: [.init(column: "customer_id", referencedColumn: "id")], onDelete: .cascade, isEnforced: true, isValidated: false
+        )
+        let referring = ComparedShops.table("orders", [("customer_id", "integer")], rules: TableRules(foreignKeys: [.init(key)]))
+        #expect(SchemaCompareText.definition(of: referring, showsNames: true)
+            .hasSuffix("\nFOREIGN KEY orders_customer (customer_id) → shop.customers (id) ON DELETE CASCADE NOT VALID"))
+        var check = TableRules.Constraint(name: "positive", kind: .check, definition: "CHECK ((total > 0)) NOT VALID")
+        check.isValidated = false
+        let checked = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(constraints: [check]))
+        #expect(SchemaCompareText.definition(of: checked, showsNames: true).hasSuffix("\nCONSTRAINT positive CHECK ((total > 0)) NOT VALID"))
         index.isValid = false
         let unused = ComparedShops.table("orders", [("total", "numeric")], rules: TableRules(indexes: [index]))
         #expect(SchemaCompareText.definition(of: unused, showsNames: true).hasSuffix("WHERE (total > 0) NOT USED"))

@@ -220,6 +220,7 @@ STUB
   cat > "$dir/scripts/make_app.sh" <<'STUB'
 #!/bin/sh
 set -eu
+echo "variables: [${BERRYDB_PACKAGE_PATH:-}] [${BERRYDB_APP_PRODUCT:-}]" >> "$CALLS"
 echo "make_app $* [BERRYDB_BUILD_DIR=${BERRYDB_BUILD_DIR:-} BERRYDB_VERSION=${BERRYDB_VERSION:-} BERRYDB_BUILD=${BERRYDB_BUILD:-} BERRYDB_APP_STORE=${BERRYDB_APP_STORE:-}]" >> "$CALLS"
 B="${BERRYDB_BUILD_DIR:-.build}/$1"
 [ -x "$B/BerryApp" ] || { echo "Not built yet" >&2; exit 1; }
@@ -256,6 +257,7 @@ STUB
 import os, sys
 with open(os.environ["CALLS"], "a") as calls:
     calls.write("generate-notices " + " ".join(sys.argv[1:]) + "\n")
+    calls.write("variables: [%s] [%s]\n" % (os.environ.get("BERRYDB_PACKAGE_PATH", ""), os.environ.get("BERRYDB_APP_PRODUCT", "")))
 if os.environ.get("FAKE_NOTICES_OUTDATED") == "1":
     sys.exit("FAIL: the notices were written for other versions")
 STUB
@@ -264,6 +266,7 @@ STUB
   cat > "$dir/scripts/check-resolved-pins.sh" <<'STUB'
 #!/bin/bash
 echo "check-resolved-pins $* [BERRYDB_APP_STORE=${BERRYDB_APP_STORE:-}]" >> "$CALLS"
+echo "variables: [${BERRYDB_PACKAGE_PATH:-}] [${BERRYDB_APP_PRODUCT:-}]" >> "$CALLS"
 [ "${FAKE_PINS_MOVED:-}" = 1 ] && { echo "check-resolved-pins: swift-nio changed" >&2; exit 1; }
 exit 0
 STUB
@@ -296,6 +299,12 @@ if run_store "$D" -- 1.2.0 4201; then
 else
   fail "a dry run succeeds" "$(cat "$D/out")"
 fi
+V="$TMP/variables"; make_sandbox "$V"
+run_store "$V" BERRYDB_PACKAGE_PATH=.. BERRYDB_APP_PRODUCT=Other -- 1.2.0 4201 \
+  && [ "$(grep -c '^variables: ' "$V/calls.log")" = 3 ] \
+  && [ "$(grep '^variables: ' "$V/calls.log" | sort -u)" = "variables: [] []" ] \
+  && pass "the checks and the packaging ignore a package path and an app product" \
+  || fail "the checks and the packaging ignore a package path and an app product" "$(cat "$V/calls.log" "$V/out")"
 SWIFT="$(calls "$D" swift)"
 grep -q -- "build -c release --scratch-path .build-app-store \[BERRYDB_APP_STORE=1\]" <<<"$SWIFT" \
   && ! grep -q -- "-c debug" <<<"$SWIFT" \

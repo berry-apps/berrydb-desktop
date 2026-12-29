@@ -1,0 +1,2 @@
+import BerryAppShell
+BerryDBApp.main()

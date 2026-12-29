@@ -15,6 +15,10 @@
 #     must be an entry of package_plugins. They are read as text, without
 #     running them, so one in a comment counts too.
 #
+# Every package has to be a checkout of its pinned commit. The one exception is
+# a path dependency whose real path is this repository: its source is the code
+# under review, and check-dependency-sources.sh reads its manifest.
+#
 # scripts/check-resolved-pins.sh runs it after resolving, which is when SwiftPM
 # downloads the binaries. A listed binary that is not there fails while its
 # package is resolved, since SwiftPM would then fetch it later, unread. The App
@@ -87,6 +91,14 @@ try:
         package = dependency["packageRef"]["identity"]
         # Only a checkout of the pinned commit holds what was reviewed: not a
         # package under edit, from a directory or from a registry.
+        # A path dependency is this repository or it is refused. samefile
+        # follows symlinks, so only the directory itself counts.
+        if dependency["state"]["name"] == "fileSystem":
+            path = dependency["state"]["path"]
+            if os.path.isabs(path) and os.path.isdir(path) and os.path.samefile(path, "."):
+                continue
+            problems.append(f"package '{package}' is read from the directory {path}, which is not this repository")
+            continue
         if dependency["state"]["name"] != "sourceControlCheckout":
             problems.append(f"package '{package}' is in the state '{dependency['state']['name']}', not a checkout of its pinned commit")
             continue

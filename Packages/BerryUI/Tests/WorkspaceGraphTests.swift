@@ -72,6 +72,40 @@ struct WorkspaceGraphTests {
         vm.disconnect()
     }
 
+    @Test func aRefreshThatIsWaitedForEndsAfterThePassAndItsRules() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+        await vm.connect(profile: ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB()))
+        defer { vm.disconnect() }
+        let session = try #require(vm.session)
+        // The pass that connecting starts is over with this one.
+        await vm.refreshSchemaAndWait()
+        let rules = vm.rulesRevision
+        #expect(vm.objects.isEmpty && vm.schemaStatus.objectCount == 0)
+
+        try await exec("CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL)", on: session)
+        await vm.refreshSchemaAndWait()
+        #expect(vm.objects.map(\.name) == ["customers"])
+        #expect(vm.schemaStatus.objectCount == 1 && vm.schemaStatus.checkedAt != nil)
+        #expect(vm.rulesRevision > rules)
+
+        // The one that is not waited for does the same work.
+        let reads = vm.rulesRevision
+        try await exec("CREATE TABLE orders (id INTEGER PRIMARY KEY, total INTEGER NOT NULL)", on: session)
+        vm.refreshSchema()
+        #expect(vm.objects.count == 1)
+        let deadline = ContinuousClock.now + .seconds(240)
+        while vm.rulesRevision <= reads || vm.schemaStatus.objectCount < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(vm.objects.count == 2 && vm.schemaStatus.objectCount == 2 && vm.rulesRevision > reads)
+    }
+
+    @Test func aRefreshWithoutAConnectionEndsAtOnce() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+        await vm.refreshSchemaAndWait()
+        #expect(vm.objects.isEmpty && vm.schemaStatus.situation == .notConnected && vm.rulesRevision == 0)
+    }
+
     @Test func analyzeInsightsFlagsSchemaProblemsAfterHarvest() async throws {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
         let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
@@ -159,6 +193,73 @@ struct WorkspaceGraphTests {
         #expect(!after.contains { $0.id == "schema.missing_pk.logs" })
         // A different, non-dismissed insight on the same table still shows.
         #expect(after.contains { $0.id == "schema.all_nullable.logs" })
+
+        vm.disconnect()
+    }
+
+    /// A table `logs` without a primary key in each of `schemas`, as a harvest
+    /// stores it. SQLite, which these tests connect to, lists no schemas.
+    private func storeLogs(
+        in schemas: [String], indexes: [SchemaDefinition.Index] = [], of profileID: UUID, to store: BerryStore
+    ) throws {
+        let definition = SchemaDefinition(
+            columns: [.init(name: "msg", type: "text", nullable: true, defaultValue: nil, primaryKey: false)], indexes: indexes
+        )
+        let listing = try store.applySchemaListing(
+            profileID: profileID,
+            objects: schemas.map { SchemaListedObject(database: $0, name: "logs", kind: "table", fingerprint: nil) },
+            relations: nil, now: Date()
+        )
+        let details = try schemas.map {
+            SchemaDetailWrite(
+                database: $0, name: "logs", kind: "table", fingerprint: nil,
+                definitionHash: definition.hash, definition: try definition.json()
+            )
+        }
+        _ = try store.applySchemaDetails(profileID: profileID, details: details, now: Date(), changeID: listing.changeID)
+    }
+
+    /// An earlier version stored a dismissal without the schema. It holds as
+    /// long as one table can be meant.
+    @Test func aDismissalWithoutTheSchemaHoldsForOneTableOnly() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, _) = try await connectedWorkspace(profile)
+        let store = try #require(vm.store)
+        func findings(ofLogsIn schemas: [String]) async throws -> [String] {
+            try storeLogs(in: schemas, of: profile.id, to: store)
+            return await vm.analyzeInsights().insights.map(\.id)
+        }
+        #expect(try await findings(ofLogsIn: ["shop"]) == ["schema.missing_pk.shop.logs"])
+
+        vm.recordInsightDismissed("schema.missing_pk.logs")
+        #expect(try await findings(ofLogsIn: ["shop"]).isEmpty)
+        let both = ["schema.missing_pk.archive.logs", "schema.missing_pk.shop.logs"]
+        #expect(try await findings(ofLogsIn: ["archive", "shop"]) == both)
+
+        // The other one stays, though it is the only one left to be shown.
+        vm.recordInsightDismissed("schema.missing_pk.shop.logs")
+        #expect(try await findings(ofLogsIn: ["archive", "shop"]) == ["schema.missing_pk.archive.logs"])
+
+        vm.disconnect()
+    }
+
+    /// The statement is written by the dialect of the connection.
+    @Test func anUnusedIndexIsSuggestedToBeDroppedByItsQualifiedName() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, _) = try await connectedWorkspace(profile)
+        let store = try #require(vm.store)
+        try storeLogs(
+            in: ["Sales"], indexes: [.init(name: "Logs_idx", unique: false, columns: ["msg"])], of: profile.id, to: store
+        )
+        try store.replaceSchemaStats(profileID: profile.id, rows: [
+            SchemaStatsRecord(
+                profileID: profile.id, database: "Sales", name: "logs", rows: 1,
+                indexStats: #"{"Logs_idx":{"idxScan":0}}"#, updatedAt: Date()
+            ),
+        ])
+
+        let unused = await vm.analyzeInsights().insights.first { $0.id == "index.unused.Sales.Logs_idx" }
+        #expect(unused?.suggestedSQL == #"DROP INDEX "Sales"."Logs_idx";"#)
 
         vm.disconnect()
     }

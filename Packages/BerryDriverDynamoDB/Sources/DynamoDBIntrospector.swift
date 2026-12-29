@@ -202,7 +202,8 @@ public struct DynamoDBIntrospector: Introspector {
             estimatedRowCount: (table["ItemCount"] as? NSNumber)?.int64Value,
             sizeBytes: (table["TableSizeBytes"] as? NSNumber)?.int64Value,
             engine: nil,
-            comment: nil
+            comment: nil,
+            rowEvidence: Evidence(count: .estimate, source: .statistics(.aboutSixHours))
         )
     }
 

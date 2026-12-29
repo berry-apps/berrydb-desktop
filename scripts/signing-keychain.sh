@@ -45,8 +45,10 @@ case "$ACTION" in
       [ -n "${!name:-}" ] || fail "$name is empty or missing"
     done
     PASSWORD="$(head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n')"
-    # security tells the format of the file from its name.
-    WORK="$(mktemp -d)"
+    # security tells the format of the file from its name. mktemp uses TMPDIR
+    # only in a path it is given (its manual page on macOS), and the caller may
+    # have chosen a folder that ends with the run.
+    WORK="$(mktemp -d "${TMPDIR:-/tmp}/signing-keychain.XXXXXX")"
     trap 'rm -rf "$WORK"' EXIT
     P12="$WORK/certificate.p12"
     umask 077

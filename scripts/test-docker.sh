@@ -194,6 +194,7 @@ MCP live reads on PostgreSQL
 MCP partition queries on dynamodb-local
 MCP privilege check on MySQL and MariaDB
 MCP privilege check on PostgreSQL
+Memory for the SQL Server catalog
 Mongo driver conformance
 Mongo family smoke
 Mongo operations on servers

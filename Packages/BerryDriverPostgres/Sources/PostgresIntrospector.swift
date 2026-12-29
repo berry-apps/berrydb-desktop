@@ -342,46 +342,61 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
         }
     }
 
-    /// The server's own estimate of the live rows, `pg_total_relation_size`
+    /// The server's own estimate of the rows, `pg_total_relation_size`
     /// (table, indexes and TOAST) and the comment, without a scan of the
     /// table. PostgreSQL has no storage engine, so `engine` is always nil.
-    /// The estimate of a table that has no statistics yet is 0 and not nil,
-    /// and is given as it is.
     ///
-    /// It is read with the function behind `pg_stat_user_tables` and not from
-    /// that view, which groups over every table of the database
-    /// (https://github.com/postgres/postgres/blob/REL_16_STABLE/src/backend/catalog/system_views.sql):
-    /// only a constant `relid` reaches into the groups, and a join with
-    /// `parts` does not. Reasoned from the definition, not measured. The
-    /// function answers 0 for what stores no rows, which the view leaves out,
-    /// so only tables and materialized views are asked.
+    /// The estimate is `reltuples`, which ANALYZE, VACUUM and some statements
+    /// such as CREATE INDEX set together with `relpages`. Before that it is -1,
+    /// and before version 14 both are 0
+    /// (https://www.postgresql.org/docs/current/catalog-pg-class.html). A 0
+    /// beside pages is thus an estimate too, that of a table emptied with
+    /// DELETE. Without an estimate a table has 0 rows when its file is empty,
+    /// and otherwise the number is not known. The rows of a foreign table are
+    /// in no file here, so an empty one says nothing about them.
+    ///
+    /// `pg_stat_get_live_tuples` is not used: it is 0 for a table with rows
+    /// once the counters were reset, which a crash and a start from a base
+    /// backup, as of a standby, do too
+    /// (https://www.postgresql.org/docs/current/monitoring-stats.html).
     ///
     /// A partitioned table has no rows and no size of its own, so its numbers
-    /// are those of its partitions together, at any depth. They are found
-    /// through `pg_inherits`, since `pg_partition_tree` came with version 12
-    /// and partitioned tables with 10. The children of an ordinary table are
-    /// tables of their own and are not counted.
+    /// are those of its partitions together, at any depth. `sum` leaves out
+    /// what is NULL, so the rows are added up only when those of every
+    /// partition are known. The partitions are found through `pg_inherits`,
+    /// since `pg_partition_tree` came with version 12 and partitioned tables
+    /// with 10. The children of an ordinary table are tables of their own and
+    /// are not counted.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
         let qualified = dialect.stringLiteral(
             dialect.quoteIdentifier(ref.database ?? "public") + "." + dialect.quoteIdentifier(ref.name)
         )
         let rows = try await connection.queryAll(
             """
-            WITH RECURSIVE parts(id, kind) AS (
-                SELECT c.oid, c.relkind::text FROM pg_catalog.pg_class c WHERE c.oid = \(qualified)::regclass
+            WITH RECURSIVE parts(id, kind, tuples, pages) AS (
+                SELECT c.oid, c.relkind::text, c.reltuples::float8, c.relpages
+                FROM pg_catalog.pg_class c WHERE c.oid = \(qualified)::regclass
                 UNION ALL
-                SELECT c.oid, c.relkind::text
+                SELECT c.oid, c.relkind::text, c.reltuples::float8, c.relpages
                 FROM parts p
                 JOIN pg_catalog.pg_inherits i ON i.inhparent = p.id AND p.kind = 'p'
                 JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
             )
             SELECT
-                (SELECT sum(pg_stat_get_live_tuples(p.id))::bigint FROM parts p WHERE p.kind IN ('r', 'm')),
+                (SELECT CASE WHEN bool_and(e.known IS NOT NULL) THEN sum(e.known)::bigint END
+                 FROM (SELECT CASE WHEN p.tuples > 0 OR (p.tuples = 0 AND p.pages > 0) THEN p.tuples
+                                   WHEN p.kind <> 'f' AND pg_relation_size(p.id) = 0 THEN 0 END AS known
+                       FROM parts p WHERE p.kind IN ('r', 'm', 'f')) e),
                 (SELECT sum(pg_total_relation_size(p.id))::bigint FROM parts p),
                 obj_description(\(qualified)::regclass, 'pg_class'),
-                (SELECT CASE WHEN bool_or(p.kind = 'p') THEN count(*) FILTER (WHERE p.kind <> 'p') END FROM parts p)
+                (SELECT CASE WHEN bool_or(p.kind = 'p') THEN count(*) FILTER (WHERE p.kind <> 'p') END FROM parts p),
+                (SELECT CASE WHEN bool_and(s.refreshed IS NOT NULL) THEN extract(epoch FROM min(s.refreshed))::bigint END
+                 FROM (SELECT greatest(pg_stat_get_last_vacuum_time(p.id), pg_stat_get_last_autovacuum_time(p.id),
+                                       pg_stat_get_last_analyze_time(p.id), pg_stat_get_last_autoanalyze_time(p.id)) AS refreshed
+                       FROM parts p WHERE p.kind = 'f' OR (p.kind IN ('r', 'm') AND pg_relation_size(p.id) > 0)) s),
+                (SELECT bool_and(p.kind <> 'f' AND pg_relation_size(p.id) = 0) FROM parts p WHERE p.kind IN ('r', 'm', 'f'))
             """
-        ).requiring(columns: 4)
+        ).requiring(columns: 6)
         guard let row = rows.first else {
             return TableStats(estimatedRowCount: nil, sizeBytes: nil, engine: nil, comment: nil)
         }
@@ -391,7 +406,30 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
         let partitions: Int64? = if case .int(let n) = row[3] { n } else { nil }
         // Without a partition no row can be stored.
         let rowCount = partitions == 0 ? 0 : counted
-        return TableStats(estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment, partitionCount: partitions)
+        if rowCount == 0, partitions == 0 || row[5] == .bool(true) {
+            return TableStats(
+                estimatedRowCount: 0, sizeBytes: size, engine: nil, comment: comment, partitionCount: partitions,
+                rowEvidence: Evidence(count: .exact, source: .emptyStorage)
+            )
+        }
+        // The server notes when VACUUM and ANALYZE ran, until its counters
+        // are reset
+        // (https://www.postgresql.org/docs/current/monitoring-stats.html).
+        // Statements such as CREATE INDEX refresh the estimate too, so it can
+        // be newer than this time. A VACUUM that reads few pages can leave the
+        // earlier one
+        // (https://github.com/postgres/postgres/blob/REL_16_STABLE/src/backend/commands/vacuum.c,
+        // `vac_estimate_reltuples`). Of several partitions the one refreshed
+        // longest ago counts. An empty one has no statistics and needs none.
+        let age: Evidence.Age = if case .int(let n) = row[4] {
+            .refreshed(Date(timeIntervalSince1970: TimeInterval(n)))
+        } else {
+            .notGiven
+        }
+        return TableStats(
+            estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment, partitionCount: partitions,
+            rowEvidence: Evidence(count: .estimate, source: .statistics(age), refreshCommand: "ANALYZE")
+        )
     }
 
     public func ddl(of object: SchemaObject) async throws -> String {

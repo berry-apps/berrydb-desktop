@@ -185,7 +185,7 @@ struct ProcessListView: View {
     private var notices: some View {
         if let past = model.past {
             let time = ProcessListText.time(past.moment.readAt)
-            notice(
+            TabNotice(
                 past.reading == nil
                     ? L("These are the numbers of \(time).") : L("This is the list of \(time). Nothing can be done with it."),
                 symbol: "clock.arrow.circlepath", color: .accentColor
@@ -193,14 +193,14 @@ struct ProcessListView: View {
                 Button(L("Back to Now")) { model.showNow() }
             }
         } else if case .failed(let message) = model.state, model.hasStopped, let listing = model.listing {
-            notice(
+            TabNotice(
                 L("Refreshing stopped after \(model.failures) failed reads. This list is from \(ProcessListText.time(listing.readAt)), so nothing can be done with it: \(message)"),
                 symbol: "wifi.exclamationmark", color: .red
             ) {
                 Button(L("Resume")) { model.reloadOnRequest() }
             }
         } else if case .failed(let message) = model.state, let listing = model.listing {
-            notice(
+            TabNotice(
                 L("This list is from \(ProcessListText.time(listing.readAt)). It could not be read again, so nothing can be done with it: \(message)"),
                 symbol: "wifi.exclamationmark", color: .red
             ) {
@@ -208,45 +208,46 @@ struct ProcessListView: View {
             }
         }
         if model.blocking.blockedCount > 0, model.options.scope != .blocking {
-            notice(ProcessListText.blocked(model.blocking), symbol: "lock.trianglebadge.exclamationmark.fill", color: .orange) {
+            TabNotice(ProcessListText.blocked(model.blocking), symbol: "lock.trianglebadge.exclamationmark.fill", color: .orange) {
                 Button(L("Show Who Blocks Whom")) { model.options.scope = .blocking }
             }
         }
         if model.options.scope == .blocking {
             if let waits = model.listing?.lockWaits { lockWaitNotices(waits) }
             let notes = ProcessListText.notes(on: model.blocking, waits: model.listing?.lockWaits) { model.entriesByID[$0] != nil }
-            ForEach(notes, id: \.self) { notice($0, symbol: "info.circle", color: .secondary) {} }
+            ForEach(notes, id: \.self) { TabNotice($0) {} }
         }
         if let error = model.actionError {
-            notice(error, symbol: "xmark.octagon.fill", color: .red) {}
+            TabNotice(error, symbol: "xmark.octagon.fill", color: .red) {}
         }
         if let privilege = model.listing?.access.missingViewPrivilege {
             let words: String = model.listsOperations
                 ? L("Your login lacks \(privilege), so only its own operations are listed.")
                 : L("Your login lacks \(privilege), so the server leaves out sessions of others or what they do.")
-            notice(words, symbol: "eye.slash", color: .secondary) { grantButton(privilege) }
+            TabNotice(words, symbol: "eye.slash") { grantButton(privilege) }
         }
         if let failure = model.listing?.access.listFailure {
             let words: String = model.listsOperations
                 ? L("The server lists only the operations of your own login: \(failure)")
                 : L("The server did not answer the full list, so open transactions and waits for a row are not known: \(failure)")
-            notice(words, symbol: "exclamationmark.triangle", color: .orange) {}
+            TabNotice(words, symbol: "exclamationmark.triangle", color: .orange) {}
         }
     }
 
     @ViewBuilder
     private func lockWaitNotices(_ waits: LockWaits) -> some View {
         if let privilege = waits.missingPrivilege {
-            notice(
-                L("Your login lacks \(privilege), so the server does not say who blocks whom."), symbol: "eye.slash", color: .secondary
+            TabNotice(
+                L("Your login lacks \(privilege), so the server does not say who blocks whom."), symbol: "eye.slash"
             ) { grantButton(privilege) }
         } else if !waits.isRead {
-            notice(L("The server did not say who blocks whom. Reload to ask again."), symbol: "clock.badge.exclamationmark", color: .orange) {}
+            TabNotice(L("The server did not say who blocks whom. Reload to ask again."), symbol: "clock.badge.exclamationmark", color: .orange) {}
         } else if waits.omitsTableLocks {
-            notice(
-                L("This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause."),
-                symbol: "info.circle", color: .secondary
-            ) {}
+            TabNotice(ProcessListText.omittedTableLocks(waits.tableLockSwitch)) {
+                if let remedy = waits.tableLockSwitch?.remedy {
+                    CopyTextButton(title: L("Copy Statement for the Administrator"), text: remedy)
+                }
+            }
         }
     }
 
@@ -255,23 +256,6 @@ struct ProcessListView: View {
         if let grant = model.grantStatement(for: privilege) {
             CopyTextButton(title: L("Copy Statement for the Administrator"), text: grant)
         }
-    }
-
-    private func notice<Actions: View>(
-        _ text: String, symbol: String, color: Color, @ViewBuilder actions: () -> Actions
-    ) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: BerryTheme.Space.sm) {
-                Image(systemName: symbol).accessibilityHidden(true).foregroundStyle(color)
-                Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                actions().controlSize(.small)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, room == .tiny ? 3 : 7)
-            Divider()
-        }
-        .accessibilityElement(children: .contain)
     }
 
     // MARK: List
@@ -367,7 +351,8 @@ struct ProcessListView: View {
                     Button(L("Show All")) { model.showAll() }.buttonStyle(.link)
                 }
                 Spacer()
-                Text(L("Read at \(ProcessListText.time(listing.readAt))"))
+                let origin = ProcessListText.origin([listing.access.source], readAt: listing.readAt)
+                Text(origin).lineLimit(1).truncationMode(.head).help(origin)
             } else {
                 Spacer()
             }

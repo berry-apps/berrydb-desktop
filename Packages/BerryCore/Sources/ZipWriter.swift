@@ -11,9 +11,14 @@ import zlib
 /// The archive has no Zip64 records, so an entry and the whole file stop at
 /// 4 GiB; `ZipWriter.TooLarge` is thrown instead of writing sizes that have
 /// wrapped around.
-struct ZipWriter {
-    struct TooLarge: Error {}
-    struct CompressionFailed: Error {}
+///
+/// An archive holds at most 65,535 entries, more stop the program in
+/// `finish`, and nothing may be written after `finish`.
+public struct ZipWriter {
+    /// An entry or the archive would reach 4 GiB.
+    public struct TooLarge: Error {}
+    /// zlib refused to deflate an entry.
+    public struct CompressionFailed: Error {}
 
     private struct Entry {
         let name: [UInt8]
@@ -35,8 +40,11 @@ struct ZipWriter {
     private var open: (entry: Entry, deflater: Deflater)?
     private var written: UInt64 = 0
 
-    /// Starts an entry; a previous one is ended first.
-    mutating func begin(_ name: String, into output: inout Data) throws {
+    public init() {}
+
+    /// Starts an entry; a previous one is ended first. The bytes of the
+    /// archive are appended to `output`, here and in the calls that follow.
+    public mutating func begin(_ name: String, into output: inout Data) throws {
         try endEntry(into: &output)
         let entry = Entry(name: Array(name.utf8), offset: try Self.field(written))
         var header = Data()
@@ -49,7 +57,8 @@ struct ZipWriter {
         open = (entry, try Deflater())
     }
 
-    mutating func write(_ bytes: [UInt8], into output: inout Data) throws {
+    /// Adds bytes to the open entry; without one they are dropped.
+    public mutating func write(_ bytes: [UInt8], into output: inout Data) throws {
         guard var entry = open?.entry, let deflater = open?.deflater, !bytes.isEmpty else { return }
         entry.checksum = bytes.withUnsafeBufferPointer { crc32(entry.checksum, $0.baseAddress, uInt($0.count)) }
         entry.size += UInt64(bytes.count)
@@ -62,7 +71,7 @@ struct ZipWriter {
     }
 
     /// Ends the open entry and writes the directory.
-    mutating func finish(into output: inout Data) throws {
+    public mutating func finish(into output: inout Data) throws {
         try endEntry(into: &output)
         let start = try Self.field(written)
         var directory = Data()

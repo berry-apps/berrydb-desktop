@@ -62,7 +62,7 @@ extension MySQLIntrospector: CatalogFactsReading {
 /// (`get_schema_constraints_record` in `sql/sql_show.cc` of MariaDB 10.11 and
 /// 11.8).
 struct MySQLAccountRights {
-    let version: String
+    private let version: MySQLVersion
     var global: Set<String> = []
     /// By the name in the grant, which is a pattern.
     var schemas: [String: Set<String>] = [:]
@@ -71,20 +71,15 @@ struct MySQLAccountRights {
     var hasPartialRevokes = false
     var isFreeOfDenies = true
 
-    init(version: String) { self.version = version }
-
-    private var isMariaDB: Bool { version.range(of: "mariadb", options: .caseInsensitive) != nil }
-    private var major: Int { Int(version.prefix { $0.isNumber }) ?? 0 }
+    init(version: String) { self.version = MySQLVersion(version) }
 
     /// DENY came with MariaDB 13.1: it is in `sql/sql_acl.cc` of that branch
     /// and not of 13.0.
-    var canBeDenied: Bool { isMariaDB && major >= 13 }
+    var canBeDenied: Bool { version.isMariaDB && version.major >= 13 }
 
     /// - Parameter names: nil for every schema of the server.
     func seeEverything(in names: [String]?) -> Bool {
-        // They have the version of a MySQL and rules of their own.
-        let isOther = ["tidb", "vitess"].contains { version.lowercased().contains($0) }
-        guard !isOther, isFreeOfDenies else { return false }
+        guard !version.isOther, isFreeOfDenies else { return false }
         if !hasPartialRevokes, areEnough(global) { return true }
         guard let names, !names.isEmpty else { return false }
         return names.allSatisfy { isCovered($0, by: areEnough) }
@@ -121,7 +116,7 @@ struct MySQLAccountRights {
 
     private func areEnough(_ privileges: Set<String>) -> Bool {
         guard privileges.contains("SELECT") else { return false }
-        return (!isMariaDB && major >= 8) || !privileges.isDisjoint(with: Self.others)
+        return (!version.isMariaDB && version.major >= 8) || !privileges.isDisjoint(with: Self.others)
     }
 
     private static func unescaped(_ pattern: String) -> String { pattern.replacingOccurrences(of: "\\", with: "") }

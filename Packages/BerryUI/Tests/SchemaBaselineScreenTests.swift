@@ -126,31 +126,16 @@ struct SchemaBaselineScreenTests {
 
     // MARK: In a window
 
-    /// A database file, and a second client that changes it.
-    private func makeFile() throws -> URL {
-        DriverRegistry.register(SQLiteDriver.self)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("baseline-\(UUID().uuidString).sqlite")
-        try Data().write(to: file)
-        return file
-    }
-
-    private func run(_ statement: String, on file: URL) async throws {
-        let manager = ConnectionManager()
-        let session = try await manager.open(ConnectionConfig.sqlite(path: file.path))
-        for try await _ in session.connection.execute(statement) {}
-        await manager.close(session.id)
-    }
-
     @Test("Cases 1, 5, 6, 7 and 15: an index added by another client counts at the next reading, until it is gone")
     func aRecordedConnectionIsCheckedByItself() async throws {
-        let file = try makeFile()
+        let file = try ComparedShops.makeFile()
         defer { try? FileManager.default.removeItem(at: file) }
-        try await run("CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL)", on: file)
+        try await ComparedShops.run("CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL)", on: file)
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         let profile = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: file.path)
         vm.save(profile: profile, secrets: ConnectionSecrets())
         await vm.connect(profile: profile)
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let screen = try #require(vm.schemaBaselineScreen)
         await screen.refresh()
         #expect(screen.canPin && screen.manual == nil && screen.baseline == nil && vm.pinnedSchema == nil)
@@ -161,7 +146,7 @@ struct SchemaBaselineScreenTests {
         #expect(vm.pinnedSchema?.check?.counted == 0 && !SchemaBaselineBadge.isShown(vm.pinnedSchema?.check))
         #expect(SchemaBaselineText.result(screen.baseline?.check) == "The schema matches the baseline.")
 
-        try await run("CREATE INDEX orders_total ON orders (total)", on: file)
+        try await ComparedShops.run("CREATE INDEX orders_total ON orders (total)", on: file)
         await vm.harvestGraphNow(reason: .ownDDL)
         try await wait { vm.pinnedSchema?.check?.counted == 1 }
         #expect(SchemaBaselineBadge.isShown(vm.pinnedSchema?.check))
@@ -173,7 +158,7 @@ struct SchemaBaselineScreenTests {
         #expect(!SchemaBaselineBadge.isShown(vm.pinnedSchema?.check) && vm.schemaDrifts.map(\.reason) == [.accepted])
         try await wait { screen.open.isEmpty }
 
-        try await run("DROP INDEX orders_total", on: file)
+        try await ComparedShops.run("DROP INDEX orders_total", on: file)
         await vm.harvestGraphNow(reason: .ownDDL)
         try await wait { vm.pinnedSchema?.accepted.isEmpty == true }
         #expect(vm.pinnedSchema?.check?.counted == 0 && vm.schemaDrifts.count == 1)
@@ -188,15 +173,15 @@ struct SchemaBaselineScreenTests {
 
     @Test("Case 14, two windows: the recorded schema is pinned after the pass of another window, not during it")
     func pinningWaitsForAPassOfAnotherWindow() async throws {
-        let file = try makeFile()
+        let file = try ComparedShops.makeFile()
         defer { try? FileManager.default.removeItem(at: file) }
-        try await run("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: file)
+        try await ComparedShops.run("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: file)
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         let profile = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: file.path)
         vm.save(profile: profile, secrets: ConnectionSecrets())
         await vm.connect(profile: profile)
         defer { vm.disconnect() }
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let screen = try #require(vm.schemaBaselineScreen)
         await screen.refresh()
         await vm.harvestCoordinator?.waitUntilIdle(profileID: profile.id)
@@ -235,21 +220,21 @@ struct SchemaBaselineScreenTests {
 
     @Test("Case 14: a production connection is read only when somebody asks, and its schema is not kept")
     func aProductionConnectionIsCheckedByHand() async throws {
-        let file = try makeFile()
+        let file = try ComparedShops.makeFile()
         defer { try? FileManager.default.removeItem(at: file) }
-        try await run("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: file)
+        try await ComparedShops.run("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: file)
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         let profile = ConnectionProfile(driverID: "sqlite", name: "Shop", envColor: "production", filePath: file.path)
         vm.save(profile: profile, secrets: ConnectionSecrets())
         await vm.connect(profile: profile)
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let screen = try #require(vm.schemaBaselineScreen)
         #expect(screen.manual == .production && screen.canPin)
         screen.pin(.now)
         try await wait { !screen.isBusy }
         #expect(screen.phase == .idle && screen.baseline?.check?.counted == 0)
 
-        try await run("CREATE TABLE notes (id INTEGER PRIMARY KEY)", on: file)
+        try await ComparedShops.run("CREATE TABLE notes (id INTEGER PRIMARY KEY)", on: file)
         #expect(vm.pinnedSchema?.check?.counted == 0)
         screen.checkNow()
         try await wait { !screen.isBusy }
@@ -261,7 +246,7 @@ struct SchemaBaselineScreenTests {
 
         // Opened again, there is no schema to list the differences from.
         vm.closeTab(id: "tool:schemaBaseline")
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let again = try #require(vm.schemaBaselineScreen)
         await again.refresh()
         #expect(again.baseline?.check?.counted == 1 && again.compare == nil)
@@ -273,9 +258,9 @@ struct SchemaBaselineScreenTests {
     @Test("Case 14: a connection that is not saved has no baseline, and the window says why")
     func withoutAConnectionThereIsNothingToPin() async throws {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let screen = try #require(vm.schemaBaselineScreen)
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         #expect(vm.schemaBaselineScreen === screen && vm.tabs.count == 1)
         await screen.refresh()
         #expect(!screen.canPin && screen.isLoaded)
@@ -559,14 +544,14 @@ struct SchemaBaselineScreenTests {
 
     @Test("Case 4: the source of a baseline is the plain name of the connection, also when two have the same")
     func theSourceNamesNoHost() async throws {
-        let files = [try makeFile(), try makeFile()]
+        let files = [try ComparedShops.makeFile(), try ComparedShops.makeFile()]
         defer { for file in files { try? FileManager.default.removeItem(at: file) } }
-        for file in files { try await run("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: file) }
+        for file in files { try await ComparedShops.run("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: file) }
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         let profiles = files.map { ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: $0.path) }
         for profile in profiles { vm.save(profile: profile, secrets: ConnectionSecrets()) }
         await vm.connect(profile: profiles[0])
-        vm.openTool(.schemaBaseline)
+        vm.openScreen("schemaBaseline")
         let screen = try #require(vm.schemaBaselineScreen)
         await screen.refresh()
         screen.pin(.connection(profiles[1].id))

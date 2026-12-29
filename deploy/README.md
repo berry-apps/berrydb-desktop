@@ -17,9 +17,9 @@ All secrets reside in `deploy/.env` (gitignored) — see `deploy/.env.example`. 
 ## 2. In-App Updater (Sparkle Framework)
 
 Sparkle is a dependency of every build except the App Store variant: the
-`.package(...)` entry and the `BerryApp` target's `Sparkle` product in
+`.package(...)` entry and the `BerryAppShell` target's `Sparkle` product in
 `Package.swift` are active unless `BERRYDB_APP_STORE=1`, so
-`#if canImport(Sparkle)` in `App/Sources/AppUpdater.swift` compiles the real
+`#if canImport(Sparkle)` in `App/Shell/AppUpdater.swift` compiles the real
 `SparkleUpdater` for `swift build`/`swift test`/`swift run`, not only a
 packaged release. `scripts/check-size.sh`'s
 runtime-dependency guard already allowlists `Sparkle.framework` as a
@@ -63,7 +63,7 @@ the repository root and run
 `verify_app dist/BerryDB.app "$APPLE_TEAM_ID"`.
 
 Whether `SparkleUpdater` is actually used at runtime is a separate check in
-`makeUpdater()` (`App/Sources/AppUpdater.swift`): it only returns
+`makeUpdater()` (`App/Shell/AppUpdater.swift`): it only returns
 `SparkleUpdater` for a real `.app` bundle whose `Info.plist` carries a
 non-empty `SUFeedURL` — `scripts/make_app.sh` only writes that key when
 `SU_PUBLIC_ED_KEY` is set (a real release build). Everything else, including
@@ -233,6 +233,24 @@ A failure of the live check comes after the DMG and the feed are live and after 
   4. Empty `SU_PREVIOUS_PUBLIC_ED_KEY` with the release after. Keeping it longer keeps the deltas from releases signed with the old key, which are otherwise skipped.
 
   If the old key is lost, step 2 cannot sign the feed. Copies that require a signed feed then take the update from the old address only after 20 days of failed checks, through the same Developer ID fallback.
+
+### Build variables
+
+The packaging scripts read these variables. Run the scripts from the root of the
+repository.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BERRYDB_PACKAGE_PATH` | `.` | Root package that is built and whose `Package.resolved` is checked |
+| `BERRYDB_BUILD_DIR` | `.build` in that package | SwiftPM scratch path |
+| `BERRYDB_APP_PRODUCT` | `BerryApp` | The app's executable product |
+| `BERRYDB_FORCE_RESOLVED` | unset | `1` resolves and builds with `--force-resolved-versions`, which needs Swift 6.2 or later |
+| `BERRYDB_BUILD_JOBS` | unset | How many jobs `scripts/build-products.sh` builds with at once; SwiftPM decides when unset |
+
+`scripts/build-products.sh <debug|release>` builds the app product and the two
+helpers, and `scripts/make_app.sh` packages them. `deploy/app-store.sh` ignores
+`BERRYDB_PACKAGE_PATH` and `BERRYDB_APP_PRODUCT` and sets its own build
+directory.
 
 ## 4. Pre-Release Security Checklist
 

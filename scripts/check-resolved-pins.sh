@@ -40,6 +40,13 @@
 # --force-resolved-versions, and delete this script, once every toolchain CI
 # builds with is Swift 6.2 or later.
 #
+# BERRYDB_PACKAGE_PATH is the root package, default this repository: the
+# Package.resolved committed there is the one compared, and
+# deploy/upstreams.json is read from this repository. BERRYDB_BUILD_DIR is the
+# scratch path when no --scratch-path is given. Relative paths start at the
+# root of this repository. BERRYDB_FORCE_RESOLVED=1 resolves with
+# --force-resolved-versions, as scripts/build-products.sh then builds.
+#
 # Usage:  scripts/check-resolved-pins.sh [--scratch-path DIR] [--allow-removed IDENTITY]...
 # Exit:   0 pins unchanged, 1 a pin changed or resolution failed, 2 usage error.
 set -euo pipefail
@@ -49,13 +56,13 @@ usage() {
     exit 2
 }
 
-RESOLVE_ARGS=()
+SCRATCH="${BERRYDB_BUILD_DIR:-}"
 ALLOW_REMOVED=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --scratch-path)
             [ "$#" -ge 2 ] && [ -n "$2" ] || usage
-            RESOLVE_ARGS+=(--scratch-path "$2")
+            SCRATCH="$2"
             shift 2
             ;;
         --allow-removed)
@@ -70,6 +77,29 @@ done
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+PACKAGE="${BERRYDB_PACKAGE_PATH:-.}"
+RESOLVED="Package.resolved"
+RESOLVE_ARGS=()
+if [ "$PACKAGE" != . ]; then
+    RESOLVED="$PACKAGE/Package.resolved"
+    RESOLVE_ARGS+=(--package-path "$PACKAGE")
+    # Absolute, so the directory does not depend on what SwiftPM resolves a
+    # relative one against.
+    case "$SCRATCH" in
+        ""|/*) ;;
+        *) SCRATCH="$ROOT/$SCRATCH" ;;
+    esac
+fi
+# check-package-artifacts.sh reads the scratch path SwiftPM resolves into.
+ARTIFACT_ARGS=()
+if [ -n "$SCRATCH" ]; then
+    RESOLVE_ARGS+=(--scratch-path "$SCRATCH")
+    ARTIFACT_ARGS=(--scratch-path "$SCRATCH")
+elif [ "$PACKAGE" != . ]; then
+    ARTIFACT_ARGS=(--scratch-path "$PACKAGE/.build")
+fi
+[ "${BERRYDB_FORCE_RESOLVED:-}" != 1 ] || RESOLVE_ARGS+=(--force-resolved-versions)
+
 # What Swift 6.1.2 changes in Package.resolved for this repository, observed
 # with `swift package resolve` in the swift:6.1.2 Linux image and matching
 # the packages a macos-15 CI build with that toolchain checked out. No
@@ -80,20 +110,20 @@ cd "$ROOT"
 # their dependents declare, because the committed file does not pin them.
 # old_swift_packages in deploy/upstreams.json lists them with the address each
 # may come from.
-# Removed: swift-configuration, which valkey-swift 1.4.0 depends on only
+# Removed: swift-configuration, which valkey-swift 1.5.0 depends on only
 # under `#if compiler(>=6.2)` in its Package.swift.
 OLD_SWIFT_REMOVED="swift-configuration"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-git cat-file -e HEAD:Package.resolved 2>/dev/null \
+git -C "$PACKAGE" cat-file -e HEAD:./Package.resolved 2>/dev/null \
     || { echo "check-resolved-pins: Package.resolved is not committed at HEAD" >&2; exit 1; }
-git show HEAD:Package.resolved > "$TMP/committed.json"
-[ -f Package.resolved ] || { echo "check-resolved-pins: Package.resolved is missing" >&2; exit 1; }
-cp Package.resolved "$TMP/before.json"
+git -C "$PACKAGE" show HEAD:./Package.resolved > "$TMP/committed.json"
+[ -f "$RESOLVED" ] || { echo "check-resolved-pins: Package.resolved is missing" >&2; exit 1; }
+cp "$RESOLVED" "$TMP/before.json"
 
-restore() { cp "$TMP/before.json" Package.resolved; }
+restore() { cp "$TMP/before.json" "$RESOLVED"; }
 
 TOOLCHAIN="$(swift --version 2>&1 | grep -oE 'Swift version [0-9]+\.[0-9]+(\.[0-9]+)?' | head -1 || true)"
 echo "check-resolved-pins: ${TOOLCHAIN:-unknown Swift version}, swift package resolve ${RESOLVE_ARGS[*]+${RESOLVE_ARGS[*]}}"
@@ -103,14 +133,14 @@ if ! swift package resolve ${RESOLVE_ARGS[@]+"${RESOLVE_ARGS[@]}"}; then
     restore
     exit 1
 fi
-[ -f Package.resolved ] || { echo "check-resolved-pins: swift package resolve removed Package.resolved" >&2; restore; exit 1; }
+[ -f "$RESOLVED" ] || { echo "check-resolved-pins: swift package resolve removed Package.resolved" >&2; restore; exit 1; }
 
-if ! cmp -s "$TMP/committed.json" Package.resolved; then
+if ! cmp -s "$TMP/committed.json" "$RESOLVED"; then
     echo "check-resolved-pins: Package.resolved after resolving differs from HEAD:"
-    diff -u "$TMP/committed.json" Package.resolved | sed '1,2d' || true
+    diff -u "$TMP/committed.json" "$RESOLVED" | sed '1,2d' || true
 fi
 
-if ! python3 -I - "$TMP/committed.json" Package.resolved "$TOOLCHAIN" deploy/upstreams.json "$OLD_SWIFT_REMOVED" "$ALLOW_REMOVED" <<'PY'
+if ! python3 -I - "$TMP/committed.json" "$RESOLVED" "$TOOLCHAIN" deploy/upstreams.json "$OLD_SWIFT_REMOVED" "$ALLOW_REMOVED" <<'PY'
 import json
 import re
 import sys
@@ -199,7 +229,7 @@ then
     exit 1
 fi
 
-if ! bash scripts/check-package-artifacts.sh ${RESOLVE_ARGS[@]+"${RESOLVE_ARGS[@]}"}; then
+if ! bash scripts/check-package-artifacts.sh ${ARTIFACT_ARGS[@]+"${ARTIFACT_ARGS[@]}"}; then
     restore
     exit 1
 fi

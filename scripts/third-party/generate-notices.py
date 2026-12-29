@@ -28,6 +28,9 @@ modes:
   --check-bundle DIR
                     Fail when that folder is not what --bundle writes.
 
+BERRYDB_PACKAGE_PATH is the root package, default this repository; a relative
+path starts at its root. Package.resolved and .build/checkouts are read there.
+
 Inputs, all under deploy/third-party unless named otherwise:
 
   manifest.json     Written by hand: what has to be known about a component
@@ -244,6 +247,11 @@ def read(relative):
         return (ROOT / relative).read_text(encoding="utf-8")
     except (OSError, ValueError) as error:
         raise NoticeError(f"{relative}: cannot read it ({error})")
+
+
+def of_root_package(relative):
+    """`relative` in the root package, which BERRYDB_PACKAGE_PATH names."""
+    return str(pathlib.Path(os.environ.get("BERRYDB_PACKAGE_PATH") or ".") / relative)
 
 
 def read_json(relative):
@@ -1515,7 +1523,7 @@ def main(argv):
     mode.add_argument("--bundle", metavar="DIR")
     mode.add_argument("--check-bundle", metavar="DIR")
     parser.add_argument("--checkouts", metavar="DIR", help="the packages' checkouts (--update: .build/checkouts)")
-    parser.add_argument("--resolved", metavar="FILE", default="Package.resolved", help="read the pins from another file")
+    parser.add_argument("--resolved", metavar="FILE", help="read the pins from another file")
     parser.add_argument("--allow-missing", metavar="IDENTITY", action="append", default=[], help="a package without a checkout")
     parser.add_argument("--variant", choices=VARIANTS)
     parser.add_argument("--embedded", default="", metavar="NAMES", help="which of freetds,openssl the bundle holds")
@@ -1557,13 +1565,16 @@ def main(argv):
             write_all({COMPONENTS: as_json(components), **Model(manifest, collected, components, texts).outputs()})
             return 0
 
-        resolved = read_json(os.path.abspath(args.resolved) if args.resolved != "Package.resolved" else args.resolved)
+        if args.resolved is None:
+            resolved = read_json(of_root_package("Package.resolved"))
+        else:
+            resolved = read_json(os.path.abspath(args.resolved) if args.resolved != "Package.resolved" else args.resolved)
         if args.update:
             texts = {**read_texts(PACKAGE_TEXTS), **read_texts(MERMAID_TEXTS)}
             problems = pin_problems(manifest, None, resolved, args.variant)
             if problems:
                 raise NoticeError(problems)
-            checkouts = ROOT / ".build/checkouts" if args.checkouts is None else pathlib.Path(args.checkouts)
+            checkouts = ROOT / of_root_package(".build/checkouts") if args.checkouts is None else pathlib.Path(args.checkouts)
             updated, problems = collect_packages(
                 manifest, collected, resolved, checkouts, texts, args.variant, args.allow_missing, online=True
             )

@@ -7,11 +7,17 @@
 set -eu
 
 CONFIG="${1:-release}"
-# SwiftPM scratch path the binaries were built into. The App Store build
-# needs its own: flipping BERRYDB_APP_STORE in an existing .build left
-# BerryApp linked against the Sparkle.framework from the earlier build.
-BUILD_ROOT="${BERRYDB_BUILD_DIR:-.build}"
-BIN="${BUILD_ROOT}/${CONFIG}/BerryApp"
+# SwiftPM scratch path the binaries were built into, by default .build in the
+# root package (scripts/build-products.sh). The App Store build needs its own:
+# flipping BERRYDB_APP_STORE in an existing .build left BerryApp linked against
+# the Sparkle.framework from the earlier build.
+case "${BERRYDB_PACKAGE_PATH:-.}" in
+    .|./) DEFAULT_BUILD_ROOT=.build ;;
+    *) DEFAULT_BUILD_ROOT="${BERRYDB_PACKAGE_PATH}/.build" ;;
+esac
+BUILD_ROOT="${BERRYDB_BUILD_DIR:-$DEFAULT_BUILD_ROOT}"
+APP_PRODUCT="${BERRYDB_APP_PRODUCT:-BerryApp}"
+BIN="${BUILD_ROOT}/${CONFIG}/${APP_PRODUCT}"
 # The stdio MCP server coding agents launch. The settings pane offers agent
 # setup only when it finds this executable at Contents/Helpers/berrydb-mcp, so
 # a bundle without it ships a pane that cannot connect any agent; it is
@@ -39,19 +45,19 @@ esac
 SU_FEED_URL="${SU_FEED_URL:-$(sh "$(dirname "$0")/release-values.sh" get SU_FEED_URL)}"
 SU_PUBLIC_ED_KEY="${SU_PUBLIC_ED_KEY:-}"
 
-[ -x "$BIN" ] || { echo "Not built yet: run 'swift build -c ${CONFIG}' first" >&2; exit 1; }
+[ -x "$BIN" ] || { echo "Not built yet: ${BIN} is missing; run scripts/build-products.sh ${CONFIG} first" >&2; exit 1; }
 # Checked before the old bundle is removed, so a missing helper fails without
 # deleting anything. Only absence is caught: a helper left in .build by an
 # earlier build is packaged without complaint, even when a later
 # `swift build --product BerryApp` rebuilt only the app. Release packaging is
-# not exposed to that: deploy/release.sh builds every product, and the
+# not exposed to that: deploy/release.sh builds all three, and the
 # release workflow builds on a machine that has built nothing before.
 [ -x "$HELPER_BIN" ] || {
-    echo "berrydb-mcp not built yet: run 'swift build -c ${CONFIG}' without --product, or add 'swift build -c ${CONFIG} --product berrydb-mcp'" >&2
+    echo "berrydb-mcp not built yet: ${HELPER_BIN} is missing; run scripts/build-products.sh ${CONFIG} first" >&2
     exit 1
 }
 [ -x "$SSH_SUPERVISOR_BIN" ] || {
-    echo "berrydb-ssh-supervisor not built yet: run 'swift build -c ${CONFIG}' without --product, or add 'swift build -c ${CONFIG} --product berrydb-ssh-supervisor'" >&2
+    echo "berrydb-ssh-supervisor not built yet: ${SSH_SUPERVISOR_BIN} is missing; run scripts/build-products.sh ${CONFIG} first" >&2
     exit 1
 }
 
@@ -249,7 +255,7 @@ cp deploy/container-migration.plist "$APP/Contents/Resources/container-migration
 # generated Bundle.module looks in the .app folder itself
 # (Bundle.main.bundleURL), not in Contents/Resources, so the app's own
 # packages look their bundles up under Bundle.main.resourceURL instead
-# (Localization.swift in BerryUI).
+# (ResourceBundle.swift in BerryDriverKit).
 for bundle in "$BIN_DIR"/*.bundle "${BUILD_ROOT}/${CONFIG}"/*.bundle; do
     [ -d "$bundle" ] && cp -R "$bundle" "$APP/Contents/Resources/" 2>/dev/null || true
 done
@@ -278,7 +284,7 @@ done
 # keeps swift-crypto_Crypto and swift-crypto__CryptoExtras distinct;
 # check-app-store-bundle.sh fails on any identifier two bundles share. The
 # app finds these bundles by path (Bundle(url:) under Bundle.main.resourceURL,
-# see Localization.swift in BerryUI), never by identifier, so lookup is
+# see ResourceBundle.swift in BerryDriverKit), never by identifier, so lookup is
 # unaffected. This runs before any signing, so the app's signature seals the
 # edited files. It can go once the App Store workflow builds with Swift
 # Build, which writes the identifier itself; check-app-store-bundle.sh then

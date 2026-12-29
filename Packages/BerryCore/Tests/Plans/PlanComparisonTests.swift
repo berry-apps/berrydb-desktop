@@ -23,6 +23,11 @@ struct PlanComparisonTests {
         }
     }
 
+    @Test func aPlanOfMariaDBIsKeptAsOneInAnyCase() {
+        for version in ["11.8.10-MariaDB-ubu2404", "11.8.10-mariadb"] { #expect(KeptPlan.Engine(.mysql, version: version) == .mariadb) }
+        #expect(KeptPlan.Engine(.mysql, version: "8.4.13") == .mysql && KeptPlan.Engine(.mysql, version: nil) == .mysql)
+    }
+
     /// The other steps are not marked, and none is lost.
     @Test(arguments: PostgresPlanFixture.servers)
     func aNewIndexMarksTheStepThatReadsTheTable(server: String) throws {

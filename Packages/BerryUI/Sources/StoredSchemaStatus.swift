@@ -4,7 +4,7 @@ import SwiftUI
 /// How current the stored schema of the open connection is and, where there
 /// is none, why. Graph Explorer, Time Machine and Insights all read that
 /// copy, so they say this in the same words.
-struct StoredSchemaStatus: Equatable, Sendable {
+public struct StoredSchemaStatus: Equatable, Sendable {
     /// What decides whether the schema of a connection is read at all.
     enum Connection: Equatable, Sendable {
         /// `hasSchemas` tells whether there are schemas to choose from.
@@ -17,7 +17,8 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case notOpen
     }
 
-    enum Situation: Equatable, Sendable {
+    /// What the copy is good for, or why there is none.
+    public enum Situation: Equatable, Sendable {
         case neverRead, reading, current
         /// The last read did not complete; nil when the cause is not known.
         case stopped(HarvestErrorCode?)
@@ -29,14 +30,14 @@ struct StoredSchemaStatus: Equatable, Sendable {
         case read, chooseSchemas, deleteCopy
     }
 
-    let situation: Situation
+    public let situation: Situation
     /// The last time a whole read confirmed the copy.
     let checkedAt: Date?
     /// Tables and views in the copy, also from a read that stopped half way.
     let objectCount: Int
     /// Moves with every change of the copy, so a view knows when to load it
     /// again.
-    let revision: Int?
+    public let revision: Int?
     /// When constraints, key rules and view queries were read for the first
     /// time.
     let rulesFrom: Date?
@@ -78,7 +79,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
     // MARK: - Words
 
     /// One line above what a screen shows from the copy.
-    var line: String {
+    public var line: String {
         let age = checkedAt.map { L("Last read on \($0.formatted(date: .abbreviated, time: .shortened)).") }
         let said: String = switch situation {
         case .current: checkedAt.map { L("Last checked on \($0.formatted(date: .abbreviated, time: .shortened))") } ?? ""
@@ -93,7 +94,7 @@ struct StoredSchemaStatus: Equatable, Sendable {
     }
 
     /// The heading of a screen that has nothing to show.
-    var title: String {
+    public var title: String {
         switch situation {
         case .neverRead: L("The schema has not been read yet")
         case .reading: L("Reading the schema…")
@@ -108,7 +109,8 @@ struct StoredSchemaStatus: Equatable, Sendable {
         }
     }
 
-    var explanation: String {
+    /// What the title leaves open: the cause, or what a person can do.
+    public var explanation: String {
         switch situation {
         case .neverRead: L("This screen works from a copy of the schema that BerryDB keeps on this Mac.")
         case .reading: L("A large database can take a while.")
@@ -127,7 +129,8 @@ struct StoredSchemaStatus: Equatable, Sendable {
     /// The explanation with the age of the copy, if there was a whole read.
     var detail: String { checkedAt == nil || situation == .current || situation == .reading ? explanation : line }
 
-    var symbol: String {
+    /// The name of the system image beside the title or the line.
+    public var symbol: String {
         switch situation {
         case .current: "checkmark.circle"
         case .reading: "arrow.clockwise"
@@ -140,25 +143,33 @@ struct StoredSchemaStatus: Equatable, Sendable {
     }
 }
 
-/// The state of the stored schema with what a screen can do about it.
-struct StoredSchemaPanel {
+/// The state of the stored schema with what a screen can do about it
+/// (`WorkspaceViewModel.schemaPanel`).
+public struct StoredSchemaPanel {
     var status: StoredSchemaStatus
     var perform: (StoredSchemaStatus.Action) -> Void = { _ in }
 }
 
 /// The frame of a screen that works from the stored schema: the state in a
 /// line above `content`, or the explanation in its place when it is empty.
-struct StoredSchemaFrame<Content: View>: View {
+public struct StoredSchemaFrame<Content: View>: View {
     let panel: StoredSchemaPanel
-    /// Whether the screen has loaded and has nothing to show.
     let isEmpty: Bool
-    @ViewBuilder let content: Content
+    let content: Content
 
     @State private var isConfirmingDelete = false
 
     private var status: StoredSchemaStatus { panel.status }
 
-    var body: some View {
+    /// - Parameter isEmpty: Whether the screen has loaded and has nothing to
+    ///   show.
+    public init(panel: StoredSchemaPanel, isEmpty: Bool, @ViewBuilder content: () -> Content) {
+        self.panel = panel
+        self.isEmpty = isEmpty
+        self.content = content()
+    }
+
+    public var body: some View {
         Group {
             // With tables in the copy, only the screen itself can say why it
             // has nothing to show.
@@ -176,7 +187,7 @@ struct StoredSchemaFrame<Content: View>: View {
             Button(L("Delete"), role: .destructive) { panel.perform(.deleteCopy) }
             Button(L("Cancel"), role: .cancel) {}
         } message: {
-            Text(L("The recorded schema changes are deleted with it. A pinned schema baseline stays, with the definitions of the differences accepted in it, until it is removed in its own tab. Nothing changes in the database."))
+            Text(L("The recorded schema changes are deleted with it. A pinned schema baseline stays, with the definitions of the differences accepted in it, until it is removed in its own tab. Named points stay too. Nothing changes in the database."))
         }
     }
 

@@ -368,4 +368,67 @@ struct MySQLDialectTests {
         let backslash = try #require(dialect.listGrantsSQL(for: #"a\b"#, host: nil))
         #expect(backslash.contains("WHERE GRANTEE = _utf8mb4 X'27615c622740272527'"))
     }
+
+    /// MySQL 8.0 and later can answer with the number of the day before, and
+    /// ANALYZE TABLE helps where there is something to refresh.
+    @Test(arguments: [
+        ("InnoDB", "8.4.3", true, "ANALYZE TABLE"),
+        ("InnoDB", "5.7.44-log", false, "ANALYZE TABLE"),
+        ("InnoDB", "11.8.10-MariaDB", false, "ANALYZE TABLE"),
+        ("MyISAM", "8.4.3", true, "ANALYZE TABLE"),
+        ("MyISAM", "11.8.10-MariaDB", false, nil),
+        ("MEMORY", "8.4.3", true, nil),
+        ("InnoDB", "8.0.11-TiDB-v8.5.0", false, "ANALYZE TABLE"),
+        ("InnoDB", "8.0.30-Vitess", false, "ANALYZE TABLE"),
+    ] as [(String, String, Bool, String?)])
+    func aRowCountSaysHowItIsKnown(engine: String, version: String, isKept: Bool, command: String?) {
+        let evidence = MySQLIntrospector.rowEvidence(engine: engine, version: MySQLVersion(version))
+        let source: Evidence.Source = engine == "MyISAM" ? .tableCount : .statistics(.notGiven)
+        #expect(evidence == Evidence(count: .estimate, source: source, isKeptForADay: isKept, refreshCommand: command))
+    }
+
+    private func stats(
+        _ rows: Int64?, _ size: Int64?, _ engine: String?, _ comment: String?, version: String, type: String = "BASE TABLE", largest: Int64? = 0
+    ) -> TableStats {
+        func number(_ value: Int64?) -> BerryValue { value.map(BerryValue.int) ?? .null }
+        func text(_ value: String?) -> BerryValue { value.map(BerryValue.text) ?? .null }
+        return MySQLIntrospector.tableStats(
+            from: [number(rows), number(size), text(engine), text(comment), .text("NO"), .text(version), .text(type), number(largest)]
+        )
+    }
+
+    /// The error of the server is no comment of the table, and 0 no number of
+    /// its rows. The rows are those of the servers named here, and the third
+    /// is a table that MariaDB opened and then could not read.
+    @Test func aTableThatCannotBeOpenedHasNoNumbers() {
+        let missing = "Can't find file: './d/gone.MYI' (errno: 2 \"No such file or directory\")"
+        let unopened = [
+            (stats(0, 0, "MyISAM", "Incorrect file format 't'", version: "8.4.13"), "Incorrect file format 't'"),
+            (stats(nil, nil, nil, missing, version: "13.1.2-MariaDB", largest: nil), missing),
+            (stats(nil, 0, "MyISAM", "Table 't' is marked as crashed", version: "11.8.10-MariaDB"), "Table 't' is marked as crashed"),
+        ]
+        for (found, words) in unopened {
+            #expect(found.estimatedRowCount == nil && found.sizeBytes == nil && found.comment == nil)
+            #expect(found.rowEvidence == Evidence(count: .notCounted, reason: .failed(words)))
+        }
+        let silent = stats(0, 0, "MyISAM", nil, version: "8.4.13")
+        #expect(silent.estimatedRowCount == nil && silent.rowEvidence.reason == .notGiven)
+    }
+
+    /// Partitions of MyISAM have no largest size on MariaDB.
+    @Test func aTableThatOpensKeepsItsCommentAndItsNumbers() {
+        let opened = [
+            stats(0, 1_024, "MyISAM", "stock", version: "8.4.13", largest: 1_970_324_836_974_591),
+            stats(0, 0, "MEMORY", "stock", version: "8.4.13"),
+            stats(0, 2_048, "MyISAM", "stock", version: "11.8.10-MariaDB"),
+        ]
+        for found in opened {
+            #expect(found.estimatedRowCount == 0 && found.sizeBytes != nil && found.comment == "stock")
+            #expect(found.rowEvidence.count == .estimate && found.rowEvidence.reason == nil)
+        }
+        for version in ["8.4.13", "11.8.10-MariaDB"] {
+            let view = stats(nil, nil, nil, "VIEW", version: version, type: "VIEW", largest: nil)
+            #expect(view.comment == "VIEW" && view.rowEvidence.reason == nil)
+        }
+    }
 }

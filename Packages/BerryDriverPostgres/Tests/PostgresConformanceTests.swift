@@ -161,9 +161,8 @@ struct PostgresConformanceTests {
         )
     }
 
-    // n_live_tup only updates after ANALYZE (autovacuum hasn't run yet on a
-    // freshly-inserted table) — ANALYZE explicitly so the estimate is
- // deterministic instead of racing autovacuum.
+    // A freshly filled table has no estimate until ANALYZE or autovacuum has
+    // read it, so ANALYZE runs here.
     @Test func tableStatsReflectsRowsSizeAndComment() async throws {
         let conn = try await harness.makeConnection()
         defer { Task { await conn.close() } }
@@ -200,10 +199,112 @@ struct PostgresConformanceTests {
         #expect(view.estimatedRowCount == nil)
     }
 
-    /// A session reports the rows it inserted at most once a second
-    /// (https://www.postgresql.org/docs/current/monitoring-stats.html). A
-    /// report after the ANALYZE would be added to what that has counted.
-    private static let flushCounters = "SELECT pg_stat_force_next_flush()"
+    /// Loses the counters of a table with `count` rows, as a reset, a crash or
+    /// a start from a base backup does. A session reports what it inserted
+    /// with a delay (https://www.postgresql.org/docs/current/monitoring-stats.html),
+    /// and a report after the reset would bring the rows back.
+    private func loseCounters(of table: String, holding count: Int64, on conn: any DriverConnection) async throws {
+        let counter = "SELECT pg_stat_get_live_tuples('\(table)'::regclass)"
+        try await harness.exec(conn, ["SELECT pg_stat_force_next_flush()"])
+        #expect(try await rows(counter, on: conn) == [[.int(count)]])
+        try await harness.exec(conn, ["SELECT pg_stat_reset_single_table_counters('\(table)'::regclass)"])
+        #expect(try await rows(counter, on: conn) == [[.int(0)]])
+    }
+
+    /// Without autovacuum, which could analyze the table meanwhile.
+    @Test func theRowsOfATableWithoutStatisticsAreNotKnown() async throws {
+        let conn = try await harness.makeConnection()
+        let name = "berry_conf_fresh_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let ref = TableRef(database: "public", name: name)
+        do {
+            try await harness.exec(conn, ["CREATE TABLE \(name) (id bigint) WITH (autovacuum_enabled = false)"])
+            let fresh = try await conn.introspector.tableStats(ref)
+            #expect(fresh.estimatedRowCount == 0)
+            #expect(fresh.rowEvidence == Evidence(count: .exact, source: .emptyStorage))
+
+            // Filled and never analyzed.
+            try await harness.exec(conn, ["INSERT INTO \(name) VALUES (1), (2), (3)"])
+            #expect(try await conn.introspector.tableStats(ref).estimatedRowCount == nil)
+
+            try await loseCounters(of: name, holding: 3, on: conn)
+            let filled = try await conn.introspector.tableStats(ref)
+            #expect(filled.estimatedRowCount == nil)
+            #expect(try #require(filled.sizeBytes) > 0)
+
+            try await harness.exec(conn, ["ANALYZE \(name)"])
+            #expect(try await conn.introspector.tableStats(ref).estimatedRowCount == 3)
+
+            // Emptied, with the pages of the old rows still in its file.
+            try await harness.exec(conn, ["DELETE FROM \(name)", "ANALYZE \(name)"])
+            let emptied = try await conn.introspector.tableStats(ref)
+            #expect(emptied.estimatedRowCount == 0)
+            #expect(emptied.rowEvidence.count == .estimate)
+            #expect(try #require(emptied.sizeBytes) > 0)
+        } catch {
+            _ = try? await harness.exec(conn, ["DROP TABLE IF EXISTS \(name)"])
+            await conn.close()
+            throw error
+        }
+        try await harness.exec(conn, ["DROP TABLE \(name)"])
+        await conn.close()
+    }
+
+    /// One partition without statistics leaves the sum unknown, and an empty
+    /// one adds nothing.
+    @Test func oneUnknownPartitionMakesTheRowsOfTheTableUnknown() async throws {
+        let conn = try await harness.makeConnection()
+        let name = "berry_conf_partial_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let ref = TableRef(database: "public", name: name)
+        do {
+            try await harness.exec(conn, ["CREATE TABLE \(name) (id bigint) PARTITION BY RANGE (id)"])
+            for (part, range) in [("a", "FROM (0) TO (100)"), ("b", "FROM (100) TO (200)"), ("c", "FROM (200) TO (300)")] {
+                try await harness.exec(conn, [
+                    "CREATE TABLE \(name)_\(part) PARTITION OF \(name) FOR VALUES \(range) WITH (autovacuum_enabled = false)",
+                ])
+            }
+            let empty = try await conn.introspector.tableStats(ref)
+            #expect(empty.estimatedRowCount == 0)
+            #expect(empty.rowEvidence.count == .exact)
+
+            try await harness.exec(conn, ["INSERT INTO \(name) VALUES (1), (2), (101)", "ANALYZE \(name)_a"])
+            try await loseCounters(of: "\(name)_b", holding: 1, on: conn)
+            #expect(try await conn.introspector.tableStats(ref).estimatedRowCount == nil)
+
+            try await harness.exec(conn, ["ANALYZE \(name)_b"])
+            #expect(try await conn.introspector.tableStats(ref).estimatedRowCount == 3)
+        } catch {
+            _ = try? await harness.exec(conn, ["DROP TABLE IF EXISTS \(name)"])
+            await conn.close()
+            throw error
+        }
+        try await harness.exec(conn, ["DROP TABLE \(name)"])
+        await conn.close()
+    }
+
+    /// A foreign table has no file here, and its size of 0 does not mean that
+    /// it is empty. A wrapper without a handler is enough to create one.
+    @Test func aForeignPartitionIsNotTakenForAnEmptyOne() async throws {
+        let conn = try await harness.makeConnection()
+        let name = "berry_conf_foreign_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let clean = ["DROP TABLE IF EXISTS \(name)", "DROP FOREIGN DATA WRAPPER IF EXISTS \(name) CASCADE"]
+        do {
+            try await harness.exec(conn, [
+                "CREATE FOREIGN DATA WRAPPER \(name)",
+                "CREATE SERVER \(name) FOREIGN DATA WRAPPER \(name)",
+                "CREATE TABLE \(name) (id bigint) PARTITION BY RANGE (id)",
+                "CREATE FOREIGN TABLE \(name)_a PARTITION OF \(name) FOR VALUES FROM (0) TO (100) SERVER \(name)",
+            ])
+            let stats = try await conn.introspector.tableStats(TableRef(database: "public", name: name))
+            #expect(stats.partitionCount == 1)
+            #expect(stats.estimatedRowCount == nil)
+        } catch {
+            _ = try? await harness.exec(conn, clean)
+            await conn.close()
+            throw error
+        }
+        try await harness.exec(conn, clean)
+        await conn.close()
+    }
 
     /// The parent holds no rows. Its numbers are those of the partitions, and
     /// of the partitions of these.
@@ -216,13 +317,13 @@ struct PostgresConformanceTests {
             let empty = try await conn.introspector.tableStats(ref)
             #expect(empty.partitionCount == 0)
             #expect(empty.estimatedRowCount == 0)
+            #expect(empty.rowEvidence == Evidence(count: .exact, source: .emptyStorage))
 
             try await harness.exec(conn, [
                 "CREATE TABLE \(name)_a PARTITION OF \(name) FOR VALUES FROM (0) TO (100)",
                 "CREATE TABLE \(name)_b PARTITION OF \(name) FOR VALUES FROM (100) TO (200) PARTITION BY RANGE (id)",
                 "CREATE TABLE \(name)_b1 PARTITION OF \(name)_b FOR VALUES FROM (100) TO (150)",
                 "INSERT INTO \(name) SELECT i, 'row ' || i FROM generate_series(1, 120) i",
-                Self.flushCounters,
                 "ANALYZE \(name)_a",
                 "ANALYZE \(name)_b1",
             ])
@@ -257,7 +358,6 @@ struct PostgresConformanceTests {
                 "CREATE TABLE \(name)_child () INHERITS (\(name))",
                 "INSERT INTO \(name) VALUES (1)",
                 "INSERT INTO \(name)_child VALUES (2), (3)",
-                Self.flushCounters,
                 "ANALYZE \(name)",
                 "ANALYZE \(name)_child",
             ])
@@ -515,5 +615,41 @@ struct PostgresConformanceTests {
             throw error
         }
         await cleanup()
+    }
+
+    /// The time is that of the last ANALYZE or VACUUM. Of a partitioned table
+    /// it is known only when that of every partition with rows is.
+    @Test func theEstimateSaysWhenItWasRefreshed() async throws {
+        let conn = try await harness.makeConnection()
+        let name = "berry_conf_refreshed_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let ref = TableRef(database: "public", name: name)
+        do {
+            try await harness.exec(conn, ["CREATE TABLE \(name) (id bigint) PARTITION BY RANGE (id)"])
+            for (part, range) in [("a", "FROM (0) TO (100)"), ("b", "FROM (100) TO (200)"), ("c", "FROM (200) TO (300)")] {
+                try await harness.exec(conn, [
+                    "CREATE TABLE \(name)_\(part) PARTITION OF \(name) FOR VALUES \(range) WITH (autovacuum_enabled = false)",
+                ])
+            }
+            try await harness.exec(conn, ["INSERT INTO \(name) VALUES (1), (101)", "ANALYZE \(name)_a"])
+            let partly = try await conn.introspector.tableStats(ref).rowEvidence
+            #expect(partly.source == .statistics(.notGiven))
+
+            // Nothing is in the third one.
+            try await harness.exec(conn, ["VACUUM \(name)_b"])
+            let whole = try await conn.introspector.tableStats(ref).rowEvidence
+            #expect(whole.count == .estimate)
+            #expect(whole.refreshCommand == "ANALYZE")
+            guard case .statistics(.refreshed(let refreshed))? = whole.source else {
+                throw DriverError.queryFailed(message: "no time in \(whole)", code: nil)
+            }
+            // The clocks of the two machines need not agree to the second.
+            #expect(abs(refreshed.timeIntervalSinceNow) < 3_600)
+        } catch {
+            _ = try? await harness.exec(conn, ["DROP TABLE IF EXISTS \(name)"])
+            await conn.close()
+            throw error
+        }
+        try await harness.exec(conn, ["DROP TABLE \(name)"])
+        await conn.close()
     }
 }

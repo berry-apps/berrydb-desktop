@@ -136,6 +136,32 @@ struct SQLDialectLiteralTests {
         #expect(SQLQuoting.quoted("O'Brien", open: "'", close: "'") == "'O''Brien'")
     }
 
+    /// SQL Server leaves out a backslash in front of a line break, and the
+    /// break unless it is a carriage return alone. Compared as UTF-8 bytes,
+    /// since a carriage return and a line feed are one `Character`.
+    @Test(arguments: [
+        ("a\\\nb", "'a\\\\\n\nb'"),
+        ("a\\\r\nb", "'a\\\\\n\r\nb'"),
+        ("a\\\\\\\nb", "'a\\\\\\\\\n\nb'"),
+        ("a\\\nb\\\r\nc", "'a\\\\\n\nb\\\\\n\r\nc'"),
+        ("\\\n\\\n", "'\\\\\n\n\\\\\n\n'"),
+        ("a\\\n'b", "'a\\\\\n\n''b'"),
+        ("\\'\\\nb", "'\\''\\\\\n\nb'"),
+        ("a\\\rb", "'a\\\\\n\rb'"),
+        ("a\\\r", "'a\\\\\n\r'"),
+        ("a\\\r\r\nb", "'a\\\\\n\r\r\nb'"),
+        ("a\\\r\\\nb", "'a\\\\\n\r\\\\\n\nb'"),
+    ])
+    func backslashBeforeALineBreakForSQLServer(text: String, written: String) {
+        #expect(Array(SQLQuoting.transactSQL(text).utf8) == Array(written.utf8))
+        #expect(Array(SQLQuoting.unicode(text).utf8) == Array("N\(written)".utf8))
+    }
+
+    @Test(arguments: ["", "it's", "C:\\temp\\", "a\\ \nb", "a\r\\b", "a\n\\b", "a\r\nb"])
+    func otherTextForSQLServerIsOnlyQuoted(text: String) {
+        #expect(Array(SQLQuoting.transactSQL(text).utf8) == Array(SQLQuoting.quoted(text, open: "'", close: "'").utf8))
+    }
+
     @Test func bytesAreWrittenInHexadecimal() {
         let bytes = Data([0x00, 0x0F, 0xA0, 0xFF])
         #expect(dialect.blobLiteral(bytes) == "X'000fa0ff'")

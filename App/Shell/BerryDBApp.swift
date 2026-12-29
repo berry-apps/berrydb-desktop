@@ -5,8 +5,9 @@ import BerryLicense
 import BerryUI
 import SwiftUI
 
-@main
-struct BerryDBApp: App {
+/// The app: its scenes and what each launch sets up. The executable only
+/// starts it.
+public struct BerryDBApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @ObservedObject private var agentLaunch = AgentLaunch.shared
 
@@ -20,7 +21,7 @@ struct BerryDBApp: App {
         #endif
     }
 
-    init() {
+    public init() {
         DataDirectoryLaunch.migrate()
         BerryDBAppComposition.registerDrivers()
         BerryDBAppComposition.installWritePrompter()
@@ -29,7 +30,7 @@ struct BerryDBApp: App {
         BerryDBAppComposition.installOwnerCheck()
     }
 
-    var body: some Scene {
+    public var body: some Scene {
         WindowGroup(id: WorkspaceView.windowID, for: DatabaseWorkspaceTarget.self) { $target in
             WorkspaceView(databaseTarget: $target, checkForUpdates: appStoreAwareCheckForUpdates)
                 .frame(minWidth: WorkspaceView.minimumSize.width, minHeight: WorkspaceView.minimumSize.height)

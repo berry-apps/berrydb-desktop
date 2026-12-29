@@ -19,7 +19,7 @@ public struct KeptPlan: Codable, Sendable, Equatable {
         public init?(_ driver: DriverID, version: String?) {
             switch driver {
             case .postgres: self = .postgres
-            case .mysql: self = version?.contains("MariaDB") == true ? .mariadb : .mysql
+            case .mysql: self = version?.lowercased().contains("mariadb") == true ? .mariadb : .mysql
             case .sqlserver: self = .sqlserver
             case .sqlite: self = .sqlite
             case .libsql: self = .libsql

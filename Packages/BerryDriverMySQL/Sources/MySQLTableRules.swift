@@ -200,14 +200,7 @@ extension MySQLIntrospector: TableRulesReading {
             return tables.filter { !rights.listsChecks(in: $0.database ?? "") }
         }
         let version = try await connection.queryAll("SELECT VERSION()").first?.text(0)
-        return Self.hasChecksWithoutAView(version: version ?? "") ? tables : []
-    }
-
-    /// For a server without CHECK_CONSTRAINTS. MariaDB has checks from 10.2 on
-    /// (https://mariadb.com/kb/en/constraint/), and the first releases of 10.2
-    /// and 10.3 had no view of them.
-    static func hasChecksWithoutAView(version: String) -> Bool {
-        version.contains("MariaDB") && version.compare("10.2", options: .numeric) != .orderedAscending
+        return MySQLVersion(version).hasChecksWithoutAView ? tables : []
     }
 
     private static func table(_ row: [BerryValue]) -> String? {

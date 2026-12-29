@@ -716,6 +716,7 @@ struct LibSQLDriverTests {
 
         let stats = try await inspector.tableStats(TableRef(name: "orders"))
         #expect(stats.estimatedRowCount == 17)
+        #expect(stats.rowEvidence == Evidence(count: .exact, source: .query, rowsRead: 17))
         #expect(stats.engine == "libSQL")
 
         let ddl = try await inspector.ddl(of: SchemaObject(kind: .table, name: "orders"))
@@ -782,6 +783,31 @@ struct LibSQLDriverTests {
         let stats = try await connection.introspector.tableStats(TableRef(name: "orders"))
 
         #expect(stats.estimatedRowCount == nil)
+    }
+
+    @Test("a count that the server refuses fails with its words")
+    func refusedRowCount() async throws {
+        let host = "row-count-refused-\(UUID().uuidString).test"
+        defer { LibSQLStubURLProtocol.unregister(host: host) }
+        LibSQLStubURLProtocol.register(host: host) { request, data in
+            guard let url = request.url else { throw URLError(.badURL) }
+            let (_, reqs) = try parsePipelineRequest(data)
+            let results: [[String: Any]] = reqs.map { req in
+                let sql = (req["stmt"] as? [String: Any])?["sql"] as? String
+                if req["type"] as? String == "close" { return okCloseResult() }
+                guard sql?.contains("COUNT(*)") == true else { return okExecuteResult(cols: [["name": "1"]], rows: []) }
+                return ["type": "error", "error": ["message": "database is blocked", "code": "BLOCKED"]]
+            }
+            return (makeHTTPResponse(url: url), try jsonData(["results": results]))
+        }
+        let connection = try await LibSQLDriver.connect(
+            .libsql(host: "https://\(host)"),
+            sessionConfiguration: LibSQLStubURLProtocol.sessionConfiguration()
+        )
+        defer { Task { await connection.close() } }
+
+        let error = await #expect(throws: DriverError.self) { try await connection.introspector.tableStats(TableRef(name: "orders")) }
+        #expect(error?.errorDescription?.contains("database is blocked") == true)
     }
 
     @Test("introspector resolves implicit foreign keys (NULL to) in batched round trips")

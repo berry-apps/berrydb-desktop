@@ -19,7 +19,7 @@ test-docker:
 # when a license or a source file has to be read by a person first; the header
 # of the script explains that, and how to update Mermaid's notices.
 notices:
-	swift package resolve
+	swift package resolve --package-path "$${BERRYDB_PACKAGE_PATH:-.}"
 	python3 -I scripts/third-party/generate-notices.py --update
 
 # Performance benchmarks against the Docker matrix.
