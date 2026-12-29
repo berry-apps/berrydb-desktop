@@ -433,17 +433,19 @@ struct SQLServerStatisticsTests {
         ])
     }
 
-    /// The driver ends no statement by itself.
-    @Test func aStatementHasALimitOfTime() async {
+    /// The driver ends no statement by itself. Only the one that is held has a
+    /// short limit, since the others can wait long for their turn on a busy
+    /// machine.
+    @Test(.timeLimit(.minutes(10))) func aStatementHasALimitOfTime() async {
+        let isHeld: @Sendable (String) -> Bool = { $0.contains("sys.identity_columns") }
         let recorded = RecordedConnection(
             matching: .contains, replies: [facts(), tables(), keys(), sizes(), indexes, start, uses],
-            hold: { sql in if sql.contains("sys.identity_columns") { try? await Task.sleep(for: .seconds(60)) } }
+            hold: { sql in if isHeld(sql) { try? await Task.sleep(for: .seconds(3_600)) } }
         )
-        let began = ContinuousClock.now
         let reading = await SQLServerStatistics.harvest(
-            profileID: profile, connection: SizingConnection(recorded), scope: .allUserSchemas, now: now, within: .seconds(2)
+            profileID: profile, connection: SizingConnection(recorded), scope: .allUserSchemas, now: now,
+            within: { isHeld($0) ? .milliseconds(10) : .seconds(3_600) }
         )
-        #expect(ContinuousClock.now - began < .seconds(30))
         #expect(reading.gaps == [FindingGap(check: .keyNearLimit, reason: .tookTooLong)] && reading.rows.count == 3)
     }
 

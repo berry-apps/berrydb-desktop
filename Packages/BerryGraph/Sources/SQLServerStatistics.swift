@@ -32,11 +32,12 @@ enum SQLServerStatistics {
     typealias Answer = StatsHarvester.Answer
     private static let checks: [Finding.Check] = [.keyNearLimit, .indexIdle]
 
-    /// - Parameter limit: how long a statement may take. The driver has no
-    ///   limit of its own, and ends a statement when its task is cancelled.
+    /// - Parameter limit: how long the statement it is given may take. The
+    ///   driver has no limit of its own, and ends a statement when its task is
+    ///   cancelled.
     static func harvest(
         profileID: UUID, connection: any DriverConnection, scope: SchemaScope, now: Date,
-        within limit: Duration = MetadataConnections.statementTimeout
+        within limit: @escaping @Sendable (_ sql: String) -> Duration = { _ in MetadataConnections.statementTimeout }
     ) async -> StatsReading {
         var asking = Asking(connection: connection, limit: limit)
         let facts = await asking.answer(to: factsSQL)
@@ -68,7 +69,7 @@ enum SQLServerStatistics {
     /// session was changing.
     private struct Asking {
         let connection: any DriverConnection
-        let limit: Duration
+        let limit: @Sendable (_ sql: String) -> Duration
         var changing: Set<Int64> = []
         /// Sorted, so that a statement has one text.
         var inChange: [Int64] { changing.sorted() }
@@ -89,7 +90,7 @@ enum SQLServerStatistics {
 
         private func ask(_ sql: String, right: String?) async -> Answer {
             let connection = connection
-            let answer = try? await boundedResult(within: limit) {
+            let answer = try? await boundedResult(within: limit(sql)) {
                 await StatsHarvester.answerInOwnScope(to: sql, connection, right: right)
             }
             return answer ?? Answer(refusal: .tookTooLong)
