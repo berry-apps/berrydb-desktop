@@ -276,12 +276,13 @@ struct TypedTextField: View {
                 .disabled(isDisabled)
                 // A new line of a list appears before it is in the window, and
                 // asking for the keyboard until then does nothing.
-                .background(WindowEntryObserver {
+                .background(WindowEntryObserver { window in
                     let last = keyboard?.wrappedValue
                     guard last != .elsewhere else { return }
                     // An editor of AppKit can take it without `isFocused`
-                    // hearing of it.
-                    if last == .here, NSApp.keyWindow?.isTyping(inList: false) == true { return }
+                    // hearing of it, or before. The window that has the
+                    // keyboard can be another one.
+                    if last == .here, window.isTyping(inList: false) { return }
                     isFocused = true
                 })
                 .onChange(of: timesAskedFor) { isFocused = true }
@@ -308,14 +309,14 @@ struct TypedTextField: View {
 
 /// Hears when the view it is behind has come into a window.
 private struct WindowEntryObserver: NSViewRepresentable {
-    let onEntry: @MainActor () -> Void
+    let onEntry: @MainActor (NSWindow) -> Void
 
     func makeNSView(context: Context) -> ObserverView { ObserverView() }
 
     func updateNSView(_ view: ObserverView, context: Context) { view.onEntry = onEntry }
 
     final class ObserverView: NSView {
-        var onEntry: (@MainActor () -> Void)?
+        var onEntry: (@MainActor (NSWindow) -> Void)?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -323,8 +324,8 @@ private struct WindowEntryObserver: NSViewRepresentable {
             // The views beside this one are on their way into the window too,
             // and SwiftUI takes no change while it puts them there.
             DispatchQueue.main.async { [weak self] in
-                guard let self, window != nil else { return }
-                onEntry?()
+                guard let self, let window = self.window else { return }
+                onEntry?(window)
             }
         }
     }

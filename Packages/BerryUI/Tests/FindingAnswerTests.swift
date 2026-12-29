@@ -357,6 +357,28 @@ struct FindingAnswerTests {
         #expect(model.answers.draft == nil && window.firstResponder === window)
     }
 
+    /// SwiftUI can hear late that an editor of AppKit took the keyboard, as on
+    /// a machine with much to do. The field had it last by then.
+    @Test func aFieldThatComesBackLeavesTheKeyboardToAnEditor() async throws {
+        let item = Self.open(FoundThings.nearLimit("orders")), report = FoundThings.report([item]), model = await Kept().model(report)
+        let screen = Screen(model, report, height: 600), window = screen.window
+        defer { window.close() }
+        try await screen.settle()
+        model.write(about: [item], setsAside: false)
+        try await screen.waitForTheKeyboard()
+        #expect(screen.hasKeyboardInText)
+        model.answers.text = "It is replaced in May"
+        let editor = try #require(screen.views.compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor })
+        window.makeFirstResponder(editor)
+        try await screen.settle()
+        for search in ["bills", ""] {
+            model.answers.keyboard = .here
+            model.search = search
+            try await screen.settle()
+            #expect((model.strayDraft == nil) == search.isEmpty && window.firstResponder === editor, "search: \(search)")
+        }
+    }
+
     /// The filter, a closed row and a reading without the finding all take its
     /// row away.
     @Test func whatIsTypedStaysInSight() async throws {
