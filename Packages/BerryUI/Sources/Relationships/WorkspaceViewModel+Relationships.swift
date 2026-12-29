@@ -56,7 +56,7 @@ extension WorkspaceViewModel {
         guard let session, SchemaSnapshot.Engine(driver: session.config.driver, version: "") != nil else { return nil }
         let id = session.id, own = databaseKey(session.openedIn.name), isOwn = databaseKey(catalog).map { $0 == own } ?? true
         // The connection can be another one by the time somebody decides.
-        @MainActor func current(_ workspace: WorkspaceViewModel) throws -> AnnotationTarget {
+        @MainActor @Sendable func current(_ workspace: WorkspaceViewModel) throws -> AnnotationTarget {
             guard let now = workspace.session, now.id == id,
                   let target = workspace.annotationTarget(in: catalog ?? now.openedIn.name) else { throw AnnotationScreenText.NotKept.connection }
             return target
