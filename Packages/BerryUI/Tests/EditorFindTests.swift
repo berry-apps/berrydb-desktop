@@ -100,7 +100,7 @@ struct FindQueryTests {
 }
 
 @MainActor
-@Suite("Find bar of the editors", .serialized)
+@Suite("Find bar of the editors", .serialized, .oneKeyboard)
 struct EditorFindTests {
     private func open(_ host: EditorHost, _ command: EditorCommand = .find) throws -> EditorFinder {
         host.editor.perform(command)

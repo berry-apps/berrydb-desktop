@@ -8,7 +8,7 @@ import Testing
 
 @testable import BerryUI
 
-@Suite("The search of the sidebar and of Quick Open")
+@Suite("The search of the sidebar and of Quick Open", .oneKeyboard)
 struct ObjectSearchTests {
     private static let legacy = SchemaObject(kind: .table, name: "T0471", database: "sales")
     private static let lines = SchemaObject(kind: .table, name: "DON_HANG_LINES", database: "sales")
@@ -190,7 +190,7 @@ struct ObjectSearchTests {
 
 /// `DriverRegistry` is shared, so these run one after another.
 @MainActor
-@Suite("Given names in the lists of a window", .serialized)
+@Suite("Given names in the lists of a window", .serialized, .oneKeyboard)
 struct GivenNamesTests {
     private func name(_ value: String, over former: String? = nil, in workspace: WorkspaceViewModel) async throws {
         let listed = try #require(workspace.objects.first { $0.name == "t" })

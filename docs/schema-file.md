@@ -85,10 +85,12 @@ length. They are used in a comparison with a past state.
 | `foreign_keys` | `name`, `columns`, `referenced_database`, `referenced_table`, `referenced_columns`, `on_delete`, `on_update`, `enforced`, `validated` |
 | `view_text` | the query of a view |
 | `view_release` | the release of the server that wrote the query, on PostgreSQL, MySQL and MariaDB, such as `16` or `8.4`. It is not compared |
+| `table_kind` | on SQL Server what sort of table it is: `ordinary`, `history` (it keeps the earlier rows of another table), `external` or `memory_optimized`. It is not compared |
 | `options` | what the table or view as a whole is declared with |
 | `collation` | the collation of the table, where it has one |
 | `comment` | the comment of the table or view, empty where it has none |
 | `unknown` | the facts that the server did not give |
+| `beyond_looks` | `true` where MariaDB was not asked for the facts in `unknown`, since that takes a statement for each table and a reading runs at most 50 of them. It is not compared |
 
 `referenced_database` is the schema of the other table. `unknown` can stand in
 the rules and in one column, constraint or index. Such a fact is left out of a

@@ -78,4 +78,49 @@ struct WorkspaceFileAccessTests {
         viewModel.disconnect()
         #expect(viewModel.heldFileAccessCount == 0)
     }
+
+    /// The new path is saved while it connects, and what was kept for the file
+    /// goes along: for the window that opens it, and for one that has it open.
+    @Test func whatIsKeptFollowsARenamedFile() async throws {
+        defer { store.remove() }
+        DriverRegistry.register(SQLiteDriver.self)
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = try makeDatabase(in: directory, named: "old.sqlite")
+        var profile = ConnectionProfile(driverID: "sqlite", name: "S", filePath: file.path)
+        profile.fileBookmark = try FileBookmark.make(for: file)
+        let viewModel = try WorkspaceViewModel(storePath: store.path)
+        viewModel.save(profile: profile, secrets: ConnectionSecrets())
+        let earlier = try WorkspaceViewModel(storePath: store.path)
+        await earlier.connect(profile: profile)
+        let before = try #require(earlier.graphPlace), kept = try #require(earlier.store)
+        try kept.saveDailyReview(DailyReviewRecord(profileID: profile.id, generatedAt: Date(), summaryJSON: "[]", place: before))
+        try kept.changeSchemaAnnotations(profileID: profile.id, catalog: nil, opened: earlier.openedProfile) { _ in
+            let text = SchemaAnnotationRecord(
+                profileID: profile.id, name: "logs", kind: "table", field: "displayName", value: "Log", state: "confirmed",
+                source: "person", changedAt: Date()
+            )
+            return (save: [text], delete: [], result: ())
+        }
+        let revision = earlier.findingsKey
+        let renamed = directory.appendingPathComponent("new.sqlite")
+        try FileManager.default.moveItem(at: file, to: renamed)
+
+        // As the first window saved it.
+        viewModel.reloadProfiles()
+        await viewModel.connect(profile: try #require(viewModel.profiles.first { $0.id == profile.id }))
+
+        let saved = try #require(viewModel.profiles.first { $0.id == profile.id })
+        #expect(viewModel.session != nil && samePath(saved.filePath, renamed))
+        #expect(viewModel.openedProfile?.filePath == saved.filePath)
+        let place = saved.placeFingerprint(database: saved.database)
+        #expect(viewModel.graphPlace == place && place != before)
+        #expect(try kept.latestDailyReview(profileID: profile.id, place: place) != nil)
+        #expect(try kept.schemaAnnotations(profileID: profile.id, catalog: nil).map(\.place) == [saved.placeFingerprint(database: nil)])
+        #expect(earlier.graphPlace == place && earlier.openedProfile?.filePath == saved.filePath)
+        #expect(earlier.findingsKey != revision)
+        earlier.disconnect()
+        viewModel.disconnect()
+        #expect(viewModel.openedProfile == nil && viewModel.graphPlace == nil)
+    }
 }

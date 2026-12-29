@@ -2694,17 +2694,21 @@ public struct WorkspaceView: View {
         case .backup:
             BackupManagerView(viewModel: viewModel, onClose: close)
         case .insights:
-            InsightPanelView(
+            FindingsView(
+                model: viewModel.findingsModel,
                 schema: viewModel.schemaPanel,
-                load: { await viewModel.analyzeInsights() },
-                dailyReview: { viewModel.latestDailyReview() },
+                production: viewModel.productionOffer,
+                key: viewModel.findingsKey,
+                load: { try await viewModel.findings(isWhole: $0) },
+                loadQueries: { await viewModel.recentQueryInsights() },
                 onReveal: { viewModel.reveal($0) },
                 onShow: { viewModel.toolScreens.insights = $0 },
                 onOpenSQL: { viewModel.newEditorTab(text: $0) },
-                onApply: { viewModel.recordInsightApplied($0) },
-                onDismissInsight: { viewModel.recordInsightDismissed($0) },
+                onDismissQuery: { viewModel.recordInsightDismissed($0) },
+                onBringBackQuery: { viewModel.takeBackInsightDismissal($0) },
                 target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },
-                onClose: close
+                // An answer can be typed that is not saved.
+                onClose: { viewModel.confirmingClose(of: [.tool(.insights)], inGroup: groupID) }
             )
             .onAppear { viewModel.openGraphView() }
             .onDisappear { viewModel.closeGraphView() }

@@ -161,11 +161,13 @@ struct SchemaFileTests {
             viewText: "SELECT 1"
         )
         (rules.options, rules.collation, rules.unknown, rules.viewRelease) = (["STRICT"], "C", ["columns"], "16")
+        (rules.tableKind, rules.isBeyondLooks) = (.memoryOptimized, true)
         let whole = try text(Compared.snapshot(.postgres, [Compared.table("t", [], rules: rules)]))
         let names = [
             "comment", "expression", "generation", "identity", "on_update", "invisible", "constraints", "definition", "enforced", "validated",
             "method", "unique", "parts", "text", "options", "included", "filter", "properties", "valid", "foreign_keys", "referenced_database",
-            "referenced_table", "referenced_columns", "on_delete", "view_text", "view_release", "collation", "unknown",
+            "referenced_table", "referenced_columns", "on_delete", "view_text", "view_release", "table_kind", "collation", "unknown",
+            "beyond_looks",
         ]
         for name in names { #expect(whole.contains("\"\(name)\" :"), "\(name)") }
         #expect(try SchemaFile.snapshot(from: Data(whole.utf8)).objects.first?.rules == rules)

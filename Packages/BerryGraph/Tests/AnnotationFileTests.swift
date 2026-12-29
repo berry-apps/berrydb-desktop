@@ -8,7 +8,10 @@ import Testing
 
 @Suite("File of names and descriptions")
 struct AnnotationFileTests {
-    private let everything = AnnotationFacts(type: "integer", primaryKey: ["id"], query: "cbf29ce484222325", queryVersion: "8.4", comment: "af63dc4c8601ec8c")
+    private let everything = AnnotationFacts(
+        type: "integer", primaryKey: ["id"], query: "cbf29ce484222325", queryVersion: "8.4", comment: "af63dc4c8601ec8c",
+        evidence: "cbf29ce484222325", usedPercent: 52
+    )
 
     private var shop: [SchemaAnnotation] {
         [
@@ -17,6 +20,10 @@ struct AnnotationFileTests {
             Annotated.entry("Total", at: Annotated.place("orders", "total"), date: Annotated.later, seen: everything),
             Annotated.entry("Old orders", at: Annotated.place("orders", in: "archive")),
             Annotated.entry("Large orders", at: Annotated.place("big", in: nil, kind: "view")),
+            Annotated.answer("For the audit", to: .indexIdle, at: Annotated.index("orders_note"), seen: everything),
+            Annotated.answer(
+                "A log.\nNobody updates it.", to: .foreignKeyUnindexed, at: Annotated.constraint(nil, ["shop", "customer"]), state: .dismissed
+            ),
         ]
     }
 
@@ -90,12 +97,14 @@ struct AnnotationFileTests {
                   "schema" : "public",
                   "seen" : {
                     "comment" : "af63dc4c8601ec8c",
+                    "evidence" : "cbf29ce484222325",
                     "primary_key" : [
                       "id"
                     ],
                     "query" : "cbf29ce484222325",
                     "query_version" : "8.4",
-                    "type" : "integer"
+                    "type" : "integer",
+                    "used_percent" : 52
                   },
                   "source" : "person",
                   "state" : "confirmed",
@@ -106,6 +115,10 @@ struct AnnotationFileTests {
 
             """)
         #expect(SchemaAnnotation.Field.description.rawValue == "description" && SchemaAnnotation.State.suggested.rawValue == "suggested")
+        #expect(SchemaAnnotation.State.dismissed.rawValue == "dismissed")
+        #expect(SchemaAnnotation.Field.finding(.noPrimaryKey).rawValue == "finding_no_primary_key")
+        #expect([Annotated.index("a"), Annotated.constraint("a")].map(\.object.kind) == ["index", "constraint"])
+        #expect(Annotated.constraint(nil, ["shop", "customer"]).column == "(shop, customer)")
         #expect(SchemaAnnotation.Source.rule.rawValue == "rule" && SchemaAnnotation.Source.assistant.rawValue == "assistant")
         // Of the texts "" and "a": another way to make a mark makes every
         // confirmed name look out of date.
@@ -174,7 +187,43 @@ struct AnnotationFileTests {
         #expect(try read(whole).annotations == [Annotated.entry("Orders", author: nil)])
     }
 
+    /// Through the store of another Mac as well.
+    @Test func answersGoRoundWithoutAChange() throws {
+        let first = try text(shop), other = try Annotated()
+        let merge = try other.annotations.merge(read(first))
+        #expect(try merge.leftOut.count == 0 && other.annotations.apply(merge) == shop.count)
+        #expect(try text(other.annotations.all()) == first)
+        #expect(try other.annotations.merge(read(first)).unchanged == shop.count)
+    }
+
+    @Test func dismissedOfARuleIsASuggestion() throws {
+        let field = #""finding_no_primary_key""#
+        for source in ["rule", "assistant", "team"] {
+            let entries = try read(file(["field": field, "state": #""dismissed""#, "source": "\"\(source)\""])).annotations
+            #expect(entries.map(\.state) == [.suggested], "\(source)")
+        }
+        #expect(try read(file(["field": field, "state": #""dismissed""#])).annotations.map(\.state) == [.dismissed])
+        // Nor is a name dismissed.
+        #expect(try read(file(["state": #""dismissed""#])).annotations.map(\.state) == [.suggested])
+    }
+
     // MARK: Later versions
+
+    /// A version that does not know the state of an answer reads, stores and
+    /// writes its words as they came.
+    @Test func answerFromTheVersionBeforeIsKept() throws {
+        let later = try text([
+            Annotated.answer("Asked twice", to: .init(rawValue: "of_a_later_version"), at: Annotated.index("a"), state: .init(rawValue: "asked")),
+        ])
+        let shop = try Annotated(.postgres, [Annotated.answer("Here", to: .indexIdle, at: Annotated.index("a"))])
+        #expect(try shop.annotations.apply(shop.annotations.merge(read(later))) == 1)
+        let kept = try #require(try shop.annotations.all().first { $0.value == "Asked twice" })
+        #expect(kept.field.isFinding && kept.state.rawValue == "asked")
+        #expect(try text([kept]) == later)
+        // Another text for it changes nothing.
+        let other = Annotated.entry("Other", at: kept.place, field: kept.field, date: Annotated.later)
+        #expect(try shop.annotations.merge(Annotated.file([other])).unchanged == 1)
+    }
 
     @Test func unknownKeysSurviveImportAndExport() throws {
         let later = file([
@@ -197,6 +246,30 @@ struct AnnotationFileTests {
         let saved = try text(shop.annotations.all())
         #expect(try names(saved) == names(later))
         #expect(saved.contains(#""weight" : 0.1"#) && saved.contains("12345678901234567890"))
+    }
+
+    /// Another form is not known, and is kept as it came.
+    @Test func aShareIsAWholeNumberUpToAHundred() {
+        for (value, percent) in [("0", 0), ("52", 52), ("100", 100), ("101", nil), ("-1", nil), ("52.5", nil), ("\"52\"", nil)] as [(String, Int?)] {
+            let read = AnnotationFacts.read(JSONValue.object(in: "{\"used_percent\":\(value)}"))
+            #expect(read.facts?.usedPercent == percent && read.others.isEmpty == (percent != nil), "\(value)")
+        }
+    }
+
+    /// A version that does not know a fact keeps it with the keys it does not
+    /// know, and this one can open the same store.
+    @Test func aFactThatAnEarlierVersionKeptIsKnown() throws {
+        let shop = try Annotated(.postgres, [Annotated.answer("A log", to: .noPrimaryKey, at: Annotated.place())])
+        try shop.store.changeSchemaAnnotations(profileID: shop.profile, catalog: nil) {
+            entries -> (save: [SchemaAnnotationRecord], delete: [Int64], result: Void) in
+            var record = entries[0]
+            record.seenJSON = #"{"type":"integer"}"#
+            record.moreJSON = #"{"seen":{"evidence":"cbf29ce484222325","unit":"cent"}}"#
+            return (save: [record], delete: [], result: ())
+        }
+        let entry = try #require(try shop.annotations.all().first)
+        #expect(entry.seen == AnnotationFacts(type: "integer", evidence: "cbf29ce484222325"))
+        #expect(entry.more == #"{"seen":{"unit":"cent"}}"#)
     }
 
     /// The version that knows a fact writes it with the others, and this one

@@ -33,14 +33,35 @@ struct UnsavedWorkFixture {
     }
 
     func profile(_ name: String) async throws -> ConnectionProfile {
+        let profile = ConnectionProfile(driverID: DriverID.sqlite.rawValue, name: name, filePath: try await file(name))
+        workspace.save(profile: profile, secrets: ConnectionSecrets())
+        return try #require(workspace.profiles.first { $0.id == profile.id })
+    }
+
+    /// A database with the table `t` and what `sql` makes. Returns its path.
+    private func file(_ name: String, _ sql: String = "") async throws -> String {
         let file = folder.appendingPathComponent("\(name).sqlite")
         FileManager.default.createFile(atPath: file.path, contents: nil)
         let setup = try await SQLiteDriver().connect(.sqlite(path: file.path))
-        for try await _ in setup.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)") {}
+        for try await _ in setup.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT); " + sql) {}
         await setup.close()
-        let profile = ConnectionProfile(driverID: DriverID.sqlite.rawValue, name: name, filePath: file.path)
-        workspace.save(profile: profile, secrets: ConnectionSecrets())
-        return try #require(workspace.profiles.first { $0.id == profile.id })
+        return file.path
+    }
+
+    /// Edits the open connection of `workspace` to lead to another file, with
+    /// what `sql` makes in it, and opens it in a second window, which the
+    /// caller disconnects. The first one goes on with its file.
+    func windowOnEditedConnection(_ sql: String) async throws -> WorkspaceViewModel {
+        var edited = try #require(workspace.profiles.first { $0.id == workspace.activeProfileID })
+        // As the connection window does: the bookmark opens the first file.
+        (edited.filePath, edited.fileBookmark) = (try await file("edited", sql), nil)
+        workspace.save(profile: edited, secrets: ConnectionSecrets())
+        let window = try WorkspaceViewModel(storePath: folder.appendingPathComponent("store.sqlite").path)
+        window.secretReader = { _, _ in nil }
+        window.annotationQuestions = workspace.annotationQuestions
+        await window.connect(profile: edited)
+        try #require(window.session != nil, "\(window.errorMessage ?? "no session")")
+        return window
     }
 
     /// What another connection finds in the table.
@@ -137,7 +158,7 @@ struct EditorTextAcrossConnectionsTests {
 
 /// What closing a tab would take with it.
 @MainActor
-@Suite("Unsaved work in tabs", .serialized)
+@Suite("Unsaved work in tabs", .serialized, .oneKeyboard)
 struct UnsavedTabsTests {
     /// Closing a tab deletes its stored text, which for a tab brought back
     /// from the store is the only copy.
@@ -345,7 +366,7 @@ struct UnsavedTabsTests {
 
 /// When the question comes, what it names and what each answer does.
 @MainActor
-@Suite("Question about unsaved work", .serialized)
+@Suite("Question about unsaved work", .serialized, .oneKeyboard)
 struct UnsavedWorkQuestionTests {
     /// Answers in place of a person and keeps what was asked.
     @MainActor
@@ -859,7 +880,7 @@ struct UnsavedWorkQuestionTests {
     @Test func theQuestionNamesEveryKindWhenNothingCouldBeCounted() throws {
         let work = UnsavedWork(step: .deletingConnection("shop"), items: [], contents: nil)
         let text = UnsavedWorkAlert.make(for: work, bundle: try english()).informativeText
-        #expect(text.contains("• Statement history, artifacts, saved plans and diagrams, named points of the schema, names and descriptions of tables and columns, conversations with the assistant"))
+        #expect(text.contains("• Statement history, artifacts, saved plans and diagrams, named points of the schema, names, descriptions and answers to findings, conversations with the assistant"))
         #expect(text.contains("Saved queries stay"))
     }
 
@@ -906,7 +927,7 @@ struct UnsavedWorkQuestionTests {
 
             workspace.confirmingDeletion(of: shop)
             let alert = UnsavedWorkAlert.make(for: try #require(asked.works.last), bundle: try english())
-            #expect(alert.informativeText.contains("• Names and descriptions of tables and columns: 1"))
+            #expect(alert.informativeText.contains("• Names, descriptions and answers to findings: 1"))
             #expect(alert.buttons.map(\.title) == ["Delete", "Export Names…", "Cancel"])
             #expect(alert.buttons.map(\.keyEquivalent) == ["", "", "\r"])
 
@@ -1486,7 +1507,7 @@ struct UnsavedWorkQuestionTests {
 
 /// The sheet in which a document is typed.
 @MainActor
-@Suite("Unsaved document")
+@Suite("Unsaved document", .oneKeyboard)
 struct UnsavedDocumentTests {
     /// An attempt that the connection was lost on may have reached the
     /// server, so the next one has to be the same document.

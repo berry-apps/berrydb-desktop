@@ -138,6 +138,14 @@ struct MySQLColumnRulesTests {
         ])
     }
 
+    @Test func aPrimaryKeyIsReadFromTheText() {
+        func table(_ items: String) -> String { "CREATE TABLE `t` (\n  `a` int NOT NULL,\n  \(items)\n) ENGINE=InnoDB" }
+        #expect(MySQLIntrospector.canHavePrimaryKey(table("PRIMARY KEY (`a`)")))
+        #expect(!MySQLIntrospector.canHavePrimaryKey(table("UNIQUE KEY `PRIMARY KEY` (`a`)")))
+        #expect(!MySQLIntrospector.canHavePrimaryKey(table("`b` int COMMENT 'PRIMARY KEY'")))
+        #expect(MySQLIntrospector.canHavePrimaryKey("not understood"))
+    }
+
     /// `t_chk_1` and `off` as MySQL writes them, the others as MariaDB does.
     @Test func theChecksAreReadFromTheText() throws {
         let sql = """
@@ -306,6 +314,73 @@ struct MySQLTableRulesTests {
             // From the indexes, which every reader of the table is told.
             #expect(kinds.contains(.primaryKey) && kinds.contains(.unique))
             #expect(one[ref("t")]?.unknown == (isMariaDB ? ["checks"] : nil))
+        } catch {
+            try? await exec(drops)
+            await owner.close()
+            throw error
+        }
+        try await exec(drops)
+        await owner.close()
+    }
+
+    /// MariaDB leaves the keys of a table out for an account with rights on
+    /// single columns, and lists them for a right to the table, to its
+    /// database or by a role. Only the first can say nothing of a key.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aMissingPrimaryKeyIsTheAnswerOnlyWhereItWouldBeListed(server: TestServer) async throws {
+        func connect(as user: String?, to database: String?) async throws -> MySQLDriverConnection {
+            try await MySQLDriverConnection(config: ConnectionConfig(
+                driver: .mysql, name: "keys", host: server.host, port: server.port,
+                username: user ?? server.username, password: user == nil ? server.password : "berrypass", database: database
+            ))
+        }
+        let isMariaDB = server.label.contains("MARIADB")
+        let grants = [
+            "bd_rules_column": ["GRANT SELECT (b) ON \(Self.database).keyed TO", "GRANT SELECT (b) ON \(Self.database).plain TO"],
+            "bd_rules_table": ["GRANT SELECT ON \(Self.database).keyed TO", "GRANT SELECT ON \(Self.database).plain TO"],
+            "bd_rules_schema": ["GRANT SELECT ON \(Self.database).* TO"], "bd_rules_server": ["GRANT SELECT ON *.* TO"],
+            "bd_rules_member": ["GRANT bd_rules_role TO"],
+        ]
+        let owner = try await connect(as: nil, to: server.database)
+        func exec(_ statements: [String]) async throws {
+            for sql in statements { for try await _ in owner.execute(sql) {} }
+        }
+        let users = grants.keys.sorted()
+        let drops = ["DROP DATABASE IF EXISTS \(Self.database)"] + users.map { "DROP USER IF EXISTS \($0)" }
+            + ["DROP ROLE IF EXISTS bd_rules_role"]
+        do {
+            try await exec(drops + [
+                "CREATE DATABASE \(Self.database)",
+                "CREATE TABLE \(Self.database).keyed (a int PRIMARY KEY, b int, KEY by_b (b))",
+                "CREATE TABLE \(Self.database).plain (a int, b int)",
+                "CREATE ROLE bd_rules_role", "GRANT SELECT ON \(Self.database).* TO bd_rules_role",
+            ])
+            for user in users {
+                try await exec(["CREATE USER \(user) IDENTIFIED BY 'berrypass'"] + (grants[user] ?? []).map { "\($0) \(user)" })
+            }
+            try await exec(["SET DEFAULT ROLE bd_rules_role \(isMariaDB ? "FOR" : "TO") bd_rules_member"])
+            for user in users {
+                let reader = try await connect(as: user, to: Self.database)
+                do {
+                    let introspector = try #require(reader.introspector as? any TableRulesReading)
+                    let read = try await introspector.tableRules([ref("keyed"), ref("plain")])
+                    let keyed = try #require(read[ref("keyed")]), plain = try #require(read[ref("plain")])
+                    let isHidden = isMariaDB && user == "bd_rules_column"
+                    #expect(keyed.constraints.contains { $0.kind == .primaryKey } == !isHidden, "\(user)")
+                    #expect(keyed.unknown?.contains("constraints") ?? false == isHidden, "\(user)")
+                    #expect(plain.unknown?.contains("constraints") ?? false == isHidden, "\(user)")
+                    #expect(keyed.isBeyondLooks == nil && plain.isBeyondLooks == nil, "\(user)")
+
+                    // A reading that has asked for as many tables as it may.
+                    let late = try await introspector.tableRules([ref("plain")], looks: TableLooks(0))[ref("plain")]
+                    if user == "bd_rules_column" { #expect(late?.isBeyondLooks == (isMariaDB ? true : nil) && late?.unknown == plain.unknown) }
+                    if ["bd_rules_schema", "bd_rules_server"].contains(user) { #expect(late?.isBeyondLooks == nil, "\(user)") }
+                } catch {
+                    await reader.close()
+                    throw error
+                }
+                await reader.close()
+            }
         } catch {
             try? await exec(drops)
             await owner.close()

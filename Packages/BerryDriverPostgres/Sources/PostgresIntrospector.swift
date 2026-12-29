@@ -342,9 +342,10 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
         }
     }
 
-    /// The server's own estimate of the rows, `pg_total_relation_size`
-    /// (table, indexes and TOAST) and the comment, without a scan of the
-    /// table. PostgreSQL has no storage engine, so `engine` is always nil.
+    /// The server's own estimate of the rows, the size of
+    /// `PostgresDriverConnection.tableSizeSQL` and the comment, without a scan
+    /// of the table. PostgreSQL has no storage engine, so `engine` is always
+    /// nil.
     ///
     /// The estimate is `reltuples`, which ANALYZE, VACUUM and some statements
     /// such as CREATE INDEX set together with `relpages`. Before that it is -1,
@@ -360,17 +361,15 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
     /// backup, as of a standby, do too
     /// (https://www.postgresql.org/docs/current/monitoring-stats.html).
     ///
-    /// A partitioned table has no rows and no size of its own, so its numbers
-    /// are those of its partitions together, at any depth. `sum` leaves out
-    /// what is NULL, so the rows are added up only when those of every
-    /// partition are known. The partitions are found through `pg_inherits`,
-    /// since `pg_partition_tree` came with version 12 and partitioned tables
-    /// with 10. The children of an ordinary table are tables of their own and
-    /// are not counted.
+    /// A partitioned table has no rows of its own, so its number is that of its
+    /// partitions together, at any depth and found as for the size. `sum`
+    /// leaves out what is NULL, so the rows are added up only when those of
+    /// every partition are known.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
         let qualified = dialect.stringLiteral(
             dialect.quoteIdentifier(ref.database ?? "public") + "." + dialect.quoteIdentifier(ref.name)
         )
+        let size = connection.tableSizeSQL(of: "\(qualified)::regclass", in: "pg_catalog")
         let rows = try await connection.queryAll(
             """
             WITH RECURSIVE parts(id, kind, tuples, pages) AS (
@@ -387,7 +386,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
                  FROM (SELECT CASE WHEN p.tuples > 0 OR (p.tuples = 0 AND p.pages > 0) THEN p.tuples
                                    WHEN p.kind <> 'f' AND pg_relation_size(p.id) = 0 THEN 0 END AS known
                        FROM parts p WHERE p.kind IN ('r', 'm', 'f')) e),
-                (SELECT sum(pg_total_relation_size(p.id))::bigint FROM parts p),
+                \(size.bytes),
                 obj_description(\(qualified)::regclass, 'pg_class'),
                 (SELECT CASE WHEN bool_or(p.kind = 'p') THEN count(*) FILTER (WHERE p.kind <> 'p') END FROM parts p),
                 (SELECT CASE WHEN bool_and(s.refreshed IS NOT NULL) THEN extract(epoch FROM min(s.refreshed))::bigint END
@@ -401,14 +400,14 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             return TableStats(estimatedRowCount: nil, sizeBytes: nil, engine: nil, comment: nil)
         }
         let counted: Int64? = if case .int(let n) = row[0] { n } else { nil }
-        let size: Int64? = if case .int(let n) = row[1] { n } else { nil }
+        let bytes: Int64? = if case .int(let n) = row[1] { n } else { nil }
         let comment: String? = if case .text(let c) = row[2] { c } else { nil }
         let partitions: Int64? = if case .int(let n) = row[3] { n } else { nil }
         // Without a partition no row can be stored.
         let rowCount = partitions == 0 ? 0 : counted
         if rowCount == 0, partitions == 0 || row[5] == .bool(true) {
             return TableStats(
-                estimatedRowCount: 0, sizeBytes: size, engine: nil, comment: comment, partitionCount: partitions,
+                estimatedRowCount: 0, sizeBytes: bytes, engine: nil, comment: comment, partitionCount: partitions,
                 rowEvidence: Evidence(count: .exact, source: .emptyStorage)
             )
         }
@@ -427,7 +426,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             .notGiven
         }
         return TableStats(
-            estimatedRowCount: rowCount, sizeBytes: size, engine: nil, comment: comment, partitionCount: partitions,
+            estimatedRowCount: rowCount, sizeBytes: bytes, engine: nil, comment: comment, partitionCount: partitions,
             rowEvidence: Evidence(count: .estimate, source: .statistics(age), refreshCommand: "ANALYZE")
         )
     }
@@ -911,5 +910,39 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             guard !names.isEmpty else { return "FALSE" }
             return "\(column) IN (" + names.map { dialect.stringLiteral($0) }.joined(separator: ", ") + ")"
         }
+    }
+}
+
+extension PostgresDriverConnection: TableSizeExpressing {
+    /// `pg_total_relation_size` has the table with its indexes and TOAST. A
+    /// partitioned table has no storage of its own
+    /// (https://www.postgresql.org/docs/current/ddl-partitioning.html), so its
+    /// size is that of its partitions together, at any depth. They are found
+    /// through `pg_inherits`, since `pg_partition_tree` came with version 12
+    /// and partitioned tables with 10. The children of an ordinary table are
+    /// tables of their own and are not counted.
+    ///
+    /// The rows are `reltuples`. It is -1 for a table that was never analyzed,
+    /// 0 before version 14, and that of a partitioned table is not kept up to
+    /// date (https://www.postgresql.org/docs/current/catalog-pg-class.html). A
+    /// 0 beside `relpages` is the estimate of an analyzed table.
+    ///
+    /// `objectID` is asked for apart from the catalogs, whose columns it could
+    /// be taken for beside them.
+    public nonisolated func tableSizeSQL(of objectID: String, in catalog: String) -> (rows: String, bytes: String) {
+        let rows = """
+            (SELECT CASE WHEN t.relkind = 'r' AND (t.reltuples > 0 OR (t.reltuples = 0 AND t.relpages > 0) OR pg_relation_size(t.oid) = 0)
+                         THEN GREATEST(t.reltuples, 0)::bigint END
+             FROM (SELECT (\(objectID))::oid AS id) one JOIN \(catalog).pg_class t ON t.oid = one.id)
+            """
+        let bytes = """
+            (WITH RECURSIVE parts(id) AS (
+                 SELECT (\(objectID))::oid
+                 UNION ALL
+                 SELECT i.inhrelid FROM parts p JOIN \(catalog).pg_class t ON t.oid = p.id AND t.relkind = 'p'
+                 JOIN \(catalog).pg_inherits i ON i.inhparent = p.id
+             ) SELECT sum(pg_total_relation_size(id))::bigint FROM parts)
+            """
+        return (rows, bytes)
     }
 }

@@ -186,7 +186,13 @@ extension MCPMetadataService {
     ) -> [String] {
         let model = read.model, shown = Set(model.tables.map(\.id))
         var notes: [String] = []
-        if model.relationships.isEmpty {
+        let partial = model.tables.filter { model.tablesWithHiddenKeys.contains($0.id) }.map { PlainTextWriter.name(of: $0.ref) }
+        if !partial.isEmpty {
+            notes.append(
+                "These tables can have foreign keys that are not drawn, because the account of this connection cannot see all of their columns: "
+                    + "\(list(partial))."
+            )
+        } else if model.relationships.isEmpty {
             notes.append("No relationships are declared: none of these tables has a foreign key.")
         }
         let hidden = model.relationships.count { !$0.constraint.isTargetKnown }

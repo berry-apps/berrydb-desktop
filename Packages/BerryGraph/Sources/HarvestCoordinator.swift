@@ -59,6 +59,8 @@ public actor HarvestCoordinator {
     /// the position of its first request, and everyone waiting for it.
     private struct Wanted {
         var reason: HarvestReason
+        /// That of the last request, which is of the session open now.
+        var place: String?
         let order: UInt64
         var waiters: [Waiter]
         /// Runs again because the scope changed under an earlier pass; it is
@@ -71,6 +73,7 @@ public actor HarvestCoordinator {
         /// Empty once they have the outcome, while the pass still reads rules.
         var waiters: [Waiter]
         let reason: HarvestReason
+        let place: String?
         let isScopeRetry: Bool
     }
 
@@ -131,9 +134,10 @@ public actor HarvestCoordinator {
     /// and every later pass would otherwise fail on the dead one. A pass that
     /// was cancelled, timed out or failed writing the store keeps it.
     ///
-    /// `onRulesRead` is called when a pass stored rules, which is after its
-    /// waiters had their outcome. `onBaselineChecked` is called after each
-    /// check against the baseline of the profile, also one that did not finish.
+    /// `onRulesRead` is called when a pass stored rules or facts of the
+    /// database, which is after its waiters had their outcome.
+    /// `onBaselineChecked` is called after each check against the baseline of
+    /// the profile, also one that did not finish.
     public init(
         store: BerryStore,
         introspector: @escaping IntrospectorProvider,
@@ -166,16 +170,19 @@ public actor HarvestCoordinator {
     /// A pass whose scope is changed while it runs writes nothing more and is
     /// run once again over the new scope; its waiters receive that pass's
     /// outcome.
-    public func request(_ reason: HarvestReason, for profileID: UUID) async -> HarvestOutcome {
+    ///
+    /// `place` is where the session leads that the pass reads through, for the
+    /// history. Without it the history gets that of the saved connection.
+    public func request(_ reason: HarvestReason, for profileID: UUID, place: String? = nil) async -> HarvestOutcome {
         await withCheckedContinuation { waiter in
             var profile = profiles[profileID] ?? Profile()
             if let running = profile.running {
-                profile.followUp = joining(profile.followUp, reason, waiter)
+                profile.followUp = joining(profile.followUp, reason, place, waiter)
                 // What is left of that pass is reading rules, which the pass
                 // asked for here does again.
                 if running.waiters.isEmpty { running.task.cancel() }
             } else {
-                profile.queued = joining(profile.queued, reason, waiter)
+                profile.queued = joining(profile.queued, reason, place, waiter)
             }
             profiles[profileID] = profile
             startQueued()
@@ -189,14 +196,15 @@ public actor HarvestCoordinator {
     /// the `.statistics` priority, so a pass the user or the schema is waiting
     /// on starts first and a refresh never makes a third piece of work.
     ///
-    /// Statistics are best effort: a query the engine refuses is not reported.
-    /// A refresh whose index query fails while its table query succeeds
-    /// replaces the stored index counters with none. A refresh that reads no
-    /// rows keeps the stored ones rather than erasing them over a transient
-    /// failure, so a scope that lists no tables keeps its old statistics until
-    /// a refresh returns some. Cancelling the calling task stops the refresh
-    /// and writes nothing, whether it is still waiting for a slot or already
-    /// reading.
+    /// Statistics are best effort: a query the engine refuses becomes a gap,
+    /// which is stored with the rows. A refresh whose index query fails while
+    /// its table query succeeds replaces the stored index counters with none. A
+    /// refresh that reads no rows keeps the stored ones rather than erasing
+    /// them over a transient failure, so a scope that lists no tables keeps its
+    /// old statistics until a refresh returns some. When the server refused it,
+    /// that is stored beside them (`BerryStore.noteStatisticsFailure`).
+    /// Cancelling the calling task stops the refresh and writes nothing,
+    /// whether it is still waiting for a slot or already reading.
     ///
     /// `place` is where `connection` leads, for the history of the statistics
     /// (`BerryStore.replaceSchemaStats`), which has none without it.
@@ -227,11 +235,24 @@ public actor HarvestCoordinator {
         let gate = passGate
         let work = Task.detached { [store, now] () -> Bool in
             guard (try? await gate.enter(profileID: nil)) != nil else { return false }
-            let (rows, countedAt) = await StatsHarvester.harvest(
-                profileID: profileID, connection: connection, driver: driver, scope: scope, now: now()
+            let startedAt = now()
+            let reading = await StatsHarvester.harvest(
+                profileID: profileID, connection: connection, driver: driver, scope: scope, now: startedAt
             )
-            let replaced = !Task.isCancelled && !rows.isEmpty
-                && (try? store.replaceSchemaStats(profileID: profileID, place: place, rows: rows, countedAt: countedAt)) != nil
+            let gaps = (try? JSONEncoder().encode(reading.gaps)).map { String(decoding: $0, as: UTF8.self) }
+            var replaced = false
+            if Task.isCancelled {
+                // What it read says nothing about the server.
+            } else if !reading.rows.isEmpty {
+                replaced = (try? store.replaceSchemaStats(
+                    profileID: profileID, place: place, rows: reading.rows, countedAt: reading.countedAt, gaps: gaps,
+                    keepsSizes: reading.areSizesRefused, isPartial: reading.leavesOutTables
+                )) != nil
+            } else if let place, StatsHarvester.reads(driver) {
+                try? store.noteStatisticsFailure(
+                    profileID: profileID, place: place, at: startedAt, gaps: reading.gaps.isEmpty ? nil : gaps
+                )
+            }
             await gate.leave(profileID: nil)
             return replaced
         }
@@ -258,8 +279,13 @@ public actor HarvestCoordinator {
     /// Returns once no pass of the profile runs or waits. What a pass reads
     /// after its waiters had their outcome is stored by then.
     public func waitUntilIdle(profileID: UUID) async {
-        guard let profile = profiles[profileID], profile.running != nil || profile.queued != nil else { return }
+        guard !isIdle(profileID: profileID) else { return }
         await withCheckedContinuation { idleWaiters[profileID, default: []].append($0) }
+    }
+
+    /// Whether no pass of the profile runs or waits.
+    public func isIdle(profileID: UUID) -> Bool {
+        profiles[profileID]?.running == nil && profiles[profileID]?.queued == nil
     }
 
     /// Reads the store while no pass of the profile writes to it, neither one
@@ -272,7 +298,7 @@ public actor HarvestCoordinator {
     }
 
     private func resumeIdleWaiters(of profileID: UUID) {
-        guard profiles[profileID]?.running == nil, profiles[profileID]?.queued == nil else { return }
+        guard isIdle(profileID: profileID) else { return }
         for waiter in idleWaiters.removeValue(forKey: profileID) ?? [] { waiter.resume() }
     }
 
@@ -290,12 +316,13 @@ public actor HarvestCoordinator {
         }
     }
 
-    private func joining(_ wanted: Wanted?, _ reason: HarvestReason, _ waiter: Waiter) -> Wanted {
+    private func joining(_ wanted: Wanted?, _ reason: HarvestReason, _ place: String?, _ waiter: Waiter) -> Wanted {
         guard var wanted else {
             requestCount += 1
-            return Wanted(reason: reason, order: requestCount, waiters: [waiter])
+            return Wanted(reason: reason, place: place, order: requestCount, waiters: [waiter])
         }
         wanted.reason = max(wanted.reason, reason)
+        wanted.place = place
         wanted.waiters.append(waiter)
         return wanted
     }
@@ -348,7 +375,7 @@ public actor HarvestCoordinator {
         let startedAt = now()
         let pass = HarvestPass(
             store: store, introspector: provider, chunkSize: chunkSize, now: now,
-            profileID: profileID, reason: wanted.reason,
+            profileID: profileID, reason: wanted.reason, place: wanted.place,
             consecutiveFailures: profile.consecutiveFailures,
             pruneDue: profile.lastPrune.map { startedAt.timeIntervalSince($0) >= Self.pruneInterval } ?? true,
             rulesOpenSince: profile.rulesOpenSince
@@ -375,7 +402,7 @@ public actor HarvestCoordinator {
                 if result.readsRules, await deliver(profileID, result.outcome) {
                     reading = await pass.readRules(after: result)
                     await pass.readFacts(after: result, &reading)
-                    if reading.isChanged { await onRulesRead(profileID) }
+                    if reading.isChanged || reading.hasNewFacts { await onRulesRead(profileID) }
                     // In the same place, so that no other pass writes the
                     // schema while it is compared.
                     isChecked = pass.checkBaseline(after: result, reading)
@@ -399,7 +426,7 @@ public actor HarvestCoordinator {
         }
         profile.queued = nil
         profile.running = Running(
-            task: task, waiters: wanted.waiters, reason: wanted.reason, isScopeRetry: wanted.isScopeRetry
+            task: task, waiters: wanted.waiters, reason: wanted.reason, place: wanted.place, isScopeRetry: wanted.isScopeRetry
         )
         profiles[profileID] = profile
         runningCount += 1
@@ -431,9 +458,12 @@ public actor HarvestCoordinator {
             // by one pass over the new scope instead of an outcome that
             // describes nothing.
             requestCount += 1
-            var retry = Wanted(reason: running.reason, order: requestCount, waiters: running.waiters, isScopeRetry: true)
+            var retry = Wanted(
+                reason: running.reason, place: running.place, order: requestCount, waiters: running.waiters, isScopeRetry: true
+            )
             if let followUp = profile.followUp {
                 retry.reason = max(retry.reason, followUp.reason)
+                retry.place = followUp.place
                 retry.waiters += followUp.waiters
             }
             profile.queued = retry
@@ -544,6 +574,8 @@ struct HarvestPass: Sendable {
     let now: @Sendable () -> Date
     let profileID: UUID
     let reason: HarvestReason
+    /// Where the session leads that is read, as in `PassScope`.
+    let place: String?
     let consecutiveFailures: Int
     let pruneDue: Bool
     /// When the first of the passes just before this one began whose rules
@@ -604,13 +636,14 @@ struct HarvestPass: Sendable {
             let state = try store.schemaGraphState(profileID: profileID)
             let isLastReadingWhole = state?.rulesCheckedAt == result.previousCheckAt
             let onlyMissing = result.isSameVersion && isLastReadingWhole && reason < .userAction
-            let scope = PassScope(selectedSchemas: state?.selectedSchemas)
+            let scope = PassScope(selectedSchemas: state?.selectedSchemas, place: place)
             let objects = try store.schemaObjectsByRules(profileID: profileID)
                 .filter { !(onlyMissing && $0.hasRules) }.map(\.object)
+            let looks = TableLooks()
             for start in stride(from: 0, to: objects.count, by: chunkSize) {
                 try Task.checkCancellation()
                 let chunk = objects[start..<min(start + chunkSize, objects.count)]
-                let read = try await rules(of: chunk, from: reader)
+                let read = try await rules(of: chunk, from: reader, looks)
                 try Task.checkCancellation()
                 let history = result.checkedAt.map {
                     BerryStore.RulesHistory(now: $0, readAt: now(), openSince: rulesOpenSince, difference: Self.difference)
@@ -690,12 +723,12 @@ struct HarvestPass: Sendable {
     }
 
     private func rules(
-        of objects: ArraySlice<SchemaListedObject>, from reader: any TableRulesReading
+        of objects: ArraySlice<SchemaListedObject>, from reader: any TableRulesReading, _ looks: TableLooks
     ) async throws -> [SchemaRulesRecord] {
         let refs = objects.map { TableRef(database: $0.database, name: $0.name) }
         // A transaction of its own for each chunk, so none stays open over
         // the whole catalog.
-        var rules = try await withCatalogReads(on: reader) { try await reader.tableRules(refs) }
+        var rules = try await withCatalogReads(on: reader) { try await reader.tableRules(refs, looks: looks) }
         if let typed = reader as? any ColumnTypeReading {
             for (ref, columns) in try await typed.columnTypes(of: refs) { rules[ref]?.take(typesOf: columns) }
         }
@@ -732,7 +765,7 @@ struct HarvestPass: Sendable {
         let scope = Self.scope(selected: state?.selectedSchemas)
         // Every write below is refused once the stored scope is another, so a
         // pass over the old scope cannot bring back what the new one left out.
-        let passScope = PassScope(selectedSchemas: state?.selectedSchemas)
+        let passScope = PassScope(selectedSchemas: state?.selectedSchemas, place: place)
 
         // Read before the listing, so a change made while the pass lists is
         // newer than the token stored at the end and the next pass lists again.

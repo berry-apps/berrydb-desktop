@@ -1165,6 +1165,36 @@ struct ObjectTextTests {
         #expect(lines[1].value == 1_500.formatted())
     }
 
+    /// What a finding rests on is mostly no count of rows.
+    @Test func catalogEvidenceDoesNotTalkOfRows() {
+        let day = ObjectSamples.day, since = ReadTime.text(day)
+        let cases: [(Evidence.Source, Evidence.Count, String, String)] = [
+            (.catalog, .exact, "Read from the catalog of the server.", "The catalog of the server"),
+            (.catalog, .estimate, "Read from the catalog of the server, which may be behind.", "The catalog of the server"),
+            (.counters(since: day), .exact, "Counted by the server since \(since).", "Counters of the server"),
+            (.counters(since: nil), .exact, "Counted by the server, which does not say for certain since when.", "Counters of the server"),
+            (.counters(since: day), .estimate, "An estimate that the server has kept since \(since).", "Counters of the server"),
+            (
+                .counters(since: nil), .estimate,
+                "An estimate from the counters of the server, which does not say for certain since when it counts.", "Counters of the server"
+            ),
+            (.names, .estimate, "Concluded from names and types. Nothing was compared.", "Names and types of the columns"),
+        ]
+        for (source, count, summary, origin) in cases {
+            let evidence = Evidence(count: count, source: source, readAt: day)
+            #expect(EvidenceText.summary(of: evidence) == summary)
+            #expect(lines(evidence, now: day) == ["Source: " + origin, "Read at: " + ReadTime.text(day, now: day)])
+            #expect(!summary.contains("row") && EvidenceText.hasPanel(evidence))
+        }
+    }
+
+    @Test func whatWasNotCheckedSaysWhy() {
+        func reason(_ reason: Evidence.Reason) -> String { EvidenceText.summary(of: Evidence(count: .notCounted, source: .catalog, reason: reason)) }
+        #expect(reason(.missingRight("VIEW SERVER STATE")) == "This login lacks VIEW SERVER STATE, so the server does not give this.")
+        #expect(reason(.serverDoesNotCount("track_counts = off")) == "The server does not count this: track_counts = off")
+        #expect(reason(.engineHasNone) == "This kind of database does not record this")
+    }
+
     /// Without statistics PostgreSQL has no number, and ANALYZE makes one.
     @Test func missingStatisticsAreNamed() throws {
         let table = try #require(facts(.postgres, stats(rows: nil)).first)
@@ -1231,6 +1261,11 @@ struct ObjectTextTests {
         let both = ObjectSamples.key("lines", ["order_id", "shop_id"], to: "orders", ["id", "shop"])
         #expect(ObjectText.columns(both.pairs.map(\.column)) == "(order_id, shop_id)")
         #expect(ObjectText.referenced(by: both) == "(id, shop)")
+        let cut = ForeignKeyConstraint(
+            source: both.source, target: both.target, name: "cut", ordinal: 0, pairs: Array(both.pairs.prefix(1)), isWhole: false,
+            isEnforced: true, isValidated: nil
+        )
+        #expect(ObjectText.columns(cut.pairs.map(\.column), of: cut) == "(order_id, …)" && ObjectText.referenced(by: cut) == "(id, …)")
         #expect(ObjectText.referenced(by: ObjectSamples.key("lines", ["order_id"], to: nil, nil)) == nil)
         let other = TableRef(database: "sales", name: "orders")
         #expect(ObjectText.name(of: other, besides: ObjectSamples.object(schema: "sales")) == "orders")

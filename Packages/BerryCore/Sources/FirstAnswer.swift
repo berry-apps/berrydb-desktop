@@ -28,7 +28,7 @@ package func boundedAnswer<Value: Sendable>(
 }
 
 /// `boundedAnswer` for work that can fail, which also ends with its caller.
-func boundedResult<Value: Sendable>(
+package func boundedResult<Value: Sendable>(
     within bound: Duration, of work: @escaping @Sendable () async throws -> Value
 ) async throws -> Value? {
     let working = Task { try await work() }

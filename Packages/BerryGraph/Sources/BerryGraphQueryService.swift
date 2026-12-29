@@ -199,16 +199,17 @@ public struct BerryGraphQueryService: Sendable {
     }
 
     /// Harvested statistics of one table or index, limited to the
-    /// statistic keys (`rows`, `size_bytes`, `seq_scan`, `idx_scan`,
-    /// `unused`) so other node attributes are never surfaced.
+    /// statistic keys (`rows`, `size_bytes`, `size_read_at`, `seq_scan`,
+    /// `idx_scan`, `unused`) so other node attributes are never surfaced.
     public struct NodeStatistics: Equatable, Sendable, Codable {
         public let name: String
         public let fields: [String: String]
     }
 
     /// Statistics of one table and of each of its indexes. An index has
-    /// `idx_scan`, `scans` with words for a number that needs them, and
-    /// `unused` where the finding about unused indexes would say the same.
+    /// `idx_scan` where the server counts scans, `scans` with words for a number
+    /// that needs them, and `unused` where the finding about unused indexes
+    /// would say the same.
     public struct TableStatistics: Equatable, Sendable, Codable {
         public let table: String
         public let fields: [String: String]
@@ -526,10 +527,10 @@ public struct BerryGraphQueryService: Sendable {
             + "not looked at; some of them can be needed all the same. "
         let rule = isOnStandby
             ? "No index is called unused on a standby, since the primary has the same index and counts its own scans. "
-            : "Unused are only indexes that BerryDB watched for \(IndexUse.daysToWatch) days without a scan in one counting period. "
+            : "Unused are only indexes that BerryDB watched for \(IndexUse.daysToCallUnused) days without a scan in one counting period. "
         return more + rule
-            + "Primary keys, unique indexes and those that begin with the columns of a foreign key are needed without scans "
-            + "and never called unused. " + IndexAdvisor.advice(isOnStandby: isOnStandby)
+            + "Primary keys, unique indexes and those on a column of a foreign key can be needed without scans "
+            + "and are never called unused. " + IndexAdvisor.advice(isOnStandby: isOnStandby)
     }
 
     /// The first `limit` of `nodes` in `order`, sorted, or every node when
@@ -567,8 +568,9 @@ public struct BerryGraphQueryService: Sendable {
         let spare = try reader?.spareIndexes(profileID: profileID, of: [(table, counted)], in: graph).found ?? []
         let spareUses = Dictionary(spare.map { ($0.name, $0.use) }, uniquingKeysWith: { first, _ in first })
         let uses = counted.mapValues { IndexUse($0) }
+        let notCounted = try row.flatMap { try reader?.reasonNotCounted(uses, of: $0) }
         let indexes = uses.sorted { $0.key < $1.key }.map { name, use in
-            NodeStatistics(name: name, fields: Self.fields(of: use, spare: spareUses[name]))
+            NodeStatistics(name: name, fields: Self.fields(of: use, spare: spareUses[name], notCounted: notCounted))
         }
         let withoutScans = uses.values.filter(\.hasNoScans)
         return TableStatistics(
@@ -579,17 +581,18 @@ public struct BerryGraphQueryService: Sendable {
 
     /// `spare` is the same use with what was watched, for an index that
     /// nothing is known to need.
-    private static func fields(of use: IndexUse, spare: IndexUse?) -> [String: String] {
-        var fields = ["idx_scan": String(use.scans)]
+    private static func fields(of use: IndexUse, spare: IndexUse?, notCounted: Evidence.Reason?) -> [String: String] {
+        // Another number than one of scans says no more than `unused`.
+        var fields = use.isStartLoose ? [:] : ["idx_scan": String(use.scans)]
         if !use.isCounted {
-            fields["scans"] = "An old number: this server does not count scans, track_counts is off"
+            fields["scans"] = "Not known. " + FindingWords.indexUseNotCounted(notCounted, in: .english)
         } else if !use.hasNoScans {
             fields["unused"] = "false"
         } else if let spare {
             fields["scans"] = IndexAdvisor.words(for: spare)
             if spare.isUnused { fields["unused"] = "true" }
         } else {
-            fields["scans"] = "0 scans on this server. The index is needed without them, or its definition was not read"
+            fields["scans"] = "0 uses counted on this server. The index is needed without them, or its definition was not read"
         }
         return fields
     }
@@ -786,7 +789,7 @@ public struct BerryGraphQueryService: Sendable {
     }
 
     private func statFields(_ attrs: [String: String]) -> [String: String] {
-        let keys: Set<String> = ["rows", "size_bytes", "seq_scan", "idx_scan", "unused"]
+        let keys: Set<String> = ["rows", "size_bytes", "size_read_at", "seq_scan", "idx_scan", "unused"]
         return attrs.filter { keys.contains($0.key) }
     }
 

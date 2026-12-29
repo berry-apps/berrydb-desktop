@@ -255,6 +255,8 @@ extension SchemaCatalog {
             guard let triggers = introspector as? any TableTriggerReading, let dump = introspector as? any SchemaDumping
             else { return nil }
             let keys = try await introspector.foreignKeyConstraints(.touching([TableRef(database: table.database, name: table.name)]))
+            // Such a key does not say which rows go with a deleted one.
+            guard keys.allSatisfy(\.isWhole) else { return nil }
             let named = try await introspector.tableDetail(table).columns.map(\.name)
             guard !named.isEmpty else { return nil }
             let followers = keys.filter(\.changesRowsOnDelete).map(\.source)

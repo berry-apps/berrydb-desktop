@@ -91,7 +91,7 @@ extension NSView {
     /// the bounds of a view that does not clip what it draws.
     var shownRectInWindow: NSRect { convert(visibleRect.intersection(bounds), to: nil) }
 
-    fileprivate func firstView(where isWanted: (NSView) -> Bool) -> NSView? {
+    func firstView(where isWanted: (NSView) -> Bool) -> NSView? {
         if isWanted(self) { return self }
         for view in subviews {
             if let found = view.firstView(where: isWanted) { return found }

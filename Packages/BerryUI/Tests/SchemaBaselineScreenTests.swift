@@ -155,7 +155,10 @@ struct SchemaBaselineScreenTests {
 
         screen.accept(screen.open)
         try await wait { vm.pinnedSchema?.check?.counted == 0 }
-        #expect(!SchemaBaselineBadge.isShown(vm.pinnedSchema?.check) && vm.schemaDrifts.map(\.reason) == [.accepted])
+        #expect(
+            !SchemaBaselineBadge.isShown(vm.pinnedSchema?.check) && vm.schemaDrifts.map(\.reason) == [.accepted],
+            "\(screen.decisionFailure ?? "no failure"), the screen counts \(String(describing: screen.baseline?.check?.counted))"
+        )
         try await wait { screen.open.isEmpty }
 
         try await ComparedShops.run("DROP INDEX orders_total", on: file)
@@ -169,6 +172,41 @@ struct SchemaBaselineScreenTests {
         vm.closeTab(id: "tool:schemaBaseline")
         #expect(vm.schemaBaselineScreen == nil)
         vm.disconnect()
+    }
+
+    /// A pass and an answer of the person each read the baseline again, and the
+    /// reading that began first can end last.
+    @Test func anOlderReadingOfTheBaselineIsLeftOut() async throws {
+        let file = try ComparedShops.makeFile()
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await ComparedShops.run("CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL)", on: file)
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        let profile = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: file.path)
+        vm.save(profile: profile, secrets: ConnectionSecrets())
+        await vm.connect(profile: profile)
+        defer { vm.disconnect() }
+        vm.openScreen("schemaBaseline")
+        let screen = try #require(vm.schemaBaselineScreen)
+        screen.pin(.now)
+        try await wait { !screen.isBusy }
+        await vm.harvestCoordinator?.waitUntilIdle(profileID: profile.id)
+        #expect(vm.pinnedSchema != nil)
+
+        let gate = HoldGate()
+        let older = Task {
+            await vm.reloadSchemaBaseline { baselines, id in
+                let found = WorkspaceViewModel.StoredBaseline(baselines, of: id)
+                await gate.hold()
+                return found
+            }
+        }
+        await gate.waitUntilHeld()
+        try SchemaBaselines(store: #require(vm.store)).remove(of: profile.id, at: Date())
+        await vm.reloadSchemaBaseline()
+        #expect(vm.pinnedSchema == nil)
+        await gate.release()
+        _ = await older.value
+        #expect(vm.pinnedSchema == nil)
     }
 
     @Test("Case 14, two windows: the recorded schema is pinned after the pass of another window, not during it")

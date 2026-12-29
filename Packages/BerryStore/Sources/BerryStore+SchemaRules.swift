@@ -104,9 +104,13 @@ extension BerryStore {
             // Newest first.
             var open: [RecordedChange] = []
             if let since = history?.openSince {
-                open = try Row.fetchAll(
-                    db, sql: "SELECT id, at FROM schema_change WHERE profileID = ? AND at >= ? ORDER BY at DESC, id DESC",
-                    arguments: [profileID, since]
+                // Those of another place are of another window. One of an
+                // earlier version does not say.
+                open = try Row.fetchAll(db, sql: """
+                    SELECT id, at FROM schema_change
+                    WHERE profileID = ?1 AND at >= ?2 AND (?3 IS NULL OR place IS NULL OR place = ?3)
+                    ORDER BY at DESC, id DESC
+                    """, arguments: [profileID, since, scope?.place]
                 ).map { RecordedChange(id: $0["id"], at: $0["at"]) }
             }
             let now = history?.now ?? Date()
@@ -128,7 +132,7 @@ extension BerryStore {
                     if before.text == object.rules, row["isOutdated"] == false, began != nil { continue }
                     let difference = before.text == object.rules ? nil : history?.difference(before.text, object.rules)
                     if let history, let difference, difference != .none {
-                        if open.isEmpty { open = [try Self.change(at: history.now, profileID: profileID, db)] }
+                        if open.isEmpty { open = [try Self.change(at: history.now, profileID: profileID, place: scope?.place, db)] }
                         // The one that changed the object, else the newest.
                         var change = open[0]
                         var isVersion = false
@@ -199,11 +203,11 @@ extension BerryStore {
     }
 
     /// The change the pass at `now` wrote, or a new one.
-    private static func change(at now: Date, profileID: UUID, _ db: Database) throws -> RecordedChange {
+    private static func change(at now: Date, profileID: UUID, place: String?, _ db: Database) throws -> RecordedChange {
         let own = try Int64.fetchOne(
             db, sql: "SELECT id FROM schema_change WHERE profileID = ? AND at = ? ORDER BY id DESC LIMIT 1", arguments: [profileID, now]
         )
-        var stamp = SchemaChangeStamp(profileID: profileID, now: now, id: own)
+        var stamp = SchemaChangeStamp(profileID: profileID, now: now, place: place, id: own)
         return RecordedChange(id: try stamp.resolve(db), at: now)
     }
 

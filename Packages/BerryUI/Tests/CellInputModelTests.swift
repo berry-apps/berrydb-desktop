@@ -8,7 +8,7 @@ import Testing
 
 /// The input that opens at a cell.
 @MainActor
-@Suite("Cell inputs in the grid", .serialized)
+@Suite("Cell inputs in the grid", .serialized, .oneKeyboard)
 struct CellInputModelTests {
     /// Takes every answer and remembers it.
     @MainActor

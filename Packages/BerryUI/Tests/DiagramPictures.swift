@@ -677,5 +677,17 @@ struct DiagramPictures {
         let sqlServer = state(unnamed, of: "orders", driver: .sqlserver)
         try await finish(sqlServer)
         try await write(sqlServer, "no-permission-sqlserver")
+
+        // MySQL gives a key without the columns that the account may not see.
+        let partial = ForeignKeyConstraint(
+            source: TableRef(database: "public", name: "orders"), target: TableRef(database: "public", name: "customers"),
+            name: "orders_customer_fkey", ordinal: 0, pairs: [], isWhole: false, isEnforced: true, isValidated: true
+        )
+        let undrawn = DiagramServer(tables: Server.shopTables, keys: Array(Server.shopKeys.suffix(3)) + [partial])
+        let withoutKey = state(undrawn, of: "orders", driver: .mysql)
+        try await finish(withoutKey)
+        #expect(withoutKey.reading?.model.tablesWithHiddenKeys.count == 1)
+        try await write(withoutKey, "undrawn-keys", size: CGSize(width: 1000, height: 460))
+        try await write(withoutKey, "undrawn-keys-narrow", size: CGSize(width: 480, height: 420))
     }
 }

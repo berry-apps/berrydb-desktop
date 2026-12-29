@@ -780,9 +780,9 @@ struct TabFactsTests {
         var shown = ToolScreens.Insights(list: [Self.finding("app"), Self.finding("audit", example: example)], isLoading: false)
         shown.selectedPlace = shown.list[1].place
         // Two tables of one name have findings with one id.
-        #expect(shown.selected?.targetSchema == "audit")
+        #expect(shown.selected?.table?.database == "audit")
         let facts = TabFacts(shown, masked)
-        #expect(facts.summary.contains("Findings: 0 critical, 2 warning, 0 info."))
+        #expect(facts.summary.contains("Findings about recent queries: 0 critical, 2 warning, 0 info."))
         #expect(facts.entries.first?.text().contains("about the table audit.users") == true)
         #expect(!text(facts).contains("example.com"), "\(text(facts))")
         #expect(text(TabFacts(shown, everything)).contains(example))

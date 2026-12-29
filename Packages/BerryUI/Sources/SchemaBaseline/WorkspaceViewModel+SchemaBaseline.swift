@@ -17,27 +17,46 @@ extension WorkspaceViewModel {
     /// Reads what is stored about the baseline of the open connection, which
     /// is little: neither the copy nor the recorded schema. What was shown
     /// stays when the store does not answer, and the error is returned.
+    ///
+    /// Two readings can run at once, and the one that began first can end last.
+    /// What it found is older by then, and is left out.
+    ///
+    /// - Parameter read: a test decides with it when a reading ends.
     @discardableResult
-    func reloadSchemaBaseline() async -> (any Error)? {
+    func reloadSchemaBaseline(
+        _ read: @escaping @Sendable (SchemaBaselines, UUID) async -> StoredBaseline = { StoredBaseline($0, of: $1) }
+    ) async -> (any Error)? {
         guard let store, let profileID = session?.profileID, schemaProfileID == profileID else {
             (pinnedSchema, isBaselineUnreadable, schemaDrifts) = (nil, false, [])
             return nil
         }
-        typealias Found = (baseline: Result<SchemaBaseline?, any Error>, drifts: [SchemaDriftRecord]?)
-        let found = await Task.detached(priority: .userInitiated) { () -> Found in
-            let baselines = SchemaBaselines(store: store)
-            let drifts = try? baselines.drifts(of: profileID)
-            return (baseline: Result { try baselines.baseline(of: profileID) }, drifts: drifts)
-        }.value
-        guard schemaProfileID == profileID else { return nil }
+        baselineReadings.begun += 1
+        let reading = baselineReadings.begun
+        let found = await Task.detached(priority: .userInitiated) { await read(SchemaBaselines(store: store), profileID) }.value
+        guard schemaProfileID == profileID, reading > baselineReadings.shown else { return nil }
         if let drifts = found.drifts { schemaDrifts = drifts }
         switch found.baseline {
         case let .success(baseline):
+            baselineReadings.shown = reading
             (pinnedSchema, isBaselineUnreadable) = (baseline, false)
             return nil
         case let .failure(error):
-            if case SchemaBaselines.Refusal.unreadable = error { (pinnedSchema, isBaselineUnreadable) = (nil, true) }
+            if case SchemaBaselines.Refusal.unreadable = error {
+                baselineReadings.shown = reading
+                (pinnedSchema, isBaselineUnreadable) = (nil, true)
+            }
             return error
+        }
+    }
+
+    /// What the store has about the baseline of a connection.
+    struct StoredBaseline: Sendable {
+        let baseline: Result<SchemaBaseline?, any Error>
+        let drifts: [SchemaDriftRecord]?
+
+        init(_ baselines: SchemaBaselines, of profileID: UUID) {
+            drifts = try? baselines.drifts(of: profileID)
+            baseline = Result { try baselines.baseline(of: profileID) }
         }
     }
 

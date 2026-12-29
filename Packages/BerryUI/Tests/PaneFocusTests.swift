@@ -10,7 +10,7 @@ import Testing
 /// Which pane the commands work on, with the panes of the workspace, a real
 /// editor and real grids in a window.
 @MainActor
-@Suite("Focused pane", .serialized)
+@Suite("Focused pane", .serialized, .oneKeyboard)
 struct PaneFocusTests {
     @MainActor
     private struct Desk {

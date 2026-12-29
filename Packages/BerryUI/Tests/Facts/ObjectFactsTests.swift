@@ -54,14 +54,27 @@ struct ObjectFactsTests {
     }
 
     @Test(arguments: [
-        (SchemaObjectKind.table, DriverID.postgres, "statistics are missing, and ANALYZE collects them."),
-        (.view, .postgres, "a view holds no rows of its own."), (.table, .mysql, "the database gives none."),
+        (SchemaObjectKind.table, DriverID.postgres, "Statistics are missing. ANALYZE collects them."),
+        (.view, .postgres, "A view holds no rows of its own."), (.table, .mysql, "The database gives no number."),
     ])
     func whyThereIsNoNumberIsGiven(kind: SchemaObjectKind, driver: DriverID, reason: String) async {
         let stats = TableStats(estimatedRowCount: nil, sizeBytes: kind == .view ? 0 : 8_192, engine: nil, comment: nil)
         let tab = await state(of: ObjectSamples.object("orders", kind), at: .overview, driver: driver, definition: "", stats: stats)
         let said = text(TabFacts(tab, everything))
-        #expect(said.contains("The number of rows is not known: \(reason)"), "\(said)")
+        #expect(said.contains("The number of rows is not known. \(reason)"), "\(said)")
+    }
+
+    @Test(arguments: [
+        (Evidence.Source.catalog, "read from the catalog of the server."), (.counters(since: nil), "from the counters of the server."),
+        (.names, "concluded from names and types."),
+    ])
+    func aNumberSaysWhereItComesFrom(source: Evidence.Source, basis: String) async {
+        let stats = TableStats(
+            estimatedRowCount: 12, sizeBytes: nil, engine: nil, comment: nil, rowEvidence: Evidence(count: .estimate, source: source)
+        )
+        let tab = await state(of: ObjectSamples.object(), at: .overview, definition: "", stats: stats)
+        let said = text(TabFacts(tab, everything))
+        #expect(said.contains("Rows: 12, \(basis)"), "\(said)")
     }
 
     /// The words of the server can hold the path of a file.
@@ -72,7 +85,7 @@ struct ObjectFactsTests {
         )
         let tab = await state(of: ObjectSamples.object(), at: .overview, driver: .mysql, definition: "", stats: stats)
         let said = text(TabFacts(tab, everything))
-        #expect(said.contains("The number of rows is not known: it could not be read.") && !said.contains("gone.MYI"), "\(said)")
+        #expect(said.contains("The number of rows is not known. It could not be read.") && !said.contains("gone.MYI"), "\(said)")
     }
 
     /// The page shows the same.

@@ -166,3 +166,100 @@ struct ConnectionPlaceTests {
         }
     }
 }
+
+@Suite("What is kept for a file that moved")
+struct MovedPlaceTests {
+    private let day = Date(timeIntervalSince1970: 1_797_000_000)
+    private let file = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: "/data/old.sqlite")
+
+    private func at(_ path: String, database: String? = nil) -> String {
+        var profile = file
+        profile.filePath = path
+        return profile.placeFingerprint(database: database)
+    }
+
+    /// Keeps one of everything for `place`, with `rows` as the mark of it.
+    private func keep(_ rows: Int64, for place: String, of id: UUID, in store: BerryStore) throws {
+        let row = SchemaStatsRecord(
+            profileID: id, database: nil, name: "logs", rows: rows, updatedAt: day, health: SchemaTableHealth()
+        )
+        try store.replaceSchemaStats(profileID: id, place: place, rows: [row], gaps: "[\(rows)]")
+        try store.noteStatisticsFailure(profileID: id, place: place, at: day.addingTimeInterval(60), gaps: "[\(rows)]")
+        try store.saveDailyReview(DailyReviewRecord(profileID: id, generatedAt: day, summaryJSON: "[\(rows)]", place: place))
+    }
+
+    private func makeStore() throws -> BerryStore {
+        let store = try BerryStore(path: ":memory:")
+        try store.save(file)
+        try store.updateSchemaGraphState(profileID: file.id) { $0.objectCount = 1 }
+        return store
+    }
+
+    private func text(_ value: String, of name: String) -> SchemaAnnotationRecord {
+        SchemaAnnotationRecord(
+            profileID: file.id, name: name, kind: "table", field: "displayName", value: value, state: "confirmed", source: "person",
+            changedAt: day
+        )
+    }
+
+    private func days(_ store: BerryStore, at place: String) throws -> [Int64?] {
+        try store.schemaStatsDays(profileID: file.id, place: place, database: nil, name: "logs").map(\.rows)
+    }
+
+    @Test func everythingGoesAlongWithTheFile() throws {
+        let store = try makeStore(), old = at("/data/old.sqlite"), new = at("/data/new.sqlite")
+        let listed = [SchemaListedObject(database: nil, name: "logs", kind: "table", fingerprint: "f")]
+        _ = try store.applySchemaListing(
+            profileID: file.id, objects: listed, relations: [], now: day, scope: PassScope(selectedSchemas: nil, place: old)
+        )
+        try keep(7, for: old, of: file.id, in: store)
+        // Each text has the place of its own database.
+        for catalog in [nil, "archive"] {
+            try store.changeSchemaAnnotations(profileID: file.id, catalog: catalog) { _ in
+                (save: [text("Log", of: "logs")], delete: [], result: ())
+            }
+        }
+
+        try store.updateConnection(id: file.id, key: nil, isSamePlace: true) { $0.filePath = "/data/new.sqlite" }
+
+        #expect(try days(store, at: new) == [7] && days(store, at: old).isEmpty)
+        #expect(try store.lastStatistics(profileID: file.id, place: new).rows.map(\.rows) == [7])
+        #expect(try store.statisticsFailure(profileID: file.id, place: new)?.gaps == "[7]")
+        #expect(try store.latestDailyReview(profileID: file.id, place: new)?.summaryJSON == "[7]")
+        #expect(try store.schemaChangeMarks(profileID: file.id).map(\.place) == [new])
+        for catalog in [nil, "archive"] {
+            let places = try store.schemaAnnotations(profileID: file.id, catalog: catalog).map(\.place)
+            #expect(places == [at("/data/new.sqlite", database: catalog)])
+        }
+    }
+
+    @Test func whatTheNewPathHasAlreadyStays() throws {
+        let store = try makeStore(), old = at("/data/old.sqlite"), new = at("/data/new.sqlite")
+        try keep(5, for: new, of: file.id, in: store)
+        try keep(7, for: old, of: file.id, in: store)
+
+        try store.updateConnection(id: file.id, key: nil, isSamePlace: true) { $0.filePath = "/data/new.sqlite" }
+
+        #expect(try days(store, at: new) == [5] && days(store, at: old) == [7])
+        #expect(try store.statisticsFailure(profileID: file.id, place: new)?.gaps == "[5]")
+    }
+
+    /// A person who picks another file, and another connection to the same one.
+    @Test func nothingElseMoves() throws {
+        let store = try makeStore(), old = at("/data/old.sqlite")
+        var other = ConnectionProfile(driverID: "sqlite", name: "Copy", filePath: "/data/old.sqlite")
+        other.sortOrder = 1
+        try store.save(other)
+        try store.updateSchemaGraphState(profileID: other.id) { $0.objectCount = 1 }
+        try keep(7, for: old, of: file.id, in: store)
+        try keep(9, for: old, of: other.id, in: store)
+
+        try store.updateConnection(id: file.id, key: nil) { $0.filePath = "/data/new.sqlite" }
+        #expect(try days(store, at: old) == [7])
+
+        try store.updateConnection(id: file.id, key: nil) { $0.filePath = "/data/old.sqlite" }
+        try store.updateConnection(id: file.id, key: nil, isSamePlace: true) { $0.filePath = "/data/new.sqlite" }
+        #expect(try store.schemaStatsDays(profileID: other.id, place: old, database: nil, name: "logs").map(\.rows) == [9])
+        #expect(try store.lastStatistics(profileID: other.id, place: old).rows.map(\.rows) == [9])
+    }
+}

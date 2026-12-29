@@ -84,7 +84,7 @@ private struct ShelfDriver: DataSourceDriver {
 /// have the same columns and as many rows. That is the ordinary case for
 /// collections: each tab reads the first 50 documents.
 @MainActor
-@Suite("Switching between table and collection tabs", .serialized)
+@Suite("Switching between table and collection tabs", .serialized, .oneKeyboard)
 struct TabSwitchTests {
     @MainActor
     private struct Pane {

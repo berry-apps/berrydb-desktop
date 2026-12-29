@@ -7,22 +7,82 @@ import Foundation
 /// state are gone while another tab of the pane is in front, so each hands
 /// over what it shows, and the tab can be read at any time.
 struct ToolScreens {
+    /// What was found, without the answers of people: neither their words nor
+    /// their names are in here, so they cannot be given away.
     struct Insights: Equatable {
+        /// What the checks or the plan of a recent query found.
+        enum Item: Equatable {
+            case finding(Finding)
+            case query(Insight)
+
+            var title: String {
+                switch self {
+                case .finding(let finding): FindingWords.title(finding)
+                case .query(let insight): insight.title
+                }
+            }
+
+            /// Nil where a plan does not name it.
+            var table: SchemaObjectKey? {
+                switch self {
+                case .finding(let finding): finding.table
+                case .query(let insight): insight.target
+                }
+            }
+
+            /// What an answer can name to lead to it.
+            var names: [ScreenLinks.Name] {
+                switch self {
+                case .finding(let finding):
+                    // An index and a constraint have names of their own. That
+                    // of a column would stand for many others.
+                    let part = finding.place.object == finding.table ? nil : finding.place.column
+                    return [finding.table.name, part].compactMap(\.self).map {
+                        ScreenLinks.Name(schema: finding.table.database, name: $0, item: .finding(finding.id))
+                    }
+                case .query(let insight):
+                    return insight.targetName.map {
+                        [ScreenLinks.Name(schema: insight.targetSchema, name: $0, item: .query(insight.place))]
+                    } ?? []
+                }
+            }
+        }
+
+        /// Those that are open.
+        var findings: [Finding] = []
+        var answered = 0
+        var setAside = 0
+        /// What the checks looked at, also when they found nothing. Nil when
+        /// none ran.
+        var coverage: FindingsReport.Coverage?
+        var selectedFinding: Finding.ID?
+
+        /// Of the recent queries.
         var list: [Insight] = []
-        /// A `place`, since an id can stand for more than one finding.
+        /// A `place`, since an id can stand for more than one of them.
         var selectedPlace: String?
         var workloadSkipped: ProbeSkipReason?
+        /// Whether the recent queries themselves could not be read.
+        var isHistoryUnread = false
+        /// Recent queries without a plan that could be looked at.
+        var queriesWithoutPlan = 0
         var isLoading = true
 
-        var selected: Insight? { list.first { $0.place == selectedPlace } }
+        var isEmpty: Bool { findings.isEmpty && list.isEmpty }
 
-        /// The selected finding and those about the same table, then the
-        /// others. With nothing selected all of them are others.
-        var ordered: (near: [Insight], others: [Insight]) {
-            guard let selected else { return ([], list) }
-            let rest = list.filter { $0.place != selected.place }
-            guard let table = selected.target else { return ([selected], rest) }
-            return ([selected] + rest.filter { $0.target == table }, rest.filter { $0.target != table })
+        var selected: Item? {
+            if let selectedFinding { return findings.first { $0.id == selectedFinding }.map(Item.finding) }
+            return selectedPlace.flatMap { place in list.first { $0.place == place } }.map(Item.query)
+        }
+
+        /// The selected one and those about the same table, then the others.
+        /// With nothing selected all of them are others.
+        var ordered: (near: [Item], others: [Item]) {
+            let all = findings.map(Item.finding) + list.map(Item.query)
+            guard let selected else { return ([], all) }
+            let rest = all.filter { $0 != selected }
+            guard let table = selected.table else { return ([selected], rest) }
+            return ([selected] + rest.filter { $0.table == table }, rest.filter { $0.table != table })
         }
     }
 
@@ -71,8 +131,8 @@ struct ToolScreens {
 }
 
 extension Insight {
-    /// Tells findings of one rule about indexes of one name on two tables
-    /// apart. `id` does not, and what the user dismissed is stored under it.
+    /// Tells findings of one rule about tables of one name in two schemas
+    /// apart. `id` need not, and what the user dismissed is stored under it.
     var place: String { "\(id)\u{1F}\(targetNode ?? "")" }
 
     /// The table to open for it.

@@ -28,6 +28,10 @@ public struct DiagramModel: Sendable, Equatable {
     /// stand apart, so that nothing that asks for the keys of the database
     /// takes one of them for a key.
     public var guesses: [DiagramRelationship] = []
+    /// The tables that have, or can have, a foreign key that is not drawn
+    /// because the account sees not all of its columns, see
+    /// `ForeignKeyConstraint.isWhole`. A line would claim a shorter key.
+    public var tablesWithHiddenKeys: Set<DiagramNodeID> = []
 
     /// All that has a line.
     public var lines: [DiagramRelationship] { relationships + guesses }
@@ -40,7 +44,8 @@ public struct DiagramModel: Sendable, Equatable {
     /// The diagram of tables that were read. A key counts once however many
     /// reads returned it. One whose own table is not among `details` is left
     /// out, since there is no card it could start from; one that refers to a
-    /// table that is not stays, for the mark on its column.
+    /// table that is not stays, for the mark on its column. One that is not
+    /// whole gives its table a place in `tablesWithHiddenKeys` instead.
     public init(details: [TableDetail], constraints: [ForeignKeyConstraint]) {
         var children: [DiagramNodeID: TableDetail] = [:]
         for detail in details where children[DiagramNodeID(detail.ref)] == nil {
@@ -49,7 +54,8 @@ public struct DiagramModel: Sendable, Equatable {
 
         var keyColumns: [DiagramNodeID: Set<String>] = [:]
         var known: Set<String> = []
-        relationships = constraints.compactMap { key in
+        tablesWithHiddenKeys = Set(constraints.filter { !$0.isWhole }.map { DiagramNodeID($0.source) }.filter { children[$0] != nil })
+        relationships = constraints.filter(\.isWhole).compactMap { key in
             let child = DiagramNodeID(key.source)
             let id = DiagramRelationship.id(of: key)
             guard let detail = children[child], known.insert(id).inserted else { return nil }
@@ -80,6 +86,7 @@ public struct DiagramModel: Sendable, Equatable {
         tables.removeAll { $0.id == table }
         relationships.removeAll { $0.child == table }
         guesses.removeAll { $0.child == table || $0.parent == table }
+        tablesWithHiddenKeys.remove(table)
     }
 
     /// The tables that these keys refer to and that are not on the diagram,

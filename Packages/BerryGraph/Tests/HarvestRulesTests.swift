@@ -59,11 +59,28 @@ final class RulesIntrospector: TableRulesReading, ColumnTypeReading, CatalogRead
         return Dictionary(uniqueKeysWithValues: refs.filter { !isGone($0) }.map { ($0, known[$0] ?? TableRules()) })
     }
 
+    /// Whether it has to ask for each table by itself, as MariaDB has to for an
+    /// account without a right to the whole database.
+    var asksOneByOne = false
+
+    func rulesWithoutKeys(of refs: [TableRef], looks: TableLooks) async throws -> [TableRef: TableRules] {
+        var rules = try await rulesWithoutKeys(of: refs)
+        guard asksOneByOne else { return rules }
+        let asked = looks.take(refs.count)
+        catalog.record("looks", asked)
+        for ref in refs.dropFirst(asked) {
+            rules[ref]?.leaveOpen(["indexes", "constraints", "foreign_keys"])
+            rules[ref]?.isBeyondLooks = true
+        }
+        return rules
+    }
+
     func columnTypes(of refs: [TableRef]) async throws -> [TableRef: [TableRules.Column]] { types.filter { refs.contains($0.key) } }
 
     func beginCatalogReads() async throws -> CatalogReadScope? { try await catalog.beginCatalogReads() }
     func endCatalogReads(_ scope: CatalogReadScope, commit: Bool) async { await catalog.endCatalogReads(scope, commit: commit) }
 
+    var looks: [Int] { catalog.calls.filter { $0.name == "looks" }.map(\.count) }
     var ruleReads: [Int] { catalog.calls.filter { $0.name == "rules" }.map(\.count) }
 }
 
@@ -124,7 +141,28 @@ struct HarvestRulesTests {
         try await waitUntil { await landings.count == 1 }
         #expect(try reader.rules(profileID: profile, of: first) == checked)
         #expect(fake.ruleReads == [2, 2, 1])
-        #expect(try reader.rules(profileID: profile).count == 5)
+        #expect(try store.schemaRules(profileID: profile).count == 5)
+    }
+
+    /// However many parts the tables are read in.
+    @Test func aPassLooksAtNoMoreThanFiftyTablesOneByOne() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 130)
+        fake.asksOneByOne = true
+        await fake.gate.open()
+        let (store, coordinator, landings) = try make(fake, chunk: 40)
+        _ = await coordinator.request(.userAction, for: profile)
+        try await waitUntil { await landings.count == 1 }
+        #expect(fake.looks == [40, 10, 0, 0])
+        let report = try FindingsReport.stored(store, profileID: profile, driver: .mysql, place: nil, answers: [], dialect: nil)
+        let gaps = report.gaps.filter { $0.check == .indexRepeated }
+        #expect(gaps == [FindingGap(check: .indexRepeated, reason: .overLimit(50), tables: 80)])
+
+        // The next pass that reads them all has as many again. It finds the
+        // same, so nothing lands.
+        _ = await coordinator.request(.userAction, for: profile)
+        try await waitUntil { fake.looks.count == 8 }
+        #expect(fake.looks == [40, 10, 0, 0, 40, 10, 0, 0])
     }
 
     /// The fingerprint of a table does not see its checks, so the pass finds
@@ -295,6 +333,24 @@ struct HarvestRulesTests {
         let (store, coordinator, landings) = try make(fake)
         for (count, release) in [(1, nil), (2, "14"), (3, "16")] as [(Int, String?)] {
             let rules = view(" SELECT id\n   FROM public.t;", release)
+            fake.rules = [first: rules]
+            _ = await coordinator.request(.userAction, for: profile)
+            try await waitUntil { await landings.count == count }
+            #expect(try GraphReader(store: store).rules(profileID: profile, of: first) == rules)
+        }
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        #expect(marks.count == 1 && marks.first?.rulesChanged == 0)
+    }
+
+    /// The rules that an earlier version of the app stored do not say it.
+    @Test func theKindOfATableIsStoredAndNoChange() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 1)
+        await fake.gate.open()
+        let (store, coordinator, landings) = try make(fake)
+        for (count, kind) in [(1, nil), (2, .history), (3, .ordinary)] as [(Int, TableRules.TableKind?)] {
+            var rules = TableRules()
+            rules.tableKind = kind
             fake.rules = [first: rules]
             _ = await coordinator.request(.userAction, for: profile)
             try await waitUntil { await landings.count == count }
@@ -553,7 +609,7 @@ struct HarvestRulesTests {
         fake.failure = nil
         guard case .unchanged = await coordinator.request(.ownDDL, for: profile) else { Issue.record("a change"); return }
         try await waitUntil { await landings.count == 1 }
-        #expect(try GraphReader(store: store).rules(profileID: profile).count == 3)
+        #expect(try store.schemaRules(profileID: profile).count == 3)
         // Refused rules are no failed pass.
         #expect(try store.schemaGraphState(profileID: profile)?.lastErrorCode == nil)
         _ = await coordinator.request(.ownDDL, for: profile)
@@ -574,7 +630,7 @@ struct HarvestRulesTests {
         try await waitUntil { await landings.count == 1 }
         // One read of the pass that was stopped, then all of the next.
         #expect(fake.ruleReads.count == 5)
-        #expect(try GraphReader(store: store).rules(profileID: profile).count == 4)
+        #expect(try store.schemaRules(profileID: profile).count == 4)
     }
 
     @Test func leavingTheConnectionStopsTheRead() async throws {
@@ -623,7 +679,7 @@ struct HarvestRulesTests {
         #expect(try list(.full, bytes: twoWithoutRules).count == 1)
     }
 
-    @Test func aForeignKeyWithoutAnIndexIsFound() {
+    @Test func aForeignKeyWithoutAnIndexIsFound() throws {
         func rules(_ indexes: [TableRules.Index], primaryKey: [String]? = nil) -> TableRules {
             let key = ForeignKeyConstraint(
                 source: first, target: TableRef(database: "shop", name: "p"), name: "k", ordinal: 0,
@@ -638,27 +694,26 @@ struct HarvestRulesTests {
             change(&index)
             return index
         }
-        func findings(_ rules: TableRules, _ driver: DriverID = .postgres) -> [Insight] {
-            InsightEngine.analyze(rules: [(first, rules)], dialect: driver)
+        func findings(_ rules: TableRules, _ engine: SchemaSnapshot.Engine = .postgres) throws -> [Finding] {
+            let table = Compared.table("t0", in: "shop", [Compared.column("a")], rules: rules)
+            return try CatalogChecks.run(on: Compared.snapshot(engine, [table]), dialect: nil, checks: [.foreignKeyUnindexed]).found
         }
-        let found = findings(rules([]))
-        #expect(found.map(\.id) == ["index.unindexed_fk.shop.t0.a-b"] && found.first?.targetName == "t0")
-        #expect(found.first?.targetSchema == "shop")
-        for covered in [[index(["b", "a", "c"])], [index(["a", "b"], method: nil)]] { #expect(findings(rules(covered)).isEmpty) }
-        #expect(findings(rules([], primaryKey: ["a", "b"])).isEmpty)
+        let found = try findings(rules([]))
+        #expect(found.map(\.formerIDs) == [["index.unindexed_fk.shop.t0.a-b"]] && found.first?.table.name == "t0")
+        for covered in [[index(["b", "a", "c"])], [index(["a", "b"], method: nil)]] { #expect(try findings(rules(covered)).isEmpty) }
+        #expect(try findings(rules([], primaryKey: ["a", "b"])).isEmpty)
         let useless = [
             index(["a"]), index(["c", "a", "b"]), index(["a", "b"], method: "gin"), index(["a", "b"]) { $0.filter = "a > 0" },
             index(["a", "b"]) { $0.isValid = false }, index(["a", "b"]) { $0.parts[1].isExpression = true },
         ]
-        #expect(findings(rules(useless)).count == 1)
-        #expect(findings(rules([]), .mongodb).isEmpty)
+        #expect(try findings(rules(useless)).count == 1)
         // The primary key of a SQLite table may be among what is not known.
         var unread = rules([])
         unread.unknown = ["columns", "constraints", "options"]
-        #expect(findings(unread, .sqlite).isEmpty)
+        #expect(try findings(unread, .sqlite).isEmpty)
         // MariaDB can keep back the checks alone.
         unread.unknown = ["checks"]
-        #expect(findings(unread, .mysql).count == 1)
+        #expect(try findings(unread, .mysql).count == 1)
     }
 
     /// Every text of the rules holds the word "secret", and nothing else does.

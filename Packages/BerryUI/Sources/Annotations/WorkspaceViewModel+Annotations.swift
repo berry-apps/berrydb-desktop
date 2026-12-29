@@ -32,6 +32,9 @@ struct AnnotationTarget {
     let store: BerryStore
     let profile: ConnectionProfile
     let session: Session
+    /// The connection as it was opened, unlike `profile`, which is the saved
+    /// one with the name it has now.
+    let opened: ConnectionProfile?
     /// The database, nil where the names of the objects carry it.
     let catalog: String?
 
@@ -73,7 +76,7 @@ extension WorkspaceViewModel {
     }
 
     /// - Parameter exactly: as in `openAnnotations`.
-    private func changeAnnotations<T: Sendable>(
+    func changeAnnotations<T: Sendable>(
         of target: AnnotationTarget, exactly: Bool = false, _ change: @escaping @Sendable (SchemaAnnotations) throws -> T
     ) async throws -> T? {
         guard let names = await openAnnotations(target, exactly: exactly)?.names else { return nil }
@@ -96,7 +99,7 @@ extension WorkspaceViewModel {
         // Without its name, the texts would be mixed with those of the other
         // databases of the server.
         let isKept = catalog != nil || !session.capabilities.multipleDatabases || databaseKey("") == nil
-        return isKept ? AnnotationTarget(store: store, profile: profile, session: session, catalog: catalog) : nil
+        return isKept ? AnnotationTarget(store: store, profile: profile, session: session, opened: openedProfile, catalog: catalog) : nil
     }
 
     /// The names with the engine whose rules they follow. Nil for an engine
@@ -104,7 +107,8 @@ extension WorkspaceViewModel {
     ///
     /// - Parameter exactly: whether MariaDB has to be told from MySQL, for
     ///   which the server can have to be asked. They compare names alike, so
-    ///   only a file needs it.
+    ///   only a file needs it, and a table that gets another name: the two
+    ///   rename different constraints with it.
     /// - Parameter readsCollation: whether SQL Server may be asked for the
     ///   collation. Without it, a known one counts.
     func openAnnotations(
@@ -115,7 +119,8 @@ extension WorkspaceViewModel {
         guard let engine = SchemaSnapshot.Engine(driver: driver, version: version ?? "") else { return nil }
         let collation = driver == .sqlserver ? await collation(for: target, reads: readsCollation) : nil
         let names = SchemaAnnotations(
-            store: target.store, profileID: target.profile.id, catalog: target.catalog, engine: engine, collation: collation
+            store: target.store, profileID: target.profile.id, catalog: target.catalog, engine: engine, collation: collation,
+            opened: target.opened
         )
         return (names: names, engine: engine, collation: collation)
     }
@@ -160,6 +165,12 @@ extension WorkspaceViewModel {
         return .some(stored.isEmpty ? nil : stored)
     }
 
+    /// The same for a view, which hears of a change.
+    var shownAnnotationAuthor: String?? {
+        _ = annotationsRevision
+        return knownAnnotationAuthor
+    }
+
     func changeAnnotationAuthor() {
         _ = askAnnotationAuthor(knownAnnotationAuthor.flatMap { $0 } ?? NSFullUserName(), isChange: true)
         annotationsRevision += 1
@@ -191,14 +202,10 @@ extension WorkspaceViewModel {
         }
         work.save = { [weak self] edits, seen in
             guard let self, let target = self.annotationTarget(in: object.catalog) else { throw AnnotationScreenText.NotKept.connection }
-            return try await self.confirmAnnotations(edits, seen: seen, target)
+            return try await self.confirmAnnotations(edits, seen: seen, target).conflicts
         }
         work.revision = { [weak self] in self?.annotationsRevision ?? 0 }
-        work.author = { [weak self] in
-            guard let self else { return nil }
-            _ = self.annotationsRevision
-            return self.knownAnnotationAuthor
-        }
+        work.author = { [weak self] in self?.shownAnnotationAuthor }
         work.waits = { [weak self] in self?.namesWait(for: object) ?? false }
         work.changeAuthor = { [weak self] in self?.changeAnnotationAuthor() }
         work.offer = { [weak self] in
@@ -213,14 +220,16 @@ extension WorkspaceViewModel {
         return AnnotationEditor(object, on: engine, work: work)
     }
 
-    private func confirmAnnotations(
+    /// Asks for the name to confirm with, unless every text is removed. The
+    /// steps undo what was saved, see `SchemaAnnotations.putBack`.
+    func confirmAnnotations(
         _ edits: [SchemaAnnotations.Edit], seen: [SchemaAnnotation.Place: AnnotationFacts], _ target: AnnotationTarget
-    ) async throws -> [AnnotationMerge.Conflict] {
+    ) async throws -> (conflicts: [AnnotationMerge.Conflict], steps: [SchemaAnnotations.Reversal]) {
         // Nobody stands behind a text that is removed.
         let author = edits.contains { !$0.value.isEmpty } ? await annotationAuthor() : nil
-        let conflicts = try await changeAnnotations(of: target) { try $0.confirm(edits, by: author, seen: seen, at: Date()) }
-        guard let found = conflicts else { throw AnnotationScreenText.NotKept.connection }
-        return found
+        let saved = try await changeAnnotations(of: target) { try $0.confirmReversibly(edits, by: author, seen: seen, at: Date()) }
+        guard let saved else { throw AnnotationScreenText.NotKept.connection }
+        return saved
     }
 
     // MARK: Around a change of the schema
@@ -266,11 +275,12 @@ extension WorkspaceViewModel {
         return ending
     }
 
-    /// Lets the names go along with tables and columns that were renamed from
-    /// here. With `undoable` the renames were made in a transaction of the
-    /// person, whose ROLLBACK takes them back, so the names wait for its end.
+    /// Lets the names, and the answers to findings, go along with what was
+    /// renamed from here. With `undoable` the renames were made in a
+    /// transaction of the person, whose ROLLBACK takes them back, so the names
+    /// wait for its end.
     func followInAnnotations(_ changes: [SchemaChange], _ target: AnnotationTarget?, undoable: UncommittedRenames?) async {
-        guard changes.contains(where: \.isRename), let target else { return }
+        guard SchemaAnnotations.hasRenames(in: changes), let target else { return }
         guard let undoable else { return await follow(changes, target) }
         uncommittedChanges.append(UncommittedChange(session: target.session, names: target, kind: .renames(undoable)))
         // It can be over already, and then nothing else would ask.
@@ -284,7 +294,7 @@ extension WorkspaceViewModel {
         do {
             // The places it returns have a suggestion now, for which the page
             // asks what it belongs to.
-            _ = try await changeAnnotations(of: target) { try $0.follow(changes) }
+            _ = try await changeAnnotations(of: target, exactly: true) { try $0.follow(changes) }
         } catch {
             quickActionError = L("The table was changed, but its names and descriptions did not go along: \(error.localizedDescription)")
         }
@@ -474,7 +484,9 @@ extension WorkspaceViewModel {
         work.find = { [weak self] in
             guard let self, let open = await self.openAnnotations(target) else { throw AnnotationScreenText.NotKept.connection }
             return try await offMainActor {
-                let texts = try open.names.all().filter { $0.place == place && $0.state == .suggested && $0.source == source }
+                let texts = try open.names.all().filter { text in
+                    text.place == place && text.state == .suggested && text.source == source && !text.field.isFinding
+                }
                 return AnnotationPlacing.Found(rows: texts.isEmpty ? [] : [.init(place: place, texts: texts)], basis: nil)
             }
         }
@@ -504,7 +516,7 @@ extension WorkspaceViewModel {
                 let here = Set(known.snapshot.objects.map(\.key))
                 let databases = try open.names.ofOtherDatabases()
                 let others = databases.flatMap { other in
-                    Dictionary(grouping: other.annotations, by: \.place.object).map { object, texts -> AnnotationPlacing.Row in
+                    Dictionary(grouping: other.annotations, by: \.place.owner).map { object, texts -> AnnotationPlacing.Row in
                         let place = SchemaAnnotation.Place(object: object)
                         return AnnotationPlacing.Row(
                             place: place, in: other.catalog, texts: texts, target: here.contains(object) ? place : nil,
@@ -533,7 +545,7 @@ extension WorkspaceViewModel {
     private func placingWork(in target: AnnotationTarget) -> AnnotationPlacing.Work {
         var work = AnnotationPlacing.Work()
         work.move = { [weak self] row, new in
-            let staying = try await self?.changeAnnotations(of: target) { names -> Int in
+            let staying = try await self?.changeAnnotations(of: target, exactly: true) { names -> Int in
                 guard let database = row.database else { return try names.move(row.place, to: new, only: row.texts) }
                 return try names.take(row.texts, from: database, to: new)
             }

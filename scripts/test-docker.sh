@@ -187,6 +187,8 @@ Indexes of Elasticsearch copied on servers
 Keys and checks on MySQL and MariaDB
 Keys and checks on Postgres
 Keys and checks on SQL Server
+Keys and indexes on MySQL and MariaDB
+Keys on Postgres
 KnownHosts over a real SSH connection
 libSQL driver conformance
 Load more rows from DynamoDB
@@ -278,6 +280,7 @@ Schema facts on Postgres
 Schema facts on SQL Server
 Schema scripts on servers
 Scripts with routines on servers
+Sizes of partitions on Postgres
 SQL Server app transactions
 SQL Server backup round trip
 SQL Server bulk introspection
@@ -321,6 +324,7 @@ Statement measurement on servers
 Statement parameters on a server
 Statistics on MySQL
 Statistics on Postgres
+Statistics on SQL Server
 Structured plans on Postgres
 Structured plans on MySQL
 Structured plans on SQL Server

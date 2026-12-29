@@ -44,8 +44,10 @@ struct Annotated {
     }
 
     /// As another window has them.
-    func opened(_ catalog: String?, collation: String? = nil) -> SchemaAnnotations {
-        SchemaAnnotations(store: store, profileID: profile, catalog: catalog, engine: engine, collation: collation)
+    ///
+    /// - Parameter connection: as that window opened it. Nil for the saved one.
+    func opened(_ catalog: String?, collation: String? = nil, as connection: ConnectionProfile? = nil) -> SchemaAnnotations {
+        SchemaAnnotations(store: store, profileID: profile, catalog: catalog, engine: engine, collation: collation, opened: connection)
     }
 
     /// Of any state, which a person cannot give them.
@@ -54,9 +56,28 @@ struct Annotated {
     }
 
     static func edit(
-        _ value: String, at place: Place = Annotated.place(), field: SchemaAnnotation.Field = .displayName, over former: String? = nil
+        _ value: String, at place: Place = Annotated.place(), field: SchemaAnnotation.Field = .displayName, over former: String? = nil,
+        state: SchemaAnnotation.State = .confirmed
     ) -> SchemaAnnotations.Edit {
-        SchemaAnnotations.Edit(place: place, field: field, value: value, former: former)
+        SchemaAnnotations.Edit(place: place, field: field, value: value, former: former, state: state)
+    }
+
+    static func index(_ name: String, of table: String = "orders", in schema: String? = "public") -> Place {
+        .index(name, of: place(table, in: schema).object)
+    }
+
+    /// Without a name it goes by `columns`.
+    static func constraint(
+        _ name: String?, _ columns: [String] = [], of table: String = "orders", in schema: String? = "public"
+    ) -> Place {
+        .constraint(name, columns: columns, of: place(table, in: schema).object)
+    }
+
+    /// The answer of a person to what `check` found at `place`.
+    static func answer(
+        _ value: String, to check: Finding.Check, at place: Place, state: SchemaAnnotation.State = .confirmed, seen: AnnotationFacts? = nil
+    ) -> SchemaAnnotation {
+        entry(value, at: place, field: .finding(check), state: state, seen: seen)
     }
 
     /// - Parameter former: what the entry has, or nothing gets saved.
@@ -295,6 +316,31 @@ struct SchemaAnnotationsTests {
         #expect(try Set(shop.values()) == ["Net total", "Orders"])
     }
 
+    @Test func aFindingIsDismissedAndAnsweredWithTheSameWords() throws {
+        let field = SchemaAnnotation.Field.finding(.noPrimaryKey)
+        let shop = try Annotated()
+        func confirm(_ state: SchemaAnnotation.State, over former: String?) throws -> [AnnotationMerge.Conflict] {
+            let edit = Annotated.edit("A log", field: field, over: former, state: state)
+            return try shop.annotations.confirm([edit], by: "Binh", seen: [:], at: Annotated.later)
+        }
+        #expect(try confirm(.dismissed, over: nil).isEmpty)
+        #expect(try shop.annotations.all().map(\.state) == [.dismissed])
+        #expect(try confirm(.confirmed, over: "A log").isEmpty)
+        #expect(try shop.annotations.all().map(\.state) == [.confirmed])
+
+        // Somebody who did not see it wrote the same and meant the other.
+        let conflicts = try confirm(.dismissed, over: nil)
+        #expect(conflicts.map(\.mine?.state) == [.confirmed] && conflicts.map(\.theirs.state) == [.dismissed])
+        #expect(try shop.annotations.all().map(\.state) == [.confirmed])
+        #expect(try confirm(.confirmed, over: nil).isEmpty)
+
+        #expect(throws: Refusal.otherState) { try confirm(.suggested, over: "A log") }
+        for field in [SchemaAnnotation.Field.displayName, .description] {
+            let edit = Annotated.edit("Orders", field: field, state: .dismissed)
+            #expect(throws: Refusal.otherState) { try shop.annotations.confirm([edit], by: nil, seen: [:], at: Annotated.later) }
+        }
+    }
+
     @Test func aTextThatDoesNotFitIsRefused() throws {
         let shop = try Annotated()
         #expect(throws: Refusal.tooLong(limit: 200)) { try shop.confirm(String(repeating: "x", count: 201)) }
@@ -512,6 +558,17 @@ struct SchemaAnnotationsTests {
         #expect(try names("orders", "Total", on: .mysql) == ["Orders", "Total", nil])
     }
 
+    @Test func anAnswerIsNoNameOfItsTable() throws {
+        let place = Annotated.place("orders", in: nil), total = Annotated.place("orders", "total", in: nil)
+        let answers = [
+            Annotated.answer("A log", to: .noPrimaryKey, at: place), Annotated.answer("An export", to: .keyTypeDiffers, at: total),
+        ]
+        #expect(try Annotated(.sqlite, answers).annotations.annotations(of: place.object).isEmpty)
+        // The names came with a file, in another case than the answers.
+        let shop = try Annotated(.sqlite, answers + [Annotated.entry("Orders", at: Annotated.place("ORDERS", in: nil))])
+        #expect(try shop.annotations.annotations(of: place.object)[nil, .displayName]?.value == "Orders")
+    }
+
     @Test func namesTellWhetherTheConnectionLedElsewhere() throws {
         let shop = try Annotated(.postgres, catalog: "shop", [Annotated.entry("Orders"), Annotated.entry("Total", at: Annotated.place("orders", "total"))])
         #expect(try !shop.annotations.annotations(of: Annotated.place().object).hasSomeFromElsewhere)
@@ -523,6 +580,37 @@ struct SchemaAnnotationsTests {
         #expect(found["total", .displayName]?.isFromElsewhere == true && found[nil, .displayName]?.isFromElsewhere == false)
         #expect(found[nil, .displayName]?.value == "Purchases")
         #expect(try shop.annotations.all().filter(\.isFromElsewhere).map(\.value) == ["Total"])
+    }
+
+    /// The connection was edited while a window has it open.
+    @Test func aWindowReadsAndWritesForWhereItWasOpened() throws {
+        let shop = try Annotated(.postgres, catalog: "shop", [Annotated.entry("Orders")])
+        let before = try #require(try shop.store.connectionProfile(id: shop.profile))
+        var edited = before
+        edited.host = "db.example.com"
+        try shop.store.save(edited)
+        let window = shop.opened("shop", as: before)
+        let here = before.placeFingerprint(database: "shop"), there = edited.placeFingerprint(database: "shop")
+        #expect(here != there)
+        func place(of value: String) throws -> String? {
+            try shop.store.schemaAnnotations(profileID: shop.profile, catalog: "shop").first { $0.value == value }?.place
+        }
+        func fromElsewhere(_ names: SchemaAnnotations) throws -> [String] { try names.all().filter { $0.isFromElsewhere }.map(\.value) }
+        #expect(try fromElsewhere(window).isEmpty && fromElsewhere(shop.annotations) == ["Orders"])
+
+        #expect(try window.confirm([Annotated.edit("Purchases", over: "Orders")], by: "An", seen: [:], at: Annotated.later).isEmpty)
+        #expect(try place(of: "Purchases") == here)
+        let bills = Annotated.file([Annotated.entry("Bills", at: Annotated.place("invoices"))])
+        #expect(try window.apply(window.merge(bills)) == 1)
+        #expect(try place(of: "Bills") == here)
+
+        // A text of the other server, which the window replaces and brings back.
+        try shop.confirm("Sales", over: "Purchases")
+        #expect(try place(of: "Sales") == there && fromElsewhere(window) == ["Sales"])
+        let steps = try window.confirmReversibly([Annotated.edit("Orders", over: "Sales")], by: "An", seen: [:], at: Annotated.later).steps
+        #expect(try place(of: "Orders") == here && steps.count == 1)
+        #expect(try window.putBack(steps).isEmpty)
+        #expect(try place(of: "Sales") == there && fromElsewhere(window) == ["Sales"])
     }
 
     /// The mark says nothing about the text, so an entry with it is still the
@@ -558,6 +646,21 @@ struct SchemaAnnotationsTests {
         #expect(try new.confirm([Annotated.edit("Staff", at: Annotated.place("people"))], by: nil, seen: [:], at: Annotated.now).isEmpty)
         #expect(try new.keptElsewhere(for: objects).isEmpty)
         #expect(try old.annotations.keptElsewhere(for: objects).isEmpty)
+    }
+
+    @Test func anAnswerEndsNoOfferAndStaysInItsDatabase() throws {
+        let index = Annotated.answer("For the audit", to: .indexIdle, at: Annotated.index("orders_note"))
+        let old = try Annotated(.postgres, catalog: "shop_old", [Annotated.entry("Orders"), index])
+        let new = old.opened("shop"), objects = [Annotated.place().object]
+        let edit = Annotated.edit("A log", field: .finding(.noPrimaryKey))
+        #expect(try new.confirm([edit], by: nil, seen: [:], at: Annotated.now).isEmpty)
+        let kept = try new.keptElsewhere(for: objects)
+        #expect(kept.flatMap { $0.annotations }.map(\.value) == ["Orders"])
+        // It is listed with the other database, to be moved by a person.
+        #expect(try new.ofOtherDatabases().flatMap { $0.annotations }.contains(index))
+
+        let answered = try Annotated(.postgres, catalog: "shop_old", [index])
+        #expect(try answered.opened("shop").keptElsewhere(for: objects).isEmpty)
     }
 
     // MARK: Moving
@@ -646,6 +749,137 @@ struct SchemaAnnotationsTests {
         #expect(entries.first { $0.value == "Sales" } == Annotated.entry("Sales", at: sales, field: .description))
     }
 
+    // MARK: Answers to findings
+
+    private let table = TableRef(database: "public", name: "orders")
+
+    @Test func renamedColumnLeavesTheAnswerOfAnIndexWithItsName() throws {
+        let column = Annotated.place("orders", "note"), index = Annotated.index("note"), constraint = Annotated.constraint("note")
+        let shop = try Annotated(.postgres, [
+            Annotated.entry("Note", at: column), Annotated.answer("An export", to: .keyTypeDiffers, at: column),
+            Annotated.answer("For the audit", to: .indexIdle, at: index), Annotated.answer("Old rows", to: .constraintOff, at: constraint),
+        ])
+        #expect(try shop.annotations.follow([.renameColumn(table, from: "note", to: "remark")]).isEmpty)
+        let places = Dictionary(try shop.annotations.all().map { ($0.value, $0.place) }, uniquingKeysWith: { first, _ in first })
+        let renamed = Annotated.place("orders", "remark")
+        #expect(places == ["Note": renamed, "An export": renamed, "For the audit": index, "Old rows": constraint])
+        // Nor does a column that is moved or looked up by hand.
+        #expect(try shop.annotations.texts(at: [renamed]).map { Set($0.map(\.value)) } == [["Note", "An export"]])
+        #expect(try shop.annotations.move(Annotated.place("orders", "note"), to: renamed) == 0)
+        #expect(try shop.annotations.all().contains { $0.place == index })
+    }
+
+    @Test func renamedTableTakesItsIndexAnswersAlong() throws {
+        let shop = try Annotated(.postgres, [
+            Annotated.entry("Orders"), Annotated.answer("For the audit", to: .indexIdle, at: Annotated.index("orders_note")),
+            Annotated.answer("Old rows", to: .constraintOff, at: Annotated.constraint("orders_check")),
+            Annotated.answer("Of a table that was dropped", to: .indexIdle, at: Annotated.index("sales_day", of: "sales"), state: .dismissed),
+        ])
+        #expect(try shop.annotations.follow([.renameTable(table, to: "sales")]) == [Annotated.index("sales_day", of: "sales")])
+        let entries = try shop.annotations.all()
+        #expect(Set(entries.map(\.place)) == [
+            Annotated.place("sales"), Annotated.index("orders_note", of: "sales"), Annotated.constraint("orders_check", of: "sales"),
+            Annotated.index("sales_day", of: "sales"),
+        ])
+        #expect(entries.filter { $0.state == .suggested }.map(\.value) == ["Of a table that was dropped"])
+    }
+
+    @Test func renamedIndexKeepsItsAnswer() throws {
+        let seen = AnnotationFacts(evidence: "cbf29ce484222325")
+        let shop = try Annotated(.postgres, [
+            Annotated.answer("For the audit", to: .indexIdle, at: Annotated.index("orders_note"), seen: seen),
+            Annotated.answer("Of an index that was dropped", to: .indexIdle, at: Annotated.index("orders_note_idx"), state: .dismissed, seen: seen),
+            Annotated.answer("Of a check", to: .constraintOff, at: Annotated.constraint("orders_note")),
+        ])
+        #expect(SchemaAnnotations.hasRenames(in: [.renameIndex(table, from: "orders_note", to: "orders_note_idx")]))
+        // The place it goes to has an answer to the same check already.
+        let inTheWay = try shop.annotations.follow([.renameIndex(table, from: "orders_note", to: "orders_note_idx")])
+        #expect(inTheWay == [Annotated.index("orders_note_idx")])
+        let doubted = try shop.annotations.all().first { $0.value == "Of an index that was dropped" }
+        #expect(doubted?.state == .suggested && doubted?.seen == nil)
+
+        #expect(try shop.annotations.follow([.renameIndex(table, from: "orders_note", to: "orders_remark")]).isEmpty)
+        let entries = try shop.annotations.all()
+        #expect(entries.contains(Annotated.answer("For the audit", to: .indexIdle, at: Annotated.index("orders_remark"), seen: seen)))
+        #expect(entries.first { $0.value == "Of a check" }?.place == Annotated.constraint("orders_note"))
+    }
+
+    /// The index of a unique constraint has its name.
+    @Test func renamedConstraintKeepsItsAnswer() throws {
+        let shop = try Annotated(.postgres, [
+            Annotated.answer("Old rows", to: .constraintUnchecked, at: Annotated.constraint("orders_code")),
+            Annotated.answer("Needed", to: .indexRepeated, at: Annotated.index("orders_code")),
+            Annotated.entry("Code", at: Annotated.place("orders", "orders_code")),
+        ])
+        #expect(try shop.annotations.follow([.renameConstraint(table, from: "orders_code", to: "orders_number")]).isEmpty)
+        #expect(try Set(shop.annotations.all().map(\.place)) == [
+            Annotated.constraint("orders_number"), Annotated.index("orders_number"), Annotated.place("orders", "orders_code"),
+        ])
+    }
+
+    @Test func aConstraintWithoutANameFollowsItsColumns() throws {
+        let shop = try Annotated(.sqlite, [
+            Annotated.answer("Few rows", to: .foreignKeyUnindexed, at: Annotated.constraint(nil, ["Shop", "customer"], in: nil)),
+            Annotated.answer("An import", to: .foreignKeyUnindexed, at: Annotated.constraint(nil, ["person"], in: nil)),
+        ])
+        #expect(try shop.annotations.follow([.renameColumn(TableRef(name: "orders"), from: "shop", to: "branch")]).isEmpty)
+        #expect(try Set(shop.annotations.all().map(\.place.column)) == ["(branch, customer)", "(person)"])
+    }
+
+    /// The new name of `b` was that of a column that is gone.
+    @Test func aConstraintOfADroppedColumnGivesNoAnswerToAnother() throws {
+        let shop = try Annotated(.sqlite, [
+            Annotated.answer("Few rows", to: .foreignKeyUnindexed, at: Annotated.constraint(nil, ["b"], in: nil), state: .dismissed),
+            Annotated.answer("Few rows too", to: .foreignKeyUnindexed, at: Annotated.constraint(nil, ["b", "c"], in: nil), state: .dismissed),
+            Annotated.answer("An import", to: .foreignKeyUnindexed, at: Annotated.constraint(nil, ["c"], in: nil), state: .dismissed),
+        ])
+        let doubted = try shop.annotations.follow([.renameColumn(TableRef(name: "orders"), from: "a", to: "B")])
+        #expect(Set(doubted) == [Annotated.constraint(nil, ["b"], in: nil), Annotated.constraint(nil, ["b", "c"], in: nil)])
+        #expect(try shop.annotations.all().filter { $0.state == .dismissed }.map(\.value) == ["An import"])
+    }
+
+    /// MySQL gives these a new name with the table, and MariaDB the first.
+    @Test func constraintsNamedAfterTheirTableFollowIt() throws {
+        let names = ["orders_ibfk_1", "orders_chk_2", "orders_total", "old_orders_chk_1", "Orders_ibfk_9"]
+        func renamed(on engine: SchemaSnapshot.Engine, _ change: (SchemaAnnotations) throws -> Void) throws -> Set<SchemaAnnotation.Place> {
+            let shop = try Annotated(engine, names.map {
+                Annotated.answer($0, to: .constraintOff, at: Annotated.constraint($0, in: "shop"))
+            } + [Annotated.answer("x", to: .indexIdle, at: Annotated.index("orders_ibfk_1", in: "shop"))])
+            try change(shop.annotations)
+            return Set(try shop.annotations.all().map(\.place))
+        }
+        func places(_ names: [String]) -> Set<SchemaAnnotation.Place> {
+            Set(names.map { Annotated.constraint($0, of: "sales", in: "shop") } + [Annotated.index("orders_ibfk_1", of: "sales", in: "shop")])
+        }
+        let followed = places(["sales_ibfk_1", "sales_chk_2", "orders_total", "old_orders_chk_1", "Orders_ibfk_9"])
+        func follow(_ annotations: SchemaAnnotations) throws {
+            let inTheWay = try annotations.follow([.renameTable(TableRef(database: "shop", name: "orders"), to: "sales")])
+            #expect(inTheWay.isEmpty)
+        }
+        #expect(try renamed(on: .mysql, follow) == followed)
+        #expect(try renamed(on: .mariadb, follow) == places(["sales_ibfk_1"] + names.dropFirst()))
+        #expect(try renamed(on: .postgres, follow) == places(names))
+        // The same by hand, after it was renamed elsewhere.
+        let moved = try renamed(on: .mysql) { annotations in
+            let staying = try annotations.move(Annotated.place(in: "shop"), to: Annotated.place("sales", in: "shop"))
+            #expect(staying == 0)
+        }
+        #expect(moved == followed)
+    }
+
+    @Test func answersGoWithTheirTableByHand() throws {
+        let index = Annotated.answer("For the audit", to: .indexIdle, at: Annotated.index("orders_note"))
+        let old = try Annotated(.postgres, catalog: "shop_old", [Annotated.entry("Orders"), index])
+        let texts = try old.annotations.texts(at: [Annotated.place()])
+        #expect(texts.map { Set($0.map(\.value)) } == [["Orders", "For the audit"]])
+        #expect(try old.annotations.move(Annotated.place(), to: Annotated.place("sales")) == 0)
+        #expect(try Set(old.annotations.all().map(\.place)) == [Annotated.place("sales"), Annotated.index("orders_note", of: "sales")])
+
+        let new = old.opened("shop")
+        #expect(try new.take(old.annotations.all(), from: "shop_old", to: Annotated.place("bills")) == 0)
+        #expect(try Set(new.all().map(\.place)) == [Annotated.place("bills"), Annotated.index("orders_note", of: "bills")])
+    }
+
     @Test func movingSaysHowManyStay() throws {
         let shop = try Annotated(.postgres, [
             Annotated.entry("Orders"), Annotated.entry("Number", at: Annotated.place("orders", "id")),
@@ -714,7 +948,12 @@ struct SchemaAnnotationsTests {
 
         try shop.annotations.noteComments([(total, "In cents"), (Annotated.place("orders", "note"), "Free text")])
         #expect(try shop.annotations.all().first?.seen.flatMap { after.changed(since: $0, engine: .postgres) } == [])
+        // An answer at the same place was not given for the comment.
+        let answer = Annotated.answer("An export", to: .keyTypeDiffers, at: total, seen: AnnotationFacts(evidence: "cbf29ce484222325"))
+        try shop.save([answer])
         try shop.annotations.noteComments([(total, nil)])
+        #expect(try shop.annotations.all().contains(answer))
+        #expect(try shop.annotations.remove([answer]) == 0)
         #expect(try shop.annotations.all().first?.seen == facts(orders(), "total"))
         #expect(try shop.annotations.all().first?.changedAt == Annotated.later)
     }
@@ -785,6 +1024,87 @@ struct SchemaAnnotationsTests {
             Annotated.entry("Number", at: Annotated.place("Orders", "id", in: "dbo")),
         ])
         #expect(strict.here.isEmpty && strict.gone.map(\.value) == ["Sales", "Number"])
+    }
+
+    /// Of a table with an index, two constraints and two foreign keys, of which
+    /// one of each has no name.
+    private func withParts() -> SchemaSnapshot.Object {
+        Compared.table("Orders", in: "dbo", [Compared.column("Id"), Compared.column("Total")], rules: TableRules(
+            constraints: [
+                TableRules.Constraint(name: "CK_Total", kind: .check), TableRules.Constraint(name: nil, kind: .unique, columns: ["Id", "Total"]),
+            ],
+            indexes: [TableRules.Index(name: "IX_Total", method: nil, isUnique: false, parts: [.init("Total")])],
+            foreignKeys: [Compared.key("FK_Customer", to: "Customers"), Compared.key(nil, ["Shop"], to: "Shops")]
+        ))
+    }
+
+    @Test func indexesAndConstraintsAreFoundWithTheirTable() throws {
+        func placing(_ object: SchemaSnapshot.Object, _ places: [SchemaAnnotation.Place]) -> [[SchemaAnnotation.Place]] {
+            let now = Compared.snapshot(.sqlserver, [object], collation: "Latin1_General_CI_AS")
+            let (here, gone, unknown) = now.placing(places.map { Annotated.answer("x", to: .indexBroken, at: $0) })
+            return [here, gone, unknown].map { $0.map(\.place) }
+        }
+        let here = [
+            Annotated.index("ix_total", of: "orders", in: "dbo"), Annotated.constraint("ck_total", of: "orders", in: "dbo"),
+            Annotated.constraint(nil, ["id", "total"], of: "orders", in: "dbo"), Annotated.constraint("fk_customer", of: "orders", in: "dbo"),
+            Annotated.constraint(nil, ["shop"], of: "orders", in: "dbo"),
+        ]
+        // Each keeps its kind, and gets the names as the server writes them.
+        let found = [
+            Annotated.index("IX_Total", of: "Orders", in: "dbo"), Annotated.constraint("CK_Total", of: "Orders", in: "dbo"),
+            Annotated.constraint(nil, ["Id", "Total"], of: "Orders", in: "dbo"), Annotated.constraint("FK_Customer", of: "Orders", in: "dbo"),
+            Annotated.constraint(nil, ["Shop"], of: "Orders", in: "dbo"),
+        ]
+        #expect(placing(withParts(), here) == [found, [], []])
+        // A column, an index and a constraint can have one name.
+        let gone = [
+            Annotated.index("Total", of: "Orders", in: "dbo"), Annotated.constraint("IX_Total", of: "Orders", in: "dbo"),
+            Annotated.place("Orders", "IX_Total", in: "dbo"), Annotated.index("IX_Total", of: "Bills", in: "dbo"),
+        ]
+        #expect(placing(withParts(), gone) == [[], gone, []])
+
+        // What was not read is not gone.
+        let index = gone[0], constraint = gone[1]
+        let unread = Compared.table("Orders", in: "dbo", [Compared.column("Id")], rules: nil)
+        #expect(placing(unread, [index, constraint]) == [[], [], [index, constraint]])
+        let withoutChecks = Compared.table("Orders", in: "dbo", [Compared.column("Id")], rules: TableRules(unknown: ["checks"]))
+        #expect(placing(withoutChecks, [index, constraint]) == [[], [index], [constraint]])
+        var recorded = withParts()
+        recorded.unrecorded = ["indexes", "foreign_keys"]
+        #expect(placing(recorded, [index, constraint]) == [[], [], [index, constraint]])
+    }
+
+    @Test func anIndexOfAMaterializedViewIsFound() throws {
+        let view = SchemaSnapshot.Object(
+            key: Annotated.place("totals", kind: "view").object, definition: SchemaDefinition(columns: [Compared.column("id")], indexes: []),
+            rules: TableRules(indexes: [TableRules.Index(name: "totals_id", method: "btree", isUnique: false, parts: [.init("id")])])
+        )
+        let entry = Annotated.answer("For a report", to: .indexIdle, at: Annotated.index("totals_id", of: "totals"))
+        let placed = Compared.snapshot(.postgres, [view]).placing([entry])
+        #expect(placed.here == [entry] && placed.gone.isEmpty && placed.unknown.isEmpty)
+
+        // Both are gone, and are one place.
+        let shop = try Annotated(.postgres, [entry, Annotated.entry("Totals", at: Annotated.place("totals", kind: "view"))])
+        let lost = try shop.annotations.unattached(in: Compared.snapshot(.postgres, [Compared.table("orders", [Compared.column("id")])]))
+        #expect(lost.map { $0.place } == [Annotated.place("totals", kind: "view")])
+        #expect(try shop.annotations.texts(at: lost.map { $0.place }).map(\.count) == [2])
+    }
+
+    @Test func answersOfAGoneTableAreListedWithItAndOthersAreNot() throws {
+        let shop = try Annotated(.postgres, [
+            Annotated.entry("Number", at: Annotated.place("bills", "id")), Annotated.entry("Sum", at: Annotated.place("bills", "total")),
+            Annotated.answer("For the audit", to: .indexIdle, at: Annotated.index("logs_day", of: "logs")),
+            // At a table that is there.
+            Annotated.answer("Dropped", to: .indexIdle, at: Annotated.index("gone")),
+            Annotated.answer("Dropped too", to: .keyTypeDiffers, at: Annotated.place("orders", "gone")),
+            // The one that `bills` was renamed to, with an answer already.
+            Annotated.answer("An import", to: .noPrimaryKey, at: Annotated.place("bills_2027")),
+        ])
+        let columns = ["id", "total"].map { Compared.column($0) }
+        let now = Compared.snapshot(.postgres, [Compared.table("orders", columns), Compared.table("bills_2027", columns)])
+        let lost = try shop.annotations.unattached(in: now)
+        #expect(lost.map { $0.place } == [Annotated.place("bills"), Annotated.place("logs")])
+        #expect(lost.first?.candidate == Annotated.place("bills_2027"))
     }
 
     @Test func ofTwoEntriesForOnePlaceTheOneInItsSpellingCounts() {

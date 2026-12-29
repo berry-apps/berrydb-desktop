@@ -60,7 +60,7 @@ struct PlanHarvesterTests {
         let result = await PlanHarvester.analyze(
             statements: ["INSERT INTO users (id, email) VALUES (3, 'c')"], session: session, through: PlanRouter.unhurried()
         ) { .run }
-        #expect(result.insights.isEmpty)
+        #expect(result.insights.isEmpty && result.skipped == nil && result.queries == 0 && result.queriesRead == 0)
     }
 
     /// A session on a connection that records what it is sent, and the

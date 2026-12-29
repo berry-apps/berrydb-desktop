@@ -32,7 +32,9 @@ const chrome = spawn(browser, [
   // The site's real name, so 'self' in the policy means what it means live.
   `--host-resolver-rules=MAP ${host}:443 127.0.0.1:${port}, MAP * ~NOTFOUND`,
   'about:blank',
-], { stdio: 'ignore' });
+], { stdio: ['ignore', 'ignore', 'pipe'] });
+let said = '';
+chrome.stderr.on('data', (text) => { said = (said + text).slice(-2000); });
 const exited = new Promise((resolve) => chrome.once('exit', resolve));
 
 let failures = 0;
@@ -44,7 +46,8 @@ function report(name, problems) {
 }
 
 async function connect() {
-  for (let i = 0; i < 100; i += 1) {
+  // A busy runner can take much longer than a desk to start it.
+  for (let i = 0; i < 600 && chrome.exitCode === null && chrome.signalCode === null; i += 1) {
     const text = await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '');
     const [debugPort, endpoint] = text.split('\n');
     if (endpoint) {
@@ -54,7 +57,7 @@ async function connect() {
     }
     await sleep(100);
   }
-  throw new Error('Chrome did not start');
+  throw new Error(`Chrome did not start (exit ${chrome.exitCode ?? chrome.signalCode ?? 'none'}): ${said}`);
 }
 
 let socket;
@@ -74,12 +77,13 @@ async function openPage(url, width) {
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const call = (method, params) => send(method, params, sessionId);
   const messages = [];
-  let loaded;
-  const load = new Promise((resolve) => { loaded = resolve; });
+  // By the document that was loaded: the empty page of a new tab reports its
+  // own end too, and on a slow machine only after the tab was attached to.
+  const loaded = new Set();
   const listener = (event) => {
     if (event.sessionId !== sessionId) return;
     const p = event.params;
-    if (event.method === 'Page.loadEventFired') loaded();
+    if (event.method === 'Page.lifecycleEvent' && p.name === 'load') loaded.add(p.loaderId);
     if (event.method === 'Log.entryAdded' && p.entry.level !== 'verbose') messages.push(`${p.entry.source}: ${p.entry.text}`);
     if (event.method === 'Runtime.consoleAPICalled' && ['error', 'warning', 'assert'].includes(p.type)) {
       messages.push(`console.${p.type}: ${p.args.map((a) => a.value ?? a.description).join(' ')}`);
@@ -99,8 +103,12 @@ async function openPage(url, width) {
   listeners.add(listener);
   for (const domain of ['Page', 'Runtime', 'Log', 'Network', 'Audits']) await call(`${domain}.enable`);
   await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
-  await call('Page.navigate', { url });
-  await Promise.race([load, sleep(20000).then(() => { throw new Error(`${url} did not load`); })]);
+  await call('Page.setLifecycleEventsEnabled', { enabled: true });
+  const { loaderId, errorText } = await call('Page.navigate', { url });
+  for (let i = 0; !loaded.has(loaderId); i += 1) {
+    if (errorText || i === 600) throw new Error(`${url} did not load${errorText ? `: ${errorText}` : ''}`);
+    await sleep(100);
+  }
   const evaluate = async (expression) => {
     const { result, exceptionDetails } = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true });
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);

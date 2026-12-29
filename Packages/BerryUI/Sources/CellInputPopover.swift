@@ -130,4 +130,10 @@ extension NSWindow {
     /// Whether an input method composes a text in the field with the keyboard,
     /// and needs the keys for it.
     var isComposingText: Bool { (firstResponder as? NSTextView)?.hasMarkedText() == true }
+
+    /// Whether a text has the keyboard, in a list or anywhere else.
+    func isTyping(inList: Bool) -> Bool {
+        guard let text = firstResponder as? NSText else { return false }
+        return (text.enclosingScrollView?.documentView is NSTableView) == inList
+    }
 }

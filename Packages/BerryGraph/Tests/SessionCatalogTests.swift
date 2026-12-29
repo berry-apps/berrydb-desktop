@@ -45,14 +45,13 @@ private struct WholeReading {
     static func statements(on session: Session, schemas: [String]?) async throws -> [String] {
         let heard = Heard()
         let snapshot = try await StatementText.$listener.withValue({ heard.add($0) }) {
-            try await SessionCatalog.reading(session) { catalog in
-                let snapshot = try await SchemaSnapshotReader(catalog).read(schemas: schemas)
-                _ = await StatsHarvester.harvest(
-                    profileID: UUID(), connection: catalog.connection, driver: session.config.driver,
-                    scope: schemas.map(SchemaScope.schemas) ?? .allUserSchemas, now: Date()
-                )
-                return snapshot
-            }
+            let snapshot = try await SessionCatalog.reading(session) { try await SchemaSnapshotReader($0).read(schemas: schemas) }
+            // Within the reading it leaves out the sequences.
+            _ = await StatsHarvester.harvest(
+                profileID: UUID(), connection: session.connection, driver: session.config.driver,
+                scope: schemas.map(SchemaScope.schemas) ?? .allUserSchemas, now: Date()
+            )
+            return snapshot
         }
         #expect(snapshot.objects.allSatisfy { $0.unread == nil && $0.definition != nil && $0.rules != nil })
         return heard.statements
@@ -217,6 +216,15 @@ struct SessionCatalogTests {
         // index. A view: its columns for the listing, then the first three.
         #expect(counts.count == 2 && counts.last.map { $0 - counts[0] } == 2 * (4 + 4), "\(counts)")
     }
+
+    @Test func aLiveReadingOfAFileHasItsStructure() async throws {
+        try await withFile(["CREATE TABLE orders (id INTEGER PRIMARY KEY)", "CREATE TABLE notes (note TEXT)"]) { session in
+            let reading = try await LiveReading.read(session)
+            #expect(Set(reading.snapshot.objects.map(\.key.name)) == ["orders", "notes"] && reading.statistics.rows.isEmpty)
+            let report = try FindingsReport.once(reading.snapshot, reading.statistics, answers: [], dialect: nil)
+            #expect(report.items.map(\.finding.table.name) == ["notes"])
+        }
+    }
 }
 
 private let servers: [TestServer] = TestServer.postgresFamily + TestServer.mysqlFamily + TestServer.sqlServerFamily
@@ -245,12 +253,14 @@ struct SessionCatalogServerTests {
         switch driver {
         case .postgres: [
             "pg_am", "pg_attrdef", "pg_attribute", "pg_class", "pg_collation", "pg_constraint", "pg_database", "pg_depend", "pg_description", "pg_enum",
-            "pg_index", "pg_inherits", "pg_namespace", "pg_opclass", "pg_range", "pg_stat_bgwriter", "pg_stat_database", "pg_stat_user_indexes",
-            "pg_stat_user_tables", "pg_tablespace", "pg_trigger", "pg_type", "asked", "base", "candidate", "part",
+            "pg_index", "pg_inherits", "pg_namespace", "pg_opclass", "pg_range", "pg_sequence", "pg_sequences", "pg_stat_bgwriter",
+            "pg_stat_database", "pg_stat_user_indexes", "pg_stat_user_tables", "pg_tablespace", "pg_trigger", "pg_type", "asked", "base",
+            "candidate", "part", "parts", "whole",
         ]
         case .sqlserver: Set([
-            "check_constraints", "columns", "computed_columns", "default_constraints", "extended_properties", "foreign_key_columns",
-            "foreign_keys", "identity_columns", "index_columns", "indexes", "key_constraints", "objects", "parameters", "partition_schemes",
+            "allocation_units", "check_constraints", "columns", "computed_columns", "databases", "default_constraints",
+            "dm_db_index_usage_stats", "dm_os_sys_info", "extended_properties", "foreign_key_columns", "foreign_keys", "identity_columns",
+            "index_columns", "indexes", "internal_partitions", "key_constraints", "objects", "parameters", "partition_schemes",
             "partitions", "schemas", "sql_modules", "tables", "triggers", "types", "views",
         ].map { "sys.\($0)" })
         // MariaDB from 13 on is asked whether the account may read
@@ -258,7 +268,9 @@ struct SessionCatalogServerTests {
         default: Set([
             "CHECK_CONSTRAINTS", "COLUMNS", "KEY_COLUMN_USAGE", "PARTITIONS", "REFERENTIAL_CONSTRAINTS", "SCHEMA_PRIVILEGES", "STATISTICS",
             "TABLES", "TABLE_CONSTRAINTS", "USER_PRIVILEGES", "VIEWS",
-        ].map { "information_schema.\($0)" }).union(["mysql.db"])
+        ].map { "information_schema.\($0)" }).union(["mysql.db"]).union([
+            "setup_actors", "setup_consumers", "setup_instruments", "setup_objects", "table_io_waits_summary_by_index_usage",
+        ].map { "performance_schema.\($0)" })
         }
     }
 
@@ -274,6 +286,8 @@ struct SessionCatalogServerTests {
                     WholeReading.drop(driver) + ["CREATE \(driver == .mysql ? "DATABASE" : "SCHEMA") \(WholeReading.schema)"]
                         + WholeReading.create(1...2, driver), on: session.connection
                 )
+                // The first reading of a session also asks what the server is.
+                _ = try await WholeReading.statements(on: session, schemas: [WholeReading.schema])
                 readings.append(try await WholeReading.statements(on: session, schemas: [WholeReading.schema]))
                 try await run(WholeReading.create(3...6, driver), on: session.connection)
                 readings.append(try await WholeReading.statements(on: session, schemas: [WholeReading.schema]))
@@ -284,7 +298,7 @@ struct SessionCatalogServerTests {
 
             let few = try #require(readings.first), many = try #require(readings.last)
             let list = many.joined(separator: "\n---\n")
-            #expect(few.count > 5 && few.map(WholeReading.relations(in:)) == many.map(WholeReading.relations(in:)), "\(few.count) and \(many.count):\n\(list)")
+            #expect(few.count > 5 && few.map(WholeReading.relations(in:)) == many.map(WholeReading.relations(in:)), "\(few.count) and \(many.count):\n\(few.joined(separator: "\n---\n"))\n=====\n\(list)")
             #expect(many.allSatisfy { !WholeReading.withoutTexts($0).localizedCaseInsensitiveContains(WholeReading.mark) }, "\(list)")
             let read = many.reduce(into: Set<String>()) { $0.formUnion(WholeReading.relations(in: $1)) }
             #expect(read.subtracting(Self.catalog(driver)) == [], "\(list)")
@@ -331,6 +345,68 @@ struct SessionCatalogServerTests {
                 return [try await setting("statement_timeout"), after == path ? "same" : after]
             }
             #expect(settings == ["15s", "same"])
+        }
+    }
+
+    /// The last value of a sequence is asked for, and the finding has it.
+    @Test(arguments: TestServer.postgresFamily)
+    func aLiveReadingSeesAKeyNearItsLimit(server: TestServer) async throws {
+        try await withSession(on: server) { session in
+            let schema = "bd_live_\(UUID().uuidString.prefix(8).lowercased())"
+            try await run([
+                "CREATE SCHEMA \(schema)", "CREATE TABLE \(schema).orders (id serial PRIMARY KEY)",
+                "SELECT setval('\(schema).orders_id_seq', 2000000000)",
+            ], on: session.connection)
+            do {
+                let reading = try await LiveReading.read(session, schemas: [schema])
+                #expect(reading.snapshot.objects.map(\.key.name) == ["orders"])
+                #expect(reading.statistics.gaps.filter { $0.reason == .onlyWhenAsked }.isEmpty)
+                let report = try FindingsReport.once(reading.snapshot, reading.statistics, answers: [], dialect: nil)
+                let near = report.items.map(\.finding).filter { $0.check == .keyNearLimit }
+                #expect(near.map(\.table.name) == ["orders"] && near.map(\.place.column) == ["id"])
+            } catch {
+                Issue.record(error)
+            }
+            try await run(["DROP SCHEMA \(schema) CASCADE"], on: session.connection)
+        }
+    }
+
+    /// The read of a last value locks the sequence until its transaction ends,
+    /// so without a scope around the work each part ends its own.
+    @Test(arguments: TestServer.postgresFamily)
+    func sequencesAreReadWithoutAScopeAroundTheWork(server: TestServer) async throws {
+        try await withSession(on: server) { session in
+            let schema = "bd_sequences_\(UUID().uuidString.prefix(8).lowercased())"
+            try await run([
+                "CREATE SCHEMA \(schema)", "CREATE TABLE \(schema).orders (id serial PRIMARY KEY)",
+                "INSERT INTO \(schema).orders DEFAULT VALUES",
+            ], on: session.connection)
+            do {
+                for inOneScope in [true, false] {
+                    let (reading, locks) = try await SessionCatalog.reading(
+                        session, inOneScope: inOneScope
+                    ) { catalog async throws -> (StatsReading, String?) in
+                        let reading = await StatsHarvester.harvest(
+                            profileID: UUID(), connection: catalog.connection, driver: .postgres, scope: .schemas([schema]), now: Date()
+                        )
+                        var locks: String?
+                        let sql = """
+                            SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+                            WHERE l.pid = pg_backend_pid() AND c.relname = 'orders_id_seq'
+                            """
+                        for try await event in catalog.connection.execute(sql) {
+                            if case .rows(let rows) = event { locks = rows.first?.first?.displayString ?? locks }
+                        }
+                        return (reading, locks)
+                    }
+                    #expect(locks == "0")
+                    #expect(reading.gaps.contains { $0.reason == .onlyWhenAsked } == inOneScope)
+                    #expect((reading.rows.first?.health?.keys?.first?.last == 1) != inOneScope)
+                }
+            } catch {
+                Issue.record(error)
+            }
+            try await run(["DROP SCHEMA \(schema) CASCADE"], on: session.connection)
         }
     }
 }

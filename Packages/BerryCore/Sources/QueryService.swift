@@ -15,8 +15,16 @@ public enum QueryService {
     nonisolated(unsafe) private static var _writePrompter: (any WritePrompter)?
     private static let sinkLock = NSLock()
 
+    /// Hears the statements of one task and those it starts, in place of the
+    /// sink of the app. For tests: many run at once, and each new workspace
+    /// installs a sink of its own.
+    @TaskLocal static var historySinkOfTask: (any QueryHistorySink)?
+
     public static var historySink: (any QueryHistorySink)? {
-        get { sinkLock.lock(); defer { sinkLock.unlock() }; return _historySink }
+        get {
+            if let historySinkOfTask { return historySinkOfTask }
+            return sinkLock.withLock { _historySink }
+        }
         set { sinkLock.lock(); defer { sinkLock.unlock() }; _historySink = newValue }
     }
 

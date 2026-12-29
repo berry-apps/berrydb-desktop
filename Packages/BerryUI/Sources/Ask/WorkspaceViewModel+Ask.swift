@@ -154,16 +154,13 @@ extension WorkspaceViewModel {
     }
 
     private func subject(_ shown: ToolScreens.Insights?, _ reader: TabReader) -> Result<Subject, Nothing> {
-        guard let shown, !shown.list.isEmpty else { return .failure(Nothing()) }
+        guard let shown, !shown.isEmpty else { return .failure(Nothing()) }
         let ordered = shown.ordered
-        let about: String = shown.selected.map { L("The finding “\($0.title)”") } ?? L("All findings (\(shown.list.count))")
+        let about = shown.selected.map { L("The finding “\($0.title)”") } ?? L("All open findings (\(shown.findings.count + shown.list.count))")
         let prepared: [PreparedQuestion] = shown.selected == nil
             ? [.firstFinding, .findingsSummary] : [.findingMeaning, .findingCheck, .findingFix]
         return .success(Subject(about: about, prepared: prepared, facts: TabFacts(shown, reader), reader: reader) { count in
-            (ordered.near + ordered.others).prefix(count).flatMap { insight -> [ScreenLinks.Name] in
-                let item = ScreenItem.finding(insight.place), schema = insight.targetSchema
-                return [insight.targetName, insight.targetIndex].compactMap(\.self).map { ScreenLinks.Name(schema: schema, name: $0, item: item) }
-            }
+            (ordered.near + ordered.others).prefix(count).flatMap(\.names)
         })
     }
 
@@ -289,7 +286,7 @@ extension WorkspaceViewModel {
             return
         }
         switch link.item {
-        case .finding: bringToFront(.insights)
+        case .finding, .query: bringToFront(.insights)
         case .table: bringToFront(.graphExplorer)
         case .change: bringToFront(.timeline)
         case .session(let key):
@@ -304,7 +301,7 @@ extension WorkspaceViewModel {
         screenTarget = ScreenTarget(item: link.item, name: link.name)
     }
 
-    private func bringToFront(_ kind: WorkspaceToolKind) {
+    func bringToFront(_ kind: WorkspaceToolKind) {
         let id = WorkspaceTab.tool(kind).id
         if detachedTabIDs.contains(id) {
             showDetachedTab?(id)

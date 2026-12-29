@@ -1,5 +1,44 @@
 import BerryDriverKit
 
+/// Finds the foreign keys that MySQL gives without all of their columns.
+///
+/// KEY_COLUMN_USAGE and COLUMNS have only the columns that the account may
+/// read, and STATISTICS has every column of an index for an account with any
+/// right to the table (`CAN_ACCESS_COLUMN` and `CAN_ACCESS_TABLE` in
+/// `sql/dd/impl/system_views` of 8.4). InnoDB keeps an index that begins with
+/// the columns of a key
+/// (https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html),
+/// so a column of a key that is not listed stands in an index beside those
+/// that are.
+struct MySQLHiddenColumns {
+    /// Both by `TableRef.spelledOut`, the columns by `String.spelledOut`.
+    private var listed: [String: Set<String>] = [:]
+    private var indexes: [String: [Set<String>]] = [:]
+
+    mutating func list(_ column: String, of table: String) { listed[table, default: []].insert(column.spelledOut) }
+
+    /// `columns` without the parts that are expressions.
+    mutating func addIndex(_ columns: [String], of table: String) {
+        indexes[table, default: []].append(Set(columns.map(\.spelledOut)))
+    }
+
+    /// The tables with an index over a column that is not listed.
+    var tables: Set<String> { Set(indexes.keys.filter { !cutIndexes(of: $0).isEmpty }) }
+
+    /// Whether a key of `table`, listed with `columns`, can have another one.
+    /// A whole key looks the same when its index goes on with a column that
+    /// is not listed.
+    func canCut(_ columns: [String], of table: String) -> Bool {
+        let columns = Set(columns.map(\.spelledOut))
+        return cutIndexes(of: table).contains { $0.isSuperset(of: columns) }
+    }
+
+    private func cutIndexes(of table: String) -> [Set<String>] {
+        let listed = listed[table] ?? []
+        return (indexes[table] ?? []).filter { !$0.isSubset(of: listed) }
+    }
+}
+
 /// Foreign keys put together from the rows of `KEY_COLUMN_USAGE`, one per
 /// column, and of `REFERENTIAL_CONSTRAINTS`, one per key.
 ///
@@ -17,6 +56,7 @@ struct MySQLForeignKeys {
         var target: TableRef
         let name: String
         var pairs: [ForeignKeyConstraint.Pair] = []
+        var isWhole = true
         var onDelete: ForeignKeyAction?
         var onUpdate: ForeignKeyAction?
     }
@@ -30,7 +70,8 @@ struct MySQLForeignKeys {
     ///
     /// A key's rows need not follow each other: MariaDB sorts the tables `p`
     /// and `P` as equal. An account that was granted single columns gets only
-    /// their rows from MySQL, and the key then has only those pairs.
+    /// their rows from MySQL, and the key then has only those pairs, see
+    /// `markCut`.
     init(columns rows: [[BerryValue]]) {
         nameCase = rows.first?.integer(7) ?? 0
         var places: [[Name]: Int] = [:]
@@ -84,6 +125,12 @@ struct MySQLForeignKeys {
         }
     }
 
+    mutating func markCut(by hidden: MySQLHiddenColumns) {
+        for index in keys.indices where hidden.canCut(keys[index].pairs.map(\.column), of: keys[index].source.spelledOut) {
+            keys[index].isWhole = false
+        }
+    }
+
     /// With `lower_case_table_names` 2, the default on macOS, tables are
     /// listed as they were created and InnoDB keeps names in lower case, on
     /// MariaDB the database's name
@@ -105,7 +152,7 @@ struct MySQLForeignKeys {
     var constraints: [ForeignKeyConstraint] {
         keys.map { key in
             ForeignKeyConstraint(
-                source: key.source, target: key.target, name: key.name, ordinal: 0, pairs: key.pairs,
+                source: key.source, target: key.target, name: key.name, ordinal: 0, pairs: key.pairs, isWhole: key.isWhole,
                 onDelete: key.onDelete, onUpdate: key.onUpdate, isEnforced: true, isValidated: nil
             )
         }

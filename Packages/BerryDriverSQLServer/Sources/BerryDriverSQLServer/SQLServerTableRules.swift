@@ -40,6 +40,7 @@ extension SQLServerIntrospector: TableRulesReading {
         )
         for object in found.objects {
             rules[object.id]?.systemNames = []
+            rules[object.id]?.tableKind = object.kind
             rules[object.id]?.comment = ownComments[object.id] ?? ""
         }
         for index in found.indexes where index.isSystemNamed { rules[index.object]?.systemNames?.insert(index.name) }

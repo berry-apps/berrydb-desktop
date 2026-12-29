@@ -625,7 +625,7 @@ public final class BerryStore: Sendable {
             }
         }
         migrator.registerMigration("v15-daily-review") { db in
- // A generated digest of Insight Panel findings, shown again on next launch.
+            // A generated digest of the findings, shown again on next launch.
             try db.create(table: "daily_review") { t in
                 t.primaryKey("id", .blob)
                 t.column("profileID", .blob).notNull().indexed()
@@ -1473,6 +1473,34 @@ public final class BerryStore: Sendable {
         migrator.registerMigration("v248-schema-points", migrate: createSchemaPoints)
         migrator.registerMigration("v249-schema-annotations", migrate: createSchemaAnnotations)
         migrator.registerMigration("v250-schema-stats-days", migrate: createSchemaStatsDays)
+        migrator.registerMigration("v251-schema-health") { db in
+            // Of the last reading alone, not by day: in a large schema each
+            // day would add thousands of JSON texts that no screen shows.
+            try db.alter(table: "schema_stats") { t in t.add(column: "healthJSON", .text) }
+            // The place is that of all rows of `schema_stats`, which are of one
+            // reading.
+            try db.alter(table: "schema_graph_state") { t in
+                t.add(column: "statsGapsJSON", .text)
+                t.add(column: "statsPlace", .text)
+            }
+            // Nil in a digest of an earlier version, which goes on to write
+            // here without this column.
+            try db.alter(table: "daily_review") { t in t.add(column: "place", .text) }
+            // Of a watch that is there already only the last reading is sure.
+            try db.alter(table: "schema_index_watch") { t in t.add(column: "readings", .integer).notNull().defaults(to: 1) }
+            // Nil in a change of an earlier version, which goes on to write
+            // here without this column.
+            try db.alter(table: "schema_change") { t in t.add(column: "place", .text) }
+            // Beside the rows, which stay those of the last reading that gave
+            // some.
+            try db.create(table: "schema_stats_failure") { t in
+                t.column("profileID", .blob).notNull().references("connection_profile", onDelete: .cascade)
+                t.column("place", .text).notNull()
+                t.column("failedAt", .datetime).notNull()
+                t.column("gapsJSON", .text).notNull()
+                t.primaryKey(["profileID", "place"])
+            }
+        }
         return migrator
     }
 
@@ -2668,11 +2696,29 @@ public final class BerryStore: Sendable {
 
     /// Insight IDs the user has dismissed at least once on this profile — for down-ranking.
     public func dismissedInsightIDs(profileID: UUID) throws -> Set<String> {
+        Set(try dismissedInsights(profileID: profileID).keys)
+    }
+
+    /// When each of these was dismissed last, by its id.
+    public func dismissedInsights(profileID: UUID) throws -> [String: Date] {
         try read { db in
             let rows = try RecommendationFeedbackRecord
                 .filter(Column("profileID") == profileID && Column("action") == RecommendationAction.dismissed.rawValue)
                 .fetchAll(db)
-            return Set(rows.map(\.insightID))
+            return Dictionary(rows.map { ($0.insightID, $0.ts) }, uniquingKeysWith: max)
+        }
+    }
+
+    /// Takes back that the user dismissed `insightIDs` on this profile. That a
+    /// fix was applied stays recorded.
+    public func deleteRecommendationFeedback(profileID: UUID, insightIDs: Set<String>) throws {
+        guard !insightIDs.isEmpty else { return }
+        let ids = String(decoding: try JSONEncoder().encode(insightIDs), as: UTF8.self)
+        try write { db in
+            try db.execute(sql: """
+                DELETE FROM recommendation_feedback
+                WHERE profileID = ? AND action = ? AND insightID IN (SELECT value FROM json_each(?))
+                """, arguments: [profileID, RecommendationAction.dismissed.rawValue, ids])
         }
     }
 
@@ -2728,11 +2774,12 @@ public final class BerryStore: Sendable {
         try write { db in try record.insert(db) }
     }
 
-    /// The most recent digest for this profile, or nil if none exists yet.
-    public func latestDailyReview(profileID: UUID) throws -> DailyReviewRecord? {
+    /// The most recent digest of what the connection leads to at `place`, or
+    /// nil if none exists yet.
+    public func latestDailyReview(profileID: UUID, place: String) throws -> DailyReviewRecord? {
         try read { db in
             try DailyReviewRecord
-                .filter(Column("profileID") == profileID)
+                .filter(Column("profileID") == profileID && Column("place") == place)
                 .order(Column("generatedAt").desc)
                 .fetchOne(db)
         }

@@ -47,8 +47,8 @@ public struct SchemaAnnotationRecord: Codable, FetchableRecord, PersistableRecor
     /// `placeFingerprint(database:)` of the connection for `catalog` when the
     /// text was written. The entries follow a connection that is changed to
     /// lead elsewhere, and this tells which of them were written before. The
-    /// store fills it in.
-    public fileprivate(set) var place: String?
+    /// store fills it in, see `changeSchemaAnnotations`.
+    public package(set) var place: String?
 
     public init(
         id: Int64? = nil, profileID: UUID, catalog: String? = nil, database: String? = nil, name: String, kind: String,
@@ -128,6 +128,10 @@ extension BerryStore {
             t.column("moreJSON", .text)
             t.column("place", .text)
         }
+        // One text for each subject of a connection, wherever it led when the
+        // text was written. The place is not part of it, so a text that is
+        // written for another server replaces the one before.
+        //
         // It also serves every read here and the deletion of a connection. An
         // index can be replaced later, a constraint of the table cannot.
         try db.execute(sql: """
@@ -182,6 +186,19 @@ extension BerryStore {
         }
     }
 
+    /// Where the texts of `catalog` are written now: where `opened` leads, the
+    /// connection as a window has it open, since the saved one can have been
+    /// edited meanwhile. Without a window it is where the saved one leads.
+    package func annotationPlace(profileID: UUID, catalog: String?, opened: ConnectionProfile?) throws -> String? {
+        try read { try Self.annotationPlace(profileID: profileID, catalog: catalog, opened: opened, $0) }
+    }
+
+    private static func annotationPlace(
+        profileID: UUID, catalog: String?, opened: ConnectionProfile?, _ db: Database
+    ) throws -> String? {
+        try (opened ?? ConnectionProfile.fetchOne(db, key: profileID))?.placeFingerprint(database: catalog)
+    }
+
     /// The dates that can be read again: one with a year of five digits would
     /// make every later read of the database throw.
     private static let annotationDates = Date(timeIntervalSince1970: -62_135_596_800)...Date(timeIntervalSince1970: 253_402_300_799)
@@ -203,8 +220,13 @@ extension BerryStore {
     /// would have the same object, column and field, it throws and writes
     /// nothing. So it does when `change` throws, for every
     /// `SchemaAnnotationRefusal` and for a connection that is not saved.
+    ///
+    /// - Parameter keepsPlaces: whether each record says itself where its text
+    ///   was written, as one that comes back does. Otherwise a text that is new
+    ///   or changed gets that of `annotationPlace`.
+    /// - Parameter opened: as for `annotationPlace`.
     public func changeSchemaAnnotations<Result>(
-        profileID: UUID, catalog: String?,
+        profileID: UUID, catalog: String?, keepsPlaces: Bool = false, opened: ConnectionProfile? = nil,
         _ change: ([SchemaAnnotationRecord]) throws -> (save: [SchemaAnnotationRecord], delete: [Int64], result: Result)
     ) throws -> Result {
         try write { db -> Result in
@@ -220,13 +242,14 @@ extension BerryStore {
             for id in delete where kept.removeValue(forKey: id) != nil {
                 try deletion.execute(arguments: [id])
             }
-            let place = try ConnectionProfile.fetchOne(db, key: profileID)?.placeFingerprint(database: catalog)
+            let place = try Self.annotationPlace(profileID: profileID, catalog: catalog, opened: opened, db)
             let records = save.map { record -> SchemaAnnotationRecord in
                 var record = record
                 record.profileID = profileID
                 record.catalog = catalog
                 let entry = record.id.flatMap { kept[$0] }
                 if entry == nil { record.id = nil }
+                if keepsPlaces { return record }
                 // One that only moves with its table was not written again.
                 let isWritten = entry?.value != record.value || entry?.state != record.state || entry?.changedAt != record.changedAt
                 record.place = isWritten ? place : entry?.place

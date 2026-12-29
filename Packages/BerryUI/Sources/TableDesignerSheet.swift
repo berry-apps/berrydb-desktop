@@ -777,7 +777,6 @@ struct TableDesignerSheet: View {
         text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
-    // Same severity → icon/color mapping as InsightPanelView, for visual consistency.
     private func insightIcon(_ severity: Insight.Severity) -> String {
         switch severity {
         case .critical: "exclamationmark.octagon.fill"

@@ -141,7 +141,7 @@ public struct SchemaGraph: Sendable {
         ids.compactMap { nodes[$0] }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
     }
 
-    // MARK: - Centrality (DI, Insight Panel)
+    // MARK: - Centrality
 
     /// In/out degree per node — a cheap importance proxy (a table referenced by
     /// many others has high in-degree).

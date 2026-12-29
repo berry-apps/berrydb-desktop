@@ -1,7 +1,5 @@
 import BerryCore
 import BerryDriverKit
-import BerryDriverMySQL
-import BerryDriverPostgres
 import Foundation
 import Testing
 
@@ -75,7 +73,6 @@ struct SchemaAnalyzerTests {
         let insights = SchemaAnalyzer.analyze(g)
         #expect(insights.count == 2)
         #expect(ids(insights) == ["schema.missing_pk.archive.logs", "schema.missing_pk.shop.logs"])
-        #expect(insights.allSatisfy { $0.formerID == "schema.missing_pk.logs" })
         #expect(Set(insights.map(\.targetSchema)) == ["archive", "shop"])
     }
 
@@ -88,7 +85,6 @@ struct SchemaAnalyzerTests {
         g.addEdge(GraphEdge(src: "tbl:crm.a", dst: "tbl:shop.b", kind: .references))
         let insights = SchemaAnalyzer.analyze(g)
         #expect(insights.map(\.id) == ["schema.cycle.crm.a-shop.b"])
-        #expect(insights.map(\.formerID) == ["schema.cycle.a-b"])
     }
 
     @Test func flagsHiddenForeignKeyWhenParentExists() {
@@ -196,172 +192,61 @@ struct SchemaAnalyzerTests {
 
 @Suite("Index Advisor")
 struct IndexAdvisorTests {
-    private let postgres: any SQLDialect = PostgresDriver.dialect
-
-    private func index(_ name: String, table: String, unused: Bool, unique: Bool) -> (GraphNode, GraphEdge) {
-        let node = GraphNode(id: "idx:\(name)", kind: .index, name: name,
-                             attrs: (unused ? Self.watched(days: 30) : IndexUse(scans: 9)).attributes
-                                .merging(["unique": String(unique)]) { $1 })
-        return (node, GraphEdge(src: "tbl:\(table)", dst: "idx:\(name)", kind: .hasIndex))
-    }
-
-    private func base(_ table: GraphNode, _ index: (GraphNode, GraphEdge)) -> SchemaGraph {
-        var g = SchemaGraph()
-        g.addNode(table)
-        g.addNode(index.0)
-        g.addEdge(index.1)
-        return g
-    }
-
-    /// Noon of 1 December 2026 on this Mac, by whose calendar the findings
-    /// name a day.
+    /// Noon of 1 December 2026 on this Mac, by whose calendar the words name a
+    /// day.
     private static let first = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 12)) ?? .distantPast
 
-    /// No scan in the readings of so many days, on a server that counts since
-    /// 1 December.
-    private static func watched(days: Int, wasReset: Bool = true, isOnStandby: Bool = false) -> IndexUse {
-        IndexUse(
-            scans: 0, countsSince: first, wasReset: wasReset, watchedSince: first + 2 * 86_400,
-            watchedUntil: first + TimeInterval(2 + days) * 86_400, isOnStandby: isOnStandby
-        )
-    }
-
-    /// The findings about `name`, an index of the table `Orders` over
-    /// `columns` that was never scanned, where the table has a foreign key
-    /// over each of `keys`.
-    private func unused(
-        _ columns: [String], keys: [[String]] = [], name: String = "Orders_idx", schema: String = "Sales",
-        use: IndexUse = IndexAdvisorTests.watched(days: 30), dialect: (any SQLDialect)?
-    ) -> [Insight] {
-        let table = GraphNode(id: "tbl:Orders", kind: .table, name: "Orders", database: schema)
-        let index = GraphNode(
-            id: "idx:Orders_idx", kind: .index, name: name, database: schema,
-            attrs: use.attributes.merging(["unique": "false", "columns": columns.joined(separator: ",")]) { $1 }
-        )
-        var g = base(table, (index, GraphEdge(src: table.id, dst: index.id, kind: .hasIndex)))
-        for key in keys {
-            g.addEdge(GraphEdge(
-                src: table.id, dst: "tbl:parent", kind: .references, pairs: key.map { ColumnPair(column: $0, referencedColumn: "id") }
-            ))
-        }
-        return IndexAdvisor.analyze(g, dialect: dialect)
-    }
-
-    @Test func anUnusedIndexIsDroppedByItsQualifiedName() throws {
-        let insight = try #require(unused(["note"], dialect: postgres).first)
-        #expect(insight.id == "index.unused.Sales.Orders_idx" && insight.severity == .warning)
-        #expect(insight.suggestedSQL == #"DROP INDEX "Sales"."Orders_idx";"#)
-    }
-
-    @Test func unusedIndexSaysSinceWhen() throws {
-        func detail(_ use: IndexUse) throws -> String {
-            let insight = try #require(unused(["note"], use: use, dialect: postgres).first)
-            #expect(insight.id == "index.unused.Sales.Orders_idx")
-            #expect(insight.detail.contains("a job at the end of a month or a year"))
-            #expect(insight.detail.contains("this server"))
-            return insight.detail
-        }
+    @Test func anIndexWithoutScansSaysSinceWhen() {
         let first = Self.first, third = first + 2 * 86_400
-        let counted = "Orders_idx on Orders has 0 scans on this server since the counters "
-        #expect(try detail(IndexUse(scans: 0, countsSince: first, wasReset: true))
-            .hasPrefix(counted + "were reset on 1 Dec 2026 (the index may be newer). "))
-        #expect(try detail(IndexUse(scans: 0, countsSince: first)).hasPrefix(counted + "began on 1 Dec 2026 (the index may be newer). "))
-        #expect(try detail(Self.watched(days: 30)).contains("(the index may be newer), and in every reading since 3 Dec 2026. "))
-        #expect(try !detail(IndexUse(scans: 0, countsSince: first, watchedSince: first, watchedUntil: third)).contains("every reading"))
-        #expect(try detail(IndexUse(scans: 0, watchedSince: third, watchedUntil: third))
-            .hasPrefix("Orders_idx on Orders has 0 scans on this server in every reading since 3 Dec 2026. "))
-        #expect(try detail(IndexUse(scans: 0)).contains("BerryDB does not know since when"))
-        #expect(try detail(Self.watched(days: 30)).contains("queries on a standby, whose scans this server does not count"))
-    }
-
-    /// The day after a crash every index has no scan.
-    @Test func anIndexIsDroppedOnlyAfterThirtyDaysInOnePeriod() throws {
-        let first = Self.first
-        let uses = [
-            IndexUse(scans: 0), IndexUse(scans: 0, countsSince: first, wasReset: true), Self.watched(days: 29),
-            // The server no longer says whether it was one period.
-            IndexUse(scans: 0, watchedSince: first, watchedUntil: first + 90 * 86_400),
-        ]
-        for use in uses {
-            let insight = try #require(unused(["note"], use: use, dialect: postgres).first)
-            #expect(insight.severity == .info && insight.suggestedSQL == nil && insight.id == "index.unused.Sales.Orders_idx")
-            #expect(insight.title == "No scans counted yet: Orders_idx" && insight.detail.contains("only after 30 days"))
+        let counted = "0 scans on this server since the counters "
+        func words(_ since: Date?, wasReset: Bool = false, watched: Date? = nil, until: Date? = nil) -> String {
+            IndexAdvisor.words(for: IndexUse(scans: 0, countsSince: since, wasReset: wasReset, watchedSince: watched, watchedUntil: until))
         }
-        let insight = try #require(unused(["note"], use: Self.watched(days: 30), dialect: postgres).first)
-        #expect(insight.severity == .warning && insight.title == "Unused index Orders_idx" && insight.suggestedSQL != nil)
-        #expect(!insight.detail.contains("only after 30 days"))
-        #expect(unused(["note"], use: IndexUse(scans: 0, isCounted: false), dialect: postgres).isEmpty)
-        #expect(unused(["note"], use: IndexUse(scans: 1, countsSince: first), dialect: postgres).isEmpty)
+        #expect(words(first, wasReset: true) == counted + "were reset on 1 Dec 2026 (the index may be newer)")
+        #expect(words(first) == counted + "began on 1 Dec 2026 (the index may be newer)")
+        #expect(words(first, watched: third, until: third + 86_400).hasSuffix("newer), and in every reading since 3 Dec 2026"))
+        #expect(!words(first, watched: first, until: third).contains("every reading"))
+        #expect(words(nil, watched: third, until: third) == "0 uses counted on this server in every reading since 3 Dec 2026")
+        #expect(words(nil).contains("BerryDB does not know since when"))
     }
 
-    @Test func onAStandbyThePrimaryCountsElsewhere() throws {
-        let insight = try #require(unused(["note"], use: Self.watched(days: 30, isOnStandby: true), dialect: postgres).first)
-        #expect(insight.detail.contains("queries on the primary, whose scans this standby does not count"))
-        #expect(insight.suggestedSQL == nil && insight.severity == .info)
-        #expect(insight.title == "No scans counted on this standby: Orders_idx" && !insight.detail.contains("only after 30 days"))
+    /// Every server counts its own scans alone.
+    @Test func theAdviceNamesTheOtherServer() {
+        #expect(IndexAdvisor.advice(isOnStandby: false).contains("queries on a standby, whose scans this server does not count"))
+        #expect(IndexAdvisor.advice(isOnStandby: true).contains("queries on the primary, whose scans this standby does not count"))
+        for isOnStandby in [true, false] {
+            #expect(IndexAdvisor.advice(isOnStandby: isOnStandby).contains("a job at the end of a month, a quarter or a year"))
+        }
     }
 
-    @Test func theSuggestedStatementIsAboutThatIndexAlone() throws {
-        let insight = try #require(unused(["note"], name: #"a"b.c;d"#, schema: #"x";y.z"#, dialect: postgres).first)
-        let sql = try #require(insight.suggestedSQL)
-        #expect(sql == #"DROP INDEX "x"";y.z"."a""b.c;d";"#)
-        #expect(DangerGuard.classify(sql, driver: .postgres).map(\.effect) == [.schemaDrop(.drop)])
-    }
-
-    /// A dialect that cannot name the index by its schema alone writes none.
-    @Test func anUnusedIndexWithoutAStatementIsStillReported() {
-        #expect(unused(["note"], dialect: MySQLDriver.dialect).map(\.suggestedSQL) == [nil])
-        #expect(unused(["note"], dialect: nil).map(\.suggestedSQL) == [nil])
-        let g = base(GraphNode(id: "tbl:t", kind: .table, name: "t"),
-                     index("dead_idx", table: "t", unused: true, unique: false))
-        let bare = IndexAdvisor.analyze(g, dialect: postgres)
-        #expect(bare.map(\.id) == ["index.unused.dead_idx"] && bare.map(\.suggestedSQL) == [nil])
-    }
-
-    @Test func anIndexThatServesAForeignKeyIsNotUnused() {
-        #expect(unused(["customer_id"], keys: [["customer_id"]], dialect: postgres).isEmpty)
-        #expect(unused(["b", "a", "note"], keys: [["note"], ["a", "b"]], dialect: postgres).isEmpty)
-        #expect(unused(["a,b"], keys: [["a,b"]], dialect: postgres).isEmpty)
-        // The key is not at the start, or the index has only a part of it.
-        #expect(unused(["note", "customer_id"], keys: [["customer_id"]], dialect: postgres).count == 1)
-        #expect(unused(["a"], keys: [["a", "b"]], dialect: postgres).count == 1)
+    @Test func anIndexThatServesAForeignKeyIsNotSpare() {
+        func isSpare(_ columns: [String], keys: [[String]] = [], isUnique: Bool = false, use: IndexUse = IndexUse(scans: 0)) -> Bool {
+            let edges = keys.map { key in
+                GraphEdge(src: "a", dst: "b", kind: .references, pairs: key.map { ColumnPair(column: $0, referencedColumn: "id") })
+            }
+            return IndexAdvisor.isSpare(use, isUnique: isUnique, columns: columns, keys: edges)
+        }
+        #expect(isSpare(["note"]) && !isSpare(["note"], isUnique: true))
+        #expect(!isSpare(["note"], use: IndexUse(scans: 1)) && !isSpare(["note"], use: IndexUse(scans: 0, isCounted: false)))
+        #expect(!isSpare(["customer_id"], keys: [["customer_id"]]) && !isSpare(["b", "a", "note"], keys: [["note"], ["a", "b"]]))
+        #expect(!isSpare(["a,b"], keys: [["a,b"]]))
+        // One of its columns is enough, also behind another one.
+        #expect(!isSpare(["a"], keys: [["a", "b"]]) && !isSpare(["note", "customer_id"], keys: [["customer_id"]]))
         // A key whose columns are not known says nothing about the index.
-        #expect(unused(["note"], keys: [[]], dialect: postgres).count == 1)
-    }
-
-    @Test func skipsUnusedUniqueIndex() {
-        let g = base(GraphNode(id: "tbl:t", kind: .table, name: "t"),
-                     index("t_pkey", table: "t", unused: true, unique: true))
-        #expect(IndexAdvisor.analyze(g, dialect: postgres).isEmpty)
-    }
-
-    @Test func flagsSequentialScanHeavyTable() {
-        var g = SchemaGraph()
-        g.addNode(GraphNode(id: "tbl:big", kind: .table, name: "big",
-                            attrs: ["seq_scan": "200", "idx_scan": "1", "rows": "5000"]))
-        g.addNode(GraphNode(id: "tbl:small", kind: .table, name: "small",
-                            attrs: ["seq_scan": "5", "idx_scan": "0", "rows": "10"]))
-        let flagged = Set(IndexAdvisor.analyze(g, dialect: postgres).map(\.id))
-        #expect(flagged.contains("index.seq_scan.big"))
-        #expect(!flagged.contains("index.seq_scan.small"))
+        #expect(isSpare(["note"], keys: [[]]))
     }
 }
 
 @Suite("Ids of findings")
 struct InsightIDTests {
-    /// What every rule but the one about foreign keys without an index finds
-    /// in one schema.
-    private func findings(in schema: String?) throws -> [Insight] {
+    /// What every rule finds in one schema.
+    private func findings(in schema: String?) -> [Insight] {
         func ref(_ name: String) -> TableRef { TableRef(database: schema, name: name) }
         func column(_ name: String, key: Bool = false) -> ColumnInfo {
             ColumnInfo(name: name, declaredType: "int", isNullable: !key, defaultValue: nil, isPrimaryKey: key)
         }
-        func index(_ name: String, _ column: String) -> IndexInfo { IndexInfo(name: name, isUnique: false, columns: [column]) }
         let details = [
-            TableDetail(
-                ref: ref("logs"), columns: [column("msg"), column("at")],
-                indexes: [index("idx_logs_msg", "msg"), index("idx_logs_at", "at"), index("old", "msg")], foreignKeys: []
-            ),
+            TableDetail(ref: ref("logs"), columns: [column("msg"), column("at")], indexes: [], foreignKeys: []),
             TableDetail(ref: ref("customers"), columns: [column("id", key: true)], indexes: [], foreignKeys: []),
             TableDetail(ref: ref("orders"), columns: [column("id", key: true), column("customer_id")], indexes: [], foreignKeys: []),
             TableDetail(
@@ -373,37 +258,21 @@ struct InsightIDTests {
                 foreignKeys: [ForeignKeyInfo(column: "other", referencedTable: "a", referencedColumn: "id")]
             ),
         ]
-        var graph = SchemaGraphBuilder.build(objects: [], details: Dictionary(uniqueKeysWithValues: details.map { ($0.ref, $0) }))
-        var logs = try #require(graph.nodes[GraphID.node(.table, database: schema, name: "logs")])
-        logs.attrs = ["seq_scan": "200", "idx_scan": "1", "rows": "5000"]
-        graph.addNode(logs)
-        var old = try #require(graph.nodes[GraphID.node(.index, database: schema, name: "old", in: "logs")])
-        old.attrs.merge(IndexUse(scans: 0).attributes) { $1 }
-        graph.addNode(old)
-        return InsightEngine.analyze(graph, dialect: .postgres) + ConventionMemory.namingMismatches(graph)
+        let graph = SchemaGraphBuilder.build(objects: [], details: Dictionary(uniqueKeysWithValues: details.map { ($0.ref, $0) }))
+        return InsightEngine.analyze(graph, dialect: .postgres)
     }
 
     /// Without a schema the ids are those that earlier versions stored.
-    @Test func everyRuleNamesTheSchemaWhereThereIsOne() throws {
-        let bare = try findings(in: nil), qualified = try findings(in: "shop")
+    @Test func everyRuleNamesTheSchemaWhereThereIsOne() {
+        let bare = findings(in: nil), qualified = findings(in: "shop")
         #expect(bare.map(\.id).sorted() == [
-            "index.seq_scan.logs", "index.unused.old", "schema.all_nullable.logs", "schema.cycle.a-b",
-            "schema.hidden_fk.orders.customer_id", "schema.missing_pk.logs", "schema.naming_convention.old",
+            "schema.all_nullable.logs", "schema.cycle.a-b", "schema.hidden_fk.orders.customer_id", "schema.missing_pk.logs",
         ])
-        #expect(bare.allSatisfy { $0.formerID == nil })
         #expect(qualified.map(\.id).sorted() == [
-            "index.seq_scan.shop.logs", "index.unused.shop.old", "schema.all_nullable.shop.logs", "schema.cycle.shop.a-shop.b",
-            "schema.hidden_fk.shop.orders.customer_id", "schema.missing_pk.shop.logs", "schema.naming_convention.shop.old",
+            "schema.all_nullable.shop.logs", "schema.cycle.shop.a-shop.b", "schema.hidden_fk.shop.orders.customer_id",
+            "schema.missing_pk.shop.logs",
         ])
-        #expect(qualified.compactMap(\.formerID).sorted() == bare.map(\.id).sorted())
         #expect(qualified.allSatisfy { $0.targetSchema == "shop" })
-    }
-
-    @Test func aFindingWithoutAFormerIDIsStillRead() throws {
-        let json = #"{"id":"schema.missing_pk.logs","severity":1,"category":"schema","title":"t","detail":"d"}"#
-        let insight = try JSONDecoder().decode(Insight.self, from: Data(json.utf8))
-        #expect(insight == Insight(id: "schema.missing_pk.logs", severity: .warning, category: .schema, title: "t", detail: "d"))
-        #expect(insight.formerID == nil)
     }
 }
 

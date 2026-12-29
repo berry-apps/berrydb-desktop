@@ -3,7 +3,7 @@ import BerryAI
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryDriverTestKit
-import BerryGraph
+@testable import BerryGraph
 @testable import BerryStore
 import Foundation
 import SQLite3
@@ -106,31 +106,231 @@ struct WorkspaceGraphTests {
         #expect(vm.objects.isEmpty && vm.schemaStatus.situation == .notConnected && vm.rulesRevision == 0)
     }
 
-    @Test func analyzeInsightsFlagsSchemaProblemsAfterHarvest() async throws {
-        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
-        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
-        await vm.connect(profile: profile)
-        let session = try #require(vm.session)
-        // No primary key and every column nullable → two structural insights.
-        try await exec("CREATE TABLE logs (msg TEXT, note TEXT)", on: session)
-        try await vm.refreshObjects()
-        await vm.harvestGraphNow()
+    // MARK: Findings
 
-        let insights = await vm.analyzeInsights().insights
-        #expect(insights.contains { $0.id == "schema.missing_pk.logs" })
-        #expect(insights.contains { $0.id == "schema.all_nullable.logs" })
+    /// Where a window on `profile` leads.
+    private static func place(of profile: ConnectionProfile) -> String { profile.placeFingerprint(database: profile.database) }
+
+    /// A workspace on a new database. A digest of today is stored before it
+    /// connects, so that no refresh runs the checks for another one meanwhile.
+    private func workspaceWithoutReview(storePath: String? = nil) async throws -> (WorkspaceViewModel, Session) {
+        let vm = try WorkspaceViewModel(storePath: storePath ?? tempPath("store"))
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let store = try #require(vm.store)
+        try store.save(profile)
+        let none = DailyReviewSummary(criticalCount: 0, warningCount: 0, infoCount: 0, topInsightTitles: [], checksNotRun: [])
+        try store.saveDailyReview(DailyReviewRecord(
+            profileID: profile.id, generatedAt: Date(), summaryJSON: DailyReviewBuilder.encode(none), place: Self.place(of: profile)
+        ))
+        vm.reloadProfiles()
+        await vm.connect(profile: profile)
+        return (vm, try #require(vm.session))
+    }
+
+    @Test func findingsAreThoseOfTheStoredSchema() async throws {
+        let (vm, session) = try await workspaceWithoutReview()
+        try await exec(
+            "CREATE TABLE logs (msg TEXT, note TEXT); CREATE INDEX msg_1 ON logs (msg); CREATE INDEX msg_2 ON logs (msg)", on: session
+        )
+        await vm.refreshSchemaAndWait()
+
+        let report = try #require(try await vm.findings())
+        #expect(report.items.map(\.finding.check) == [.noPrimaryKey, .indexRepeated] && report.pending.isEmpty)
+        #expect(report.items.first?.finding.table == SchemaObjectKey(database: nil, name: "logs", kind: "table"))
+        // The dialect of the connection writes the statement.
+        #expect(report.items.last?.finding.suggestedSQL?.hasPrefix("DROP INDEX \"msg_") == true)
+        #expect(try await vm.findings(isWhole: false)?.pending == [.likelyRelationship])
 
         // Reveal selects the object in the sidebar.
         vm.reveal(SchemaObjectKey(database: nil, name: "logs", kind: "table"))
         #expect(vm.selectedObjectID != nil)
+        vm.intelligenceEntitled = false
+        #expect(try await vm.findings() == nil && vm.findingsKey.checked.profileID == nil)
 
         vm.disconnect()
     }
 
-    @Test func analyzeInsightsEmptyWithoutHarvest() async throws {
+    @Test func answerDoesNotRunTheChecksAgain() async throws {
+        let (vm, session) = try await workspaceWithoutReview()
+        try await exec("CREATE TABLE logs (msg TEXT)", on: session)
+        await vm.refreshSchemaAndWait()
+        await vm.statisticsRefresh?.value
+
+        vm.openGraphView()
+        let runs = vm.findingRuns
+        let finding = try #require(try await vm.findings()?.items.first?.finding)
+        let key = vm.findingsKey
+        #expect(vm.findingRuns == runs + 1)
+        let edit = SchemaAnnotations.Edit(place: finding.place, field: .finding(finding.check), value: "Only a log", former: nil)
+        let conflicts = try await vm.changeAnnotations(in: session.openedIn.name) {
+            try $0.confirm([edit], by: "An", seen: [finding.place: AnnotationFacts(finding)], at: Date())
+        }
+        #expect(conflicts?.isEmpty == true)
+
+        let answered = try await vm.findings()
+        #expect(answered?.items.map(\.state) == [.answered] && answered?.items.first?.answer?.entry.value == "Only a log")
+        #expect(vm.findingsKey != key && vm.findingsKey.checked == key.checked && vm.findingRuns == runs + 1)
+
+        // Another schema is checked again.
+        try await exec("CREATE TABLE events (msg TEXT)", on: session)
+        await vm.refreshSchemaAndWait()
+        #expect(try await vm.findings()?.items.map(\.state) == [.open, .answered] && vm.findingRuns == runs + 2)
+
+        // Without an open view nothing is held.
+        vm.closeGraphView()
+        _ = try await vm.findings()
+        #expect(vm.findingChecks == nil && vm.findingRuns == runs + 3)
+        vm.disconnect()
+    }
+
+    /// The rules of the tables are read after the pass has told its outcome, and
+    /// a first reading of them does not move the revision of the schema.
+    @Test func rulesThatAreReadLaterGiveAnotherReport() async throws {
+        let path = tempPath("store")
+        let (vm, session) = try await workspaceWithoutReview(storePath: path)
+        try await exec("CREATE TABLE logs (msg TEXT)", on: session)
+        await vm.refreshSchemaAndWait()
+        await vm.statisticsRefresh?.value
+        // The screen of another window shows the same stored schema.
+        let other = try WorkspaceViewModel(storePath: path)
+        await other.connect(profile: try #require(vm.profiles.first))
+        await other.refreshSchemaAndWait()
+        let elsewhere = other.findingsKey
+        try execute("DELETE FROM schema_object_rules", inStoreAt: path)
+
+        vm.openGraphView()
+        let before = try #require(try await vm.findings()), key = vm.findingsKey
+        #expect(before.gaps.contains(FindingGap(check: .foreignKeyUnindexed, reason: .notGiven, tables: 1)))
+        #expect(!before.ran.contains(.foreignKeyUnindexed))
+
+        await vm.refreshSchemaAndWait()
+        #expect(vm.findingsKey.checked.schema == key.checked.schema && vm.findingsKey != key)
+        #expect(other.findingsKey != elsewhere)
+        let after = try #require(try await vm.findings())
+        #expect(!after.gaps.contains { $0.check == .foreignKeyUnindexed } && after.ran.contains(.foreignKeyUnindexed))
+        vm.closeGraphView()
+        other.disconnect()
+        vm.disconnect()
+    }
+
+    /// The numbers on the screen stay, and it says that they are older.
+    @Test func aReadingThatFailedGivesAnotherReport() async throws {
+        let path = tempPath("store")
+        let (vm, session) = try await workspaceWithoutReview(storePath: path)
+        try await exec("CREATE TABLE logs (msg TEXT)", on: session)
+        await vm.refreshSchemaAndWait()
+        await vm.statisticsRefresh?.value
+        let key = vm.findingsKey.checked, profile = try #require(vm.profiles.first), place = try #require(vm.graphPlace)
+        let gaps = try JSONEncoder().encode([FindingGap(check: .keyNearLimit, reason: .tookTooLong)])
+        try BerryStore(path: path).noteStatisticsFailure(
+            profileID: profile.id, place: place, at: FoundThings.day, gaps: String(decoding: gaps, as: UTF8.self)
+        )
+        await vm.reloadSchemaStatus()
+        #expect(vm.findingsKey.checked != key && vm.findingsKey.checked.statisticsFailedAt == FoundThings.day)
+        vm.disconnect()
+    }
+
+    /// The connection can be edited while a window has it open.
+    @Test func aChangeIsRecordedForWhereTheWindowLeads() async throws {
+        let (vm, session) = try await workspaceWithoutReview()
+        let store = try #require(vm.store), place = try #require(vm.graphPlace)
+        var edited = try #require(vm.profiles.first)
+        (edited.filePath, edited.fileBookmark) = (makeSQLiteDB(), nil)
+        try store.save(edited)
+        vm.reloadProfiles()
+
+        try await exec("CREATE TABLE logs (msg TEXT)", on: session)
+        try await readAll(vm)
+        let last = try #require(try store.schemaChangeMarks(profileID: edited.id).first)
+        #expect(last.added == 1 && last.place == place && vm.graphPlace == place && place != Self.place(of: edited))
+        vm.disconnect()
+    }
+
+    /// A table that is only dropped has no rules that are read anew.
+    @Test func droppedTableIsGoneInTheOtherWindow() async throws {
+        let path = tempPath("store")
+        let (vm, session) = try await workspaceWithoutReview(storePath: path)
+        try await exec("CREATE TABLE logs (msg TEXT); CREATE TABLE events (msg TEXT)", on: session)
+        try await readAll(vm)
+        let other = try WorkspaceViewModel(storePath: path)
+        await other.connect(profile: try #require(vm.profiles.first))
+        try await readAll(other)
+        let schema = other.findingsKey.checked.schema
+
+        try await exec("DROP TABLE logs", on: session)
+        try await readAll(vm)
+        #expect(other.findingsKey.checked.schema != schema)
+        #expect(try await other.findings()?.items.map(\.finding.table.name) == ["events"])
+        other.disconnect()
+        vm.disconnect()
+    }
+
+    /// The first refresh of a connection reads everything that its digest
+    /// counts, the rules last.
+    @Test func reviewIsMadeOnceTheRefreshIsOver() async throws {
+        let path = makeSQLiteDB()
+        try execute("CREATE TABLE logs (msg TEXT)", inStoreAt: path)
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
-        let empty = await vm.analyzeInsights().insights
-        #expect(empty.isEmpty)
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: path)
+        await vm.connect(profile: profile)
+        let store = try #require(vm.store)
+        let place = Self.place(of: profile)
+        try await until { (try? store.latestDailyReview(profileID: profile.id, place: place)) != nil }
+
+        let review = try #require(vm.latestDailyReview())
+        #expect(review.warningCount == 1 && review.criticalCount == 0 && review.seesEverything == nil)
+        let without = try #require(review.checksNotRun)
+        // SQLite has nothing for the others, which is no check that is missing.
+        #expect(without.isEmpty, "\(without)")
+        vm.disconnect()
+    }
+
+    @Test func noReviewWhileTheSchemaIsBeingRead() async throws {
+        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
+        let (vm, _) = try await workspaceWithLogsWorkload(profile)
+        let due = dueLater(), gate = vm.passGate, coordinator = try #require(vm.harvestCoordinator)
+        try await gate.enter(profileID: profile.id)
+        let reading = Task { await vm.harvestGraphNow() }
+        try await until { await !coordinator.isIdle(profileID: profile.id) }
+        #expect(await vm.maybeGenerateDailyReview(now: due) == .beingRead)
+        #expect(vm.latestDailyReview(now: due) == nil)
+
+        await gate.leave(profileID: profile.id)
+        await reading.value
+        try await readAll(vm)
+        #expect(await vm.maybeGenerateDailyReview(now: due) == nil)
+        #expect(vm.latestDailyReview(now: due) != nil)
+        vm.disconnect()
+    }
+
+    /// Three zeros would read as a database in which nothing was found.
+    @Test func noReviewWithoutATable() async throws {
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+        await vm.connect(profile: ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB()))
+        try await readAll(vm)
+        let report = try #require(try await vm.findings())
+        #expect(report.isWithoutTables && report.ran.isEmpty)
+        #expect(await vm.maybeGenerateDailyReview() == .noTables)
+        #expect(vm.latestDailyReview() == nil)
+        vm.disconnect()
+    }
+
+    @Test func noReviewWithoutAReport() async throws {
+        let unconnected = try WorkspaceViewModel(storePath: tempPath("store"))
+        #expect(try await unconnected.findings() == nil)
+        #expect(await unconnected.maybeGenerateDailyReview() == .notForThisConnection)
+        let without = await unconnected.recentQueryInsights()
+        #expect(without.insights.isEmpty && without.workloadSkipped == nil)
+
+        // Nothing was read of this one, which is production from the start.
+        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+        let profile = ConnectionProfile(driverID: "sqlite", name: "prod", envColor: "production", filePath: makeSQLiteDB())
+        await vm.connect(profile: profile)
+        #expect(try await vm.findings() == nil)
+        #expect(await vm.maybeGenerateDailyReview() == .production)
+        let store = try #require(vm.store)
+        #expect(try store.latestDailyReview(profileID: profile.id, place: Self.place(of: profile)) == nil && vm.latestDailyReview() == nil)
+        vm.disconnect()
     }
 
  /// `preview_migration` tool bridge: a
@@ -175,95 +375,18 @@ struct WorkspaceGraphTests {
         vm.disconnect()
     }
 
-    @Test func dismissingAnInsightHidesItFromLaterAnalyses() async throws {
-        let vm = try WorkspaceViewModel(storePath: tempPath("store"))
+    @Test func aDismissedPlanIsNotShownAgain() async throws {
         let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
-        await vm.connect(profile: profile)
-        let session = try #require(vm.session)
-        try await exec("CREATE TABLE logs (msg TEXT, note TEXT)", on: session)
-        try await vm.refreshObjects()
-        await vm.harvestGraphNow()
+        let (vm, _) = try await workspaceWithLogsWorkload(profile)
+        #expect(await vm.recentQueryInsights().insights.map(\.id) == ["query.full_scan.logs"])
 
-        let before = await vm.analyzeInsights().insights
-        #expect(before.contains { $0.id == "schema.missing_pk.logs" })
+        vm.recordInsightDismissed("query.full_scan.logs")
+        // The query was looked at all the same.
+        let without = await vm.recentQueryInsights()
+        #expect(without.insights.isEmpty && without.queries == 1 && without.queriesRead == 1)
 
-        vm.recordInsightDismissed("schema.missing_pk.logs")
-
-        let after = await vm.analyzeInsights().insights
-        #expect(!after.contains { $0.id == "schema.missing_pk.logs" })
-        // A different, non-dismissed insight on the same table still shows.
-        #expect(after.contains { $0.id == "schema.all_nullable.logs" })
-
-        vm.disconnect()
-    }
-
-    /// A table `logs` without a primary key in each of `schemas`, as a harvest
-    /// stores it. SQLite, which these tests connect to, lists no schemas.
-    private func storeLogs(
-        in schemas: [String], indexes: [SchemaDefinition.Index] = [], of profileID: UUID, to store: BerryStore
-    ) throws {
-        let definition = SchemaDefinition(
-            columns: [.init(name: "msg", type: "text", nullable: true, defaultValue: nil, primaryKey: false)], indexes: indexes
-        )
-        let listing = try store.applySchemaListing(
-            profileID: profileID,
-            objects: schemas.map { SchemaListedObject(database: $0, name: "logs", kind: "table", fingerprint: nil) },
-            relations: nil, now: Date()
-        )
-        let details = try schemas.map {
-            SchemaDetailWrite(
-                database: $0, name: "logs", kind: "table", fingerprint: nil,
-                definitionHash: definition.hash, definition: try definition.json()
-            )
-        }
-        _ = try store.applySchemaDetails(profileID: profileID, details: details, now: Date(), changeID: listing.changeID)
-    }
-
-    /// An earlier version stored a dismissal without the schema. It holds as
-    /// long as one table can be meant.
-    @Test func aDismissalWithoutTheSchemaHoldsForOneTableOnly() async throws {
-        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
-        let (vm, _) = try await connectedWorkspace(profile)
-        let store = try #require(vm.store)
-        func findings(ofLogsIn schemas: [String]) async throws -> [String] {
-            try storeLogs(in: schemas, of: profile.id, to: store)
-            return await vm.analyzeInsights().insights.map(\.id)
-        }
-        #expect(try await findings(ofLogsIn: ["shop"]) == ["schema.missing_pk.shop.logs"])
-
-        vm.recordInsightDismissed("schema.missing_pk.logs")
-        #expect(try await findings(ofLogsIn: ["shop"]).isEmpty)
-        let both = ["schema.missing_pk.archive.logs", "schema.missing_pk.shop.logs"]
-        #expect(try await findings(ofLogsIn: ["archive", "shop"]) == both)
-
-        // The other one stays, though it is the only one left to be shown.
-        vm.recordInsightDismissed("schema.missing_pk.shop.logs")
-        #expect(try await findings(ofLogsIn: ["archive", "shop"]) == ["schema.missing_pk.archive.logs"])
-
-        vm.disconnect()
-    }
-
-    /// The statement is written by the dialect of the connection.
-    @Test func anUnusedIndexIsSuggestedToBeDroppedByItsQualifiedName() async throws {
-        let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
-        let (vm, _) = try await connectedWorkspace(profile)
-        let store = try #require(vm.store)
-        try storeLogs(
-            in: ["Sales"], indexes: [.init(name: "Logs_idx", unique: false, columns: ["msg"])], of: profile.id, to: store
-        )
-        try store.save(profile)
-        // Without a scan for 30 days.
-        for time in [Date() - 30 * 86_400, Date()] {
-            try store.replaceSchemaStats(profileID: profile.id, place: profile.placeFingerprint(database: profile.database), rows: [
-                SchemaStatsRecord(
-                    profileID: profile.id, database: "Sales", name: "logs", rows: 1,
-                    indexStats: #"{"Logs_idx":{"countsSince":1700000000,"idxScan":0,"oid":7}}"#, updatedAt: time
-                ),
-            ], countedAt: time)
-        }
-
-        let unused = await vm.analyzeInsights().insights.first { $0.id == "index.unused.Sales.Logs_idx" }
-        #expect(unused?.suggestedSQL == #"DROP INDEX "Sales"."Logs_idx";"#)
+        vm.takeBackInsightDismissal("query.full_scan.logs")
+        #expect(await vm.recentQueryInsights().insights.map(\.id) == ["query.full_scan.logs"])
 
         vm.disconnect()
     }
@@ -459,7 +582,10 @@ struct WorkspaceGraphTests {
         let vm = try WorkspaceViewModel(storePath: storePath)
         await vm.connect(profile: ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB()))
         _ = try #require(vm.session)
-        try refuseReplayInserts(inStoreAt: storePath)
+        try execute(
+            "CREATE TRIGGER refuse_replay BEFORE INSERT ON query_replay BEGIN SELECT RAISE(ABORT, 'replay storage refused'); END",
+            inStoreAt: storePath
+        )
         let sql = "SELECT 1"
 
         let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run, database: .none)
@@ -475,16 +601,12 @@ struct WorkspaceGraphTests {
         vm.disconnect()
     }
 
-    private func refuseReplayInserts(inStoreAt path: String) throws {
+    private func execute(_ sql: String, inStoreAt path: String) throws {
         var database: OpaquePointer?
         defer { sqlite3_close(database) }
         try #require(sqlite3_open(path, &database) == SQLITE_OK)
         sqlite3_busy_timeout(database, 5000)
-        let trigger = """
-            CREATE TRIGGER refuse_replay BEFORE INSERT ON query_replay
-            BEGIN SELECT RAISE(ABORT, 'replay storage refused'); END
-            """
-        try #require(sqlite3_exec(database, trigger, nil, nil, nil) == SQLITE_OK)
+        try #require(sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK)
     }
 
     @Test func saveForReplayReportsNotSavedWithoutProfile() async throws {
@@ -706,8 +828,7 @@ struct WorkspaceGraphTests {
         for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {}
     }
 
-    /// A harvested table without a primary key, which the offline analyzers
-    /// report, and a recent SELECT on it that only a plan probe reports as a
+    /// A harvested table without a primary key, which is a finding, and a recent SELECT on it that only a plan probe reports as a
     /// full scan. The statement is written to this view model's own store:
     /// `QueryService.historySink` is process-wide and replaced by every view
     /// model other suites create.
@@ -716,10 +837,18 @@ struct WorkspaceGraphTests {
     ) async throws -> (WorkspaceViewModel, Session) {
         let (vm, session) = try await connectedWorkspace(profile)
         try await exec("CREATE TABLE logs (msg TEXT, note TEXT)", on: session)
-        try await vm.refreshObjects()
-        await vm.harvestGraphNow()
+        try await readAll(vm)
         try recordLogsWorkload(in: vm, profileID: profile.id)
         return (vm, session)
+    }
+
+    /// Reads the schema, its rules and its statistics.
+    private func readAll(_ vm: WorkspaceViewModel) async throws {
+        await vm.refreshSchemaAndWait()
+        await vm.statisticsRefresh?.value
+        // The pass that the connection started can still be ending.
+        let profileID = try #require(vm.schemaProfileID)
+        try await until { await !vm.isBeingRead(profileID) }
     }
 
     private func recordLogsWorkload(in vm: WorkspaceViewModel, profileID: UUID) throws {
@@ -737,18 +866,17 @@ struct WorkspaceGraphTests {
         stored.map { abs($0.timeIntervalSince(expected)) < 1 } ?? false
     }
 
-    @Test func analyzeInsightsKeepsOfflineInsightsWhenProbesSkipped() async throws {
+    @Test func findingsDoNotWaitForATransaction() async throws {
         let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
         let (vm, session) = try await workspaceWithLogsWorkload(profile)
 
         try await runTracked("BEGIN", on: session)
-        let inside = await vm.analyzeInsights()
-        #expect(inside.workloadSkipped == .sessionHoldsHiddenState)
-        #expect(inside.insights.contains { $0.id == "schema.missing_pk.logs" })
-        #expect(!inside.insights.contains { $0.id == "query.full_scan.logs" })
+        let inside = await vm.recentQueryInsights()
+        #expect(inside.workloadSkipped == .sessionHoldsHiddenState && inside.insights.isEmpty)
+        #expect(try await vm.findings()?.items.map(\.finding.check) == [.noPrimaryKey])
 
         try await runTracked("COMMIT", on: session)
-        let after = await vm.analyzeInsights()
+        let after = await vm.recentQueryInsights()
         #expect(after.workloadSkipped == nil)
         #expect(after.insights.contains { $0.id == "query.full_scan.logs" })
 
@@ -758,14 +886,14 @@ struct WorkspaceGraphTests {
     /// The plans are made on a connection of the workspace's plan router, so
     /// they neither wait for the user's statements nor run in their
     /// transaction.
-    @Test func insightsLeaveTheSessionsConnectionAlone() async throws {
+    @Test func plansLeaveTheSessionsConnectionAlone() async throws {
         let (vm, session, recorded) = try await recordedWorkspace()
         try await exec("CREATE TABLE logs (msg TEXT, note TEXT)", on: session)
         try await vm.refreshObjects()
         await vm.harvestGraphNow()
         try recordLogsWorkload(in: vm, profileID: try #require(session.profileID))
 
-        let report = await vm.analyzeInsights()
+        let report = await vm.recentQueryInsights()
 
         #expect(report.workloadSkipped == nil)
         #expect(report.insights.contains { $0.id == "query.full_scan.logs" })
@@ -781,21 +909,33 @@ struct WorkspaceGraphTests {
         let due = dueLater()
 
         try await runTracked("BEGIN", on: session)
-        await vm.maybeGenerateDailyReview(now: due)
+        #expect(await vm.maybeGenerateDailyReview(now: due) == .plansNotPossible)
         // A digest stored now would hold back the full one for 20 hours.
-        #expect(!isSame(try store.latestDailyReview(profileID: profile.id)?.generatedAt, as: due))
+        #expect(!isSame(try store.latestDailyReview(profileID: profile.id, place: Self.place(of: profile))?.generatedAt, as: due))
 
         try await runTracked("COMMIT", on: session)
         await vm.maybeGenerateDailyReview(now: due)
-        let record = try #require(try store.latestDailyReview(profileID: profile.id))
+        let record = try #require(try store.latestDailyReview(profileID: profile.id, place: Self.place(of: profile)))
         #expect(isSame(record.generatedAt, as: due))
         let summary = try #require(DailyReviewBuilder.decode(record.summaryJSON))
         #expect(summary.workloadSkipped == nil)
+        // The table without a key, and the plan that reads all of it.
+        #expect(summary.warningCount == 2 && summary.topInsightTitles.count == 2)
+        #expect(vm.latestDailyReview(now: due) == summary)
+        // It is not that of a later day.
+        #expect(vm.latestDailyReview(now: due + 21 * 3600) == nil)
+        // One that was made while the connection led to another file.
+        let other = DailyReviewSummary(criticalCount: 7, warningCount: 0, infoCount: 0, topInsightTitles: [], checksNotRun: [])
+        try store.saveDailyReview(DailyReviewRecord(
+            profileID: profile.id, generatedAt: due + 60, summaryJSON: DailyReviewBuilder.encode(other), place: "elsewhere"
+        ))
+        #expect(vm.latestDailyReview(now: due + 120) == summary)
 
         vm.disconnect()
     }
 
-    @Test func dailyReviewSendsNoProbeOnProductionProfile() async throws {
+    /// The stored copy is of the time before, and nothing keeps it up to date.
+    @Test func productionHasNoFindingsAndNoReview() async throws {
         let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
         let (vm, _) = try await workspaceWithLogsWorkload(profile)
         let store = try #require(vm.store)
@@ -809,15 +949,17 @@ struct WorkspaceGraphTests {
 
         await vm.maybeGenerateDailyReview(now: due)
 
-        let record = try #require(try store.latestDailyReview(profileID: profile.id))
-        #expect(isSame(record.generatedAt, as: due))
-        let summary = try #require(DailyReviewBuilder.decode(record.summaryJSON))
-        #expect(summary.workloadSkipped == .production)
-        #expect(summary.criticalCount + summary.warningCount + summary.infoCount > 0)
-        let report = await vm.analyzeInsights()
-        #expect(report.workloadSkipped == .production)
-        #expect(report.insights.contains { $0.id == "schema.missing_pk.logs" })
-        #expect(!report.insights.contains { $0.id == "query.full_scan.logs" })
+        #expect(!isSame(try store.latestDailyReview(profileID: profile.id, place: Self.place(of: profile))?.generatedAt, as: due))
+        #expect(vm.latestDailyReview(now: due) == nil)
+        // Neither is the one that was made before.
+        let before = DailyReviewSummary(criticalCount: 0, warningCount: 1, infoCount: 0, topInsightTitles: [], checksNotRun: [])
+        try store.saveDailyReview(DailyReviewRecord(
+            profileID: profile.id, generatedAt: due, summaryJSON: DailyReviewBuilder.encode(before), place: Self.place(of: profile)
+        ))
+        #expect(vm.latestDailyReview(now: due) == nil)
+        #expect(try await vm.findings() == nil)
+        let report = await vm.recentQueryInsights()
+        #expect(report.workloadSkipped == .production && report.insights.isEmpty)
 
         vm.disconnect()
     }
@@ -1084,21 +1226,26 @@ struct WorkspaceGraphTests {
         let profile = ConnectionProfile(driverID: "sqlite", name: "twin", filePath: makeSQLiteDB())
         let (vm, session) = try await connectedWorkspace(profile)
         try await createCustomersAndOrders(on: session)
-        await vm.harvestGraphNow()
+        // A preview finds its table in the list of objects, which a pass alone
+        // does not read. The rules that a pass reads last can move the
+        // revision that a graph is kept for, so this waits for them too.
+        await vm.refreshSchemaAndWait()
+        #expect(vm.objects.map(\.name) == ["customers", "orders"])
 
         vm.openGraphView()
         var before = vm.graphLoads
         _ = await vm.graphObjects()
         _ = await vm.graphOverview(of: "table:.orders")
         #expect(vm.graphLoads - before == 1)
-        // The insights need the columns too, which the list above does not
+        // A preview needs the columns too, which the list above does not
         // wait for.
-        _ = await vm.analyzeInsights()
-        _ = await vm.analyzeInsights()
+        for _ in 1...2 {
+            #expect(await vm.previewNewColumn(table: "orders", column: ColumnDesign(name: "note", type: "TEXT")) != nil)
+        }
         #expect(vm.graphLoads - before == 2)
 
         try await exec("ALTER TABLE customers ADD COLUMN email TEXT", on: session)
-        await vm.harvestGraphNow()
+        await vm.refreshSchemaAndWait()
         before = vm.graphLoads
         _ = await vm.graphObjects()
         _ = await vm.graphOverview(of: "table:.orders")
@@ -1263,6 +1410,36 @@ struct WorkspaceGraphTests {
 
         #expect(vm.graphChangedAt != before)
         #expect(try await vm.timelineSnapshots().count == 2)
+        vm.disconnect()
+    }
+
+    /// The connection can be edited while a window has it open. The sizes that
+    /// are kept for where it leads now are not of the schemas of this window.
+    @Test func narrowingDeletesOnlyWhatTheWindowKept() async throws {
+        let (vm, _) = try await workspaceWithoutReview()
+        try await readAll(vm)
+        let store = try #require(vm.store), here = try #require(vm.graphPlace)
+        var edited = try #require(vm.profiles.first)
+        (edited.filePath, edited.fileBookmark) = (makeSQLiteDB(), nil)
+        try store.save(edited)
+        vm.reloadProfiles()
+        let places = [here, Self.place(of: edited)], schemas = ["archive", "shop"]
+        for place in places {
+            try store.replaceSchemaStats(profileID: edited.id, place: place, rows: schemas.map {
+                SchemaStatsRecord(profileID: edited.id, database: $0, name: "orders", rows: 1, updatedAt: Date())
+            })
+        }
+        try store.updateSchemaGraphState(profileID: edited.id) { $0.selectedSchemas = #"["archive","shop"]"# }
+        let model = try #require(vm.schemaScopeModel(profileID: edited.id))
+        await model.load()
+
+        model.selected = ["shop"]
+        #expect(await model.save())
+
+        let days = try places.map { place in
+            try schemas.map { try store.schemaStatsDays(profileID: edited.id, place: place, database: $0, name: "orders").count }
+        }
+        #expect(days == [[0, 1], [1, 1]])
         vm.disconnect()
     }
 

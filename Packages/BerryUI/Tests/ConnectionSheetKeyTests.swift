@@ -8,7 +8,7 @@ import Testing
 @testable import BerryUI
 
 @MainActor
-@Suite("Tab key in the connection sheet", .serialized)
+@Suite("Tab key in the connection sheet", .serialized, .oneKeyboard)
 struct ConnectionSheetKeyTests {
     private static func textFields(in view: NSView) -> [NSTextField] {
         view.subviews.flatMap { [$0 as? NSTextField].compactMap(\.self) + textFields(in: $0) }

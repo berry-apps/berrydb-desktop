@@ -5,7 +5,7 @@ import Testing
 
 @testable import BerryUI
 
-@Suite("QuickOpenItem.filter (global ⌘P quick-open)")
+@Suite("QuickOpenItem.filter (global ⌘P quick-open)", .oneKeyboard)
 struct QuickOpenItemTests {
     private let objects = [
         SchemaObject(kind: .table, name: "users", database: "public"),

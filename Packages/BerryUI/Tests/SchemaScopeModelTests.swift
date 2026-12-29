@@ -56,9 +56,9 @@ struct SchemaScopeModelTests {
         return store
     }
 
-    private func model(_ store: BerryStore, events: Events = Events()) -> SchemaScopeModel {
+    private func model(_ store: BerryStore, place: String? = nil, events: Events = Events()) -> SchemaScopeModel {
         SchemaScopeModel(
-            profileID: profile, store: store,
+            profileID: profile, store: store, place: place,
             stopPasses: { events.log.append("stop") },
             didSave: { events.log.append("saved") },
             now: { [t2] in t2 }
@@ -156,6 +156,30 @@ struct SchemaScopeModelTests {
         #expect(try store.currentSchemaRelations(profileID: profile).isEmpty)
         #expect(Set(try store.schemaStats(profileID: profile).map(\.name)) == ["orders", "customers"])
         #expect(try embeddedNames(store) == ["orders", "customers"])
+    }
+
+    /// The saved connection leads elsewhere by now.
+    @Test func narrowingDeletesTheDaysOfWhereTheWindowLeads() async throws {
+        let store = try seeded(), names = [("shop", "orders"), ("archive", "old_orders")]
+        let saved = ConnectionProfile(id: profile, driverID: "postgres", name: "Shop", host: "db.example.com", database: "shop")
+        try store.save(saved)
+        let places = ["window", saved.placeFingerprint(database: "shop")]
+        for place in places {
+            try store.replaceSchemaStats(profileID: profile, place: place, rows: names.map {
+                SchemaStatsRecord(profileID: profile, database: $0.0, name: $0.1, rows: 1, updatedAt: t1)
+            })
+        }
+        let model = model(store, place: "window")
+        await model.load()
+
+        model.allSchemas = false
+        model.selected = ["shop"]
+        #expect(await model.save())
+
+        let days = try places.map { place in
+            try names.map { try store.schemaStatsDays(profileID: profile, place: place, database: $0.0, name: $0.1).count }
+        }
+        #expect(days == [[1, 0], [1, 1]])
     }
 
     @Test func wideningToAllSchemasKeepsTheRowsAndClearsTheSelection() async throws {

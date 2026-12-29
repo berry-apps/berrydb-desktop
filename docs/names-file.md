@@ -1,9 +1,10 @@
 # Names file
 
 BerryDB can save the display names and descriptions that people gave to the
-tables, views and columns of a database as a file, and take them over from
-one. The file is made to be shared and to be kept in version control: the same
-names give the same file, and a changed name changes the lines of its entry.
+tables, views and columns of a database as a file, with their answers to what
+BerryDB found in it, and take them over from one. The file is made to be shared
+and to be kept in version control: the same names give the same file, and a
+changed name changes the lines of its entry.
 
 The name ends in `.berrynames.json`. The content is JSON in UTF-8 without a
 byte order mark, with one value on a line and a line break at the end.
@@ -12,18 +13,22 @@ byte order mark, with one value on a line and a line break at the end.
 
 - the engine, and the name of the database where the server has one beside the
   schemas;
-- the schema, name and kind of each table or view, and the names of its columns;
+- the schema, name and kind of each table or view, and the names of its columns,
+  and of its indexes and constraints that somebody gave an answer about;
 - the display names and descriptions, whether each was confirmed, where it came
   from and when;
+- the answers to findings, such as why a table has no primary key, and the
+  reasons why a finding needs nothing done. The findings are not in the file:
+  BerryDB works them out from the database;
 - the names of the people who confirmed them, unless they are left out when the
   file is saved;
 - the type of a column and the columns of a primary key as they were when a name
   was confirmed, and the release of the server that wrote the query of a view.
 
 BerryDB adds no host, port, account, connection name, path or ID. Comments of
-the database and queries of views are not in the file, only a mark that tells
-whether they changed. It is no protection: whoever guesses the text can check
-the guess.
+the database, queries of views, and definitions that a finding is about are not
+in the file, only a mark that tells whether they changed. It is no protection:
+whoever guesses the text can check the guess.
 
 Passwords that BerryDB recognizes in a name, a description or a key of a later
 version are replaced before the file is written. A description can still hold
@@ -50,25 +55,33 @@ every key has about 20. Reading many more would take minutes.
 
 ## An entry
 
-One entry is one text of one table, view or column.
+One entry is one text of one table, view, column, index or constraint.
 
 | Key | Value |
 | --- | --- |
 | `schema` | left out where there is none, as on SQLite |
-| `name` | the table or view, as the server writes it |
-| `kind` | `table` or `view` |
-| `column` | left out for the table or view itself |
-| `field` | `display_name` or `description` |
-| `value` | the text. A display name has one line and at most 200 characters, a description at most 10,000 |
-| `state` | `suggested` or `confirmed` |
-| `source` | `person`, or another word for a text that no person wrote. Only a text of a `person` can be confirmed |
+| `name` | the table or view, as the server writes it. For an index or a constraint, the table it belongs to |
+| `kind` | `table` or `view`, also for a column. `index` or `constraint` |
+| `column` | left out for the table or view itself. For an index or a constraint, its name |
+| `field` | `display_name`, `description`, or `finding_` with the word of a check, such as `finding_no_primary_key` |
+| `value` | the text. A display name has one line and at most 200 characters, a description or an answer at most 10,000 |
+| `state` | `suggested`, `confirmed` or `dismissed` |
+| `source` | `person`, or another word for a text that no person wrote. Only a text of a `person` can be confirmed or dismissed |
 | `author` | who confirmed it, at most 200 characters. Can be left out |
 | `changed_at` | the time of the last change, in UTC and whole seconds, such as `2026-12-28T09:30:00Z` |
 | `seen` | what was known when it was confirmed, see below. Can be left out |
 
+A foreign key is a constraint. A constraint without a name goes by its columns
+in their order, such as `(shop, customer_id)`.
+
+A `finding_` field has the answer of a person to what a check found there. When
+it is `confirmed`, `value` is the answer. When it is `dismissed`, `value` is the
+reason why nothing needs to be done.
+
 Characters are Unicode code points. `kind`, `field`, `state` and `source` are
 words of lower-case ASCII letters, digits and `_`, at most 64 long. The names of
-tables and columns have at most 1,000 characters and no control characters.
+tables, columns, indexes and constraints have at most 1,000 characters and no
+control characters.
 
 A fact in `seen` that was not known is left out:
 
@@ -79,6 +92,8 @@ A fact in `seen` that was not known is left out:
 | `query` | a mark of the query of a view |
 | `query_version` | the release of the server that wrote the query, on PostgreSQL, MySQL and MariaDB: `16`, `8.4`, `11.8` |
 | `comment` | a mark of the comment in the database, also of an empty one |
+| `evidence` | a mark of what a finding was about, such as the definition of an index. Left out where only a number can change |
+| `used_percent` | for a number that rises to a limit, such as the last value of a key: how much of the limit was used, as a whole number from 0 to 100. A higher one is no change of the finding. One that was dismissed is open again from 75 and from 90 on, and when the type or the limit is another one |
 
 PostgreSQL, MySQL and MariaDB write the query of a view in their own words, and
 two releases can write one view differently. A release is the first number of the
@@ -113,8 +128,9 @@ composed form (NFC), not by the rules of a language.
 - Two entries for the same field of the same place are both left out. So are two
   whose names differ in case alone, where the database takes them for one.
 - A date in the future counts as the time of reading.
-- `confirmed` with another source than `person` counts as `suggested`, also with
-  a source that is not known.
+- `confirmed` or `dismissed` with another source than `person` counts as
+  `suggested`, also with a source that is not known. So does `dismissed` for a
+  field that is no `finding_`.
 - An entry in a state that is not known is added where there is none. It never
   replaces another one from a file, and is not replaced by one.
 - Control characters and characters that change the direction of text are
@@ -123,13 +139,13 @@ composed form (NFC), not by the rules of a language.
   refused as damaged. One of more than 64 MB or 4,000,000 values is refused as
   too large. BerryDB does not save a larger one either.
 - A file for an `engine` that is not known is refused by that name.
-- Where the schema of the file has another name here, `query` counts as not
-  known, and so does a `type` that names the schema of the file. In a file for
-  another engine nothing in `seen` is known.
+- Where the schema of the file has another name here, `query` and `evidence`
+  count as not known, and so does a `type` that names the schema of the file. In
+  a file for another engine nothing in `seen` is known.
 
-Nothing is saved before it is confirmed in the app. A confirmed text is not
-replaced by a suggested one. Where two people confirmed different texts, both
-are shown.
+Nothing is saved before it is confirmed in the app. A confirmed or dismissed
+text is not replaced by a suggested one. Where two people wrote different texts,
+or one confirmed and one dismissed, both are shown.
 
 ## Versions
 

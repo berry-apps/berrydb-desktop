@@ -341,9 +341,13 @@ struct RecordedSchemaReaderTests {
         fake.facts = fewer
         _ = await coordinator.request(.ownDDL, for: profile)
         #expect(fake.reads == 1)
+        await coordinator.waitUntilIdle(profileID: profile)
+        let before = await landings.count
         _ = await coordinator.request(.userAction, for: profile)
         try await waitUntil { (try? self.past(store, .now).facts) == fewer }
         #expect(fake.reads == 2)
+        // The rules are as they were, and what the account sees is not.
+        try await waitUntil { await landings.count == before + 1 }
     }
 }
 

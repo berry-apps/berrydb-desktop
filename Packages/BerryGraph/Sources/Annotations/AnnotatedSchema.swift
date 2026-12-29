@@ -18,6 +18,8 @@ struct AnnotatedSchema {
         case here(SchemaAnnotation.Place)
         case noObject
         case noColumn(SchemaObjectKey)
+        /// The table is there, and the index or constraint is not.
+        case noPart(SchemaObjectKey)
         /// The schema does not tell. The object, where that is known.
         case unknown(SchemaObjectKey?)
     }
@@ -32,8 +34,9 @@ struct AnnotatedSchema {
     private let covered: Set<String>?
     /// Where each object is in the snapshot.
     private var objects: PlaceIndex<Int>
-    /// The names of the columns of an object, once an entry asked for one.
-    private var columns: [Int: PlaceIndex<String>] = [:]
+    /// The names of the columns, indexes and constraints of an object, once an
+    /// entry asked for one.
+    private var names: [Int: PlaceIndex<String>] = [:]
 
     /// - Parameter takesAnyCase: whether a table can also be found that
     ///   differs from the name in case alone, on MySQL and MariaDB. It is then
@@ -54,25 +57,65 @@ struct AnnotatedSchema {
 
     mutating func find(_ place: SchemaAnnotation.Place) -> Found {
         guard place.isOfKnownKind else { return .unknown(nil) }
-        guard let index = objects[place.object.parts] else {
+        guard let index = position(of: place) else {
             if let covered, let schema = place.object.database, !covered.contains(rule.folded(.object(schema))) { return .unknown(nil) }
             return .noObject
         }
         let object = snapshot.objects[index]
         guard let column = place.column else { return .here(SchemaAnnotation.Place(object: object.key)) }
-        if columns[index] == nil { columns[index] = names(of: object) }
-        if let name = columns[index]?[[.column(column)]] { return .here(SchemaAnnotation.Place(object: object.key, column: name)) }
+        if names[index] == nil { names[index] = names(of: object) }
+        let known = place.moved(to: object.key)
+        if let name = names[index]?[[.word(known.object.kind), .column(column)]] {
+            return .here(SchemaAnnotation.Place(object: known.object, column: name))
+        }
+        if place.isPart { return Self.hasEvery(place.object.kind, of: object) ? .noPart(object.key) : .unknown(object.key) }
         let isUnsure = snapshot.engine == .sqlite && object.unrecorded.contains("columns")
         return object.definition == nil || isUnsure ? .unknown(object.key) : .noColumn(object.key)
     }
 
+    /// Whether the table or view of `place` was read, and also what of it
+    /// `place` names, so that something which is not there is gone.
+    mutating func tells(of place: SchemaAnnotation.Place) -> Bool {
+        guard let object = position(of: place).map({ snapshot.objects[$0] }), object.definition != nil, object.rules != nil else { return false }
+        if case .unknown = find(place) { return false }
+        return true
+    }
+
+    private func position(of place: SchemaAnnotation.Place) -> Int? {
+        let owner = place.owner
+        if let index = objects[owner.parts] { return index }
+        // A materialized view of PostgreSQL has indexes and is a view here. Its
+        // schema has no table of the same name
+        // (https://www.postgresql.org/docs/current/sql-creatematerializedview.html).
+        return place.isPart ? objects[owner.of(kind: SchemaObjectKind.view.rawValue).parts] : nil
+    }
+
     private func names(of object: SchemaSnapshot.Object) -> PlaceIndex<String> {
         var names = PlaceIndex<String>(rule)
+        func insert(_ place: SchemaAnnotation.Place) {
+            if let name = place.column { names.insert(name, at: [.word(place.object.kind), .column(name)]) }
+        }
         // SQLite has generated columns in the rules alone.
         for name in (object.definition?.columns ?? []).map(\.name) + (object.rules?.columns ?? []).map(\.name) {
-            names.insert(name, at: [.column(name)])
+            insert(SchemaAnnotation.Place(object: object.key, column: name))
         }
+        for name in (object.definition?.indexes ?? []).map(\.name) + (object.rules?.indexes ?? []).map(\.name) {
+            insert(.index(name, of: object.key))
+        }
+        for constraint in object.rules?.constraints ?? [] {
+            insert(.constraint(constraint.name, columns: constraint.columns ?? [], of: object.key))
+        }
+        for key in object.rules?.foreignKeys ?? [] { insert(.constraint(key.name, columns: key.columns, of: object.key)) }
         return names
+    }
+
+    /// Whether all the indexes, or all the constraints with the foreign keys,
+    /// of `object` were read.
+    private static func hasEvery(_ kind: String, of object: SchemaSnapshot.Object) -> Bool {
+        guard let rules = object.rules else { return false }
+        let hidden = object.unrecorded.union(rules.unknown ?? [])
+        if kind == SchemaAnnotation.Place.indexKind { return !hidden.contains("indexes") }
+        return hidden.isDisjoint(with: ["constraints", "checks", "foreign_keys"])
     }
 
     /// The tables and views that are read and have no entry.
@@ -126,10 +169,10 @@ extension SchemaSnapshot {
     /// `here` has the names in the spelling of this schema. Two entries can
     /// then be about one place and field: the one that was spelled like it
     /// counts, or else the first, and the other is in none of the parts.
-    /// `gone` are those whose table, view or column this schema does not have,
-    /// also when the account may not see it. `unknown` are those it cannot
-    /// tell of, as in a schema or a table that was not read, or of a kind that
-    /// a later version added.
+    /// `gone` are those whose table or view, or whose column, index or
+    /// constraint, this schema does not have, also when the account may not
+    /// see it. `unknown` are those it cannot tell of, as in a schema or a
+    /// table that was not read, or of a kind that a later version added.
     public func placing(
         _ annotations: [SchemaAnnotation]
     ) -> (here: [SchemaAnnotation], gone: [SchemaAnnotation], unknown: [SchemaAnnotation]) {
@@ -138,7 +181,7 @@ extension SchemaSnapshot {
         var known: [String: (index: Int, isExact: Bool)] = [:]
         for entry in annotations {
             switch schema.find(entry.place) {
-            case .noObject, .noColumn: gone.append(entry)
+            case .noObject, .noColumn, .noPart: gone.append(entry)
             case .unknown: unknown.append(entry)
             case .here(let place):
                 let placed = entry.moved(to: place)

@@ -117,6 +117,15 @@ struct TableRuleChangeTests {
         #expect(all.hasEveryCheck && !partly.hasEveryCheck && !stored.hasEveryCheck)
     }
 
+    /// What was left out of one reading is no change of the table.
+    @Test func hiddenIndexesAndKeysAreNotCompared() {
+        let index = TableRules.Index(name: "i", method: "BTREE", isUnique: false, parts: [.init("a")])
+        let all = TableRules(indexes: [index], foreignKeys: [key()])
+        #expect(changes(all, TableRules(unknown: ["indexes", "foreign_keys"])).isEmpty)
+        #expect(changes(TableRules(unknown: ["foreign_keys"]), all).map(\.part) == [.index])
+        #expect(changes(TableRules(unknown: ["indexes"]), all).map(\.part) == [.foreignKey])
+    }
+
     @Test func partsOfIndexesAndColumnsThatChangeTheirMeaning() {
         func index(_ change: (inout TableRules.Index) -> Void) -> TableRules {
             var index = TableRules.Index(name: "i", method: "btree", isUnique: true, parts: [.init("email")])

@@ -74,9 +74,9 @@ struct PlanProbePolicyTests {
         ])
     }
 
-    /// A Daily Review stores a partial digest for a lasting reason and
-    /// nothing for a transient one, so a production session inside a
-    /// transaction must report the lasting reason.
+    /// A Daily Review is stored without the plans for a lasting reason and not
+    /// at all for a transient one, so a session inside a transaction must
+    /// report the lasting reason.
     @Test func lastingReasonWinsOverAnOpenTransaction() {
         let state = SessionStateTracker.State(hasOpenTransaction: true)
         let decision = PlanProbePolicy.decide(input(isProduction: true, sessionState: state))

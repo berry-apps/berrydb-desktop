@@ -124,7 +124,7 @@ public enum MCPToolCatalog {
                 required: ["operation", "result", "checked_at", "stale"]
             )
         case .getGraphStats:
-            description = "Harvested statistics (rows, size, scans) for every table, or for one table and its indexes when object is given. indexes_without_scans says since when this one server has counted no scan of an index, for the 100 watched longest; those marked unused were watched for 30 days, and unused_indexes has their names. Neither proves that an index can go: index_note says what to confirm first. Primary keys, unique indexes and indexes of foreign keys are left out, since they are needed without scans."
+            description = "Harvested statistics (rows, size, scans) for every table, or for one table and its indexes when object is given. A table with size_read_at has the rows and size_bytes of that earlier time, since the last reading did not get them: name that date with them. indexes_without_scans says since when this one server has counted no scan of an index, for the 100 watched longest; those marked unused were watched for 35 days, and unused_indexes has their names. Neither proves that an index can go: index_note says what to confirm first. Primary keys, unique indexes and indexes of foreign keys are left out, since they are needed without scans."
             input = object(["connection_id": connectionID, "object": ["type": "string"]], required: ["connection_id"])
             output = statsOutput
         case .getSchemaChanges:

@@ -9,7 +9,7 @@ import Testing
 
 /// Undo and redo of the edits staged on a grid.
 @MainActor
-@Suite("Grid undo")
+@Suite("Grid undo", .oneKeyboard)
 struct GridUndoTests {
     private static let setup = [
         "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, note TEXT)",

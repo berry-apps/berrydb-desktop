@@ -125,6 +125,10 @@ public struct SchemaSnapshot: Sendable, Equatable {
     /// date.
     public var unchecked: RecordedSchemaSpan?
 
+    /// Whether it is certain that the account sees every table and view. Nil
+    /// for an engine that lists also what an account has no right to.
+    public var seesEverything: Bool? { engine.hidesObjectsWithoutRights ? facts?.seesEverything == true : nil }
+
     /// Whether two columns, or two indexes of a table, cannot have names that
     /// differ in upper and lower case only. The comparison pairs tables by it
     /// too. MySQL and MariaDB can keep `Orders` and `orders` as two tables,

@@ -44,12 +44,13 @@ public struct ReferencedTable: Sendable {
 
     /// The foreign key by which `column` is filled. Of two, the one with fewer
     /// columns changes less of the row. One whose parent the catalog does not
-    /// name, or that is matched by range, says no value for a cell.
+    /// name, or that is matched by range, says no value for a cell, and one with
+    /// hidden columns does not say the row.
     static func key(of column: String, in keys: [ForeignKeyConstraint]) -> ForeignKeyConstraint? {
         keys.filter { key in
             let isKnown = key.pairs.allSatisfy { $0.referencedColumn != nil }
             let hasColumn = key.pairs.contains { $0.column.caseInsensitiveCompare(column) == .orderedSame }
-            return isKnown && hasColumn && !key.matchesPeriod && key.target != ForeignKeyConstraint.unknownTarget
+            return isKnown && hasColumn && key.isWhole && !key.matchesPeriod && key.target != ForeignKeyConstraint.unknownTarget
         }
         .min { $0.pairs.count < $1.pairs.count }
     }

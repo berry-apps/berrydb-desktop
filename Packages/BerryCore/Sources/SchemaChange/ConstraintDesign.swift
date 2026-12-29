@@ -179,9 +179,11 @@ extension TableDesign {
         // An account can be shown the flag of a column and not the key.
         guard Set(facts.primaryKey?.columns ?? []) == Set(columns.filter(\.isPrimaryKey).map(\.name)) else { return }
         let keys = try await Self.orNil { try await reader.foreignKeyConstraints(.touching([ref])) }
-        facts.references = keys.map { keys in
-            keys.filter { $0.target.name == ref.name && (ref.database == nil || $0.target.database == ref.database) }
-                .map { KeyFacts.Reference(table: $0.source, columns: Set($0.pairs.compactMap(\.referencedColumn))) }
+        facts.references = keys.flatMap { keys in
+            let own = keys.filter { $0.target.name == ref.name && (ref.database == nil || $0.target.database == ref.database) }
+            // Another column of this table can be referred to as well.
+            guard own.allSatisfy(\.isWhole) else { return nil }
+            return own.map { KeyFacts.Reference(table: $0.source, columns: Set($0.pairs.compactMap(\.referencedColumn))) }
         }
         self.keys = facts
     }

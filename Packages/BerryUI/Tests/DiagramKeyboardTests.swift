@@ -7,7 +7,7 @@ import Testing
 @testable import BerryUI
 
 @MainActor
-@Suite("Diagram with the keyboard and VoiceOver")
+@Suite("Diagram with the keyboard and VoiceOver", .oneKeyboard)
 struct DiagramKeyboardTests {
     typealias Server = DiagramServer
 

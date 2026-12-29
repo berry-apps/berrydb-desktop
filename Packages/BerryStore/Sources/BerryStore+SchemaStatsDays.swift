@@ -7,7 +7,8 @@ public struct SchemaStatsDay: Sendable, Equatable {
     /// The calendar day of this Mac, such as 20261228.
     public let day: Int
     /// The first reading of the day with these numbers, in whole seconds, as
-    /// is `countsSince`.
+    /// is `countsSince`. The counters can be of an earlier one of that day, when
+    /// this one could not read them.
     public let readAt: Date
     public let rows, sizeBytes, seqScan, idxScan: Int64?
     /// Since when the server has counted. Nil when it does not say. Counters
@@ -29,6 +30,24 @@ public struct SchemaStatsDay: Sendable, Equatable {
     }
 }
 
+/// The last statistics of a table and earlier ones to compare them with.
+public struct SchemaStatsSpan: Sendable, Equatable {
+    public let database: String?, name: String
+    public let last: SchemaStatsDay
+    /// Of the days with a size, the latest that was read at least 30 days
+    /// before `last`, else the first one. Only days since the schema last lost
+    /// a table of this name count, so that a table made anew is not compared
+    /// with the one before it. Nil when there is no such day besides `last`.
+    public let before: SchemaStatsDay?
+
+    public init(database: String?, name: String, last: SchemaStatsDay, before: SchemaStatsDay? = nil) {
+        self.database = database
+        self.name = name
+        self.last = last
+        self.before = before
+    }
+}
+
 /// How long the scans of an index have been watched, on the one server that
 /// the connection leads to: each replica counts its own
 /// (https://www.postgresql.org/docs/current/hot-standby.html). Times are of
@@ -38,7 +57,8 @@ public struct SchemaIndexWatch: Sendable, Equatable {
     public let table, index: String
     /// Begin of the present counting period, as far as this app has seen it.
     public let watchedSince: Date
-    /// Since when the server has counted.
+    /// Since when the server has counted, as the first reading of the period
+    /// had it (`SchemaIndexCounters.isOfPeriod(from:)`).
     public let countsSince: Date
     public let scans: Int64
     public let lastReadAt: Date
@@ -46,10 +66,14 @@ public struct SchemaIndexWatch: Sendable, Equatable {
     public let lastRoseAt: Date?
     /// What the server knows the index by (`SchemaIndexCounters.oid`).
     public let oid: Int64?
+    /// How many readings of the present period there were, the first and the
+    /// last among them. What happened between two of them is not seen, so an
+    /// index without a scan in two readings is less sure than one in fifty.
+    public let readings: Int
 
     public init(
         database: String?, table: String, index: String, watchedSince: Date, countsSince: Date, scans: Int64,
-        lastReadAt: Date, lastRoseAt: Date? = nil, oid: Int64? = nil
+        lastReadAt: Date, lastRoseAt: Date? = nil, oid: Int64? = nil, readings: Int = 1
     ) {
         self.database = database
         self.table = table
@@ -60,6 +84,7 @@ public struct SchemaIndexWatch: Sendable, Equatable {
         self.lastReadAt = lastReadAt
         self.lastRoseAt = lastRoseAt
         self.oid = oid
+        self.readings = readings
     }
 }
 
@@ -115,9 +140,40 @@ extension BerryStore {
 
     // MARK: Reading
 
-    /// The kept days of a table, the first reading first. A day without a
-    /// reading is not among them. West of the time zone before, a later
-    /// reading can have an earlier day.
+    /// When each place last lost each table, by the seconds that the days hold.
+    /// A table made anew is another one, so no reading takes a day before that.
+    /// Its arguments are `dropArguments`, so those of the statement around it
+    /// begin with ?3.
+    ///
+    /// Of another place a drop says nothing: once a connection is edited to
+    /// lead elsewhere, the tables that only the first place has count as
+    /// dropped. A drop without a place, which an earlier version recorded, is
+    /// one of the present place, but of none when there are sizes of another,
+    /// since it can come from such a move.
+    ///
+    /// `removedAt` is a text. For SQLite a number is less than any text that is
+    /// no number (https://www.sqlite.org/datatype3.html), so the text becomes
+    /// seconds.
+    private static let dropped = """
+        dropped AS (
+            SELECT o.database, o.name,
+                COALESCE(c.place, CASE WHEN NOT EXISTS (
+                    SELECT 1 FROM schema_stats_series WHERE profileID = ?1 AND place <> ?2
+                ) THEN ?2 END) AS place,
+                CAST(strftime('%s', MAX(o.removedAt)) AS INTEGER) AS at
+            FROM schema_object o LEFT JOIN schema_change c ON c.id = o.removedByChangeID
+            WHERE o.profileID = ?1 AND o.removedByChangeID IS NOT NULL AND o.replaced = 0 GROUP BY 1, 2, 3
+        )
+        """
+
+    private static func dropArguments(_ profileID: UUID, _ db: Database) throws -> StatementArguments {
+        [profileID, try presentPlace(of: profileID, db)]
+    }
+
+    /// The kept days of a table since it was made, as far as the schema history
+    /// tells, the first reading first. A day without a reading is not among
+    /// them. West of the time zone before, a later reading can have an earlier
+    /// day.
     ///
     /// `place` is where the connection led when it was opened. Without it the
     /// days are those of where the saved one leads now.
@@ -125,17 +181,63 @@ extension BerryStore {
         try read { db -> [SchemaStatsDay] in
             guard let place = try place ?? Self.presentPlace(of: profileID, db) else { return [] }
             return try Row.fetchAll(db, sql: """
+                WITH \(Self.dropped)
                 SELECT d.day, d.readAt, d.rows, d.sizeBytes, d.seqScan, d.idxScan, d.countsSince
                 FROM schema_stats_series s JOIN schema_stats_day d ON d.seriesID = s.id
-                WHERE s.profileID = ? AND s.place = ? AND s.database = ? AND s.name = ? ORDER BY d.readAt, d.day
-                """, arguments: [profileID, place, SchemaNamespace.stored(database), name]
+                LEFT JOIN dropped x ON x.database = s.database AND x.name = s.name AND x.place = s.place
+                WHERE s.profileID = ?1 AND s.place = ?3 AND s.database = ?4 AND s.name = ?5 AND d.readAt > COALESCE(x.at, 0)
+                ORDER BY d.readAt, d.day
+                """, arguments: Self.dropArguments(profileID, db) + [place, SchemaNamespace.stored(database), name]
+            ).map { Self.statsDay($0, from: 0) }
+        }
+    }
+
+    /// The span of every table with a kept day at `place`. A table that is gone
+    /// is among them until its days are deleted, with an older `last`.
+    public func schemaStatsSpans(profileID: UUID, place: String) throws -> [SchemaStatsSpan] {
+        // SQLite picks the days, so that 20,000 tables with 126 days each give
+        // 20,000 rows and not 2.5 million. It finds them by the primary key,
+        // without reading every day of a table: 0.2 seconds of processor time
+        // with SQLite 3.54.0 on an M1 Pro, where no table was dropped. The time
+        // zones are 26 hours apart, so at most two days that were read before
+        // the last reading have a later number.
+        try read { db in
+            try Row.fetchAll(db, sql: """
+                WITH \(Self.dropped), series AS (
+                    SELECT s.id, s.database, s.name, COALESCE(d.at, 0) AS madeAfter,
+                        (SELECT day FROM (SELECT day, readAt FROM schema_stats_day WHERE seriesID = s.id ORDER BY day DESC LIMIT 3)
+                            ORDER BY readAt DESC, day DESC LIMIT 1) AS lastDay
+                    FROM schema_stats_series s
+                    LEFT JOIN dropped d ON d.database = s.database AND d.name = s.name AND d.place = s.place
+                    WHERE s.profileID = ?1 AND s.place = ?3
+                )
+                SELECT s.database, s.name,
+                    l.day, l.readAt, l.rows, l.sizeBytes, l.seqScan, l.idxScan, l.countsSince,
+                    b.day, b.readAt, b.rows, b.sizeBytes, b.seqScan, b.idxScan, b.countsSince
+                FROM series s JOIN schema_stats_day l ON l.seriesID = s.id AND l.day = s.lastDay
+                LEFT JOIN schema_stats_day b ON b.seriesID = s.id AND b.day = COALESCE(
+                    (SELECT day FROM schema_stats_day WHERE seriesID = s.id AND readAt <= l.readAt - 30 * 86400
+                        AND readAt > s.madeAfter AND sizeBytes IS NOT NULL ORDER BY day DESC LIMIT 1),
+                    (SELECT day FROM schema_stats_day WHERE seriesID = s.id AND day <> l.day AND readAt > s.madeAfter
+                        AND sizeBytes IS NOT NULL ORDER BY day LIMIT 1)
+                )
+                ORDER BY s.database, s.name
+                """, arguments: Self.dropArguments(profileID, db) + [place]
             ).map { row in
-                SchemaStatsDay(
-                    day: row[0], readAt: Self.date(row[1]), rows: row[2], sizeBytes: row[3], seqScan: row[4], idxScan: row[5],
-                    countsSince: (row[6] as Int64?).map(Self.date)
+                SchemaStatsSpan(
+                    database: SchemaNamespace.read(row[0]), name: row[1], last: Self.statsDay(row, from: 2),
+                    before: (row[9] as Int?).map { _ in Self.statsDay(row, from: 9) }
                 )
             }
         }
+    }
+
+    /// A day whose seven columns begin at `first`.
+    private static func statsDay(_ row: Row, from first: Int) -> SchemaStatsDay {
+        SchemaStatsDay(
+            day: row[first], readAt: date(row[first + 1]), rows: row[first + 2], sizeBytes: row[first + 3], seqScan: row[first + 4],
+            idxScan: row[first + 5], countsSince: (row[first + 6] as Int64?).map(date)
+        )
     }
 
     /// Whether days of the table are kept that were read when the connection
@@ -172,7 +274,8 @@ extension BerryStore {
         _ condition: String, _ arguments: [(any DatabaseValueConvertible)?], _ db: Database
     ) throws -> [SchemaIndexWatch] {
         try Row.fetchAll(db, sql: """
-            SELECT s.database, s.name, w.name, w.watchedSince, w.countsSince, w.scans, w.lastReadAt, w.lastRoseAt, w.oid
+            SELECT s.database, s.name, w.name, w.watchedSince, w.countsSince, w.scans, w.lastReadAt, w.lastRoseAt, w.oid,
+                w.readings
             FROM schema_stats_series s JOIN schema_index_watch w ON w.seriesID = s.id
             WHERE s.profileID = ? AND s.place = ? \(condition) ORDER BY s.database, s.name, w.name
             """, arguments: StatementArguments(arguments)
@@ -180,7 +283,7 @@ extension BerryStore {
             SchemaIndexWatch(
                 database: SchemaNamespace.read(row[0]), table: row[1], index: row[2], watchedSince: date(row[3]),
                 countsSince: date(row[4]), scans: row[5], lastReadAt: date(row[6]),
-                lastRoseAt: (row[7] as Int64?).map(date), oid: row[8]
+                lastRoseAt: (row[7] as Int64?).map(date), oid: row[8], readings: row[9]
             )
         }
     }
@@ -191,13 +294,46 @@ extension BerryStore {
 
     // MARK: Writing
 
+    /// `rows` with the size and number of rows of the last day that has a size,
+    /// each where `rows` has neither. A row without `health` has no place for
+    /// their time and stays as it is.
+    static func withEarlierSizes(
+        _ rows: [SchemaStatsRecord], profileID: UUID, place: String?, _ db: Database
+    ) throws -> [SchemaStatsRecord] {
+        guard let place else { return rows }
+        var known: [String: [String: SchemaStatsDay]] = [:]
+        let stored = try Row.fetchCursor(db, sql: """
+            WITH \(dropped)
+            SELECT s.database, s.name, d.day, d.readAt, d.rows, d.sizeBytes, d.seqScan, d.idxScan, d.countsSince
+            FROM schema_stats_series s
+            LEFT JOIN dropped x ON x.database = s.database AND x.name = s.name AND x.place = s.place
+            JOIN schema_stats_day d ON d.seriesID = s.id AND d.day = (
+                SELECT day FROM schema_stats_day WHERE seriesID = s.id AND sizeBytes IS NOT NULL AND readAt > COALESCE(x.at, 0)
+                ORDER BY day DESC LIMIT 1
+            )
+            WHERE s.profileID = ?1 AND s.place = ?3
+            """, arguments: dropArguments(profileID, db) + [place])
+        while let row = try stored.next() {
+            let (database, name): (String, String) = (row[0], row[1])
+            known[database, default: [:]][name] = statsDay(row, from: 2)
+        }
+        return rows.map { row in
+            guard row.rows == nil, row.sizeBytes == nil, var health = row.health,
+                  let day = known[SchemaNamespace.stored(row.database)]?[row.name] else { return row }
+            health.sizeReadAt = seconds(day.readAt)
+            var row = row
+            (row.rows, row.sizeBytes, row.health) = (day.rows, day.sizeBytes, health)
+            return row
+        }
+    }
+
     /// Keeps `rows`, which all have the same time, as the reading of its day in
     /// the series of `place`, and follows `watched`, the counters of the
     /// indexes. A connection that is not saved has no history, and one whose
     /// stored schema was deleted meanwhile begins none. Returns whether it is
     /// the first reading of the day.
     static func keepStatsOfDay(
-        profileID: UUID, place: String, rows: [SchemaStatsRecord], watched: IndexReading?, _ db: Database
+        profileID: UUID, place: String, rows: [SchemaStatsRecord], watched: IndexReading?, isPartial: Bool, _ db: Database
     ) throws -> Bool {
         guard let time = rows.first?.updatedAt, let state = try Row.fetchOne(db, sql: """
             SELECT g.selectedSchemas FROM schema_graph_state g JOIN connection_profile c ON c.id = g.profileID WHERE g.profileID = ?
@@ -206,7 +342,7 @@ extension BerryStore {
         // earlier version of the app, which does not know these tables.
         var rows = rows
         if let scope = state[0] as String?, let selected = try? JSONDecoder().decode([String].self, from: Data(scope.utf8)) {
-            try deleteStatsSeries(profileID: profileID, outside: selected, db)
+            try deleteStatsSeries(profileID: profileID, place: place, outside: selected, db)
             let names = Set(selected)
             rows.removeAll { !names.contains(SchemaNamespace.stored($0.database)) }
         }
@@ -222,38 +358,53 @@ extension BerryStore {
         // last. Each day of a table is on a page of its own, so the days that
         // stay the same are left alone: writing them all again would hold up
         // the other writers for longer.
+        let new = daysAfterAReading.map(\.value).joined(separator: ", ")
+        let old = daysAfterAReading.map { "schema_stats_day.\($0.column)" }.joined(separator: ", ")
         let save = try db.cachedStatement(sql: """
             INSERT INTO schema_stats_day (seriesID, day, readAt, rows, sizeBytes, seqScan, idxScan, countsSince)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (seriesID, day) DO UPDATE SET
-                readAt = excluded.readAt, rows = excluded.rows, sizeBytes = excluded.sizeBytes, seqScan = excluded.seqScan,
-                idxScan = excluded.idxScan, countsSince = excluded.countsSince
-            WHERE excluded.readAt >= schema_stats_day.readAt
-                AND (excluded.rows, excluded.sizeBytes, excluded.seqScan, excluded.idxScan, excluded.countsSince)
-                    IS NOT (schema_stats_day.rows, schema_stats_day.sizeBytes, schema_stats_day.seqScan, schema_stats_day.idxScan,
-                        schema_stats_day.countsSince)
+                readAt = excluded.readAt, \(daysAfterAReading.map { "\($0.column) = \($0.value)" }.joined(separator: ", "))
+            WHERE excluded.readAt >= schema_stats_day.readAt AND (\(new)) IS NOT (\(old))
             """)
         for (row, id) in zip(rows, series) {
             try save.execute(arguments: [
                 id, day, readAt, row.rows, row.sizeBytes, row.seqScan, row.idxScan, row.countsSince.map(seconds),
             ])
         }
-        if let watched { try follow(watched, of: rows, series: series, profileID: profileID, place: place, db) }
+        if let watched {
+            try follow(watched, of: rows, series: series, isPartial: isPartial, profileID: profileID, place: place, db)
+        }
         return isFirstOfDay
     }
 
-    /// Deletes the history of the tables in schemas that are not selected, on
-    /// the server and database that the connection leads to now. The selection
-    /// says nothing about the schemas of an earlier place, which are there
-    /// again once the connection leads back.
-    static func deleteStatsSeries(profileID: UUID, outside selected: [String], _ db: Database) throws {
-        guard let place = try presentPlace(of: profileID, db) else { return }
+    /// The columns of a day after a later reading of it, whose values are in
+    /// `excluded`. What that one could not read stays as an earlier one had it.
+    /// The size and the counters are each taken whole: a counter with the start
+    /// of another reading would tell of a period that never was.
+    private static let daysAfterAReading: [(column: String, value: String)] = {
+        let hasSize = "(excluded.rows, excluded.sizeBytes) IS NOT (NULL, NULL)"
+        let hasCounters = "(excluded.seqScan, excluded.idxScan) IS NOT (NULL, NULL) "
+            + "AND (excluded.countsSince IS NOT NULL OR schema_stats_day.countsSince IS NULL)"
+        let parts = [(["rows", "sizeBytes"], hasSize), (["seqScan", "idxScan", "countsSince"], hasCounters)]
+        return parts.flatMap { columns, isRead in
+            columns.map { ($0, "CASE WHEN \(isRead) THEN excluded.\($0) ELSE schema_stats_day.\($0) END") }
+        }
+    }()
+
+    /// Deletes the history of the tables in schemas that are not selected, at
+    /// `place`, or where the saved connection leads now. The selection says
+    /// nothing about the schemas of another place, which are there again once
+    /// the connection leads back.
+    static func deleteStatsSeries(profileID: UUID, place: String?, outside selected: [String], _ db: Database) throws {
+        guard let place = try place ?? presentPlace(of: profileID, db) else { return }
         try db.execute(literal: """
             DELETE FROM schema_stats_series WHERE profileID = \(profileID) AND place = \(place) AND database NOT IN \(selected)
             """)
     }
 
-    private static func presentPlace(of profileID: UUID, _ db: Database) throws -> String? {
+    /// Where the saved connection leads now. Nil for one that is not saved.
+    static func presentPlace(of profileID: UUID, _ db: Database) throws -> String? {
         try ConnectionProfile.fetchOne(db, key: profileID).map { $0.placeFingerprint(database: $0.database) }
     }
 
@@ -290,8 +441,8 @@ extension BerryStore {
     }
 
     /// Leaves one day of each month before the last `wholeDays`, and nothing
-    /// before the last `keptMonths`. A table that is gone keeps its days until
-    /// then.
+    /// before the last `keptMonths`. A table without new readings keeps its days
+    /// until then, or until `deleteDays(beforeForgotten:profileID:_:)`.
     ///
     /// Counts back from the last kept day before that of `time`, so that one
     /// reading while the clock is years ahead deletes nothing.
@@ -318,6 +469,32 @@ extension BerryStore {
             DELETE FROM schema_stats_series
             WHERE profileID = ? AND NOT EXISTS (SELECT 1 FROM schema_stats_day WHERE seriesID = schema_stats_series.id)
             """, arguments: [profileID])
+    }
+
+    /// When a table that has days was last lost at the place of these days, by
+    /// their series. An earlier place is among them, since the history forgets
+    /// its drops too while the connection leads elsewhere.
+    static func knownDrops(profileID: UUID, _ db: Database) throws -> [Int64: Int64] {
+        let rows = try Row.fetchAll(db, sql: """
+            WITH \(dropped)
+            SELECT s.id, x.at FROM schema_stats_series s
+            JOIN dropped x ON x.database = s.database AND x.name = s.name AND x.place = s.place
+            WHERE s.profileID = ?1
+            """, arguments: dropArguments(profileID, db))
+        return Dictionary(uniqueKeysWithValues: rows.map { row -> (Int64, Int64) in (row[0], row[1]) })
+    }
+
+    /// Deletes the days from before those of `drops`, which `knownDrops` gave,
+    /// that the history has forgotten since. Nothing would tell a table made
+    /// anew from the one before it any more. While the history knows a drop, the
+    /// readers pass over the days before it, and they stay: a table also counts
+    /// as dropped when an account did not see it for an hour. The history
+    /// forgets a drop sooner when it has more closed rows than it keeps.
+    static func deleteDays(beforeForgotten drops: [Int64: Int64], profileID: UUID, _ db: Database) throws {
+        guard !drops.isEmpty else { return }
+        let known = try knownDrops(profileID: profileID, db)
+        let delete = try db.cachedStatement(sql: "DELETE FROM schema_stats_day WHERE seriesID = ? AND readAt <= ?")
+        for (series, time) in drops where known[series] == nil { try delete.execute(arguments: [series, time]) }
     }
 
     // MARK: Watching indexes
@@ -357,6 +534,7 @@ extension BerryStore {
         var scans: Int64
         var lastReadAt: Int64
         var lastRoseAt: Int64?
+        var readings = 1
 
         /// Whether a reading says something about this one. Of two windows
         /// that read at once, the later time can go with the lower counter,
@@ -366,54 +544,64 @@ extension BerryStore {
         /// Whether the server began to count anew in between, or may have. A
         /// period that is taken for longer than it is makes an index in use
         /// look unused, one that is taken for shorter only costs time.
-        func hasEnded(with counters: SchemaIndexCounters, since: Int64, at readAt: Int64) -> Bool {
-            since != countsSince || counters.idxScan < scans || counters.oid != oid || readAt < lastReadAt
+        func hasEnded(with counters: SchemaIndexCounters, at readAt: Int64) -> Bool {
+            !counters.isOfPeriod(from: countsSince) || counters.idxScan < scans || counters.oid != oid || readAt < lastReadAt
         }
     }
 
     /// Follows the scans of every index in `reading`. An index that it does
     /// not have, or whose scans the server does not count, is no longer
-    /// watched.
+    /// watched. When the reading is partial, that is true only of the tables in
+    /// `rows`: nothing is known about the others.
     private static func follow(
-        _ reading: IndexReading, of rows: [SchemaStatsRecord], series: [Int64], profileID: UUID, place: String, _ db: Database
+        _ reading: IndexReading, of rows: [SchemaStatsRecord], series: [Int64], isPartial: Bool, profileID: UUID, place: String,
+        _ db: Database
     ) throws {
         let readAt = reading.countedAt
         var watches: [Int64: [String: Watch]] = [:]
         let stored = try Row.fetchCursor(db, sql: """
-            SELECT w.seriesID, w.name, w.oid, w.watchedSince, w.countsSince, w.scans, w.lastReadAt, w.lastRoseAt
+            SELECT w.seriesID, w.name, w.oid, w.watchedSince, w.countsSince, w.scans, w.lastReadAt, w.lastRoseAt,
+                w.readings
             FROM schema_stats_series s JOIN schema_index_watch w ON w.seriesID = s.id
             WHERE s.profileID = ? AND s.place = ?
             """, arguments: [profileID, place])
         while let row = try stored.next() {
             let (id, name): (Int64, String) = (row[0], row[1])
             watches[id, default: [:]][name] = Watch(
-                oid: row[2], watchedSince: row[3], countsSince: row[4], scans: row[5], lastReadAt: row[6], lastRoseAt: row[7]
+                oid: row[2], watchedSince: row[3], countsSince: row[4], scans: row[5], lastReadAt: row[6], lastRoseAt: row[7],
+                readings: row[8]
             )
         }
         let save = try db.cachedStatement(sql: """
             INSERT OR REPLACE INTO schema_index_watch
-                (seriesID, name, oid, watchedSince, countsSince, scans, lastReadAt, lastRoseAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (seriesID, name, oid, watchedSince, countsSince, scans, lastReadAt, lastRoseAt, readings)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """)
         for (row, id) in zip(rows, series) {
             for (name, counter) in reading.counters[IndexReading.Table(database: row.database, name: row.name)] ?? [:] {
-                guard let since = counter.countsSince else { continue }
+                guard counter.isCounted != false, let since = counter.countsSince else { continue }
                 let before = watches[id]?.removeValue(forKey: name)
                 if let before, !before.canBeFollowed(at: readAt) { continue }
                 var watch = Watch(
                     oid: counter.oid, watchedSince: readAt, countsSince: since, scans: counter.idxScan, lastReadAt: readAt
                 )
-                if let before, !before.hasEnded(with: counter, since: since, at: readAt) {
+                if let before, !before.hasEnded(with: counter, at: readAt) {
                     watch.watchedSince = before.watchedSince
+                    // Followed, a loose start could wander off by a few
+                    // seconds at each reading.
+                    watch.countsSince = before.countsSince
                     watch.lastRoseAt = counter.idxScan > before.scans ? readAt : before.lastRoseAt
+                    watch.readings = before.readings + 1
                 }
                 try save.execute(arguments: [
                     id, name, watch.oid, watch.watchedSince, watch.countsSince, watch.scans, watch.lastReadAt, watch.lastRoseAt,
+                    watch.readings,
                 ])
             }
         }
         let delete = try db.cachedStatement(sql: "DELETE FROM schema_index_watch WHERE seriesID = ? AND name = ?")
-        for (id, gone) in watches {
+        let read = Set(series)
+        for (id, gone) in watches where !isPartial || read.contains(id) {
             for (name, watch) in gone where watch.canBeFollowed(at: readAt) { try delete.execute(arguments: [id, name]) }
         }
     }

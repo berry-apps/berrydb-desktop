@@ -99,7 +99,7 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.showStatements != nil, action: "costly_statements", perform: actions.showStatements ?? {}
             ),
             CommandPaletteEntry(
-                title: L("Insights"), subtitle: L("Schema and index findings"),
+                title: L("Insights"), subtitle: L("Findings about the schema, its statistics and recent queries"),
                 isEnabled: actions.hasIntelligence, action: "insights", perform: actions.showInsights
             ),
             CommandPaletteEntry(

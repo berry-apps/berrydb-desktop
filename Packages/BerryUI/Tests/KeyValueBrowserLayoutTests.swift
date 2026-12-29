@@ -6,7 +6,7 @@ import Testing
 @testable import BerryUI
 
 @MainActor
-@Suite("Redis browser layout", .serialized)
+@Suite("Redis browser layout", .serialized, .oneKeyboard)
 struct KeyValueBrowserLayoutTests {
     @Test func wrappingTheToolbarPreservesThePatternFieldAndFocus() throws {
         let view = KeyValueBrowserView(model: KeyBrowserModel(

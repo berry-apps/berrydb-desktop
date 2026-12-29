@@ -56,7 +56,7 @@ extension WorkspaceViewModel {
             // The other side can be a connection the assistant is off for.
             return TabFacts(["The comparison of the schemas of two connections.", "Neither they nor what differs is given here."])
         case .backup: return TabFacts(backups: backupFiles)
-        case .insights: return TabFacts(toolScreens.insights, reader)
+        case .insights: return isSchemaReadOff ? .insightsOfProduction : TabFacts(toolScreens.insights, reader)
         case .graphExplorer: return TabFacts(toolScreens.graph, reader)
         case .timeline: return TabFacts(toolScreens.history, reader)
         case .users:

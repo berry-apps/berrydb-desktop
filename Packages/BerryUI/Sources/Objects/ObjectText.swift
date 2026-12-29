@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDriverKit
+import BerryGraph
 import Foundation
 
 /// One number or word about a table, with where it comes from. Without a
@@ -87,6 +88,8 @@ enum ObjectText {
         let steps: [String?] = [database, schema, object.name]
         return steps.compactMap(\.self).joined(separator: " › ")
     }
+
+    static func bytes(_ count: Int64) -> String { ByteCountFormatter.string(fromByteCount: count, countStyle: .binary) }
 
     // MARK: Facts
 
@@ -216,30 +219,29 @@ enum ObjectText {
         guard let bytes = read.sizeBytes else {
             fact.mark = .notChecked
             // The reason stands with the rows.
-            fact.note = read.rowEvidence.reason == nil ? L("The database gives no number") : L("Not read")
+            fact.note = read.rowEvidence.reason == nil ? FindingWords.reason(.notGiven) : L("Not read")
             return fact
         }
-        fact.value = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary)
+        fact.value = Self.bytes(bytes)
         fact.readAt = stats.readAt
-        let isMeasured: Bool
-        switch driver {
-        case .postgres, .sqlserver:
-            isMeasured = true
-            fact.note = read.partitionCount.map { L("Measured, with its indexes, all partitions (\($0.formatted()))") } ?? L("Measured, with its indexes")
-        case .mysql:
-            isMeasured = false
-            fact.note = L("Estimate, with its indexes")
-        case .sqlite:
-            isMeasured = true
-            fact.note = L("Measured, without its indexes")
-        default:
-            isMeasured = false
-            fact.note = L("Estimate of the database")
-        }
+        let (note, isMeasured) = sizeNote(on: driver, partitions: read.partitionCount)
+        fact.note = note
         let evidence = sizeEvidence(isMeasured: isMeasured, besides: read.rowEvidence, readAt: stats.readAt)
         fact.mark = evidence.mark
         fact.evidence = evidence
         return fact
+    }
+
+    /// How the size of a table is known, and what it takes in.
+    static func sizeNote(on driver: DriverID, partitions: Int64? = nil) -> (words: String, isMeasured: Bool) {
+        switch driver {
+        case .postgres, .sqlserver:
+            let ofAll = partitions.map { L("Measured, with its indexes, all partitions (\($0.formatted()))") }
+            return (ofAll ?? L("Measured, with its indexes"), true)
+        case .mysql: return (L("Estimate, with its indexes"), false)
+        case .sqlite: return (L("Measured, without its indexes"), true)
+        default: return (L("Estimate of the database"), false)
+        }
     }
 
     /// An estimate comes with that of the rows, from the same statistics: MySQL
@@ -247,7 +249,7 @@ enum ObjectText {
     /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html),
     /// and DynamoDB updates both about every six hours
     /// (https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TableDescription.html).
-    private static func sizeEvidence(isMeasured: Bool, besides rows: Evidence, readAt: Date?) -> Evidence {
+    static func sizeEvidence(isMeasured: Bool, besides rows: Evidence, readAt: Date?) -> Evidence {
         guard !isMeasured else { return Evidence(count: .exact, source: .storedSize(nil), readAt: readAt) }
         let age: Evidence.Age = if case .statistics(let age)? = rows.source { age } else { .notGiven }
         return Evidence(
@@ -293,10 +295,15 @@ enum ObjectText {
 
     static func columns(_ names: [String]) -> String { "(" + names.joined(separator: ", ") + ")" }
 
+    /// With a mark in place of the columns that the server does not list.
+    static func columns(_ names: [String], of key: ForeignKeyConstraint) -> String { columns(names + (key.isWhole ? [] : ["…"])) }
+
+    static func hiddenKeyColumns() -> String { L("“…” stands for columns of a key that this account cannot see.") }
+
     /// The columns a key refers to. One the server does not name is left out.
     static func referenced(by key: ForeignKeyConstraint) -> String? {
         let names = key.pairs.compactMap(\.referencedColumn)
-        return names.count == key.pairs.count ? columns(names) : nil
+        return names.count == key.pairs.count ? columns(names, of: key) : nil
     }
 
     /// The name of a key, what it does when the other row goes, and what

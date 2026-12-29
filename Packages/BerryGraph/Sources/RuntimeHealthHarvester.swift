@@ -87,7 +87,7 @@ public enum RuntimeHealthHarvester {
         return result
     }
 
-    // MARK: - Helpers (same shape as StatsHarvester.rows — do not deduplicate
+    // MARK: - Helpers (same shape as StatsHarvester.answer — do not deduplicate
     // across files, StatsHarvester's is private to that file)
 
     private static func rows(of sql: String, _ session: Session) async -> [[String: String]] {

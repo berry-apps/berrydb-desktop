@@ -24,6 +24,8 @@ struct SQLServerCatalog: Sendable {
         /// The partition scheme that holds the rows and the column it goes by,
         /// as CREATE TABLE names them: `ON [by_year] ([at])`.
         var partitioning: String?
+        /// Nil for what is no table.
+        var kind: TableRules.TableKind?
 
         var isTable: Bool { type == "U" }
         var isView: Bool { type == "V" }
@@ -319,6 +321,22 @@ struct SQLServerCatalogReader: Sendable {
             + (version >= 14 ? [("graph table", "(s.is_node = 1 OR s.is_edge = 1)")] : [])
     }
 
+    /// The kind of a table in the row `k` of `sys.tables`, each asked only of
+    /// a server that has it
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-tables-transact-sql).
+    /// No table is of two kinds: the history of a memory-optimized table is on
+    /// disk
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/tables/system-versioned-temporal-tables-with-memory-optimized-tables).
+    private var tableKind: String {
+        let kinds: [(since: Int64, condition: String, kind: TableRules.TableKind)] = [
+            (13, "k.temporal_type = 1", .history), (16, "k.ledger_type = 1", .history), (13, "k.is_external = 1", .external),
+            (12, "k.is_memory_optimized = 1", .memoryOptimized),
+        ]
+        let ordinary = "'\(TableRules.TableKind.ordinary.rawValue)'"
+        let special = kinds.filter { version >= $0.since }.map { "WHEN \($0.condition) THEN '\($0.kind.rawValue)'" }
+        return special.isEmpty ? ordinary : "CASE \(special.joined(separator: " ")) ELSE \(ordinary) END"
+    }
+
     private func objects(_ texts: [String: String]) async throws -> [SQLServerCatalog.Object] {
         let isWritten = objects != nil ? "" : unwrittenTables.map {
             "AND NOT EXISTS (SELECT 1 FROM sys.tables s WHERE s.object_id = o.object_id AND \($0.condition))"
@@ -340,7 +358,8 @@ struct SQLServerCatalogReader: Sendable {
                    (SELECT TOP (1) 'ON ' + ISNULL(QUOTENAME(s.name), '[?]') + ' (' + QUOTENAME(COL_NAME(c.object_id, c.column_id)) + ')'
                     FROM sys.index_columns c JOIN sys.indexes i ON i.object_id = c.object_id AND i.index_id = c.index_id
                     LEFT JOIN sys.partition_schemes s ON s.data_space_id = i.data_space_id
-                    WHERE c.object_id = o.object_id AND c.index_id IN (0, 1) AND c.partition_ordinal = 1)
+                    WHERE c.object_id = o.object_id AND c.index_id IN (0, 1) AND c.partition_ordinal = 1),
+                   (SELECT \(tableKind) FROM sys.tables k WHERE k.object_id = o.object_id)
             FROM sys.objects o
             LEFT JOIN sys.sql_modules m ON m.object_id = o.object_id
             LEFT JOIN sys.triggers t ON t.object_id = o.object_id
@@ -348,12 +367,13 @@ struct SQLServerCatalogReader: Sendable {
               \(isWritten)
             ORDER BY SCHEMA_NAME(o.schema_id), o.name
             """
-        ).requiring(columns: 11).compactMap { row in
+        ).requiring(columns: 12).compactMap { row in
             guard let id = row.integer(0), let schema = row.text(1), let name = row.text(2), let type = row.text(3) else { return nil }
             return SQLServerCatalog.Object(
                 id: id, schema: schema, name: name, type: type, parent: row.integer(4) ?? 0, definition: texts["m\(id)"],
                 usesQuotedIdentifier: row[5] != .bool(false), usesANSINulls: row[6] != .bool(false), isDisabled: row.flag(7),
-                dataCompression: row.text(8), isVersioned: row.integer(9) == 1, partitioning: row.text(10)
+                dataCompression: row.text(8), isVersioned: row.integer(9) == 1, partitioning: row.text(10),
+                kind: row.text(11).flatMap(TableRules.TableKind.init(rawValue:))
             )
         }
     }

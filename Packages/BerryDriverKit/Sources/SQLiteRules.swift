@@ -29,7 +29,7 @@ package struct SQLiteRules: Sendable {
         // An index of a constraint has no statement.
         let rows = try await query(
             """
-            SELECT m.tbl_name, l.name, l."unique", l.origin, m.sql, x.name, x.cid, x."desc", x.coll
+            SELECT m.tbl_name, l.name, l."unique", l.origin, m.sql, x.name, x.cid, x."desc", x.coll, l.partial
             FROM sqlite_schema m JOIN pragma_index_list(m.tbl_name) l ON l.name = m.name JOIN pragma_index_xinfo(l.name) x
             WHERE m.type = 'index' AND m.tbl_name IN (\(names)) AND x.key = 1
             ORDER BY m.tbl_name, l.name, x.seqno
@@ -41,7 +41,13 @@ package struct SQLiteRules: Sendable {
             if indexes.last?.table != table || indexes.last?.index.name != name {
                 let text = row.text(4).flatMap(IndexText.init)
                 var index = TableRules.Index(name: name, method: nil, isUnique: row.integer(2) == 1)
-                index.filter = text?.filter
+                // The pragma says whether the index leaves rows out
+                // (https://www.sqlite.org/pragma.html#pragma_index_list), and
+                // only the statement says which.
+                if row.integer(9) == 1 {
+                    index.filter = text?.filter
+                    if index.filter == nil { index.unknown = ["filter"] }
+                }
                 indexes.append((table, index, text))
             }
             let place = indexes.count - 1
@@ -365,7 +371,7 @@ package struct SQLiteRules: Sendable {
             guard let end else { return nil }
             self.parts = parts
             columns = parts.map { CatalogToken.all(in: $0).first?.name ?? "" }
-            let rest = tokens[(end + 1)...]
+            let rest = tokens[(end + 1)...].drop { $0.kind == .comment }
             filter = rest.first?.isWord("WHERE") == true ? rest.dropFirst().sourceText : nil
         }
 

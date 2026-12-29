@@ -1,7 +1,8 @@
 import BerryDriverKit
 
 /// The shortest chains of foreign keys that lead from one table to another,
-/// in whatever direction each key points. Only declared keys are followed.
+/// in whatever direction each key points. Only declared keys are followed,
+/// and only whole ones: a join over some of the columns finds other rows.
 public struct DiagramPaths: Sendable, Equatable {
     /// Each with its keys in order, from the first table on.
     public let paths: [[ForeignKeyConstraint]]
@@ -15,7 +16,7 @@ public struct DiagramPaths: Sendable, Equatable {
         let (first, last) = (DiagramNodeID(start), DiagramNodeID(end))
         var steps: [DiagramNodeID: [(key: ForeignKeyConstraint, next: DiagramNodeID, id: String)]] = [:]
         var known: Set<String> = []
-        for key in keys where key.isTargetKnown {
+        for key in keys where key.isTargetKnown && key.isWhole {
             let (child, parent, id) = (DiagramNodeID(key.source), DiagramNodeID(key.target), DiagramRelationship.id(of: key))
             guard child != parent, known.insert(id).inserted else { continue }
             steps[child, default: []].append((key: key, next: parent, id: id))

@@ -76,15 +76,15 @@ public struct ProbeInput: Sendable, Equatable {
 
 /// Decides whether the Query Analyzer may send a plan probe to the database.
 ///
-/// Probes run without any user action (Daily Review runs on every schema
-/// refresh), on a connection of their own (`PlanRouter`). They are sent only
-/// when the plans made there are those of the user's own session, and when
-/// they do not wait for a lock that session holds.
+/// Probes run without any user action (a refresh of the schema makes the Daily
+/// Review that is due), on a connection of their own (`PlanRouter`). They are
+/// sent only when the plans made there are those of the user's own session, and
+/// when they do not wait for a lock that session holds.
 ///
 /// Reasons that last are checked before the transient one, so a session that
-/// is both on production and inside a transaction reports `production`: a
-/// Daily Review then stores its partial digest instead of retrying on every
-/// refresh for a probe that can never run.
+/// is both without EXPLAIN and inside a transaction reports `planUnsupported`:
+/// a Daily Review then stores its digest without the plans instead of retrying
+/// on every refresh for a probe that can never run.
 ///
 /// The session state comes from `SessionStateTracker`, which learns from
 /// statements that succeeded and, on libSQL and SQL Server, from the

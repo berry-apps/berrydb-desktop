@@ -458,6 +458,11 @@ extension SchemaSnapshot.Engine {
 }
 
 extension TableRules {
+    /// Who wrote the query of a view is no part of it. The kind of a table is
+    /// missing in what an earlier version of the app read. Why a part is not
+    /// known differs from one reading to the next.
+    mutating func leaveOutWhatIsNoDifference() { (viewRelease, tableKind, isBeyondLooks) = (nil, nil, nil) }
+
     /// Whether they say nothing about the comment of the table or view, not
     /// even that the server did not give it.
     var isWithoutCommentFact: Bool { comment == nil && unknown?.contains("comment") != true }

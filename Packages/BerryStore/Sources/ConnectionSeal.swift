@@ -292,12 +292,19 @@ extension BerryStore {
 
     /// Changes a saved connection on the app's own account, as when a file
     /// moved. What was sealed is sealed again, and nothing else becomes so.
-    public func updateConnection(id: UUID, key: SymmetricKey?, _ change: (inout ConnectionProfile) -> Void) throws {
+    ///
+    /// - Parameter isSamePlace: whether the connection leads to the same
+    ///   database as before, though its address reads otherwise. What was kept
+    ///   for it goes along then.
+    public func updateConnection(
+        id: UUID, key: SymmetricKey?, isSamePlace: Bool = false, _ change: (inout ConnectionProfile) -> Void
+    ) throws {
         try write { db in
             guard let old = try Self.sealed(db, id: id, key: key) else { return }
             var changed = old.stored
             change(&changed)
             try changed.update(db)
+            if isSamePlace { try Self.movePlace(from: old.stored, to: changed, db) }
             guard let key else { return }
             try Self.seal(
                 db, id: id, address: old.isAddressSealed, protection: old.isProtectionSealed, old: old, key: key

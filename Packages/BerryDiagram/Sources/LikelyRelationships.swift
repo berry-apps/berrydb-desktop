@@ -67,6 +67,35 @@ public struct LikelyRelationships {
         var evidence: DiagramEvidence
     }
 
+    /// What was made of a text. A schema with many columns has few different
+    /// names and types.
+    private final class Memory {
+        private var names: [String: [String]] = [:]
+        private var families: [String: TypeFamily] = [:]
+
+        /// The name of a column from each of its words on, the whole one
+        /// first: `billing_address_id`, `address_id` and `id`.
+        func names(in column: String) -> [String] {
+            if let known = names[column] { return known }
+            let words = LikelyRelationships.words(of: column)
+            let made = words.indices.map { words[$0...].joined(separator: "_") }
+            names[column] = made
+            return made
+        }
+
+        func canCompare(_ one: String, _ other: String) -> Bool {
+            LikelyRelationships.canCompare(one, family(of: one), other, family(of: other))
+        }
+
+        private func family(of type: String) -> TypeFamily {
+            if let known = families[type] { return known }
+            let made = TypeFamily(type)
+            families[type] = made
+            return made
+        }
+    }
+
+    private let memory = Memory()
     private let tables: [DiagramTable]
     /// The words of the name of each table.
     private var names: [[String]]
@@ -78,8 +107,11 @@ public struct LikelyRelationships {
 
     /// - Parameter joins: how many statements have each of them.
     /// - Throws: `CancellationError`.
+    /// - Returns: none for a table that can have a hidden key, which could be
+    ///   the very one.
     public static func find(in model: DiagramModel, joins: [DiagramJoin: Int] = [:]) throws -> [DiagramRelationship] {
         try find(in: model.tables.filter { $0.state == .loaded }, besides: model.relationships.map(\.constraint), joins: joins)
+            .filter { !model.tablesWithHiddenKeys.contains($0.child) }
     }
 
     public static func find(
@@ -134,9 +166,10 @@ public struct LikelyRelationships {
         }
         var guesses: [String: Guess] = [:]
         func add(_ child: Int, _ column: DiagramColumn, _ key: Key, _ evidence: DiagramEvidence) {
+            guard memory.canCompare(column.type, key.column.type) else { return }
             let side = DiagramJoin.Side(table: tables[child].ref, column: column.name)
             let pair = DiagramJoin(side, .init(table: tables[key.table].ref, column: key.column.name))
-            guard !referring.contains(side), !pairs.contains(pair), Self.canCompare(column.type, key.column.type) else { return }
+            guard !referring.contains(side), !pairs.contains(pair) else { return }
             let id = "likely" + DiagramNodeID.separator + side.order + DiagramNodeID.separator + pair.order(besides: side)
             var guess = guesses[id] ?? Guess(child: child, column: column, key: key, evidence: evidence)
             guess.evidence.matchesName = guess.evidence.matchesName || evidence.matchesName
@@ -175,14 +208,12 @@ public struct LikelyRelationships {
     /// `items`. What comes before it is a role, as in `billing_address_id`.
     /// Nil where two tables fit equally well.
     private func parent(of column: DiagramColumn, in table: Int) -> Key? {
-        let words = Self.words(of: column.name)
-        let isOwnKey = keysByColumn[.init(table: tables[table].ref, column: column.name)]?.isPrimary == true
-        for start in words.indices {
-            let name = words[start...].joined(separator: "_")
+        for (start, name) in memory.names(in: column.name).enumerated() {
             // Of several, one in the database of the table comes first, and
             // then one with the name of its own table in it.
             for candidates in [keysByNameWithin[tables[table].ref.database]?[name], keysByName[name]] {
                 guard let candidates else { continue }
+                let isOwnKey = keysByColumn[.init(table: tables[table].ref, column: column.name)]?.isPrimary == true
                 // `customer_id` of `customers` is its key and refers to none.
                 func fits(_ key: Key) -> Bool { key.table != table || start > 0 && !isOwnKey && key.column.name != column.name }
                 // Two tables with one key of a name of its own do not say
@@ -231,6 +262,9 @@ public struct LikelyRelationships {
         "created", "updated", "at", "by", "on", "position", "sort", "rank", "version", "slug", "hash", "token", "data", "text",
     ]
 
+    /// Whether a column of this name can belong to any table.
+    package static func isGeneric(_ name: String) -> Bool { isGeneric(words(of: name)) }
+
     private static func isGeneric(_ words: [String]) -> Bool { words.allSatisfy(genericWords.contains) }
 
     // MARK: Joins
@@ -260,7 +294,10 @@ public struct LikelyRelationships {
     /// Whether the engines compare columns of the two types without a cast.
     /// Types that are not known have to be the same one.
     static func canCompare(_ one: String, _ other: String) -> Bool {
-        let (first, second) = (TypeFamily(one), TypeFamily(other))
+        canCompare(one, TypeFamily(one), other, TypeFamily(other))
+    }
+
+    private static func canCompare(_ one: String, _ first: TypeFamily, _ other: String, _ second: TypeFamily) -> Bool {
         if first == .incomparable || second == .incomparable { return false }
         if first == .unknown || second == .unknown { return one.lowercased() == other.lowercased() }
         return first == second

@@ -274,6 +274,25 @@ struct RowRequirementTests {
         #expect(SchemaServer(driver: .postgres, version: "16").requirements(of: [added], dialect: PostgresDialect()).flatMap { $0 }.count == 1)
     }
 
+    /// MySQL from 8.0 on answers 0 for each number of such a table, MariaDB
+    /// gives no number of rows.
+    @Test func unopenedMyISAMTableHasNoRows() throws {
+        func read(_ rows: BerryValue, largest: Int64, version: String) throws -> SchemaFacts.Table {
+            let answer = ActivityRows(
+                columns: ["table_schema", "table_name", "table_rows", "bytes", "storage", "largest_size", "version"],
+                rows: [[.text("shop"), .text("orders"), rows, .int(0), .text("MyISAM"), .int(largest), .text(version)]]
+            )
+            var table = SchemaFacts.Table()
+            table.take(try #require(answer.records.first), isCounted: false)
+            return table
+        }
+        #expect(try read(.int(0), largest: 0, version: "8.4.13") == SchemaFacts.Table(storage: "MyISAM"))
+        #expect(try read(.null, largest: 0, version: "11.8.10-MariaDB") == SchemaFacts.Table(storage: "MyISAM"))
+        let opened = SchemaFacts.Table(rows: 0, bytes: 0, storage: "MyISAM")
+        #expect(try read(.int(0), largest: 1_970_324_836_974_591, version: "8.4.13") == opened)
+        #expect(try read(.int(0), largest: 0, version: "11.8.10-MariaDB") == opened)
+    }
+
     @Test func theFactsOfAFileAreCounted() async throws {
         let setup = ["PRAGMA journal_mode = WAL", "CREATE TABLE orders (id INTEGER PRIMARY KEY)", "INSERT INTO orders VALUES (1), (2)"]
         try await onFile(setup) { fixture, router in

@@ -8,13 +8,16 @@ struct WorkspaceObjectTab: View {
     let state: ObjectTabState
 
     var body: some View {
-        ObjectTabView(state: state, isConnectionLost: viewModel.isConnectionLost) { action in
+        ObjectTabView(
+            state: state, isConnectionLost: viewModel.isConnectionLost, openFindings: viewModel.openFindings(about: state.object)
+        ) { action in
             viewModel.open(from: WorkspaceTab.object(state).id) { viewModel.perform(action, on: state) }
         }
             // Also when the schema was listed again, or a transaction ended,
             // while another tab was shown here.
             .task(id: state.readingKey) { state.readIfNeeded() }
             .task(id: state.names?.work.revision()) { await state.names?.load() }
+            .task(id: viewModel.findingsKey.checked) { await viewModel.countFindings(about: state.object) }
     }
 }
 
@@ -23,6 +26,9 @@ struct WorkspaceObjectTab: View {
 struct ObjectTabView: View {
     let state: ObjectTabState
     let isConnectionLost: Bool
+    /// How many findings about the object are open. Nil where there is nothing
+    /// to say.
+    var openFindings: Int?
     let onAction: (ObjectAction) -> Void
 
     @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = true
@@ -160,7 +166,8 @@ struct ObjectTabView: View {
         switch state.section {
         case .overview:
             ObjectOverviewView(
-                state: state, detail: state.detail.value, isUsable: !state.isGone && !isConnectionLost, onAction: onAction
+                state: state, detail: state.detail.value, isUsable: !state.isGone && !isConnectionLost,
+                openFindings: openFindings, onAction: onAction
             ) { missing }
         case .definition:
             if let text = state.definition.value {

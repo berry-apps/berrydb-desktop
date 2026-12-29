@@ -1,5 +1,6 @@
 import BerryAI
 import BerryDriverKit
+import BerryGraph
 import Foundation
 
 extension TabFacts {
@@ -71,22 +72,19 @@ extension TabFacts {
             lines.append("The table is partitioned. Rows and size are those of its \(partitions) partitions together.")
         }
         if let rows = stats.estimatedRowCount {
-            let basis = switch (stats.rowEvidence.count, stats.rowEvidence.source) {
-            case (_, .emptyStorage?): "since no data is stored."
-            case (_, .tableCount?): "a count that the table keeps."
-            case (.exact, _): "counted."
-            default: "an estimate of the database."
+            let basis = switch stats.rowEvidence.source {
+            case .emptyStorage?: "since no data is stored."
+            case .tableCount?: "a count that the table keeps."
+            case .catalog?: "read from the catalog of the server."
+            case .counters?: "from the counters of the server."
+            case .names?: "concluded from names and types."
+            case .query?, .statistics?, .storedSize?, nil:
+                stats.rowEvidence.count == .exact ? "counted." : "an estimate of the database."
             }
             lines.append("Rows: \(rows), \(basis)")
         } else {
-            let reason = switch ObjectText.reasonForNoRows(of: tab.object, on: tab.driver, stats) {
-            case .viewHoldsNoRows: "a view holds no rows of its own."
-            case .noStatistics: "statistics are missing, and ANALYZE collects them."
-            // The words of the server can hold the path of a file.
-            case .failed: "it could not be read."
-            default: "the database gives none."
-            }
-            lines.append("The number of rows is not known: \(reason)")
+            let reason = FindingWords.reason(ObjectText.reasonForNoRows(of: tab.object, on: tab.driver, stats), in: .english)
+            lines.append("The number of rows is not known. \(reason)" + (reason.hasSuffix(".") ? "" : "."))
         }
         if let size = stats.sizeBytes { lines.append("Size: \(size) bytes.") }
         if let engine = stats.engine { lines.append("Engine: \(engine).") }
@@ -110,7 +108,8 @@ extension TabFacts {
         let source = name(key.source.database, key.source.name)
         let target = key.isTargetKnown ? name(key.target.database, key.target.name) : "a table this account may not see"
         let columns = names(key.pairs.map(\.column))
-        return Entry(.key, key.name ?? source) { "Foreign key of \(source) (\(columns)) to \(target)" }
+        let rest = key.isWhole ? "" : ". This account may not see all of the columns of the key"
+        return Entry(.key, key.name ?? source) { "Foreign key of \(source) (\(columns)) to \(target)\(rest)" }
     }
 
     /// What a chart is drawn from. The names of its groups and the numbers on

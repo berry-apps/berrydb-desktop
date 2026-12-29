@@ -71,6 +71,24 @@ struct MySQLRowMappingTests {
         #expect(rows == [[.int(200), .int(65_000), .int(4_000_000_000)]])
     }
 
+    /// From 9223372036854775808 on, a number is no longer an `Int64`.
+    @Test func theLargestUnsignedNumbersAreRead() async throws {
+        let connection = try await MySQLDriverConnection(config: Self.config())
+        defer { Task { await connection.close() } }
+        let table = "row_mapping_" + UUID().uuidString.prefix(8).lowercased()
+        _ = try await drain(connection.execute("CREATE TEMPORARY TABLE \(table) (n BIGINT UNSIGNED)"))
+        _ = try await drain(connection.execute(
+            "INSERT INTO \(table) VALUES (9223372036854775807), (9223372036854775808), (18446744073709551615)"
+        ))
+        let sql = "SELECT n FROM \(table) ORDER BY n"
+        let expected: [[BerryValue]] = [
+            [.int(.max)], [.decimal("9223372036854775808")], [.decimal("18446744073709551615")],
+        ]
+        #expect(try await drain(connection.execute(sql)) == expected)
+        #expect(try await connection.queryAll(sql) == expected)
+        _ = try? await drain(connection.execute("DROP TEMPORARY TABLE \(table)"))
+    }
+
     /// A `bit` arrives as its bytes, the highest first, in both protocols.
     @Test func bitsAreReadAsTheirNumber() async throws {
         let connection = try await MySQLDriverConnection(config: Self.config())

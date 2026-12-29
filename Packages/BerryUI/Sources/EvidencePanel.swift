@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryGraph
 import SwiftUI
 
 /// A mark that opens a panel about what it stands beside.
@@ -36,14 +37,16 @@ struct MarkButton<Panel: View>: View {
 struct EvidenceButton: View {
     let evidence: Evidence
     let text: String
+    /// See `MarkButton.spoken`.
+    var spoken: String?
 
     var body: some View {
-        MarkButton(mark: evidence.mark, text: text, question: EvidenceText.question(about: evidence)) { EvidencePanel(evidence: evidence) }
+        MarkButton(mark: evidence.mark, text: text, question: EvidenceText.question(about: evidence), spoken: spoken) { EvidencePanel(evidence: evidence) }
     }
 }
 
-/// Where a number comes from and how old it is. It has only what was read
-/// with the number and asks for nothing itself.
+/// Where a number or a finding comes from and how old it is. It has only what
+/// was read with it and asks for nothing itself.
 struct EvidencePanel: View {
     let evidence: Evidence
     var now = Date()
@@ -127,6 +130,14 @@ enum EvidenceText {
     /// What the number is worth, before where it comes from.
     static func summary(of evidence: Evidence) -> String {
         switch (evidence.count, evidence.source) {
+        case (.notCounted, _): reason(of: evidence)
+        case (.estimate, .catalog?): L("Read from the catalog of the server, which may be behind.")
+        case (_, .catalog?): L("Read from the catalog of the server.")
+        case (.estimate, .counters(let since?)?): L("An estimate that the server has kept since \(ReadTime.text(since)).")
+        case (.estimate, .counters(nil)?): L("An estimate from the counters of the server, which does not say for certain since when it counts.")
+        case (_, .counters(let since?)?): L("Counted by the server since \(ReadTime.text(since)).")
+        case (_, .counters(nil)?): L("Counted by the server, which does not say for certain since when.")
+        case (_, .names?): L("Concluded from names and types. Nothing was compared.")
         case (.exact, .emptyStorage?): L("No data is stored, so there are no rows.")
         case (.exact, .storedSize?): L("This is the space that the table takes, measured and not estimated.")
         case (.estimate, .storedSize?): L("This is an estimate. The real size can be higher or lower.")
@@ -134,7 +145,6 @@ enum EvidenceText {
         case (.estimate, .tableCount?): L("This count was not made just now, so the number can have changed.")
         case (.estimate, _): L("This is an estimate, not a count. The real number can be higher or lower.")
         case (.atLeast, _): L("The count ended early, so there can be more rows.")
-        case (.notCounted, _): reason(of: evidence)
         }
     }
 
@@ -149,6 +159,9 @@ enum EvidenceText {
         case .query: L("A query that counts the rows")
         case .storedSize(nil): L("What the database measures of the stored data")
         case .storedSize: L("Statistics that the server keeps")
+        case .catalog: L("The catalog of the server")
+        case .counters: L("Counters of the server")
+        case .names: L("Names and types of the columns")
         }
         var lines = [Line(label: L("Source"), value: origin)]
         let age: Evidence.Age? = switch source {
@@ -186,18 +199,6 @@ enum EvidenceText {
 
     /// Why there is no number, or no whole one.
     static func reason(of evidence: Evidence) -> String {
-        guard let reason = evidence.reason else { return L("Not read") }
-        return switch reason {
-        case .onlyWhenAsked: L("Not counted, because your own statements would have to wait")
-        case .readsWholeTable: L("Not counted, because the server would read the whole table")
-        case .tookTooLong: evidence.count == .atLeast
-            ? L("Counted up to here, then stopped after a second") : L("Not counted, because it takes more than a second")
-        case .stopped: evidence.count == .atLeast ? L("Counted up to here, then stopped") : L("The count was stopped")
-        case .runsView: L("Not counted, because that would run the view")
-        case .viewHoldsNoRows: L("A view holds no rows of its own")
-        case .noStatistics: L("Statistics are missing. ANALYZE collects them.")
-        case .notGiven: L("The database gives no number")
-        case .failed(let words): L("Not read: \(words)")
-        }
+        evidence.reason.map { FindingWords.reason($0, isPartial: evidence.count == .atLeast) } ?? L("Not read")
     }
 }

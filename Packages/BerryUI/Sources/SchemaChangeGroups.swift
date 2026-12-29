@@ -398,6 +398,8 @@ enum SchemaChangeText {
         case "default": L("Default")
         case "columns": L("Columns")
         case "constraints": L("Constraints")
+        case "indexes": L("Indexes")
+        case "foreign_keys": L("Foreign keys")
         case "checks": L("Checks")
         case "referenced_table": L("Refers to")
         default: name.replacingOccurrences(of: "_", with: " ")

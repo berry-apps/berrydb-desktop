@@ -326,8 +326,8 @@ struct GraphToolExecutorTests {
  // MARK: - get_stats
 
     /// `orders` with its counters, a key and an index, neither scanned in two
-    /// readings of 30 days.
-    private func statsReader() throws -> GraphReader {
+    /// readings of 35 days.
+    private func statsReader(health: SchemaTableHealth? = nil) throws -> GraphReader {
         let store = try BerryStore(path: ":memory:")
         let connection = ConnectionProfile(id: profile, driverID: "postgres", name: "Shop", host: "db.example.com", database: "shop")
         try store.save(connection)
@@ -341,13 +341,13 @@ struct GraphToolExecutorTests {
             database: nil, name: "orders", kind: "table", fingerprint: nil, definitionHash: definition.hash,
             definition: try definition.json(), columnText: definition.columnText, indexText: definition.indexText
         )], now: Date(timeIntervalSince1970: 1000), changeID: listing.changeID)
-        for time in [1_790_000_000, 1_790_000_000 + 30 * 86_400].map(Date.init(timeIntervalSince1970:)) {
+        for time in [1_790_000_000, 1_790_000_000 + 35 * 86_400].map(Date.init(timeIntervalSince1970:)) {
             try store.replaceSchemaStats(
                 profileID: profile, place: connection.placeFingerprint(database: "shop"), rows: [SchemaStatsRecord(
                     profileID: profile, database: nil, name: "orders", rows: 1000, sizeBytes: 40960, indexStats: #"""
                         {"orders_pk":{"countsSince":1789000000,"idxScan":0,"oid":1},
                         "orders_dead_idx":{"countsSince":1789000000,"idxScan":0,"oid":2}}
-                        """#, updatedAt: time
+                        """#, updatedAt: time, health: health
                 )], countedAt: time
             )
         }
@@ -382,6 +382,19 @@ struct GraphToolExecutorTests {
         })
         #expect(indexes.contains { ($0["name"] as? String) == "orders_pk" && $0["unused"] == nil })
         #expect(decode(outcome)["index_note"] != nil)
+    }
+
+    /// The last reading got no size, so the store kept that of an earlier day.
+    @Test func aSizeOfAnEarlierReadingHasItsDate() async throws {
+        for (time, date) in [(1_790_000_000, "2026-09-21T14:13:20Z"), (nil, nil)] as [(Int64?, String?)] {
+            let reader = try statsReader(health: SchemaTableHealth(deadRows: 5, sizeReadAt: time))
+            let executor = GraphToolExecutor(reader: reader, profileID: profile)
+            let one = decode(await executor.execute(AIToolCall(id: "c", name: "get_stats", args: ["table": "orders"])))
+            #expect(one["size_bytes"] as? String == "40960" && one["size_read_at"] as? String == date)
+            let all = decode(await executor.execute(AIToolCall(id: "c", name: "get_stats", args: [:])))
+            let table = (all["tables"] as? [[String: Any]])?.first
+            #expect(table?["size_bytes"] as? String == "40960" && table?["size_read_at"] as? String == date)
+        }
     }
 }
 

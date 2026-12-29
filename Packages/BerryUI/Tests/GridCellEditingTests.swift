@@ -7,7 +7,7 @@ import Testing
 
 /// A review opened by a shortcut or a click while a cell is being edited.
 @MainActor
-@Suite("Grid cell editing")
+@Suite("Grid cell editing", .oneKeyboard)
 struct GridCellEditingTests {
     /// Opens a cell of the only row, types `text` over it, if any, and asks
     /// for the review, as Command-S does, which leaves the cell in editing.

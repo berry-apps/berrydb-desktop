@@ -43,8 +43,8 @@ public struct SessionCatalog: Sendable {
     /// driver can cancel one of an introspector. The connection is closed in
     /// the background for the same reason.
     ///
-    /// `work` runs in one scope for catalog reads where the driver has them.
-    /// Every statement on PostgreSQL then has the time limit of
+    /// By default `work` runs in one scope for catalog reads where the driver
+    /// has them. Every statement on PostgreSQL then has the time limit of
     /// `MetadataConnections`, which it has only in there. After one that the
     /// server refuses, PostgreSQL takes no other in the same scope, so what
     /// may be refused goes into a `withCatalogReads(on:)` of its own, as a
@@ -52,8 +52,14 @@ public struct SessionCatalog: Sendable {
     /// `work` should do nothing slow between two reads: a server can end a
     /// session that is idle in one, and `executeReadOnly`, which needs one of
     /// its own, is refused.
+    ///
+    /// - Parameter inOneScope: False for `work` that opens a scope for each of
+    ///   its reads, as a `SchemaSnapshotReader` and `StatsHarvester` do. No
+    ///   lock then lasts until the end, so the harvester also asks for the
+    ///   sequences of PostgreSQL, which it leaves out in a scope of its
+    ///   caller. A statement outside such a scope has no time limit there.
     public static func reading<Value: Sendable>(
-        _ session: Session, _ work: @escaping @Sendable (SessionCatalog) async throws -> Value
+        _ session: Session, inOneScope: Bool = true, _ work: @escaping @Sendable (SessionCatalog) async throws -> Value
     ) async throws -> Value {
         guard !session.hasPrivateDatabase else {
             throw DriverError.unsupported("Another connection cannot see a database in memory or a temporary one.")
@@ -73,6 +79,7 @@ public struct SessionCatalog: Sendable {
                     guard let catalog = try await SessionCatalog(on: connection, driver: session.config.driver) else {
                         throw DriverError.unsupported("The schema of this kind of database cannot be read.")
                     }
+                    guard inOneScope else { return try await work(catalog) }
                     return try await withCatalogReads(on: catalog.introspector) { try await work(catalog) }
                 } onCancel: {
                     connection.cancelCurrentQuery()

@@ -320,6 +320,7 @@ public final class DiagramTabState {
         let ids = Set(new.map(\.id))
         reading.model.tables += new
         reading.model.relationships += read.model.relationships.filter { ids.contains($0.child) }
+        reading.model.tablesWithHiddenKeys.formUnion(read.model.tablesWithHiddenKeys.intersection(ids))
         reading.choice.add(new.map(\.ref))
         return reading
     }

@@ -100,9 +100,9 @@ struct ComparablePair: Sendable, Equatable {
         let (old, new) = (one.flatMap(source.rules), other.flatMap(target.rules))
         var first = old ?? TableRules()
         var second = new ?? TableRules()
-        // Who wrote a query is no part of it. A baseline knows what was
-        // accepted by a mark of these rules.
-        (first.viewRelease, second.viewRelease) = (nil, nil)
+        // A baseline knows what was accepted by a mark of these rules.
+        first.leaveOutWhatIsNoDifference()
+        second.leaveOutWhatIsNoDifference()
         if !comparesComments(one, other) {
             first.leaveOutComment()
             second.leaveOutComment()

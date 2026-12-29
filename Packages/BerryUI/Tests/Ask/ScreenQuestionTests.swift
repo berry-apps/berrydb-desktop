@@ -63,18 +63,18 @@ struct ScreenQuestionTests {
 
     private static func key(_ schema: String?, _ name: String) -> SchemaObjectKey { SchemaObjectKey(database: schema, name: name, kind: "table") }
 
-    private static func finding(_ schema: String, _ name: String = "users", index: String? = nil, example: String? = nil) -> Insight {
+    private static func finding(_ schema: String, _ name: String = "users", example: String? = nil) -> Insight {
         Insight(
             id: "schema.missing_pk.\(name)", severity: .warning, category: .schema, title: "Table \(name) has no primary key",
             detail: "\(name) has no primary-key column." + (example.map { Insight.exampleMark + $0 } ?? ""),
-            targetNode: "table:\(schema).\(name)", targetName: name, targetSchema: schema, targetIndex: index, exampleSQL: example
+            targetNode: "table:\(schema).\(name)", targetName: name, targetSchema: schema, exampleSQL: example
         )
     }
 
     private static let example = "SELECT * FROM users WHERE email = 'ann@example.com'"
 
     private static var findings: ToolScreens.Insights {
-        ToolScreens.Insights(list: [finding("app", index: "users_email_idx"), finding("audit", example: example), finding("app", "orders")], isLoading: false)
+        ToolScreens.Insights(list: [finding("app"), finding("audit", example: example), finding("app", "orders")], isLoading: false)
     }
 
     private static func graph(selecting table: SchemaObjectKey?) -> ToolScreens.GraphExplorer {
@@ -161,6 +161,87 @@ struct ScreenQuestionTests {
         #expect(one.facts.contains("about the table audit.users") && !one.facts.contains("about the table app."))
         #expect(one.facts.contains("2 other entries of the screen are left out."))
         #expect(!one.facts.contains("example.com"))
+    }
+
+    /// The people who answered did not write for the assistant.
+    @Test func factsHoldNoAnswerAndNoAuthor() async throws {
+        let assistant = try await Assistant()
+        defer { assistant.server.stop() }
+        let workspace = assistant.workspace, model = workspace.findingsModel
+        let open = FoundThings.withoutKey("orders"), repeated = FoundThings.repeated("orders_a", of: "bills", by: "orders_b")
+        let report = FoundThings.report([
+            FindingsReport.Item(finding: open), FindingsReport.Item(finding: repeated),
+            FoundThings.answered(FoundThings.withoutKey("logs"), "Zqanswer of the audit team"),
+            FoundThings.answered(FoundThings.withoutKey("events"), "Zqreason of the audit team", setAside: true),
+        ])
+        await model.load { _ in report }
+        workspace.toolScreens.insights = model.forAssistant
+        workspace.openTool(.insights)
+
+        let asked = try assistant.question(.insights)
+        let read = try #require(workspace.read(TabRequest(), TabAccess(givesRows: true, keepsOwnText: true)))
+        for facts in [asked.facts, read.facts] {
+            #expect(facts.contains(FindingWords.title(open, in: .english)) && facts.contains(FindingWords.question(open.check, in: .english)))
+            #expect(facts.contains("exact, from the catalog of the server"))
+            // Without the cautions it would advise what the screen warns of.
+            for finding in [open, repeated] { #expect(facts.contains(FindingWords.explanation(finding, in: .english)), "\(facts)") }
+            #expect(facts.contains("DROP INDEX locks the whole table"))
+            #expect(facts.contains("Open findings: 2. Answered by a person: 1. Set aside by a person: 1."))
+            #expect(!facts.contains("Zq") && !facts.contains("Ann"), "\(facts)")
+        }
+        #expect(asked.total == 2)
+
+        model.selection = .finding(repeated.id)
+        workspace.toolScreens.insights = model.forAssistant
+        let one = try assistant.question(.insights)
+        #expect(one.prepared == [.findingMeaning, .findingCheck, .findingFix] && one.about.contains("orders_a"))
+        // A link goes by the table and by the index.
+        let links = ScreenLinks(ToolScreens.Insights.Item.finding(repeated).names, origin: Self.origin)
+        #expect(self.links("Look at `orders_a` of `shop.bills`.", links) == [
+            "orders_a": .finding(repeated.id), "shop.bills": .finding(repeated.id),
+        ])
+    }
+
+    /// That nothing was found says nothing where nobody looked.
+    @Test func whatWasNotCheckedIsToldWithTheNumberOfFindings() async throws {
+        let assistant = try await Assistant()
+        defer { assistant.server.stop() }
+        let workspace = assistant.workspace, model = workspace.findingsModel
+        let gaps = [
+            FindingGap(check: .keyNearLimit, reason: .missingRight("USAGE"), tables: 12),
+            FindingGap(check: .indexIdle, reason: .failed("Can't find file: './zq/gone.MYI'")),
+        ]
+        func facts(_ report: FindingsReport) async throws -> String {
+            await model.load { _ in report }
+            workspace.toolScreens.insights = model.forAssistant
+            workspace.openTool(.insights)
+            return try #require(workspace.read(TabRequest(), TabAccess(givesRows: true, keepsOwnText: true))).facts
+        }
+        let report = FoundThings.report([], pending: [.indexRepeated], gaps: gaps, seesEverything: false, schemas: ["audit", "shop"])
+        let said = try await facts(report)
+        #expect(said.contains("Open findings: 0."))
+        for line in FindingWords.coverage(report.coverage, in: .english) { #expect(said.contains(line), "\(line)") }
+        #expect(said.contains("11 of 13 checks ran.") && said.contains("audit, shop") && said.contains("Not checked: 1. Checked in part: 1."))
+        for gap in gaps {
+            #expect(said.contains(FindingWords.name(gap.check, in: .english) + ": " + FindingWords.notChecked(gap, in: .english)))
+        }
+        // The words of the server can hold what the person did not mean to send.
+        #expect(!said.contains("zq"), "\(said)")
+        let file = try await facts(FoundThings.report([Finding](), gaps: FoundThings.sqliteGaps, statistics: nil))
+        #expect(file.contains("6 of 6 checks ran.") && file.contains(FindingWords.notForEngine(7, in: .english)))
+        #expect(file.contains(FindingWords.name(.oldTransactionIDs, in: .english)))
+        #expect(!file.contains("Not checked") && !file.contains("No statistics were read."), "\(file)")
+        #expect(said.contains(TabFacts.time(FoundThings.day)))
+
+        await model.loadQueries { InsightsReport(insights: [], workloadSkipped: nil, queries: 5, queriesRead: 3) }
+        let whole = try await facts(FoundThings.report([Finding]()))
+        #expect(whole.contains("no plan of them was read: 2."))
+        #expect(whole.contains("13 of 13 checks ran.") && !whole.contains("Not checked"))
+        await model.loadQueries {
+            InsightsReport(insights: [], workloadSkipped: nil, queries: 0, queriesRead: 0, historyFailure: "zqerror")
+        }
+        let unread = try await facts(report)
+        #expect(unread.contains("the stored history could not be read") && !unread.contains("zq"), "\(unread)")
     }
 
     @Test func aLongScreenSaysWhatItLeavesOut() async throws {
@@ -324,17 +405,17 @@ struct ScreenQuestionTests {
 
     /// The assistant cannot make a link to something else.
     @Test func onlyWhatWasOnTheScreenIsALink() throws {
-        let made = ScreenLinks([.init(name: "a_b", item: .finding("x"))], origin: Self.origin)
+        let made = ScreenLinks([.init(name: "a_b", item: .query("x"))], origin: Self.origin)
         for text in ["berrydb-screen://item/1", "berrydb-screen://item/-1", "berrydb-screen://item/x", "https://item/0"] {
             let url = try #require(URL(string: text))
             #expect(made.link(for: url) == nil)
         }
         let url = try #require(URL(string: "berrydb-screen://item/0"))
-        #expect(made.link(for: url)?.item == .finding("x"))
+        #expect(made.link(for: url)?.item == .query("x"))
     }
 
     @Test func aNameInTheAnswerLeadsToItsFinding() async throws {
-        let assistant = try await Assistant(answer: "Begin with `audit.users`, then drop `users_email_idx`.")
+        let assistant = try await Assistant(answer: "Begin with `audit.users`, then look at `orders`.")
         defer { assistant.server.stop() }
         let workspace = assistant.workspace, shown = Self.findings
         workspace.toolScreens.insights = shown
@@ -343,8 +424,8 @@ struct ScreenQuestionTests {
         let answer = try #require(assistant.controller.transcript.last)
         let made = try #require(assistant.controller.links(in: answer.id))
         let found = links(answer.text, made)
-        #expect(found["audit.users"] == .finding(shown.list[1].place))
-        #expect(found["users_email_idx"] == .finding(shown.list[0].place))
+        #expect(found["audit.users"] == .query(shown.list[1].place))
+        #expect(found["orders"] == .query(shown.list[2].place))
         let asked = try #require(assistant.controller.transcript.first)
         #expect(assistant.controller.links(in: asked.id) == nil)
     }
@@ -463,9 +544,10 @@ struct ScreenQuestionTests {
         assistant.controller.enabledForConnection = true
 
         for width in [420.0, 760] {
-            let panel = InsightPanelView(
-                schema: .checked, load: { InsightsReport(insights: shown.list, workloadSkipped: nil) }, dailyReview: { nil }, onReveal: { _ in }, onOpenSQL: { _ in },
-                onApply: { _ in }, onDismissInsight: { _ in }, onClose: {}
+            let panel = FindingsView(
+                model: FindingsModel(), schema: .checked, key: 0, load: { _ in FoundThings.report([FoundThings.withoutKey("users")]) },
+                loadQueries: { InsightsReport(insights: shown.list, workloadSkipped: nil, queries: 3, queriesRead: 3) },
+                onReveal: { _ in }, onOpenSQL: { _ in }, onDismissQuery: { _ in }, onBringBackQuery: { _ in }, onClose: {}
             )
             try await ViewSnapshot.write("ask-insights-\(Int(width))", size: CGSize(width: width, height: 360), panel.environment(workspace))
         }

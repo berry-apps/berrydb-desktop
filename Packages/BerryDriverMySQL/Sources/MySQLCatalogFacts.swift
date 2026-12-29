@@ -9,16 +9,22 @@ extension MySQLIntrospector: CatalogFactsReading {
         case .allUserSchemas: current.map { [$0] }
         case .schemas(let names): names
         }
-        var rights = try await ownRights(version: first?.text(0) ?? "")
-        // No row where the server has no such setting.
-        let revokes = try await connection.queryAll("SHOW GLOBAL VARIABLES LIKE 'partial_revokes'").first?.text(1)
-        rights.hasPartialRevokes = revokes?.uppercased() == "ON"
-        if rights.canBeDenied { rights.isFreeOfDenies = try await isFreeOfDenies(rights) }
+        let rights = try await rightsWithExceptions(version: first?.text(0) ?? "")
         var facts = CatalogFacts(
             database: current, collation: nil, seesEverything: rights.seeEverything(in: schemas), version: first?.text(0)
         )
         facts.sqlMode = try await connection.laterMode()
         return facts
+    }
+
+    /// `ownRights` with what can take a part of them away again.
+    func rightsWithExceptions(version: String) async throws -> MySQLAccountRights {
+        var rights = try await ownRights(version: version)
+        // No row where the server has no such setting.
+        let revokes = try await connection.queryAll("SHOW GLOBAL VARIABLES LIKE 'partial_revokes'").first?.text(1)
+        rights.hasPartialRevokes = revokes?.uppercased() == "ON"
+        if rights.canBeDenied { rights.isFreeOfDenies = try await isFreeOfDenies(rights) }
+        return rights
     }
 
     /// What was granted to the account itself, on the server and on databases.
@@ -88,13 +94,15 @@ struct MySQLAccountRights {
     }
 
     /// Whether MariaDB lists the checks of every table of the database `name`
-    /// in CHECK_CONSTRAINTS. Any one right to tables does it, SELECT among
+    /// in CHECK_CONSTRAINTS, and every index in STATISTICS, which asks for the
+    /// same rights before it looks at single columns
+    /// (`get_schema_stat_record`). Any one right to tables does it, SELECT among
     /// them, when it is on the server or the database. An account that has
     /// rights on the table alone needs every one there is, and nothing says
     /// that checks were left out (`get_check_constraints_record` in
     /// https://github.com/MariaDB/server/blob/11.8/sql/sql_show.cc and
     /// `check_grant` in `sql/sql_acl.cc` there).
-    func listsChecks(in name: String) -> Bool {
+    func listsChecksAndIndexes(in name: String) -> Bool {
         func isEnough(_ privileges: Set<String>) -> Bool {
             privileges.contains("SELECT") || !privileges.isDisjoint(with: Self.others)
         }

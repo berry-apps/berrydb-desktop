@@ -16,6 +16,32 @@ public struct SchemaSnapshotReader: Sendable {
         }
     }
 
+    /// There are more tables and views than should be read without asking, and
+    /// in more than one schema. Nothing but their names was read.
+    package struct TooMany: Error, Equatable {
+        package struct Schema: Sendable, Hashable, Identifiable {
+            package let name: String
+            /// Of its tables and views.
+            package let count: Int
+
+            package var id: String { name }
+
+            package init(name: String, count: Int) {
+                self.name = name
+                self.count = count
+            }
+        }
+
+        /// By name.
+        package let schemas: [Schema]
+
+        package init(schemas: [Schema]) { self.schemas = schemas }
+    }
+
+    /// Above this many tables and views a person chooses the schemas, as for
+    /// the stored schema.
+    package static let mostUnasked = HarvestPass.selectSchemasThreshold
+
     private let introspector: any TableRulesReading
     private let engine: SchemaSnapshot.Engine
     private let version: String
@@ -48,18 +74,34 @@ public struct SchemaSnapshotReader: Sendable {
     public func read(
         schemas: [String]?, now: @Sendable () -> Date = Date.init, progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> SchemaSnapshot {
+        try await read(schemas: schemas, most: nil, now: now, progress: progress)
+    }
+
+    /// - Parameter most: With more tables and views than this in several
+    ///   schemas, of which none was chosen, it throws `TooMany` before it reads
+    ///   any of them. Nil for no such limit.
+    package func read(
+        schemas: [String]?, most: Int?, now: @Sendable () -> Date = Date.init, progress: @Sendable (Progress) -> Void = { _ in }
+    ) async throws -> SchemaSnapshot {
         let scope: SchemaScope = schemas.map(SchemaScope.schemas) ?? .allUserSchemas
         let readAt = now()
         let summaries = try await withCatalogReads(on: introspector) { try await introspector.objectSummaries(scope: scope) }
         let listed = engine == .sqlserver ? summaries.filter { !Self.isUnnamedHistory($0.ref.name) } : summaries
+        if schemas == nil, let most, listed.count > most {
+            let counts = Dictionary(listed.map { ($0.ref.database ?? "", 1) }, uniquingKeysWith: +)
+            if counts.count > 1 {
+                throw TooMany(schemas: counts.sorted { $0.key < $1.key }.map { TooMany.Schema(name: $0.key, count: $0.value) })
+            }
+        }
         let facts = try await self.facts(scope)
         progress(Progress(done: 0, total: listed.count))
         var objects: [SchemaSnapshot.Object] = []
         objects.reserveCapacity(listed.count)
+        let looks = TableLooks()
         for start in stride(from: 0, to: listed.count, by: chunkSize) {
             try Task.checkCancellation()
             let chunk = Array(listed[start..<min(start + chunkSize, listed.count)])
-            objects += try await read(chunk)
+            objects += try await read(chunk, looks)
             progress(Progress(done: objects.count, total: listed.count))
         }
         try Task.checkCancellation()
@@ -81,9 +123,10 @@ public struct SchemaSnapshotReader: Sendable {
         let summaries = try await withCatalogReads(on: introspector) { try await introspector.objectSummaries(scope: scope) }
         let listed = summaries.filter { names?.contains([$0.ref.database, $0.ref.name]) ?? true }
         var objects: [SchemaSnapshot.Object] = []
+        let looks = TableLooks()
         for start in stride(from: 0, to: listed.count, by: chunkSize) {
             try Task.checkCancellation()
-            objects += try await read(Array(listed[start..<min(start + chunkSize, listed.count)]))
+            objects += try await read(Array(listed[start..<min(start + chunkSize, listed.count)]), looks)
         }
         return objects
     }
@@ -108,9 +151,9 @@ public struct SchemaSnapshotReader: Sendable {
         }
     }
 
-    private func read(_ chunk: [SchemaObjectSummary]) async throws -> [SchemaSnapshot.Object] {
+    private func read(_ chunk: [SchemaObjectSummary], _ looks: TableLooks) async throws -> [SchemaSnapshot.Object] {
         do {
-            return try await describe(chunk)
+            return try await describe(chunk, looks)
         } catch {
             try Task.checkCancellation()
             if Self.endsTheReading(error) { throw error }
@@ -119,7 +162,7 @@ public struct SchemaSnapshotReader: Sendable {
             let isRefusal = (error as? DriverError)?.isRefusal ?? false
             guard isRefusal, chunk.count > 1 else { return chunk.map { Self.unread($0, error) } }
             var objects: [SchemaSnapshot.Object] = []
-            for summary in chunk { objects += try await read([summary]) }
+            for summary in chunk { objects += try await read([summary], looks) }
             return objects
         }
     }
@@ -127,7 +170,7 @@ public struct SchemaSnapshotReader: Sendable {
     /// The rules come first. On PostgreSQL their read empties the search path
     /// of the transaction, and the defaults read after it then name the schema
     /// of a sequence or a type whatever the path of the account is.
-    private func describe(_ chunk: [SchemaObjectSummary]) async throws -> [SchemaSnapshot.Object] {
+    private func describe(_ chunk: [SchemaObjectSummary], _ looks: TableLooks) async throws -> [SchemaSnapshot.Object] {
         let refs = chunk.map(\.ref)
         // A harvest reads them under the search path of the account.
         let readsTwice = readsListed && engine == .postgres
@@ -137,7 +180,7 @@ public struct SchemaSnapshotReader: Sendable {
             var listed: [TableDetail] = []
             if readsTwice { listed = try await introspector.tableDetails(refs) }
             try Task.checkCancellation()
-            let rules = try await introspector.tableRules(refs)
+            let rules = try await introspector.tableRules(refs, looks: looks)
             try Task.checkCancellation()
             return (listed, rules, try await introspector.tableDetails(refs))
         }
