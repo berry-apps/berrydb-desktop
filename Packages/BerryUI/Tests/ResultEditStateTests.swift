@@ -46,7 +46,6 @@ struct ResultEditStateTests {
         try await SQLiteGridFixture.with(Self.setup, recordHistory: true) { fixture in
             let recorded = try await HistoryRecorder.statements(of: fixture.session, control: "SELECT 'control'") {
                 let (editing, buffer) = await fixture.openResult("SELECT * FROM t")
-                // Another text at each attempt, or the second one edits nothing.
                 editing.stageEdit(row: 0, column: 1, text: UUID().uuidString)
                 let key = serverMakesTheKey ? "" : String(Int.random(in: 100...1_000_000_000))
                 editing.pasteRows("\(key)\tadded")
