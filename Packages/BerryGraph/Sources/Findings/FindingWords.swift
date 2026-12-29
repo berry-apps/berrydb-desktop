@@ -143,9 +143,8 @@ public enum FindingWords {
         func number(_ number: Int64) -> String { number.formatted(.number.locale(locale)) }
         func number(_ number: Decimal) -> String { number.formatted(.number.locale(locale)) }
 
-        /// Rounded down, so that 100% means that nothing is left.
-        func percent(_ share: Double) -> String {
-            share.formatted(.percent.precision(.fractionLength(0)).rounded(rule: .down).locale(locale))
+        func percent(_ percent: Int) -> String {
+            (Double(percent) / 100).formatted(.percent.precision(.fractionLength(0)).locale(locale))
         }
 
         func day(_ date: Date) -> String {
@@ -179,8 +178,9 @@ public enum FindingWords {
     static func title(_ finding: Finding, spoken text: Speech) -> String {
         let table = shown(finding.table.name), part = shown(finding.place.column), column = table + "." + part
         switch finding.detail {
-        case .keyNearLimit(_, _, _, let share, _):
-            return text("\(column) has used \(text.percent(share)) of its numbers")
+        case .keyNearLimit:
+            // The number that an answer keeps, so both say the same.
+            return text("\(column) has used \(text.percent(finding.usedPercent ?? 0)) of its numbers")
         case .oldTransactionIDs(let age):
             return text("PostgreSQL may still have to clean up rows of \(table) that are \(text.number(age)) transactions old")
         case .constraintOff(let kind):

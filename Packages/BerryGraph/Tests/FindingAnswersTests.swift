@@ -156,6 +156,16 @@ struct FindingAnswersTests {
         #expect(idle("orders_note").usedPercent == nil && idle("orders_note").opensAgainAtPercent == nil)
     }
 
+    /// The share of a counter is a quotient of two decimals, which can end
+    /// just below the whole number.
+    @Test(arguments: 1...100) func theTitleSaysTheNumberThatAnAnswerKeeps(percent: Int) throws {
+        let use = SchemaKeyUse(column: "id", type: "integer", last: Decimal(percent * 10), first: 0, limit: 1_000, isCycling: false)
+        let finding = key(try #require(use.share))
+        #expect(finding.usedPercent == percent)
+        let title = FindingWords.title(finding, in: .english)
+        #expect(title.contains(" \(percent)%"), "\(title)")
+    }
+
     /// Where `now` stands, with a reason that was given for `then`.
     ///
     /// - Parameter change: makes the entry one that was kept in another way.
