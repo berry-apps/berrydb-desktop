@@ -117,7 +117,7 @@ struct FindingWordsTests {
             .onlyWhenAsked, .readsWholeTable, .tookTooLong, .stopped, .runsView, .viewHoldsNoRows, .noStatistics, .notGiven,
             .failed("timeout"), .missingRight("VIEW SERVER STATE"), .serverDoesNotCount("track_counts = off"), .engineHasNone, .unknown,
             .overLimit(50),
-        ]
+        ] + Self.ofReadings
         for reason in reasons {
             for isPartial in [false, true] {
                 let words = [english, vietnamese].map { FindingWords.reason(reason, isPartial: isPartial, spoken: $0) }
@@ -131,6 +131,26 @@ struct FindingWordsTests {
                 #expect(words[0] != words[1] && !words[1].contains("%lld"), "\(gap)")
             }
         }
+    }
+
+    private static let ofReadings: [Evidence.Reason] = [
+        .stoppedByServer, .connectionLost, .cannotCompare, .serverError(code: "42501"), .serverError(code: nil),
+    ]
+
+    /// The words of the server can quote a value of a row, so a reading of
+    /// rows keeps the code alone, and there is nothing to hold back.
+    @Test func noReasonShowsTheWordsOfTheServer() {
+        let person = FindingWords.Speech(folder: "en", locale: Locale(identifier: "en_GB"))
+        for reason in Self.ofReadings {
+            #expect(FindingWords.reason(reason, in: .english) == FindingWords.reason(reason, spoken: person), "\(reason)")
+        }
+        #expect(Self.ofReadings.map { FindingWords.reason($0, in: .english) } == [
+            "The server stopped the statement", "The connection to the server was lost",
+            "The two columns compare text by different rules, so they were not compared",
+            "The server reported error 42501", "The server reported an error",
+        ])
+        #expect(FindingWords.reason(.serverError(code: "42501"), isPartial: true, in: .english)
+            == "Counted up to here, then the server reported error 42501")
     }
 
     @Test func aFailedReadingSaysWhyInSentences() {

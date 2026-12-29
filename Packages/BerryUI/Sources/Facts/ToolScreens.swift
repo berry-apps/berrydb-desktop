@@ -52,6 +52,8 @@ struct ToolScreens {
         var findings: [Finding] = []
         var answered = 0
         var setAside = 0
+        /// Relationships that no foreign key declares.
+        var confirmed = 0
         /// What the checks looked at, also when they found nothing. Nil when
         /// none ran.
         var coverage: FindingsReport.Coverage?

@@ -3,9 +3,34 @@ import BerryGraph
 import BerryStore
 import Observation
 
+/// What a person decides about one relationship, as they saw it.
+struct RelationshipChoice: Sendable {
+    let decision: RelationshipDecisions.Decision
+    let subject: RelationshipSubject
+    /// Whether it was confirmed there. Nil where nothing was decided that
+    /// counts.
+    let wasConfirmed: Bool?
+    /// What a confirmation takes the place of.
+    let replaces: SchemaAnnotation?
+
+    init(_ decision: RelationshipDecisions.Decision, _ subject: RelationshipSubject, in known: RelationshipDecisions?) {
+        self.decision = decision
+        self.subject = subject
+        wasConfirmed = known?.standing(subject)?.isConfirmed
+        replaces = known?.replaced(by: subject)
+    }
+
+    /// False when another window decided meanwhile. What the person does not
+    /// see is not replaced.
+    func isStill(in known: RelationshipDecisions) -> Bool {
+        let now = RelationshipChoice(decision, subject, in: known)
+        return now.wasConfirmed == wasConfirmed && (decision != .confirm || now.replaces?.value == replaces?.value)
+    }
+}
+
 /// What a person writes about findings: an answer, or why nothing needs to be
-/// done. The window keeps it with the list, since the view is gone while
-/// another tab is in front.
+/// done. Also what they decide about a relationship. The window keeps it with
+/// the list, since the view is gone while another tab is in front.
 @MainActor @Observable
 final class FindingAnswerEditor {
     /// The texts that were changed since the person saw them, which are not
@@ -15,6 +40,8 @@ final class FindingAnswerEditor {
     struct Work {
         /// Saves one text for each of the findings, which are of one check.
         var save: @MainActor (Draft) async throws -> Saved = { _ in ([], []) }
+        /// Returns how many decisions were changed meanwhile, and stay.
+        var decide: @MainActor (RelationshipChoice) async throws -> (staying: Int, steps: [SchemaAnnotations.Reversal]) = { _ in (0, []) }
         /// Undoes a save. Returns how many texts were changed since, and stay.
         var putBack: @MainActor ([SchemaAnnotations.Reversal]) async throws -> Int = { _ in 0 }
         /// Returns the text that was changed meanwhile, and stays.
@@ -74,12 +101,17 @@ final class FindingAnswerEditor {
     struct Done: Identifiable {
         let id = UUID()
         let setsAside: Bool
+        /// Nil for a text.
+        let decision: RelationshipDecisions.Decision?
         fileprivate let steps: [SchemaAnnotations.Reversal]
 
-        fileprivate init?(_ steps: [SchemaAnnotations.Reversal], setsAside: Bool) {
+        fileprivate init?(
+            _ steps: [SchemaAnnotations.Reversal], setsAside: Bool = false, decision: RelationshipDecisions.Decision? = nil
+        ) {
             guard !steps.isEmpty else { return nil }
             self.steps = steps
             self.setsAside = setsAside
+            self.decision = decision
         }
 
         var count: Int { steps.count }
@@ -130,6 +162,8 @@ final class FindingAnswerEditor {
     @ObservationIgnored let work: Work
     /// Brings the row of a field that opens in sight.
     @ObservationIgnored var onOpen: @MainActor (FindingsModel.RowID) -> Void = { _ in }
+    /// Hears of a decision before it is saved.
+    @ObservationIgnored var onDecide: @MainActor (RelationshipChoice) -> Void = { _ in }
     @ObservationIgnored private(set) var saving: Task<Void, Never>?
 
     init(work: Work = Work()) { self.work = work }
@@ -318,6 +352,16 @@ final class FindingAnswerEditor {
         guard let answer = item.answer, answer.status != .suggested || answer.isFromElsewhere else { return }
         let same = Draft([item], setsAside: answer.entry.state == .dismissed)
         run { [work] in Self.outcome(of: try await work.save(same), setsAside: same.setsAside) }
+    }
+
+    /// Written at once, with the way back.
+    func decide(_ choice: RelationshipChoice) {
+        guard !isSaving else { return }
+        onDecide(choice)
+        run { [work] in
+            let saved = try await work.decide(choice)
+            return Outcome(note: Self.left(saved.staying), done: Done(saved.steps, decision: choice.decision))
+        }
     }
 
     func reopen(_ item: FindingsReport.Item) {

@@ -136,5 +136,17 @@ struct CreateTableTextTests {
         for clause in ["UNIQUE (a)", "CHECK", "CHECK ()", "CHECK ((a > 0)", ""] {
             #expect(TableCheck(name: "c", clause: clause) == nil)
         }
+        let array = TableCheck(name: "c", clause: "CHECK ((a = ANY (ARRAY['x]'::text, ')'::text]))) NOT VALID", readsArrays: true)
+        #expect(array?.condition == "(a = ANY (ARRAY['x]'::text, ')'::text]))" && array?.extras == ["NOT VALID"])
+    }
+
+    /// One that never looked at the rows before it is enforced for new ones.
+    @Test func onlyACheckThatIsOffIsNotEnforced() {
+        for (extras, isEnforced) in [
+            ([], true), (["NO INHERIT NOT VALID"], true), (["WITH NOCHECK", "NOT FOR REPLICATION"], true),
+            (["NO INHERIT NOT ENFORCED"], false), (["NOCHECK CONSTRAINT", "NOT FOR REPLICATION"], false),
+        ] as [([String], Bool)] {
+            #expect(TableCheck(name: nil, condition: "a > 0", extras: extras).isEnforced == isEnforced, "\(extras)")
+        }
     }
 }

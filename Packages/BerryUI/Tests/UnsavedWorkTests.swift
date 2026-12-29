@@ -880,7 +880,7 @@ struct UnsavedWorkQuestionTests {
     @Test func theQuestionNamesEveryKindWhenNothingCouldBeCounted() throws {
         let work = UnsavedWork(step: .deletingConnection("shop"), items: [], contents: nil)
         let text = UnsavedWorkAlert.make(for: work, bundle: try english()).informativeText
-        #expect(text.contains("• Statement history, artifacts, saved plans and diagrams, named points of the schema, names, descriptions and answers to findings, conversations with the assistant"))
+        #expect(text.contains("• Statement history, artifacts, saved plans and diagrams, named points of the schema, names, descriptions and answers about tables and columns, conversations with the assistant"))
         #expect(text.contains("Saved queries stay"))
     }
 
@@ -927,7 +927,7 @@ struct UnsavedWorkQuestionTests {
 
             workspace.confirmingDeletion(of: shop)
             let alert = UnsavedWorkAlert.make(for: try #require(asked.works.last), bundle: try english())
-            #expect(alert.informativeText.contains("• Names, descriptions and answers to findings: 1"))
+            #expect(alert.informativeText.contains("• Names, descriptions and answers about tables and columns: 1"))
             #expect(alert.buttons.map(\.title) == ["Delete", "Export Names…", "Cancel"])
             #expect(alert.buttons.map(\.keyEquivalent) == ["", "", "\r"])
 
@@ -1490,6 +1490,7 @@ struct UnsavedWorkQuestionTests {
             .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .plannedChanges(count: 2, in: "x"), .document(in: "x"),
             .cellText, .openTransaction, .runningBackup(of: "x"), .runningClient("psql", file: "x"), .runningScript(in: "x"),
             .runningReplace(of: "x"), .runningWork("x"),
+            .runningReading(of: "x", keepsNumbers: true), .runningReading(of: "x", keepsNumbers: false),
         ] + [true, false].flatMap { isUndone -> [UnsavedWork.Item] in
             [.runningRestore(of: "x", isUndone: isUndone), .runningImport(of: "x", isUndone: isUndone)]
         }

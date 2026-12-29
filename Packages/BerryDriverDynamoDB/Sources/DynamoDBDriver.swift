@@ -88,7 +88,7 @@ public struct PartiQLDialect: SQLDialect {
     /// supported
     /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-operators.html).
     /// The grid filter calls `contains` and `begins_with` instead.
-    public func likePattern(_ value: String, match: LikeMatch) -> String? { nil }
+    public func likePattern(_ value: String, match: LikeMatch) -> LikePattern? { nil }
 
     /// Nil for a list, a map and a binary value, which no literal here stores
     /// as they were read.

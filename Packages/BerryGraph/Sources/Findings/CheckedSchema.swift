@@ -6,7 +6,7 @@ import Foundation
 /// people. It is kept while they answer, so that an answer does not make the
 /// checks run again.
 package struct CheckedSchema: Sendable {
-    private let snapshot: SchemaSnapshot
+    package let snapshot: SchemaSnapshot
     private let dialect: (any SQLDialect)?
     private var found: [Finding]
     private var gaps: [FindingGap]
@@ -117,27 +117,38 @@ package struct CheckedSchema: Sendable {
         return whole
     }
 
-    /// Puts the answers beside the findings.
+    /// Puts the answers beside the findings. A likely relationship that a
+    /// person decided is no finding any more, unless somebody wrote a text
+    /// about it, which stays in sight.
     ///
     /// - Parameter dismissals: when each finding was dismissed in an earlier
     ///   version, by its former ID.
     package func report(answers: [SchemaAnnotation], dismissals: [String: Date] = [:]) -> FindingsReport {
         let known = FindingAnswers(answers, engine: snapshot.engine, collation: snapshot.facts?.collation)
+        let decisions = RelationshipDecisions(answers, engine: snapshot.engine, collation: snapshot.facts?.collation)
+        let open = Set(CatalogChecks.withoutDecided(found, decisions, in: snapshot).open.map(\.id))
         let sharers = sharers(of: dismissals)
-        let items = found.map { finding in
+        let items = found.compactMap { finding -> FindingsReport.Item? in
+            var decision: RelationshipDecisions.Standing?
+            if !open.contains(finding.id) {
+                guard let status = known.answer(to: finding)?.status, status != .suggested else { return nil }
+                decision = RelationshipSubject(finding).flatMap { decisions.standing($0) }
+            }
             let ids = dismissals.isEmpty ? [] : finding.formerIDs.enumerated().filter { place, id in
                 dismissals[id] != nil && (place == 0 || sharers[id] == 1)
             }.map { $0.element }
             return FindingsReport.Item(
                 finding: finding, answer: known.answer(to: finding), dismissedBefore: ids.compactMap { dismissals[$0] }.max(),
-                dismissedAs: Set(ids)
+                dismissedAs: Set(ids), decision: decision
             )
         }
         let ran = Finding.Check.Known.allCases.map { Finding.Check($0) }.filter(hasLooked)
         return FindingsReport(
-            items: items, ran: ran, pending: Array(pending), gaps: gaps, noLongerFound: withoutFinding(known, ran: ran), waiting: waiting,
-            sizes: sizes, schemaReadAt: snapshot.readAt, statisticsReadAt: statisticsReadAt, statisticsFailure: statisticsFailure,
-            engine: snapshot.engine, isWithoutTables: snapshot.objects.isEmpty, seesEverything: snapshot.seesEverything, schemas: chosenSchemas,
+            items: items, ran: ran, pending: Array(pending), gaps: gaps, noLongerFound: withoutFinding(known, ran: ran),
+            decided: found.count - items.count, relationships: DecidedRelationships(decisions, in: snapshot),
+            waiting: waiting, sizes: sizes, schemaReadAt: snapshot.readAt, statisticsReadAt: statisticsReadAt,
+            statisticsFailure: statisticsFailure, engine: snapshot.engine, isWithoutTables: snapshot.objects.isEmpty,
+            seesEverything: snapshot.seesEverything, schemas: chosenSchemas,
             isOneReading: isOneReading
         )
     }

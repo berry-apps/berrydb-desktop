@@ -32,6 +32,11 @@ struct TextContent {
         let cardinality: DiagramCardinality
         /// `orders.customer_id`
         let name: String
+        let isConfirmed: Bool
+
+        /// What one is that no foreign key declares. A file that said less
+        /// would pass it on as a rule of the database.
+        var standing: String { isConfirmed ? "confirmed by a person" : "likely" }
 
         /// A row may have no parent also where the key is not checked, or was
         /// not when the row was written.
@@ -91,7 +96,7 @@ struct TextContent {
                     // SQLite can have a table without a name, which is not
                     // the parent of a key whose parent is not known.
                     parent: key.constraint.isTargetKnown ? indexes[key.parent] : nil, cardinality: key.cardinality,
-                    name: names[child] + "." + Self.list(key.constraint.pairs.map(\.column))
+                    name: names[child] + "." + Self.list(key.constraint.pairs.map(\.column)), isConfirmed: key.isConfirmed
                 )
             }
         }
@@ -150,6 +155,8 @@ struct TextContent {
             if key.hasUnknownEnforcement { losses.add(.enforcementNotKnown, key.name) }
             if key.constraint.matchesPeriod { losses.add(.periods, key.name) }
         }
+        // A person said so, which a guess of the app is not worth.
+        for guess in guesses where guess.isConfirmed && guess.parent == nil { losses.add(.parentNotOnDiagram, guess.name) }
     }
 }
 

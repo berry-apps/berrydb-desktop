@@ -223,7 +223,8 @@ private struct AnnotationSide: View {
 
     var body: some View {
         Text(databaseText: (name.map { $0 + ": " } ?? "") + text.value + "\n" + AnnotationScreenText.byline(text))
-            .lineLimit(6)
+            // A person decides about every target of a list.
+            .lineLimit(text.field == .refersNotTo ? nil : 6)
             .help(text.value)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -328,7 +329,7 @@ private struct AnnotationPlacingRow: View {
             Text(databaseText: name).font(.callout).fontDesign(.monospaced)
             ForEach(Array(row.texts.prefix(Self.listed).enumerated()), id: \.offset) { _, text in
                 // What is no name of the table has to say what it is.
-                let kind = text.field.isFinding ? AnnotationScreenText.field(text.field) + ": " : ""
+                let kind = text.field.isNameOrDescription ? "" : AnnotationScreenText.field(text.field) + ": "
                 Text(databaseText: kind + text.value).font(.caption).lineLimit(2).help(text.value)
             }
             if row.texts.count > Self.listed { AnnotationCaption(L("And \(row.texts.count - Self.listed) more")) }

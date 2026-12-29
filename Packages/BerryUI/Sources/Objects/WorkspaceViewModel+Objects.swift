@@ -38,9 +38,12 @@ extension WorkspaceViewModel {
     /// connection.
     func newObjectState(of object: SchemaObject, at section: ObjectTabState.Section) -> ObjectTabState? {
         guard let session, let reader = objectReader() else { return nil }
+        let count: @MainActor (ObjectTabState) -> ReadingModel? = { [weak self] in self?.newRowCount(for: $0) }
         return ObjectTabState(
             object, at: section, driver: session.config.driver, database: databaseName(of: object, in: session), reader: reader,
-            names: annotationEditor(for: object), isTransactionOpen: isTransactionOpen
+            names: annotationEditor(for: object), isTransactionOpen: isTransactionOpen,
+            isProduction: { [weak self] in self?.isSchemaReadOff ?? false },
+            newRowCount: Self.canRead(session.config.driver) ? count : nil
         )
     }
 
@@ -51,6 +54,7 @@ extension WorkspaceViewModel {
             session: session, catalog: catalog, connections: objectConnections, isTransactionOpen: isTransactionOpen
         )
         reader.history = { [weak self] in await self?.history(of: $0) }
+        reader.counted = { [weak self] in await self?.countedRows(of: $0) }
         return reader
     }
 

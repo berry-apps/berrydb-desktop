@@ -551,7 +551,7 @@ struct SQLServerTableAlterationTests {
     }
 }
 
-@Suite("Table alteration on libSQL", .serialized, .enabled(if: LibSQLTestServer.libsql != nil))
+@Suite("Table alteration on libSQL", .serialized, .enabled(if: LibSQLTestServer.libsql != nil), .oneAtATimeOnLibSQL)
 struct LibSQLTableAlterationTests {
     /// Whether the server enforces keys is a setting of the server, so only
     /// what it stores is checked.

@@ -19,8 +19,12 @@ package extension String {
 }
 
 /// A name, or what is typed to find it, folded once for many comparisons.
-package struct SearchText: Sendable, Equatable {
-    package enum Likeness: Int, Sendable {
+///
+/// Public with `found(by:in:)`, so that every module that uses BerryDriverKit
+/// finds a name by the same letters as the sidebar and Quick Open do.
+public struct SearchText: Sendable, Equatable {
+    /// How a text that was found is spelled beside what was typed.
+    public enum Likeness: Int, Sendable {
         /// Case is all that can differ.
         case sameLetters
         /// Accents differ, or a blank stands for `_`.
@@ -28,11 +32,12 @@ package struct SearchText: Sendable, Equatable {
     }
 
     /// With a blank for each `_`: a name of several words is typed either way.
-    package let folded: String
+    public let folded: String
     /// Without case alone, where that is another text than `folded`.
     private let lowercased: String?
 
-    package init(_ text: String) {
+    /// Folds `text`, so make one for a name that is searched again and again.
+    public init(_ text: String) {
         let plain = text.foldedForSearch
         folded = plain.utf8.contains(UInt8(ascii: "_")) ? plain.replacingOccurrences(of: "_", with: " ") : plain
         let lowercased = text.isASCII ? plain : text.lowercased().precomposedStringWithCanonicalMapping
@@ -47,7 +52,7 @@ package struct SearchText: Sendable, Equatable {
     }
 
     /// How `typed` stands in this text. Nil when it does not.
-    package func likeness(to typed: SearchText) -> Likeness? {
+    public func likeness(to typed: SearchText) -> Likeness? {
         guard folded.range(of: typed.folded, options: .literal) != nil else { return nil }
         if lowercased == nil, typed.lowercased == nil { return .sameLetters }
         let isSame = (lowercased ?? folded).range(of: typed.lowercased ?? typed.folded, options: .literal) != nil
@@ -55,7 +60,7 @@ package struct SearchText: Sendable, Equatable {
     }
 }
 
-package extension Sequence {
+public extension Sequence {
     /// The elements with `typed` in one of their names, and all of them when
     /// nothing is typed. A match in an earlier one of `names` comes first, and
     /// within one name a match in the same letters. The order is else that of

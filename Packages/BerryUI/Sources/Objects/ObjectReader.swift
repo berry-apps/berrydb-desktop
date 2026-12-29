@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDriverKit
+import BerryGraph
 import Foundation
 
 /// What an object tab asks the server. Tests answer in its place.
@@ -17,7 +18,8 @@ struct ObjectReader: Sendable {
     enum Refusal: Error, Equatable {
         /// There is no other connection than the one with the transaction.
         case transactionIsOpen
-        /// The count would hold up the person's own statements.
+        /// The count would run on the connection of the person's statements
+        /// and hold them up.
         case countsOnlyWhenAsked
         /// Nobody asked for a count that takes this long.
         case countTookTooLong
@@ -30,24 +32,23 @@ struct ObjectReader: Sendable {
     var foreignKeys: @Sendable (TableRef, Access) async throws -> [ForeignKeyConstraint]
     /// Nil when the server had nothing to tell.
     var rules: @Sendable (TableRef, Access) async throws -> TableRules? = { _, _ in nil }
-    /// The last argument says whether somebody asked for the rows to be
-    /// counted, on an engine that has no other number of them.
-    var stats: @Sendable (TableRef, Access, Bool) async throws -> TableStats
+    /// The rows are counted for it on an engine that has no other number of
+    /// them, for a second at the most.
+    var stats: @Sendable (TableRef, Access) async throws -> TableStats
     var definition: @Sendable (SchemaObject, Access) async throws -> String
     var isListed: @Sendable (SchemaObject, Access) async throws -> Bool
     /// What BerryDB recorded about a table. It is read from its own store, so
     /// no server is asked. Nil where nothing is said about it.
     var history: @Sendable (SchemaObject) async -> ObjectHistory? = { _ in nil }
+    /// The numbers of rows that somebody had counted, from the same store. Nil
+    /// where none are kept, or they could not be read.
+    var counted: @Sendable (SchemaObject) async -> [Measurements.Kept]? = { _ in nil }
 }
 
 /// The connections that the object tabs of a workspace read on, apart from
 /// the one of the person's statements. A read there neither waits for those
 /// statements nor becomes part of their transaction, which an error of the
 /// server could end.
-///
-/// Rows that somebody asked to be counted are counted on a connection of
-/// their own: SQLite reads a whole table for that, and neither the columns
-/// nor the short count of another table must wait for it.
 actor ObjectConnections {
     /// A count that nobody asked for ends after this. While SQLite reads a
     /// file that is not in write-ahead mode, a COMMIT of another connection
@@ -66,9 +67,7 @@ actor ObjectConnections {
     private let readLimit: Duration
 
     nonisolated let reads: MetadataConnections
-    nonisolated let counts: MetadataConnections
     private nonisolated let reader: DiagramReader
-    private nonisolated let counter: DiagramReader
     private var refused: [UUID: ContinuousClock.Instant] = [:]
     private var readCount = 0
     /// When the last read ended, until something reads again.
@@ -78,8 +77,8 @@ actor ObjectConnections {
     private var releasing: Task<Void, Never>?
 
     init(
-        reads: MetadataConnections = MetadataConnections(), counts: MetadataConnections = MetadataConnections(),
-        countLimit: Duration = .seconds(1), checkAfter: Duration = .seconds(60), checkLimit: Duration = .seconds(3),
+        reads: MetadataConnections = MetadataConnections(), countLimit: Duration = .seconds(1),
+        checkAfter: Duration = .seconds(60), checkLimit: Duration = .seconds(3),
         readLimit: Duration = MetadataConnections.statementTimeout
     ) {
         self.countLimit = countLimit
@@ -87,9 +86,7 @@ actor ObjectConnections {
         self.checkLimit = checkLimit
         self.readLimit = readLimit
         self.reads = reads
-        self.counts = counts
         reader = DiagramReader(connections: reads, limit: readLimit)
-        counter = DiagramReader(connections: counts, limit: readLimit)
     }
 
     /// False where only the session's own connection can read: a database in
@@ -139,18 +136,15 @@ actor ObjectConnections {
         return try await Self.inWords { try await reader.read(for: session, database: database, body) }
     }
 
-    /// Counts the rows of `table`, for as long as it takes when `isAsked`.
-    func count(_ table: TableRef, for session: Session, isAsked: Bool) async throws -> TableStats {
+    /// Counts the rows of `table`, for no longer than `countLimit`.
+    func count(_ table: TableRef, for session: Session) async throws -> TableStats {
         await begin()
         defer { end() }
-        // A short one runs between the other reads, so that it does not wait
-        // for the end of a long one.
-        let counter = isAsked ? counter : reader
-        let limit: Duration = isAsked ? .seconds(24 * 60 * 60) : countLimit
+        let (reader, limit) = (reader, countLimit)
         return try await Self.inWords {
             do {
-                return try await counter.read(for: session, database: nil, within: limit) { try await $0.tableStats(table) }
-            } catch DiagramReader.Failure.tookTooLong where !isAsked {
+                return try await reader.read(for: session, database: nil, within: limit) { try await $0.tableStats(table) }
+            } catch DiagramReader.Failure.tookTooLong {
                 throw ObjectReader.Refusal.countTookTooLong
             }
         }
@@ -165,10 +159,9 @@ actor ObjectConnections {
             return
         }
         guard releasing == nil else { return }
-        let (reads, counts, id) = (reads, counts, session.id)
+        let (reads, id) = (reads, session.id)
         releasing = Task {
             await reads.abandon(sessionID: id)
-            await counts.abandon(sessionID: id)
             releasing = nil
         }
     }
@@ -179,7 +172,6 @@ actor ObjectConnections {
     func abandon(sessionID: UUID) async {
         refused[sessionID] = nil
         await reads.abandon(sessionID: sessionID)
-        await counts.abandon(sessionID: sessionID)
     }
 
     private func begin() async {
@@ -203,15 +195,9 @@ actor ObjectConnections {
     }
 
     /// No connection is opened for `sessionID` after this.
-    nonisolated func close(sessionID: UUID) async {
-        await reads.close(sessionID: sessionID)
-        await counts.close(sessionID: sessionID)
-    }
+    nonisolated func close(sessionID: UUID) async { await reads.close(sessionID: sessionID) }
 
-    nonisolated func closeAll() async {
-        await reads.closeAll()
-        await counts.closeAll()
-    }
+    nonisolated func closeAll() async { await reads.closeAll() }
 
     /// The reader's own failures have no text for a person.
     private static func inWords<Value: Sendable>(_ read: @Sendable () async throws -> Value) async throws -> Value {
@@ -266,8 +252,8 @@ extension ObjectReader {
                     return rules
                 }
             },
-            stats: { table, access, isAsked in
-                if ObjectText.countsRows(session.config.driver) { return try await source.count(table, access, isAsked: isAsked) }
+            stats: { table, access in
+                if ObjectText.countsRows(session.config.driver) { return try await source.count(table, access) }
                 return try await source.read(in: table.catalog, access) {
                     try await $0.tableStats(table)
                 } shared: {
@@ -309,22 +295,11 @@ extension ObjectReader {
             return try await readShared(access, shared)
         }
 
-        func count(_ table: TableRef, _ access: Access, isAsked: Bool) async throws -> TableStats {
-            if access == .apart,
-               let stats = try await readApart({ try await connections.count(table, for: session, isAsked: isAsked) }) {
-                return stats
-            }
-            guard isAsked else { throw Refusal.countsOnlyWhenAsked }
-            return try await readShared(access) { catalog in
-                // The scope has the connection to itself here, so the
-                // interrupt cannot end a statement of the person. A request
-                // to libSQL ends with its task.
-                try await withTaskCancellationHandler {
-                    try await catalog.tableStats(table)
-                } onCancel: {
-                    if session.config.driver == .sqlite { session.connection.cancelCurrentQuery() }
-                }
-            }
+        /// Never on the connection of the person's statements.
+        func count(_ table: TableRef, _ access: Access) async throws -> TableStats {
+            guard access == .apart, let stats = try await readApart({ try await connections.count(table, for: session) })
+            else { throw Refusal.countsOnlyWhenAsked }
+            return stats
         }
 
         /// Nil where there is no other connection. One that the server closed

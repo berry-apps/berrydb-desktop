@@ -30,17 +30,17 @@ struct UndoneWork: Equatable {
 }
 
 extension SchemaChange {
-    /// Whether it gives a table or a column another name.
+    /// Whether it gives a table, or what is in it, another name.
     var isRename: Bool {
         switch self {
-        case .renameTable, .renameColumn: true
+        case .renameTable, .renameColumn, .renameIndex, .renameConstraint: true
         case .alterColumn(_, let old, let new): old.name != new.name
         default: false
         }
     }
 }
 
-/// The changes of one run that gave tables or columns other names.
+/// The changes of one run that gave tables, or what is in them, other names.
 struct UncommittedRenames {
     let changes: [SchemaChange]
     /// The database of the tables, as in `TableRef.catalog`.
@@ -52,7 +52,8 @@ struct UncommittedRenames {
         TableRef(database: table.database, name: name ?? table.name, catalog: database)
     }
 
-    /// Every name that a table had or got, also one with a renamed column.
+    /// Every name that a table had or got, also one in which something else
+    /// was renamed.
     var tables: [TableRef] {
         changes.filter(\.isRename).flatMap { change -> [TableRef] in
             if case .renameTable(let table, let name) = change { return [place(table), place(table, named: name)] }
@@ -60,11 +61,21 @@ struct UncommittedRenames {
         }
     }
 
+    /// Whether an index or a constraint got another name.
+    var namesConstraints: Bool {
+        changes.contains { change in
+            switch change {
+            case .renameIndex, .renameConstraint: true
+            default: false
+            }
+        }
+    }
+
     /// A table on its way back to the name that it had first.
     private struct Followed {
         /// Its name on the server now.
         let name: TableRef
-        var columns: Set<String>
+        var names: SchemaCatalog.Names
         /// Whether something was undone since one of its changes.
         var mayBeUndone = false
         /// Those that were followed, by the number of the run and of the
@@ -73,7 +84,7 @@ struct UncommittedRenames {
     }
 
     /// Of each of `runs`, the changes whose new names are there, given the
-    /// columns of the tables that the server has now.
+    /// names that the server has now.
     ///
     /// A table can have got several names in one transaction, and a ROLLBACK
     /// TO can have undone only the last ones. So the names are followed back
@@ -82,10 +93,11 @@ struct UncommittedRenames {
     /// A new name can also be one that was there before, as when a table was
     /// removed and another one got its name, or two exchanged theirs. Where
     /// something was undone since the run, the name that a table had first has
-    /// to be gone too, or none of its changes counts.
-    static func kept(of runs: [UncommittedRenames], in tables: [TableRef: Set<String>], now: UndoneWork) -> [[SchemaChange]] {
+    /// to be gone too, or none of its changes counts. Nor do they when it has
+    /// the same names in it as before them, as after an exchange.
+    static func kept(of runs: [UncommittedRenames], in tables: [TableRef: SchemaCatalog.Names], now: UndoneWork) -> [[SchemaChange]] {
         var before: [TableRef: Followed] = [:]
-        for (name, columns) in tables { before[name] = Followed(name: name, columns: columns) }
+        for (name, names) in tables { before[name] = Followed(name: name, names: names) }
         var kept: Set<[Int]> = []
         for (number, run) in runs.enumerated().reversed() {
             for (place, change) in run.changes.enumerated().reversed() {
@@ -95,8 +107,9 @@ struct UncommittedRenames {
                 if run.undone != now { before[table]?.mayBeUndone = true }
             }
         }
-        for (first, table) in before where table.mayBeUndone && first != table.name && tables[first] != nil {
-            kept.subtract(table.changes)
+        for (first, table) in before where table.mayBeUndone {
+            let isAsBefore = first == table.name ? table.names == tables[first] : tables[first] != nil
+            if isAsBefore { kept.subtract(table.changes) }
         }
         return runs.enumerated().map { number, run in
             run.changes.enumerated().filter { kept.contains([number, $0.offset]) }.map(\.element)
@@ -107,22 +120,35 @@ struct UncommittedRenames {
     /// table under the name it had before. Nil when the new name is not
     /// there, and for a change of something else.
     private func takeBack(_ change: SchemaChange, in tables: inout [TableRef: Followed], mayBeUndone: Bool) -> TableRef? {
-        let columns: (from: String, to: String)
-        switch change {
-        case .renameTable(let table, let name):
+        if case .renameTable(let table, let name) = change {
             let (old, new) = (place(table), place(table, named: name))
             guard let found = tables[new], !mayBeUndone || tables[old] == nil else { return nil }
             tables[new] = nil
             tables[old] = found
             return old
-        case .renameColumn(_, let from, let to): columns = (from, to)
-        case .alterColumn(_, let from, let to) where from.name != to.name: columns = (from.name, to.name)
-        default: return nil
         }
         let table = place(change.table)
-        guard let found = tables[table]?.columns, found.contains(columns.to), !mayBeUndone || !found.contains(columns.from) else { return nil }
-        tables[table]?.columns.remove(columns.to)
-        tables[table]?.columns.insert(columns.from)
+        guard var names = tables[table]?.names else { return nil }
+        func takeBack(_ old: String, _ new: String, _ kind: WritableKeyPath<SchemaCatalog.Names, Set<String>>) -> Bool {
+            guard names[keyPath: kind].contains(new), !mayBeUndone || !names[keyPath: kind].contains(old) else { return false }
+            names[keyPath: kind].remove(new)
+            names[keyPath: kind].insert(old)
+            return true
+        }
+        let isThere: Bool
+        switch change {
+        case .renameColumn(_, let from, let to): isThere = takeBack(from, to, \.columns)
+        case .alterColumn(_, let from, let to) where from.name != to.name: isThere = takeBack(from.name, to.name, \.columns)
+        case .renameIndex(_, let from, let to): isThere = takeBack(from, to, \.indexes)
+        case .renameConstraint(_, let from, let to) where names.keys.contains(to):
+            isThere = takeBack(from, to, \.keys)
+            // Its index had the old name too.
+            if isThere { _ = takeBack(from, to, \.indexes) }
+        case .renameConstraint(_, let from, let to): isThere = takeBack(from, to, \.checks)
+        default: isThere = false
+        }
+        guard isThere else { return nil }
+        tables[table]?.names = names
         return table
     }
 }
@@ -174,7 +200,10 @@ extension WorkspaceViewModel {
         var kept: [[SchemaChange]] = []
         if !runs.isEmpty {
             let catalog = SchemaCatalog(session: session), tables = Set(runs.flatMap(\.tables))
-            guard let found = try? await catalog.keepingTransaction({ try await catalog.columnNames(of: tables) }) else { return written }
+            let withConstraints = runs.contains(where: \.namesConstraints)
+            guard let found = try? await catalog.keepingTransaction({
+                try await catalog.names(in: tables, withConstraints: withConstraints)
+            }) else { return written }
             kept = UncommittedRenames.kept(of: runs, in: found, now: UndoneWork(on: session))
         }
         var unread: [UncommittedChange] = []

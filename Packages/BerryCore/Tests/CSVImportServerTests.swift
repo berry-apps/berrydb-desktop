@@ -125,7 +125,7 @@ struct SQLServerCSVImportTests {
     }
 }
 
-@Suite("CSV file into libSQL", .enabled(if: LibSQLTestServer.libsql != nil))
+@Suite("CSV file into libSQL", .enabled(if: LibSQLTestServer.libsql != nil), .oneAtATimeOnLibSQL)
 struct LibSQLCSVImportTests {
     @Test func aFileIsStoredAsShownOrNotAtAll() async throws {
         DriverRegistry.register(LibSQLDriver.self)

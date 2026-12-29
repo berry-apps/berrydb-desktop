@@ -89,7 +89,7 @@ struct MeasurementSheet: View {
             notes.append(text("MySQL measures how the rows are found. The time to change them, and an error in doing so, are not reported."))
         }
         if measurement.unseen.contains(.openTransaction) {
-            notes.append(text("The changes of your open transaction are not seen. If they lock the same rows, the statement waits until the time limit."))
+            notes.append(text("The changes of the open transaction are not seen. If they lock the same rows, the statement waits until the time limit."))
         }
         if measurement.unseen.contains(.sessionState) {
             notes.append(text("Temporary tables and settings of your session are not there."))

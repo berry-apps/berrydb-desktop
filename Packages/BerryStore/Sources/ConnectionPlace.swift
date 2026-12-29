@@ -93,10 +93,10 @@ extension BerryStore {
         guard old != new else { return }
         let columns = [
             ("schema_stats_series", "place"), ("schema_stats_failure", "place"), ("schema_change", "place"), ("daily_review", "place"),
-            ("schema_graph_state", "statsPlace"),
+            ("schema_graph_state", "statsPlace"), ("measurement", "place"),
         ]
         for (table, column) in columns {
-            // The first two have one row for each place.
+            // Some have one row for each place.
             try db.execute(
                 sql: "UPDATE OR IGNORE \(table) SET \(column) = ? WHERE profileID = ? AND \(column) = ?", arguments: [new, after.id, old]
             )

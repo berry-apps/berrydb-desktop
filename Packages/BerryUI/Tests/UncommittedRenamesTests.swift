@@ -26,6 +26,10 @@ struct UncommittedRenamesTests {
     /// Which of `runs` are kept, by the number of their changes, when the
     /// server has `tables` after the end.
     private func kept(_ runs: [[SchemaChange]], in tables: [String: Set<String>], isUndone: Bool) -> [Int] {
+        kept(runs, amongNames: tables.mapValues { SchemaCatalog.Names(columns: $0) }, isUndone: isUndone)
+    }
+
+    private func kept(_ runs: [[SchemaChange]], amongNames tables: [String: SchemaCatalog.Names], isUndone: Bool) -> [Int] {
         let id = UUID(), before = UndoneWork(on: session(id))
         let now = isUndone ? UndoneWork(on: session(id)) : before
         let found = Dictionary(uniqueKeysWithValues: tables.map { (table($0.key), $0.value) })
@@ -36,6 +40,13 @@ struct UncommittedRenamesTests {
 
     private func rename(_ old: String, _ new: String) -> SchemaChange {
         .renameTable(TableRef(database: "public", name: old), to: new)
+    }
+
+    /// The table `orders` with these names beside its column.
+    private func orders(indexes: Set<String> = [], keys: Set<String> = [], checks: Set<String> = []) -> SchemaCatalog.Names {
+        var names = SchemaCatalog.Names(columns: ["id"])
+        (names.indexes, names.keys, names.checks) = (indexes.union(keys), keys, checks)
+        return names
     }
 
     private func column(_ old: String, _ new: String, of name: String) -> SchemaChange {
@@ -51,6 +62,33 @@ struct UncommittedRenamesTests {
         #expect(kept(note, in: ["orders": ["id", "remark"]], isUndone: false) == [1])
         #expect(kept(note, in: ["orders": ["id", "note"]], isUndone: true) == [0])
         #expect(kept(note, in: [:], isUndone: true) == [0])
+    }
+
+    @Test func anIndexAndAConstraintFollowACommitAndNoRollback() {
+        let ref = TableRef(database: "public", name: "orders")
+        let changes: [(SchemaChange, new: SchemaCatalog.Names, old: SchemaCatalog.Names)] = [
+            (.renameIndex(ref, from: "by_day", to: "by_date"), orders(indexes: ["by_date"]), orders(indexes: ["by_day"])),
+            (.renameConstraint(ref, from: "one_code", to: "one_number"), orders(keys: ["one_number"]), orders(keys: ["one_code"])),
+            (.renameConstraint(ref, from: "positive", to: "over_zero"), orders(checks: ["over_zero"]), orders(checks: ["positive"])),
+        ]
+        for (change, new, old) in changes {
+            #expect(UncommittedRenames(changes: [change], database: nil, undone: UndoneWork(on: session(UUID()))).namesConstraints)
+            #expect(kept([[change]], amongNames: ["orders": new], isUndone: false) == [1])
+            #expect(kept([[change]], amongNames: ["orders": old], isUndone: true) == [0])
+            // With another name for its table in the same transaction.
+            let runs = [[change], [rename("orders", "purchases")]]
+            #expect(kept(runs, amongNames: ["purchases": new], isUndone: false) == [1, 1])
+            #expect(kept(runs, amongNames: ["orders": new], isUndone: true) == [1, 0])
+            #expect(kept(runs, amongNames: ["orders": old], isUndone: true) == [0, 0])
+        }
+    }
+
+    /// A check and an index of one table can have one name.
+    @Test func aConstraintIsNotTakenForAnIndexOfItsName() {
+        let ref = TableRef(database: "public", name: "orders")
+        let runs: [[SchemaChange]] = [[.renameIndex(ref, from: "a", to: "b")], [.renameConstraint(ref, from: "c", to: "b")]]
+        #expect(kept(runs, amongNames: ["orders": orders(indexes: ["b"], checks: ["b"])], isUndone: false) == [1, 1])
+        #expect(kept(runs, amongNames: ["orders": orders(indexes: ["b"], checks: ["c"])], isUndone: true) == [1, 0])
     }
 
     /// Of several names in one transaction only the last one is there, and a
@@ -79,6 +117,12 @@ struct UncommittedRenamesTests {
         let runs = [[rename("a", "c")], [rename("b", "a")], [rename("c", "b")]], both: [String: Set<String>] = ["a": ["id"], "b": columns]
         #expect(kept(runs, in: both, isUndone: true) == [0, 0, 0])
         #expect(kept(runs, in: both, isUndone: false) == [1, 1, 1])
+    }
+
+    @Test func columnsThatExchangedTheirNamesAreNotTakenForExchangedAfterARollback() {
+        let runs = [[column("a", "c", of: "orders")], [column("b", "a", of: "orders")], [column("c", "b", of: "orders")]]
+        #expect(kept(runs, in: ["orders": ["a", "b"]], isUndone: true) == [0, 0, 0])
+        #expect(kept(runs, in: ["orders": ["a", "b"]], isUndone: false) == [1, 1, 1])
     }
 
     /// As after a ROLLBACK TO that undid only the exchange.

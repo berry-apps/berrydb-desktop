@@ -12,8 +12,9 @@ struct DiagramSchemaEditing {
     let steps: DiagramUndo
 }
 
-/// Undo for everything on a diagram: where the tables stand, and what is
-/// planned for them. The two are kept apart, since the plan is one for all
+/// Undo for everything on a diagram: where the tables stand, what is planned
+/// for them, and the last decision about a relationship for as long as its
+/// notice offers that. They are kept apart, since the plan is one for all
 /// diagrams of a database, and they are taken back in the order in which they
 /// were made.
 @MainActor
@@ -21,15 +22,17 @@ struct DiagramUndo {
     let state: DiagramTabState
     let edits: SchemaEdits?
 
-    private enum List { case places, schema }
+    private enum List { case places, schema, decision }
 
     var canUndo: Bool { last != nil }
     var canRedo: Bool { next != nil }
 
     private var last: List? {
-        let place = state.canEdit ? state.done.last?.stamp : nil
-        guard let schema = edits?.done.last?.stamp else { return place == nil ? nil : .places }
-        return place.map { $0 > schema } == true ? .places : .schema
+        var steps: [(stamp: Int, list: List)] = []
+        if state.canEdit, let place = state.done.last { steps.append((place.stamp, .places)) }
+        if let schema = edits?.done.last { steps.append((schema.stamp, .schema)) }
+        if let decision = state.decisionToUndo { steps.append((decision, .decision)) }
+        return steps.max { $0.stamp < $1.stamp }?.list
     }
 
     /// What was undone last was made first of all that was undone.
@@ -43,6 +46,7 @@ struct DiagramUndo {
         switch last {
         case .places?: state.undo()
         case .schema?: edits?.undo()
+        case .decision?: state.relationships?.editor.undo()
         case nil: break
         }
     }
@@ -51,7 +55,7 @@ struct DiagramUndo {
         switch next {
         case .places?: state.redo()
         case .schema?: edits?.redo()
-        case nil: break
+        case .decision?, nil: break
         }
     }
 }

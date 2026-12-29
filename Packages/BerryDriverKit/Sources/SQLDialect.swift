@@ -15,6 +15,23 @@ public enum LikeMatch: Sendable {
     }
 }
 
+/// What a `LIKE` compares with, before it is written into a statement.
+public struct LikePattern: Sendable, Equatable {
+    public let text: String
+    /// `!` stands before each wildcard that is meant as it is, which the
+    /// statement has to say. Without it the text escapes them by itself.
+    public let hasEscapeClause: Bool
+
+    public init(text: String, hasEscapeClause: Bool) {
+        self.text = text
+        self.hasEscapeClause = hasEscapeClause
+    }
+
+    /// The right-hand side of the `LIKE`, where `written` is the text as a
+    /// literal or as the place of a parameter.
+    public func operand(_ written: String) -> String { hasEscapeClause ? written + " ESCAPE '!'" : written }
+}
+
 /// SQL dialect of each DBMS — identifier quoting, LIMIT syntax, and SQL
 /// generation for ChangeSet/table designer.
 public protocol SQLDialect: Sendable {
@@ -91,13 +108,12 @@ public protocol SQLDialect: Sendable {
     /// `quotingSettingsSQL` returned `value`, or nil `value` when it could not
     /// be read.
     func adjustedForQuotingSettings(_ value: BerryValue?) -> any SQLDialect
-    /// The right-hand side of a `LIKE` that finds `value` as typed, none of
-    /// its characters acting as a wildcard: the pattern as a string literal,
-    /// then an `ESCAPE` clause when the pattern needs one. Nil on an engine
-    /// without `LIKE`. No default: which characters are wildcards and how
-    /// they are escaped differ by engine, and a dialect that inherited
-    /// another's answer would match other rows or fail on the server.
-    func likePattern(_ value: String, match: LikeMatch) -> String?
+    /// The pattern of a `LIKE` that finds `value` as typed, none of its
+    /// characters acting as a wildcard. Nil on an engine without `LIKE`. No
+    /// default: which characters are wildcards and how they are escaped differ
+    /// by engine, and a dialect that inherited another's answer would match
+    /// other rows or fail on the server.
+    func likePattern(_ value: String, match: LikeMatch) -> LikePattern?
     /// The kinds of plan `planSteps(for:)` can ask for. The default is none,
     /// so a new engine is asked for no plan until its dialect says how.
     var planSupport: PlanSupport { get }
@@ -222,15 +238,18 @@ extension SQLDialect {
     /// wildcard. Built on Unicode scalars, so a `%` followed by a combining
     /// mark, which `Character` comparison sees as a different character, is
     /// still escaped.
-    public func likePatternWithEscapeClause(_ value: String, match: LikeMatch) -> String {
+    public func likePatternWithEscapeClause(_ value: String, match: LikeMatch) -> LikePattern {
         let escape: Unicode.Scalar = "!"
         var escaped = String.UnicodeScalarView()
         for scalar in value.unicodeScalars {
             if scalar == escape || scalar == "%" || scalar == "_" { escaped.append(escape) }
             escaped.append(scalar)
         }
-        return "\(stringLiteral(match.pattern(around: String(escaped)))) ESCAPE '!'"
+        return LikePattern(text: match.pattern(around: String(escaped)), hasEscapeClause: true)
     }
+
+    /// The right-hand side of a `LIKE` with `pattern` as a string literal.
+    public func likeLiteral(_ pattern: LikePattern) -> String { pattern.operand(stringLiteral(pattern.text)) }
 
     public func processListSQL() -> String? { nil }
 
@@ -571,7 +590,7 @@ public struct SQLiteDialect: SQLDialect {
     /// (https://www.sqlite.org/floatingpoint.html).
     public func infinityLiteral(isNegative: Bool) -> String { isNegative ? "-9e999" : "9e999" }
 
-    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+    public func likePattern(_ value: String, match: LikeMatch) -> LikePattern? {
         likePatternWithEscapeClause(value, match: match)
     }
 

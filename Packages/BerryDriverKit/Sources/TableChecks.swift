@@ -1,3 +1,5 @@
+import Foundation
+
 /// A check of a table, cut into what a designer shows and what it has to
 /// give back when it replaces the check.
 public struct TableCheck: Sendable, Hashable {
@@ -21,6 +23,20 @@ public struct TableCheck: Sendable, Hashable {
         self.ownColumn = ownColumn
         self.extras = extras
     }
+
+    /// False for a check that the server keeps and does not apply to new
+    /// values: NOT ENFORCED of PostgreSQL 18
+    /// (https://www.postgresql.org/docs/18/sql-createtable.html) and of MySQL
+    /// (https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html),
+    /// NOCHECK CONSTRAINT of SQL Server
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
+    /// One that was added with NOT VALID or WITH NOCHECK only never looked at
+    /// the rows before it.
+    public var isEnforced: Bool {
+        !extras.contains { extra in
+            ["NOT ENFORCED", "NOCHECK CONSTRAINT"].contains { extra.range(of: $0, options: .caseInsensitive) != nil }
+        }
+    }
 }
 
 /// For an engine that adds and drops the keys and checks of a table that is
@@ -37,8 +53,10 @@ public protocol TableCheckReading: TableRulesReading {
 extension TableCheck {
     /// Cuts `CHECK (condition) NO INHERIT NOT VALID` into the condition and
     /// what follows it. Nil for a text that does not begin like that.
-    package init?(name: String?, clause: String, ownColumn: String? = nil, readsBackslashes: Bool = false) {
-        let tokens = CatalogToken.all(in: clause, readsBackslashes: readsBackslashes)
+    package init?(
+        name: String?, clause: String, ownColumn: String? = nil, readsBackslashes: Bool = false, readsArrays: Bool = false
+    ) {
+        let tokens = CatalogToken.all(in: clause, readsBackslashes: readsBackslashes, readsArrays: readsArrays)
         guard tokens.first?.isWord("CHECK") == true, tokens.dropFirst().first?.text == "(" else { return nil }
         var depth = 0
         let end = tokens.firstIndex { token in

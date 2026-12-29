@@ -10,6 +10,10 @@ import Foundation
 /// only for a request that plans a statement without running it or for a
 /// SELECT the app wrote itself.
 ///
+/// The pool of the purpose `reading` has the connections on which
+/// `ReadingConnection` reads rows. Those are read-only where the engine has
+/// such a mode.
+///
 /// Like `MetadataConnections`, it reuses the session's configuration and its
 /// SSH tunnel's local port, never prompts for a credential or opens a second
 /// tunnel, and never opens a connection for a session that was closed.
@@ -40,8 +44,13 @@ public actor PlanConnections {
         var lease: UUID?
         /// The lease's work has the connection, and a statement can run.
         var isServing = false
+        /// When a lease last ended without an error, so that the server had
+        /// answered. Nil after one that failed and for a lost connection.
+        var answered: ContinuousClock.Instant?
         /// Ends the work of the lease's holder.
         var cancelHolder: (@Sendable () -> Void)?
+        /// Returns when that work has.
+        var untilHolderEnds: (@Sendable () async -> Void)?
         /// Handed out no more; closes when its lease ends.
         var isRetired = false
     }
@@ -57,19 +66,45 @@ public actor PlanConnections {
     private var isShutDown = false
     private let driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     private let ownSessions: OwnServerSessions
+    private let purpose: SideConnectionPurpose
+    private let now: @Sendable () -> ContinuousClock.Instant
+    /// A server that was reached before and says nothing for this long counts
+    /// as gone.
+    private static let pingLimit: Duration = .seconds(10)
+    /// How long the end of a reading is waited for, which is as long as the
+    /// drivers wait for a cancel before they close.
+    private let closeLimit: Duration
+    /// For so long after an answer `prepare(for:)` does not ask for another
+    /// one. A reading in parts sends its statements closer together than that,
+    /// and the check would add a round trip to each of them.
+    private static let answerLasts: Duration = .seconds(30)
+
+    /// For the readings of the whole app, since a session can be shown in more
+    /// than one window. `ConnectionManager` closes the connection of a session
+    /// with the session.
+    ///
+    /// A window that closes need not close its session, so the last one of a
+    /// session calls `BoundedReader.endAll(of:)`. SQL Server and libSQL have no
+    /// limit of their own that would end the statement.
+    static let reading = PlanConnections(purpose: .reading, driverType: DriverRegistry.driverType)
 
     public init() {
         self.init(driverType: DriverRegistry.driverType)
     }
 
     /// Takes the driver lookup so a test can supply a scripted driver without
-    /// replacing a driver in the process-wide registry, and the registry of
-    /// the app's own sessions so a test can read what was registered.
+    /// replacing a driver in the process-wide registry, the registry of the
+    /// app's own sessions so a test can read what was registered, the time so a
+    /// test can move it, and the limit so that a busy machine passes none.
     init(
-        ownSessions: OwnServerSessions = .shared,
+        purpose: SideConnectionPurpose = .plan, ownSessions: OwnServerSessions = .shared, closeLimit: Duration = .seconds(5),
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?
     ) {
+        self.purpose = purpose
         self.ownSessions = ownSessions
+        self.closeLimit = closeLimit
+        self.now = now
         self.driverType = driverType
     }
 
@@ -96,29 +131,40 @@ public actor PlanConnections {
     ///
     /// The connection is closed afterwards when `body` threw
     /// `PlanCleanupFailed`, since its session may still answer with plans, or
-    /// when the caller was cancelled before the connection was open or on SQL
-    /// Server. FreeTDS cannot end a statement that runs, so a cancelled
-    /// caller's plan may go on for a while, and the next lease gets a new
-    /// connection at once instead of waiting for it. The other drivers end
-    /// the statement and keep the connection: a MySQL one that closes under a
-    /// statement can stop the process (`MySQLDriverConnection.close()`).
+    /// `SideConnectionSpent`, or when the caller was cancelled before the
+    /// connection was open or while SQL Server made a plan. The driver does
+    /// not end the making of a plan there, so it may go on for a while, and
+    /// the next lease gets a new connection at once instead of waiting for it.
+    /// The other drivers end the statement and keep the connection: a MySQL
+    /// one that closes under a statement can stop the process
+    /// (`MySQLDriverConnection.close()`). A `body` that reads rows returns
+    /// only once its statement has ended, or throws `SideConnectionSpent`.
+    ///
+    /// A caller that is cancelled while a connection for reading rows opens
+    /// does not wait for it.
     ///
     /// Throws `CancellationError` for a session that was closed, before or
-    /// while the caller waited, and `PlanConnectionUnavailable` when the
-    /// connection could not be opened.
+    /// while the caller waited, `PlanConnectionUnavailable` when the
+    /// connection could not be opened, and `SideConnectionInUse` when another
+    /// lease was out for as long as `bound`. Without one the caller waits
+    /// until that lease ends. `onWait` is told true when the caller has to
+    /// wait, and false once it has the lease.
     public func withLease<Value: Sendable>(
-        for session: Session, _ body: @escaping @Sendable (any DriverConnection) async throws -> Value
+        for session: Session, waitingAtMost bound: Duration? = nil,
+        _ body: @escaping @Sendable (any DriverConnection) async throws -> Value,
+        onWait: @Sendable (Bool) -> Void = { _ in }
     ) async throws -> Value {
-        let slotID = try await take(session)
+        let slotID = try await take(session, waitingAtMost: bound, onWait: onWait)
         let lease = UUID()
         slots[slotID]?.lease = lease
         let work = Task {
-            let connection = try await self.connection(of: slotID, for: session)
+            let connection = try await promptAnswer(of: { try await self.connection(of: slotID, for: session) })
             try Task.checkCancellation()
             self.slots[slotID]?.isServing = true
             return try await body(connection)
         }
         slots[slotID]?.cancelHolder = { work.cancel() }
+        slots[slotID]?.untilHolderEnds = { _ = await work.result }
         if slots[slotID]?.isRetired != false { work.cancel() }
         let outcome = await withTaskCancellationHandler {
             await work.result
@@ -127,29 +173,61 @@ public actor PlanConnections {
             Task { await self.giveUp(lease, on: slotID) }
         }
         var mustClose = false
-        if case .failure(let error) = outcome {
-            mustClose = error is PlanCleanupFailed || (error.isCancellation && closesOnCancel(slotID))
+        switch outcome {
+        case .success:
+            slots[slotID]?.answered = now()
+        case .failure(let error):
+            slots[slotID]?.answered = nil
+            mustClose = error is PlanCleanupFailed || error is SideConnectionSpent
+                || (error.isCancellation && closesOnCancel(slotID))
         }
         await release(slotID, mustClose: mustClose)
         return try outcome.get()
     }
 
+    /// Opens the session's connection, or replaces one that no longer
+    /// answers, so that a later lease does not wait for a login. Returns at
+    /// once while the work of another lease has the connection, since it is
+    /// open then, and when the server answered within `answerLasts`. The later
+    /// lease checks the connection in any case.
+    func prepare(for session: Session, onWait: @Sendable (Bool) -> Void = { _ in }) async throws {
+        if let slotID = current[session.id], let slot = slots[slotID],
+           slot.isServing || slot.answered.map({ now() - $0 < Self.answerLasts }) == true { return }
+        try await withLease(for: session, { _ in }, onWait: onWait)
+    }
+
     /// Ends the work on the session's connection and closes it, once that
     /// work has returned. The session is never connected again.
+    ///
+    /// A statement of a reading is waited for, up to `closeLimit`: the SSH
+    /// tunnel closes next, and a stop that has not reached the server by then
+    /// never does. A login is not waited for.
     public func close(sessionID: UUID) async {
         remember(closed: sessionID)
+        await closeConnections(of: sessionID)
+    }
+
+    /// As `close(sessionID:)`, but the next lease opens another connection.
+    func closeConnections(of sessionID: UUID) async {
+        await close(slots.filter { $0.value.sessionID == sessionID }.map(\.key))
+    }
+
+    /// Closes the session's connection and forgets it, so that the next lease
+    /// opens another one. One that is in use closes when its lease ends.
+    func discard(sessionID: UUID) async {
         guard let slotID = current[sessionID] else { return }
-        await close(slotID)
+        await retire(slotID)
     }
 
     /// Closes every connection, as `close(sessionID:)` does, and opens none
     /// afterwards, for any session.
     public func closeAll() async {
         isShutDown = true
-        for slotID in Array(current.values) { await close(slotID) }
+        await close(Array(slots.keys))
     }
 
     var cachedSessionCount: Int { current.count }
+    func isCached(sessionID: UUID) -> Bool { current[sessionID] != nil }
     /// How many callers wait for a lease, so a test can tell that one does.
     var leasesWaiting: Int { slots.values.reduce(0) { $0 + $1.waiters.count } }
 
@@ -157,21 +235,37 @@ public actor PlanConnections {
 
     private func isOpen(_ session: Session) -> Bool { !isShutDown && !closed.contains(session.id) }
 
-    private func take(_ session: Session) async throws -> UUID {
+    private func take(
+        _ session: Session, waitingAtMost bound: Duration?, onWait: @Sendable (Bool) -> Void
+    ) async throws -> UUID {
+        var hasWaited = false
         while true {
             try Task.checkCancellation()
             guard isOpen(session) else { throw CancellationError() }
             let slotID = current[session.id] ?? startOpening(session)
             guard slots[slotID]?.isHeld == true else {
                 slots[slotID]?.isHeld = true
+                if hasWaited { onWait(false) }
                 return slotID
             }
-            if try await waitForLease(on: slotID) { return slotID }
+            if !hasWaited { onWait(true) }
+            hasWaited = true
+            if try await waitForLease(on: slotID, atMost: bound) {
+                onWait(false)
+                return slotID
+            }
         }
     }
 
-    private func waitForLease(on slotID: UUID) async throws -> Bool {
+    private func waitForLease(on slotID: UUID, atMost bound: Duration?) async throws -> Bool {
         let id = UUID()
+        let timer: Task<Void, any Error>? = bound.map { bound in
+            Task {
+                try await sleep(for: bound)
+                self.stopWaiting(id, on: slotID, with: SideConnectionInUse())
+            }
+        }
+        defer { timer?.cancel() }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, any Error>) in
                 // The cancel handler may have run before this registered.
@@ -182,15 +276,15 @@ public actor PlanConnections {
                 slots[slotID]?.waiters.append(Waiter(id: id, continuation: continuation))
             }
         } onCancel: {
-            Task { await self.stopWaiting(id, on: slotID) }
+            Task { await self.stopWaiting(id, on: slotID, with: CancellationError()) }
         }
     }
 
-    private func stopWaiting(_ id: UUID, on slotID: UUID) {
+    private func stopWaiting(_ id: UUID, on slotID: UUID, with error: any Error) {
         guard let index = slots[slotID]?.waiters.firstIndex(where: { $0.id == id }),
               let waiter = slots[slotID]?.waiters.remove(at: index)
         else { return }
-        waiter.continuation.resume(throwing: CancellationError())
+        waiter.continuation.resume(throwing: error)
     }
 
     /// The connection of a held slot, replaced when it no longer answers: a
@@ -208,8 +302,11 @@ public actor PlanConnections {
             slots[slotID]?.isFresh = false
             return connection
         }
-        if await connection.ping() { return connection }
-        await connection.close()
+        if await boundedAnswer(within: Self.pingLimit, of: { await connection.ping() }) == true { return connection }
+        slots[slotID]?.answered = nil
+        // It can wait for what the server does not answer.
+        let closing = Task { await connection.close() }
+        if purpose != .reading { await closing.value }
         guard slots[slotID]?.isRetired == false else { throw CancellationError() }
         let opening = open(session)
         slots[slotID]?.opening = opening
@@ -223,7 +320,7 @@ public actor PlanConnections {
 
     private func closesOnCancel(_ slotID: UUID) -> Bool {
         guard let slot = slots[slotID] else { return false }
-        return slot.driver == .sqlserver || !slot.isServing
+        return !slot.isServing || (slot.driver == .sqlserver && purpose != .reading)
     }
 
     /// The caller with `lease` was cancelled.
@@ -238,16 +335,25 @@ public actor PlanConnections {
             await retire(slotID)
         } else if let slot = slots[slotID], !slot.isRetired, slot.waiters.isEmpty,
                   let connection = try? await slot.opening.value {
-            await Self.leaveDatabase(connection, driver: slot.driver)
+            // The next lease finds out whether the server still answers.
+            let left: Void? = await boundedAnswer(within: Self.pingLimit) {
+                await Self.leaveDatabase(connection, driver: slot.driver)
+            }
+            if left == nil { slots[slotID]?.answered = nil }
         }
         guard var slot = slots[slotID] else { return }
         slot.isHeld = false
         slot.lease = nil
         slot.isServing = false
         slot.cancelHolder = nil
+        slot.untilHolderEnds = nil
         if slot.isRetired {
             slots[slotID] = nil
-            await Self.closeWhenOpened(slot.opening)
+            let opening = slot.opening
+            let closing = Task { await Self.closeWhenOpened(opening) }
+            // It can wait for a server that is out of reach, or for a
+            // statement that no reader waits for any more.
+            if purpose != .reading { await closing.value }
             return
         }
         let next = slot.waiters.isEmpty ? nil : slot.waiters.removeFirst()
@@ -276,12 +382,34 @@ public actor PlanConnections {
         slots[slotID] = slot.isHeld ? slot : nil
         if current[slot.sessionID] == slotID { current[slot.sessionID] = nil }
         for waiter in waiters { waiter.continuation.resume(returning: false) }
-        if !slot.isHeld { await Self.closeWhenOpened(slot.opening) }
+        if !slot.isHeld { await finish(slot) }
+    }
+
+    /// Also those that are handed out no more: a statement on one can still be
+    /// ending. All at once, so that a server that does not answer holds back no
+    /// other connection.
+    private func close(_ slotIDs: [UUID]) async {
+        await withTaskGroup(of: Void.self) { group in
+            for slotID in slotIDs { group.addTask { await self.close(slotID) } }
+        }
     }
 
     private func close(_ slotID: UUID) async {
-        slots[slotID]?.cancelHolder?()
+        let slot = slots[slotID]
+        slot?.cancelHolder?()
         await retire(slotID)
+        if let slot, slot.isHeld, slot.isServing, purpose == .reading { await finish(slot) }
+    }
+
+    /// Closes the connection of a slot that is handed out no more, for a
+    /// reading once its statement has ended.
+    private func finish(_ slot: Slot) async {
+        let opening = slot.opening, untilHolderEnds = slot.untilHolderEnds
+        guard purpose == .reading else { return await Self.closeWhenOpened(opening) }
+        _ = await boundedAnswer(within: closeLimit) {
+            await untilHolderEnds?()
+            await Self.closeWhenOpened(opening)
+        }
     }
 
     private func dropUnused(_ slotID: UUID) async {
@@ -298,13 +426,17 @@ public actor PlanConnections {
     /// five seconds for a lock another session holds, such as that of a DDL
     /// statement not yet committed. The connection is not used without it.
     ///
+    /// A connection that reads rows also asks SQL Server to end its statement
+    /// and not that of another session when both wait for each other
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-deadlock-priority-transact-sql).
+    ///
     /// - SQL Server: milliseconds, for the rest of the connection
     ///   (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-lock-timeout-transact-sql).
     /// - MySQL and MariaDB: seconds, for metadata locks
     ///   (https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_lock_wait_timeout).
-    static func setup(for driver: DriverID) -> [String] {
+    static func setup(for driver: DriverID, purpose: SideConnectionPurpose = .plan) -> [String] {
         switch driver {
-        case .sqlserver: ["SET LOCK_TIMEOUT 5000"]
+        case .sqlserver: ["SET LOCK_TIMEOUT 5000"] + (purpose == .reading ? ["SET DEADLOCK_PRIORITY LOW"] : [])
         case .mysql: ["SET SESSION lock_wait_timeout = 5"]
         default: []
         }
@@ -329,9 +461,10 @@ public actor PlanConnections {
     private func open(_ session: Session) -> Task<any DriverConnection, any Error> {
         let driverType = driverType
         let ownSessions = ownSessions
+        let purpose = purpose
         return Task {
-            let purpose = SideConnectionPurpose.plan
-            let effective = session.effectiveConfig
+            var effective = session.effectiveConfig
+            effective.isReadOnly = effective.isReadOnly || purpose == .reading
             guard let driver = driverType(effective.driver) else {
                 throw DriverError.unsupported("Driver \(effective.driver.rawValue) is not registered")
             }
@@ -340,7 +473,10 @@ public actor PlanConnections {
                 sessionID: session.id, profileID: session.profileID, driver: driver, ownSessions: ownSessions
             )
             do {
-                for statement in Self.setup(for: effective.driver) {
+                if purpose == .reading, let readOnly = connection as? any ReadOnlyExecuting {
+                    try await readOnly.prepareReadOnly()
+                }
+                for statement in Self.setup(for: effective.driver, purpose: purpose) {
                     for try await _ in connection.execute(statement) {}
                 }
                 await Self.leaveDatabase(connection, driver: effective.driver)
@@ -357,4 +493,19 @@ public actor PlanConnections {
     private static func closeWhenOpened(_ task: Task<any DriverConnection, any Error>) async {
         if case .success(let connection) = await task.result { await connection.close() }
     }
+}
+
+/// Thrown by the work of a lease whose connection serves no one after it: a
+/// statement did not end when it was stopped, or its session may still answer
+/// with plans. `PlanConnections` closes the connection.
+struct SideConnectionSpent: Error {
+    /// What the caller is told.
+    let reason: any Error
+}
+
+/// The session's connection of `PlanConnections` was in use for as long as the
+/// caller waits. Nothing was sent. For a reading of rows
+/// (`TableReading.cost(on:)`) it means that another one is going on.
+public struct SideConnectionInUse: Error, Equatable {
+    public init() {}
 }

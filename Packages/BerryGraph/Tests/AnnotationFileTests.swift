@@ -207,7 +207,61 @@ struct AnnotationFileTests {
         #expect(try read(file(["state": #""dismissed""#])).annotations.map(\.state) == [.suggested])
     }
 
+    @Test func aDecisionAboutARelationshipGoesRound() throws {
+        let column = Annotated.place("orders", "customer_id")
+        let odd = RelationshipTarget(table: TableRef(name: "my password"), columns: ["user id"])
+        let entries = [
+            Annotated.entry("crm.customers (id)", at: column, field: .refersTo, seen: AnnotationFacts(type: "integer")),
+            Annotated.entry("crm.people (id)\n\(odd)", at: column, field: .refersNotTo, state: .dismissed),
+        ]
+        let contents = try read(text(entries))
+        #expect(contents.leftOut.count == 0 && contents.annotations.count == 2)
+        for entry in entries { #expect(contents.annotations.contains(entry), "\(entry.value)") }
+        // Each field has one state, and one target has one line.
+        func state(_ field: String, _ state: String) throws -> [SchemaAnnotation.State] {
+            try read(file(["field": "\"\(field)\"", "state": "\"\(state)\""])).annotations.map(\.state)
+        }
+        #expect(try state("refers_to", "dismissed") == [.suggested] && state("refers_not_to", "confirmed") == [.suggested])
+        #expect(try read(file(["field": #""refers_to""#, "value": #""a (b)\nc (d)""#])).leftOut.count == 1)
+    }
+
     // MARK: Later versions
+
+    /// What a person dismissed stays dismissed in a version that does not know
+    /// the field, so that its file changes nothing in the one that does.
+    @Test func anOlderAppKeepsTheEntry() throws {
+        let field = SchemaAnnotation.Field(rawValue: "colour"), place = Annotated.place("orders", "status")
+        let entry = Annotated.entry("Not green", at: place, field: field, state: .dismissed)
+        let first = try text([entry]), shop = try Annotated()
+        #expect(try read(first).annotations == [entry])
+        #expect(try shop.annotations.apply(shop.annotations.merge(read(first))) == 1)
+        #expect(try shop.annotations.all() == [entry])
+        #expect(try text(shop.annotations.all()) == first)
+        // Only a person dismisses, there too.
+        for source in ["rule", "assistant", "team"] {
+            let entries = try read(file(["field": #""colour""#, "state": #""dismissed""#, "source": "\"\(source)\""])).annotations
+            #expect(entries.map(\.state) == [.suggested], "\(source)")
+        }
+    }
+
+    /// The targets are asked about again instead of being gone.
+    @Test func aListThatIsASuggestionIsKept() throws {
+        let column = Annotated.place("orders", "customer_id"), target = RelationshipTarget(table: TableRef(name: "people"), columns: ["id"])
+        let confirmed = Annotated.entry("customers (id)", at: column, field: .refersTo)
+        let rejected = Annotated.entry(target.description, at: column, field: .refersNotTo, state: .suggested)
+        let shop = try Annotated()
+        #expect(try shop.annotations.apply(shop.annotations.merge(read(text([confirmed, rejected])))) == 2)
+        let entries = try shop.annotations.all()
+        #expect(entries.contains(confirmed) && entries.contains(rejected))
+        let decisions = RelationshipDecisions(entries, engine: .postgres, collation: nil)
+        #expect(!decisions.isRejected(target, for: ["customer_id"], in: TableRef(database: "public", name: "orders")))
+        let now = Compared.snapshot(.postgres, [Compared.table("orders", [Compared.column("customer_id")])])
+        #expect(Set(decisions.unsettled(in: now).map { $0.problem }) == [.inDoubt, .noTarget])
+
+        // Its file changes no decision that is here.
+        let mine = Annotated.entry(target.description, at: column, field: .refersNotTo, state: .dismissed)
+        #expect(try Annotated(.postgres, [mine]).annotations.merge(read(text([rejected]))).unchanged == 1)
+    }
 
     /// A version that does not know the state of an answer reads, stores and
     /// writes its words as they came.
@@ -223,6 +277,33 @@ struct AnnotationFileTests {
         // Another text for it changes nothing.
         let other = Annotated.entry("Other", at: kept.place, field: kept.field, date: Annotated.later)
         #expect(try shop.annotations.merge(Annotated.file([other])).unchanged == 1)
+    }
+
+    /// A person confirms it like any other, and it goes from one store through
+    /// a file to another.
+    @Test func anEntryOfALaterKindIsKept() throws {
+        let amber = Annotated.place("amber", in: nil, kind: "colour"), field = SchemaAnnotation.Field(rawValue: "colour")
+        let places = [amber, Annotated.place("amber", "pale", in: nil, kind: "colour")]
+        let shop = try Annotated(.postgres, catalog: "shop")
+        let edits = places.flatMap { [Annotated.edit("Warm", at: $0, field: field), Annotated.edit("Amber", at: $0)] }
+        #expect(try shop.annotations.confirm(edits, by: "Binh", seen: [:], at: Annotated.later).isEmpty)
+        let saved = try shop.annotations.all()
+        #expect(saved.count == 4)
+        for place in places {
+            #expect(saved.contains(Annotated.entry("Warm", at: place, field: field, author: "Binh", date: Annotated.later)))
+        }
+
+        let first = try text(saved)
+        let file = try read(first)
+        #expect(file.leftOut.count == 0 && file.annotations == saved)
+        // The schema that it is looked up in has nothing of its kind.
+        let now = Compared.snapshot(.postgres, [Compared.table("amber", [Compared.column("id")])])
+        let other = try Annotated(.postgres, catalog: "shop")
+        #expect(try other.annotations.apply(other.annotations.merge(file, in: now)) == 4)
+        #expect(try other.annotations.all() == saved)
+        #expect(try text(other.annotations.all()) == first)
+        let again = try other.annotations.merge(file, in: now)
+        #expect(again.unchanged == 4 && again.saves == 0 && again.conflicts.isEmpty)
     }
 
     @Test func unknownKeysSurviveImportAndExport() throws {

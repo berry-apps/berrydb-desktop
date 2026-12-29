@@ -158,6 +158,7 @@ struct MySQLColumnRulesTests {
             ) ENGINE=InnoDB
             """
         let table = try #require(CreateTableText(sql, quotesNames: true))
+        #expect(MySQLIntrospector.checks(in: table).map(\.isEnforced) == [true, true, false, true])
         #expect(MySQLIntrospector.checks(in: table) == [
             TableCheck(name: nil, condition: "`b` > 0", ownColumn: "b"),
             TableCheck(name: "t_chk_1", condition: "(`a` > 0)"),

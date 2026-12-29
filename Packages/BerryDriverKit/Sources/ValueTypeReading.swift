@@ -114,3 +114,12 @@ public protocol ValueTypeReading: Introspector {
     /// its declared type.
     func valueTypes(in table: TableRef) async throws -> [String: ColumnValueType]
 }
+
+/// An introspector that reads the checks of one table and nothing else of it,
+/// which `TableRulesReading` does with several statements.
+public protocol CheckConditionReading: Introspector {
+    /// Each check with its condition as the server writes it, and in `extras`
+    /// what says whether it is enforced. The condition is nil where the
+    /// account may not see it.
+    func checkConditions(of table: TableRef) async throws -> [TableCheck]
+}

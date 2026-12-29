@@ -1,6 +1,7 @@
 import AppKit
 import BerryCore
 import BerryDriverKit
+import BerryGraph
 import Foundation
 import Observation
 
@@ -138,9 +139,11 @@ public final class ObjectTabState {
     private(set) var passedRows: PassedRows?
     /// Tells the last count from an earlier one that is still being stopped.
     @ObservationIgnored private var countNumber = 0
-    /// The last count that nobody asked for found only the connection of the
-    /// person's statements.
-    private var hasNoOtherConnection = false
+    /// Counts of the rows that somebody asked for, the last whole one first
+    /// and then a later one that ended early.
+    private(set) var counted: [Measurements.Kept] = []
+    /// The count that is on the page, from the choice of the way to its end.
+    private(set) var rowCount: ReadingModel?
     /// What was just done, or why it could not be.
     var message: String? { said.text }
     private let said = PassingMessage()
@@ -162,6 +165,9 @@ public final class ObjectTabState {
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let typedIn: @MainActor () -> ObjectIdentifier?
     private let isTransactionOpen: @MainActor () -> Bool
+    private let isProduction: @MainActor () -> Bool
+    /// Nil where the rows cannot be counted.
+    @ObservationIgnored private let newRowCount: (@MainActor (ObjectTabState) -> ReadingModel?)?
     @ObservationIgnored private var readings: [Section: Task<Void, Never>] = [:]
     /// The size and the number of rows. Apart from the readings, so that a
     /// long count can be stopped alone, and a change of the structure leaves
@@ -171,7 +177,9 @@ public final class ObjectTabState {
 
     init(
         _ object: SchemaObject, at section: Section, driver: DriverID, database: String, reader: ObjectReader,
-        names: AnnotationEditor? = nil, isTransactionOpen: @escaping @MainActor () -> Bool = { false }, pasteboard: NSPasteboard = .general,
+        names: AnnotationEditor? = nil, isTransactionOpen: @escaping @MainActor () -> Bool = { false },
+        isProduction: @escaping @MainActor () -> Bool = { false }, newRowCount: (@MainActor (ObjectTabState) -> ReadingModel?)? = nil,
+        pasteboard: NSPasteboard = .general,
         now: @escaping @MainActor () -> Date = { Date() },
         typedIn: @escaping @MainActor () -> ObjectIdentifier? = { ObjectTabState.textWithKeyboardNow() }
     ) {
@@ -181,11 +189,13 @@ public final class ObjectTabState {
         self.reader = reader
         self.names = names
         self.isTransactionOpen = isTransactionOpen
+        self.isProduction = isProduction
+        self.newRowCount = newRowCount
         self.pasteboard = pasteboard
         self.now = now
         self.typedIn = typedIn
         self.section = object.kind.isRelational ? section : .definition
-        if !ObjectText.countsByItself(driver) { uncounted = .readsWholeTable }
+        if !readsNumbersItself { uncounted = .readsWholeTable }
         names?.structure = { [weak self] in
             guard let self, let detail = self.detail.value else { return nil }
             return (detail: detail, rules: self.currentRules)
@@ -260,17 +270,15 @@ public final class ObjectTabState {
     /// have to run it.
     var readsStats: Bool { !(object.kind == .view && ObjectText.countsRows(driver)) }
 
-    /// The rows are being counted, which can be stopped.
-    var isCounting: Bool { stats.isReading && ObjectText.countsRows(driver) }
-
-    /// The rows are counted on the connection of the person's statements,
-    /// which then wait for the count.
-    var countHoldsUpStatements: Bool { hasNoOtherConnection || countsInTransaction }
-
-    /// The count then belongs to what is shown, or is about to be.
-    private var countsInTransaction: Bool {
-        isTransactionOpen() && (waits[.overview] != nil || hasNoOtherConnection || includingOpenChanges.contains(.overview))
+    /// Whether the numbers come without a click. No row is read for them but
+    /// in a SQLite file that is not production, where the count ends after a
+    /// second.
+    private var readsNumbersItself: Bool {
+        !ObjectText.countsRows(driver) || ObjectText.countsOnOpening(driver, isProduction: isProduction())
     }
+
+    /// Whether the rows can be counted on request.
+    var canCountRows: Bool { newRowCount != nil && hasOverview }
 
     /// Why the shown section is not read while a transaction is open.
     var waiting: Waiting? { waits[section] }
@@ -370,8 +378,8 @@ public final class ObjectTabState {
         let isOutdated = outdated.remove(section) != nil
         guard isOutdated || !(hasContent || isReading) else { return }
         // The rows are not counted again for a change of the structure, nor
-        // is a count begun again that took too long or was stopped.
-        let isCountSettled = stats.value != nil || uncounted == .tookTooLong || uncounted == .stopped
+        // is a count begun again that took too long.
+        let isCountSettled = stats.value != nil || uncounted == .tookTooLong
         start(.apart, withStats: !isOutdated || !isCountSettled || !ObjectText.countsRows(driver))
     }
 
@@ -385,7 +393,7 @@ public final class ObjectTabState {
     }
 
     private func start(_ access: ObjectReader.Access, withStats: Bool) {
-        let section = section, withStats = withStats && readsStats && ObjectText.countsByItself(driver)
+        let section = section, withStats = withStats && readsStats && readsNumbersItself
         outdated.remove(section)
         // Noted before the answer: the transaction can end while the server
         // still reads what was there before.
@@ -396,6 +404,8 @@ public final class ObjectTabState {
         }
         stopReading(section, withStats: withStats)
         said.clear()
+        // It can have been marked as production since the page was opened.
+        if !readsNumbersItself, stats.value == nil, uncounted == nil { uncounted = .readsWholeTable }
         switch section {
         case .overview:
             detail.begin()
@@ -435,21 +445,36 @@ public final class ObjectTabState {
         revision += 1
     }
 
-    /// Counts the rows, for as long as it takes.
+    /// Puts on the page what a count of the rows takes. It begins with another
+    /// click there.
     func countRows() {
-        readNumbers(countsInTransaction ? .inTransaction : .apart, isAsked: true)
+        guard rowCount == nil, let model = newRowCount?(self) else { return }
+        model.onEnd = { [weak self] result, columns, isKept in self?.note(result, columns, isKept: isKept) }
+        rowCount = model
     }
 
-    func stopCounting() {
-        guard isCounting else { return }
-        numbers?.cancel()
-        stats.stop()
-        uncounted = .stopped
+    /// Takes the count off the page, and ends it when it still runs.
+    func closeRowCount() {
+        rowCount?.close()
+        rowCount = nil
+    }
+
+    private func note(_ result: ReadingResult, _ columns: [ColumnInfo]?, isKept: Bool) {
+        guard let number = result.number(.rows) else { return }
+        let kept = Measurements.Kept(number: number, tableMark: columns.map(Measurements.mark(of:)), isStored: isKept)
+        counted = CountedRows.latest(counted + [kept], now: now())
+        // The columns were read with the count, so those on the page are the
+        // older ones.
+        if let shown = detail.value, kept.hasChanged(since: shown.columns) {
+            outdated.insert(.overview)
+            revision += 1
+        }
     }
 
     /// Ends the reading of a tab that is closed.
     func close() {
         for section in Section.allCases { stopReading(section, withStats: true) }
+        closeRowCount()
     }
 
     func waitUntilRead() async {
@@ -484,15 +509,18 @@ public final class ObjectTabState {
         // It comes on the page with the columns, so that it does not push
         // them down later.
         async let recorded = reader.history(object)
+        async let kept = reader.counted(object)
         let columns = await Self.outcome { try await reader.detail(ref, access) }
         guard !Task.isCancelled else { return }
         switch columns {
         case .success(let found):
             // SQLite answers for a table that does not exist with no columns.
             if found.columns.isEmpty, await noteIfGone(.overview, access) { return }
-            let told = await recorded
+            let (told, known) = await (recorded, kept)
             guard !Task.isCancelled else { return }
             if history != told { history = told }
+            // Those of this tab may not be stored.
+            if let known { counted = CountedRows.latest(known + counted, now: now()) }
             noteRead(.overview, access)
             detail.finish(found, at: now())
         case .failure(let failure):
@@ -525,7 +553,7 @@ public final class ObjectTabState {
         }
         let countsRows = ObjectText.countsRows(driver)
         if withStats, !countsRows {
-            readNumbers(access, isAsked: false)
+            readNumbers(access)
             await numbers?.value
             // Not while the comments are not wanted any more: without a
             // connection, or when the person ended the wait for it.
@@ -546,10 +574,10 @@ public final class ObjectTabState {
             case .refused: return wait(.noConnection, in: .overview)
             }
         }
-        if withStats, countsRows { readNumbers(access, isAsked: false) }
+        if withStats, countsRows { readNumbers(access) }
     }
 
-    private func readNumbers(_ access: ObjectReader.Access, isAsked: Bool) {
+    private func readNumbers(_ access: ObjectReader.Access) {
         numbers?.cancel()
         uncounted = nil
         passedRows = nil
@@ -564,25 +592,23 @@ public final class ObjectTabState {
             guard let self else { return }
             let reader = self.reader, ref = self.object.ref
             let found = await Self.outcome {
-                try await RowCounting.$report.withValue(report) { try await reader.stats(ref, access, isAsked) }
+                try await RowCounting.$report.withValue(report) { try await reader.stats(ref, access) }
             }
             guard !Task.isCancelled else { return }
             switch found {
             case .success(let numbers):
                 self.stats.finish(numbers, at: self.now())
-                if !isAsked { self.hasNoOtherConnection = false }
             case .failure(let failure):
                 self.stats.fail(failure)
                 self.noteUnseen(.overview, access)
             case .stopped(let failure):
                 self.stats.fail(failure)
-                if !isAsked, self.rules.isReading { self.rules.fail(failure) }
+                if self.rules.isReading { self.rules.fail(failure) }
             case .refused(.transactionIsOpen):
                 self.wait(.noConnection, in: .overview)
             case .refused(let refusal):
                 self.stats.stop()
                 self.uncounted = refusal == .countTookTooLong ? .tookTooLong : .onlyWhenAsked
-                if access == .apart { self.hasNoOtherConnection = refusal == .countsOnlyWhenAsked }
             }
         }
     }

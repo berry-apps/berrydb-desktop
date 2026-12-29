@@ -30,7 +30,9 @@ struct CellInputView: View {
 
     @ViewBuilder
     private var list: some View {
-        if model.isSearchable {
+        if model.hasTextAndList {
+            textField
+        } else if model.isSearchable {
             TextField(model.references == nil ? L("Search") : L("Key or name"), text: $model.search)
                 .textFieldStyle(.roundedBorder)
                 .focused($isTyping)
@@ -83,13 +85,17 @@ struct CellInputView: View {
         .accessibilityAddTraits(isMarked ? .isSelected : [])
     }
 
-    @ViewBuilder
-    private var field: some View {
+    private var textField: some View {
         TextField(model.column, text: $model.text, prompt: Text(verbatim: model.opened == nil ? "NULL" : ""))
             .textFieldStyle(.roundedBorder)
             .font(.system(.body, design: .monospaced))
             .focused($isTyping)
             .accessibilityHint(model.note ?? "")
+    }
+
+    @ViewBuilder
+    private var field: some View {
+        textField
         if let note = model.note {
             Text(verbatim: note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }

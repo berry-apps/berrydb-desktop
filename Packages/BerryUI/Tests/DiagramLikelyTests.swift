@@ -31,11 +31,13 @@ struct DiagramLikelyTests {
     private static func side(_ table: String, _ column: String) -> DiagramJoin.Side {
         .init(table: TableRef(database: "public", name: table), column: column)
     }
-    private static let joins = [DiagramJoin(side("order_items", "order_id"), side("orders", "id")): 14]
+    private static let joins: [Set<DiagramJoin>: [Int]] = [
+        [DiagramJoin(side("order_items", "order_id"), side("orders", "id"))]: Array(0..<14),
+    ]
 
     /// The shop without any key.
     private func open(
-        _ server: Server = Server(tables: Server.shopTables, keys: []), joins: [DiagramJoin: Int]? = joins,
+        _ server: Server = Server(tables: Server.shopTables, keys: []), joins: [Set<DiagramJoin>: [Int]]? = joins,
         exporter: DiagramExporter = DiagramExporter()
     ) async throws -> DiagramTabState {
         let loader = DiagramLoader(Self.schema, session: server.session(), reader: DiagramReader(connections: Server.connections(), limit: .seconds(600)))
@@ -104,10 +106,10 @@ struct DiagramLikelyTests {
         let model = try #require(state.drawing?.model)
         let guess = try #require(model.guesses.first { $0.constraint.source.name == "order_items" && $0.constraint.target.name == "orders" })
         #expect(DiagramText.note(for: .keys([guess.id]), in: model) == DiagramNote(title: "order_items.order_id → orders.id", sentences: [
-            "Likely relationship. No foreign key declares it.", "Name and type match the primary key of orders.", "Joined in 14 of your queries.",
+            "Likely relationship. No foreign key declares it.", "Name and type match the primary key of orders.", "Joined in 14 queries in history.",
         ]))
         #expect(DiagramText.description(of: guess, in: model)
-            == "likely relationship, order_items.order_id may refer to orders.id, Name and type match the primary key of orders, Joined in 14 of your queries")
+            == "likely relationship, order_items.order_id may refer to orders.id, Name and type match the primary key of orders, Joined in 14 queries in history")
         let orders = try #require(model.tables.first { $0.ref.name == "orders" })
         #expect(DiagramText.description(of: orders, in: model).hasSuffix("0 relationships, 3 likely relationships"))
     }
@@ -119,7 +121,7 @@ struct DiagramLikelyTests {
         let scroll = DiagramScrollView()
         scroll.show(try #require(state.drawing), restoring: nil)
         scroll.canvas.onHideLikely = { state.hideLikely($0) }
-        let item = try #require(scroll.canvas.menu(for: .keys([guess.id])).items.first { $0.title == L("Hide Likely Relationship") })
+        let item = try #require(scroll.canvas.menu(for: .keys([guess.id])).items.first { $0.title == L("Hide on This Diagram") })
         _ = item.target?.perform(item.action)
         try await Server.wait { state.reading?.likely?.hiddenCount == 1 && state.canChange }
         #expect(state.reading?.model.guesses.count == 4)
@@ -143,7 +145,7 @@ struct DiagramLikelyTests {
         let declared = try await open(.shop())
         try await switchLikely(declared)
         #expect(try text(declared)
-            == "No likely relationships were found. Names, types and the joins in your query history were checked.")
+            == "No likely relationships were found. Names, types and the joins in the query history were checked.")
     }
 
     @Test func aFileMarksThemOrLeavesThemOut() async throws {
@@ -210,15 +212,15 @@ struct DiagramLikelyTests {
             func side(_ name: String, _ column: String) throws -> DiagramJoin.Side {
                 .init(table: try #require(objects.first { $0.name == name }).ref, column: column)
             }
-            let join = DiagramJoin(try side("order_items", "order_id"), try side("orders", "id"))
+            let join: Set = [DiagramJoin(try side("order_items", "order_id"), try side("orders", "id"))]
             let session = try #require(vm.session), store = try #require(vm.store)
             let read = try #require(vm.joinReader(for: session))
-            let before = read()[join] ?? 0
+            let before = read()[join]?.count ?? 0
             let sql = "SELECT 'once' FROM orders o JOIN order_items i ON i.order_id = o.id"
             for (text, status) in [(sql, "success"), (sql, "success"), (sql + " WHERE o.id = 1", "success"), (sql + " WHERE", "failed")] {
                 try store.record(QueryHistoryEntry(profileID: session.profileID, sql: text, startedAt: Date(), durationMS: 1, status: status))
             }
-            #expect(read()[join] == before + 2)
+            #expect(read()[join]?.count == before + 2)
         }
     }
 

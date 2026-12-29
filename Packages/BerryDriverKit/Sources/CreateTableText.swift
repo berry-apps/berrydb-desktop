@@ -269,8 +269,10 @@ package struct CatalogToken: Sendable {
     /// `readsBackslashes` is for text of MySQL and MariaDB, where a backslash
     /// in a string belongs to the character behind it. A quote counts by its
     /// first scalar: with a combining mark behind it, it is another
-    /// `Character` and still a quote for the server.
-    package static func all(in sql: String, readsBackslashes: Bool = false) -> [CatalogToken] {
+    /// `Character` and still a quote for the server. `[` begins a name on SQL
+    /// Server and SQLite; on PostgreSQL it holds what is in an array, which
+    /// `readsArrays` is for.
+    package static func all(in sql: String, readsBackslashes: Bool = false, readsArrays: Bool = false) -> [CatalogToken] {
         var tokens: [CatalogToken] = []
         var index = sql.startIndex
         func end(after open: String.Index, closing close: Unicode.Scalar) -> String.Index {
@@ -301,7 +303,7 @@ package struct CatalogToken: Sendable {
             case "'": (kind, stop) = (.string, end(after: index, closing: "'"))
             case "\"": (kind, stop) = (.quotedName, end(after: index, closing: "\""))
             case "`": (kind, stop) = (.quotedName, end(after: index, closing: "`"))
-            case "[": (kind, stop) = (.quotedName, end(after: index, closing: "]"))
+            case "[" where !readsArrays: (kind, stop) = (.quotedName, end(after: index, closing: "]"))
             case "-" where rest.hasPrefix("--"):
                 (kind, stop) = (.comment, rest.firstIndex(where: \.isNewline) ?? sql.endIndex)
             case "/" where rest.hasPrefix("/*"):

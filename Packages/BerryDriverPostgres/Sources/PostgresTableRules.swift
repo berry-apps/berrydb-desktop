@@ -354,8 +354,14 @@ extension PostgresIntrospector: TableCheckReading {
 
     public func checks(of table: TableRef, in rules: TableRules) async throws -> [TableCheck]? {
         rules.constraints.filter { $0.kind == .check }.map { check in
-            let read = check.definition.flatMap { TableCheck(name: check.name, clause: $0) }
-            return read ?? TableCheck(name: check.name, condition: nil)
+            check.definition.flatMap { Self.check(named: check.name, $0) } ?? TableCheck(name: check.name, condition: nil)
         }
+    }
+
+    /// From what `pg_get_constraintdef` writes: the condition, NO INHERIT, and
+    /// NOT ENFORCED or else NOT VALID
+    /// (https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/utils/adt/ruleutils.c).
+    static func check(named name: String?, _ definition: String) -> TableCheck? {
+        TableCheck(name: name, clause: definition, readsArrays: true)
     }
 }

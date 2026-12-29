@@ -35,6 +35,27 @@ enum CatalogChecks {
             result.found.filter { isAsked($0.check) && known.insert($0.id).inserted }, result.gaps.filter { isAsked($0.check) }
         )
     }
+
+    /// The findings without the likely relationships that a person decided, so
+    /// that a decision does not make the checks run again. A confirmed target
+    /// also answers for the other guesses about its column, unless `snapshot`
+    /// does not have it: the guess can then be its new name.
+    ///
+    /// `decided` is how many were left out. Say it beside an empty list, which
+    /// would otherwise look as if nothing had been found.
+    static func withoutDecided(
+        _ found: [Finding], _ decisions: RelationshipDecisions, in snapshot: SchemaSnapshot
+    ) -> (open: [Finding], decided: Int) {
+        var schema = AnnotatedSchema(snapshot)
+        let open = found.filter { finding in
+            guard case .likelyRelationship(let table, let referenced) = finding.detail, let column = finding.place.column else { return true }
+            let child = TableRef(database: finding.table.database, name: finding.table.name)
+            let confirmed = decisions.target(of: [column], in: child).flatMap { schema.spelled($0) }
+            return confirmed == nil
+                && !decisions.isRejected(RelationshipTarget(table: table, columns: [referenced]), for: [column], in: child)
+        }
+        return (open: open, decided: found.count - open.count)
+    }
 }
 
 struct CatalogChecker {
@@ -85,7 +106,7 @@ struct CatalogChecker {
         engine = snapshot.engine
         readAt = snapshot.readAt
         self.dialect = dialect
-        names = NameRule(engine: snapshot.engine, takesCasesForOne: snapshot.takesCasesForOne)
+        names = NameRule(snapshot)
         let objects = snapshot.objects.filter { $0.key.kind == SchemaObjectKind.table.rawValue }
             .sorted { ($0.key.name, $0.key.database ?? "") < ($1.key.name, $1.key.database ?? "") }
         tables = objects.map(Table.init)
@@ -381,7 +402,10 @@ struct CatalogChecker {
 
     func likelyRelationships(into result: inout Result) throws {
         let model = GraphReader.StoredDiagram(of: snapshot).model
-        let likely = Dictionary(grouping: try LikelyRelationships.find(in: model).map(\.constraint)) { DiagramNodeID($0.source) }
+        // A finding is about one column. One of several that only refer
+        // together would be shown as a reference of its own.
+        let found = try LikelyRelationships.find(in: model, ofOneColumn: true)
+        let likely = Dictionary(grouping: found.map(\.constraint)) { DiagramNodeID($0.source) }
         // Where the foreign keys are not known, one can be declared.
         try check(.likelyRelationship, needs: ["foreign_keys"], into: &result) { table in
             let found = (likely[DiagramNodeID(table.ref)] ?? []).compactMap { key -> Finding? in
@@ -519,7 +543,7 @@ struct CatalogChecker {
     }
 }
 
-private extension SchemaSnapshot.Engine {
+extension SchemaSnapshot.Engine {
     /// One whose statements the engine takes.
     var driver: DriverID {
         switch self {

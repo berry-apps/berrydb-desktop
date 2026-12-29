@@ -39,6 +39,12 @@ final class CellInputModel {
     let defaultName: String?
     /// The rows that a cell of a foreign key can refer to.
     let references: ReferenceList?
+    /// Whether the cell has a text of its own beside the list, which can be
+    /// another value than those that are offered.
+    let hasTextAndList: Bool
+    /// Whether the blanks at the end of a value are the server's, which are
+    /// not shown and make no other value.
+    private let isBlankFilled: Bool
     /// Stages an answer and returns why it was refused.
     @ObservationIgnored private let stage: (Answer) -> String?
 
@@ -47,8 +53,12 @@ final class CellInputModel {
             guard text != oldValue else { return }
             problem = nil
             showDay()
+            if hasTextAndList { marked = line(of: text) }
+            typed = nil
         }
     }
+    /// What was typed before an arrow key put a value of the list in its place.
+    @ObservationIgnored private var typed: String?
     var search = "" {
         didSet {
             guard search != oldValue else { return }
@@ -67,21 +77,25 @@ final class CellInputModel {
 
     init(
         column: String, input: CellInput, opened: String?, isUnset: Bool = false, takesNull: Bool, defaultName: String? = nil,
-        typed: String? = nil, problem: String? = nil, references: ReferenceList? = nil, stage: @escaping (Answer) -> String?
+        typed: String? = nil, problem: String? = nil, references: ReferenceList? = nil, offered: [String] = [],
+        isBlankFilled: Bool = false, stage: @escaping (Answer) -> String?
     ) {
         self.column = column
         self.input = input
-        self.opened = opened.map(input.edited)
+        self.opened = opened.map { isBlankFilled ? ColumnText.withoutFilling($0) : input.edited($0) }
+        self.isBlankFilled = isBlankFilled
         self.takesNull = takesNull
         self.defaultName = defaultName
         self.references = references
+        hasTextAndList = references == nil && !offered.isEmpty
         self.stage = stage
         text = typed ?? self.opened ?? ""
         self.problem = problem
         allChoices = Self.choices(
-            references == nil ? input : nil, self.opened, isUnset: isUnset, takesNull: takesNull, defaultName: defaultName
+            references == nil ? input : nil, self.opened, isUnset: isUnset, takesNull: takesNull, defaultName: defaultName,
+            offered: references == nil ? offered : []
         )
-        marked = current
+        marked = hasTextAndList && typed != nil ? line(of: text) : current
         isOnCalendar = self.opened.map { $0.isEmpty || Self.day(in: $0) != nil } ?? true
         showDay()
         references?.onEnd = { [weak self] in self?.showFound() }
@@ -97,10 +111,17 @@ final class CellInputModel {
     /// after its labels were read, or the empty text MySQL stores for a value
     /// it did not know.
     private static func choices(
-        _ input: CellInput?, _ opened: String?, isUnset: Bool, takesNull: Bool, defaultName: String?
+        _ input: CellInput?, _ opened: String?, isUnset: Bool, takesNull: Bool, defaultName: String?, offered: [String]
     ) -> [Choice] {
         var values: [String]
         switch input {
+        case .text? where !offered.isEmpty: values = offered
+        case .number? where !offered.isEmpty:
+            // The cell can have more digits than the check, `1.00` for 1.
+            values = offered.map { value in
+                guard let opened, SQLNumericLiteral.isValid(opened), Decimal(string: opened) == Decimal(string: value) else { return value }
+                return opened
+            }
         case .boolean: values = ["true", "false"]
         case .choice(let list): values = list
         case nil: values = []
@@ -115,7 +136,12 @@ final class CellInputModel {
 
     var isList: Bool { references != nil || !allChoices.isEmpty }
     /// A short list is seen at once.
-    var isSearchable: Bool { references != nil || allChoices.count > 8 }
+    var isSearchable: Bool { references != nil || (allChoices.count > 8 && !hasTextAndList) }
+
+    private func line(of text: String) -> Int? {
+        let text = isBlankFilled ? ColumnText.withoutFilling(text) : text
+        return allChoices.first { $0.answer == .text(text) }?.id
+    }
 
     var choices: [Choice] {
         let fixed = search.isEmpty ? allChoices : allChoices.filter { $0.label.localizedStandardContains(search) }
@@ -134,9 +160,13 @@ final class CellInputModel {
 
     /// The line for the text as it is typed; those of the rows follow it.
     private var typedID: Int { allChoices.count }
-    /// The rows are those of an earlier text until the search has ended.
-    var isWaiting: Bool { references?.isSearching == true && !search.isEmpty }
-    /// Accepts again once the search for the text that was accepted has ended.
+    /// The rows are those of an earlier text until the search has ended, or
+    /// has found the typed key.
+    var isWaiting: Bool {
+        guard let references, !search.isEmpty else { return false }
+        return references.isSearching && !references.hasKeyRows
+    }
+    /// Accepts again once the text that was accepted has been searched.
     @ObservationIgnored var whenFound: (() -> Void)?
 
     /// Marks the row of a typed key, or else the first that was found by a
@@ -170,7 +200,16 @@ final class CellInputModel {
         let shown = choices
         guard !shown.isEmpty else { return }
         let index = shown.firstIndex { $0.id == marked } ?? (step > 0 ? -1 : shown.count)
-        marked = shown[min(max(index + step, 0), shown.count - 1)].id
+        let line = shown[min(max(index + step, 0), shown.count - 1)]
+        if hasTextAndList {
+            let own = marked == nil ? text : typed
+            // Above the first line is what was typed.
+            if index == 0, step < 0, let own { return text = own }
+            // NULL and the default are no text, and only Return takes them.
+            if case .text(let value) = line.answer { text = value } else { text = opened ?? "" }
+            typed = own
+        }
+        marked = line.id
     }
 
     // MARK: Calendar
@@ -241,7 +280,10 @@ final class CellInputModel {
 
     // MARK: Answer
 
-    var hasChanges: Bool { !isList && text != (opened ?? "") }
+    var hasChanges: Bool {
+        guard !isList || hasTextAndList, text != (opened ?? "") else { return false }
+        return !isBlankFilled || opened != ColumnText.withoutFilling(text)
+    }
 
     /// Stages what is typed. False when it was refused, which `problem` says.
     /// A text that was not changed is no edit.
@@ -266,7 +308,7 @@ final class CellInputModel {
     /// cell stays as it is, and only a search that finds nothing is not left.
     func accept() -> Bool {
         guard isList else { return finish() }
-        guard let choice = choices.first(where: { $0.id == marked }) else { return search.isEmpty }
+        guard let choice = choices.first(where: { $0.id == marked }) else { return hasTextAndList ? finish() : search.isEmpty }
         return take(choice.answer)
     }
 

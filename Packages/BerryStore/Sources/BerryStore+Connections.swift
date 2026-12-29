@@ -9,7 +9,8 @@ public struct ConnectionContents: Equatable, Sendable {
     public var plans = 0
     public var diagrams = 0
     public var schemaPoints = 0
-    /// Names and descriptions of tables and columns.
+    /// Names and descriptions of tables and columns, and what people answered
+    /// about them.
     public var annotations = 0
     public var conversations = 0
     /// They stay when the connection goes.

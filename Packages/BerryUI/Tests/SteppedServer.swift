@@ -196,9 +196,7 @@ actor SteppedServer: DatabaseSwitching, TransactionStateReporting {
         Self.read(for: vm)
         vm.connectionManager = ConnectionManager(driverType: { _ in SteppedDriver.self })
         vm.metadataConnections = MetadataConnections(driverType: { _ in SteppedDriver.self })
-        vm.objectConnections = ObjectConnections(
-            reads: MetadataConnections(driverType: { _ in SteppedDriver.self }), counts: MetadataConnections(driverType: { _ in SteppedDriver.self })
-        )
+        vm.objectConnections = ObjectConnections(reads: MetadataConnections(driverType: { _ in SteppedDriver.self }))
         // Nothing listens on port 1, should anything try it.
         let profile = ConnectionProfile(
             driverID: SteppedDriver.id.rawValue, name: id.uuidString, host: "127.0.0.1", port: 1, username: "app", database: "shop"

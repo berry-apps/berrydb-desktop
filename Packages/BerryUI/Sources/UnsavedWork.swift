@@ -46,6 +46,15 @@ struct UnsavedWork {
             }
         }
 
+        /// Whether the numbers go too that were read from the rows of the
+        /// connection's tables.
+        var deletesNumbers: Bool {
+            switch self {
+            case .deletingConnection, .resettingSample, .resetting: true
+            default: false
+            }
+        }
+
         /// Whether the saved queries go too, so that saving a text as one
         /// keeps nothing.
         var deletesStore: Bool {
@@ -95,12 +104,16 @@ struct UnsavedWork {
         /// Work of a screen with this title that reads the database and writes
         /// a file (`startWork`). Its unfinished file is removed.
         case runningWork(String)
+        /// A reading of the rows of the table with this name. The place to go
+        /// on from is not kept, and `keepsNumbers` when the numbers so far are.
+        case runningReading(of: String, keepsNumbers: Bool)
 
         /// Work that the step stops, not something typed that it loses.
         var isRunning: Bool {
             switch self {
             case .rowChanges, .text, .annotation, .tableDesign, .newTable, .plannedChanges, .document, .cellText, .openTransaction: false
-            case .runningBackup, .runningRestore, .runningReplace, .runningImport, .runningClient, .runningScript, .runningWork: true
+            case .runningBackup, .runningRestore, .runningReplace, .runningImport, .runningClient, .runningScript, .runningWork,
+                 .runningReading: true
             }
         }
 
@@ -240,16 +253,32 @@ extension WorkspaceViewModel {
             return item + (state.hasUnsentText ? [.text(of: tab.title)] : [])
         case .object(let state):
             if case .rereading = step { return [] }
-            guard let names = state.names, names.hasUnsavedText, let spot = names.draft?.spot else { return [] }
+            let reading = Self.running(state.rowCount, isNamed: namesReadings(step))
+            guard let names = state.names, names.hasUnsavedText, let spot = names.draft?.spot else { return reading }
             let name = [state.object.name, spot.column].compactMap(\.self).joined(separator: ".")
-            return [.annotation(AnnotationScreenText.label(spot.field, of: name))]
+            return [.annotation(AnnotationScreenText.label(spot.field, of: name))] + reading
         case .tool(.insights):
-            return findingsModel.answers.unsaved.map { [.annotation($0)] } ?? []
+            let texts: [UnsavedWork.Item] = findingsModel.answers.unsaved.map { [.annotation($0)] } ?? []
+            return texts + Self.running(relationshipRows.open?.reading, isNamed: namesReadings(step))
+        case .diagram(let state):
+            return Self.running(state.relationships?.rows.open?.reading, isNamed: namesReadings(step))
         case .screen(let id):
             return WorkspaceScreens.screen(id)?.unsaved(self)?.labels.map(UnsavedWork.Item.annotation) ?? []
-        case .tool, .mermaidDiagram, .diagram, .chart:
+        case .tool, .mermaidDiagram, .chart:
             return []
         }
+    }
+
+    /// Whether a tab names a reading that `step` ends. One that ends the
+    /// connection names it with the other work.
+    private func namesReadings(_ step: UnsavedWork.Step) -> Bool {
+        if case .rereading = step { return false }
+        return step != .replacingResults && !endsTransaction(step)
+    }
+
+    private static func running(_ reading: ReadingModel?, isNamed: Bool) -> [UnsavedWork.Item] {
+        guard isNamed, let reading, reading.isRunning else { return [] }
+        return [reading.unsavedItem]
     }
 
     /// Only statements that change something: stopping a read loses nothing
@@ -633,8 +662,8 @@ enum UnsavedWorkAlert {
         alert.messageText = title(for: work.step, stopsWork: !running.isEmpty, bundle: bundle)
         alert.informativeText = [
             consequence(of: work, bundle: bundle),
-            text(for: work.items.filter { !$0.isRunning }, bundle: bundle),
-            text(forRunning: running, bundle: bundle),
+            text(for: work.items.filter { !$0.isRunning }, before: work.step, bundle: bundle),
+            text(forRunning: running, before: work.step, bundle: bundle),
             work.mayFinishOnServer
                 ? String(localized: "The server may still finish what it is working on now.", bundle: bundle) : nil,
         ].compactMap(\.self).joined(separator: "\n\n")
@@ -731,7 +760,7 @@ enum UnsavedWorkAlert {
             gone += counts(of: contents, bundle: bundle)
         } else {
             gone.append(String(
-                localized: "Statement history, artifacts, saved plans and diagrams, named points of the schema, names, descriptions and answers to findings, conversations with the assistant", bundle: bundle
+                localized: "Statement history, artifacts, saved plans and diagrams, named points of the schema, names, descriptions and answers about tables and columns, conversations with the assistant", bundle: bundle
             ))
         }
         let title = String(localized: "What BerryDB keeps for this connection goes with it:", bundle: bundle)
@@ -765,7 +794,7 @@ enum UnsavedWorkAlert {
             gone.append(String(localized: "Named points of the schema: \(contents.schemaPoints)", bundle: bundle))
         }
         if contents.annotations > 0 {
-            gone.append(String(localized: "Names, descriptions and answers to findings: \(contents.annotations)", bundle: bundle))
+            gone.append(String(localized: "Names, descriptions and answers about tables and columns: \(contents.annotations)", bundle: bundle))
         }
         if contents.conversations > 0 {
             gone.append(String(localized: "Conversations with the assistant: \(contents.conversations)", bundle: bundle))
@@ -773,12 +802,12 @@ enum UnsavedWorkAlert {
         return gone
     }
 
-    private static func text(for items: [UnsavedWork.Item], bundle: Bundle) -> String? {
+    private static func text(for items: [UnsavedWork.Item], before step: UnsavedWork.Step, bundle: Bundle) -> String? {
         guard !items.isEmpty else { return nil }
         var lines = [String(localized: "This would be lost:", bundle: bundle)]
         // A list of one more than fits shows that one instead of counting it.
         let listed = items.count <= listedItems + 1 ? items[...] : items.prefix(listedItems)
-        lines += listed.map { "• " + line(for: $0, bundle: bundle) }
+        lines += listed.map { "• " + line(for: $0, before: step, bundle: bundle) }
         if listed.count < items.count {
             lines.append(String(localized: "And \(items.count - listed.count) more", bundle: bundle))
         }
@@ -786,13 +815,13 @@ enum UnsavedWorkAlert {
     }
 
     /// Never cut: each line says what stays behind.
-    private static func text(forRunning items: [UnsavedWork.Item], bundle: Bundle) -> String? {
+    private static func text(forRunning items: [UnsavedWork.Item], before step: UnsavedWork.Step, bundle: Bundle) -> String? {
         guard !items.isEmpty else { return nil }
-        return ([String(localized: "Still running:", bundle: bundle)] + items.map { "• " + line(for: $0, bundle: bundle) })
+        return ([String(localized: "Still running:", bundle: bundle)] + items.map { "• " + line(for: $0, before: step, bundle: bundle) })
             .joined(separator: "\n")
     }
 
-    private static func line(for item: UnsavedWork.Item, bundle: Bundle) -> String {
+    private static func line(for item: UnsavedWork.Item, before step: UnsavedWork.Step, bundle: Bundle) -> String {
         switch item {
         case .rowChanges(let count, let title):
             String(localized: "Row changes in “\(title)”: \(count)", bundle: bundle)
@@ -830,11 +859,26 @@ enum UnsavedWorkAlert {
             String(localized: "Statements in “\(title)”: they stop, and what is already committed stays", bundle: bundle)
         case .runningWork(let title):
             String(localized: "“\(title)”: it stops, and no file is saved", bundle: bundle)
+        case .runningReading(let table, let keepsNumbers) where !keepsNumbers || step.deletesNumbers:
+            String(localized: "Reading of the rows of “\(table)”: it stops, and no number of it is kept", bundle: bundle)
+        case .runningReading(let table, _):
+            String(localized: "Reading of the rows of “\(table)”: it stops and cannot go on later, and the numbers so far are kept", bundle: bundle)
         }
     }
 }
 
 extension NSAlert {
+    /// Whether the first button was pressed. Without a window the question
+    /// stands in front of the app.
+    func isConfirmed(over window: NSWindow?) async -> Bool {
+        guard var window else {
+            NSApp.activate()
+            return runModal() == .alertFirstButtonReturn
+        }
+        while let sheet = window.attachedSheet { window = sheet }
+        return await beginSheetModal(for: window) == .alertFirstButtonReturn
+    }
+
     /// A button has one key equivalent, so a Cancel that answers Return
     /// needs a second, invisible one for Escape.
     func answerEscape(with cancel: NSButton) {

@@ -263,7 +263,7 @@ struct WorkspaceCSVImportTests {
             "Rows that refer to them lose the reference, in: log",
         ])
         #expect(try lines(.replace, .init(rowCount: nil, dependents: nil)).suffix(2) == [
-            "The rows that will be deleted could not be counted.",
+            "BerryDB did not count the rows that will be deleted.",
             "The foreign keys could not be read. Rows in other tables may be deleted or changed too.",
         ])
     }

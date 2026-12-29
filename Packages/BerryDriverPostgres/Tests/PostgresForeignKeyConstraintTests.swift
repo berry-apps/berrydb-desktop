@@ -138,7 +138,7 @@ struct PostgresForeignKeyConstraintTests {
             #expect(stay.matchesPeriod)
             #expect(stay.pairs.map(\.column) == ["room", "during"])
             let rooms = try await connection.introspector.tableDetails([table("rooms")])
-            #expect(rooms.first?.uniqueKeys == [UniqueKey(name: "rooms_pkey", columns: ["id", "during"])])
+            #expect(rooms.first?.uniqueKeys == [UniqueKey(name: "rooms_pkey", columns: ["id", "during"], isUnordered: true)])
         }
     }
 
@@ -233,6 +233,25 @@ struct PostgresForeignKeyConstraintTests {
             // PostgreSQL keeps the two Unicode forms of `é` as two names.
             #expect(try await introspector.foreignKeyConstraints(.touching([table("caf\u{E9}")])).isEmpty)
             #expect(try await introspector.foreignKeyConstraints(.touching([table("cafe\u{301}")])).count == 1)
+        }
+    }
+
+    /// An index is read backward as well, so all columns may be descending.
+    @Test(arguments: TestServer.postgresFamily)
+    func aKeyTellsWhetherItsIndexHasTheRowsInOrder(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE t (a int, b int, c text)",
+            "CREATE UNIQUE INDEX backward ON t (a DESC, b DESC)",
+            "CREATE UNIQUE INDEX bytes ON t (c text_pattern_ops)",
+            #"CREATE UNIQUE INDEX collated ON t (c COLLATE "C")"#,
+            "CREATE UNIQUE INDEX forward ON t (a, c)",
+            "CREATE UNIQUE INDEX mixed ON t (a, b DESC)",
+            "CREATE UNIQUE INDEX nulls ON t (b NULLS FIRST)",
+        ]) { connection in
+            let detail = try #require(try await connection.introspector.tableDetails([table("t")]).first)
+            let keys = try #require(detail.uniqueKeys)
+            #expect(keys.map(\.name) == ["backward", "bytes", "collated", "forward", "mixed", "nulls"])
+            #expect(keys.map(\.isUnordered) == [false, true, true, false, true, true])
         }
     }
 

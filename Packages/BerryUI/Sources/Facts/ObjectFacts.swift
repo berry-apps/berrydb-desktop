@@ -30,7 +30,10 @@ extension TabFacts {
         if tab.driver == .dynamodb {
             lines.append("The columns are only the attributes of keys and indexes. DynamoDB describes no others.")
         }
-        if tab.hasOverview { lines += Self.numbers(of: tab, reader) }
+        if tab.hasOverview {
+            lines += Self.numbers(of: tab, reader)
+            lines += Self.counted(on: tab)
+        }
 
         var entries: [Entry] = []
         switch object.kind {
@@ -72,14 +75,17 @@ extension TabFacts {
             lines.append("The table is partitioned. Rows and size are those of its \(partitions) partitions together.")
         }
         if let rows = stats.estimatedRowCount {
-            let basis = switch stats.rowEvidence.source {
-            case .emptyStorage?: "since no data is stored."
-            case .tableCount?: "a count that the table keeps."
-            case .catalog?: "read from the catalog of the server."
-            case .counters?: "from the counters of the server."
-            case .names?: "concluded from names and types."
-            case .query?, .statistics?, .storedSize?, nil:
-                stats.rowEvidence.count == .exact ? "counted." : "an estimate of the database."
+            let basis = switch (stats.rowEvidence.count, stats.rowEvidence.source) {
+            case (.sample, _): "worked out from a sample of the rows."
+            case (.atLeast, _): "from a count that ended early, so there can be more."
+            case (_, .emptyStorage?): "since no data is stored."
+            case (_, .tableCount?): "a count that the table keeps."
+            case (_, .catalog?): "read from the catalog of the server."
+            case (_, .counters?): "from the counters of the server."
+            case (_, .names?): "concluded from names and types."
+            case (_, .unknown?): "from a source that this version of the app does not know."
+            case (.exact, _): "counted."
+            case (.estimate, _), (.notCounted, _): "an estimate of the database."
             }
             lines.append("Rows: \(rows), \(basis)")
         } else {
@@ -94,6 +100,21 @@ extension TabFacts {
         return lines
     }
 
+    /// What the user had counted. Numbers alone: a reading can also hold
+    /// values of rows, and they are never given.
+    private static func counted(on tab: ObjectTabState) -> [String] {
+        var lines = tab.counted.compactMap { kept -> String? in
+            guard let rows = kept.number.value else { return nil }
+            let when = kept.number.evidence.readAt(by: Date()).map { "at \(time($0))" } ?? "at a time that is not known"
+            let words = kept.number.evidence.count == .exact
+                ? "The user had the rows counted: \(rows), \(when)."
+                : "A count that the user began ended early \(when): at least \(rows) rows."
+            return words + (kept.hasChanged(since: tab.detail.value?.columns) ? " The columns of the table have changed since." : "")
+        }
+        if tab.rowCount?.isRunning == true { lines.append("The rows are being counted now.") }
+        return lines
+    }
+
     /// What the page says of the rows when the numbers were not read.
     private static func rowsWithoutNumbers(of tab: ObjectTabState) -> String {
         if tab.uncounted != nil, let passed = tab.passedRows {
@@ -101,7 +122,9 @@ extension TabFacts {
                 ? "Rows: \(passed.count), counted. The size was not read."
                 : "Rows: at least \(passed.count). The count ended early, so there can be more."
         }
-        return "The number of rows is not known: it was not counted or could not be read."
+        return tab.counted.isEmpty
+            ? "The number of rows is not known: it was not counted or could not be read."
+            : "The database gave no number of rows."
     }
 
     private static func key(_ key: ForeignKeyConstraint) -> Entry {

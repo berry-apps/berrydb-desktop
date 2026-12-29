@@ -3,11 +3,18 @@
 /// A lazy stack that holds more than one list needs this: with the bare places
 /// as identities the first rows of two lists have the same one, and SwiftUI
 /// keeps the room of the second row without drawing it (seen on macOS 27.3).
-struct ListRow<List: Hashable>: Hashable, Identifiable {
-    let list: List
-    let place: Int
+///
+/// Public, since a screen that is made outside this module meets the same.
+public struct ListRow<List: Hashable>: Hashable, Identifiable {
+    public let list: List
+    public let place: Int
 
-    var id: Self { self }
+    public init(list: List, place: Int) {
+        self.list = list
+        self.place = place
+    }
 
-    static func rows(of list: List, _ count: Int) -> [Self] { (0..<count).map { Self(list: list, place: $0) } }
+    public var id: Self { self }
+
+    public static func rows(of list: List, _ count: Int) -> [Self] { (0..<count).map { Self(list: list, place: $0) } }
 }

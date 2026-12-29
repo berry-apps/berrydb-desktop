@@ -4,7 +4,7 @@ import Foundation
 /// Introspection via pg_catalog — faster and more accurate than
 /// information_schema. For Postgres, SchemaObject's
 /// `database` field means SCHEMA (namespace).
-public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, CatalogReadScoping {
+public struct PostgresIntrospector: ValueTypeReading, CheckConditionReading, TableTriggerReading, CatalogReadScoping {
     let connection: PostgresDriverConnection
     private let dialect = PostgresDialect()
 
@@ -225,6 +225,18 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             types[column] = ColumnValueType(name: type, labels: labels)
         }
         return types
+    }
+
+    /// The definition also says whether a check is enforced. The column for
+    /// it, `conenforced`, is new in PostgreSQL 18.
+    public func checkConditions(of table: TableRef) async throws -> [TableCheck] {
+        let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
+        return try await connection.queryAll(
+            """
+            SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k
+            WHERE k.conrelid = \(name)::regclass AND k.contype = 'c' ORDER BY k.conname
+            """
+        ).compactMap { $0.text(0).flatMap { Self.check(named: nil, $0) } }
     }
 
     /// How many digits `money` keeps after the point, in brackets.
@@ -853,6 +865,12 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             ))
         }
 
+        // The last column: whether the index cannot give its rows in the
+        // order of its columns. It is read backward for options that are all
+        // 3, DESC with NULLS FIRST
+        // (https://www.postgresql.org/docs/current/indexes-ordering.html).
+        // Besides B-trees only GiST has unique ones, for WITHOUT OVERLAPS
+        // (https://www.postgresql.org/docs/current/sql-createtable.html).
         let indexRows = try await connection.queryAll(
             """
             SELECT i.indrelid::bigint, ic.relname, i.indisunique,
@@ -862,13 +880,20 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
                        ORDER BY k.ord
                    ), ','),
                    CASE WHEN i.indisunique AND i.indisvalid AND i.indpred IS NULL AND i.indexprs IS NULL
-                        THEN \(Self.columnNames("i.indkey", of: "i.indrelid", first: "i.indnkeyatts")) END
+                        THEN \(Self.columnNames("i.indkey", of: "i.indrelid", first: "i.indnkeyatts")) END,
+                   EXISTS (SELECT 1 FROM pg_am m WHERE m.oid = ic.relam AND m.amname = 'gist')
+                   OR (EXISTS (SELECT 1 FROM unnest(i.indoption) o(bits) WHERE o.bits <> 0)
+                       AND EXISTS (SELECT 1 FROM unnest(i.indoption) o(bits) WHERE o.bits <> 3))
+                   OR EXISTS (SELECT 1 FROM unnest(i.indclass) k(id) JOIN pg_opclass o ON o.oid = k.id WHERE NOT o.opcdefault)
+                   OR EXISTS (SELECT 1 FROM unnest(i.indkey, i.indcollation) k(attnum, sorting)
+                              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                              WHERE k.sorting NOT IN (0, a.attcollation))
             FROM pg_index i
             JOIN pg_class ic ON ic.oid = i.indexrelid
             WHERE i.indrelid = ANY(\(oidList))
             ORDER BY i.indrelid, ic.relname
             """
-        ).requiring(columns: 5)
+        ).requiring(columns: 6)
         var indexesByOID: [Int64: [IndexInfo]] = [:]
         var uniqueKeysByOID: [Int64: [UniqueKey]] = [:]
         for row in indexRows {
@@ -879,7 +904,7 @@ public struct PostgresIntrospector: ValueTypeReading, TableTriggerReading, Catal
             } else { [] }
             indexesByOID[oid, default: []].append(IndexInfo(name: name, isUnique: unique, columns: columns))
             if let key = try Self.names(row[4]) {
-                uniqueKeysByOID[oid, default: []].append(UniqueKey(name: name, columns: key))
+                uniqueKeysByOID[oid, default: []].append(UniqueKey(name: name, columns: key, isUnordered: row[5] == .bool(true)))
             }
         }
 

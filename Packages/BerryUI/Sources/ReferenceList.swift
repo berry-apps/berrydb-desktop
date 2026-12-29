@@ -3,6 +3,15 @@ import BerryDriverKit
 import Foundation
 import Observation
 
+/// What a search tells before it ends.
+struct ReferenceNews: Sendable {
+    /// The rows that have the typed key. They are the first of those that the
+    /// search ends with.
+    let keyFound: @Sendable (ReferencedTable.Page) async -> Void
+    /// True when it waits for its turn on the server, and false after that.
+    let waits: @Sendable (Bool) -> Void
+}
+
 /// How the rows are found that a cell of a foreign key can refer to.
 @MainActor
 struct ReferenceSource {
@@ -10,7 +19,9 @@ struct ReferenceSource {
     let tableName: String
     /// Nil when the catalog does not say what the key refers to.
     let table: @MainActor () async throws -> ReferencedTable?
-    let rows: @MainActor (ReferencedTable, _ text: String, _ current: [BerryValue], _ shown: [String]) async throws -> ReferencedTable.Page
+    let rows: @MainActor (
+        ReferencedTable, _ text: String, _ current: [BerryValue], _ shown: [String], _ news: ReferenceNews
+    ) async throws -> ReferencedTable.Page
     /// The columns the user chose to see; nil for the proposed ones.
     let chosenColumns: (ReferencedTable) -> [String]?
     let choose: (ReferencedTable, [String]) -> Void
@@ -19,6 +30,9 @@ struct ReferenceSource {
     var schema: String?
     /// How long a text has to stay before it is searched.
     var pause: Duration = .milliseconds(250)
+    /// The list is gone, and with it the need for the connection that its
+    /// searches opened.
+    var onClose: () -> Void = {}
 }
 
 /// The rows that a cell of a foreign key can refer to, as far as they are
@@ -33,14 +47,25 @@ final class ReferenceList {
     @ObservationIgnored private var loading: Task<ReferencedTable?, any Error>?
     @ObservationIgnored private var search: Task<Void, Never>?
     @ObservationIgnored private var text = ""
+    /// Counts the searches, so that news of an earlier one is not taken.
+    @ObservationIgnored private var round = 0
+    /// Whether rows of the table were read, so that a refused search is one of
+    /// the names alone.
+    @ObservationIgnored private var hasRead = false
 
     private(set) var table: ReferencedTable?
     private(set) var page = ReferencedTable.Page()
     private(set) var shown: [String] = []
     private(set) var isSearching = false
-    /// Why there are no rows.
+    /// Whether the rows with the typed key are there. The names can still be
+    /// searched then, and the rows stay when that fails.
+    private(set) var hasKeyRows = false
+    /// Whether the search waits for a reading on the same server.
+    private(set) var isWaitingForTurn = false
+    /// Why there are no rows, or none but those with the typed key.
     private(set) var problem: String?
-    /// Called when a search has ended.
+    /// Called once for a search: when the rows with the typed key are there,
+    /// or else when it has ended.
     @ObservationIgnored var onEnd: () -> Void = {}
 
     init(_ source: ReferenceSource, input: ColumnInput, values: @escaping ([String]) -> [BerryValue]) {
@@ -64,7 +89,10 @@ final class ReferenceList {
     func find(_ text: String) {
         search?.cancel()
         self.text = text
+        round += 1
         isSearching = true
+        hasKeyRows = false
+        isWaitingForTurn = false
         problem = nil
         search = Task {
             do {
@@ -90,14 +118,41 @@ final class ReferenceList {
             self.table = table
             shown = (source.chosenColumns(table) ?? table.proposed).filter(table.columns.contains)
         }
-        return try await source.rows(table, text, values(table.keyColumns), shown)
+        return try await source.rows(table, text, values(table.keyColumns), shown, news(of: round))
     }
 
-    private func end(_ found: ReferencedTable.Page = ReferencedTable.Page(), problem: String? = nil) {
+    private func news(of round: Int) -> ReferenceNews {
+        ReferenceNews(
+            keyFound: { @MainActor [weak self] page in self?.showKey(page, of: round) },
+            waits: { [weak self] isWaiting in Task { @MainActor [weak self] in self?.wait(isWaiting, in: round) } }
+        )
+    }
+
+    private func showKey(_ found: ReferencedTable.Page, of round: Int) {
+        guard round == self.round, isSearching else { return }
         page = found
+        hasKeyRows = true
+        hasRead = true
+        onEnd()
+    }
+
+    private func wait(_ isWaiting: Bool, in round: Int) {
+        guard round == self.round, isSearching else { return }
+        isWaitingForTurn = isWaiting
+    }
+
+    /// Without `found` the rows of an earlier text are taken away.
+    private func end(_ found: ReferencedTable.Page? = nil, problem: String? = nil) {
+        if let found {
+            page = found
+            hasRead = true
+        } else if !hasKeyRows {
+            page = ReferencedTable.Page()
+        }
         self.problem = problem
         isSearching = false
-        onEnd()
+        isWaitingForTurn = false
+        if !hasKeyRows { onEnd() }
     }
 
     /// Ends a search that takes the user too long.
@@ -111,6 +166,7 @@ final class ReferenceList {
         onEnd = {}
         search?.cancel()
         loading?.cancel()
+        source.onClose()
     }
 
     private struct UnknownReference: Error {}
@@ -118,7 +174,11 @@ final class ReferenceList {
     private func message(for error: any Error) -> String {
         switch error {
         case is SideReadTimedOut: L("The search in “\(tableName)” took too long and was stopped. A key can still be typed.")
+        case let error as ValuesNotSendable:
+            L("This connection uses the character set “\(error.characterSet)”, in which BerryDB cannot search for this text.")
         case is UnknownReference: L("The database does not say which columns of “\(tableName)” this key refers to. A key can still be typed.")
+        case is SidePlanRefused where hasRead && !text.isEmpty:
+            L("BerryDB got no further connection to search “\(tableName)” by name. A key can still be typed.")
         case is SidePlanRefused: L("“\(tableName)” can only be read in the session of this window, so it is not searched here. A key can still be typed.")
         default: L("“\(tableName)” could not be read, but a key can still be typed: \(error.localizedDescription)")
         }

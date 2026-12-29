@@ -20,6 +20,8 @@ byte order mark, with one value on a line and a line break at the end.
 - the answers to findings, such as why a table has no primary key, and the
   reasons why a finding needs nothing done. The findings are not in the file:
   BerryDB works them out from the database;
+- what people said about relationships that no foreign key declares: the table
+  and columns that a column refers to, and those that it does not refer to;
 - the names of the people who confirmed them, unless they are left out when the
   file is saved;
 - the type of a column and the columns of a primary key as they were when a name
@@ -63,8 +65,8 @@ One entry is one text of one table, view, column, index or constraint.
 | `name` | the table or view, as the server writes it. For an index or a constraint, the table it belongs to |
 | `kind` | `table` or `view`, also for a column. `index` or `constraint` |
 | `column` | left out for the table or view itself. For an index or a constraint, its name |
-| `field` | `display_name`, `description`, or `finding_` with the word of a check, such as `finding_no_primary_key` |
-| `value` | the text. A display name has one line and at most 200 characters, a description or an answer at most 10,000 |
+| `field` | `display_name`, `description`, `refers_to`, `refers_not_to`, or `finding_` with the word of a check, such as `finding_no_primary_key` |
+| `value` | the text. A display name has one line and at most 200 characters, a description or an answer at most 10,000. For `refers_to` and `refers_not_to`, see below |
 | `state` | `suggested`, `confirmed` or `dismissed` |
 | `source` | `person`, or another word for a text that no person wrote. Only a text of a `person` can be confirmed or dismissed |
 | `author` | who confirmed it, at most 200 characters. Can be left out |
@@ -77,6 +79,31 @@ in their order, such as `(shop, customer_id)`.
 A `finding_` field has the answer of a person to what a check found there. When
 it is `confirmed`, `value` is the answer. When it is `dismissed`, `value` is the
 reason why nothing needs to be done.
+
+`refers_to` and `refers_not_to` say what a column refers to although no foreign
+key declares it. A person decides both: `refers_to` is `confirmed`, and its value
+is one target. `refers_not_to` is `dismissed`, and its value is the targets that
+the column does not refer to, one on a line, each once and sorted by their code
+points. A `?` behind a target says that it does not count until a person decides
+it again, as after its name was given to another table. The same target can stand
+there without one too, when it was decided for the table that has the name now.
+The entry is at the column. For several columns together it is at a constraint
+without a name, such as `(shop, order_no)`, whose columns match those of the
+target in their order.
+
+A target is a table and its columns, such as `crm.customers (id)` or
+`crm.orders (shop, no)`, with the schema left out where there is none. Letters,
+digits, `_`, `$` and the letters, digits, marks and symbols outside ASCII stand
+for themselves, and so do a blank and a hyphen between two other characters.
+Every other character is written as `\u{2e}`, with its code point in hexadecimal
+digits. So are punctuation outside ASCII, such as `–`, the wide sign `＝`, an `x`
+behind a `0` that does not follow a letter, and a `$` that does not follow a
+letter, a digit or `_`. A target in another form is kept,
+and says nothing. A person who decides about another target of the same column
+does not change it.
+
+A target that `refers_to` and `refers_not_to` both name is not decided. Both
+entries stay until a person decides again.
 
 Characters are Unicode code points. `kind`, `field`, `state` and `source` are
 words of lower-case ASCII letters, digits and `_`, at most 64 long. The names of
@@ -130,7 +157,9 @@ composed form (NFC), not by the rules of a language.
 - A date in the future counts as the time of reading.
 - `confirmed` or `dismissed` with another source than `person` counts as
   `suggested`, also with a source that is not known. So does `dismissed` for a
-  field that is no `finding_`.
+  field that is neither a `finding_` nor `refers_not_to`, and `confirmed` for
+  `refers_not_to`. A version that does not know `refers_not_to` reads and saves
+  it as `suggested`, and then a person has to decide it again.
 - An entry in a state that is not known is added where there is none. It never
   replaces another one from a file, and is not replaced by one.
 - Control characters and characters that change the direction of text are
@@ -145,7 +174,11 @@ composed form (NFC), not by the rules of a language.
 
 Nothing is saved before it is confirmed in the app. A confirmed or dismissed
 text is not replaced by a suggested one. Where two people wrote different texts,
-or one confirmed and one dismissed, both are shown.
+or one confirmed and one dismissed, both are shown. The targets that two people
+dismissed in `refers_not_to` are joined into one list, unless it would be longer
+than a value can be. That is so too when such a list of a person is `suggested`
+on one side: its targets get a `?`, except those that the other person
+dismissed.
 
 ## Versions
 

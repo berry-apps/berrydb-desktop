@@ -30,7 +30,8 @@ final class FindingsModel {
         case check(Finding.Check)
         case finding(Finding.ID)
         case rest(Finding.Check)
-        /// An answer without its finding.
+        /// A text that stands without a finding: an answer that lost its own, or
+        /// what was decided about a relationship.
         case lost(Finding.ID)
         case queries
         /// By the `place` of the insight.
@@ -85,6 +86,40 @@ final class FindingsModel {
         var id: RowID { .lost(Finding.ID(place: entry.place, field: entry.field)) }
     }
 
+    /// What people decided about one or several targets of the same columns.
+    struct Decided: Identifiable {
+        let entry: SchemaAnnotation
+        var standing: [RelationshipDecisions.Standing] = []
+        var unsettled: [RelationshipDecisions.Unsettled] = []
+
+        var id: RowID { .lost(Finding.ID(place: entry.place, field: entry.field)) }
+
+        /// One for each entry, in the order they have.
+        static func all(_ standing: [RelationshipDecisions.Standing]) -> [Decided] {
+            group(standing, \.entry) { Decided(entry: $0, standing: $1) }
+        }
+
+        static func all(_ unsettled: [RelationshipDecisions.Unsettled]) -> [Decided] {
+            group(unsettled, \.entry) { Decided(entry: $0, unsettled: $1) }
+        }
+
+        private static func group<Line>(
+            _ lines: [Line], _ entry: (Line) -> SchemaAnnotation, _ made: (SchemaAnnotation, [Line]) -> Decided
+        ) -> [Decided] {
+            var places: [RowID: Int] = [:], groups: [(entry: SchemaAnnotation, lines: [Line])] = []
+            for line in lines {
+                let own = entry(line), id = RowID.lost(Finding.ID(place: own.place, field: own.field))
+                if let place = places[id] {
+                    groups[place].lines.append(line)
+                } else {
+                    places[id] = groups.count
+                    groups.append((entry: own, lines: [line]))
+                }
+            }
+            return groups.map { made($0.entry, $0.lines) }
+        }
+    }
+
     /// The readings of one kind. Only the answer of the last one that began
     /// counts: an earlier one can end after it, and one for the connection
     /// before knows nothing of this one.
@@ -108,6 +143,8 @@ final class FindingsModel {
 
     /// What is typed about the findings.
     let answers: FindingAnswerEditor
+    /// Hears that rows can have left the list, or were opened or closed.
+    @ObservationIgnored var onArrange: @MainActor () -> Void = {}
     private(set) var report: FindingsReport? { didSet { sortOut() } }
     @ObservationIgnored private var found: [Finding.Check: [FindingsReport.Item]] = [:]
     /// Made once for a report, since it is compared whenever the screen
@@ -125,6 +162,10 @@ final class FindingsModel {
 
     private(set) var sections: [Section] = []
     private(set) var lost: [Lost] = []
+    /// What was decided about relationships, for the filter: what does not
+    /// count beside the open findings, and what counts beside the answers.
+    private(set) var decided: [Decided] = []
+    @ObservationIgnored private var allDecided: [Filter: [Decided]] = [:]
     /// For a finding the answer that lost its own, and that may belong here.
     private(set) var offers: [Finding.ID: SchemaAnnotation] = [:]
     private(set) var counts: [Filter: Int] = [:]
@@ -212,7 +253,8 @@ final class FindingsModel {
     }
 
     private var shownRows: [RowID] {
-        filter == .noLongerFound ? lost.map(\.id) : sections.flatMap { $0.rows.map(\.id) }
+        let found = filter == .noLongerFound ? lost.map(\.id) : sections.flatMap { $0.rows.map(\.id) }
+        return filter == .open ? decided.map(\.id) + found : found + decided.map(\.id)
     }
 
     /// Opens the field for an answer, or for the reason to set `items` aside.
@@ -297,7 +339,8 @@ final class FindingsModel {
     var forAssistant: ToolScreens.Insights {
         var shown = ToolScreens.Insights()
         shown.findings = openFindings
-        shown.answered = counts[.answered, default: 0]
+        shown.answered = counts[.answered, default: 0] - (allDecided[.answered]?.count ?? 0)
+        shown.confirmed = report?.relationships?.standing.count { $0.isConfirmed && !$0.isDeclared } ?? 0
         shown.setAside = counts[.setAside, default: 0]
         shown.coverage = report?.coverage
         shown.list = queries?.insights ?? []
@@ -320,7 +363,33 @@ final class FindingsModel {
         return open.contains(row)
     }
 
+    /// The row of the finding about `place`. Nil when it is not in the list,
+    /// or not open.
+    func openRow(of place: RelationshipPlace) -> RowID? {
+        let found = sections.flatMap(\.rows).first { row in
+            guard case .finding(let item, _) = row, isOpen(row.id) else { return false }
+            return RelationshipPlace(item.finding) == place
+        }
+        return found?.id
+    }
+
+    /// Whether nobody closed the row of the finding about `place`, also while a
+    /// filter or a search hides it.
+    func holdsRow(of place: RelationshipPlace) -> Bool {
+        report?.items.contains { item in
+            open.contains(.finding(item.finding.id)) && isOpen(.check(item.finding.check)) && RelationshipPlace(item.finding) == place
+        } == true
+    }
+
     func setOpen(_ row: RowID, _ isOpen: Bool) {
+        if isOpen, case .finding(let id) = row, let check = id.field.check {
+            // What a person opened stays in sight. One that stands alone now
+            // has a heading once the check finds another, and after a search
+            // it can be behind the first rows.
+            open.insert(.check(check))
+            closedInSearch.remove(.check(check))
+            if isSearching { whole.insert(check) }
+        }
         if isSearching, case .check = row {
             if isOpen { closedInSearch.remove(row) } else { closedInSearch.insert(row) }
         } else if isOpen {
@@ -469,6 +538,14 @@ final class FindingsModel {
         found = Dictionary(grouping: items, by: \.finding.check)
         openFindings = items.filter { $0.state == .open }.map(\.finding)
         counts = items.reduce(into: [.noLongerFound: lost.count]) { $0[Filter($1), default: 0] += 1 }
+        let relationships = report?.relationships
+        // A finding with a text has its own way back.
+        let beside = Set(items.compactMap { item in item.decision == nil ? nil : RelationshipSubject(item.finding) })
+        allDecided = [
+            .open: Decided.all(relationships?.unsettled ?? []),
+            .answered: Decided.all((relationships?.standing ?? []).filter { !beside.contains($0.subject) }),
+        ]
+        counts[.answered, default: 0] += allDecided[.answered]?.count ?? 0
         hasSeveralSchemas = items.contains { $0.finding.table.database != items[0].finding.table.database }
         let candidates = lost.compactMap { entry, candidate in candidate.map { ($0.id, entry) } }
         offers = Dictionary(candidates) { first, _ in first }
@@ -481,7 +558,9 @@ final class FindingsModel {
         }
         lost = (report?.noLongerFound ?? []).filter { isWanted([$0.entry.place.object.qualifiedName]) }
             .map { Lost(entry: $0.entry, candidate: $0.candidate) }
+        decided = (allDecided[filter] ?? []).filter { isWanted([$0.entry.place.owner.qualifiedName]) }
         dropHiddenSelection()
+        onArrange()
     }
 
     /// The keys would open and close a row that nobody sees.

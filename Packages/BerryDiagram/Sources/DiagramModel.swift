@@ -24,9 +24,9 @@ public struct DiagramNodeID: RawRepresentable, Hashable, Sendable, Codable {
 public struct DiagramModel: Sendable, Equatable {
     public var tables: [DiagramTable]
     public var relationships: [DiagramRelationship]
-    /// Relationships that are likely and that no foreign key declares. They
-    /// stand apart, so that nothing that asks for the keys of the database
-    /// takes one of them for a key.
+    /// Relationships that are likely, or that a person confirmed, and that no
+    /// foreign key declares. They stand apart, so that nothing that asks for
+    /// the keys of the database takes one of them for a key.
     public var guesses: [DiagramRelationship] = []
     /// The tables that have, or can have, a foreign key that is not drawn
     /// because the account sees not all of its columns, see
@@ -169,12 +169,16 @@ public struct DiagramRelationship: Sendable, Equatable {
     /// How many keys the line between two groups stands for. Its ends then say
     /// nothing about rows. Nil for the key of a table.
     public var keyCount: KeyCount?
-    /// Why it is likely. Nil for a foreign key.
+    /// Why it is likely, or that a person confirmed it. Nil for a foreign key.
     public var evidence: DiagramEvidence?
     /// As the one of a table.
     public var mark: DiagramMark?
 
+    /// Whether no foreign key declares it. True also for one that a person
+    /// confirmed.
     public var isLikely: Bool { evidence != nil }
+    /// By a person. No foreign key declares it all the same.
+    public var isConfirmed: Bool { evidence?.isConfirmed == true }
 
     /// From `child` to `parent`, and the other way.
     public struct KeyCount: Sendable, Equatable {
@@ -195,6 +199,28 @@ public struct DiagramRelationship: Sendable, Equatable {
         self.cardinality = cardinality
         self.keyCount = keyCount
         self.evidence = evidence
+    }
+
+    /// One that no foreign key declares. Any number of rows can refer to one,
+    /// or to none, since nothing keeps the rows to it.
+    /// - Parameters:
+    ///   - child: nil for the id of its table, as `parent`.
+    public init(
+        undeclared key: ForeignKeyConstraint, child: DiagramNodeID? = nil, parent: DiagramNodeID? = nil, evidence: DiagramEvidence
+    ) {
+        self.init(
+            id: Self.undeclaredID(of: key), child: child ?? DiagramNodeID(key.source), parent: parent ?? DiagramNodeID(key.target),
+            constraint: key, cardinality: DiagramCardinality(parent: .zeroOrOne, child: .zeroOrMany), evidence: evidence
+        )
+    }
+
+    /// By the columns alone, so a line stays the same one whatever speaks for
+    /// it and when a person confirms it. Kept diagrams have the ids of those
+    /// that are hidden.
+    static func undeclaredID(of key: ForeignKeyConstraint) -> String {
+        let child = [DiagramNodeID(key.source).rawValue] + key.pairs.map(\.column.spelledOut)
+        let parent = [DiagramNodeID(key.target).rawValue] + key.pairs.map { ($0.referencedColumn ?? "").spelledOut }
+        return (["likely"] + child + parent).joined(separator: DiagramNodeID.separator)
     }
 
     /// The same for one key whichever read returned it. A key's name is

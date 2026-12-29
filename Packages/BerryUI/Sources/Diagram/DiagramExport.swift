@@ -41,9 +41,11 @@ struct DiagramFileContent: Sendable {
     var statements: (@Sendable () async throws -> BackupService.Structure)?
     /// The tables that keys lead to and that `statements` do not make.
     var missingParents: [TableRef] = []
-    /// The same with nothing but what the database declares. One at most, and
-    /// none when this has no likely relationships.
+    /// The same without the likely relationships. One at most, and none when
+    /// this has none.
     var declared: [DiagramFileContent] = []
+    /// Whether it has lines that no foreign key declares, likely or confirmed.
+    var hasUndeclared = false
 
     var formats: [DiagramFileFormat] {
         DiagramFileFormat.allCases.filter { format in
@@ -152,17 +154,20 @@ final class DiagramExportOptions {
     /// What is on the diagram and will not be in the file.
     var note: String? {
         if format == .sql {
-            return [L("With columns, keys, checks and indexes. Without triggers and rows."), DiagramText.incomplete(without: content.missingParents)]
-                .compactMap(\.self).joined(separator: " ")
+            return [
+                L("With columns, keys, checks and indexes. Without triggers and rows."),
+                content.hasUndeclared ? L("Relationships that no foreign key declares are left out.") : nil,
+                DiagramText.incomplete(without: content.missingParents),
+            ].compactMap(\.self).joined(separator: " ")
         }
-        let likely: String? = if canIncludeLikely, includesLikely {
+        let undeclared: String? = if content.hasUndeclared {
             switch format {
-            case .dbml: L("Likely relationships are in comments, because DBML has only foreign keys.")
-            case .mermaid: L("Likely relationships are dotted and labelled as likely.")
-            default: L("Likely relationships are dashed, and a line below the diagram says so.")
+            case .dbml: L("Relationships that no foreign key declares are in comments, because DBML has only foreign keys.")
+            case .mermaid: L("Relationships that no foreign key declares are dotted and labelled.")
+            default: L("Relationships that no foreign key declares are dashed, and a line below the diagram says so.")
             }
         } else { nil }
-        let missing = [likely].compactMap(\.self) + (content.texts[format].map { DiagramText.notIncluded($0.losses, ofFile: true) } ?? [])
+        let missing = [undeclared].compactMap(\.self) + (content.texts[format].map { DiagramText.notIncluded($0.losses, ofFile: true) } ?? [])
         return missing.isEmpty ? nil : missing.joined(separator: " ")
     }
 }

@@ -76,6 +76,8 @@ extension DiagramDrawing {
     @MainActor
     func elements(in canvas: DiagramCanvasView) -> [DiagramElement] {
         let tables = Dictionary(uniqueKeysWithValues: model.tables.map { ($0.id, $0) })
+        // Once for all cards: there can be thousands of lines.
+        let undeclared = DiagramText.undeclared(in: model)
         let cards = (tablesInOrder + [Self.omittedCard]).compactMap { id -> DiagramElement? in
             guard let table = tables[id], let frame = frame(of: id) else { return nil }
             guard id != Self.omittedCard else { return DiagramElement(.staticText, table.ref.name, area: frame, in: canvas, parent: canvas) }
@@ -83,7 +85,8 @@ extension DiagramDrawing {
             let isGroup = table.state == .group
             // A group is opened, as a double click does.
             let card = DiagramElement(
-                isGroup ? .button : .group, DiagramText.description(of: table, in: model), help: DiagramText.mostReferenced(in: table),
+                isGroup ? .button : .group, DiagramText.description(of: table, in: model, undeclared: undeclared[id] ?? []),
+                help: DiagramText.mostReferenced(in: table),
                 target: target, area: frame, in: canvas, parent: canvas
             ) { [weak canvas] in if isGroup { canvas?.onTable(.openDiagram, id) } else { canvas?.focus(on: target) } }
             let lines = scene.lines(of: id)
@@ -132,16 +135,21 @@ extension DiagramDrawing {
 }
 
 extension DiagramText {
-    static func description(of table: DiagramTable, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
+    /// - Parameter undeclared: the lines of the table that no foreign key
+    ///   declares, where they are known already.
+    static func description(
+        of table: DiagramTable, in model: DiagramModel, undeclared: [DiagramRelationship]? = nil, bundle: Bundle = berryModuleBundle
+    ) -> String {
         if table.state == .group { return table.ref.name + ", " + localized("group", bundle) }
         let (columns, keys) = (table.columns.count, model.relationships.count { $0.child == table.id || $0.parent == table.id })
-        let likely = model.guesses.count { $0.child == table.id || $0.parent == table.id }
+        let undeclared = undeclared ?? model.guesses.filter { $0.child == table.id || $0.parent == table.id }
+        let confirmed = undeclared.count(where: \.isConfirmed), likely = undeclared.count - confirmed
         return [
             table.ref.name,
             table.ref.database.map { localized("table in schema \($0)", bundle) } ?? localized("table", bundle),
             table.state != .loaded ? nil : columns == 1 ? localized("1 column", bundle) : localized("\(columns) columns", bundle),
             keys == 1 ? localized("1 relationship", bundle) : localized("\(keys) relationships", bundle),
-            likely == 0 ? nil : likelyRelationships(likely, bundle),
+            likely == 0 ? nil : likelyRelationships(likely, bundle), confirmed == 0 ? nil : confirmedRelationships(confirmed, bundle),
             planned(table.mark, bundle),
         ].compactMap { $0 }.joined(separator: ", ")
     }
@@ -170,6 +178,9 @@ extension DiagramText {
     static func description(of key: DiagramRelationship, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
         let (child, parent) = ends(of: key, in: model, bundle: bundle)
         if let evidence = key.evidence {
+            guard !evidence.isConfirmed else {
+                return localized("confirmed relationship", bundle) + ", " + localized("\(child) refers to \(parent)", bundle)
+            }
             return ([localized("likely relationship", bundle), localized("\(child) may refer to \(parent)", bundle)]
                 + reasons(evidence, for: key, in: model, bundle)).joined(separator: ", ")
         }

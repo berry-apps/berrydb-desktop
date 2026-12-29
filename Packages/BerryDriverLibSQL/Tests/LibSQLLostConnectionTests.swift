@@ -150,6 +150,33 @@ struct LibSQLLostConnectionTests {
         #expect(await connection.serverTransactionState() == .none)
     }
 
+    @Test("A read that is stopped takes the open transaction with it")
+    func stopLosesTheTransaction() async throws {
+        let server = try LoopbackHTTPStub { request in
+            let body = String(decoding: request.body, as: UTF8.self)
+            return body.contains("COUNT") ? .hold : .answer(body.contains("BEGIN") ? Self.open : Self.closed)
+        }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        #expect(await !connection.losesTransactionOnStop())
+        try await run("BEGIN", on: connection)
+        #expect(await connection.losesTransactionOnStop())
+
+        let count = Task { try await run("SELECT COUNT(*) FROM t", on: connection) }
+        try await within { while requests("COUNT", server).isEmpty { try await Task.sleep(nanoseconds: 10_000_000) } }
+        connection.cancelCurrentQuery()
+
+        do {
+            try await count.value
+            Issue.record("expected an error")
+        } catch DriverError.queryFailed(let message, _, _) {
+            #expect(message.contains("rolled back"))
+        }
+        // Nothing is left to lose, though a ROLLBACK is still asked for.
+        #expect(await !connection.losesTransactionOnStop())
+        #expect(await connection.serverTransactionState() == .open)
+    }
+
     private func expectUnknownOutcome(_ body: () async throws -> Void) async {
         do {
             try await body()

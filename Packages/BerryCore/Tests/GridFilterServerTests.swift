@@ -171,7 +171,7 @@ struct MySQLGridFilterTests {
     }
 }
 
-@Suite("Grid filter on libSQL", .enabled(if: LibSQLTestServer.libsql != nil))
+@Suite("Grid filter on libSQL", .enabled(if: LibSQLTestServer.libsql != nil), .oneAtATimeOnLibSQL)
 struct LibSQLGridFilterTests {
     @Test func filtersMatchTheTypedText() async throws {
         DriverRegistry.register(LibSQLDriver.self)

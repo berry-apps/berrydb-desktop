@@ -55,11 +55,21 @@ struct AnnotatedSchema {
 
     func object(_ key: SchemaObjectKey) -> SchemaSnapshot.Object? { objects[key.parts].map { snapshot.objects[$0] } }
 
+    /// A view has no table of the same name beside it.
+    func tableOrView(_ table: TableRef) -> SchemaSnapshot.Object? {
+        [SchemaObjectKind.table, .view].lazy.compactMap { kind in
+            object(SchemaObjectKey(database: table.database, name: table.name, kind: kind.rawValue))
+        }.first
+    }
+
     mutating func find(_ place: SchemaAnnotation.Place) -> Found {
         guard place.isOfKnownKind else { return .unknown(nil) }
         guard let index = position(of: place) else {
-            if let covered, let schema = place.object.database, !covered.contains(rule.folded(.object(schema))) { return .unknown(nil) }
-            return .noObject
+            // One that covers no schema tells nothing, also where tables have none.
+            let isCovered = covered.map { covered in
+                place.object.database.map { covered.contains(rule.folded(.object($0))) } ?? !covered.isEmpty
+            }
+            return isCovered == false ? .unknown(nil) : .noObject
         }
         let object = snapshot.objects[index]
         guard let column = place.column else { return .here(SchemaAnnotation.Place(object: object.key)) }

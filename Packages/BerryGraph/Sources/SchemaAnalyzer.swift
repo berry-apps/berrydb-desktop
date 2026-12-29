@@ -79,8 +79,9 @@ public enum SchemaAnalyzer {
             let pairs = edge.pairs.map { ForeignKeyConstraint.Pair(column: $0.column, referencedColumn: $0.referencedColumn) }
             return ForeignKeyConstraint(source: ref(child), target: ref(parent), ordinal: 0, pairs: pairs, isEnforced: nil, isValidated: nil)
         }
-        // Only a cancelled task makes it throw.
-        return ((try? LikelyRelationships.find(in: tables, besides: keys)) ?? []).map(\.constraint).map { key in
+        // Only a cancelled task makes it throw. An insight is about one column.
+        let found = (try? LikelyRelationships.find(in: tables, besides: keys, ofOneColumn: true)) ?? []
+        return found.map(\.constraint).map { key in
             let (table, column) = (key.source, key.pairs[0].column)
             return Insight(
                 rule: "schema.hidden_fk", about: "\(table.name).\(column)", in: table.database,

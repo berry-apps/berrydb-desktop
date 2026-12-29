@@ -53,6 +53,7 @@ struct DiagramLegend: View {
         case .zeroOrMany: L("Any number of rows")
         case .notEnforced: L("Key the database does not enforce")
         case .likely: L("Likely relationship that no foreign key declares")
+        case .confirmed: L("Relationship that a person confirmed and no foreign key declares")
         case .missingTable: L("Table not on the diagram, click to add")
         case .added: L("New, not applied yet")
         case .changed: L("Changed, not applied yet")

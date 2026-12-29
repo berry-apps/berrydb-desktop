@@ -133,6 +133,42 @@ struct SQLServerForeignKeyConstraintTests {
         }
     }
 
+    /// An index is read backward as well, so all columns may be descending.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aKeyTellsWhetherItsIndexHasTheRowsInOrder(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE t (a int, b int)",
+            "CREATE UNIQUE INDEX backward ON t (a DESC, b DESC)",
+            "CREATE UNIQUE INDEX forward ON t (a, b)",
+            "CREATE UNIQUE INDEX mixed ON t (a, b DESC)",
+        ]) { connection in
+            let detail = try #require(try await connection.introspector.tableDetails([table("t")]).first)
+            #expect(detail.uniqueKeys == [
+                UniqueKey(name: "backward", columns: ["a", "b"]), UniqueKey(name: "forward", columns: ["a", "b"]),
+                UniqueKey(name: "mixed", columns: ["a", "b"], isUnordered: true),
+            ])
+        }
+    }
+
+    /// Each partition has its rows in order, and the table has them only when
+    /// the first column of the key divides it.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aKeyOfAPartitionedTableIsInOrderByItsFirstColumn(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE PARTITION FUNCTION days (int) AS RANGE RIGHT FOR VALUES (10, 20)",
+            "CREATE PARTITION SCHEME by_day AS PARTITION days ALL TO ([PRIMARY])",
+            "CREATE TABLE t (id int NOT NULL, day int NOT NULL, CONSTRAINT t_pk PRIMARY KEY (id, day) ON by_day (day))",
+            "CREATE UNIQUE INDEX by_first ON t (day, id) ON by_day (day)",
+            "CREATE UNIQUE INDEX undivided ON t (id, day) ON [PRIMARY]",
+        ]) { connection in
+            let detail = try #require(try await connection.introspector.tableDetails([table("t")]).first)
+            #expect(detail.uniqueKeys == [
+                UniqueKey(name: "by_first", columns: ["day", "id"]), UniqueKey(name: "t_pk", columns: ["id", "day"], isUnordered: true),
+                UniqueKey(name: "undivided", columns: ["id", "day"]),
+            ])
+        }
+    }
+
     @Test(arguments: TestServer.sqlServerFamily)
     func onlyIndexesOverEveryRowAreUniqueKeys(server: TestServer) async throws {
         try await withSchema(server, [

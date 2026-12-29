@@ -56,12 +56,16 @@ struct FindingRow: View {
 struct FindingDetail: View {
     let item: FindingsReport.Item
     let model: FindingsModel
+    var relationships = RelationshipRowsModel()
+    var readRows: @MainActor (RelationshipPlace) async -> RelationshipRows? = { _ in nil }
     let onReveal: (SchemaObjectKey) -> Void
     let onOpenSQL: (String) -> Void
     /// Asks before the text goes.
     let onRemove: () -> Void
 
     private var finding: Finding { item.finding }
+    /// Nil for a finding about anything else than a likely relationship.
+    private var subject: RelationshipSubject? { RelationshipSubject(finding) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
@@ -71,6 +75,14 @@ struct FindingDetail: View {
             EvidenceButton(
                 evidence: finding.evidence, text: L("How is this known?"), spoken: L("How is this known?") + " " + FindingWords.title(finding)
             )
+            FindingQuestion(item: item, editor: model.answers)
+            if let place = RelationshipPlace(finding) {
+                let known = model.report?.relationships?.decisions
+                if let subject { RelationshipDecisionLine(subject: subject, known: known) }
+                RelationshipRowsView(place: place, model: relationships, read: readRows, readAt: model.report?.schemaReadAt) {
+                    if let subject { RelationshipDecisionButtons(subject: subject, known: known, editor: model.answers) }
+                }
+            }
             FindingAnswerView(item: item, model: model, onRemove: onRemove)
             FindingButtons { FindingTableButtons(item: item, onReveal: onReveal, onOpenSQL: onOpenSQL) }
         }

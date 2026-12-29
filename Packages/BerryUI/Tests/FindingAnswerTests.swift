@@ -1,4 +1,6 @@
+import BerryCore
 import BerryDriverKit
+import BerryDriverTestKit
 import BerryStore
 import SwiftUI
 import Testing
@@ -538,8 +540,12 @@ struct FindingAnswerTests {
         }
     }
 
-    @Test func theKeysReachTheFieldThatWasGivenTheKeyboard() async throws {
-        let typed = Typed(), window = WorkspacePanes.openWindow(TypedView(typed: typed), size: CGSize(width: 400, height: 200))
+    /// Of an answer, which keeps where the keyboard was, and of a name.
+    @Test(arguments: [TypedTextField.Keyboard.askedFor, nil])
+    func theKeysReachTheFieldThatWasGivenTheKeyboard(_ keyboard: TypedTextField.Keyboard?) async throws {
+        let typed = Typed()
+        typed.keyboard = keyboard
+        let window = WorkspacePanes.openWindow(TypedView(typed: typed), size: CGSize(width: 400, height: 200))
         defer { window.close() }
         func settle() async throws {
             for _ in 0..<20 {
@@ -1092,6 +1098,269 @@ struct FindingAnswerTests {
         }
     }
 
+    // MARK: Relationships
+
+    /// `withLogs` with a column that is likely to refer to `customers`.
+    private func withLikely(
+        _ body: @MainActor (WorkspaceViewModel, FindingsModel, RelationshipSubject) async throws -> Void
+    ) async throws {
+        try await withLogs { fixture, model in
+            let workspace = fixture.workspace
+            try await exec("CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)", in: workspace)
+            try await exec("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER)", in: workspace)
+            await workspace.refreshSchemaAndWait()
+            await read(workspace)
+            let finding = try #require(likely(model)?.finding)
+            try await body(workspace, model, try #require(RelationshipSubject(finding)))
+        }
+    }
+
+    /// The one about `subject`, or the first.
+    private func likely(_ model: FindingsModel, _ subject: RelationshipSubject? = nil) -> FindingsReport.Item? {
+        model.report?.items.first {
+            $0.finding.check == .likelyRelationship && (subject == nil || RelationshipSubject($0.finding) == subject)
+        }
+    }
+
+    /// Decides as the buttons do, by what the screen shows.
+    private func decide(_ decision: RelationshipDecisions.Decision, _ subject: RelationshipSubject, _ model: FindingsModel) async {
+        model.answers.decide(RelationshipChoice(decision, subject, in: model.report?.relationships?.decisions))
+        await model.answers.saving?.value
+    }
+
+    @Test func rejectingClosesTheFinding() async throws {
+        try await withLikely { workspace, model, subject in
+            await decide(.reject, subject, model)
+            #expect(model.answers.done.map { FindingsText.done($0) } == L("Ruled out as a relationship."))
+            let entry = try #require(try await stored(workspace).first)
+            #expect(entry.field == .refersNotTo && entry.state == .dismissed && entry.author == "An")
+            #expect(AnnotationScreenText.byline(entry).hasPrefix("Ruled out by An"))
+            await read(workspace)
+            #expect(likely(model) == nil && model.report?.decided == 1 && model.decided.isEmpty)
+            #expect(model.report?.relationships?.standing.map(\.isConfirmed) == [false])
+            model.filter = .answered
+            #expect(model.decided.flatMap(\.standing).map(\.subject) == [subject] && model.counts[.answered] == 1)
+
+            // Undone at once, or taken back later.
+            model.answers.undo()
+            await model.answers.saving?.value
+            await read(workspace)
+            #expect(try await stored(workspace).isEmpty && likely(model) != nil)
+            await decide(.confirm, subject, model)
+            await read(workspace)
+            #expect(likely(model) == nil && model.report?.relationships?.standing.map(\.isConfirmed) == [true])
+            #expect(model.forAssistant.confirmed == 1 && model.forAssistant.answered == 0)
+            await decide(.takeBack, subject, model)
+            await read(workspace)
+            #expect(try await stored(workspace).isEmpty && likely(model) != nil)
+        }
+    }
+
+    /// The person saw no decision there.
+    @Test func aDecisionOfAnotherWindowIsNotReplaced() async throws {
+        try await withLikely { workspace, model, subject in
+            let seen = model.report?.relationships?.decisions, target = try workspace.answerTarget()
+            _ = try await workspace.decide(RelationshipChoice(.reject, subject, in: seen), target)
+            let late = try await workspace.decide(RelationshipChoice(.confirm, subject, in: seen), target)
+            #expect(late.staying == 1 && late.steps.isEmpty)
+            #expect(try await stored(workspace).map(\.field) == [.refersNotTo])
+            await decide(.confirm, subject, model)
+            #expect(model.answers.note == AnnotationScreenText.changedMeanwhile(1) && model.answers.done == nil)
+        }
+    }
+
+    /// Also when every row has a match, from the button to the last number.
+    @Test func aCheckNeverConfirms() async throws {
+        try await withLikely { workspace, model, subject in
+            let stand = ReadingStand(), reading = try await openCheck(stand, subject, model, in: workspace)
+            reading.start()
+            stand.give(ReadingStand.check(reading.reading, rows: 9, withoutParent: 0, .finished))
+            await reading.settle()
+            let check = try #require(workspace.relationshipRows.checks[subject])
+            #expect(check.rows == 9 && check.withoutParent == 0 && check.evidence.count == .exact)
+            await read(workspace)
+            #expect(try await stored(workspace).isEmpty && likely(model)?.state == .open)
+            // It is no decision either, and has none of its signs.
+            #expect(check.evidence.mark != .confirmed && model.report?.decided == 0)
+            #expect(model.report?.relationships?.decisions.standing(subject) == nil && model.forAssistant.confirmed == 0)
+        }
+    }
+
+    // MARK: A check of the rows
+
+    enum Leaving: CaseIterable { case row, heading, filter, search, report, tab }
+
+    /// Opens the row of the likely relationship, and in it a check that the
+    /// stand answers.
+    private func openCheck(
+        _ stand: ReadingStand, _ subject: RelationshipSubject, _ model: FindingsModel, in workspace: WorkspaceViewModel
+    ) async throws -> ReadingModel {
+        let rows = workspace.relationshipRows, finding = try #require(likely(model, subject)).id
+        rows.newReading = { reading, _ in stand.model(of: reading.table, reading.measures) }
+        model.setOpen(.finding(finding), true)
+        let asked = try #require(await workspace.rows(of: .columns(subject)))
+        rows.openCheck(.columns(subject), asked)
+        let reading = try #require(rows.open?.reading)
+        reading.load()
+        await reading.settle()
+        return reading
+    }
+
+    @Test func aCheckIsHeldUntilItsRowCloses() async throws {
+        try await withLikely { workspace, model, subject in
+            let stand = ReadingStand(), rows = workspace.relationshipRows, place = RelationshipPlace.columns(subject)
+            let reading = try await openCheck(stand, subject, model, in: workspace), finding = try #require(likely(model)).id
+            #expect(rows.canRead() && stand.runs.isEmpty)
+            #expect(model.openRow(of: place) == .finding(finding))
+            // Asked for again, it is the same one.
+            let again = try #require(await workspace.rows(of: place))
+            rows.openCheck(place, again)
+            #expect(rows.open?.reading === reading)
+
+            reading.start()
+            stand.give(ReadingStand.check(reading.reading, rows: 40, withoutParent: 2))
+            try await until { await reading.result != nil }
+            #expect(rows.check(of: subject)?.withoutParent == 2 && rows.checks.isEmpty)
+            // Another row, and the same findings read again.
+            model.setOpen(.check(.noPrimaryKey), true)
+            await read(workspace)
+            #expect(rows.open?.reading === reading && stand.pauses == 0)
+
+            stand.whenPaused = ReadingStand.check(reading.reading, rows: 50, withoutParent: 3, .early(.stopped))
+            model.setOpen(.finding(finding), false)
+            #expect(rows.open == nil)
+            await reading.settle()
+            #expect(stand.pauses == 1)
+            // What it counted until then stays, and decides nothing.
+            #expect(rows.checks[subject]?.withoutParent == 3 && rows.check(of: subject)?.withoutParent == 3)
+            #expect(try await stored(workspace).isEmpty)
+        }
+    }
+
+    /// Nobody could see or stop it any more.
+    @Test(arguments: Leaving.allCases)
+    func aCheckEndsWithItsRow(leaving: Leaving) async throws {
+        try await withLikely { workspace, model, subject in
+            let stand = ReadingStand(), finding = try #require(likely(model)).id
+            workspace.openTool(.insights)
+            if leaving == .heading { try await addAnotherLikely(model, in: workspace) }
+            _ = try await openCheck(stand, subject, model, in: workspace)
+            switch leaving {
+            case .row: model.setOpen(.finding(finding), false)
+            case .heading: model.setOpen(.check(.likelyRelationship), false)
+            case .filter: model.filter = .answered
+            case .search: model.search = "no table is called so"
+            case .report: await model.load { _ in FoundThings.report([Finding]()) }
+            case .tab: workspace.closeTab(id: WorkspaceTab.tool(.insights).id)
+            }
+            // Without this the wait below lasts until its limit.
+            try #require(workspace.relationshipRows.open == nil)
+            // Which it had for the size of the table.
+            try await until { await stand.isConnectionClosed }
+        }
+    }
+
+    /// A heading stands above several findings alone. Closing it closes the row
+    /// of the check, whether or not that reads.
+    @Test func aRunningCheckEndsWithItsHeading() async throws {
+        try await withLikely { workspace, model, subject in
+            try await addAnotherLikely(model, in: workspace)
+            let stand = ReadingStand(), rows = workspace.relationshipRows, reading = try await openCheck(stand, subject, model, in: workspace)
+            stand.whenPaused = ReadingStand.check(reading.reading, rows: 50, withoutParent: 3, .early(.stopped))
+            reading.start()
+            model.setOpen(.check(.likelyRelationship), false)
+            try #require(rows.open == nil)
+            await reading.settle()
+            #expect(stand.pauses == 1 && rows.checks[subject]?.withoutParent == 3)
+        }
+    }
+
+    /// With two of them the check has a heading.
+    private func addAnotherLikely(_ model: FindingsModel, in workspace: WorkspaceViewModel) async throws {
+        try await exec("CREATE TABLE bills (id INTEGER PRIMARY KEY, customer_id INTEGER)", in: workspace)
+        await workspace.refreshSchemaAndWait()
+        await read(workspace)
+        try #require(model.heading(for: .likelyRelationship)?.count == 2)
+    }
+
+    /// Its numbers are the reason that a person waits for.
+    @Test func aRunningCheckOutlastsASearchAndAFilter() async throws {
+        try await withLikely { workspace, model, subject in
+            let stand = ReadingStand(), rows = workspace.relationshipRows, place = RelationshipPlace.columns(subject)
+            let reading = try await openCheck(stand, subject, model, in: workspace)
+            reading.start()
+            for (hide, show) in [
+                ({ model.search = "no table is called so" }, { model.search = "" }), ({ model.filter = .answered }, { model.filter = .open }),
+            ] {
+                hide()
+                #expect(model.openRow(of: place) == nil && rows.open?.reading === reading)
+                show()
+                #expect(model.openRow(of: place) != nil && rows.open?.reading === reading)
+            }
+            #expect(stand.pauses == 0)
+
+            // One that ended while it was hidden still has its panel.
+            model.search = "no table is called so"
+            stand.give(ReadingStand.check(reading.reading, rows: 50, withoutParent: 3, .finished))
+            await reading.settle()
+            model.search = ""
+            #expect(rows.open?.reading === reading && model.openRow(of: place) != nil)
+
+            // Nothing brings the row of another list back.
+            model.search = "no table is called so"
+            await model.load { _ in FoundThings.report([Finding]()) }
+            #expect(rows.open == nil && rows.checks[subject]?.withoutParent == 3)
+        }
+    }
+
+    @Test func closingInsightsAsksAboutARunningCheck() async throws {
+        try await withLikely { workspace, model, subject in
+            let stand = ReadingStand(), asked = UnsavedWorkQuestionTests.Asked(), tab = WorkspaceTab.tool(.insights)
+            workspace.askAboutUnsavedWork = asked.ask
+            stand.list = { item, untilOver in workspace.runningWork.start(item) { _ in await untilOver() } }
+            workspace.openTool(.insights)
+            let reading = try await openCheck(stand, subject, model, in: workspace)
+            stand.whenPaused = ReadingStand.check(reading.reading, rows: 50, withoutParent: 3, .early(.stopped))
+            #expect(!workspace.hasUnsavedChanges(tab))
+            reading.start()
+            stand.give(ReadingStand.check(reading.reading, rows: 40, withoutParent: 2))
+            try await until { await reading.result != nil }
+            let items = [UnsavedWork.Item.runningReading(of: "orders", keepsNumbers: true)]
+            // Named once by a step that ends the connection.
+            for step in [UnsavedWork.Step.closingTabs, .closingWindow, .disconnecting] {
+                #expect(workspace.unsavedWork(before: step).items == items, "\(step)")
+            }
+
+            workspace.confirmingClose(of: [tab])
+            #expect(asked.works.map(\.items) == [items] && asked.works.first?.save == nil)
+            #expect(workspace.relationshipRows.open?.reading === reading && stand.pauses == 0)
+            asked.answer = .discard
+            workspace.confirmingClose(of: [tab])
+            try await until { await stand.pauses == 1 }
+            await reading.settle()
+            #expect(workspace.relationshipRows.open == nil && !workspace.tabs.contains { $0.id == tab.id })
+            #expect(workspace.relationshipRows.checks[subject]?.withoutParent == 3)
+        }
+    }
+
+    /// Its last result comes after the connection has gone, whose end can close
+    /// the check first.
+    @Test(arguments: [false, true])
+    func anotherConnectionGetsNoCheckOfTheOneBefore(isClosedFirst: Bool) async throws {
+        try await withLikely { workspace, model, subject in
+            let stand = ReadingStand(), rows = workspace.relationshipRows
+            let reading = try await openCheck(stand, subject, model, in: workspace)
+            reading.start()
+            stand.give(ReadingStand.check(reading.reading, rows: 40, withoutParent: 2))
+            try await until { await reading.result != nil }
+            if isClosedFirst { rows.close() }
+            rows.reset()
+            stand.give(ReadingStand.check(reading.reading, rows: 50, withoutParent: 3, .early(.stopped)))
+            await reading.settle()
+            #expect(rows.open == nil && rows.checks.isEmpty)
+        }
+    }
+
     // MARK: Closing
 
     @Test(arguments: [UnsavedWork.Answer.save, .discard, .cancel])
@@ -1128,5 +1397,9 @@ struct FindingAnswerTests {
         #expect(AnnotationScreenText.field(.finding(.noPrimaryKey)) == FindingWords.name(.noPrimaryKey))
         let answer = FoundThings.answered(FoundThings.withoutKey("logs"), "A log", setAside: true).answer
         #expect(answer.map { AnnotationScreenText.byline($0.entry).hasPrefix("Set aside by Ann") } == true)
+    }
+
+    @Test func aTextOfALaterVersionIsNotCalledByItsRawValue() {
+        #expect(AnnotationScreenText.field(SchemaAnnotation.Field(rawValue: "colour")) == L("Text of a newer version"))
     }
 }

@@ -18,10 +18,16 @@ public struct FindingsReport: Sendable {
         public let dismissedBefore: Date?
         /// Under which IDs that is stored, to take it back.
         public let dismissedAs: Set<String>
+        /// What a person decided about the relationship that was found.
+        public let decision: RelationshipDecisions.Standing?
 
-        public init(finding: Finding, answer: FindingAnswer? = nil, dismissedBefore: Date? = nil, dismissedAs: Set<String> = []) {
+        public init(
+            finding: Finding, answer: FindingAnswer? = nil, dismissedBefore: Date? = nil, dismissedAs: Set<String> = [],
+            decision: RelationshipDecisions.Standing? = nil
+        ) {
             self.finding = finding
             self.answer = answer
+            self.decision = decision
             self.dismissedBefore = dismissedBefore
             self.dismissedAs = dismissedAs
         }
@@ -124,6 +130,13 @@ public struct FindingsReport: Sendable {
     /// Answers whose finding is not there any more, though its check ran, with
     /// the finding that each may belong to now.
     public let noLongerFound: [(entry: SchemaAnnotation, candidate: Finding?)]
+    /// How many likely relationships are not in `items`, because a person
+    /// confirmed them, ruled them out, or confirmed another one of their column.
+    /// Say it beside an empty list, which would look as if none was found.
+    public let decided: Int
+    /// What people decided about relationships, also about those that no check
+    /// finds. Nil where no decision was read.
+    public let relationships: DecidedRelationships?
     public let waiting: IndexesWaiting?
     /// Nil without any statistics.
     public let sizes: TableSizes?
@@ -148,7 +161,8 @@ public struct FindingsReport: Sendable {
 
     public init(
         items: [Item], ran: [Finding.Check], pending: [Finding.Check] = [], gaps: [FindingGap] = [],
-        noLongerFound: [(entry: SchemaAnnotation, candidate: Finding?)] = [], waiting: IndexesWaiting? = nil, sizes: TableSizes? = nil,
+        noLongerFound: [(entry: SchemaAnnotation, candidate: Finding?)] = [], decided: Int = 0,
+        relationships: DecidedRelationships? = nil, waiting: IndexesWaiting? = nil, sizes: TableSizes? = nil,
         schemaReadAt: Date, statisticsReadAt: Date? = nil, statisticsFailure: StatisticsFailure? = nil,
         engine: SchemaSnapshot.Engine? = nil, isWithoutTables: Bool = false, seesEverything: Bool? = nil, schemas: [String]? = nil,
         isOneReading: Bool = false
@@ -158,6 +172,8 @@ public struct FindingsReport: Sendable {
         self.pending = pending
         self.gaps = gaps
         self.noLongerFound = noLongerFound
+        self.decided = decided
+        self.relationships = relationships
         self.waiting = waiting
         self.sizes = sizes
         self.schemaReadAt = schemaReadAt

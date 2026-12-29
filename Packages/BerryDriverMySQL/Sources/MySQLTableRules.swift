@@ -555,6 +555,17 @@ extension ColumnClauses {
     }
 }
 
+extension MySQLIntrospector: CheckConditionReading {
+    /// From SHOW CREATE TABLE as well. CHECK_CLAUSE of MySQL has other
+    /// characters than the check where a text in it is not ASCII: `é` is
+    /// `Ã©` there (observed with MySQL 8.4.13).
+    public func checkConditions(of table: TableRef) async throws -> [TableCheck] {
+        let object = SchemaObject(kind: .table, name: table.name, database: table.database ?? defaultDatabase)
+        let shown = try await definition(of: object).sql
+        return CreateTableText(shown, quotesNames: true).map { Self.checks(in: $0) } ?? []
+    }
+}
+
 extension MySQLIntrospector: TableCheckReading {
     public var hasUniqueConstraints: Bool { false }
 

@@ -96,7 +96,7 @@ enum WriteEstimateText {
     private static func text(of removal: RowImportEstimate.Removal, bundle: Bundle) -> [String] {
         var lines = [
             removal.rowCount.map { String(localized: "Rows that will be deleted: \($0)", bundle: bundle) }
-                ?? String(localized: "The rows that will be deleted could not be counted.", bundle: bundle),
+                ?? String(localized: "BerryDB did not count the rows that will be deleted.", bundle: bundle),
         ]
         guard let dependents = removal.dependents else {
             return lines + [String(

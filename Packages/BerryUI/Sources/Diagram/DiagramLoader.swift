@@ -1,6 +1,8 @@
 import BerryCore
 import BerryDiagram
 import BerryDriverKit
+import BerryGraph
+import BerryStore
 import Foundation
 import Observation
 
@@ -43,6 +45,22 @@ struct DiagramReading: Sendable, Equatable {
 
     /// What the check for likely relationships went by. Nil without one.
     var likely: DiagramLikelyCheck?
+    /// What people decided about relationships. Nil where nothing can be
+    /// decided.
+    var decided: DecidedRelationships?
+    /// Whether the decisions could not be read, so that lines can be missing
+    /// or be shown that somebody ruled out.
+    var lacksDecisions = false
+
+    /// What does not count now, about the tables that are here.
+    var unsettled: [RelationshipDecisions.Unsettled] {
+        guard let unsettled = decided?.unsettled, !unsettled.isEmpty else { return [] }
+        let here = Set(model.tables.map(\.id))
+        return unsettled.filter { unsettled in
+            let owner = unsettled.entry.place.owner
+            return here.contains(DiagramNodeID(TableRef(database: owner.database, name: owner.name)))
+        }
+    }
 
     var omittedTableCount: Int { omittedTables.count }
 

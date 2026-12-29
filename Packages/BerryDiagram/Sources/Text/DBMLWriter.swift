@@ -53,11 +53,11 @@ public enum DBMLWriter {
         }
         // A `Ref` is a foreign key wherever the file is read.
         for guess in content.guesses {
-            guard let parent = guess.parent else { continue }
-            let pairs = guess.constraint.pairs
-            let child = names[guess.child] + "." + columns[guess.child].list(pairs.map(\.column))
-            let target = names[parent] + "." + columns[parent].list(pairs.compactMap(\.referencedColumn))
-            blocks.append("// Likely, and not declared as a foreign key: \(child) refers to \(target).")
+            guard guess.parent != nil || guess.isConfirmed else { continue }
+            let child = names[guess.child] + "." + columns[guess.child].list(guess.constraint.pairs.map(\.column))
+            let target = parentName(of: guess, names: names, columns: columns) + (guess.parent == nil ? ", which is not in this file" : "")
+            let standing = guess.standing.prefix(1).uppercased() + guess.standing.dropFirst()
+            blocks.append("// \(standing), and not declared as a foreign key: \(child) refers to \(target).")
         }
         return WrittenDiagram(text: blocks.map { $0 + "\n" }.joined(separator: "\n"), losses: losses.list)
     }
@@ -108,6 +108,15 @@ public enum DBMLWriter {
         return (lines + ["}"]).joined(separator: "\n")
     }
 
+    /// With the columns that are referred to, where all of them are known.
+    private static func parentName(of key: TextContent.Key, names: [String], columns: [ColumnNames]) -> String {
+        let referenced = key.constraint.pairs.compactMap(\.referencedColumn)
+        let target = [key.constraint.target.database, key.constraint.target.name].compactMap { $0 }.map(quoted).joined(separator: ".")
+        let table = key.parent.map { names[$0] } ?? target
+        guard referenced.count == key.constraint.pairs.count, !referenced.isEmpty else { return table }
+        return table + "." + (key.parent.map { columns[$0].list(referenced) } ?? TextContent.list(referenced.map { quoted($0.orNoName) }))
+    }
+
     /// The parent on the left, as the official importer writes the keys of a
     /// database. In a one-to-one relationship the column on the right is the
     /// one that has the key.
@@ -131,11 +140,7 @@ public enum DBMLWriter {
 
         guard constraint.isTargetKnown else { return "// \(child) refers to a table that is not known." }
         let referenced = constraint.pairs.compactMap(\.referencedColumn)
-        let target = [constraint.target.database, constraint.target.name].compactMap { $0 }.map(quoted).joined(separator: ".")
-        var parent = key.parent.map { names[$0] } ?? target
-        if referenced.count == constraint.pairs.count, !referenced.isEmpty {
-            parent += "." + (key.parent.map { columns[$0].list(referenced) } ?? TextContent.list(referenced.map { quoted($0.orNoName) }))
-        }
+        let parent = parentName(of: key, names: names, columns: columns)
         guard let parentIndex = key.parent else {
             return "// \(child) refers to \(parent), which is not in this file."
         }

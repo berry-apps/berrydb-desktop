@@ -307,6 +307,30 @@ struct MySQLForeignKeyConstraintTests {
 
     // MARK: - Tables and unique keys
 
+    /// An index is read backward as well, so all columns may be descending.
+    /// A server that knows no descending index builds an ascending one, and
+    /// `mixed` is in order there.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aKeyTellsWhetherItsIndexHasTheRowsInOrder(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE t (a INT, b INT, UNIQUE KEY backward (a DESC, b DESC), UNIQUE KEY forward (a, b), UNIQUE KEY mixed (a, b DESC))",
+            "CREATE TABLE m (a INT, UNIQUE KEY hashed (a) USING HASH, UNIQUE KEY tree (a) USING BTREE) ENGINE = MEMORY",
+        ]) { connection in
+            let descending = try await connection.queryAll(
+                "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '\(Self.shop)' AND INDEX_NAME = 'mixed' AND COLLATION = 'D'"
+            )
+            let isMixed = descending.first?.first?.displayString == "1"
+            let details = try await connection.introspector.tableDetails([table("t"), table("m")])
+            #expect(details.map(\.uniqueKeys) == [
+                [
+                    UniqueKey(name: "backward", columns: ["a", "b"]), UniqueKey(name: "forward", columns: ["a", "b"]),
+                    UniqueKey(name: "mixed", columns: ["a", "b"], isUnordered: isMixed),
+                ],
+                [UniqueKey(name: "hashed", columns: ["a"], isUnordered: true), UniqueKey(name: "tree", columns: ["a"])],
+            ])
+        }
+    }
+
     @Test(arguments: TestServer.mysqlFamily)
     func onlyIndexesOverWholeColumnsAreUniqueKeys(server: TestServer) async throws {
         try await withSchema(server, [

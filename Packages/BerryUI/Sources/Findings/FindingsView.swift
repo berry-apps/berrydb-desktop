@@ -20,6 +20,8 @@ struct FindingsView<Key: Equatable & Sendable>: View {
     /// tab is not in sight.
     var onShow: (ToolScreens.Insights) -> Void = { _ in }
     let onOpenSQL: (String) -> Void
+    var relationships = RelationshipRowsModel()
+    var readRows: @MainActor (RelationshipPlace) async -> RelationshipRows? = { _ in nil }
     /// The insight of a recent query that is not to come again, and one that
     /// may all the same.
     let onDismissQuery: (String) -> Void
@@ -193,7 +195,9 @@ struct FindingsView<Key: Equatable & Sendable>: View {
                         LostAnswerRow(entry: lost.entry, candidate: lost.candidate, editor: model.answers) { ask(.lost(lost.entry)) }
                     }
                 } else {
+                    if model.filter == .open { decided(in: report) }
                     findings(report)
+                    if model.filter != .open { decided(in: report) }
                 }
                 if isEmpty { nothing(in: report) }
                 if model.filter == .open, !model.isSearching {
@@ -214,7 +218,7 @@ struct FindingsView<Key: Equatable & Sendable>: View {
             // The field takes the keyboard with it when it goes.
             .onChange(of: model.answers.timesDone) { isListFocused = true }
             .onKeyPress(.return) {
-                guard !isTyping, let row = model.selection else { return .ignored }
+                guard !isTyping, let row = model.selection, !hasPanel(row) else { return .ignored }
                 guard let table = model.table(of: row) else { return model.activate(row) ? .handled : .ignored }
                 onReveal(table)
                 return .handled
@@ -222,15 +226,27 @@ struct FindingsView<Key: Equatable & Sendable>: View {
             .onKeyPress(.rightArrow) { open(true) }
             .onKeyPress(.leftArrow) { open(false) }
             .onChange(of: inSight, initial: true) { old, inSight in
-                guard let row = inSight.row else { return }
+                // The heading of an open row can be above what is on the screen.
+                // Scrolling back to it would take the panel out of sight.
+                guard let row = inSight.row, !hasPanel(row) || inSight.hasField else { return }
                 // A field that went leaves the list where it is.
                 if old.row == row, old.hasField, !inSight.hasField { return }
                 // A line that opened just now is not in the list yet. The field
                 // in it is made, and gets the keyboard, once it is in sight.
                 Task {
+                    // The panel can have opened by now.
+                    if hasPanel(row) {
+                        if inSight.hasField { proxy.scrollTo(FindingsLine.ID(row: row, isDetail: true)) }
+                        return
+                    }
                     if isLine(row) { proxy.scrollTo(FindingsLine.ID(row: row, isDetail: false)) } else { proxy.scrollTo(row) }
                     if inSight.isOpen { proxy.scrollTo(FindingsLine.ID(row: row, isDetail: true)) }
                 }
+            }
+            // A click in the text of a row does not select it. With another row
+            // selected, a key that is pressed in the panel would act on that.
+            .onChange(of: relationships.open?.place) {
+                if let panelRow { model.selection = panelRow }
             }
         }
     }
@@ -267,6 +283,12 @@ struct FindingsView<Key: Equatable & Sendable>: View {
             if let heading = model.heading(for: check) { SetAllAsideButton(heading: heading, model: model) }
         case .finding(let id):
             if let item = model.item(id) {
+                if let subject = RelationshipSubject(item.finding) {
+                    RelationshipDecisionButtons(
+                        subject: subject, known: model.report?.relationships?.decisions, editor: model.answers,
+                        showReplaced: model.isOpen(row) ? nil : { model.click(row) }
+                    )
+                }
                 FindingActions(item: item, model: model, onRemove: { ask(.finding(item)) }, isMenu: true)
                 Divider()
                 FindingTableButtons(item: item, onReveal: onReveal, onOpenSQL: onOpenSQL)
@@ -274,6 +296,8 @@ struct FindingsView<Key: Equatable & Sendable>: View {
         case .lost:
             if let lost = model.lost.first(where: { $0.id == row }) {
                 LostAnswerButtons(entry: lost.entry, candidate: lost.candidate, editor: model.answers) { ask(.lost(lost.entry)) }
+            } else if let decided = model.decided.first(where: { $0.id == row }) {
+                DecidedRelationshipMenu(decided: decided, known: model.report?.relationships?.decisions, editor: model.answers)
             }
         case .query(let place):
             if let insight = model.queries?.insights.first(where: { $0.place == place }) {
@@ -313,7 +337,7 @@ struct FindingsView<Key: Equatable & Sendable>: View {
     }
 
     private func open(_ isOpen: Bool) -> KeyPress.Result {
-        guard !isTyping, let row = model.selection else { return .ignored }
+        guard !isTyping, let row = model.selection, !hasPanel(row) else { return .ignored }
         if !isOpen, !model.isOpen(row), let heading = model.heading(of: row) {
             model.selection = heading
             return .handled
@@ -329,12 +353,41 @@ struct FindingsView<Key: Equatable & Sendable>: View {
     /// The keys of the list are those of a text field too.
     private var isTyping: Bool { NSApp.keyWindow?.firstResponder is NSText }
 
-    private var isEmpty: Bool { model.filter == .noLongerFound ? model.lost.isEmpty : model.sections.isEmpty }
+    /// They are those of a panel in the row too, where they would close the
+    /// row and end the check with it.
+    private func hasPanel(_ row: FindingsModel.RowID) -> Bool { panelRow == row }
+
+    /// The row in which a check of the rows is open.
+    private var panelRow: FindingsModel.RowID? { relationships.open.flatMap { model.openRow(of: $0.place) } }
+
+    private var isEmpty: Bool {
+        switch model.filter {
+        case .noLongerFound: model.lost.isEmpty
+        // What does not count is no finding, so that there is none is still
+        // said.
+        case .open: model.sections.isEmpty
+        case .answered, .setAside: model.sections.isEmpty && model.decided.isEmpty
+        }
+    }
+
+    /// What does not count any more comes before the findings, since nothing
+    /// else says that it has lost its effect.
+    @ViewBuilder private func decided(in report: FindingsReport) -> some View {
+        if !model.decided.isEmpty {
+            Section {
+                ForEach(model.decided) { DecidedRelationshipRow(decided: $0, known: report.relationships?.decisions, editor: model.answers) }
+            } header: {
+                Text(model.filter == .open ? L("Decisions about relationships that do not count now") : L("Decisions about relationships"))
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
+    }
 
     @ViewBuilder private func nothing(in report: FindingsReport) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(model.isSearching ? L("Nothing to show with this search and filter.") : FindingsText.nothing(model.filter, in: report))
                 .fixedSize(horizontal: false, vertical: true)
+            if report.decided > 0, model.filter == .open, !model.isSearching { AnnotationCaption(RelationshipText.decided(report.decided)) }
             if report.items.isEmpty, model.filter == .open {
                 ForEach(report.ran, id: \.self) { AnnotationCaption(FindingWords.name($0)) }
             }
@@ -473,7 +526,10 @@ struct FindingsView<Key: Equatable & Sendable>: View {
                 .font(.callout)
                 .padding(.leading, BerryTheme.Space.lg)
         case .finding(let item, let isAlone):
-            FindingDetail(item: item, model: model, onReveal: onReveal, onOpenSQL: onOpenSQL, onRemove: { ask(.finding(item)) })
+            FindingDetail(
+                item: item, model: model, relationships: relationships, readRows: readRows, onReveal: onReveal, onOpenSQL: onOpenSQL,
+                onRemove: { ask(.finding(item)) }
+            )
                 .padding(.leading, isAlone ? 0 : BerryTheme.Space.lg)
         case .rest: EmptyView()
         }

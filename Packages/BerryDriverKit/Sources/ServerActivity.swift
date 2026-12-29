@@ -56,6 +56,9 @@ public enum OwnSessionRole: Hashable, Sendable {
     /// Opened while a diagram of tables is, to read their keys and columns.
     case diagram
     case aiReadOnly
+    /// Reads rows of tables for a count or a check that a person started, and
+    /// closed after it.
+    case reading
     /// Opened to look at what a saved profile's user may do, and closed
     /// after that.
     case privilegeCheck

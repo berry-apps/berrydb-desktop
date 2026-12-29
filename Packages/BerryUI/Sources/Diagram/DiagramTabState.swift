@@ -1,6 +1,7 @@
 import AppKit
 import BerryDiagram
 import BerryDriverKit
+import BerryGraph
 import Observation
 
 /// Tables that a person asks for, and the one on the diagram they are next to.
@@ -65,7 +66,11 @@ public final class DiagramTabState {
     /// diagram it is written with the next change, or when the tab is closed.
     @ObservationIgnored var viewport: DiagramViewport?
     var selection: DiagramTarget? {
-        didSet { if selection != oldValue { finder.follow(selection) } }
+        didSet {
+            guard selection != oldValue else { return }
+            finder.follow(selection)
+            endHiddenCheck()
+        }
     }
     let finder = DiagramFinder()
     /// The chain of keys that is shown between two tables.
@@ -104,7 +109,19 @@ public final class DiagramTabState {
     /// Nil where no queries are logged.
     let joinReader: @MainActor () -> DiagramJoinReader?
     /// What it read, for as long as the diagram is not read again.
-    @ObservationIgnored var joins: Task<[DiagramJoin: Int], Never>?
+    @ObservationIgnored var joins: Task<[Set<DiagramJoin>: [Int]], Never>?
+    /// Nil where nothing can be decided about a relationship.
+    let relationships: DiagramRelationships?
+    /// What people decided, when it was read, and whether with what is known of
+    /// the tables.
+    @ObservationIgnored var people: (revision: Int, hasTables: Bool, task: Task<DiagramDecisions?, any Error>)?
+    /// Which views have each join, for as long as `joins`.
+    @ObservationIgnored var viewJoins: Task<[Set<DiagramJoin>: [String]], Never>?
+    @ObservationIgnored var deciding: Task<Void, Never>?
+    /// Where the last decision stands among the steps that can be undone.
+    @ObservationIgnored var decisionStamp: Int?
+    /// The selected lines, once a person took them off.
+    @ObservationIgnored var leaving: DiagramTarget?
     private let picture: @Sendable (DiagramDrawing) -> Picture
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var arranging: Task<Void, Never>?
@@ -126,7 +143,7 @@ public final class DiagramTabState {
     init(
         loader: DiagramLoader, database: String, driver: DriverID, patience: Duration = .milliseconds(300),
         pasteboard: NSPasteboard = .general, exporter: DiagramExporter = DiagramExporter(),
-        joinReader: @escaping @MainActor () -> DiagramJoinReader? = { nil },
+        relationships: DiagramRelationships? = nil, joinReader: @escaping @MainActor () -> DiagramJoinReader? = { nil },
         picture: @escaping @Sendable (DiagramDrawing) -> Picture = { DiagramTabState.picture(of: $0) }
     ) {
         self.loader = loader
@@ -135,9 +152,11 @@ public final class DiagramTabState {
         self.patience = patience
         self.pasteboard = pasteboard
         self.exporter = exporter
+        self.relationships = relationships
         self.joinReader = joinReader
         self.picture = picture
         loader.onEnd = { [weak self] in self?.arrange($0) }
+        relationships?.editor.onDecide = { [weak self] in self?.willDecide($0) }
     }
 
     var subject: DiagramSubject { loader.subject }
@@ -220,7 +239,7 @@ public final class DiagramTabState {
         }
         self.addition = addition
         start = (document.version, Set((newest?.model.tables ?? []).map(\.id)))
-        if addition == nil { joins = nil }
+        if addition == nil { (joins, viewJoins, people) = (nil, nil, nil) }
         message = nil
         // With a change that is still being laid out.
         var choice = isKept ? document.choice : newest?.choice ?? DiagramChoice()
@@ -273,7 +292,12 @@ public final class DiagramTabState {
             if case .failed(let reason) = interruption {
                 reloadFailure = addition == nil ? DiagramText.notReloaded(reason) : DiagramText.notAdded(reason)
             }
-            if canLayOut, isKept && document.version != start.version || plan != drawnPlan { layOutAgain() }
+            if canLayOut, isKept && document.version != start.version || plan != drawnPlan {
+                layOutAgain()
+            } else {
+                // Decisions wait for the end of a reading.
+                decideAgain()
+            }
             return
         }
         if let moved { (document.database, document.known) = (moved, [:]) }
@@ -371,16 +395,20 @@ public final class DiagramTabState {
         let (version, expanded, board, arrangement) = (document.version, document.expanded, document.board, document.arrangement)
         let plan = plan
         arranging = Task {
-            guard let reading = await checked(reading),
-                  var drawing = await Self.drawing(
-                      of: reading, showing: plan, expanded: expanded, on: board, arranging: arrangement, after: earlier, anchor: anchor,
-                      focus: focus
-                  ),
-                  !Task.isCancelled else { return }
+            guard let reading = await checked(reading) else { return }
+            let next = focus == nil ? target(after: leaving, on: reading.model) : nil
+            guard var drawing = await Self.drawing(
+                of: reading, showing: plan, expanded: expanded, on: board, arranging: arrangement, after: earlier, anchor: anchor,
+                focus: focus ?? next
+            ), !Task.isCancelled else { return }
             drawing.focusedColumn = column
             unshown = nil
             finish(drawing)
+            leaving = nil
+            // The panel that had the keyboard is gone with its line.
+            if next != nil { wantsFocus = true }
             self.reading = reading
+            endHiddenCheck()
             self.drawing = drawing
             drawnPlan = plan
             guard isOwn, isKept else { return }
@@ -389,6 +417,9 @@ public final class DiagramTabState {
             if version == document.version { document.settle(placed, by: self) }
         }
     }
+
+    /// The lines are the same, so the diagram is not laid out again.
+    func decided(_ decided: DecidedRelationships?) { reading?.decided = decided }
 
     private func endProgress() {
         waiting?.cancel()
@@ -433,6 +464,9 @@ public final class DiagramTabState {
         Self.openTabs.remove(self)
         if unshown != nil { document.handOver(from: self) }
         joins?.cancel()
+        viewJoins?.cancel()
+        deciding?.cancel()
+        relationships?.rows.close()
         loader.cancel()
         waiting?.cancel()
         arranging?.cancel()
@@ -568,9 +602,10 @@ public final class DiagramTabState {
     ) async -> [DiagramFileContent] {
         func content(_ reading: DiagramReading, _ drawing: DiagramDrawing, title: String) async -> DiagramFileContent {
             var content = await file(reading, drawing, title: title)
-            guard !reading.model.guesses.isEmpty else { return content }
+            guard reading.model.likelyCount > 0 else { return content }
+            // What a person confirmed is on every picture of the diagram.
             var declared = reading
-            declared.model.guesses = []
+            declared.model.guesses.removeAll { !$0.isConfirmed }
             if let drawing = await Self.drawing(of: declared, showing: plan, expanded: expanded, on: drawing.board, after: drawing) {
                 content.declared = [await file(declared, drawing, title: title)]
             }
@@ -578,6 +613,7 @@ public final class DiagramTabState {
         }
         func file(_ reading: DiagramReading, _ drawing: DiagramDrawing, title: String) async -> DiagramFileContent {
             var content = DiagramFileContent(title: title, picture: drawing.picture)
+            content.hasUndeclared = !reading.model.guesses.isEmpty
             guard reading.groups.isEmpty else { return content }
             let expanded = expanded.union([reading.root].compactMap { $0 })
             content.texts[.mermaid] = await text(of: reading, expanded: expanded, as: .mermaid)

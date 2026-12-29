@@ -514,7 +514,7 @@ struct SQLServerCSVNewTableTests {
     }
 }
 
-@Suite("CSV file into a new table, libSQL", .enabled(if: LibSQLTestServer.libsql != nil))
+@Suite("CSV file into a new table, libSQL", .enabled(if: LibSQLTestServer.libsql != nil), .oneAtATimeOnLibSQL)
 struct LibSQLCSVNewTableTests {
     @Test func theTableHoldsTheFileOrIsNotMade() async throws {
         DriverRegistry.register(LibSQLDriver.self)

@@ -72,7 +72,7 @@ enum DiagramText {
 
     private static func hasNoKeys(_ reading: DiagramReading) -> Bool {
         reading.interruption == nil && reading.choice.removed.isEmpty && reading.model.relationships.isEmpty
-            && reading.model.tablesWithHiddenKeys.isEmpty
+            && reading.model.guesses.isEmpty && reading.model.tablesWithHiddenKeys.isEmpty
             && reading.model.tables.allSatisfy { $0.state == .loaded }
     }
 
@@ -100,7 +100,7 @@ enum DiagramText {
             return localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.", bundle)
         }
         if reading.root == nil, reading.choice.removed.isEmpty, reading.model.tables.isEmpty { return localized("\(table) has no tables.", bundle) }
-        if let likely = reading.likely { return self.likely(reading.model.guesses.count, likely, bundle) }
+        if let likely = reading.likely { return self.likely(reading.model.likelyCount, likely, bundle) }
         guard hasNoKeys(reading) else { return nil }
         if reading.root == nil {
             let reason = isGroup

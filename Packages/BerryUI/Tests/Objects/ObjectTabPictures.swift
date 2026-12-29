@@ -144,6 +144,13 @@ struct ObjectTabPictures {
             ("empty", Evidence(count: .exact, source: .emptyStorage, readAt: day)),
             ("counted", Evidence(count: .exact, source: .query, readAt: day, rowsRead: 1_204)),
             ("stopped", Evidence(count: .atLeast, source: .query, readAt: day, rowsRead: 41_000_000, reason: .stopped)),
+            ("sample", Evidence(count: .sample, source: .query, readAt: day, rowsRead: 50_000, sampleKind: .spreadByKey)),
+            ("sample-ended-early", Evidence(
+                count: .sample, source: .query, readAt: day, rowsRead: 10_000, sampleKind: .spreadByKey, reason: .connectionLost
+            )),
+            ("in-parts", Evidence(
+                count: .exact, source: .query, readAt: day, readFrom: day.addingTimeInterval(-28 * 60), rowsRead: 41_000_000
+            )),
             ("size", Evidence(count: .exact, source: .storedSize(nil), readAt: day)),
             ("size-estimated", Evidence(
                 count: .estimate, source: .storedSize(.notGiven), readAt: day, isKeptForADay: true, refreshCommand: "ANALYZE TABLE"
@@ -280,18 +287,19 @@ struct ObjectTabPictures {
         // The rows of a SQLite table are counted while the rest is shown.
         let counting = ObjectServer()
         counting.ignore([.stats])
-        counting.change { $0.passedRows = 41_000_000 }
         let state = ObjectTabState(
             ObjectSamples.object(schema: nil), at: .overview, driver: .sqlite, database: "shop.sqlite", reader: counting.reader,
             now: { ObjectSamples.day }
         )
         state.show(.overview)
         try await write("object-overview-counting", state, settle: .milliseconds(900))
-        state.stopCounting()
-        try await write("object-overview-count-stopped", state)
-        counting.answer()
-        try await write("object-overview-count-stopped-at-least", state)
         state.close()
+        counting.answer()
+
+        let passed = ObjectServer()
+        passed.change { $0.countRefusal = .countTookTooLong; $0.passedRows = 41_000_000 }
+        let atLeast = await makeState(of: ObjectSamples.object(schema: nil), driver: .sqlite, database: "shop.sqlite", passed)
+        try await write("object-overview-count-at-least", atLeast)
 
         for (name, refusal) in [("slow", ObjectReader.Refusal.countTookTooLong), ("on-request", .countsOnlyWhenAsked)] {
             let server = ObjectServer()

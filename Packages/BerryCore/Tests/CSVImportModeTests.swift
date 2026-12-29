@@ -446,7 +446,7 @@ struct SQLServerCSVImportModeTests {
     }
 }
 
-@Suite("CSV import over existing rows, libSQL", .enabled(if: LibSQLTestServer.libsql != nil))
+@Suite("CSV import over existing rows, libSQL", .enabled(if: LibSQLTestServer.libsql != nil), .oneAtATimeOnLibSQL)
 struct LibSQLCSVImportModeTests {
     @Test func rowsChangeAsAskedOrNotAtAll() async throws {
         DriverRegistry.register(LibSQLDriver.self)
@@ -579,6 +579,92 @@ struct CSVImportModeApprovalTests {
         let prompter = RecordingPrompter(.typeExpectedName)
         _ = try await authorize(.replace, isProduction: false, replies: [.fails("SELECT COUNT(*)")], prompter)
         #expect(prompter.prompts.map(\.level) == [.confirm(.replaceRows(table: "people"))])
+    }
+
+    /// The count sees what the user's transaction wrote, so it runs inside it.
+    @Test func aSlowCountDoesNotHoldTheImport() async throws {
+        let held = HeldStatement("SELECT COUNT(*)")
+        let connection = RecordedConnection(matching: .contains, replies: [Self.holdsTwo], hold: held.hold)
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .postgres, name: "Shop"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: PostgresDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let sent = [
+            "SAVEPOINT berrydb_apply_1", #"SELECT COUNT(*) FROM "people""#, "ROLLBACK TO SAVEPOINT berrydb_apply_1",
+            "RELEASE SAVEPOINT berrydb_apply_1",
+        ]
+        let table = TableRef(name: "people")
+        let slow = try await within { try await QueryService.count(of: table, on: session, within: .milliseconds(20)) }
+        #expect(slow == nil)
+        #expect(connection.statements == sent)
+        #expect(connection.cancelRequests == 0)
+
+        // A person who leaves the import is no limit.
+        let left = Task { try await QueryService.count(of: table, on: session, within: .seconds(600)) }
+        try await until { connection.statements.filter { $0.contains("COUNT") }.count == 2 }
+        left.cancel()
+        await #expect(throws: (any Error).self) { try await left.value }
+
+        held.release()
+        let counted = try await QueryService.count(of: table, on: session, within: .seconds(600))
+        #expect(counted == 2)
+    }
+
+    /// Where the user's transaction would be lost with a count that is
+    /// stopped, the count is waited for.
+    @Test(arguments: [DriverID.sqlserver, .libsql], [true, false])
+    func aCountThatHoldsTheTransactionIsWaitedFor(driver: DriverID, isBound: Bool) async throws {
+        let held = HeldStatement("SELECT COUNT(*)")
+        let (connection, session) = await Self.inTransaction(driver, isBound: isBound, replies: [Self.holdsTwo], hold: held.hold)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let counting = Task { try await QueryService.count(of: TableRef(name: "people"), on: session, within: .milliseconds(20)) }
+        if isBound {
+            try await until { connection.statements.contains { $0.contains("SELECT COUNT(*)") } }
+            try await Task.sleep(nanoseconds: 100_000_000)
+            held.release()
+        }
+        let counted = try await within { try await counting.value }
+        #expect(counted == (isBound ? 2 : nil))
+        #expect(connection.cancelRequests == 0)
+    }
+
+    /// A refused count leaves the transaction open. One that lost it is no
+    /// number that is merely not known.
+    @Test(arguments: [true, false])
+    func aCountThatLostTheTransactionIsReported(isLost: Bool) async throws {
+        let held = HeldStatement("SELECT COUNT(*)")
+        let failure = DriverError.queryFailed(message: "The transaction was rolled back", code: nil)
+        let (connection, session) = await Self.inTransaction(
+            .libsql, isBound: true, replies: [.fails("SELECT COUNT(*)", with: failure)], hold: held.hold
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let counting = Task { try await QueryService.count(of: TableRef(name: "people"), on: session, within: .seconds(600)) }
+        try await until { connection.statements.contains { $0.contains("SELECT COUNT(*)") } }
+        if isLost { await connection.reportTransactionLossOnStop(false) }
+        held.release()
+        if isLost {
+            await #expect(throws: DriverError.self) { try await within { try await counting.value } }
+        } else {
+            let counted = try await within { try await counting.value }
+            #expect(counted == nil)
+        }
+    }
+
+    /// A session with an open transaction, which a stop loses when `isBound`.
+    private static func inTransaction(
+        _ driver: DriverID, isBound: Bool, replies: [RecordedConnection.Reply], hold: @escaping @Sendable (String) async -> Void
+    ) async -> (RecordedConnection, Session) {
+        let isWhole = RecordedConnection.Reply.rows("XACT_STATE", columns: ["s"], rows: [[.int(1)]])
+        let connection = RecordedConnection(matching: .contains, replies: replies + [isWhole], hold: hold)
+        await connection.reportServerTransactionState(.open)
+        await connection.reportTransactionLossOnStop(isBound)
+        return (connection, Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "Shop"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: driver.testDialect,
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        ))
     }
 
     @Test func updatingIsAskedAboutOnProductionOnly() async throws {

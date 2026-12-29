@@ -705,12 +705,12 @@ public struct MySQLIntrospector: TableTriggerReading {
 
         let indexRows = try await connection.queryAll(
             """
-            SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME, SUB_PART
+            SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME, SUB_PART, COLLATION, INDEX_TYPE
             FROM information_schema.STATISTICS
             WHERE \(condition)
             ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
             """
-        ).requiring(columns: 6)
+        ).requiring(columns: 8)
         // One row per key column. The per-table query groups them in SQL, where
         // GROUP_CONCAT skips a NULL name; a functional key part has none, so it
         // is skipped here the same way and the index is still listed.
@@ -718,11 +718,12 @@ public struct MySQLIntrospector: TableTriggerReading {
         // An index with such a part, or with one that holds a prefix of its
         // column (`SUB_PART`,
         // https://dev.mysql.com/doc/refman/8.4/en/information-schema-statistics-table.html),
-        // does not keep two rows from agreeing on whole columns.
+        // does not keep two rows from agreeing on whole columns. `COLLATION`
+        // is A for ascending, D for descending and NULL for not sorted.
         //
         // The rows of an index need not follow each other: MariaDB sorts the
         // tables `p` and `P` as equal.
-        var indexes: [(ref: TableRef, name: String, isUnique: Bool, columns: [String], hasWholeColumns: Bool)] = []
+        var indexes: [(ref: TableRef, name: String, isUnique: Bool, columns: [String], hasWholeColumns: Bool, orders: Set<String>)] = []
         var places: [[[UInt8]]: Int] = [:]
         for row in indexRows {
             guard case .text(let schema) = row[0],
@@ -735,11 +736,13 @@ public struct MySQLIntrospector: TableTriggerReading {
                 let nonUnique: Bool = if case .int(let n) = row[3] { n != 0 } else { true }
                 indexes.append((
                     ref: TableRef(database: schema, name: table), name: name,
-                    isUnique: !nonUnique, columns: [], hasWholeColumns: true
+                    isUnique: !nonUnique, columns: [], hasWholeColumns: true, orders: []
                 ))
             }
             if row[4].isNull || !row[5].isNull { indexes[place].hasWholeColumns = false }
             if case .text(let column) = row[4] { indexes[place].columns.append(column) }
+            let isHash = row[7].displayString?.uppercased() == "HASH"
+            indexes[place].orders.insert(row[6].isNull || isHash ? "" : row[6].displayString ?? "")
         }
         let indexesByRef = Dictionary(grouping: indexes, by: { $0.ref })
 
@@ -755,7 +758,7 @@ public struct MySQLIntrospector: TableTriggerReading {
                 indexes: own.map { IndexInfo(name: $0.name, isUnique: $0.isUnique, columns: $0.columns) },
                 foreignKeys: [],
                 uniqueKeys: own.filter { $0.isUnique && $0.hasWholeColumns }
-                    .map { UniqueKey(name: $0.name, columns: $0.columns) }
+                    .map { UniqueKey(name: $0.name, columns: $0.columns, isUnordered: $0.orders != ["A"] && $0.orders != ["D"]) }
             )
         }
     }

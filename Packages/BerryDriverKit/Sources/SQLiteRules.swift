@@ -74,6 +74,14 @@ package struct SQLiteRules: Sendable {
         return result
     }
 
+    package func checkConditions(of table: TableRef) async throws -> [TableCheck] {
+        let sql = try await query("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = \(dialect.stringLiteral(table.name))")
+        guard let row = sql.first else { return [] }
+        return Self.rules(isView: false, sql: row.text(0)).constraints.filter { $0.kind == .check }.compactMap { check in
+            check.definition.flatMap { TableCheck(name: check.name, clause: $0) }
+        }
+    }
+
     /// What uses `columns` of `table`, by the names in the statements of the
     /// catalog. A view or a trigger can only be found that way. SQLite checks
     /// each of them itself and refuses a column that one uses, with two

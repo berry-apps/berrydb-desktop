@@ -119,7 +119,7 @@ struct PostgresDialectTests {
         #expect(dialect.stringLiteral("it's \u{0301}'\u{0301}") == "'it''s \u{0301}''\u{0301}'")
         #expect(dialect.literal(.json(#"{"a": "x\ny"}"#)) == #"E'{"a": "x\\ny"}'"#)
         #expect(dialect.plainQuotedString(#"a\'b"#) == #"E'a\\''b'"#)
-        #expect(dialect.likePattern(#"a\%"#, match: .prefix) == #"E'a\\!%%' ESCAPE '!'"#)
+        #expect(dialect.likePattern(#"a\%"#, match: .prefix).map(dialect.likeLiteral) == #"E'a\\!%%' ESCAPE '!'"#)
         #expect(dialect.blobLiteral(Data([0x00, 0xFF])) == #"E'\\x00ff'"#)
         #expect(dialect.blobLiteral(Data()) == #"E'\\x'"#)
         #expect(dialect.createUserSQL(username: "app", password: #"p\w'd"#, host: nil)

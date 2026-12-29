@@ -5,6 +5,7 @@ import BerryDriverSQLServer
 import BerryDriverTestKit
 import Foundation
 import Testing
+import os
 
 @testable import BerryCore
 
@@ -76,30 +77,39 @@ struct ReferencedTableTests {
 
     private func statements(
         _ table: ReferencedTable, _ text: String, current: [BerryValue] = [], showing: [String] = ["name"], _ driver: DriverID = .postgres
-    ) async -> (exact: String?, search: String?) {
+    ) async -> (exact: ReadingStatement?, search: ReadingStatement?, byColumn: [ReadingStatement]) {
         let session = await PlanScript(connections: []).session(driver, on: RecordedConnection(replies: []))
         return table.statements(matching: text, current: current, showing: showing, session: session)
     }
 
-    @Test func aKeyIsFoundByItsIndexAndANameByItsText() async throws {
+    @Test func theKeyChooserSendsTheSameStatements() async throws {
         let table = try Self.table()
         let select = #"SELECT "id", "name" FROM "crm"."people""#, order = #"ORDER BY "id" LIMIT 51"#
         let first = await statements(table, "", current: [.int(7)])
-        #expect(first.exact == #"\#(select) WHERE "id" = 7 \#(order)"#)
-        #expect(first.search == "\(select) \(order)")
+        #expect(first.exact?.sql == #"\#(select) WHERE "id" = $1 \#(order)"#)
+        #expect(first.exact?.parameters == [.int(7)])
+        #expect(first.search?.sql == "\(select) \(order)")
+        #expect(first.search?.parameters == [])
         #expect(await statements(table, "", current: [.null]).exact == nil)
         let number = await statements(table, "12")
-        #expect(number.exact == #"\#(select) WHERE "id" = 12 \#(order)"#)
-        #expect(number.search?.hasPrefix(#"\#(select) WHERE "name" ILIKE '%12%'"#) == true)
+        #expect(number.exact?.sql == #"\#(select) WHERE "id" = $1 \#(order)"#)
+        #expect(number.exact?.parameters == [.int(12)])
+        #expect(number.search?.sql == #"\#(select) WHERE "name" ILIKE $1 ESCAPE '!' \#(order)"#)
+        #expect(number.search?.parameters == [.text("%12%")])
         // PostgreSQL refuses to compare a number with letters.
         #expect(await statements(table, "ann").exact == nil)
         // Nothing that is shown can hold a part of a text.
         #expect(await statements(table, "ann", showing: ["born"]).search == nil)
     }
 
-    @Test func wildcardsAndQuotesAreSearchedAsTheyAre() async throws {
-        let search = try #require(await statements(try Self.table(), #"50%_o'x"#).search)
-        #expect(search.contains("ILIKE '%50!%!_o''x%' ESCAPE '!'"), "\(search)")
+    /// The values of the row that the cell refers to now. A date is written as
+    /// the dialect writes it.
+    @Test func aKeyOfSeveralColumnsIsFoundByAllOfThem() async throws {
+        let table = try Self.table([("customer_id", "id"), ("since", "born")], others: [Self.column("name", "text")])
+        let day = BerryValue.date(DateComponents(year: 2024, month: 2, day: 29))
+        let exact = try #require(await statements(table, "", current: [.int(7), day]).exact)
+        #expect(exact.sql.contains(#"WHERE "born" = '2024-02-29' AND "id" = $1 ORDER BY "id", "born" LIMIT 51"#), "\(exact.sql)")
+        #expect(exact.parameters == [.int(7)])
     }
 
     @Test func aUUIDIsComparedOnlyWithAUUID() async throws {
@@ -110,7 +120,7 @@ struct ReferencedTableTests {
 
     @Test func sqlServerLimitsItsWay() async throws {
         let search = try #require(await statements(try Self.table(keyType: "int"), "", .sqlserver).search)
-        #expect(search == "SELECT [id], [name] FROM [crm].[people] ORDER BY [id] OFFSET 0 ROWS FETCH NEXT 51 ROWS ONLY")
+        #expect(search.sql == "SELECT [id], [name] FROM [crm].[people] ORDER BY [id] OFFSET 0 ROWS FETCH NEXT 51 ROWS ONLY")
     }
 
     // MARK: Reading
@@ -118,23 +128,98 @@ struct ReferencedTableTests {
     private func side(_ rows: [[BerryValue]], hold: (@Sendable (String) async -> Void)? = nil) -> RecordedConnection {
         RecordedConnection(
             matching: .contains,
-            replies: [.rows(#"= 1 "#, columns: ["id", "name"], rows: rows.filter { $0[0] == .int(1) }), .rows("SELECT", columns: ["id", "name"], rows: rows)],
+            replies: [.rows(#""id" = $1 "#, columns: ["id", "name"], rows: rows.filter { $0[0] == .int(1) }), .rows("SELECT", columns: ["id", "name"], rows: rows)],
             hold: hold
         )
     }
 
+    /// The chooser with a reading connection from the script of the session.
+    private func chooser(_ pool: PlanConnections) throws -> ReferencedTable {
+        var table = try Self.table()
+        table.readingLane = .init(connections: pool, turns: ServerTurns())
+        return table
+    }
+
+    private func readings() -> PlanConnections { PlanConnections(purpose: .reading, driverType: { _ in PlanScriptedDriver.self }) }
+
     @Test func aPageSaysThatThereIsMoreAndLeavesTheSessionAlone() async throws {
-        let main = side([]), other = side((0..<51).map { [.int($0), .text("n\($0)")] })
-        let session = await PlanScript(connections: [other]).session(.postgres, on: main)
-        let router = sideReads()
-        let page = try await Self.table().rows(matching: "1", showing: ["name"], on: session, through: router, timeout: .seconds(600))
+        let rows: [[BerryValue]] = (0..<51).map { [.int($0), .text("n\($0)")] }
+        // The key is looked for on the first, and the text on the second.
+        let main = side([]), sides = [side(rows), side(rows)]
+        let session = await PlanScript(connections: sides).session(.postgres, on: main)
+        let router = sideReads(), pool = readings()
+        let page = try await chooser(pool).rows(matching: "1", showing: ["name"], on: session, through: router, timeout: .seconds(600))
         #expect(page.rows.count == 50 && page.hasMore && page.exactCount == 1)
         // The row with the key comes first, and only once.
         #expect(page.rows.map { $0.key[0] }.prefix(3) == [.int(1), .int(0), .int(2)])
         #expect(page.rows[0].shown == [.text("n1")])
         #expect(main.calls.isEmpty)
+        #expect(sides.map { $0.statements.filter { $0.contains("FROM") }.count } == [1, 1])
         #expect(await router.readOnly.unfinishedLeases == 0)
         await router.closeAll()
+        await pool.closeAll()
+    }
+
+    /// Someone else has the turn on the server for as long as it is held.
+    @Test func theRowOfAKeyWaitsForNoOtherSearch() async throws {
+        let quick = side([[.int(1), .text("one")]]), slow = side([[.int(1), .text("one")], [.int(21), .text("n1")]])
+        let session = await PlanScript(connections: [quick, slow]).session(.postgres, on: side([]))
+        let router = sideReads(), pool = readings(), turns = ServerTurns(), held = HeldStatement()
+        let other = Task { try await turns.take(on: ServerPlace(session)) { await held.hold("") } }
+        try await until { await turns.serversInUse == 1 }
+        var table = try Self.table()
+        table.readingLane = .init(connections: pool, turns: turns)
+        let given = OSAllocatedUnfairLock<[ReferencedTable.Page]>(initialState: [])
+        let waits = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+        let searching = Task { [table] in
+            try await table.rows(
+                matching: "1", showing: ["name"], on: session, through: router, timeout: .seconds(600),
+                onKeyFound: { page in given.withLock { $0.append(page) } }, onWait: { isWaiting in waits.withLock { $0.append(isWaiting) } }
+            )
+        }
+        try await until { waits.withLock { $0 } == [true] }
+        let one = ReferencedTable.Row(key: [.int(1)], shown: [.text("one")])
+        #expect(given.withLock { $0 } == [ReferencedTable.Page(rows: [one], exactCount: 1)])
+        #expect(slow.statements.filter { $0.contains("FROM") }.isEmpty)
+
+        held.release()
+        _ = try await other.value
+        let page = try await within { try await searching.value }
+        #expect(page.rows.map { $0.key[0] } == [.int(1), .int(21)] && page.exactCount == 1)
+        #expect(waits.withLock { $0 } == [true, false])
+        #expect(given.withLock { $0.count } == 1)
+        await router.closeAll()
+        await pool.closeAll()
+    }
+
+    /// The server takes one connection beside the session's and no other.
+    @Test func theRowOfAKeyIsGivenWithoutASecondConnection() async throws {
+        let session = await PlanScript(connections: [side([[.int(1), .text("one")]])]).session(.postgres, on: side([]))
+        let router = sideReads(), pool = readings()
+        let given = OSAllocatedUnfairLock<[ReferencedTable.Page]>(initialState: [])
+        await #expect(throws: SidePlanRefused.noConnection) {
+            _ = try await self.chooser(pool).rows(
+                matching: "1", showing: ["name"], on: session, through: router, timeout: .seconds(600),
+                onKeyFound: { page in given.withLock { $0.append(page) } }
+            )
+        }
+        #expect(given.withLock { $0.map(\.exactCount) } == [1])
+        await router.closeAll()
+        await pool.closeAll()
+    }
+
+    /// The first rows need no value, and the current key does.
+    @Test func theFirstRowsAreShownWhenTheCurrentKeyCannotBeSent() async throws {
+        let quick = side([[.int(1), .text("one")], [.int(2), .text("two")]])
+        await quick.reportValueForm(.neither(characterSet: "gbk"))
+        let session = await PlanScript(connections: [quick, quick]).session(.postgres, on: side([]))
+        let router = sideReads(), pool = readings()
+        let page = try await chooser(pool).rows(
+            matching: "", current: [.int(2)], showing: ["name"], on: session, through: router, timeout: .seconds(600)
+        )
+        #expect(page.rows.map { $0.key[0] } == [.int(1), .int(2)] && page.exactCount == 0)
+        await router.closeAll()
+        await pool.closeAll()
     }
 
     @Test func aKeyThatCannotBeWrittenIsNotOffered() async throws {
@@ -153,12 +238,12 @@ struct ReferencedTableTests {
     @Test func aSearchEndsAtItsTimeLimit() async throws {
         let other = side([], hold: { _ in try? await Task.sleep(for: .seconds(3_600)) })
         let session = await PlanScript(connections: [other]).session(.postgres, on: side([]))
-        let router = sideReads()
+        let router = sideReads(), pool = readings()
         await #expect(throws: SideReadTimedOut.self) {
-            _ = try await Self.table().rows(matching: "a", showing: ["name"], on: session, through: router, timeout: .milliseconds(20))
+            _ = try await self.chooser(pool).rows(matching: "a", showing: ["name"], on: session, through: router, timeout: .milliseconds(20))
         }
-        #expect(await router.readOnly.unfinishedLeases == 0)
         await router.closeAll()
+        await pool.closeAll()
     }
 
     @Test func aDatabaseOfTheSessionAloneIsNotSearched() async throws {

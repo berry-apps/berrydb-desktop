@@ -84,6 +84,13 @@ public struct AnnotationFacts: Codable, Sendable, Equatable {
         self.init(evidence: finding.mark.map { ContentHash.fnv1a64(Self.withoutPasswords($0)) }, usedPercent: finding.usedPercent)
     }
 
+    /// What a person decides about a relationship of `columns`. The type of
+    /// one column is kept. Several have none in common, and a comment does not
+    /// say what a column refers to.
+    public init(relationshipOf columns: [String], in object: SchemaSnapshot.Object, on engine: SchemaSnapshot.Engine) {
+        self.init(type: columns.count == 1 ? AnnotationFacts(object, column: columns[0], on: engine).type : nil)
+    }
+
     private init(primaryKey: [String]?, rules: TableRules?, on engine: SchemaSnapshot.Engine) {
         self.init(primaryKey: primaryKey, comment: rules?.comment.map { Self.mark(ofComment: $0) })
         guard let text = rules?.viewText else { return }

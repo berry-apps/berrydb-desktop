@@ -614,6 +614,12 @@ private extension BerryValue {
     }
 }
 
+extension LibSQLIntrospector: CheckConditionReading {
+    func checkConditions(of table: TableRef) async throws -> [TableCheck] {
+        try await sqliteRules.checkConditions(of: table)
+    }
+}
+
 extension LibSQLIntrospector: TableRulesReading {
     func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
         try await sqliteRules.rules(of: refs)

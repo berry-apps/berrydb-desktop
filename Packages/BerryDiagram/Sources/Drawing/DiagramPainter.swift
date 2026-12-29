@@ -213,7 +213,7 @@ private struct Drawing<Surface: DrawingSurface> {
         context.setStrokeColor(color)
         context.setFillColor(color)
         let showsMarks = closeness != .names
-        var lines = Lines()
+        var lines = Lines(), confirmations: [CGPoint] = []
         for trunk in trunks where trunk.bounds.insetBy(dx: -10, dy: -10).intersects(clip) {
             context.beginPath()
             // Not shorter than can be seen from far away.
@@ -234,6 +234,7 @@ private struct Drawing<Surface: DrawingSurface> {
             }
             context.strokePath()
             guard showsMarks else { continue }
+            confirmations += trunk.confirmations.filter(isNearClip)
             for junction in trunk.junctions where isNearClip(junction) {
                 let (middle, radius) = (grid.middle(junction, width: width), DiagramMetrics.junctionRadius)
                 context.addEllipse(in: CGRect(x: middle.x - radius, y: middle.y - radius, width: 2 * radius, height: 2 * radius))
@@ -243,6 +244,22 @@ private struct Drawing<Surface: DrawingSurface> {
         fill(lines.straight)
         context.addPath(lines.bends)
         context.fillPath()
+        // Over the lines, which are only filled now.
+        for place in confirmations { drawConfirmation(at: grid.middle(place, width: width)) }
+    }
+
+    /// A circle with a check mark, in the colour of the line.
+    private func drawConfirmation(at place: CGPoint) {
+        let radius = DiagramMetrics.confirmationRadius
+        context.setFillColor(palette.canvas.cgColor)
+        context.beginPath()
+        context.addEllipse(in: CGRect(x: place.x - radius, y: place.y - radius, width: 2 * radius, height: 2 * radius))
+        context.drawPath(using: .fillStroke)
+        context.beginPath()
+        context.move(to: CGPoint(x: place.x - 2.5, y: place.y + 0.3))
+        context.addLine(to: CGPoint(x: place.x - 0.7, y: place.y + 2.2))
+        context.addLine(to: CGPoint(x: place.x + 2.7, y: place.y - 2))
+        context.strokePath()
     }
 
     /// The lines of all trunks as areas. To fill them all at once takes a
@@ -682,7 +699,7 @@ private final class PageOutlines {
 
 /// What a legend explains.
 public enum DiagramSymbol: CaseIterable, Sendable {
-    case primaryKey, foreignKey, primaryAndForeignKey, exactlyOne, zeroOrOne, zeroOrMany, notEnforced, likely, missingTable
+    case primaryKey, foreignKey, primaryAndForeignKey, exactlyOne, zeroOrOne, zeroOrMany, notEnforced, likely, confirmed, missingTable
     /// What is planned and not carried out.
     case added, changed, removed
 }
@@ -698,7 +715,7 @@ extension DiagramPainter {
             let text = DiagramScene.Text(string: "", role: .columnName, x: 16 + CGFloat(CardShape.symbolWidth), width: 0, middle: middle)
             return .init(name: text, type: text, symbol: key, isListedForKey: true)
         }
-        func line(_ kind: DiagramScene.Mark.Kind?, strikes: [CGPoint] = [], isDashed: Bool = false) -> DiagramScene.Trunk {
+        func line(_ kind: DiagramScene.Mark.Kind?, strikes: [CGPoint] = [], isDashed: Bool = false, confirmations: [CGPoint] = []) -> DiagramScene.Trunk {
             let marks = kind.map {
                 [DiagramScene.Mark(kind: $0, point: CGPoint(x: 6, y: middle), direction: 1, reach: DiagramMetrics.barLength / 2, isOnBranches: false)]
             } ?? []
@@ -706,7 +723,7 @@ extension DiagramPainter {
             return .init(
                 bounds: CGRect(origin: .zero, size: Self.symbolSize),
                 strokes: [.init(points: points, startInset: marks.first?.length ?? 0)], junctions: [], marks: marks, strikes: strikes,
-                isDashed: isDashed
+                isDashed: isDashed, confirmations: confirmations
             )
         }
         let scene = DiagramScene(size: Self.symbolSize, cards: [], trunks: [], links: [:], cardsByImportance: [], gridTitle: nil)
@@ -723,6 +740,7 @@ extension DiagramPainter {
         case .zeroOrMany: drawing.drawLineEnd(line(.child(.zeroOrMany)))
         case .notEnforced: drawing.drawLineEnd(line(nil, strikes: [CGPoint(x: Self.symbolSize.width / 2, y: middle)]))
         case .likely: drawing.drawLineEnd(line(nil, isDashed: true))
+        case .confirmed: drawing.drawLineEnd(line(nil, isDashed: true, confirmations: [CGPoint(x: Self.symbolSize.width / 2, y: middle)]))
         case .missingTable:
             KeySymbols.addPlus(to: context, at: CGPoint(x: 31, y: middle))
             drawing.strokeSymbol()

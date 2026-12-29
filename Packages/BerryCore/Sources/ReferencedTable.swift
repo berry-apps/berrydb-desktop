@@ -39,8 +39,8 @@ public struct ReferencedTable: Sendable {
     public let proposed: [String]
     private let referenced: [String]
     private var searched: String { referenced[searchedIndex] }
-    private let changes: ChangeSet
-    private let textColumns: Set<String>
+    private let detail: TableDetail
+    var readingLane = BoundedReader.Surroundings()
 
     /// The foreign key by which `column` is filled. Of two, the one with fewer
     /// columns changes less of the row. One whose parent the catalog does not
@@ -64,11 +64,10 @@ public struct ReferencedTable: Sendable {
         keyColumns = key.pairs.map(\.column)
         self.referenced = referenced
         searchedIndex = index
-        changes = ChangeSet(table: detail.ref, columns: detail.columns)
+        self.detail = detail
         let names = Set(referenced.map { $0.lowercased() })
         let others = detail.columns.filter { !names.contains($0.name.lowercased()) && !BinaryText.isBinary($0.declaredType) }
         columns = others.map(\.name)
-        textColumns = Set(detail.columns.filter { Self.isText($0.declaredType) }.map { $0.name.lowercased() })
         proposed = Self.proposal(from: others.filter { Self.isText($0.declaredType) }.map(\.name))
     }
 
@@ -98,27 +97,53 @@ public struct ReferencedTable: Sendable {
     /// one of `shown`; without a text, the row with the key `current` and the
     /// first ones.
     ///
-    /// The first statement finds a key by its index. The second reads until
-    /// the page is full, which on a large table can be all of it, so it runs
-    /// on a connection of its own and has a time limit. Neither is recorded
-    /// in the history.
+    /// The first statement finds a key by its index, and waits for no reading.
+    /// `onKeyFound` is given what it found, if anything, before the second one
+    /// is sent, and those rows are the first of the page that is returned. The
+    /// second reads until the page is full, which on a large table can be all
+    /// of it, so it takes its turn among the readings, on a connection that a
+    /// server can refuse; only the first rows of all come from the index of
+    /// the key. Each has the time `timeout`. `onWait` is told true when the
+    /// second waits for its turn, and false once it has it.
     public func rows(
         matching text: String, current: [BerryValue] = [], showing shown: [String], on session: Session,
-        through router: PlanRouter, timeout: Duration = PlanRouter.searchTimeout
+        through router: PlanRouter, timeout: Duration = PlanRouter.searchTimeout,
+        onKeyFound: @Sendable (Page) async -> Void = { _ in }, onWait: @escaping @Sendable (Bool) -> Void = { _ in }
     ) async throws -> Page {
-        let session = session.requiring(database: table.catalog)
+        let search = self.search(showing: shown)
         let sql = statements(matching: text, current: current, showing: shown, session: session)
-        let read = try await router.rows(of: [sql.exact, sql.search].compactMap { $0 }, on: session, timeout: timeout)
-        // A row whose key cannot be written is not offered, and still tells
-        // that there are more.
-        let isFull = read.contains { $0.count > Self.pageSize }
-        let pages = read.map { $0.map(row).filter { $0.key.allSatisfy(ReadValueExactness.canBeWrittenBack) } }
-        let exact = sql.exact == nil ? [] : pages.first ?? []
-        let found = sql.search == nil ? [] : pages.last ?? []
-        let rows = exact + found.filter { row in !exact.contains { $0.key == row.key } }
+        var exact: [[BerryValue]] = [], found: [[BerryValue]] = []
+        if let statement = sql.exact {
+            do {
+                exact = try await search.rows(of: statement, on: session, lane: .interactive(through: router), within: timeout)
+            } catch is ValuesNotSendable where text.isEmpty {
+                // The first rows are read without a value.
+            }
+        }
+        if !text.isEmpty {
+            let page = self.page(exact: exact, found: [])
+            if !page.rows.isEmpty { await onKeyFound(page) }
+        }
+        if let statement = sql.search {
+            let lane: RowSearch.Lane = text.isEmpty ? .interactive(through: router) : .reading
+            found = try await search.rows(
+                of: statement, orOf: sql.byColumn, on: session, lane: lane, within: timeout, onWait: onWait
+            )
+        }
+        return page(exact: exact, found: found)
+    }
+
+    /// A row whose key cannot be written is not offered, and still tells that
+    /// there are more.
+    private func page(exact: [[BerryValue]], found: [[BerryValue]]) -> Page {
+        func offered(_ rows: [[BerryValue]]) -> [Row] {
+            rows.map(row).filter { $0.key.allSatisfy(ReadValueExactness.canBeWrittenBack) }
+        }
+        let first = offered(exact)
+        let rows = first + offered(found).filter { row in !first.contains { $0.key == row.key } }
         return Page(
-            rows: Array(rows.prefix(Self.pageSize)), exactCount: min(exact.count, Self.pageSize),
-            hasMore: isFull || rows.count > Self.pageSize
+            rows: Array(rows.prefix(Self.pageSize)), exactCount: min(first.count, Self.pageSize),
+            hasMore: max(exact.count, found.count, rows.count) > Self.pageSize
         )
     }
 
@@ -126,41 +151,32 @@ public struct ReferencedTable: Sendable {
         Row(key: Array(values.prefix(referenced.count)), shown: Array(values.dropFirst(referenced.count)))
     }
 
-    /// Whether the server compares the key with `text`. Several refuse a text
-    /// that is no value of the column's type, and the search with it.
-    private func canCompare(_ text: String, driver: DriverID) -> Bool {
-        let type = changes.catalogType(of: searched) ?? ""
-        if textColumns.contains(searched.lowercased()) || driver == .sqlite || driver == .libsql { return true }
-        let input = CellInput(catalogType: type, driver: driver)
-        if input != .text { return (try? input.sent(text)) != nil }
-        return ["uuid", "uniqueidentifier"].contains(ReadValueExactness.typeName(type)) && UUID(uuidString: text) != nil
+    private func search(showing shown: [String]) -> RowSearch {
+        var search = RowSearch(table, columns: detail.columns, showing: referenced + shown, sortedBy: referenced)
+        search.readingLane = readingLane
+        return search
     }
 
     func statements(
         matching text: String, current: [BerryValue], showing shown: [String], session: Session
-    ) -> (exact: String?, search: String?) {
-        let dialect = session.dialect
-        func select(_ condition: String?) -> String {
-            let columns = (referenced + shown).map(dialect.quoteIdentifier).joined(separator: ", ")
-            let filter = condition.map { " WHERE \($0)" } ?? ""
-            let order = referenced.map(dialect.quoteIdentifier).joined(separator: ", ")
-            // One more than is shown tells whether there are more.
-            return "SELECT \(columns) FROM \(dialect.qualifiedName(of: table))\(filter) ORDER BY \(order) \(dialect.limitClause(Self.pageSize + 1))"
+    ) -> (exact: ReadingStatement?, search: ReadingStatement?, byColumn: [ReadingStatement]) {
+        let search = self.search(showing: shown), dialect = session.dialect, driver = session.config.driver
+        // One more than is shown tells whether there are more.
+        let atMost = Self.pageSize + 1
+        func statement(_ match: RowSearch.Match, in names: [String]) -> ReadingStatement? {
+            search.statement(match, in: names, atMost: atMost, dialect: dialect, driver: driver)
         }
-        if text.isEmpty {
-            let isSet = current.count == referenced.count && !current.contains(where: \.isNull)
-            let key = Dictionary(zip(referenced, current)) { first, _ in first }
-            return (isSet ? select(changes.whereClause(pk: key, dialect: dialect)) : nil, select(nil))
+        if !text.isEmpty {
+            let columns = [searched] + shown
+            return (
+                statement(.equal(text), in: [searched]), statement(.contains(text), in: columns),
+                search.statements(.contains(text), inEachOf: columns, atMost: atMost, dialect: dialect, driver: driver)
+            )
         }
-        let value = ColumnText(catalogType: changes.catalogType(of: searched)).typed(text) ?? .text(text)
-        let exact = canCompare(text, driver: session.config.driver) ? select(changes.whereClause(pk: [searched: value], dialect: dialect)) : nil
-        // PostgreSQL's LIKE tells capital letters apart.
-        let like = session.config.driver == .postgres ? "ILIKE" : "LIKE"
-        let texts = ([searched] + shown).filter { textColumns.contains($0.lowercased()) }
-        let conditions = texts.compactMap { column in
-            dialect.likePattern(text, match: .contains).map { "\(dialect.quoteIdentifier(column)) \(like) \($0)" }
-        }
-        return (exact, conditions.isEmpty ? nil : select(conditions.joined(separator: " OR ")))
+        let isSet = current.count == referenced.count && !current.contains(where: \.isNull)
+        let key = Dictionary(zip(referenced, current)) { first, _ in first }
+        let exact = isSet ? search.statement(for: key, atMost: atMost, dialect: dialect, driver: driver) : nil
+        return (exact, statement(.anything, in: []), [])
     }
 }
 

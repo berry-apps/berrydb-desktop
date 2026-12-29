@@ -126,6 +126,8 @@ extension WorkspaceViewModel {
             profileID = id
         }
         let report = try await self.report(on: checked, of: session, profileID: profileID, in: store)
+        // The schema can have been read again meanwhile.
+        await showKeptChecks(in: findingsKey.checked == key ? checked.snapshot : nil, of: session)
         var counts: TableFindings?
         // Without the slow check there would be fewer than the list shows.
         if report.pending.isEmpty { counts = try await offMainActor { TableFindings(report, key: key) } }
@@ -223,16 +225,12 @@ extension WorkspaceViewModel {
 
     /// What the screen does with the texts that a person writes.
     var findingAnswerWork: FindingAnswerEditor.Work {
-        var work = FindingAnswerEditor.Work()
+        var work = decidingWork { try $0.answerTarget() }
         work.save = { [weak self] draft in
             guard let self else { throw AnnotationScreenText.NotKept.connection }
             return try await self.answer(
                 draft.items, draft.text, setsAside: draft.setsAside, former: draft.seen?.value, formerState: draft.seen?.state
             )
-        }
-        work.putBack = { [weak self] steps in
-            guard let self else { throw AnnotationScreenText.NotKept.connection }
-            return try await self.changeAnswers { try $0.putBack(steps).count }
         }
         work.reopen = { [weak self] item in
             guard let self else { throw AnnotationScreenText.NotKept.connection }
@@ -246,8 +244,6 @@ extension WorkspaceViewModel {
             guard let self else { throw AnnotationScreenText.NotKept.connection }
             return try await self.changeAnswers { try $0.remove([entry]) }
         }
-        work.author = { [weak self] in self?.shownAnnotationAuthor }
-        work.changeAuthor = { [weak self] in self?.changeAnnotationAuthor() }
         return work
     }
 
@@ -301,7 +297,7 @@ extension WorkspaceViewModel {
     }
 
     /// Of the database that the findings are about, see `findings`.
-    private func answerTarget() throws -> AnnotationTarget {
+    func answerTarget() throws -> AnnotationTarget {
         guard let session, let target = annotationTarget(in: session.openedIn.name) else { throw AnnotationScreenText.NotKept.connection }
         return target
     }

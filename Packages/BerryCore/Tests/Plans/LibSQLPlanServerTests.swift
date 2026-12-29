@@ -8,7 +8,7 @@ import Testing
 
 /// Plans of a real sqld, which runs its own version of SQLite and sends
 /// every value over HTTP.
-@Suite("Plan summary on libSQL", .serialized, .enabled(if: LibSQLTestServer.libsql != nil), .timeLimit(.minutes(1)))
+@Suite("Plan summary on libSQL", .serialized, .enabled(if: LibSQLTestServer.libsql != nil), .oneAtATimeOnLibSQL, .timeLimit(.minutes(1)))
 @MainActor
 struct LibSQLPlanServerTests {
     private func run(_ sql: String, on session: Session) async throws {

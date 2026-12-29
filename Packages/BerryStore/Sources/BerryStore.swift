@@ -1501,6 +1501,7 @@ public final class BerryStore: Sendable {
                 t.primaryKey(["profileID", "place"])
             }
         }
+        migrator.registerMigration("v252-measurement", migrate: createMeasurements)
         return migrator
     }
 

@@ -353,6 +353,56 @@ struct FindingsReportTests {
         }
     }
 
+    // MARK: Relationships that a person decided
+
+    private static func decided(_ entries: [SchemaAnnotation]) throws -> FindingsReport {
+        try once([
+            Compared.table("customers", [Compared.column("id", key: true)]),
+            Compared.table("orders", [Compared.column("id", key: true), Compared.column("customer_id")]),
+        ], answers: entries)
+    }
+
+    private static func decision(_ isConfirmed: Bool, _ target: String = "public.customers (id)") -> SchemaAnnotation {
+        Annotated.entry(
+            target, at: Annotated.place("orders", "customer_id"), field: isConfirmed ? .refersTo : .refersNotTo,
+            state: isConfirmed ? .confirmed : .dismissed
+        )
+    }
+
+    @Test func aDecisionClosesTheFindingAndIsListed() throws {
+        let open = try Self.decided([])
+        #expect(open.items.map(\.finding.check) == [.likelyRelationship] && open.decided == 0 && open.relationships?.standing.isEmpty == true)
+        for isConfirmed in [true, false] {
+            let entry = Self.decision(isConfirmed), report = try Self.decided([entry])
+            #expect(report.items.isEmpty && report.decided == 1 && report.relationships?.unsettled.isEmpty == true)
+            let standing = report.relationships?.standing ?? []
+            #expect(standing.map(\.entry) == [entry] && standing.map(\.isConfirmed) == [isConfirmed])
+            // The check ran all the same.
+            #expect(report.ran == open.ran)
+        }
+    }
+
+    /// The text is the last copy of what somebody wrote.
+    @Test func aTextAboutADecidedOneStaysInSight() throws {
+        let place = Annotated.place("orders", "customer_id")
+        let text = Annotated.answer("Since the import of 2019", to: .likelyRelationship, at: place)
+        let report = try Self.decided([text, Self.decision(false)])
+        #expect(report.items.map(\.state) == [.answered] && report.items.map { $0.answer?.entry } == [text])
+        #expect(report.items.map { $0.decision?.isConfirmed } == [false] && report.decided == 0 && report.noLongerFound.isEmpty)
+        // Nobody stands behind a suggestion.
+        let suggested = Annotated.answer("Perhaps", to: .likelyRelationship, at: place, state: .suggested)
+        let other = try Self.decided([suggested, Self.decision(true)])
+        #expect(other.items.isEmpty && other.decided == 1 && other.noLongerFound.isEmpty)
+    }
+
+    @Test func whatDoesNotCountIsInTheReport() throws {
+        let both = try Self.decided([Self.decision(true), Self.decision(false)])
+        #expect(both.relationships?.unsettled.map(\.problem) == [.contradicted] && both.relationships?.standing.isEmpty == true)
+        #expect(both.items.map(\.state) == [.open] && both.decided == 0)
+        let gone = try Self.decided([Self.decision(true, "public.clients (id)")])
+        #expect(gone.relationships?.unsettled.map(\.problem) == [.noTarget] && gone.items.map(\.state) == [.open])
+    }
+
     // MARK: Two ways to read
 
     @Test func storedAndFreshReadingsAgree() throws {

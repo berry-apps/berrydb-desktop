@@ -30,7 +30,7 @@ struct DiagramKeptTests {
 
         func letGo() { gate.signal() }
 
-        func read() -> [DiagramJoin: Int] {
+        func read() -> [Set<DiagramJoin>: [Int]] {
             if gate.wait(timeout: .now() + 240) == .timedOut { Issue.record("The history was never let go.") }
             gate.signal()
             return [:]

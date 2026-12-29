@@ -39,7 +39,8 @@ struct ReferenceFooter: View {
             if references.isSearching {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text(L("Searching…")).foregroundStyle(.secondary)
+                    Text(references.isWaitingForTurn ? L("Waits for another reading on the same server.") : L("Searching…"))
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Button(L("Stop"), action: stop).controlSize(.small)
                 }

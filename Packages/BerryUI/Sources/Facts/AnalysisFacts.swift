@@ -20,6 +20,8 @@ extension TabFacts {
         if let coverage = insights.coverage {
             lines += Self.words(for: coverage)
             lines.append("Open findings: \(insights.findings.count). Answered by a person: \(insights.answered). Set aside by a person: \(insights.setAside).")
+            // Which ones they are is what a person said, as a text is.
+            if insights.confirmed > 0 { lines.append("Relationships that a person confirmed and no foreign key declares: \(insights.confirmed).") }
             lines.append("What people wrote about them is not given here.")
         } else {
             lines.append("The schema was not checked.")
@@ -124,6 +126,7 @@ extension TabFacts {
         case .exact: "exact"
         case .estimate: "estimated"
         case .atLeast: "at least this much, since the count ended early"
+        case .sample: "worked out from a sample of the rows"
         case .notCounted: evidence.reason.map { FindingWords.reason($0, in: .english) } ?? "not read"
         }
         let source: String? = evidence.source.map { source in
@@ -137,6 +140,7 @@ extension TabFacts {
             case .counters(let since?): "counters that the server keeps since \(time(since))"
             case .counters(nil): "counters of the server, which does not say for certain since when it counts"
             case .names: "names and types alone, no values were compared"
+            case .unknown: "a place that this version of the app does not know"
             }
         }
         return [count, source.map { "from \($0)" }, evidence.readAt.map { "read at \(time($0))" }].compactMap(\.self).joined(separator: ", ")

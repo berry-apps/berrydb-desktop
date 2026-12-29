@@ -170,6 +170,24 @@ struct MySQLParameterRefusalTests {
         }
     }
 
+    /// A backslash is in the hexadecimal form of the literal, so that only
+    /// ASCII is sent for a text that has one.
+    @Test(arguments: [
+        ("", "utf8mb4", "\u{E9}", .parameters), ("ANSI_QUOTES", "latin1", "\u{E9}", .parameters),
+        ("ANSI_QUOTES,ORACLE", "utf8mb4", "\u{E9}'", .literals), ("ANSI_QUOTES,MSSQL", "utf8mb3", "\u{E9}", .literals),
+        ("ORACLE", "latin1", "a", .literals), ("ORACLE", "latin1", "\u{E9}", .neither(characterSet: "latin1")),
+        ("ORACLE", "gbk", "\u{E9}", .neither(characterSet: "gbk")),
+        ("", "gbk", "a'b", .literals), ("", "GBK", "\u{E9}", .neither(characterSet: "gbk")),
+        ("", "gbk", #"\#u{E9}\"#, .literals), ("", "sjis", #"a\b"#, .literals), ("", "cp1251", "a", .literals),
+        ("", "cp1251", "\u{E9}", .neither(characterSet: "cp1251")), ("", "swe7", "a", .neither(characterSet: "swe7")),
+    ] as [(String, String, String, ValueForm)])
+    func aSessionThatTakesNoParametersTakesLiteralsItReadsAsTheyAreSent(
+        mode: String, characterSet: String, text: String, form: ValueForm
+    ) {
+        let session = MySQLPlaceholders.Session(sqlMode: mode, characterSetClient: characterSet)
+        #expect(session.valueForm(literals: "SELECT `id` FROM `t` WHERE `c` = \(MySQLDialect().stringLiteral(text))") == form)
+    }
+
     @Test func characterSetsWithoutMultiByteCharactersOrInUTF8AreCounted() {
         for characterSet in ["utf8mb4", "utf8mb3", "utf8", "latin1", "ascii", "binary", "UTF8MB4"] {
             let session = MySQLPlaceholders.Session(sqlMode: "ANSI_QUOTES", characterSetClient: characterSet)

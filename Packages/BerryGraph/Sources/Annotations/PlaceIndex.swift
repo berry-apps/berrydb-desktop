@@ -1,7 +1,7 @@
 import BerryDriverKit
 
-/// One part of what an entry is about.
-enum NamePart {
+/// One part of what an entry is about, for `NameRule`.
+public enum NamePart: Sendable {
     /// A schema, a table or a view, or the database.
     case object(String?)
     case column(String?)
@@ -9,8 +9,9 @@ enum NamePart {
     case word(String)
 }
 
-/// How the names of one database are compared.
-struct NameRule: Sendable {
+/// How the names of one database are compared. Two names are one where
+/// `folded(_:)` gives the same text for both.
+public struct NameRule: Sendable {
     let engine: SchemaSnapshot.Engine
     /// Of columns.
     let takesCasesForOne: Bool
@@ -28,9 +29,15 @@ struct NameRule: Sendable {
         self.takesTableCasesForOne = takesTableCasesForOne ?? (takesCasesForOne && !engine.schemaIsDatabase)
     }
 
-    /// By the characters: `String` takes two normalization forms of a word for
-    /// one, and PostgreSQL and SQLite keep them as two names.
-    func folded(_ part: NamePart) -> String {
+    /// The rule of the database that `snapshot` is of. Where its
+    /// `takesCasesForOne` is true, upper and lower case do not count. Those of
+    /// a schema or a table still do on MySQL and MariaDB.
+    public init(_ snapshot: SchemaSnapshot) { self.init(engine: snapshot.engine, takesCasesForOne: snapshot.takesCasesForOne) }
+
+    /// A text to compare or to look up by, and not to show. It is made by the
+    /// characters: `String` takes two normalization forms of a word for one,
+    /// and PostgreSQL and SQLite keep them as two names.
+    public func folded(_ part: NamePart) -> String {
         switch part {
         case .object(let name): text(name, isFolded: takesTableCasesForOne)
         case .column(let name): text(name, isFolded: takesCasesForOne)
@@ -38,7 +45,9 @@ struct NameRule: Sendable {
         }
     }
 
-    func folded(_ parts: [NamePart]) -> String { parts.map { folded($0) }.joined(separator: TableRef.separator) }
+    /// The same for a name of several parts, such as a schema and a table.
+    /// Compare only names with the same kinds of parts in the same order.
+    public func folded(_ parts: [NamePart]) -> String { parts.map { folded($0) }.joined(separator: TableRef.separator) }
 
     private func text(_ name: String?, isFolded: Bool) -> String {
         let name = name ?? ""

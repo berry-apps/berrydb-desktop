@@ -569,6 +569,13 @@ struct SchemaAnnotationsTests {
         #expect(try shop.annotations.annotations(of: place.object)[nil, .displayName]?.value == "Orders")
     }
 
+    @Test func aTextOfALaterVersionIsNoNameOfItsTable() throws {
+        let place = Annotated.place("orders", in: nil), blue = Annotated.entry("Blue", at: place, field: Self.colour)
+        #expect(try Annotated(.sqlite, [blue]).annotations.annotations(of: place.object).isEmpty)
+        let shop = try Annotated(.sqlite, [blue, Annotated.entry("Orders", at: Annotated.place("ORDERS", in: nil))])
+        #expect(try shop.annotations.annotations(of: place.object)[nil, .displayName]?.value == "Orders")
+    }
+
     @Test func namesTellWhetherTheConnectionLedElsewhere() throws {
         let shop = try Annotated(.postgres, catalog: "shop", [Annotated.entry("Orders"), Annotated.entry("Total", at: Annotated.place("orders", "total"))])
         #expect(try !shop.annotations.annotations(of: Annotated.place().object).hasSomeFromElsewhere)
@@ -663,6 +670,23 @@ struct SchemaAnnotationsTests {
         #expect(try answered.opened("shop").keptElsewhere(for: objects).isEmpty)
     }
 
+    /// Neither one of a later kind nor one in a later field is a name of a
+    /// table here.
+    @Test func itDoesNotStopTheOfferOfNames() throws {
+        let blue = Annotated.entry("Blue", at: Annotated.place("orders", "total"), field: Self.colour)
+        let old = try Annotated(.postgres, catalog: "shop_old", [Annotated.entry("Orders"), blue])
+        let new = old.opened("shop"), objects = [Annotated.place().object]
+        let edits = [Annotated.edit("Red", field: Self.colour), Annotated.edit("Amber", at: Annotated.place("amber", kind: "colour"))]
+        #expect(try new.confirm(edits, by: nil, seen: [:], at: Annotated.now).isEmpty)
+        // The other text goes along: the names that come here end the offer.
+        #expect(try new.keptElsewhere(for: objects).flatMap { $0.annotations }.map(\.value) == ["Orders", "Blue"])
+        #expect(try new.confirm([Annotated.edit("Sales")], by: nil, seen: [:], at: Annotated.now).isEmpty)
+        #expect(try new.keptElsewhere(for: objects).isEmpty)
+
+        // Alone it is no offer of names.
+        #expect(try Annotated(.postgres, catalog: "shop_old", [blue]).opened("shop").keptElsewhere(for: objects).isEmpty)
+    }
+
     // MARK: Moving
 
     @Test func followsARenameOfATableAndAColumn() throws {
@@ -747,6 +771,44 @@ struct SchemaAnnotationsTests {
         let entries = try shop.annotations.all()
         #expect(entries.filter { $0.state == .suggested }.map(\.value) == ["Old", "Old number"])
         #expect(entries.first { $0.value == "Sales" } == Annotated.entry("Sales", at: sales, field: .description))
+    }
+
+    // MARK: What a later version added
+
+    private static let colour = SchemaAnnotation.Field(rawValue: "colour")
+
+    /// The indexes and constraints under its name are those of a table.
+    @Test func itMovesWithItsAuthor() throws {
+        let amber = Annotated.place("orders", kind: "colour"), gold = Annotated.place("gold", kind: "colour")
+        let index = Annotated.index("orders_note"), constraint = Annotated.constraint("orders_check")
+        let shop = try Annotated(.postgres, [
+            Annotated.entry("Amber", at: amber), Annotated.entry("Warm", at: amber, field: Self.colour),
+            Annotated.entry("Pale", at: Annotated.place("orders", "pale", kind: "colour")), Annotated.entry("Orders"),
+            Annotated.answer("For the audit", to: .indexIdle, at: index), Annotated.answer("Old rows", to: .constraintOff, at: constraint),
+        ])
+        #expect(try shop.annotations.texts(at: [amber]).map { Set($0.map(\.value)) } == [["Amber", "Warm", "Pale"]])
+        #expect(try shop.annotations.move(amber, to: gold) == 0)
+        let entries = try shop.annotations.all()
+        #expect(Dictionary(entries.map { ($0.value, $0.place) }, uniquingKeysWith: { first, _ in first }) == [
+            "Amber": gold, "Warm": gold, "Pale": Annotated.place("gold", "pale", kind: "colour"), "Orders": Annotated.place(),
+            "For the audit": index, "Old rows": constraint,
+        ])
+        #expect(entries.allSatisfy { $0.author == "An" && $0.changedAt == Annotated.now && $0.state == .confirmed })
+    }
+
+    @Test func aFieldOfALaterVersionFollowsItsColumn() throws {
+        let other = Annotated.place("orders", "note", kind: "colour")
+        let shop = try Annotated(.postgres, [
+            Annotated.entry("Blue", field: Self.colour), Annotated.entry("Red", at: Annotated.place("orders", "note"), field: Self.colour),
+            Annotated.entry("Pale", at: other, field: Self.colour),
+        ])
+        #expect(try shop.annotations.follow([.renameColumn(table, from: "note", to: "remark"), .renameTable(table, to: "sales")]).isEmpty)
+        let entries = try shop.annotations.all()
+        // What has the name of the table and is of another kind stays.
+        #expect(Dictionary(entries.map { ($0.value, $0.place) }, uniquingKeysWith: { first, _ in first }) == [
+            "Blue": Annotated.place("sales"), "Red": Annotated.place("sales", "remark"), "Pale": other,
+        ])
+        #expect(entries.allSatisfy { $0.author == "An" && $0.changedAt == Annotated.now && $0.state == .confirmed })
     }
 
     // MARK: Answers to findings
@@ -1149,6 +1211,23 @@ struct SchemaAnnotationsTests {
         now.limitedTo = ["public"]
         #expect(try shop.annotations.unattached(in: now).map { $0.place } == [Annotated.place("invoices")])
         #expect(try shop.annotations.unattached(in: now).map { $0.candidate } == [nil])
+    }
+
+    /// Also under the name of a table that is gone, whose texts can be deleted
+    /// from the list.
+    @Test func itIsNeverListedAsGone() throws {
+        let bills = Annotated.place("bills")
+        let shop = try Annotated(.postgres, [
+            Annotated.entry("Bills", at: bills), Annotated.entry("Amber", at: Annotated.place("bills", kind: "colour")),
+            Annotated.entry("Warm", at: Annotated.place("bills", "pale", kind: "colour"), field: Self.colour),
+        ])
+        let now = Compared.snapshot(.postgres, [Compared.table("orders", [Compared.column("id")])])
+        #expect(try shop.annotations.unattached(in: now).map { $0.place } == [bills])
+        let texts = try shop.annotations.texts(at: [bills]).flatMap { $0 }
+        #expect(texts.map(\.value) == ["Bills"])
+        #expect(try shop.annotations.remove(texts) == 0)
+        #expect(try shop.annotations.unattached(in: now).isEmpty)
+        #expect(try Set(shop.values()) == ["Amber", "Warm"])
     }
 
     /// A list of what is gone offers to delete it.

@@ -97,7 +97,9 @@ extension WorkspaceViewModel {
             session.config.driver == .mysql ? schema ?? name : catalog ?? session.config.database ?? schema ?? session.displayName
         case .saved: ""
         }
-        let state = DiagramTabState(loader: loader, database: database, driver: session.config.driver) { [weak self] in
+        let state = DiagramTabState(
+            loader: loader, database: database, driver: session.config.driver, relationships: relationships(onDiagramOf: subject.catalog)
+        ) { [weak self] in
             self?.joinReader(for: session)
         }
         openTab(.diagram(state))
@@ -148,7 +150,7 @@ extension WorkspaceViewModel {
             let entries = (try? store.history(for: .profile(id), in: database, limit: DiagramText.checkedQueries)) ?? []
             // Each statement counts once, however often it was run.
             let statements = Set(entries.filter { $0.status == "success" }.map(\.sql))
-            return DiagramJoin.places(in: Array(statements), among: names, driver: driver).mapValues(\.count)
+            return DiagramJoin.places(in: Array(statements), among: names, driver: driver)
         }
     }
 
@@ -210,6 +212,9 @@ extension WorkspaceViewModel {
     /// - Returns: the connections to close. Nil while a tab in a window of its
     ///   own goes on, since a diagram can be opened from there.
     func closeDiagramsOfWindow() -> MetadataConnections? {
+        for case .diagram(let state) in tabs where !detachedTabIDs.contains(WorkspaceTab.diagram(state).id) {
+            state.relationships?.rows.close()
+        }
         let detached = tabs.compactMap { tab -> DiagramLoader? in
             if case .diagram(let state) = tab, detachedTabIDs.contains(tab.id) { state.loader } else { nil }
         }

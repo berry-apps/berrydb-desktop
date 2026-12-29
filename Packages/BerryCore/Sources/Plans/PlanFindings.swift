@@ -252,7 +252,7 @@ public struct PlanFindings: Sendable, Equatable {
 
     /// Of one run; nil where the plan does not tell and the table is not
     /// known.
-    private static func rowsRead(by step: PlanStep, _ table: PlanSchema.Table?) -> Double? {
+    static func rowsRead(by step: PlanStep, _ table: PlanSchema.Table? = nil) -> Double? {
         let values = PlanStepValues(step.attributes)
         if let measured = step.measured {
             guard measured.runs > 0 else { return nil }
@@ -404,7 +404,7 @@ extension PlanGraph {
         Set(steps.lazy.filter { PlanFindings.error(of: $0, in: self) != nil }.map(\.id))
     }
 
-    fileprivate func isStep(_ id: Int, within ancestor: Int) -> Bool {
+    func isStep(_ id: Int, within ancestor: Int) -> Bool {
         var step: Int? = id
         while let current = step {
             if current == ancestor { return true }

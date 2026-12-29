@@ -319,12 +319,12 @@ private extension TableRules.Index {
     }
 }
 
-private extension TableRules.ForeignKey {
-    var namesItsPairs: Bool { referencedTable != nil && referencedColumns.count == columns.count }
+extension TableRules.ForeignKey {
+    fileprivate var namesItsPairs: Bool { referencedTable != nil && referencedColumns.count == columns.count }
 
     /// Whether the rows, one for each pair of columns, are this key. SQLite
     /// can report the referenced column as the key spells it.
-    func says(_ rows: [SchemaRelationRecord]) -> Bool {
+    fileprivate func says(_ rows: [SchemaRelationRecord]) -> Bool {
         referencedTable == rows[0].dstName && referencedSchema == rows[0].dstDatabase && columns == rows.map(\.srcColumn)
             && referencedColumns.map { $0.lowercased() } == rows.map { $0.dstColumn.lowercased() }
     }

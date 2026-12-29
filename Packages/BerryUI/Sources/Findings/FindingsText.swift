@@ -137,6 +137,7 @@ enum FindingsText {
     static func nothing(_ filter: FindingsModel.Filter, in report: FindingsReport) -> String {
         switch filter {
         case .open where report.isWithoutTables: L("The last check found no table or view that this account can see.")
+        case .open where report.items.isEmpty && report.decided > 0: L("No finding is open. Each one was answered or set aside.")
         case .open where report.items.isEmpty && report.ran.isEmpty: L("No check ran.")
         case .open where report.items.isEmpty && report.seesEverything == false:
             L("The \(report.ran.count) checks that ran found nothing in what this account sees.")
@@ -175,7 +176,8 @@ enum FindingsText {
     private static func percent(_ number: Int) -> String { (Double(number) / 100).formatted(.percent) }
 
     static func done(_ done: FindingAnswerEditor.Done) -> String {
-        done.setsAside ? L("Set aside: \(done.count)") : L("Answered: \(done.count)")
+        if let decision = done.decision { return RelationshipText.done(decision) }
+        return done.setsAside ? L("Set aside: \(done.count)") : L("Answered: \(done.count)")
     }
 
     /// Above what is typed about findings that the list does not show.

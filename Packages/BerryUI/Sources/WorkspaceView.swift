@@ -2704,6 +2704,7 @@ public struct WorkspaceView: View {
                 onReveal: { viewModel.reveal($0) },
                 onShow: { viewModel.toolScreens.insights = $0 },
                 onOpenSQL: { viewModel.newEditorTab(text: $0) },
+                relationships: viewModel.relationshipRows, readRows: { await viewModel.rows(of: $0) },
                 onDismissQuery: { viewModel.recordInsightDismissed($0) },
                 onBringBackQuery: { viewModel.takeBackInsightDismissal($0) },
                 target: viewModel.screenTarget, onArrive: { viewModel.arrive(isThere: $0) },

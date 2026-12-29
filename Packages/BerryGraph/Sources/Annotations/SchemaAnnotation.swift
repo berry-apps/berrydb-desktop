@@ -25,6 +25,17 @@ public struct SchemaAnnotation: Sendable, Equatable {
         public static let displayName = Field(rawValue: "display_name")
         public static let description = Field(rawValue: "description")
 
+        /// The table and columns that a column, or the columns of a key, refer
+        /// to though no foreign key says so: one `RelationshipTarget` that a
+        /// person confirmed.
+        public static let refersTo = Field(rawValue: "refers_to")
+        /// Those that they do not refer to, as a person says who `dismissed`
+        /// them: one on a line, sorted, and with a `?` behind it when it does
+        /// not count until a person decides it again. It is a field of its own,
+        /// so that a confirmed target and the rejected ones can stand side by
+        /// side.
+        public static let refersNotTo = Field(rawValue: "refers_not_to")
+
         public let rawValue: String
         public init(rawValue: String) { self.rawValue = rawValue }
 
@@ -33,14 +44,36 @@ public struct SchemaAnnotation: Sendable, Equatable {
 
         private static let findingPrefix = "finding_"
 
-        /// Whether it is such an answer, also to a check of a later version. It
-        /// has no place in a list of names and descriptions.
+        /// Whether it is such an answer, also to a check of a later version.
         public var isFinding: Bool { rawValue.hasPrefix(Self.findingPrefix) }
+
+        /// Whether it says what a column refers to, or does not refer to.
+        public var isRelationship: Bool { self == .refersTo || self == .refersNotTo }
+
+        /// Whether a person says something about the database with it, instead
+        /// of what a thing in it is called or for. It has no place in a list, a
+        /// search or a count of names and descriptions.
+        public var isAnswer: Bool { isFinding || isRelationship }
+
+        /// Whether a person can give it `state`. A name or a description cannot
+        /// be dismissed, and of a relationship each field says one of the two.
+        /// What a field that is not known here can have, its own version knows.
+        func takes(_ state: State) -> Bool {
+            switch state {
+            case .confirmed: self != .refersNotTo
+            case .dismissed: !isNameOrDescription && self != .refersTo
+            default: false
+            }
+        }
 
         /// The check that an answer is for.
         package var check: Finding.Check? {
             isFinding ? Finding.Check(rawValue: String(rawValue.dropFirst(Self.findingPrefix.count))) : nil
         }
+
+        /// Whether it says what a thing is called or for. False for an answer,
+        /// and for a field that this version does not know.
+        public var isNameOrDescription: Bool { self == .displayName || self == .description }
 
         /// The most Unicode code points a value can have.
         public var longest: Int { self == .displayName ? 200 : 10_000 }
@@ -49,8 +82,9 @@ public struct SchemaAnnotation: Sendable, Equatable {
     public struct State: RawRepresentable, Sendable, Hashable {
         public static let suggested = State(rawValue: "suggested")
         public static let confirmed = State(rawValue: "confirmed")
-        /// A person says that what was found needs nothing done here. The value
-        /// is their reason.
+        /// A person says that what was found needs nothing done here, and the
+        /// value is their reason, or that a column does not refer to what the
+        /// value names.
         public static let dismissed = State(rawValue: "dismissed")
 
         public let rawValue: String
@@ -219,12 +253,27 @@ extension SchemaAnnotation.Place {
     /// The place of a constraint without a name after its columns got new ones.
     /// Nil for any other, and where none of them did. A column with a comma in
     /// its name is not found.
-    func renamingColumns(_ newName: (String) -> String?) -> Self? {
-        guard object.kind == Self.constraintKind, let column, column.hasPrefix("("), column.hasSuffix(")") else { return nil }
-        let columns = column.dropFirst().dropLast().components(separatedBy: ", ")
-        guard columns.contains(where: { newName($0) != nil }) else { return nil }
+    ///
+    /// - Parameter newName: gets each column as the place has it, and gives nil
+    ///   for one that keeps its name. Compare the names by `NameRule`.
+    public func renamingColumns(_ newName: (String) -> String?) -> Self? {
+        guard let columns = listedColumns, columns.contains(where: { newName($0) != nil }) else { return nil }
         return .constraint(nil, columns: columns.map { newName($0) ?? $0 }, of: owner)
     }
+
+    private var listedColumns: [String]? {
+        guard object.kind == Self.constraintKind, let column, column.hasPrefix("("), column.hasSuffix(")") else { return nil }
+        return column.dropFirst().dropLast().components(separatedBy: ", ")
+    }
+
+    /// Where an entry stands that says what `columns` refer to: at the column,
+    /// or at the constraint without a name that several would have.
+    static func referring(_ columns: [String], of table: SchemaObjectKey) -> Self {
+        columns.count == 1 ? Self(object: table, column: columns[0]) : .constraint(nil, columns: columns, of: table)
+    }
+
+    /// The columns of such a place, nil for any other.
+    var referringColumns: [String]? { isPart ? listedColumns : column.map { [$0] } }
 
     /// Whether it is an index or a constraint.
     var isPart: Bool { object.kind == Self.indexKind || object.kind == Self.constraintKind }
@@ -251,9 +300,11 @@ extension SchemaObjectKey {
     func of(kind: String) -> SchemaObjectKey { SchemaObjectKey(database: database, name: name, kind: kind) }
 
     /// Itself, and what the entries of its indexes and constraints have in its
-    /// place.
+    /// place. Something of a kind that a later version added is alone: the
+    /// indexes under its name are those of a table.
     var withParts: [SchemaObjectKey] {
-        [self, of(kind: SchemaAnnotation.Place.indexKind), of(kind: SchemaAnnotation.Place.constraintKind)]
+        guard SchemaAnnotation.Place(object: self).isOfKnownKind else { return [self] }
+        return [self, of(kind: SchemaAnnotation.Place.indexKind), of(kind: SchemaAnnotation.Place.constraintKind)]
     }
 }
 
@@ -284,7 +335,7 @@ extension SchemaAnnotationRecord {
 }
 
 /// The rules for a text that a person types or a file brings.
-package enum AnnotationText {
+public enum AnnotationText {
     static let longestAuthor = 200
 
     /// `text` without the characters that nobody sees and that can turn the
@@ -300,7 +351,7 @@ package enum AnnotationText {
     }
 
     static func checked(_ value: String, as field: SchemaAnnotation.Field) throws -> String {
-        try checked(value, longest: field.longest, isOneLine: field == .displayName)
+        try checked(value, longest: field.longest, isOneLine: field == .displayName || field == .refersTo)
     }
 
     /// Nil for one that says nothing.
@@ -319,9 +370,10 @@ package enum AnnotationText {
 
     static func isControl(_ scalar: Unicode.Scalar) -> Bool { scalar.properties.generalCategory == .control }
 
-    /// The embeddings, overrides and isolates of
+    /// Whether it can turn the words around it, and is left out of a text that
+    /// is kept: the embeddings, overrides and isolates of
     /// https://www.unicode.org/reports/tr9/#Directional_Formatting_Characters.
-    private static func turnsText(_ scalar: Unicode.Scalar) -> Bool {
+    public static func turnsText(_ scalar: Unicode.Scalar) -> Bool {
         (0x202A...0x202E).contains(scalar.value) || (0x2066...0x2069).contains(scalar.value)
     }
 }

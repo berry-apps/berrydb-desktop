@@ -22,6 +22,13 @@ struct ObjectTabStateTests {
         )
     }
 
+    @MainActor
+    private final class Box<Value> {
+        var value: Value
+
+        init(_ value: Value) { self.value = value }
+    }
+
     private func wait(_ location: SourceLocation = #_sourceLocation, until isTrue: () -> Bool) async throws {
         let deadline = ContinuousClock.now + hangLimit
         while !isTrue(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
@@ -429,9 +436,9 @@ struct ObjectTabStateTests {
 
     // MARK: Counting
 
-    /// The columns are there, and the rows wait for a click.
+    /// The columns are there, and the rows are not counted.
     @Test(arguments: [ObjectReader.Refusal.countsOnlyWhenAsked, .countTookTooLong])
-    func aCountThatHoldsUpOthersWaitsForAClick(_ refusal: ObjectReader.Refusal) async throws {
+    func aCountThatHoldsUpOthersIsNotMade(_ refusal: ObjectReader.Refusal) async throws {
         let server = ObjectServer(), state = makeState(driver: .sqlite, server)
         server.change {
             $0.countRefusal = refusal
@@ -450,39 +457,53 @@ struct ObjectTabStateTests {
         }
         #expect(try rows().value == nil)
         #expect(try rows().mark == .notChecked)
-        #expect(try rows().action == .count)
-
-        state.countRows()
-        #expect(try rows().action == .stopCounting)
-        await state.waitUntilRead()
-        #expect(server.asked == [.detail, .keys, .stats])
-        #expect(state.uncounted == nil)
-        #expect(try rows().mark == .measured)
     }
 
-    /// Hosted libSQL can charge for every row that is read.
-    @Test func libSQLCountsOnlyWhenAsked() async throws {
-        let server = ObjectServer(), state = makeState(of: ObjectSamples.object(schema: nil), driver: .libsql, server)
+    /// Nothing that reads rows is sent. Of the other engines the catalog gives
+    /// an estimate; hosted libSQL can charge for every row that is read, and in
+    /// production nobody has asked for the work.
+    @Test(arguments: DriverID.allCases.filter { ![.redis, .mongodb, .qdrant, .elasticsearch].contains($0) }, [false, true])
+    func openingATableSendsNoCount(_ driver: DriverID, isProduction: Bool) async throws {
+        let server = ObjectServer(), counts = Box(0)
+        let state = ObjectTabState(
+            ObjectSamples.object(), at: .overview, driver: driver, database: "shop", reader: server.reader,
+            isProduction: { isProduction },
+            newRowCount: { _ in
+                counts.value += 1
+                return nil
+            },
+            pasteboard: .withUniqueName(), now: { ObjectSamples.day }
+        )
         state.show(.overview)
-        #expect(!state.isCounting)
         await state.waitUntilRead()
         state.read()
         await state.waitUntilRead()
         state.schemaWasListed(.listed)
         state.readIfNeeded()
         await state.waitUntilRead()
-        #expect(!server.asked.contains(.stats))
-        let rows = try #require(
-            ObjectText.facts(of: state.object, on: .libsql, state.stats, isRead: state.readsStats, uncounted: state.uncounted).first
-        )
-        #expect(rows.mark == .notChecked)
-        #expect(rows.action == .count)
-        #expect(rows.note == "Not counted, because the server would read the whole table")
+        #expect(counts.value == 0)
+        #expect(state.rowCount == nil)
+        // The only exception is a plain file, whose count ends after a second.
+        let isPlainFile = driver == .sqlite && !isProduction
+        #expect(server.asked.contains(.stats) == (!ObjectText.countsRows(driver) || isPlainFile))
+        if ObjectText.countsRows(driver), !isPlainFile {
+            let found = try #require(rows(of: state))
+            #expect(found.mark == .notChecked)
+            #expect(found.note == "Not counted, because the server would read the whole table")
+        }
+    }
 
-        state.countRows()
+    /// The open connection can be marked as production at any time.
+    @Test func aFileThatBecomesProductionIsNotCountedAgain() async {
+        let server = ObjectServer(), isProduction = Box(false)
+        let state = ObjectTabState(
+            ObjectSamples.object(schema: nil), at: .overview, driver: .sqlite, database: "shop", reader: server.reader,
+            isProduction: { isProduction.value }, pasteboard: .withUniqueName(), now: { ObjectSamples.day }
+        )
+        state.show(.overview)
         await state.waitUntilRead()
-        #expect(state.stats.value?.estimatedRowCount == 1_284_000)
-        // Reload reads the rest and keeps the number with its time.
+        #expect(server.asked.count { $0 == .stats } == 1)
+        isProduction.value = true
         state.read()
         await state.waitUntilRead()
         #expect(server.asked.count { $0 == .stats } == 1)
@@ -513,69 +534,10 @@ struct ObjectTabStateTests {
         #expect(state.stats.value != nil)
     }
 
-    @Test func aCountCanBeStopped() async throws {
-        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
-        server.ignore([.stats])
-        state.show(.overview)
-        try await wait { server.isHolding }
-        #expect(state.isCounting)
-        state.stopCounting()
-        #expect(!state.isReading)
-        #expect(state.uncounted == .stopped)
-        server.answer()
-        for _ in 0..<20 { await Task.yield() }
-        #expect(state.stats.value == nil)
-        #expect(state.hasContent)
-        // It passed no row, so there is no number, and not 0.
-        #expect(rows(of: state)?.value == nil)
-        #expect(rows(of: state)?.note == "The count was stopped")
-    }
-
     private func rows(of state: ObjectTabState) -> ObjectFact? {
         ObjectText.facts(
             of: state.object, on: state.driver, state.stats, isRead: state.readsStats, uncounted: state.uncounted, passed: state.passedRows
         ).first
-    }
-
-    /// The number comes after the stop.
-    @Test(arguments: [Int64(0), 41_000])
-    func aStoppedCountSaysAtLeast(_ passed: Int64) async throws {
-        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
-        server.ignore([.stats])
-        // An error of an earlier try is not what is said about this one.
-        server.fail(.stats, with: DriverError.queryFailed(message: "disk I/O error", code: nil))
-        state.show(.overview)
-        try await wait { server.isHolding }
-        server.answer()
-        await state.waitUntilRead()
-        #expect(rows(of: state)?.note?.contains("disk I/O error") == true)
-
-        server.fail(.stats, with: nil)
-        server.change { $0.passedRows = passed }
-        server.ignore([.stats])
-        state.countRows()
-        try await wait { server.isHolding }
-        state.stopCounting()
-        server.answer()
-        if passed > 0 { try await wait { state.passedRows != nil } } else { for _ in 0..<50 { await Task.yield() } }
-        let found = try #require(rows(of: state))
-        let value: String? = passed > 0 ? "At least \(passed.formatted())" : nil, read: Int64? = passed > 0 ? passed : nil
-        let mark: EvidenceMark = passed > 0 ? .measured : .notChecked
-        #expect(found.value == value)
-        #expect(found.mark == mark)
-        #expect(found.note == (passed > 0 ? "Counted up to here, then stopped" : "The count was stopped"))
-        #expect(found.action == .count)
-        #expect(found.evidence?.rowsRead == read)
-
-        // The next count begins without it.
-        server.change {
-            $0.passedRows = nil
-            $0.stats = ObjectSamples.counted
-        }
-        state.countRows()
-        #expect(state.passedRows == nil)
-        await state.waitUntilRead()
-        #expect(rows(of: state)?.evidence?.count == .exact)
     }
 
     /// Nobody asked for it, and it still says how far it came.
@@ -589,7 +551,7 @@ struct ObjectTabStateTests {
         await state.waitUntilRead()
         try await wait { state.passedRows != nil }
         #expect(rows(of: state)?.value == "At least \(58_000_000.formatted())")
-        #expect(rows(of: state)?.note == "Counted up to here, then stopped after a second")
+        #expect(rows(of: state)?.note == "Counted up to here, then stopped because it took too long")
     }
 
     /// The size is read after the count and can take longer.
@@ -628,50 +590,17 @@ struct ObjectTabStateTests {
         #expect(EvidenceText.summary(of: evidence) == found.note)
     }
 
-    /// The help says so before the click, and the count then belongs to what
-    /// is shown.
-    @Test func aCountThatHoldsUpStatementsSaysSo() async {
+    /// A change of the structure reads the columns again, and the rows are not
+    /// counted again for it.
+    @Test func aChangeOfTheStructureDoesNotCountAgain() async {
         let server = ObjectServer(), state = makeState(driver: .sqlite, server)
         state.show(.overview)
         await state.waitUntilRead()
-        #expect(!state.countHoldsUpStatements)
-
-        server.change { $0.isTransactionOpen = true }
-        #expect(!state.countHoldsUpStatements)
-        state.schemaWasListed(.listed)
-        #expect(state.countHoldsUpStatements)
-        state.read()
-        await state.waitUntilRead()
-        #expect(state.waiting == nil)
-        #expect(state.countHoldsUpStatements)
-        let asked = server.askedInTransaction.count
-        state.countRows()
-        await state.waitUntilRead()
-        #expect(server.askedInTransaction.count == asked + 1)
-
-        server.change { $0.isTransactionOpen = false }
-        state.readIfNeeded()
-        await state.waitUntilRead()
-        #expect(!state.countHoldsUpStatements)
-    }
-
-    /// A change of the structure reads the columns again and leaves the count
-    /// of the rows alone.
-    @Test func aChangeOfTheStructureDoesNotCountAgain() async throws {
-        let server = ObjectServer(), state = makeState(driver: .sqlite, server)
-        state.show(.overview)
-        await state.waitUntilRead()
-        server.ignore([.stats])
-        state.countRows()
-        try await wait { server.isHolding }
         state.schemaWasListed(.listed)
         state.readIfNeeded()
-        try await wait { !state.detail.isReading && !state.keys.isReading }
-        #expect(state.isCounting)
-        server.answer()
         await state.waitUntilRead()
-        #expect(server.asked.count { $0 == .stats } == 2)
-        #expect(!state.isCounting)
+        #expect(server.asked.count { $0 == .detail } == 2)
+        #expect(server.asked.count { $0 == .stats } == 1)
     }
 
     // MARK: Failures
@@ -1137,6 +1066,7 @@ struct ObjectTextTests {
     @Test func onlyAPanelThatSaysMoreIsOffered() {
         let repeated: [Evidence.Reason] = [
             .onlyWhenAsked, .readsWholeTable, .tookTooLong, .stopped, .runsView, .viewHoldsNoRows, .noStatistics, .notGiven,
+            .stoppedByServer, .connectionLost, .cannotCompare, .serverError(code: "42501"),
         ]
         for reason in repeated { #expect(!EvidenceText.hasPanel(Evidence(count: .notCounted, reason: reason)), "\(reason)") }
         #expect(EvidenceText.hasPanel(Evidence(count: .notCounted, reason: .failed("disk I/O error"))))
@@ -1163,6 +1093,82 @@ struct ObjectTextTests {
         let lines = EvidenceText.lines(of: found, now: ObjectSamples.day)
         #expect(lines.map(\.label) == ["Source", "Rows read", "Read at"])
         #expect(lines[1].value == 1_500.formatted())
+    }
+
+    private static func sample(_ kind: Evidence.SampleKind?, rows: Int64? = 50_000) -> Evidence {
+        Evidence(count: .sample, source: .query, readAt: ObjectSamples.day, rowsRead: rows, sampleKind: kind)
+    }
+
+    @Test func aSampleSaysHowManyRowsWereRead() {
+        let rows = 50_000.formatted()
+        #expect(EvidenceText.summary(of: Self.sample(.pages)) == "Taken from a sample of \(rows) rows. The rest of the table was not read.")
+        #expect(EvidenceText.summary(of: Self.sample(.pages, rows: nil)) == "Taken from a sample. The rest of the table was not read.")
+        let day = ObjectSamples.day
+        #expect(lines(Self.sample(.pages), now: day)
+            == ["Source: A query that reads some of the rows", "Rows read: " + rows, "Read at: " + ReadTime.text(day, now: day)])
+    }
+
+    @Test func aSampleSaysWhatItCanMiss() {
+        #expect(EvidenceText.note(on: Self.sample(.pages))?.contains("whole pages of storage") == true)
+        #expect(EvidenceText.note(on: Self.sample(.spreadByKey))?.contains("large gaps") == true)
+        #expect(EvidenceText.note(on: Self.sample(.firstAndLast))?.contains("nothing from between them") == true)
+        #expect(EvidenceText.note(on: Self.sample(.first))?.contains("mostly old ones") == true)
+        let uncommitted = EvidenceText.note(on: Self.sample(.pagesUncommitted))
+        #expect(uncommitted?.contains("whole pages of storage") == true && uncommitted?.contains("not committed yet") == true)
+        #expect(EvidenceText.note(on: Self.sample(.unknown)) == "This version of BerryDB does not know how the rows were chosen.")
+        #expect(EvidenceText.note(on: Self.sample(nil)) == nil)
+    }
+
+    /// It holds a part of the places it was to be read at, and is no count.
+    @Test func aSampleThatEndedEarlySaysSoFirst() {
+        func note(_ kind: Evidence.SampleKind, _ reason: Evidence.Reason) -> String? {
+            EvidenceText.note(on: Evidence(count: .sample, source: .query, rowsRead: 10_000, sampleKind: kind, reason: reason))
+        }
+        #expect(note(.spreadByKey, .connectionLost) == "The sample ended early. The connection to the server was lost. "
+            + "It was to be read at evenly spaced places between the smallest and the largest key, and some of them are missing.")
+        #expect(note(.firstAndLast, .tookTooLong) == "The sample ended early, because it took too long. "
+            + "It was to have the first and the last rows in the order of the key, and some of them are missing.")
+        #expect(note(.first, .stopped) == "The sample was stopped before its end. "
+            + "The sample is the rows that came first, which can be mostly old ones.")
+        for reason in [Evidence.Reason.stopped, .tookTooLong, .stoppedByServer, .connectionLost, .serverError(code: nil)] {
+            let evidence = Evidence(count: .sample, source: .query, rowsRead: 10_000, sampleKind: .pages, reason: reason)
+            #expect(!EvidenceText.reason(of: evidence).contains("Counted"), "\(reason)")
+            #expect(EvidenceText.note(on: evidence)?.lowercased().contains("counted") == false, "\(reason)")
+        }
+    }
+
+    @Test func aSampleIsNotMeasuredInFull() throws {
+        #expect(Self.sample(.first).mark == .estimated)
+        let rows = try #require(facts(.postgres, stats(Self.sample(.pages))).first)
+        #expect(rows.mark == .estimated && rows.note == "From a sample" && rows.evidence?.sampleKind == .pages)
+    }
+
+    /// One that was stopped keeps both times too.
+    @Test func aReadingInPartsNamesBothTimes() {
+        let end = ObjectSamples.day, start = end.addingTimeInterval(-28 * 60), now = end.addingTimeInterval(60)
+        let whole = Evidence(count: .exact, source: .query, readAt: end, readFrom: start, rowsRead: 9)
+        #expect(EvidenceText.summary(of: whole) == "The table was read to its end.")
+        let note = "Read in parts from \(ReadTime.text(start, now: now)) to \(ReadTime.text(end, now: now)). "
+            + "Rows that changed meanwhile can be counted twice or not at all."
+        #expect(EvidenceText.note(on: whole, now: now) == note)
+        #expect(EvidenceText.lines(of: whole, now: now).map(\.label) == ["Source", "Rows read"])
+        let stopped = Evidence(count: .atLeast, source: .query, readAt: end, readFrom: start, rowsRead: 4, reason: .stopped)
+        #expect(EvidenceText.summary(of: stopped) == "The count ended early, so there can be more rows.")
+        #expect(EvidenceText.note(on: stopped, now: now) == note)
+        #expect(EvidenceText.reason(of: stopped) == "Counted up to here, then stopped")
+    }
+
+    @Test func aSourceOfALaterVersionIsNotExplained() {
+        for count in [Evidence.Count.exact, .estimate, .atLeast, .sample] {
+            let evidence = Evidence(count: count, source: .unknown, readAt: ObjectSamples.day)
+            #expect(EvidenceText.lines(of: evidence).first?.value == "Not known to this version of BerryDB")
+        }
+        for count in [Evidence.Count.exact, .estimate] {
+            #expect(EvidenceText.summary(of: Evidence(count: count, source: .unknown)) == "This version of BerryDB does not know how this was read.")
+        }
+        // That there can be more is known all the same.
+        #expect(EvidenceText.summary(of: Evidence(count: .atLeast, source: .unknown)) == "The count ended early, so there can be more rows.")
+        #expect(EvidenceText.summary(of: Evidence(count: .sample, source: .unknown)) == "Taken from a sample. The rest of the table was not read.")
     }
 
     /// What a finding rests on is mostly no count of rows.

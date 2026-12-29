@@ -359,6 +359,12 @@ extension SQLiteIntrospector: SchemaDumping, TableTriggerReading {
     }
 }
 
+extension SQLiteIntrospector: CheckConditionReading {
+    public func checkConditions(of table: TableRef) async throws -> [TableCheck] {
+        try await sqliteRules.checkConditions(of: table)
+    }
+}
+
 extension SQLiteIntrospector: TableRulesReading {
     public func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
         try await sqliteRules.rules(of: refs)

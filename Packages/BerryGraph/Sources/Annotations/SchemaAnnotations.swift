@@ -4,8 +4,9 @@ import BerryStore
 import Foundation
 
 /// Reads and changes the names and descriptions of one database of a
-/// connection, and the answers to what was found in it. It opens no
-/// connection. The store is read and written on the thread of the caller.
+/// connection, the answers to what was found in it, and what people said about
+/// its relationships. It opens no connection. The store is read and written on
+/// the thread of the caller.
 public struct SchemaAnnotations: Sendable {
     public enum Refusal: Error, Equatable {
         /// More Unicode code points than a text of its kind can have.
@@ -15,7 +16,8 @@ public struct SchemaAnnotations: Sendable {
         /// for it beside its table.
         case unnamed
         /// A person confirms a text, or dismisses a finding with it. A name or
-        /// a description cannot be dismissed.
+        /// a description cannot be dismissed, and a target that a column does
+        /// not refer to cannot be confirmed.
         case otherState
     }
 
@@ -47,8 +49,8 @@ public struct SchemaAnnotations: Sendable {
         rule = NameRule(engine: engine, takesCasesForOne: engine.takesCasesForOne(collation: collation))
     }
 
-    /// Also the answers to findings. A list of names and descriptions leaves
-    /// them out by `SchemaAnnotation.Field.isFinding`.
+    /// Also the answers to findings and about relationships. A list of names
+    /// and descriptions leaves them out by `SchemaAnnotation.Field.isAnswer`.
     public func all() throws -> [SchemaAnnotation] {
         let catalog = try storedCatalog()
         return try entries(store.schemaAnnotations(profileID: profileID, catalog: catalog), of: catalog)
@@ -66,12 +68,12 @@ public struct SchemaAnnotations: Sendable {
         let catalog = try storedCatalog()
         func names(of object: SchemaObjectKey) throws -> [SchemaAnnotationRecord] {
             try store.schemaAnnotations(profileID: profileID, catalog: catalog, of: object)
-                .filter { !SchemaAnnotation.Field(rawValue: $0.field).isFinding }
+                .filter { SchemaAnnotation.Field(rawValue: $0.field).isNameOrDescription }
         }
         var records = try names(of: object)
         if records.isEmpty, rule.takesTableCasesForOne {
-            // What stands under this very name are answers, if anything, and
-            // would be found before the names in another spelling.
+            // What stands under this very name is no name or description, if
+            // anything, and would be found before those in another spelling.
             var objects = PlaceIndex<SchemaObjectKey>(rule)
             for known in try store.annotatedObjects(profileID: profileID, catalog: catalog) where known != object {
                 objects.insert(known, at: known.parts)
@@ -86,16 +88,22 @@ public struct SchemaAnnotations: Sendable {
     /// has names of its own: a server can hold several databases with the same
     /// tables, each with its own names.
     ///
-    /// Answers to findings are left out. Names are about the structure, which
-    /// the two can share. An answer is about the state of one database: a
-    /// counter that may run out in a test database may not in production.
+    /// Answers are left out. Names are about the structure, which the two can
+    /// share. An answer to a finding is about the state of one database: a
+    /// counter that may run out in a test database may not in production. The
+    /// offer is one of names, so it leaves out what was said about
+    /// relationships too.
+    ///
+    /// A text in a field of a later version is no name, so it neither ends the
+    /// offer here nor makes one there. It goes along with the names, since
+    /// nothing offers it once they are here.
     package func keptElsewhere(for objects: [SchemaObjectKey]) throws -> [(catalog: String, annotations: [SchemaAnnotation])] {
-        guard try all().allSatisfy({ $0.field.isFinding }) else { return [] }
+        guard try !all().contains(where: { $0.place.isOfKnownKind && $0.field.isNameOrDescription }) else { return [] }
         var here = PlaceIndex<SchemaObjectKey>(rule)
         for object in objects { here.insert(object, at: object.parts) }
         return try ofOtherDatabases().compactMap { other -> (catalog: String, annotations: [SchemaAnnotation])? in
-            let entries = other.annotations.filter { !$0.field.isFinding && here[$0.place.object.parts] != nil }
-            return entries.isEmpty ? nil : (catalog: other.catalog, annotations: entries)
+            let entries = other.annotations.filter { !$0.field.isAnswer && here[$0.place.object.parts] != nil }
+            return entries.contains { $0.field.isNameOrDescription } ? (catalog: other.catalog, annotations: entries) : nil
         }
     }
 
@@ -130,7 +138,8 @@ public struct SchemaAnnotations: Sendable {
         public let value: String
         /// The value the person had before them, nil for none.
         public let former: String?
-        /// `confirmed`, or `dismissed` for a finding.
+        /// `confirmed`, or `dismissed` for a finding and for
+        /// `Field.refersNotTo`.
         public let state: SchemaAnnotation.State
         /// The state of `former`. Nil when it does not matter.
         public let formerState: SchemaAnnotation.State?
@@ -175,7 +184,7 @@ public struct SchemaAnnotations: Sendable {
         let author = try AnnotationText.checked(author: author)
         let texts = try edits.map { edit -> (value: String, former: String) in
             guard !edit.place.object.name.isEmpty, edit.place.column?.isEmpty != true else { throw Refusal.unnamed }
-            guard edit.state == .confirmed || (edit.state == .dismissed && edit.field.isFinding) else { throw Refusal.otherState }
+            guard edit.field.takes(edit.state) else { throw Refusal.otherState }
             return (value: try AnnotationText.checked(edit.value, as: edit.field), former: edit.former ?? "")
         }
         return try write {
@@ -296,19 +305,33 @@ public struct SchemaAnnotations: Sendable {
     ///
     /// - Parameter texts: only these of them, where the others belong to what
     ///   is at `old` now. Nil for all.
+    /// - Parameter isRenamed: whether nothing is at `old` any more and `new` is
+    ///   the same table or column under another name. What relationships refer
+    ///   to there then gets the new name as with `follow`. One that refers to
+    ///   `new` already is not in doubt: a person can have decided it since.
     @discardableResult
-    public func move(_ old: SchemaAnnotation.Place, to new: SchemaAnnotation.Place, only texts: [SchemaAnnotation]? = nil) throws -> Int {
+    public func move(
+        _ old: SchemaAnnotation.Place, to new: SchemaAnnotation.Place, only texts: [SchemaAnnotation]? = nil, isRenamed: Bool = false
+    ) throws -> Int {
         guard !new.object.name.isEmpty, new.column?.isEmpty != true else { throw Refusal.unnamed }
         let meant = texts.map { Set($0.map { AnnotationMerge.Conflict.ID(place: $0.place, field: $0.field) }) }
         return try change { records in
             let objects = folded(old.column == nil ? old.object.withParts : [old.object])
-            return relocate(&records) { record in
+            let staying = relocate(&records) { record in
                 let place = record.subject
                 if let meant, !meant.contains(.init(place: place, field: SchemaAnnotation.Field(rawValue: record.field))) { return nil }
                 guard objects.contains(rule.folded(place.object.parts)) else { return nil }
                 guard let column = old.column else { return self.place(place, movedTo: new.object) }
                 return place.column != nil && rule.isSame(.column(place.column), .column(column)) ? new : nil
             }.staying
+            guard isRenamed, !old.isPart else { return staying }
+            let table = TableRef(database: old.object.database, name: old.object.name)
+            if let former = old.column, let column = new.column {
+                _ = retarget([(from: former, to: column)], of: table, in: &records, doubtsFormer: false)
+            } else {
+                _ = retarget(table, to: TableRef(database: new.object.database, name: new.object.name), in: &records, doubtsFormer: false)
+            }
+            return staying
         }
     }
 
@@ -379,6 +402,10 @@ public struct SchemaAnnotations: Sendable {
     /// What an answer to a finding was given for is kept as a mark, in which a
     /// new name cannot be put, so such an answer can look out of date.
     ///
+    /// The targets that relationships refer to get the new names too. One that
+    /// named the new name before is as much in doubt as an entry there. Of a
+    /// list of rejected targets that is this one alone, and the others count.
+    ///
     /// - Parameter changes: whose tables name the schema that the entries
     ///   have, nil only where those have none.
     public func follow(_ changes: [SchemaChange]) throws -> [SchemaAnnotation.Place] {
@@ -389,8 +416,13 @@ public struct SchemaAnnotations: Sendable {
             for step in steps {
                 let table = SchemaObjectKey(database: step.table.database, name: step.table.name, kind: SchemaObjectKind.table.rawValue)
                 switch step.what {
-                case .table(let name): inTheWay += rename(table, to: name, in: &records)
-                case .columns(let columns): inTheWay += rename(columns, of: table, in: &records)
+                case .table(let name):
+                    inTheWay += rename(table, to: name, in: &records)
+                    let renamed = TableRef(database: step.table.database, name: name)
+                    inTheWay += retarget(step.table, to: renamed, in: &records, doubtsFormer: true)
+                case .columns(let columns):
+                    inTheWay += rename(columns, of: table, in: &records)
+                    inTheWay += retarget(columns, of: step.table, in: &records, doubtsFormer: true)
                 case .parts(let kinds, let old, let new):
                     for kind in kinds { inTheWay += rename(old, to: new, of: table.of(kind: kind), in: &records) }
                 }
@@ -499,6 +531,81 @@ public struct SchemaAnnotations: Sendable {
         return places
     }
 
+    private enum Renamed {
+        case named(RelationshipTarget)
+        /// It has the new name of something else.
+        case inDoubt
+        case other
+    }
+
+    private func isTable(_ target: RelationshipTarget, _ table: TableRef) -> Bool {
+        rule.folded([.object(target.table.database), .object(target.table.name)])
+            == rule.folded([.object(table.database), .object(table.name)])
+    }
+
+    /// - Parameter doubtsFormer: whether what has the new name already was
+    ///   written before `new` got it.
+    private func retarget(
+        _ old: TableRef, to new: TableRef, in records: inout [SchemaAnnotationRecord], doubtsFormer: Bool
+    ) -> [SchemaAnnotation.Place] {
+        let isSameSchema = rule.isSame(.object(old.database), .object(new.database))
+        return retarget(&records) { target in
+            if isTable(target, old) {
+                let renamed = TableRef(database: isSameSchema ? target.table.database : new.database, name: new.name)
+                return .named(RelationshipTarget(table: renamed, columns: target.columns))
+            }
+            return doubtsFormer && isTable(target, new) ? .inDoubt : .other
+        }
+    }
+
+    /// - Parameter doubtsFormer: as for a table.
+    private func retarget(
+        _ columns: [(from: String, to: String)], of table: TableRef, in records: inout [SchemaAnnotationRecord], doubtsFormer: Bool
+    ) -> [SchemaAnnotation.Place] {
+        retarget(&records) { target in
+            guard isTable(target, table) else { return .other }
+            let new = target.columns.map { column in columns.first { rule.isSame(.column($0.from), .column(column)) }?.to }
+            let hasNewName = zip(target.columns, new).contains { column, name in
+                name == nil && columns.contains { rule.isSame(.column($0.to), .column(column)) }
+            }
+            if hasNewName { return doubtsFormer ? .inDoubt : .other }
+            guard new.contains(where: { $0 != nil }) else { return .other }
+            return .named(RelationshipTarget(table: target.table, columns: zip(target.columns, new).map { $1 ?? $0 }))
+        }
+    }
+
+    /// Gives the targets of relationships new names, in whatever state they
+    /// are, and returns the places of those that are in doubt.
+    private func retarget(
+        _ records: inout [SchemaAnnotationRecord], _ renamed: (RelationshipTarget) -> Renamed
+    ) -> [SchemaAnnotation.Place] {
+        var places: [SchemaAnnotation.Place] = []
+        for index in records.indices where SchemaAnnotation.Field(rawValue: records[index].field).isRelationship {
+            var annotation = SchemaAnnotation(records[index]), isInDoubt = false
+            let isList = annotation.field == .refersNotTo
+            let value = RelationshipTarget.changing(annotation.value, by: rule) { line in
+                switch line.target.map(renamed) {
+                case .named(let new)?: line.refer(to: new)
+                case .inDoubt?:
+                    isInDoubt = true
+                    if isList { line.isInDoubt = true }
+                case .other?, nil: break
+                }
+            }
+            guard isInDoubt || value != annotation.value else { continue }
+            annotation.value = value
+            if isInDoubt {
+                if !isList {
+                    if annotation.state.isOfAPerson { annotation.state = .suggested }
+                    annotation.forgetSeen()
+                }
+                places.append(annotation.place)
+            }
+            records[index].take(annotation)
+        }
+        return places
+    }
+
     /// After comments were written from here, so that they do not make what
     /// was confirmed look out of date. Nil for a comment that was removed.
     /// It reads all entries once, so pass the comments of a script together.
@@ -511,7 +618,7 @@ public struct SchemaAnnotations: Sendable {
             for index in records.indices {
                 guard let mark = marks[rule.folded(records[index].subject.parts)] else { continue }
                 var annotation = SchemaAnnotation(records[index])
-                guard annotation.seen != nil, !annotation.field.isFinding else { continue }
+                guard annotation.seen != nil, !annotation.field.isAnswer else { continue }
                 annotation.seen?.comment = mark
                 records[index].take(annotation)
             }
@@ -628,8 +735,9 @@ public struct SchemaAnnotations: Sendable {
     /// not listed; a table that the account may not see is.
     ///
     /// Of a table that is there, the answers to findings are not listed:
-    /// `FindingAnswers.withoutFinding` has them. A table that has nothing but
-    /// answers can still be the one that a name moved to.
+    /// `FindingAnswers.withoutFinding` has them. What was said about a
+    /// relationship is listed where its column is gone. A table that has
+    /// nothing but answers can still be the one that a name moved to.
     public func unattached(
         in snapshot: SchemaSnapshot
     ) throws -> [(place: SchemaAnnotation.Place, candidate: SchemaAnnotation.Place?, reason: PlaceReason?)] {
@@ -645,12 +753,13 @@ public struct SchemaAnnotations: Sendable {
             case .noObject where entry.place.isPart: ownersOfParts.insert(entry.place.owner)
             case .noObject: gone[key, default: []].formUnion(entry.place.column.map { [$0] } ?? [])
             case _ where entry.field.isFinding: break
+            case .here where entry.field.isAnswer, .noPart where entry.field.isAnswer, .unknown where entry.field.isAnswer: break
             case .here(let place):
                 used.insert(place.object)
                 if let column = place.column { described[place.object, default: []].insert(column) }
             case .noPart(let object): used.insert(object)
             case .noColumn(let object):
-                used.insert(object)
+                if !entry.field.isAnswer { used.insert(object) }
                 guard let column = entry.place.column else { continue }
                 let type = entry.seen?.type ?? lost[object]?[column].flatMap { $0 }
                 lost[object, default: [:]].updateValue(type, forKey: column)
@@ -719,9 +828,20 @@ public struct SchemaAnnotations: Sendable {
             case .noObject?, .noColumn?:
                 withoutObject += 1
                 lost.insert(.init(place: place, field: entry.field))
-            case .noPart?, .unknown?, nil: break
+            // The table is known all the same, and with it its spelling.
+            case .noPart(let table)?, .unknown(let table?)?: place = place.moved(to: table)
+            case .unknown(nil)?, nil: break
             }
             var moved = entry.moved(to: place)
+            if entry.field.isRelationship {
+                let value = RelationshipTarget.changing(entry.value, by: rule) { line in
+                    guard let target = line.target else { return }
+                    let schema = target.table.database.map { mapped[$0] ?? $0 }
+                    let here = RelationshipTarget(table: TableRef(database: schema, name: target.table.name), columns: target.columns)
+                    line.refer(to: known?.spelled(here) ?? here)
+                }
+                moved.value = RelationshipTarget.list([value], by: rule)
+            }
             if place.object.database != object.database { moved.forgetSchema(object.database) }
             // The types of another engine have other names.
             if file.engine != engine { moved.forgetSeen() }

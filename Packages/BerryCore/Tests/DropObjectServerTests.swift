@@ -226,7 +226,7 @@ struct SQLServerDropObjectTests {
     }
 }
 
-@Suite("Drop object on libSQL", .serialized, .enabled(if: LibSQLTestServer.libsql != nil))
+@Suite("Drop object on libSQL", .serialized, .enabled(if: LibSQLTestServer.libsql != nil), .oneAtATimeOnLibSQL)
 struct LibSQLDropObjectTests {
     @Test func everyListedKindIsDroppedByItsName() async throws {
         DriverRegistry.register(LibSQLDriver.self)
