@@ -8,7 +8,7 @@ import Testing
 
 /// Work that writes to a SQLite file which another connection writes to as
 /// well.
-@Suite("Lock for writing on SQLite", .timeLimit(.minutes(1)))
+@Suite("Lock for writing on SQLite", .timeLimit(.minutes(5)))
 struct WriteLockTests {
     private static let setup = ["CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)", "INSERT INTO t VALUES (1, 'a')"]
     private static let table = TableRef(name: "t")

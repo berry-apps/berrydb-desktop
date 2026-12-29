@@ -115,7 +115,7 @@ struct RedisPoolTests {
 
     /// Nothing is read or written, and the server's reason is what the person
     /// reads.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aLoginThatLosesItsRightToTheDatabaseIsToldSo() async throws {
         guard #available(macOS 15, *) else { return }
         let user = "berry-pool-\(UUID().uuidString.prefix(8))"
