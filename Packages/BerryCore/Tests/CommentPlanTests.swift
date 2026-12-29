@@ -147,8 +147,9 @@ struct CommentPlanTests {
         #expect(count == 2)
         #expect(begun.withLock { $0 } == [0, 1])
         let limit = ["SELECT current_setting('lock_timeout')", "SET LOCAL lock_timeout = '5s'"]
-        #expect(connection.statementsWithoutProbe.filter { !$0.contains("AS may_comment") }
-            == ["BEGIN"] + limit + plan.statements.map(\.sql) + ["COMMIT"])
+        let expected: [String] = ["BEGIN"] + limit + plan.statements.map(\.sql) + ["COMMIT"]
+        let sent = connection.statementsWithoutProbe.filter { !$0.contains("AS may_comment") }
+        #expect(sent == expected)
         #expect(plan.outcome(endedBy: nil) == .init(saved: plan.edits, unknown: [], missingRight: nil))
     }
 
