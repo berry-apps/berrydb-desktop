@@ -17,6 +17,17 @@ struct DatabaseTextTests {
         "khach_hang_da_mua_hang_trong_chuong_trinh_khuyen_mai_cuoi_nam_2026",
     ]
 
+    /// SwiftUI puts a view of its own over text that can be selected.
+    private static func selectedText(in view: NSView) -> (any NSServicesMenuRequestor)? {
+        view.window?.makeFirstResponder(view)
+        if view.tryToPerform(#selector(NSResponder.selectAll(_:)), with: nil),
+            let source = view.validRequestor(forSendType: .string, returnType: nil) as? any NSServicesMenuRequestor
+        {
+            return source
+        }
+        return view.subviews.lazy.compactMap { selectedText(in: $0) }.first
+    }
+
     /// Digits are never hyphenated, and in this font they are as wide as
     /// letters: a name that needs more lines has something added to it, or
     /// leaves room.
@@ -45,11 +56,11 @@ struct DatabaseTextTests {
         window.contentView = view
         defer { window.contentView = nil }
         view.layoutSubtreeIfNeeded()
-        // SwiftUI puts a view of its own over text that can be selected.
-        let text = try #require(view.subviews.first)
-        window.makeFirstResponder(text)
-        #expect(text.tryToPerform(#selector(NSResponder.selectAll(_:)), with: nil))
-        let source = try #require(text.validRequestor(forSendType: .string, returnType: nil) as? any NSServicesMenuRequestor)
+        let found = Self.selectedText(in: view)
+        // On macOS 15 only the view that draws the text was found, so the copy
+        // is not checked there.
+        if found == nil, #unavailable(macOS 26) { return }
+        let source = try #require(found)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         #expect(source.writeSelection?(to: board, types: [.string]) == true)

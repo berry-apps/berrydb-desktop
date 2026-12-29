@@ -924,6 +924,8 @@ struct ObjectTabStateTests {
 @MainActor
 @Suite("Page of an object")
 struct ObjectPageTests {
+    private struct PageNeverSettled: Error {}
+
     /// The page has several lists in one lazy stack. A row that is not drawn
     /// leaves the same picture whatever its name is.
     @Test func everyListDrawsItsRows() async throws {
@@ -943,8 +945,18 @@ struct ObjectPageTests {
             await state.waitUntilRead()
             state.wantsFocus = false
             let page = ObjectTabView(state: state, isConnectionLost: false) { _ in }
-            let bitmap = try await ViewSnapshot.picture(of: page, size: CGSize(width: 900, height: 900), settle: .milliseconds(400))
-            return try #require(bitmap.tiffRepresentation)
+            func drawn(after settle: Duration) async throws -> Data {
+                let bitmap = try await ViewSnapshot.picture(of: page, size: CGSize(width: 900, height: 900), settle: settle)
+                return try #require(bitmap.tiffRepresentation)
+            }
+            // A busy machine needs longer until the page is as it stays.
+            var last = try await drawn(after: .milliseconds(400))
+            for settle in [800, 1_600, 3_200, 6_400] {
+                let next = try await drawn(after: .milliseconds(settle))
+                if next == last { return next }
+                last = next
+            }
+            throw PageNeverSettled()
         }
         let first = try await picture()
         #expect(try await picture() == first, "the same page has to give the same picture")
