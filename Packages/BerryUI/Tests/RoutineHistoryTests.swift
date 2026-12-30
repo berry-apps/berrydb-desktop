@@ -493,7 +493,10 @@ struct RoutineHistoryTests {
     }
 
     private func changes(_ count: Int) -> [RoutineChangeRow] {
-        (0..<count).map { Changed.row(.changed, Changed.version(Int64($0 * 2 + 1)), Changed.version(Int64($0 * 2 + 2))) }
+        (0..<count).map { (index: Int) -> RoutineChangeRow in
+            let old = Int64(2 * index + 1)
+            return Changed.row(.changed, Changed.version(old), Changed.version(old + 1))
+        }
     }
 
     /// Turning the texts off deletes them from the store, so none stays in an
