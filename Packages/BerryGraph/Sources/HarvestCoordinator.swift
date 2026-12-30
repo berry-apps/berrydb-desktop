@@ -649,16 +649,23 @@ struct HarvestPass: Sendable {
                 let chunk = objects[start..<min(start + chunkSize, objects.count)]
                 var read = try await rules(of: chunk, from: reader, looks)
                 try Task.checkCancellation()
-                // The rules take several statements. A table dropped between
-                // two of them has only some of its rules, which would be
-                // recorded as a change right before the one that removes it.
-                if try differsFromStored(read) {
-                    let listed = try await withCatalogReads(on: reader) {
-                        try await reader.objectSummaries(scope: Self.scope(selected: state?.selectedSchemas))
+                // The rules take several statements, and the first ones say
+                // which tables there are. A table dropped after them has only
+                // some of its rules, which would be recorded as a change right
+                // before the one that removes it. A table that a second reading
+                // still finds was there until the end of the first. The second
+                // can lose a part in the same way, so only its names are used,
+                // and it takes nothing from `looks`.
+                let changed = try changedObjects(in: read)
+                if !changed.isEmpty {
+                    let present = try await withCatalogReads(on: reader) {
+                        try await reader.rulesWithoutKeys(of: Array(changed), looks: TableLooks(0))
                     }
                     try Task.checkCancellation()
-                    let names = Set(listed.map(\.ref))
-                    read.removeAll { !names.contains(TableRef(database: $0.database, name: $0.name)) }
+                    read.removeAll { record in
+                        let ref = Self.ref(of: record)
+                        return changed.contains(ref) && present[ref] == nil
+                    }
                 }
                 let history = result.checkedAt.map {
                     BerryStore.RulesHistory(now: $0, readAt: now(), openSince: rulesOpenSince, difference: Self.difference)
@@ -737,16 +744,21 @@ struct HarvestPass: Sendable {
         return changes.allSatisfy(\.isAnotherKey) ? .onlyKeys : .rules
     }
 
-    /// Whether one of `rules` is another text than the one stored for the same
-    /// object. An object without stored rules does not count: its first
-    /// reading is no change.
-    private func differsFromStored(_ rules: [SchemaRulesRecord]) throws -> Bool {
+    private static func ref(of record: SchemaRulesRecord) -> TableRef { TableRef(database: record.database, name: record.name) }
+
+    /// The objects whose rules would be recorded as a change of those that are
+    /// stored. The first reading of an object is none.
+    private func changedObjects(in rules: [SchemaRulesRecord]) throws -> Set<TableRef> {
         func key(_ record: SchemaRulesRecord) -> SchemaObjectKey {
             SchemaObjectKey(database: record.database, name: record.name, kind: record.kind)
         }
         let stored = try store.schemaRules(profileID: profileID, names: rules.map(\.name), withOutdated: true)
         let texts = Dictionary(stored.map { (key($0), $0.rules) }, uniquingKeysWith: { first, _ in first })
-        return rules.contains { record in texts[key(record)].map { $0 != record.rules } ?? false }
+        let changed = rules.filter { record in
+            guard let before = texts[key(record)], before != record.rules else { return false }
+            return Self.difference(before, record.rules) != .none
+        }
+        return Set(changed.map(Self.ref))
     }
 
     private func rules(
@@ -836,10 +848,18 @@ struct HarvestPass: Sendable {
         let listed = Set(summaries.map(\.ref))
         if keys.contains(where: { !listed.contains($0.source) }) {
             // Of a table that was dropped, or of one that is never listed: a
-            // partition on PostgreSQL can have a key of its own.
-            let present = try await introspector.foreignKeys(scope: scope)
+            // partition on PostgreSQL can have a key of its own, and a database
+            // with such a partition reads its keys twice in every pass that
+            // lists. The key of a table created after the listing is only in
+            // the second answer, and comes with its table in the next pass.
+            //
+            // Only the table that has a key is looked at. When the one it
+            // points to is dropped with CASCADE between the two reads, the next
+            // pass records that the key is gone, and a table created with a key
+            // between them gets its key in the next pass.
+            let present = Set(try await introspector.foreignKeys(scope: scope))
             try Task.checkCancellation()
-            keys = keys.filter { listed.contains($0.source) } + present.filter { !listed.contains($0.source) }
+            keys = keys.filter { listed.contains($0.source) || present.contains($0) }
         }
         let relations = bulk ? Self.listedRelations(keys) : nil
         let objects = summaries.map {

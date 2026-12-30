@@ -200,6 +200,8 @@ struct HarvestRulesTests {
         fake.onRules = { [weak fake] _ in
             fake?.rules = changed
             fake?.catalog.summaries.removeAll { $0.ref == dropped }
+            // From the second look on.
+            if fake?.ruleReads.count == 3 { fake?.dropped = dropped }
         }
         _ = await coordinator.request(.userAction, for: profile)
         await coordinator.waitUntilIdle(profileID: profile)
@@ -207,10 +209,71 @@ struct HarvestRulesTests {
         _ = await coordinator.request(.userAction, for: profile)
         await coordinator.waitUntilIdle(profileID: profile)
 
+        #expect(fake.ruleReads == [2, 2, 2, 1])
         let marks = try store.schemaChangeMarks(profileID: profile)
         #expect(marks.map(\.removed) == [1, 0, 0] && marks.map(\.rulesChanged) == [0, 1, 0])
         let table = SchemaObjectKey(database: "shop", name: "t0", kind: "table")
         #expect(try store.schemaChangeMarks(profileID: profile, of: table).map(\.itemCount) == [1, 1])
+    }
+
+    /// The second look then gives a part, and the first reading had all.
+    @Test func aTableDroppedWithinTheSecondLookKeepsWhatWasReadFirst() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 1)
+        fake.rules = [first: checked]
+        await fake.gate.open()
+        let (store, coordinator, _) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        await coordinator.waitUntilIdle(profileID: profile)
+
+        let changed = TableRules(constraints: [.init(name: "positive", kind: .check, definition: "id > 1")])
+        fake.rules = [first: changed]
+        fake.onRules = { [weak fake] _ in
+            guard let fake, fake.ruleReads.count == 3 else { return }
+            fake.rules = [:]
+        }
+        _ = await coordinator.request(.userAction, for: profile)
+        await coordinator.waitUntilIdle(profileID: profile)
+
+        #expect(fake.ruleReads == [1, 1, 1])
+        #expect(try GraphReader(store: store).rules(profileID: profile, of: first) == changed)
+        #expect(try store.schemaChangeMarks(profileID: profile).map(\.rulesChanged) == [1, 0])
+    }
+
+    /// Only the tables that differ are looked at again.
+    @Test func changedRulesAskForNoOtherListing() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 1_200)
+        await fake.gate.open()
+        let (store, coordinator, _) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        await coordinator.waitUntilIdle(profileID: profile)
+        #expect(fake.ruleReads == [500, 500, 200])
+
+        fake.rules = Dictionary(uniqueKeysWithValues: fake.catalog.summaries.map { ($0.ref, checked) })
+        _ = await coordinator.request(.userAction, for: profile)
+        await coordinator.waitUntilIdle(profileID: profile)
+        #expect(fake.ruleReads == [500, 500, 200, 500, 500, 500, 500, 200, 200])
+        #expect(fake.catalog.calls.filter { $0.name == "summaries" }.count == 2)
+        #expect(try store.schemaChangeMarks(profileID: profile).map(\.rulesChanged) == [1_200, 0])
+    }
+
+    /// The tables that follow have as many looks as without it. Ten tables are
+    /// not asked for, so nothing of them is compared.
+    @Test func theSecondLookAsksForNoTableByItself() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 60)
+        fake.asksOneByOne = true
+        await fake.gate.open()
+        let (_, coordinator, _) = try make(fake, chunk: 30)
+        _ = await coordinator.request(.userAction, for: profile)
+        await coordinator.waitUntilIdle(profileID: profile)
+
+        fake.rules = Dictionary(uniqueKeysWithValues: fake.catalog.summaries.map { ($0.ref, checked) })
+        _ = await coordinator.request(.userAction, for: profile)
+        await coordinator.waitUntilIdle(profileID: profile)
+        #expect(fake.ruleReads == [30, 30, 30, 30, 30, 20])
+        #expect(fake.looks == [30, 20, 30, 0, 20, 0])
     }
 
     /// The table `name` gets another type of its column.
@@ -287,7 +350,8 @@ struct HarvestRulesTests {
         // Read to the end, they are not read again for the same version.
         _ = await coordinator.request(.ownDDL, for: profile)
         _ = await coordinator.request(.ownDDL, for: profile)
-        #expect(fake.ruleReads == [2, 2, 2])
+        // The last one is the second look at the table that changed.
+        #expect(fake.ruleReads == [2, 2, 2, 1])
     }
 
     /// Rules of an earlier version of the app have no lengths. Reading them
@@ -387,6 +451,8 @@ struct HarvestRulesTests {
         }
         let marks = try store.schemaChangeMarks(profileID: profile)
         #expect(marks.count == 1 && marks.first?.rulesChanged == 0)
+        // What is no change is not looked at a second time.
+        #expect(fake.ruleReads == [1, 1, 1])
     }
 
     /// The first pass after an upgrade from PostgreSQL 14 to 16 stores one of

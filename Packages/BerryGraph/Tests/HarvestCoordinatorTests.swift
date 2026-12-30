@@ -714,18 +714,42 @@ struct HarvestCoordinatorTests {
         #expect(fake.calls.map(\.name) == ["token", "relations", "summaries", "details", "token", "relations", "summaries"])
     }
 
+    /// To `t0`.
+    private func key(of table: String) -> ForeignKeyRelation {
+        ForeignKeyRelation(
+            source: TableRef(database: "shop", name: table), column: "parent_id", target: TableRef(database: "shop", name: "t0"),
+            referencedColumn: "id", constraintName: "\(table)_parent"
+        )
+    }
+
+    /// The key of a partition has the keys read twice in each pass, and the
+    /// second time there is a table that the listing does not have.
+    @Test func theKeyOfATableCreatedDuringTheListingComesWithItsTable() async throws {
+        let fake = ScriptedIntrospector(); fake.seed(tables: 1)
+        fake.relations = [key(of: "part")]
+        let created = SchemaObjectSummary(ref: TableRef(database: "shop", name: "new"), kind: .table, fingerprint: "fp")
+        let all = fake.relations + [key(of: "new")]
+        let (store, coordinator) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        fake.onCall = { [weak fake] name, nth in
+            guard let fake, name == "relations", nth == 4 else { return }
+            fake.summaries.append(created)
+            fake.relations = all
+        }
+
+        guard case .unchanged = await coordinator.request(.userAction, for: profile) else { Issue.record("a change"); return }
+        #expect(try store.currentSchemaRelations(profileID: profile).map(\.srcName) == ["part"])
+        _ = await coordinator.request(.userAction, for: profile)
+
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        #expect(marks.map(\.added) == [1, 1] && marks.map(\.relationsAdded) == [1, 1])
+    }
+
     /// The keys are read before the tables. A table dropped in between goes
     /// with its keys in one change, and the key of a table that is never
     /// listed, as of a partition on PostgreSQL, stays.
     @Test func aTableDroppedDuringTheListingGoesWithItsKeys() async throws {
         let fake = ScriptedIntrospector(); fake.seed(tables: 3)
-        let parent = TableRef(database: "shop", name: "t0")
-        func key(of table: String) -> ForeignKeyRelation {
-            ForeignKeyRelation(
-                source: TableRef(database: "shop", name: table), column: "parent_id", target: parent, referencedColumn: "id",
-                constraintName: "\(table)_parent"
-            )
-        }
         fake.relations = [key(of: "part"), key(of: "t1")]
         let kept = [key(of: "part")]
         let (store, coordinator) = try make(fake)

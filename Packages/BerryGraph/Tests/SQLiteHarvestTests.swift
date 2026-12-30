@@ -150,16 +150,33 @@ struct SQLiteHarvestTests {
         #expect(graph.edges.filter { $0.src == view && $0.kind == .derivesFrom }.map(\.attrs) == [["basis": "text"]])
     }
 
+    /// What somebody else changed since the pass before.
+    enum Changed: String, CaseIterable, Sendable {
+        case nothing = ""
+        case anotherTable = "ALTER TABLE customers ADD COLUMN city TEXT"
+        case theTable = """
+            DROP TABLE reviews;
+            CREATE TABLE reviews (
+                id INTEGER PRIMARY KEY, product_id INTEGER REFERENCES products (id), customer_id INTEGER REFERENCES customers,
+                rating INTEGER CHECK (rating BETWEEN 1 AND 10)
+            );
+            CREATE INDEX reviews_product_id ON reviews (product_id);
+            """
+    }
+
     /// Another connection can drop a table between any two statements of a
     /// pass. Its history then has the table as it was, and one change that
-    /// removes it with its keys. With `isListed` another table changed before,
-    /// so the pass lists the tables; without, it reads their rules alone.
-    @Test(arguments: [true, false])
-    func aTableDroppedBetweenTwoStatementsOfAPassIsRemovedByOneChange(isListed: Bool) async throws {
-        var number = 1
-        while try await isDropped(before: number, isListed: isListed) { number += 1 }
+    /// removes it with its keys. A pass that finds nothing changed reads the
+    /// rules alone, and one that finds the table changed reads its rules twice.
+    @Test(arguments: Changed.allCases)
+    func aTableDroppedBetweenTwoStatementsOfAPassIsRemovedByOneChange(changed: Changed) async throws {
+        var entries: [Int] = []
+        while let count = try await rulesEntries(droppedBefore: entries.count + 1, changed) { entries.append(count) }
         // The version, then two for the keys and two for the other rules.
-        #expect(number > (isListed ? 10 : 5))
+        #expect(entries.count >= (changed == .nothing ? 5 : 10))
+        // Before the last statement of the pass the rules had been read in
+        // full, and the second reading had found the table.
+        #expect(entries.last == (changed == .theTable ? 1 : 0) && entries.dropLast().filter { $0 != 0 }.isEmpty)
     }
 
     /// Runs `sql` on a connection of its own before it returns, as the
@@ -173,8 +190,9 @@ struct SQLiteHarvestTests {
         }
     }
 
-    /// Whether the pass had as many statements.
-    private func isDropped(before number: Int, isListed: Bool) async throws -> Bool {
+    /// How many changes of its rules the history then has for the table. Nil
+    /// when the pass had fewer statements.
+    private func rulesEntries(droppedBefore number: Int, _ changed: Changed) async throws -> Int? {
         let path = NSTemporaryDirectory() + "berrydb-harvest-\(UUID().uuidString).sqlite"
         defer { try? FileManager.default.removeItem(atPath: path) }
         Self.run("""
@@ -198,7 +216,7 @@ struct SQLiteHarvestTests {
             await coordinator.waitUntilIdle(profileID: profile)
         }
         await pass()
-        if isListed { Self.run("ALTER TABLE customers ADD COLUMN city TEXT", on: path) }
+        Self.run(changed.rawValue, on: path)
 
         reading.interrupt(before: number) { Self.run("DROP TABLE reviews", on: path) }
         await pass()
@@ -206,10 +224,20 @@ struct SQLiteHarvestTests {
         await pass()
         await connection.close()
 
-        guard let interrupted else { return false }
+        guard let interrupted else { return nil }
         let reviews = SchemaObjectKey(database: nil, name: "reviews", kind: "table")
         let marks = try store.schemaChangeMarks(profileID: profile, of: reviews)
-        #expect(marks.map(\.removed) == [1, 0] && marks.map(\.itemCount) == [3, 3], "dropped before \(interrupted)")
-        return true
+        if changed == .theTable {
+            #expect(marks.first?.removed == 1, "dropped before \(interrupted)")
+        } else {
+            #expect(marks.map(\.removed) == [1, 0] && marks.map(\.itemCount) == [3, 3], "dropped before \(interrupted)")
+        }
+        let changes = try marks.compactMap(\.id).flatMap {
+            try store.schemaRulesChanges(profileID: profile, changeID: $0, of: reviews, limit: 10)
+        }
+        for text in try store.schemaRulesTexts(ids: changes.map(\.id)).values {
+            #expect(TableRules(json: text.after)?.indexes.map(\.name) == ["reviews_product_id"], "dropped before \(interrupted)")
+        }
+        return changes.count
     }
 }
