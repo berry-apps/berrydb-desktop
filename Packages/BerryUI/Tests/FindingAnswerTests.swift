@@ -287,9 +287,14 @@ struct FindingAnswerTests {
                 try await screen.waitForTheKeyboard()
             }
             #expect(model.answers.draft?.row == row && screen.fieldHasKeyboard, "\(name), \(screen.keyboard)")
-            // With what is below the field, "Save" too.
-            let line = list.row(for: try #require(screen.window.firstResponder as? NSView))
-            #expect(line >= 0 && list.visibleRect.insetBy(dx: 0, dy: -1).contains(list.rect(ofRow: line)), "\(name)")
+            // With what is below the field, "Save" too. The list can still be on
+            // its way there when the field has the keyboard.
+            func isWhole() -> Bool {
+                let line = (screen.window.firstResponder as? NSView).map(list.row(for:)) ?? -1
+                return line >= 0 && list.visibleRect.insetBy(dx: 0, dy: -1).contains(list.rect(ofRow: line))
+            }
+            for _ in 0..<10 where !isWhole() { try await screen.settle() }
+            #expect(isWhole(), "\(name), \(screen.keyboard), \(list.visibleRect)")
             model.answers.drop()
             model.setOpen(row, false)
         }
