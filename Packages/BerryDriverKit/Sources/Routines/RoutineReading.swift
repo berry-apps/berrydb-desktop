@@ -22,5 +22,9 @@ public protocol RoutineReferenceReading: Introspector {
 public protocol RoutineDetailReading: Introspector {
     /// One statement for each routine. An answer without uses does not mean
     /// that the routine uses nothing.
-    func references(of routine: RoutineID) async throws -> RoutineUses
+    ///
+    /// - Parameter knowsText: the caller has the text, or knows that the server
+    ///   does not give all of it. The answer then need not say the latter,
+    ///   where that takes another statement.
+    func references(of routine: RoutineID, knowsText: Bool) async throws -> RoutineUses
 }

@@ -53,6 +53,18 @@ struct RoutineDetailsTests {
         #expect(after.viewSources.map(\.view) == [view])
     }
 
+    /// The text tells already that there are other procedures of the same name
+    /// with a number, and the uses have the gap without the details.
+    @Test func whatTheTextToldIsNotAskedForAgain() async throws {
+        let server = ScriptedReferences(), sealed = Merge.routine("sealed")
+        server.put(one, RoutineText(text: "CREATE PROCEDURE dbo.one AS SELECT 1", form: .statement, gap: .notGiven))
+        server.put(two, "CREATE PROCEDURE dbo.two AS SELECT 1")
+        server.put(sealed, RoutineText(form: .statement, gap: .encrypted))
+        let catalog = try await read(server, details: true)
+        #expect(Set(asked(server).joined()) == [one, two, sealed] && server.knownTexts == [one, two])
+        #expect(catalog.routines.first { $0.id == one }?.uses.gaps == [.notGiven])
+    }
+
     /// A routine that calls one with a gap has a gap for as long as that one.
     @Test func theGapOfACallerEndsWithTheOther() async throws {
         let server = ScriptedReferences()

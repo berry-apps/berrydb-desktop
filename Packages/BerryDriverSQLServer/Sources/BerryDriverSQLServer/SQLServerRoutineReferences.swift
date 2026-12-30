@@ -22,7 +22,7 @@ extension SQLServerIntrospector: RoutineReferenceReading, RoutineDetailReading {
         }
     }
 
-    public func references(of routine: RoutineID) async throws -> RoutineUses {
+    public func references(of routine: RoutineID, knowsText: Bool = false) async throws -> RoutineUses {
         let isOfDatabase = routine.kind == .trigger && routine.table == nil
         let waits = LockWaits()
         let answer = try await collect(Self.referencesSQL(of: routine, isOfDatabase: isOfDatabase, version: connection.version), waits)
@@ -50,7 +50,7 @@ extension SQLServerIntrospector: RoutineReferenceReading, RoutineDetailReading {
         if answer.gap == nil {
             if rows.isEmpty {
                 found.add(try await reasonForNothing(routine, isOfDatabase: isOfDatabase, waits))
-            } else if routine.kind == .procedure, let gap = try await gapOfNumbers(routine, waits) {
+            } else if routine.kind == .procedure, !knowsText, let gap = try await gapOfNumbers(routine, waits) {
                 found.add(gap)
             }
         }
@@ -59,11 +59,16 @@ extension SQLServerIntrospector: RoutineReferenceReading, RoutineDetailReading {
 
     /// The server names what the first of several procedures `p;1`, `p;2`
     /// uses, and says nothing about the others (SQL Server 2022 and 2025).
+    /// Where it does not tell whether there are others, the answer can lack
+    /// theirs, and what was read of the first stays.
     private func gapOfNumbers(_ routine: RoutineID, _ waits: LockWaits) async throws -> RoutineGap? {
         do {
             return try await numberedProcedures(where: "object_id = OBJECT_ID(\(Self.quotedName(routine)))", waits).isEmpty ? nil : .notGiven
         } catch where Self.isBehindLock(error) {
             return .locked
+        } catch DriverError.queryFailed {
+            try Task.checkCancellation()
+            return .notGiven
         }
     }
 

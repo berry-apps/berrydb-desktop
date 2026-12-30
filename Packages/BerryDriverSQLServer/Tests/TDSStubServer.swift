@@ -80,6 +80,8 @@ final class TDSStubServer: @unchecked Sendable {
         case rows([[BerryValue]])
         /// Error 1222, as after a wait for a lock.
         case lockTimeout
+        /// Error 208.
+        case failure
     }
 
     static let missingObject = "Invalid object name 'nowhere'."
@@ -219,6 +221,9 @@ final class TDSStubServer: @unchecked Sendable {
                 continue
             case .lockTimeout:
                 send(client, Self.message(0xAA, 1222, severity: 16, Self.lockedOut) + Self.done(error: true))
+                continue
+            case .failure:
+                send(client, Self.message(0xAA, 208, severity: 16, Self.missingObject) + Self.done(error: true))
                 continue
             }
             let order = Order.allCases.first { batch.firstRange(of: Self.text($0.rawValue)) != nil }

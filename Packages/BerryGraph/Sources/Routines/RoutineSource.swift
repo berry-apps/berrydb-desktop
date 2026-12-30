@@ -234,12 +234,17 @@ struct RoutineSource {
     }
 
     /// Nil where the engine has no details.
-    func details(of id: RoutineID) async throws -> RoutineUses? {
+    ///
+    /// - Parameters:
+    ///   - isScanned: whether the text was read to its end.
+    ///   - gaps: those that are known of the text and of the uses.
+    func details(of id: RoutineID, isScanned: Bool, gaps: [RoutineGap]) async throws -> RoutineUses? {
         guard let reader = reader as? any RoutineDetailReading else { return nil }
         guard !isTooLate else { return RoutineUses(uses: [], gaps: [.notReadYet]) }
         let begun = uptime()
         do {
-            return try await withCatalogReads(on: reader) { try await reader.references(of: id) }
+            let knowsText = isScanned || gaps.contains(.notGiven)
+            return try await withCatalogReads(on: reader) { try await reader.references(of: id, knowsText: knowsText) }
         } catch {
             guard let gap = noted(error, since: begun) else { throw error }
             return RoutineUses(uses: [], gaps: [gap])
@@ -340,7 +345,9 @@ extension RoutineCatalog.Part {
 
     /// Asks the server for more, where it has a statement for that.
     mutating func readDetails(from source: RoutineSource) async throws {
-        guard let known = uses, let read = try await source.details(of: entry.id) else { return }
+        guard let known = uses else { return }
+        let gaps = known.gaps + [entry.gap].compactMap { $0 }
+        guard let read = try await source.details(of: entry.id, isScanned: isScanned, gaps: gaps) else { return }
         uses = RoutineMerge.adding(details: read, to: known, isScanned: isScanned)
     }
 

@@ -244,6 +244,27 @@ struct SQLServerRoutineReferencesTests {
         }
     }
 
+    /// What was read of the first procedure stays when the server answers the
+    /// question for the others with an error. A caller who knows the text does
+    /// not have it asked.
+    @Test(arguments: [(false, .notGiven), (true, nil)] as [(Bool, RoutineGap?)])
+    func aFailedLookForOthersKeepsTheUses(knowsText: Bool, gap: RoutineGap?) async throws {
+        let procedure = self.procedure, target = table("t"), rows = [row("t", ["updated"])]
+        let names: [[BerryValue]] = [[.int(0)] + resolved([nil, nil, "dbo", "t"], schema: "dbo", object: "t", type: "U")]
+        try await withStubIntrospector(script: { sql in
+            if sql.contains("dm_sql_referenced_entities") { return .rows(rows) }
+            if sql.contains("SELECT d.place") { return .rows(names) }
+            return sql.contains("numbered_procedures") ? .failure : nil
+        }) { introspector in
+            let heard = try await statementsHeard {
+                let uses = try await introspector.references(of: procedure, knowsText: knowsText)
+                #expect(uses.uses.map(\.target) == [target] && uses.uses.map(\.action) == [.writes])
+                #expect(uses.gaps == [gap].compactMap { $0 })
+            }
+            #expect(heard.contains { $0.contains("numbered_procedures") } == !knowsText)
+        }
+    }
+
     // MARK: - Names
 
     @Test func aSynonymNamesItsTable() {

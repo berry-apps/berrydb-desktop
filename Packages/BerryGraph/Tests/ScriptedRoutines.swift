@@ -132,8 +132,12 @@ final class ScriptedReferences: ScriptedNames, RoutineDetailReading, @unchecked 
     var details: [RoutineID: RoutineUses] = [:]
     var detailError: (any Error)?
 
-    func references(of routine: RoutineID) async throws -> RoutineUses {
+    /// Those of which the reader said that it knows the text.
+    private(set) var knownTexts: Set<RoutineID> = []
+
+    func references(of routine: RoutineID, knowsText: Bool) async throws -> RoutineUses {
         try await record("details", [routine])
+        if knowsText { knownTexts.insert(routine) }
         if let detailError { throw detailError }
         return details[routine] ?? RoutineUses(uses: [], gaps: [])
     }

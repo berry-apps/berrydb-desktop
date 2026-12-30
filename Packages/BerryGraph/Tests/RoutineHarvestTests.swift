@@ -220,6 +220,18 @@ struct RoutinePassTests {
         #expect(try scene.catalog().withoutDetails.isEmpty)
     }
 
+    /// Also where the text itself is not kept.
+    @Test(arguments: [true, false])
+    func aPassTellsWhichTextsItKnows(keepsTexts: Bool) async throws {
+        let scene = try Scene(keepsTexts: keepsTexts), server = ScriptedReferences(), sealed = Merge.routine("sealed")
+        server.put(one, RoutineText(text: sql(one), form: .statement, gap: .notGiven))
+        server.put(two, sql(two))
+        server.put(sealed, RoutineText(form: .statement, gap: .encrypted))
+        try await scene.read(server)
+        #expect(server.knownTexts == [one, two])
+        #expect(try scene.routine(one).uses.gaps.contains(.notGiven))
+    }
+
     /// What was never read goes first, or a right that stays missing would
     /// use up each reading.
     @Test func whatWasRefusedComesLast() async throws {

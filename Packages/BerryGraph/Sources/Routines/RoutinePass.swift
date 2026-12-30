@@ -579,8 +579,11 @@ struct RoutinePass: Sendable {
                       let before = StoredRoutineUses(json: record.uses) else { continue }
                 do {
                     try Task.checkCancellation()
-                    guard let details = try await answer(until: end, { _ in try await source.details(of: routine) }) else { continue }
                     let isScanned = (record.gap == nil || record.gap == BerryStore.textNotKept) && !before.uses.gaps.contains(.notGiven)
+                    let gaps = before.uses.gaps + [RoutineStorage.gap(record.gap)].compactMap { $0 }
+                    guard let details = try await answer(until: end, { _ in
+                        try await source.details(of: routine, isScanned: isScanned, gaps: gaps)
+                    }) else { continue }
                     let uses = RoutineMerge.adding(details: details, to: before.uses, isScanned: isScanned)
                     writes[record.usesVersion, default: []].append(
                         try write(
