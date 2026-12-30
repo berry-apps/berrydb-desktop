@@ -239,7 +239,8 @@ struct SQLServerRoutineReferencesTests {
             return sql.contains("OBJECT_ID('sys.numbered_procedures')") || (areThere && sql.contains("FROM sys.numbered_procedures"))
                 ? .rows([[.int(7)]]) : nil
         }) { introspector in
-            #expect(try await introspector.references(of: procedure).gaps == (areThere ? [.notGiven] : []))
+            let uses = try await introspector.references(of: procedure)
+            #expect(uses.gaps == (areThere ? [.notGiven] : []))
         }
     }
 
