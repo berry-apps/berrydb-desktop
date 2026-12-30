@@ -61,6 +61,15 @@ struct UnsavedWork {
             if case .resetting = self { true } else { false }
         }
 
+        /// Whether it stops what its tabs read, also when the connection goes
+        /// on.
+        var stopsReads: Bool {
+            switch self {
+            case .closingTabs, .rereading, .replacingResults: true
+            default: false
+            }
+        }
+
         /// Whether the server rolls an open transaction back. A tab can close
         /// without ending it.
         var endsTransaction: Bool {
@@ -184,17 +193,18 @@ extension WorkspaceViewModel {
     /// What `step` would lose of `tabs`, or of the whole workspace.
     func unsavedWork(in tabs: [WorkspaceTab]? = nil, before step: UnsavedWork.Step) -> UnsavedWork {
         let ending = tabsEnding(with: step, closing: tabs)
-        let affected = ending.map { (tab: $0, items: unsavedItems(of: $0, before: step)) }
+        let affected = ending.map { (tab: $0, items: unsavedItems(of: $0, before: step, closing: tabs ?? self.tabs)) }
         var work = UnsavedWork(step: step, items: affected.flatMap(\.items))
         work.items += plannedChanges(before: step, closing: ending)
         // The key browser stands in place of the tabs.
         if tabs == nil, let keyBrowser = keyWorkspace?.browser { work.items += keyBrowser.unsavedKeys.map(UnsavedWork.Item.text(of:)) }
-        let isEnd = endsTransaction(step)
+        work.items += workInShownAgain(before: step, closing: tabs)
+        let isEnd = endsTransaction(step, closing: tabs ?? self.tabs)
         if transaction.isActive {
             if isEnd {
                 work.items.append(.openTransaction)
             } else if mayLoseTransaction(with: work.items)
-                || step == .closingTabs && ending.contains(where: { mayLoseTransactionWithRead(of: $0) }) {
+                || step.stopsReads && ending.contains(where: { mayLoseTransactionWithRead(of: $0) }) {
                 work.items.append(.transactionAtRisk)
             }
         }
@@ -213,12 +223,13 @@ extension WorkspaceViewModel {
     /// workspace's window closes. From then on all that is left of the
     /// workspace is such tabs, and the screens that one of them has opened in
     /// the main window, which comes back for them. The first question of that
-    /// window has named its other tabs.
+    /// window has named its other tabs. Once it is back, a person can go on in
+    /// them, so it is asked about like any other.
     func tabsEnding(with step: UnsavedWork.Step) -> [WorkspaceTab] {
         switch step {
-        case .closingWindow where isClosed: screensOfWindow
+        case .closingWindow where isClosed && !isShownAgain: screensOfWindow
         case .closingWindow: tabs.filter { !detachedTabIDs.contains($0.id) }
-        case .quitting where isClosed, .resetting where isClosed:
+        case .quitting where isClosed && !isShownAgain, .resetting where isClosed && !isShownAgain:
             tabs.filter { detachedTabIDs.contains($0.id) } + screensOfWindow
         default: tabs
         }
@@ -229,7 +240,7 @@ extension WorkspaceViewModel {
     /// with it.
     private func tabsEnding(with step: UnsavedWork.Step, closing closed: [WorkspaceTab]?) -> [WorkspaceTab] {
         guard let closed else { return tabsEnding(with: step) }
-        guard endsTransaction(step), closed.contains(where: { detachedTabIDs.contains($0.id) }) else { return closed }
+        guard endsTransaction(step, closing: closed), closed.contains(where: { detachedTabIDs.contains($0.id) }) else { return closed }
         let ids = Set(closed.map(\.id))
         return closed + screensOfWindow.filter { !ids.contains($0.id) }
     }
@@ -244,10 +255,33 @@ extension WorkspaceViewModel {
         }
     }
 
-    private func endsTransaction(_ step: UnsavedWork.Step) -> Bool {
+    /// The tabs in the panes of a main window that has closed, without its
+    /// tools and screens. They are there again when it comes back.
+    var tabsOfFirstClosing: [WorkspaceTab] {
+        guard isClosed else { return [] }
+        let others = Set(screensOfWindow.map(\.id)).union(detachedTabIDs)
+        return tabs.filter { !others.contains($0.id) }
+    }
+
+    /// What `step` stops in those tabs beside the ones it closes, where a
+    /// person can have run something since. Unsaved texts and rows in them were
+    /// named when the window closed first, and are not asked about again.
+    private func workInShownAgain(before step: UnsavedWork.Step, closing closed: [WorkspaceTab]?) -> [UnsavedWork.Item] {
+        let ending = Set(tabsEnding(with: step, closing: closed).map(\.id))
+        // A tab that closes for itself leaves the others as they are.
+        if let closed, !endsTransaction(step, closing: closed) || !ending.contains(where: detachedTabIDs.contains) { return [] }
+        return tabsOfFirstClosing.filter { !ending.contains($0.id) }.flatMap { tab in
+            unsavedItems(of: tab, before: step, closing: closed ?? tabs).filter(\.isRunning)
+        }
+    }
+
+    /// Whether the open transaction ends with `step`, which closes `closed`. A
+    /// main window that came back goes on with it, also without a tab in a
+    /// window of its own.
+    private func endsTransaction(_ step: UnsavedWork.Step, closing closed: [WorkspaceTab]) -> Bool {
         switch step {
         case .closingWindow: detachedTabIDs.isEmpty
-        case .closingTabs: isClosed && detachedTabIDs.count == 1
+        case .closingTabs: isClosed && !isShownAgain && !detachedTabIDs.isEmpty && detachedTabIDs.isSubset(of: closed.map(\.id))
         default: step.endsTransaction
         }
     }
@@ -265,8 +299,9 @@ extension WorkspaceViewModel {
     }
 
     /// Whether the open transaction can be lost when what `tab` reads is
-    /// stopped. A tab that closes stops it all the same, after a question. A
-    /// window leaves it running, for the tab that goes on with the connection.
+    /// stopped. A tab that closes or reads again stops it all the same, after a
+    /// question. A window leaves it running, for the tab that goes on with the
+    /// connection.
     func mayLoseTransactionWithRead(of tab: WorkspaceTab) -> Bool {
         guard transaction.isActive, session?.mayLoseTransactionWithRead == true else { return false }
         return switch tab {
@@ -280,7 +315,9 @@ extension WorkspaceViewModel {
         !unsavedItems(of: tab, before: .closingTabs).isEmpty
     }
 
-    func unsavedItems(of tab: WorkspaceTab, before step: UnsavedWork.Step) -> [UnsavedWork.Item] {
+    /// - Parameter closed: what closes with it, or nil for `tab` alone.
+    func unsavedItems(of tab: WorkspaceTab, before step: UnsavedWork.Step, closing closed: [WorkspaceTab]? = nil) -> [UnsavedWork.Item] {
+        let isNamed = namesReadings(step, closing: closed ?? [tab])
         switch tab {
         case .table(let state):
             return Self.rowChanges(state.pendingCount, in: tab.title)
@@ -313,15 +350,15 @@ extension WorkspaceViewModel {
             return item + (state.hasUnsentText ? [.text(of: tab.title)] : [])
         case .object(let state):
             if case .rereading = step { return [] }
-            let reading = Self.running(state.rowCount, isNamed: namesReadings(step))
+            let reading = Self.running(state.rowCount, isNamed: isNamed)
             guard let names = state.names, names.hasUnsavedText, let spot = names.draft?.spot else { return reading }
             let name = [state.object.name, spot.column].compactMap(\.self).joined(separator: ".")
             return [.annotation(AnnotationScreenText.label(spot.field, of: name))] + reading
         case .tool(.insights):
             let texts: [UnsavedWork.Item] = findingsModel.answers.unsaved.map { [.annotation($0)] } ?? []
-            return texts + Self.running(relationshipRows.open?.reading, isNamed: namesReadings(step))
+            return texts + Self.running(relationshipRows.open?.reading, isNamed: isNamed)
         case .diagram(let state):
-            return Self.running(state.relationships?.rows.open?.reading, isNamed: namesReadings(step))
+            return Self.running(state.relationships?.rows.open?.reading, isNamed: isNamed)
         case .screen(let id):
             return WorkspaceScreens.screen(id)?.unsaved(self)?.labels.map(UnsavedWork.Item.annotation) ?? []
         case .tool, .mermaidDiagram, .chart:
@@ -331,9 +368,9 @@ extension WorkspaceViewModel {
 
     /// Whether a tab names a reading that `step` ends. One that ends the
     /// connection names it with the other work.
-    private func namesReadings(_ step: UnsavedWork.Step) -> Bool {
+    private func namesReadings(_ step: UnsavedWork.Step, closing closed: [WorkspaceTab]) -> Bool {
         if case .rereading = step { return false }
-        return step != .replacingResults && !endsTransaction(step)
+        return step != .replacingResults && !endsTransaction(step, closing: closed)
     }
 
     private static func running(_ reading: ReadingModel?, isNamed: Bool) -> [UnsavedWork.Item] {
@@ -527,10 +564,16 @@ extension WorkspaceViewModel {
     }
 
     /// Runs `read`, which replaces the rows that `tab` shows, after a question
-    /// when changes are staged on them. During a save nothing is read: it
-    /// reads the rows it touched itself.
+    /// when changes are staged on them, or when it stops a read whose end can
+    /// cost the open transaction. Cancel is then to wait for that read, which a
+    /// table offers no other way to stop. During a save nothing is read: it
+    /// reads the rows it touched itself. During a run `read` does nothing.
     func confirmingReread(of tab: WorkspaceTab, then read: @escaping @MainActor () -> Void) {
-        if case .table(let state) = tab, state.isApplying { return }
+        switch tab {
+        case .table(let state) where state.isApplying: return
+        case .editor(let document) where document.isRunning: return
+        default: break
+        }
         let step: UnsavedWork.Step = if case .editor = tab { .replacingResults } else { .rereading }
         confirmingUnsavedWork(in: [tab], before: step, then: read)
     }
@@ -691,7 +734,7 @@ extension Session {
 /// The question about unsaved work.
 @MainActor
 enum UnsavedWorkAlert {
-    static let listedItems = 5
+    nonisolated static let listedItems = 5
 
     static func ask(
         _ work: UnsavedWork, in window: NSWindow?, answer: @escaping @MainActor (UnsavedWork.Answer) -> Void
@@ -758,6 +801,8 @@ enum UnsavedWorkAlert {
         case .disconnecting where stopsWork: String(localized: "Disconnect while work is running?", bundle: bundle)
         case .connecting where stopsWork: String(localized: "Connect while work is running?", bundle: bundle)
         case .quitting where stopsWork: String(localized: "Quit BerryDB while work is running?", bundle: bundle)
+        case .rereading where stopsWork: String(localized: "Reload the rows while a statement is running?", bundle: bundle)
+        case .replacingResults where stopsWork: String(localized: "Replace the results while a statement is running?", bundle: bundle)
         case .closingTabs: String(localized: "Close without saving?", bundle: bundle)
         case .closingWindow: String(localized: "Close the window without saving?", bundle: bundle)
         case .disconnecting: String(localized: "Disconnect without saving?", bundle: bundle)
@@ -803,6 +848,8 @@ enum UnsavedWorkAlert {
             case .quitting: String(localized: "Quit Anyway", bundle: bundle)
             case .disconnecting: String(localized: "Disconnect Anyway", bundle: bundle)
             case .connecting: String(localized: "Connect Anyway", bundle: bundle)
+            case .rereading: String(localized: "Reload Anyway", bundle: bundle)
+            case .replacingResults: String(localized: "Replace Anyway", bundle: bundle)
             default: String(localized: "Close Anyway", bundle: bundle)
             }
         case .discard: String(localized: "Discard Changes", bundle: bundle)
@@ -866,14 +913,16 @@ enum UnsavedWorkAlert {
 
     private static func text(for items: [UnsavedWork.Item], before step: UnsavedWork.Step, bundle: Bundle) -> String? {
         guard !items.isEmpty else { return nil }
-        var lines = [String(localized: "This would be lost:", bundle: bundle)]
+        let lines = items.map { line(for: $0, before: step, bundle: bundle) }
+        return ([String(localized: "This would be lost:", bundle: bundle)] + list(lines, bundle: bundle)).joined(separator: "\n")
+    }
+
+    /// The first of `lines` as a list, and how many more there are.
+    nonisolated static func list(_ lines: [String], bundle: Bundle = berryModuleBundle) -> [String] {
         // A list of one more than fits shows that one instead of counting it.
-        let listed = items.count <= listedItems + 1 ? items[...] : items.prefix(listedItems)
-        lines += listed.map { "• " + line(for: $0, before: step, bundle: bundle) }
-        if listed.count < items.count {
-            lines.append(String(localized: "And \(items.count - listed.count) more", bundle: bundle))
-        }
-        return lines.joined(separator: "\n")
+        let listed = lines.count <= listedItems + 1 ? lines[...] : lines.prefix(listedItems)
+        let more = lines.count - listed.count
+        return listed.map { "• " + $0 } + (more > 0 ? [String(localized: "And \(more) more", bundle: bundle)] : [])
     }
 
     /// Never cut: each line says what stays behind.

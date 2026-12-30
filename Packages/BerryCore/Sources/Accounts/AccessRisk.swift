@@ -70,6 +70,8 @@ public struct AccessRisk: Sendable, Identifiable, Equatable {
     public internal(set) var counted: Counted?
     /// It comes with owning `object`, and no grant says so.
     public internal(set) var isOwned = false
+    /// Those that `Holder.role` counts, to find the role by one of them.
+    package internal(set) var members: [AccountName] = []
 
     /// It works only where the setting `external scripts enabled` of SQL Server
     /// is on, which it is not by default. The review does not read it
@@ -211,11 +213,15 @@ protocol RiskRules: Sendable {
     /// in to it. What it holds is then no risk. An account that a person locked
     /// is none of these: it can be unlocked.
     func isInternal(_ account: AccountInfo) -> Bool
+    /// The privileges on `object` that lead to `kind` as well, so that one who
+    /// has two of them still gets there without the other.
+    func alternatives(on object: AccessObject, for kind: AccessRisk.Kind) -> Set<String>
 }
 
 extension RiskRules {
     func isProviders(_ account: AccountName) -> Bool { false }
     func isInternal(_ account: AccountInfo) -> Bool { false }
+    func alternatives(on object: AccessObject, for kind: AccessRisk.Kind) -> Set<String> { [] }
 }
 
 extension AccessScope.Product {

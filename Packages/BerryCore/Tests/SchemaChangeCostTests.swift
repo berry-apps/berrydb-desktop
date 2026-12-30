@@ -152,6 +152,8 @@ struct SchemaChangeCostTests {
         #expect(work("uuid", "gen_random_uuid()") == nil)
         #expect(work("bigserial", nil) == .writesRows)
         #expect(work("shop.price", nil) == nil)
+        // STORED stands behind the expression, whatever that holds.
+        #expect(work("integer[] GENERATED ALWAYS AS (ARRAY[ARRAY[1, id], ARRAY[3, 4]]) STORED", nil) == .writesRows)
     }
 
     @Test func aLongerTextIsWrittenAgainOnlyWhereItsLengthTakesMoreBytes() {

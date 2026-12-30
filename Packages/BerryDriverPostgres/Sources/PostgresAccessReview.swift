@@ -42,6 +42,7 @@ extension PostgresDialect: AccessReviewing {
         var held = HeldAccess(
             grants: AccessGrant.withoutGrantors(listed + (onContainers?.predefined ?? [])).map { HeldGrant($0) }
         )
+        held.givenByOthers = listed.filter { $0.grantor != nil }
 
         let sources = ["pg_roles", "pg_namespace", "pg_class", "pg_attribute", "pg_proc"]
         let counted = try await part(.tables, from: sources, gaps: &gaps) { try await rows(Self.countedGrants, server) }

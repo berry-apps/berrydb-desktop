@@ -43,6 +43,7 @@ extension SQLServerDialect: AccessReviewing {
         held.signIn += try await containedUsers(server, scope: scope, needing: right, gaps: &gaps)
         listed += try await grantsOnContainers(server, scope: scope, needing: right, gaps: &gaps)
         held.grants = AccessGrant.withoutGrantors(listed).map { HeldGrant($0) } + programs
+        held.givenByOthers = listed.filter { $0.grantor != nil }
         held.grants += try await grantsInside(server, scope: scope, needing: right, gaps: &gaps)
         held.gaps = gaps
         return held
@@ -335,7 +336,7 @@ extension SQLServerDialect: AccessReviewing {
     func roleOwners(_ scope: AccessScope) -> String {
         let sys = catalog(scope)
         return """
-            SELECT g.name AS holder, NULL AS privilege, 'O' AS state, t.name AS target, 'ROLE' AS word
+            SELECT g.name AS holder, NULL AS privilege, 'O' AS state, t.name AS target, 'ROLE' AS word, NULL AS grantor
             FROM \(sys).database_principals t JOIN \(sys).database_principals g ON g.principal_id = t.owning_principal_id
             WHERE t.type = 'R' AND g.principal_id <> 1 AND \(Self.isNoSigner())
             """

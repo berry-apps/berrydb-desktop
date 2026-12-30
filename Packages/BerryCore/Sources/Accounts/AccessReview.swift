@@ -32,6 +32,9 @@ public struct AccessReview: Sendable {
     /// Has every kind.
     public let outcomes: [AccessRisk.Kind: Outcome]
     public let readAt: Date
+    /// What `remedy(for:dialect:)` looks things up in.
+    let facts: RiskFacts
+    let riskRules: (any RiskRules)?
     private let judge: OutcomeJudge
 
     init(listing: AccountListing, memberships: [RoleMembership], held: HeldAccess, rules: AccessRules, readAt: Date) {
@@ -47,7 +50,9 @@ public struct AccessReview: Sendable {
         self.memberships = memberships
         self.held = held
         self.readAt = readAt
+        self.riskRules = riskRules
         let facts = RiskFacts(listing: listing, memberships: memberships, held: held, rules: rules)
+        self.facts = facts
         var spread = RiskSpread(facts, riskRules)
         let found = riskRules?.findings(facts) ?? []
         // The administrators first: they are not listed again for what they
@@ -109,6 +114,7 @@ private struct RiskSpread {
         let holder: AccessRisk.Holder
         let path: [AccountName]
         let isActive: Bool
+        var members: [AccountName] = []
     }
 
     private struct Source: Hashable {
@@ -146,7 +152,9 @@ private struct RiskSpread {
             }
             for own in reached where own.account == finding.holder { add(finding, to: own) }
             for (isActive, part) in Dictionary(grouping: members, by: { $0.isActive && finding.isActive }) {
-                add(finding, to: Way(account: finding.holder, holder: .role(members: part.count), path: [], isActive: isActive))
+                add(finding, to: Way(
+                    account: finding.holder, holder: .role(members: part.count), path: [], isActive: isActive, members: part.map(\.account)
+                ))
             }
         }
         domains.merge(found) { $0.union($1) }
@@ -172,7 +180,7 @@ private struct RiskSpread {
         let risk = AccessRisk(
             kind: finding.kind, account: way.account, holder: way.holder, path: way.path, isActive: way.isActive && finding.isActive,
             privilege: finding.privilege, object: finding.object, reach: finding.reach, isSwitchedOff: finding.isSwitchedOff,
-            isProviders: rules?.isProviders(way.account) ?? false, counted: finding.counted, isOwned: finding.isOwned
+            isProviders: rules?.isProviders(way.account) ?? false, counted: finding.counted, isOwned: finding.isOwned, members: way.members
         )
         if let known = risks[risk.id], (known.isActive ? 0 : 1, known.path.count) <= (risk.isActive ? 0 : 1, risk.path.count) { return }
         risks[risk.id] = risk

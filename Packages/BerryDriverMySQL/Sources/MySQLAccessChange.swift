@@ -168,7 +168,7 @@ extension MySQLDialect: AccessChanging {
         into proposal: inout AccessProposal
     ) {
         guard request.preset != .readWrite else { return }
-        let account = quotedUserAt(request.account.name.name, request.account.name.host), database = request.place.database ?? ""
+        let database = request.place.database ?? ""
         func taken(_ grant: AccessGrant) -> AccessGrant? {
             guard grant.kind == .granted else { return nil }
             var part = grant
@@ -176,21 +176,20 @@ extension MySQLDialect: AccessChanging {
             return part.privileges.isEmpty ? nil : part
         }
         let option = MariaDBPrivileges.grantOption
-        func words(_ grant: AccessGrant) -> String {
+        func words(_ grant: AccessGrant) -> [String] {
             // The option is kept on the grant and would be left behind. Held
             // alone it is a privilege of the grant already.
             let isLeft = request.preset == .noAccess && grant.isGrantable && !grant.privileges.contains(option)
-            return (grant.privileges + (isLeft ? [option] : [])).joined(separator: ", ")
+            return grant.privileges + (isLeft ? [option] : [])
         }
         var edits: [AccessEdit] = []
         // Columns first: their table's REVOKE can take them along, and
         // there would be nothing left to name.
         for level in [AccessObject.Level.column, .table] {
             for grant in own.filter({ $0.object.level == level && $0.object.database == database }).compactMap(taken) {
-                let table = "\(quoteIdentifier(database)).\(quoteIdentifier(grant.object.name ?? ""))"
-                let column = quoteIdentifier(grant.object.column ?? "")
-                let list = level == .table ? words(grant) : grant.privileges.map { "\($0) (\(column))" }.joined(separator: ", ")
-                edits.append(AccessEdit("REVOKE \(list) ON \(table) FROM \(account)", takes: [grant]))
+                var named = grant
+                if level == .table { named.privileges = words(grant) }
+                if let sql = revokeStatement(for: named, scope: scope) { edits.append(AccessEdit(sql, takes: [grant])) }
             }
         }
         // With partial revokes a REVOKE on a database also limits what is
@@ -212,10 +211,11 @@ extension MySQLDialect: AccessChanging {
             all.privileges += added
             let place = AccessObject(.database, database: database)
             let limits = index == 0 && !onServer.isEmpty ? [AccessGrant(request.account.name, onServer, on: place, kind: .denied)] : []
-            edits.append(AccessEdit(
-                "REVOKE \(words(all)) ON \(quoteIdentifier(grant.object.database ?? "")).* FROM \(account)", gives: limits,
-                takes: grant.privileges.isEmpty ? [] : [grant]
-            ))
+            var stated = all
+            stated.privileges = words(all)
+            if let sql = revokeStatement(for: stated, scope: scope) {
+                edits.append(AccessEdit(sql, gives: limits, takes: grant.privileges.isEmpty ? [] : [grant]))
+            }
         }
         // A REVOKE asks for the same rights as a GRANT.
         let needed = Set(edits.flatMap { $0.takes + $0.gives }.flatMap(\.privileges))

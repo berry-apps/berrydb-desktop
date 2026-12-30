@@ -99,6 +99,9 @@ struct AnswerReadsTests {
         let sample = try ok(["executed": true, "result_count": 25, "sample": Array(repeating: ["document": "x"], count: 10)])
         let call = add(sample, text: "db.orders.find()", driver: nil).calls.first
         #expect(call?.rows == 10 && call?.hasMore == true && call?.text == "db.orders.find()")
+        #expect(call?.areDocuments == true)
+        let query = add(try ok(result(rows: 1))), write = add(try ok(["executed": true, "type": "write"]), text: "{}", driver: nil)
+        #expect(query.calls.first?.areDocuments == nil && write.calls.first?.areDocuments == nil)
     }
 
     /// Its tab opens without the rows.
@@ -278,8 +281,12 @@ struct AnswerReadsTests {
     /// It is kept to be opened in a tab, where a script runs with the mask.
     @Test func aScriptThatCouldHoldAPasswordIsLeftOut() {
         let script = #"db.createUser({user: "ann", pwd: "hunter2"})"#
-        #expect(add(.denied, text: script, driver: nil).calls.first?.text == nil)
-        #expect(add(.denied, text: "db.orders.find()", driver: nil).calls.first?.text == "db.orders.find()")
+        let hidden = add(.denied, text: script, driver: nil), shown = add(.denied, text: "db.orders.find()", driver: nil)
+        #expect(hidden.calls.first?.text == nil && hidden.calls.first?.isStatementLeftOut == true)
+        #expect(shown.calls.first?.text == "db.orders.find()" && shown.calls.first?.isStatementLeftOut == false)
+        // A proposed one is no call that ran, and is missing all the same.
+        #expect(add(.denied, of: "propose_query", text: script, driver: nil).calls.first?.isStatementLeftOut == true)
+        #expect(add(.denied, of: "get_schema", text: nil).calls.first?.isStatementLeftOut == false)
     }
 
     @Test func aTextThatIsNoStatementIsMaskedAsWords() {

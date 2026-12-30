@@ -31,6 +31,7 @@ extension WorkspaceViewModel {
         let open = openReviewConnections
         return AccessReviewSource(
             name: session.displayName, isProduction: { [weak self] in self?.isSchemaReadOff ?? true }, isOfWholeServer: session.config.driver == .mysql,
+            dialect: session.dialect as? any AccessRevoking,
             review: { database in
                 let connections = open()
                 defer { Task { await connections.closeAll() } }

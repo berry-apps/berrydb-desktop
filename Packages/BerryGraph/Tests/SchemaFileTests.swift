@@ -95,8 +95,8 @@ struct SchemaFileTests {
         #expect(failure(whole.replacing(#""engine" : "postgres""#, with: #""engine" : "abacus""#)) == .unknownEngine("abacus"))
         #expect(failure(whole.replacing(#""schema" : "archive""#, with: #""schema" : "public""#)) == .damaged, "one table twice")
         // Whatever else a newer version has.
-        let newer = whole.replacing(#""format_version" : 1"#, with: #""format_version" : 2"#).replacing(#""objects""#, with: #""tables""#)
-        #expect(failure(newer) == .newerVersion(2))
+        let newer = whole.replacing(#""format_version" : 1"#, with: #""format_version" : 3"#).replacing(#""objects""#, with: #""tables""#)
+        #expect(failure(newer) == .newerVersion(3))
         #expect(failure(#"{"format": "berrydb-schema"}"#) == .damaged)
         for other in ["", "[]", #"{"name": "package", "version": 1}"#, "CREATE TABLE orders (id int);"] {
             #expect(failure(other) == .notSchemaFile, "\(other)")
@@ -134,6 +134,71 @@ struct SchemaFileTests {
         #expect(!whole.contains("hunter2") && whole.contains("db1"))
         // Reading what was masked before changes nothing.
         #expect(masked.withoutPasswords() == masked)
+    }
+
+    /// The columns `smtp_password` and `api_token` have a value of their own,
+    /// one of them also in the form of the schema history.
+    private func mail() -> SchemaSnapshot {
+        var table = Compared.table("mail", [
+            Compared.column("host", "text", default: "'db1'::text"), Compared.column("smtp_password", "text", default: "'x7Kq'::text"),
+            Compared.column("api_token", "text", default: "'q9Zr'::text"), Compared.column("old_password", "text", default: "''::text"),
+            Compared.column("password_hash", "text"),
+        ])
+        table.listed = SchemaDefinition(columns: [Compared.column("smtp_password", "text", default: "'x7Kq'")], indexes: [])
+        table.unrecorded = ["type_length"]
+        return Compared.snapshot(.postgres, [table, Compared.table("orders", [Compared.column("id")])])
+    }
+
+    @Test func theDefaultsNamedAreThoseThatAreMasked() throws {
+        let (masked, columns) = mail().keepingBackSecrets()
+        #expect(columns == ["public.mail.api_token", "public.mail.smtp_password"])
+        let table = try #require(masked.objects.first)
+        let defaults = (table.definition?.columns ?? []).map(\.defaultValue)
+        #expect(defaults == ["'db1'::text", TableRules.keptBack, TableRules.keptBack, "''::text", nil])
+        #expect(table.unrecorded == ["type_length"] && masked.objects.last == mail().objects.last)
+        let whole = try text(masked)
+        #expect(!whole.contains("x7Kq") && !whole.contains("q9Zr"))
+        #expect(whole.contains("\"note\" : \"\(SchemaFile.note)\"") && whole.contains(#""format_version" : 2"#))
+        #expect(try SchemaFile.snapshot(from: Data(whole.utf8)).objects.first?.definition == table.definition)
+        // Nothing is left to choose.
+        #expect(masked.keepingBackSecrets().columns.isEmpty)
+        // Kept, the file has the values, no note and the version of any other.
+        let kept = try text(mail())
+        #expect(kept.contains("x7Kq") && !kept.contains("\"note\"") && kept.contains(#""format_version" : 1"#))
+    }
+
+    @Test func aNameThatOnlySpeaksOfASecretIsNotAskedAbout() {
+        let table = Compared.table("logins", [
+            Compared.column("auth_provider", "text", default: "'local'::text"), Compared.column("token_type", "text", default: "'bearer'::text"),
+            Compared.column("failed_password_attempts", "integer", default: "0"), Compared.column("pin_order", "integer", default: "0"),
+            Compared.column("pin", "integer", default: "1234"),
+        ])
+        #expect(Compared.snapshot(.postgres, [table]).keepingBackSecrets().columns == ["public.logins.pin"])
+    }
+
+    /// MySQL gives a default without its quotes, and the schema history has
+    /// them. A word behind the secret hides neither.
+    @Test func aDefaultOfMySQLIsMaskedInBothForms() throws {
+        var table = Compared.table("mail", [Compared.column("api_key_prod", "varchar(80)", default: "x7Kq")])
+        table.listed = SchemaDefinition(columns: [Compared.column("api_key_prod", "varchar(80)", default: "'x7Kq'")], indexes: [])
+        let (masked, columns) = Compared.snapshot(.mysql, [table]).keepingBackSecrets()
+        #expect(columns == ["public.mail.api_key_prod"])
+        #expect(try !text(masked).contains("x7Kq"))
+    }
+
+    @Test func aMaskedDefaultIsNotComparedAndNamed() throws {
+        func table(_ value: String?) -> SchemaSnapshot {
+            Compared.snapshot(.postgres, [Compared.table("mail", [Compared.column("smtp_password", "text", default: value)])])
+        }
+        let server = table("'x7Kq'::text")
+        let file = try SchemaFile.snapshot(from: SchemaFile.data(of: server.keepingBackSecrets().schema))
+        for (source, target) in [(server, file), (file, server), (table("'other'::text"), file)] {
+            let result = try SchemaComparison(source: source, target: target)
+            #expect(result.differences == 0 && !result.isClean && result.uncomparedDefaults == ["public.mail.smtp_password"])
+        }
+        #expect(try SchemaComparison(source: file, target: file).isClean)
+        // That there is none on the server can be told.
+        #expect(try SchemaComparison(source: table(nil), target: file).differences == 1)
     }
 
     /// The names of the keys are part of the format.

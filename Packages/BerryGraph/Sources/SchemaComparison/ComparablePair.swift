@@ -116,7 +116,7 @@ struct ComparablePair: Sendable, Equatable {
             let head = "CREATE VIEW \(one.name)"
             (first.viewText, second.viewText) = (one.text(head: head), other.text(head: head))
         }
-        let query = speller.texts(first.viewText, second.viewText, isQuery: true)
+        let query = speller.queries(first.viewText, second.viewText, by: (one?.rules?.viewRelease, other?.rules?.viewRelease))
         (first.viewText, second.viewText) = (query.source, query.target)
         return (old == nil ? nil : first, new == nil ? nil : second, speller.shared)
     }
@@ -178,12 +178,30 @@ private struct Speller {
     }
 
     mutating func texts(_ one: String?, _ other: String?, isQuery: Bool = false, hasNames: Bool = true) -> Texts {
-        let old = one.map { first($0, isQuery: isQuery, hasNames: hasNames) }
-        let new = other.map { second($0, isQuery: isQuery, hasNames: hasNames) }
-        guard let old, let new else { return (old?.alone, new?.alone) }
-        let aligned = SpelledText.align(source: old, target: new)
+        let own = one.map { first($0, isQuery: isQuery, hasNames: hasNames) }
+        let theirs = other.map { second($0, isQuery: isQuery, hasNames: hasNames) }
+        return texts(own, theirs)
+    }
+
+    private mutating func texts(_ one: SpelledText?, _ other: SpelledText?) -> Texts {
+        guard let one, let other else { return (one?.alone, other?.alone) }
+        let aligned = SpelledText.align(source: one, target: other)
         shared.formUnion(aligned.shared)
         return (aligned.source, aligned.target)
+    }
+
+    /// The queries of a view, each with the release that wrote it. Where only
+    /// the spelling of two releases of PostgreSQL differs, both get the text
+    /// of the source as its server wrote it, but for the schemas that every
+    /// equal pair is shown without. Otherwise each keeps its own.
+    mutating func queries(_ one: String?, _ other: String?, by releases: (source: String?, target: String?)) -> Texts {
+        let own = one.map { first($0, isQuery: true) }
+        let theirs = other.map { second($0, isQuery: true) }
+        let plain = texts(own, theirs)
+        guard source.engine == .postgres, plain.source != plain.target, let own, let theirs,
+              let levelled = SpelledText.levelled(source: own, target: theirs, by: releases) else { return plain }
+        shared.formUnion(levelled.shared)
+        return (levelled.text, levelled.text)
     }
 
     mutating func type(_ one: String?, _ other: String?) -> Texts {

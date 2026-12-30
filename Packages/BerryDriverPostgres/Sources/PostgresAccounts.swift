@@ -63,21 +63,25 @@ extension PostgresDialect: AccountReading {
         let isPerMembership = if case .postgres(let version) = scope.product { version >= 160_000 } else { false }
         let sql = """
             SELECT m.rolname AS member, r.rolname AS role, bool_or(\(isPerMembership ? "a.inherit_option" : "m.rolinherit")) AS active,
-                   bool_or(a.admin_option) AS grantable, \(isPerMembership ? "bool_or(a.set_option)" : "NULL::boolean") AS settable
+                   bool_or(a.admin_option) AS grantable, \(isPerMembership ? "bool_or(a.set_option)" : "NULL::boolean") AS settable,
+                   \(isPerMembership ? "min(g.rolname::text)" : "NULL::text") AS giver, count(*) AS givers
             FROM pg_auth_members a JOIN pg_roles m ON m.oid = a.member JOIN pg_roles r ON r.oid = a.roleid
+            LEFT JOIN pg_roles g ON g.oid = a.grantor
             \(isPerMembership ? "WHERE a.inherit_option OR a.set_option" : "")
             GROUP BY m.rolname, r.rolname
             UNION ALL
-            SELECT o.rolname, r.rolname, true, false, NULL
+            SELECT o.rolname, r.rolname, true, false, NULL, NULL, 1
             FROM pg_database d JOIN pg_roles o ON o.oid = d.datdba CROSS JOIN pg_roles r
             WHERE d.datname = current_database() AND r.rolname = 'pg_database_owner'
             """
         return try await rows(sql, server).compactMap { row in
             guard let member = row.text("member"), let role = row.text("role") else { return nil }
-            return RoleMembership(
+            var membership = RoleMembership(
                 AccountName(member), in: AccountName(role), isActive: row.flag("active"), isGrantable: row.flag("grantable"),
                 allowsSetRole: row.text("settable") == nil ? nil : row.flag("settable")
             )
+            if let giver = row.text("giver") { membership.giver = row.text("givers") == "1" ? .one(AccountName(giver)) : .several }
+            return membership
         }
     }
 
@@ -224,9 +228,8 @@ extension PostgresDialect: AccountReading {
     // MARK: Statements
 
     public func statement(for grant: AccessGrant, scope: AccessScope) -> String? {
-        let holder = grant.holder.isEveryone ? "PUBLIC" : quoteIdentifier(grant.holder.name)
-        let object = grant.object
-        let place = [object.schema, object.name].compactMap { $0 }.map(quoteIdentifier).joined(separator: ".")
+        let holder = text(of: grant.holder), object = grant.object
+        let place = self.place(object)
         if grant.kind == .owned {
             switch object.level {
             case .database: return "ALTER DATABASE \(quoteIdentifier(object.database ?? "")) OWNER TO \(holder)"
@@ -237,28 +240,42 @@ extension PostgresDialect: AccountReading {
         }
         // A predefined role holds its rights without a statement.
         guard !grant.privileges.isEmpty, !grant.holder.name.hasPrefix("pg_") else { return nil }
+        if isAttribute(grant) { return "ALTER ROLE \(holder) WITH \(grant.privileges.joined(separator: " "))" }
+        return privileges(of: grant, scope).map { "GRANT \($0) TO \(holder)\(grant.isGrantable ? " WITH GRANT OPTION" : "")" }
+    }
+
+    private func text(of holder: AccountName) -> String { holder.isEveryone ? "PUBLIC" : quoteIdentifier(holder.name) }
+
+    private func place(_ object: AccessObject) -> String {
+        [object.schema, object.name].compactMap { $0 }.map(quoteIdentifier).joined(separator: ".")
+    }
+
+    /// A setting has the level of the server too, with a class word.
+    private func isAttribute(_ grant: AccessGrant) -> Bool { grant.object.level == .server && grant.object.classWord == nil }
+
+    /// `SELECT ON TABLE t`, as both GRANT and REVOKE take it.
+    private func privileges(of grant: AccessGrant, _ scope: AccessScope) -> String? {
+        let object = grant.object, place = self.place(object)
         let words = grant.privileges.joined(separator: ", ")
-        let option = grant.isGrantable ? " WITH GRANT OPTION" : ""
         switch object.level {
         case .server:
-            return "ALTER ROLE \(holder) WITH \(grant.privileges.joined(separator: " "))"
+            return object.classWord.map { "\(words) ON \($0) \(place)" }
         case .database:
-            return "GRANT \(words) ON DATABASE \(quoteIdentifier(object.database ?? "")) TO \(holder)\(option)"
+            return "\(words) ON DATABASE \(quoteIdentifier(object.database ?? ""))"
         case .schema:
-            return "GRANT \(words) ON SCHEMA \(place) TO \(holder)\(option)"
+            return "\(words) ON SCHEMA \(place)"
         case .table:
-            // `GRANT ... ON TABLE` takes a sequence too, except for USAGE,
-            // which only a sequence has.
-            return "GRANT \(words) ON \(grant.privileges.contains("USAGE") ? "SEQUENCE" : "TABLE") \(place) TO \(holder)\(option)"
+            // `ON TABLE` takes a sequence too, except for USAGE, which only a
+            // sequence has.
+            return "\(words) ON \(grant.privileges.contains("USAGE") ? "SEQUENCE" : "TABLE") \(place)"
         case .column:
             let column = quoteIdentifier(object.column ?? "")
-            let perColumn = grant.privileges.map { "\($0) (\(column))" }.joined(separator: ", ")
-            return "GRANT \(perColumn) ON \(place) TO \(holder)\(option)"
+            return "\(grant.privileges.map { "\($0) (\(column))" }.joined(separator: ", ")) ON \(place)"
         case .routine:
             // ROUTINE covers procedures too and is new in version 11
             // (https://www.postgresql.org/docs/11/sql-grant.html).
             let hasProcedures = if case .postgres(let version) = scope.product { version >= 110_000 } else { true }
-            return "GRANT \(words) ON \(hasProcedures ? "ROUTINE" : "FUNCTION") \(place)\(object.column ?? "()") TO \(holder)\(option)"
+            return "\(words) ON \(hasProcedures ? "ROUTINE" : "FUNCTION") \(place)\(object.column ?? "()")"
         case .principal:
             return nil
         }
@@ -283,5 +300,38 @@ extension PostgresDialect: AccountReading {
 
     public func dropStatement(for account: AccountInfo) -> String? {
         account.isPermanent ? nil : dropUserSQL(username: account.name.name, host: nil)
+    }
+}
+
+extension PostgresDialect: AccessRevoking {
+    /// An attribute of a role is taken away by its opposite, such as
+    /// `NOCREATEROLE` (https://www.postgresql.org/docs/current/sql-alterrole.html).
+    package func revokeStatement(for grant: AccessGrant, scope: AccessScope) -> String? {
+        guard grant.kind == .granted, !grant.privileges.isEmpty, !grant.holder.name.hasPrefix("pg_") else { return nil }
+        let holder = text(of: grant.holder)
+        if isAttribute(grant) { return "ALTER ROLE \(holder) WITH \(grant.privileges.map { "NO" + $0 }.joined(separator: " "))" }
+        return privileges(of: grant, scope).map { "REVOKE \($0) FROM \(holder)" }
+    }
+
+    /// With the giver, so that it does the same whoever runs it: a REVOKE of a
+    /// superuser without it is one in the name of the first superuser. It
+    /// takes the privileges of the giver
+    /// (https://www.postgresql.org/docs/current/sql-revoke.html).
+    package func revokeStatement(for membership: RoleMembership) -> String? {
+        let sql = "REVOKE \(quoteIdentifier(membership.role.name)) FROM \(quoteIdentifier(membership.member.name))"
+        guard case .one(let giver) = membership.giver else { return membership.giver == nil ? sql : nil }
+        return sql + " GRANTED BY \(quoteIdentifier(giver.name))"
+    }
+
+    package func revokeStatement(for later: LaterGrant) -> String? {
+        let words = later.privileges.joined(separator: ", "), kind = later.isForSequences ? "SEQUENCES" : "TABLES"
+        return "\(defaults(of: later.maker, in: later.schema.map { [$0] })) REVOKE \(words) ON \(kind) FROM \(text(of: later.holder))"
+    }
+
+    /// The start of a statement about what `maker` makes later.
+    /// - Parameter schemas: nil for all, also those that are made later.
+    func defaults(of maker: AccountName, in schemas: [String]?) -> String {
+        let place = schemas.map { " IN SCHEMA " + $0.map(quoteIdentifier).joined(separator: ", ") } ?? ""
+        return "ALTER DEFAULT PRIVILEGES FOR ROLE \(quoteIdentifier(maker.name))\(place)"
     }
 }

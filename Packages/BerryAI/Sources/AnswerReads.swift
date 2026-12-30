@@ -14,11 +14,14 @@ public struct AnswerReads: Codable, Sendable, Equatable {
         /// later, once it has it.
         public let startedAt: Date
         public let outcome: Outcome
-        /// The rows that the assistant was given. Nil for a call that gives
-        /// none, such as a change, and where only a part was given.
+        /// The rows or documents that the assistant was given. Nil for a call
+        /// that gives none, such as a change, and where only a part was given.
         public let rows: Int?
         /// Whether there were more rows than it was given.
         public let hasMore: Bool
+        /// Whether they are documents, as in a store without SQL. Nil for
+        /// every other call, and in a record without this value.
+        public let areDocuments: Bool?
         /// Whether it was given only the start of the result, as the model on
         /// this Mac is of a long one, or the result of a search that a part of
         /// the server did not answer. How many rows or tables were in there is
@@ -47,6 +50,11 @@ public struct AnswerReads: Codable, Sendable, Equatable {
         /// Whether the call runs statements in the database, other than those
         /// that read its schema.
         public var isStatement: Bool { AnswerReads.statementTools.contains(tool) }
+        /// Whether it had a statement that is not kept: a script that could
+        /// hold a password, or one of a tab that the result does not name.
+        public var isStatementLeftOut: Bool {
+            text == nil && (isStatement || AnswerReads.toolsWithStatement.contains(tool))
+        }
         /// Whether it is a plan of a statement that is not known to have run.
         public var isPlanAlone: Bool { tool == "explain_query" && planRanStatement != true }
         /// Whether a statement gave rows, or a part of them.
@@ -72,6 +80,9 @@ public struct AnswerReads: Codable, Sendable, Equatable {
     /// Whether the text is no answer that something could be said about: a
     /// question of the assistant, or words about a report.
     public internal(set) var isNoAnswer = false
+    /// Whether the text ends before it was complete. Nil for a whole one, and
+    /// in a record without this value.
+    public internal(set) var isUnfinished: Bool?
 
     static let mostCalls = 50
     /// UTF-8 bytes.
@@ -79,10 +90,10 @@ public struct AnswerReads: Codable, Sendable, Equatable {
 
     private static let statementTools: Set = ["run_sql", "run_tab_statements", "get_sample_rows", "explain_query"]
     private static let toolsWithOtherRows: Set = ["get_artifact", "read_artifact_chunk", "read_current_tab"]
+    /// Tools that write a statement into a tab and do not run it.
+    static let writingTools: Set = ["propose_sql", "propose_query", "create_debug_tab"]
     /// Tools whose text is a statement in the language of the database.
-    private static let toolsWithStatement: Set = [
-        "run_sql", "run_tab_statements", "propose_sql", "propose_query", "create_debug_tab",
-    ]
+    private static let toolsWithStatement = writingTools.union(["run_sql", "run_tab_statements"])
 
     init(isNoAnswer: Bool = false) { self.isNoAnswer = isNoAnswer }
 
@@ -130,7 +141,8 @@ public struct AnswerReads: Codable, Sendable, Equatable {
             let artifact = result["sample"] == nil ? (answer["artifact_id"] as? String).flatMap(UUID.init(uuidString:)) : nil
             return Call(
                 tool: tool, startedAt: began, outcome: ended, rows: isPart ? nil : counted.rows,
-                hasMore: !isPart && counted.hasMore, isPart: isPart, rowsAffected: counted.rowsAffected,
+                hasMore: !isPart && counted.hasMore, areDocuments: counted.areDocuments ? true : nil,
+                isPart: isPart, rowsAffected: counted.rowsAffected,
                 changedData: ended == .done ? changedData(result, of: tool, text: text, driver: driver) : nil,
                 planRanStatement: outcome?.planRanStatement,
                 tables: isPart ? nil : counted.tables, text: shown, isTextCut: shown != whole,
@@ -182,6 +194,7 @@ public struct AnswerReads: Codable, Sendable, Equatable {
     private struct Counted {
         var rows: Int?
         var hasMore = false
+        var areDocuments = false
         var isChange = false
         var isIncomplete = false
         var rowsAffected: Int64?
@@ -195,6 +208,7 @@ public struct AnswerReads: Codable, Sendable, Equatable {
             guard AnswerReads.statementTools.contains(tool), tool != "explain_query" else { return }
             // Of a document, vector or search store.
             if let sample = result["sample"] as? [Any] {
+                areDocuments = true
                 isIncomplete = result["incomplete"] != nil
                 hasMore = result["more_available"] as? Bool == true || (result["result_count"] as? Int ?? 0) > sample.count
                 // A search can ask for totals instead of documents.

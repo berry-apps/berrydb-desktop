@@ -94,7 +94,112 @@ struct AnswerReadsSessionTests {
         #expect(session.transcript.last?.work.reads == reads)
         let reopened = try await reopen(session)
         #expect(reopened.last?.text == "So far" && reopened.last?.work.reads == reads)
+        #expect(reopened.last?.isStopped == true && reopened.last?.isComplete == false)
     }
+
+    // MARK: - The chip of a tab
+
+    /// The chip has the name of the tab, and a later run in that tab is a
+    /// version of the same artifact.
+    @Test(arguments: [
+        (["propose_sql", "run_sql"], ["SELECT 1", "SELECT 2"], 1),
+        (["propose_query", "run_sql"], ["SELECT 1", "SELECT 2"], 1),
+        (["create_debug_tab", "run_tab_statements"], ["SELECT 1", "SELECT 2"], 1),
+        // It is the written one, and has the rows as well.
+        (["create_debug_tab", "run_sql"], ["SELECT 1;\n", "SELECT 1"], 2),
+        (["create_debug_tab", "run_sql", "run_sql"], ["SELECT 1", "SELECT 1", "SELECT 2"], 2),
+        (["create_debug_tab", "run_sql", "propose_sql"], ["SELECT 1", "SELECT 2", "SELECT 3"], 3),
+        // Nothing was written.
+        (["run_sql", "run_sql"], ["SELECT 1", "SELECT 2"], 2),
+    ] as [([String], [String], Int)])
+    func theChipKeepsWhatWasWritten(tools: [String], texts: [String], version: Int) async throws {
+        let calls = zip(tools, texts).map { AIEvent.toolCall(Self.call($1, of: $0)) }
+        let turn = try await turnInOneTab(texts, calls + [.delta("Done."), .complete(totalTokens: 1)])
+        #expect(turn.artifactRefs.map(\.versionNumber) == [version])
+        // All in one step, which has a link of the same name.
+        #expect(turn.workSteps.map { $0.artifactRefs.map(\.versionNumber) } == [[version]])
+    }
+
+    @Test func aStepThatOnlyRanSomethingLinksToThat() async throws {
+        let turn = try await turnInOneTab(["SELECT 1", "SELECT 2"], [
+            .progressNote("Writing it."), .toolCall(Self.call("SELECT 1", of: "create_debug_tab")),
+            .progressNote("Counting."), .toolCall(Self.call("SELECT 2")), .delta("Done."), .complete(totalTokens: 1),
+        ])
+        #expect(turn.artifactRefs.map(\.versionNumber) == [1])
+        #expect(turn.workSteps.map { $0.artifactRefs.map(\.versionNumber) } == [[1], [2]])
+    }
+
+    /// The answer of a turn whose tools add `texts` to one artifact, in order.
+    private func turnInOneTab(_ texts: [String], _ events: [AIEvent]) async throws -> AITurn {
+        let artifact = Artifact(profileID: UUID(), kind: .editorTab, title: "Top customers")
+        try store.saveArtifact(artifact)
+        for text in texts { try store.appendArtifactVersion(artifactID: artifact.id, payload: text) }
+        let outcomes = texts.indices.map {
+            Self.rows(1, #","artifact_id":"\#(artifact.id.uuidString)","artifact_version":\#($0 + 1)"#)
+        }
+        let session = makeSession(OpenStreamTransport([events]), Tools(outcomes))
+        await session.send("go")
+        return try #require(session.transcript.last)
+    }
+
+    // MARK: - An answer that is not whole
+
+    /// It has an error on screen, which a copy of its text has not.
+    @Test func anAnswerThatTheConnectionBrokeOffIsNotComplete() async throws {
+        let transport = OpenStreamTransport([[.delta("There are")]])
+        let session = makeSession(transport)
+        let send = Task { await session.send("go") }
+        try #require(await eventually { session.transcript.last?.text == "There are" })
+        transport.fail(AITransportError.badResponse(statusCode: 502, message: "upstream"))
+        await send.value
+        let answer = try #require(session.transcript.last)
+        #expect(answer.text == "There are" && !answer.isComplete && !answer.isStopped)
+    }
+
+    /// The service ends the stream after an error, and the text is saved.
+    @Test(arguments: [
+        [.delta("There are"), .error(code: "provider_error", message: "provider unavailable")],
+        [.delta("There are")],
+        [.delta("There are"), .complete(totalTokens: 1, isCut: true)],
+    ] as [[AIEvent]])
+    func anAnswerThatTheServiceBrokeOffIsNotComplete(events: [AIEvent]) async throws {
+        let transport = OpenStreamTransport([events])
+        let session = makeSession(transport)
+        let send = Task { await session.send("go") }
+        try #require(await eventually { session.transcript.last?.text == "There are" })
+        transport.close()
+        await send.value
+        #expect(session.transcript.last?.isComplete == false)
+        let reopened = try await reopen(session).last
+        #expect(reopened?.text == "There are" && reopened?.isComplete == false)
+    }
+
+    /// The root agent goes on after some errors.
+    @Test func anErrorBeforeTheEndLeavesTheAnswerComplete() async throws {
+        let session = makeSession(OpenStreamTransport([[
+            .error(code: "interaction_rejected", message: ""), .delta("Two."), .complete(totalTokens: 1),
+        ]]))
+        await session.send("go")
+        #expect(session.transcript.last?.text == "Two." && session.transcript.last?.isComplete == true)
+    }
+
+    @Test func aQuestionOfTheAssistantIsComplete() async throws {
+        let session = makeSession(OpenStreamTransport([[.interactionRequired(Self.question)]]))
+        await session.send("go")
+        #expect(session.transcript.last?.text == "Which database?" && session.transcript.last?.isComplete == true)
+    }
+
+    @Test func anAnswerOfThisMacThatFailedIsNotComplete() async throws {
+        let session = makeSession(OpenStreamTransport([]))
+        await session.sendLocal("go", provider: ScriptedLocalModel([.note("There are"), .failure(LocalModelFailure.declined)]))
+        #expect(session.transcript.last?.text == "There are" && session.transcript.last?.isComplete == false)
+        await session.sendLocal("again", provider: ScriptedLocalModel([.text("Two.")]))
+        #expect(session.transcript.last?.text == "Two." && session.transcript.last?.isComplete == true)
+        let reopened = try await reopen(session)
+        #expect(reopened.map(\.isComplete) == [true, false, true, true])
+    }
+
+    // MARK: - Another agent, and questions
 
     @Test func theCallsOfAnotherAgentAreOnlyMentioned() async throws {
         let transport = OpenStreamTransport([[.delta("Asking.")]])
@@ -345,8 +450,8 @@ struct AnswerReadsSessionTests {
         return thread.id
     }
 
-    private static func call(_ sql: String) -> AIToolCall {
-        AIToolCall(id: UUID().uuidString, name: "run_sql", args: ["sql": sql], dispatchNonce: "nonce", capabilitySetDigest: "digest")
+    private static func call(_ sql: String, of tool: String = "run_sql") -> AIToolCall {
+        AIToolCall(id: UUID().uuidString, name: tool, args: ["sql": sql], dispatchNonce: "nonce", capabilitySetDigest: "digest")
     }
 
     private static func rows(_ count: Int, _ more: String = "") -> ToolOutcome {

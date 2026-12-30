@@ -10,13 +10,13 @@ enum AnswerReadsText {
         let done = reads.calls.filter { $0.outcome == .done }
         let ran = done.filter { $0.isStatement && !$0.isPlanAlone }, read = ran.filter(\.gaveRows)
         let incomplete = reads.calls.filter { $0.isStatement && $0.outcome != .done }.count
-        let count = read.compactMap(\.rows).reduce(0, +)
+        let count = read.compactMap(\.rows).reduce(0, +), areDocuments = read.allSatisfy { $0.areDocuments == true }
         let isExact = reads.isWhole && !done.contains { $0.hasMore || $0.canHaveUncountedRows }
         let source = statements(read.count, isWhole: reads.isWhole)
         var line: String, others = ran.count - read.count
         // "At least 0 rows" would say nothing.
         if !read.isEmpty, isExact || count > 0 {
-            line = L("Read: \(isExact ? HistoryView.rows(count) : atLeast(count)) from \(source)")
+            line = L("Read: \(isExact ? rows(count, areDocuments) : atLeast(count, areDocuments)) from \(source)")
         } else if read.contains(where: { $0.isPart }) {
             line = L("Read: a part of the result of \(source)")
         } else if !ran.isEmpty {
@@ -48,12 +48,18 @@ enum AnswerReadsText {
     private static func isSchema(_ call: AnswerReads.Call) -> Bool { call.tool == "get_schema" }
 
     /// What stands below the answer.
-    static func notes(_ reads: AnswerReads, hasList: Bool) -> [String] {
-        guard !reads.isNoAnswer else { return [] }
+    /// - Parameter isCopied: for a text outside the conversation, where
+    ///   nothing is further up.
+    static func notes(_ reads: AnswerReads, hasList: Bool, isCopied: Bool = false) -> [String] {
         var notes: [String] = []
-        if ranNoStatement(reads) { notes.append(L("No statement ran for this answer.")) }
-        if !hasList { notes += listNotes(reads, hasEveryCall: false) }
-        if reads.continuesEarlier { notes.append(L("The steps before the question are listed further up.")) }
+        if !reads.isNoAnswer {
+            if ranNoStatement(reads) { notes.append(L("No statement ran for this answer.")) }
+            if !hasList { notes += listNotes(reads, hasEveryCall: false) }
+        }
+        // In a copy also of a question that comes after another one.
+        if reads.continuesEarlier, isCopied || !reads.isNoAnswer {
+            notes.append(isCopied ? L("The steps before the question are not in this text.") : L("The steps before the question are listed further up."))
+        }
         return notes
     }
 
@@ -78,14 +84,23 @@ enum AnswerReadsText {
         }
     }
 
+    /// What is to be said of the time of a call. Nil for one that runs no
+    /// statement, where nothing waits for an approval.
+    static func timeNote(for call: AnswerReads.Call) -> String? { call.isStatement ? timeNote : nil }
+    static var timeNote: String { L("The time is when the assistant asked. A statement that needs approval runs later.") }
+
+    /// Whether an answer has words in it that stand for what was not sent.
+    static func hasPlaceholders(_ answer: String) -> Bool { answer.contains(/(VALUE|NAME)_[0-9]/) }
+    static var placeholderNote: String { L("Words such as VALUE_1 and NAME_1 stand for what was not sent.") }
+
     /// How a call ended, with the number of rows it gave, and whether it
     /// changed data where the number does not say so.
-    static func result(_ call: AnswerReads.Call) -> String {
-        let ending = ending(call)
+    static func result(_ call: AnswerReads.Call, namesTable: Bool = true) -> String {
+        let ending = ending(call, namesTable: namesTable)
         return call.changedData == true && (call.rowsAffected ?? 0) == 0 ? "\(ending) · \(L("changed data"))" : ending
     }
 
-    private static func ending(_ call: AnswerReads.Call) -> String {
+    private static func ending(_ call: AnswerReads.Call, namesTable: Bool) -> String {
         switch call.outcome {
         case .denied: return L("Denied")
         case .failed: return L("Failed")
@@ -93,10 +108,14 @@ enum AnswerReadsText {
         case .done: break
         }
         if call.isPart { return L("only a part was read") }
-        if let rows = call.rows {
-            if call.hasMore { return rows == 1 ? L("first row, there are more") : L("first \(rows) rows, there are more") }
-            guard call.tool == "get_sample_rows", let table = call.text else { return HistoryView.rows(rows) }
-            return rows == 1 ? L("1 sample row of \(table)") : L("\(rows) sample rows of \(table)")
+        if let count = call.rows {
+            let areDocuments = call.areDocuments == true
+            if call.hasMore, areDocuments {
+                return count == 1 ? L("first document, there are more") : L("first \(count) documents, there are more")
+            }
+            if call.hasMore { return count == 1 ? L("first row, there are more") : L("first \(count) rows, there are more") }
+            guard namesTable, call.tool == "get_sample_rows", let table = call.text else { return rows(count, areDocuments) }
+            return count == 1 ? L("1 sample row of \(table)") : L("\(count) sample rows of \(table)")
         }
         if let tables = call.tables { return tables == 1 ? L("1 table") : L("\(tables) tables") }
         if let affected = call.rowsAffected { return L("\(Int(affected)) row(s) affected") }
@@ -112,7 +131,7 @@ enum AnswerReadsText {
     static func problem(_ opened: OpenedResult) -> String? {
         switch opened {
         case .opened: nil
-        case .noLongerKept: L("This result is no longer kept on this Mac.")
+        case .noLongerKept: L("This version is no longer kept on this Mac.")
         case .notFound: L("This result could not be opened.")
         }
     }
@@ -121,7 +140,16 @@ enum AnswerReadsText {
         if isWhole { return count == 1 ? L("1 statement") : L("\(count) statements") }
         return count == 1 ? L("at least 1 statement") : L("at least \(count) statements")
     }
-    private static func atLeast(_ rows: Int) -> String { rows == 1 ? L("at least 1 row") : L("at least \(rows) rows") }
+
+    private static func rows(_ count: Int, _ areDocuments: Bool) -> String {
+        guard areDocuments else { return HistoryView.rows(count) }
+        return count == 1 ? L("1 document") : L("\(count) documents")
+    }
+
+    private static func atLeast(_ count: Int, _ areDocuments: Bool) -> String {
+        if areDocuments { return count == 1 ? L("at least 1 document") : L("at least \(count) documents") }
+        return count == 1 ? L("at least 1 row") : L("at least \(count) rows")
+    }
 }
 
 extension AIToolAction {

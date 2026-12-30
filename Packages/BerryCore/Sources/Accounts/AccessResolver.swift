@@ -198,6 +198,11 @@ public struct AccessResolver: Sendable {
         walk(from: role) { name in (members[name] ?? []).filter { $0.allowsSetRole != false }.map { ($0.member, false) } }
     }
 
+    func info(_ account: AccountName) -> AccountInfo? { accounts[account] }
+
+    /// The memberships in `role` itself, not in the roles that are in it.
+    func memberships(in role: AccountName) -> [RoleMembership] { members[role] ?? [] }
+
     func hasMembers(_ role: AccountName) -> Bool { members[role] != nil }
 
     /// `members(of:)` with each person once: the database user of a SQL Server

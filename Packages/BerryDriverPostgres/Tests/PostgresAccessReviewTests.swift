@@ -262,6 +262,9 @@ struct PostgresAccessReviewTests {
         )
         let catalog = ScriptedCatalog([(Self.counted, counted), (Self.containers, containers), (Self.attributes, attributes)])
         let held = try await Self.read(catalog)
+        // The grant of `boss` stays when the owner takes its own back.
+        let place = AccessObject(.schema, database: "shop", schema: "public")
+        #expect(held.givenByOthers == [AccessGrant(Self.everyone, ["CREATE"], on: place, grantor: AccountName("boss"))])
         let tables = AccessObject(.table, database: "shop", schema: "sales")
         #expect(held.grants == [
             HeldGrant(AccessGrant(Self.everyone, ["CREATE"], on: AccessObject(.schema, database: "shop", schema: "public"))),
@@ -300,6 +303,34 @@ struct PostgresAccessReviewTests {
         #expect(held.grantableRoles == [
             RoleMembership(Self.staff, in: AccountName("owners"), isActive: false, isGrantable: true, allowsSetRole: false),
         ])
+    }
+
+    /// Since version 16 a REVOKE takes what one role gave.
+    @Test func whoGaveAMembershipIsAskedFrom16On() async throws {
+        let rows = ActivityRows(
+            columns: ["member", "role", "active", "grantable", "settable", "giver", "givers"],
+            rows: [
+                [.text("staff"), .text("owners"), .bool(true), .bool(false), .bool(true), .text("boss"), .int(1)],
+                [.text("app"), .text("owners"), .bool(true), .bool(false), .bool(true), .text("boss"), .int(2)],
+                [.text("ann"), .text("pg_database_owner"), .bool(true), .bool(false), .null, .null, .int(1)],
+            ]
+        )
+        func scope(_ version: Int) -> AccessScope { AccessScope(reader: AccountName("app"), database: "shop", product: .postgres(version: version)) }
+        let catalog = ScriptedCatalog([("pg_auth_members", rows)])
+        let found = try await PostgresDialect().memberships(catalog, scope: scope(160_000))
+        #expect(found.map(\.giver) == [.one(AccountName("boss")), .several, nil])
+        _ = try await PostgresDialect().memberships(catalog, scope: scope(150_000))
+        let sent = await catalog.statements
+        #expect(sent.map { $0.contains("min(g.rolname::text) AS giver, count(*) AS givers") } == [true, false])
+    }
+
+    @Test func aMembershipIsTakenInTheNameOfItsGiver() {
+        var membership = RoleMembership(Self.staff, in: AccountName("owners"))
+        #expect(PostgresDialect().revokeStatement(for: membership) == #"REVOKE "owners" FROM "staff""#)
+        membership.giver = .one(AccountName(#"o"d"#))
+        #expect(PostgresDialect().revokeStatement(for: membership) == #"REVOKE "owners" FROM "staff" GRANTED BY "o""d""#)
+        membership.giver = .several
+        #expect(PostgresDialect().revokeStatement(for: membership) == nil)
     }
 
     @Test func whatLaterTablesGetIsRead() async throws {

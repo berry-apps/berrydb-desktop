@@ -270,13 +270,11 @@ public struct AIWorkBlock: Sendable, Equatable {
         return reads?.add(call.tool, outcome, isCut: isCut, text: call.text, began: call.began, driver: call.driver) ?? []
     }
 
-    /// Attaches an artifact ref to the step that produced it, de-duplicated
-    /// by artifact id — the same step re-touching one artifact twice (a run
-    /// then a self-correcting re-run) must not double the affordance.
-    public mutating func attachArtifact(_ ref: ArtifactRef, stepIndex: Int) {
+    /// Attaches an artifact ref to the step that produced it, by the rule for
+    /// the chips of the turn (`Array.add(_:keeping:)`).
+    public mutating func attachArtifact(_ ref: ArtifactRef, stepIndex: Int, keeping written: Int? = nil) {
         guard steps.indices.contains(stepIndex) else { return }
-        guard !steps[stepIndex].artifactRefs.contains(where: { $0.artifactID == ref.artifactID }) else { return }
-        steps[stepIndex].artifactRefs.append(ref)
+        steps[stepIndex].artifactRefs.add(ref, keeping: written)
     }
 
     /// `.reasoning` — starts the same clock a note or tool call would;

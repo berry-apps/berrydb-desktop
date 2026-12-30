@@ -292,7 +292,55 @@ struct SchemaCompareSidesTests {
         #expect(SchemaFileSaver.fileName(of: dev, database: "old", schema: nil, fileExtension: "berrynames.json") == "old.berrynames.json")
     }
 
+    @Test("A default that can hold a password is written once the person has chosen", arguments: [true, false, nil])
+    func savingAsksAboutDefaults(masks: Bool?) async throws {
+        let place = FileManager.default.temporaryDirectory.appendingPathComponent("saved-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: place) }
+        let column = SchemaDefinition.Column(
+            name: "smtp_password", type: "text", nullable: false, defaultValue: "'x7Kq'::text", primaryKey: false
+        )
+        let now = ComparedShops.snapshot([SchemaSnapshot.Object(
+            key: SchemaObjectKey(database: "public", name: "mail", kind: "table"),
+            definition: SchemaDefinition(columns: [column], indexes: []), rules: TableRules()
+        )])
+        let saver = SchemaFileSaver(read: { _ in now }, choosePlace: { _ in place })
+        let side = Side(profile: dev, schema: "public", label: "Dev")
+        saver.save(side)
+        try await wait { saver.found != nil }
+        let found = try #require(saver.found)
+        #expect(found.columns == ["public.mail.smtp_password"] && saver.phase == .asking)
+        #expect(!FileManager.default.fileExists(atPath: place.path))
+        saver.ask(side)
+        #expect(saver.asked == nil, "one question at a time")
+        guard let masks else {
+            saver.dismissFound()
+            #expect(saver.found == nil && saver.phase == .idle && !FileManager.default.fileExists(atPath: place.path))
+            return
+        }
+        saver.save(found, masksDefaults: masks)
+        // The alert goes, which is no Cancel then.
+        saver.dismissFound()
+        #expect(saver.found == nil && saver.phase == .reading)
+        try await wait { saver.phase != .reading }
+        #expect(saver.phase == .saved(name: place.lastPathComponent, unread: 0))
+        #expect(String(decoding: try Data(contentsOf: place), as: UTF8.self).contains("x7Kq") == !masks)
+        let file = try await SchemaSideFile.open(place)
+        let result = try SchemaComparison(source: file.snapshot, target: now)
+        #expect(result.differences == 0 && result.isClean == !masks)
+        let lines = SchemaCompareText.unrecorded(in: result, "File", "Dev")
+        #expect(lines.contains { $0.contains("public.mail.smtp_password") } == masks)
+    }
+
     // MARK: Words
+
+    @Test("The question before a file names the columns, and counts the rest of many")
+    func theColumnsOfTheQuestionAreListed() {
+        let names = (1...8).map { "public.mail.password\($0)" }
+        let text = SchemaCompareText.defaultsInFile(names)
+        #expect(names.prefix(5).allSatisfy { text.contains("• " + $0) } && !text.contains(names[5]))
+        #expect(text.contains(L("And \(3) more")))
+        #expect(SchemaCompareText.defaultsInFile(Array(names.prefix(6))).contains(names[5]))
+    }
 
     @Test("Case 7: what was not recorded is said, and is not called equal")
     func whatWasNotRecordedIsSaid() throws {

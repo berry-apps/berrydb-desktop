@@ -420,32 +420,32 @@ extension MySQLDialect: AccountReading {
 
     public func statement(for grant: AccessGrant, scope: AccessScope) -> String? {
         guard !grant.privileges.isEmpty, grant.kind != .owned else { return nil }
-        let object = grant.object
-        let database = quoteIdentifier(object.database ?? "")
-        let holder = accountText(grant.holder)
+        let database = quoteIdentifier(grant.object.database ?? ""), holder = accountText(grant.holder)
         if grant.kind == .denied, scope.product == .mariadb {
-            return "DENY \(grant.privileges.joined(separator: ", ")) ON \(object.level == .server ? "*" : database).* TO \(holder)"
+            return "DENY \(grant.privileges.joined(separator: ", ")) ON \(grant.object.level == .server ? "*" : database).* TO \(holder)"
         }
         if grant.kind == .denied {
             return "REVOKE \(grant.privileges.joined(separator: ", ")) ON \(database).* FROM \(holder)"
         }
+        return privileges(of: grant).map { "GRANT \($0) TO \(holder)\(grant.isGrantable ? " WITH GRANT OPTION" : "")" }
+    }
+
+    /// `SELECT ON db.t`, as both GRANT and REVOKE take it.
+    private func privileges(of grant: AccessGrant) -> String? {
+        let object = grant.object, database = quoteIdentifier(object.database ?? ""), name = quoteIdentifier(object.name ?? "")
         let words = grant.privileges.joined(separator: ", ")
-        let option = grant.isGrantable ? " WITH GRANT OPTION" : ""
-        let place: String
         switch object.level {
-        case .server: place = "*.*"
-        case .database: place = "\(database).*"
-        case .table: place = "\(database).\(quoteIdentifier(object.name ?? ""))"
+        case .server: return "\(words) ON *.*"
+        case .database: return "\(words) ON \(database).*"
+        case .table: return "\(words) ON \(database).\(name)"
         case .column:
             let column = quoteIdentifier(object.column ?? "")
-            let perColumn = grant.privileges.map { "\($0) (\(column))" }.joined(separator: ", ")
-            return "GRANT \(perColumn) ON \(database).\(quoteIdentifier(object.name ?? "")) TO \(holder)\(option)"
+            return "\(grant.privileges.map { "\($0) (\(column))" }.joined(separator: ", ")) ON \(database).\(name)"
         case .routine:
             guard let kind = object.classWord, ["FUNCTION", "PROCEDURE"].contains(kind) else { return nil }
-            place = "\(kind) \(database).\(quoteIdentifier(object.name ?? ""))"
+            return "\(words) ON \(kind) \(database).\(name)"
         case .schema, .principal: return nil
         }
-        return "GRANT \(words) ON \(place) TO \(holder)\(option)"
     }
 
     /// `SET DEFAULT ROLE` replaces the default roles an account has, so all
@@ -481,5 +481,21 @@ extension MySQLDialect: AccountReading {
     func accountText(_ account: AccountName) -> String {
         if account.isEveryone, account.host?.isEmpty == true { return "PUBLIC" }
         return account.host?.isEmpty == true ? quoteIdentifier(account.name) : quotedUserAt(account.name, account.host)
+    }
+}
+
+extension MySQLDialect: AccessRevoking {
+    /// What the holder granted to others stays: the server records grantors for
+    /// tables and routines alone, and does not use them
+    /// (https://dev.mysql.com/doc/refman/8.4/en/grant-tables.html).
+    package func revokeStatement(for grant: AccessGrant, scope: AccessScope) -> String? {
+        guard grant.kind == .granted, !grant.privileges.isEmpty else { return nil }
+        let holder = accountText(grant.holder)
+        // Without an account the name of the grant does not say which host.
+        if grant.privileges == ["PROXY"], let name = grant.object.name, name.contains("@") {
+            let other = Self.account(name)
+            return "REVOKE PROXY ON \(quotedUserAt(other.name, other.host)) FROM \(holder)"
+        }
+        return privileges(of: grant).map { "REVOKE \($0) FROM \(holder)" }
     }
 }

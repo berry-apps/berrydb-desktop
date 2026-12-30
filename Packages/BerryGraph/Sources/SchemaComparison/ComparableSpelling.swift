@@ -262,7 +262,7 @@ struct ComparableSpelling: Sendable, Equatable {
     /// - Parameter hasNames: false where no word is the name of a column or a
     ///   table.
     func spelled(_ sql: String, columns: [String: String] = [:], isQuery: Bool = false, hasNames: Bool = true) -> SpelledText {
-        var words = tokens(of: sql).tokens
+        var words = tokens(of: sql)
         if !isQuery || ignored.contains(.comments) { words = Self.withoutComments(words) }
         if !isQuery { while let inner = Self.unwrapped(words) { words = inner } }
         let isAlsoATable = namesATableLikeTheSchema(words)
@@ -292,26 +292,13 @@ struct ComparableSpelling: Sendable, Equatable {
         return result
     }
 
-    /// Where brackets quote no names they are a subscript or the elements of
-    /// an array, whose tokens count like all others.
-    private func tokens(of sql: String) -> (tokens: [Token], rest: String) {
-        var result: [Token] = []
+    private func tokens(of sql: String) -> [Token] {
         var end = sql.startIndex
-        for token in CatalogToken.all(in: sql, readsBackslashes: engine.readsBackslashes) {
+        return engine.tokens(in: sql).map { token in
             let space = String(sql[end..<token.source.startIndex])
             end = token.source.endIndex
-            guard token.source.first == "[", !bracketsQuoteNames else {
-                result.append(Token(kind: token.kind, text: token.text, name: token.name, space: space))
-                continue
-            }
-            let isClosed = token.source.count > 1 && token.source.last == "]"
-            let inside = token.source.dropFirst().dropLast(isClosed ? 1 : 0)
-            let inner = tokens(of: String(inside))
-            result.append(Token(kind: .symbol, text: "[", name: "[", space: space))
-            result += inner.tokens
-            if isClosed { result.append(Token(kind: .symbol, text: "]", name: "]", space: inner.rest)) }
+            return Token(kind: token.kind, text: token.text, name: token.name, space: space)
         }
-        return (result, String(sql[end...]))
     }
 
     // MARK: - The own schema
@@ -422,8 +409,6 @@ struct ComparableSpelling: Sendable, Equatable {
         }
         return nil
     }
-
-    private var bracketsQuoteNames: Bool { engine == .sqlserver || engine == .sqlite }
 }
 
 extension SchemaSnapshot.Engine {
@@ -453,7 +438,7 @@ extension SchemaSnapshot.Engine {
     /// Whether two types are one, also when the versions of two servers or the
     /// search paths of two accounts write it differently.
     func isSameType(_ one: String, _ other: String) -> Bool {
-        one == other || SearchPath.isSame(columnType(one), columnType(other))
+        one == other || SearchPath.isSame(columnType(one), columnType(other), on: self)
     }
 }
 

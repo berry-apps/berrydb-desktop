@@ -81,9 +81,9 @@ struct WriteLockTests {
     // MARK: Waiting
 
     /// Adds the row 9 and keeps the lock until half a second after `begun` is
-    /// signalled. It does so on a thread of its own: a connection that waits
-    /// for the lock blocks one of the few threads that all tasks share, and a
-    /// task that has to end the wait might not get one.
+    /// signalled. It does so on a thread of its own: beside all other tests a
+    /// task can wait for minutes until one of the threads that all tasks share
+    /// is free, and the import waits for the lock meanwhile.
     private static func holdLock(on path: String, until begun: DispatchSemaphore) async -> Bool {
         await withCheckedContinuation { continuation in
             Thread.detachNewThread {

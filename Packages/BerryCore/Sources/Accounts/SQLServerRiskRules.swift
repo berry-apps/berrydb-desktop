@@ -44,6 +44,15 @@ struct SQLServerRiskRules: RiskRules {
         account.name == AccountName("MS_DataCollectorInternalUser", database: "msdb") && !account.canSignIn
     }
 
+    func alternatives(on object: AccessObject, for kind: AccessRisk.Kind) -> Set<String> {
+        switch kind {
+        case .canBecomeAdministrator: Takeovers.words(on: object).union(object.level == .database ? ["TAKE OWNERSHIP"] : [])
+        // See `starts`.
+        case .runsPrograms: object.database == "master" ? ["EXECUTE", "CONTROL"] : []
+        case .administrator, .changesAccounts, .reachesFiles, .openToEveryone, .passesRowSecurity, .emptyPassword, .neverExpires, .orphaned: []
+        }
+    }
+
     // MARK: Grants
 
     private static func findings(in grant: AccessGrant, programs: Programs) -> [RiskFinding] {
@@ -250,14 +259,18 @@ private struct Takeovers {
     /// ROLE for those of the server
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/grant-database-permissions-transact-sql,
     /// https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-server-role-transact-sql#permissions).
-    private static func privilege(in grant: AccessGrant) -> String? {
-        let words: Set<String> = switch grant.object.level {
+    static func words(on object: AccessObject) -> Set<String> {
+        switch object.level {
         case .server: ["ALTER ANY SERVER ROLE"]
         case .database: ["ALTER ANY ROLE", "ALTER", "CONTROL"]
-        case .principal where grant.object.classWord?.hasSuffix("ROLE") == true: ["ALTER", "CONTROL", "TAKE OWNERSHIP"]
+        case .principal where object.classWord?.hasSuffix("ROLE") == true: ["ALTER", "CONTROL", "TAKE OWNERSHIP"]
         case .principal: ["IMPERSONATE", "CONTROL"]
         case .schema, .table, .column, .routine: []
         }
+    }
+
+    private static func privilege(in grant: AccessGrant) -> String? {
+        let words = self.words(on: grant.object)
         return grant.privileges.first(where: words.contains)
     }
 

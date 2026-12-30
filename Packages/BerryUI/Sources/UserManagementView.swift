@@ -151,7 +151,16 @@ struct UserManagementView: View {
                 subjectPicker
                 if model.subject == .review {
                     AccessReviewView(model: model.review, canOpen: { model.canOpen($0) }, open: { model.open($0) }) { risk in
-                        if let account = model.actionable(risk) { actionMenu(for: account, ofFinding: true) }
+                        let account = model.actionable(risk), remedy = model.review.remedy(for: risk)
+                        if account != nil || remedy != nil {
+                            actionMenu(for: risk.account) {
+                                AccessRemedyItems(remedy: remedy, readAt: model.review.summary?.review.readAt)
+                                if let account {
+                                    Divider()
+                                    actions(for: account, ofFinding: true)
+                                }
+                            }
+                        }
                     } actionItems: { risk in
                         if let account = model.actionable(risk) {
                             Divider()
@@ -249,21 +258,21 @@ struct UserManagementView: View {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 4)
-            actionMenu(for: account)
+            actionMenu(for: account.name) { actions(for: account) }
         }
         .tag(account.name)
         .contextMenu { actions(for: account) }
     }
 
     @ViewBuilder
-    private func actionMenu(for account: AccountInfo, ofFinding: Bool = false) -> some View {
-        if droppingUser == account.name {
+    private func actionMenu(for account: AccountName, @ViewBuilder _ items: () -> some View) -> some View {
+        if droppingUser == account {
             ProgressView().controlSize(.mini)
         } else {
             Menu {
-                actions(for: account, ofFinding: ofFinding)
+                items()
             } label: {
-                Image(systemName: "ellipsis.circle").accessibilityLabel(L("Actions for \(account.name.text)"))
+                Image(systemName: "ellipsis.circle").accessibilityLabel(L("Actions for \(account.text)"))
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)

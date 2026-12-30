@@ -28,7 +28,12 @@ enum AccessReviewText {
     /// Beside the title. Accounts of the provider are listed and not counted
     /// with those to look at, since nobody but the provider can change them.
     /// Every server has an administrator, who is no fault.
-    static func count(_ found: AccessReviewSummary.Found, on product: AccessScope.Product) -> String {
+    /// - Parameter whole: the same kind without the filter. A part of it is
+    ///   not all there is to look at.
+    static func count(
+        _ found: AccessReviewSummary.Found, of whole: AccessReviewSummary.Found? = nil, on product: AccessScope.Product
+    ) -> String {
+        if let whole, whole.risks.count > found.risks.count { return L("\(found.risks.count) of \(whole.risks.count)") }
         var parts: [String] = []
         if found.toLookAt > 0 {
             parts.append(found.kind == .administrator ? found.toLookAt.formatted() : L("\(found.toLookAt) to look at"))
@@ -37,6 +42,22 @@ enum AccessReviewText {
         // The one sentence of these two rules that says more than the title.
         if found.kind == .neverExpires, case .postgres = product { parts.append(L("No end date is set")) }
         return parts.joined(separator: " · ")
+    }
+
+    /// How many findings the filter leaves. A row that is about a large role
+    /// does not name the account that was looked for, and neither does one
+    /// about every account.
+    static func filtered(_ found: [AccessReviewSummary.Found], of summary: AccessReviewSummary) -> String {
+        let shown = found.flatMap(\.risks)
+        guard !shown.isEmpty else { return L("No finding is about this name.") }
+        guard shown.contains(where: { $0.holder != .everyone }) else {
+            return L("Only findings about every account are left. They hold for this name too.")
+        }
+        let count = L("Findings shown: \(shown.count) of \(summary.review.risks.count)")
+        var notes: [String] = []
+        if shown.contains(where: { $0.holder == .everyone }) { notes.append(L("Those about every account stay in the list.")) }
+        if shown.contains(where: { !$0.members.isEmpty }) { notes.append(L("A role with many accounts is listed when one of them matches.")) }
+        return notes.isEmpty ? count : count + ". " + notes.joined(separator: " ")
     }
 
     // MARK: One finding
@@ -207,6 +228,70 @@ enum AccessReviewText {
     /// by its name.
     static func why(_ reason: AccessRisk.Reason) -> String { L(String.LocalizationValue(reason.rawValue)) }
 
+    // MARK: Taking it away
+
+    /// The statement with what to know before somebody runs it, also when it
+    /// is found again long after the review of `readAt`. Nil where there is
+    /// none.
+    static func sql(_ remedy: AccessRemedy, readAt: Date) -> String? {
+        guard case .statements(let statements, _, _, _) = remedy else { return nil }
+        let notes = [
+            L("BerryDB did not run this. It is for an administrator of the server."), L("From the review of \(ReadTime.withDay(readAt)).")
+        ] + self.notes(remedy)
+        return (notes.map { "-- " + BackupService.commentText($0) } + statements.map { $0 + ";" }).joined(separator: "\n") + "\n"
+    }
+
+    /// Below the item of the menu: what to know before somebody runs the
+    /// statement, or why there is none. Nil for one that touches the account
+    /// alone.
+    static func note(_ remedy: AccessRemedy) -> String? {
+        if case .refused(let refusal) = remedy { return why(refusal) }
+        let notes = self.notes(remedy)
+        return notes.isEmpty ? nil : notes.joined(separator: " ")
+    }
+
+    private static func notes(_ remedy: AccessRemedy) -> [String] {
+        guard case .statements(_, let losing, let database, let role) = remedy else { return [] }
+        let loss: String? = switch losing {
+        case .nobodyElse: nil
+        case .members(let role): L("Every account in “\(role.text)” loses this too.")
+        case .everyone: L("Every account loses this.")
+        case .everyoneOnNewTables: L("Every account loses this on new tables. Tables that are there already keep it.")
+        }
+        return [
+            role.map { L("Everything else that the role “\($0.text)” gives ends too.") }, loss, database.map { L("Run it in the database “\($0)”.") },
+        ].compactMap(\.self)
+    }
+
+    static func why(_ refusal: AccessRemedy.Refusal) -> String {
+        switch refusal {
+        case .ownAccount: L("No statement: the account signed in with would lose this too.")
+        case .unlistedReader: L("No statement: the account signed in with is in no list here, and could lose this too.")
+        case .readerInGroup: L("No statement: the account signed in with can be in a group that would lose this.")
+        case .lastAdministrator: L("No statement: it is not certain that another administrator can still sign in.")
+        case .keptByServer: L("No statement: the server or its provider keeps this account.")
+        case .ownsObject: L("No statement: it comes with owning the object, and ends with another owner.")
+        case .wholeRole: L("No statement: it comes with a role of the server, and leaving that role takes everything else it gives.")
+        case .severalWays: L("No statement: it comes in more than one way, and one statement leaves the others.")
+        case .severalStatements: L("No statement: it takes more than one.")
+        case .counted: L("No statement: the server counted these objects, and each needs one of its own.")
+        case .givenByOther: L("No statement: another account granted it, and only a REVOKE in its name takes it back.")
+        case .passedOn: L("No statement: it can be granted on, and others could lose it too.")
+        case .grantOptionStays: L("No statement: every account could still grant privileges there.")
+        case .hasDenial: L("No statement: it would remove a denial as well.")
+        case .opensDatabase: L("No statement: accounts could no longer open the database.")
+        case .writesData: L("No statement: applications can write their data with this privilege.")
+        case .otherAccount: L("No statement: another account that signs in holds it, and would lose it too.")
+        case .heldByGroup: L("No statement: a group of Windows or Entra has this too, and the account can be in that group.")
+        case .sameName: L("No statement: the name also has an account at another host, and the server can use one grant for both.")
+        case .trustedDatabase: L("No statement: code in the database can need this setting.")
+        case .emptyHost: L("No statement: the host of the account is empty, and the server can take it for another account.")
+        case .variableInName: L("No statement: a name in it contains “$(”, which sqlcmd would replace.")
+        case .unclear: L("No statement: what was read does not say for certain where it comes from.")
+        case .outdated: L("No statement: accounts were changed after this was read. Read it again first.")
+        }
+    }
+
     // MARK: What was not looked at
 
     /// Said above everything, since each rule then looked at some accounts
@@ -216,13 +301,30 @@ enum AccessReviewText {
         if case .postgres = review.listing.scope.product { return nil }
         guard let gap = review.held.gaps.first(where: { $0.subject == .accounts && $0.cause != .reason(.engineHasNone) }) else { return nil }
         let count = accounts(review)
-        if case .reason(.missingRight(let right)) = gap.cause {
-            return L("This account lacks \(right), so it does not see every account or role. Accounts in this review: \(count).")
+        if gap.cause.missingRight != nil {
+            return L("This account does not see every account or role. Accounts in this review: \(count). The missing right is under “Not checked”.")
         }
         return L("Not every account is in this review: \(count).") + " " + reason(gap.cause)
     }
 
     private static func accounts(_ review: AccessReview) -> Int { review.listing.accounts.count { $0.kind != .role } }
+
+    /// PostgreSQL lists every role, and its words for this gap are about what
+    /// they lead to. The others keep accounts back.
+    static func title(_ subject: AccessGap.Subject, on product: AccessScope.Product) -> String {
+        guard subject == .accounts else { return title(subject) }
+        return if case .postgres = product { title(subject) } else { L("Some accounts") }
+    }
+
+    /// What to know before somebody asks for the right. The tables of `mysql`
+    /// hold the hashes of the passwords
+    /// (https://dev.mysql.com/doc/refman/8.4/en/grant-tables.html).
+    static func care(_ right: String, on product: AccessScope.Product) -> String? {
+        switch product {
+        case .mysql, .mariadb: right == "SELECT ON mysql.*" ? L("This right also shows the hashes of all passwords.") : nil
+        case .postgres, .sqlServer, .azureSQLDatabase: nil
+        }
+    }
 
     static func title(_ subject: AccessGap.Subject) -> String {
         switch subject {
@@ -277,10 +379,9 @@ enum AccessReviewText {
         case .found(let count): L("\(count) to look at")
         case .nothingFound: L("Nothing found among all accounts.")
         case .nothingFoundIn(let database): L("Nothing found in the database “\(database)”. Other databases were not checked.")
-        case .nothingFoundAmong(let count, let missing, let database):
+        case .nothingFoundAmong(let count, _, let database):
             [
-                missing.map { L("Not checked for all accounts, because this account lacks \($0).") } ?? L("Not checked for all accounts."),
-                L("Nothing found among those that were read: \(count)."),
+                L("Not checked for all accounts."), among(count),
                 database.map { L("Only the database “\($0)” was read.") },
             ].compactMap(\.self).joined(separator: " ")
         case .notChecked(.notRead): L("Not checked: what this needs was not read.")
@@ -289,11 +390,12 @@ enum AccessReviewText {
         }
     }
 
+    static func among(_ count: Int) -> String { L("Nothing found among those that were read: \(count).") }
+
     /// Above the names of the rules that came to `outcome` without looking at
     /// everything. As a title of their own the names read like findings.
     static func title(ofRulesWith outcome: AccessReview.Outcome) -> String {
         switch outcome {
-        case .nothingFoundAmong(_, let missing?, _): L("Missing right: \(missing)")
         case .nothingFoundAmong: L("Only some accounts")
         case .found, .nothingFound, .nothingFoundIn, .notChecked, .engineHasNone: L("Rules that could not be checked")
         }
@@ -304,11 +406,16 @@ enum AccessReviewText {
     static func names(_ kinds: [AccessRisk.Kind]) -> String { kinds.map(title).joined(separator: ", ") }
 
     /// The first of the names, and how many more there are.
-    /// - Parameter hidden: why the server may have left some out.
-    static func otherDatabases(_ names: [String], hidden: AccessGap.Cause?, canChoose: Bool) -> String {
+    /// - Parameters:
+    ///   - hidden: why the server may have left some out.
+    ///   - saysRight: false where a line of its own names the missing right.
+    static func otherDatabases(_ names: [String], hidden: AccessGap.Cause?, saysRight: Bool = true, canChoose: Bool) -> String {
         let most = 5, rest = names.count - most
         let list = names.prefix(most).joined(separator: ", ") + (rest > 0 ? ", " + L("and \(rest) others") : "")
-        let text = sentence(L("Not checked: \(list)")) + (hidden.map { " " + L("There can be more.") + " " + reason($0) } ?? "")
+        let more = hidden.map { cause -> String in
+            " " + L("There can be more.") + (saysRight || cause.missingRight == nil ? " " + reason(cause) : "")
+        }
+        let text = sentence(L("Not checked: \(list)")) + (more ?? "")
         return canChoose ? text : text + " " + L("Open one of them in BerryDB to review it.")
     }
 

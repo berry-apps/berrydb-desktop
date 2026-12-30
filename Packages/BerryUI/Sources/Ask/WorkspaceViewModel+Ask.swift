@@ -307,7 +307,7 @@ extension WorkspaceViewModel {
             showDetachedTab?(id)
         } else {
             openTool(kind)
-            window?.makeKeyAndOrderFront(nil)
+            bringWindowToFront()
         }
     }
 
@@ -319,7 +319,7 @@ extension WorkspaceViewModel {
             document.pane.showsPlanGrid = false
             if detachedTabIDs.contains(tab.id) { showDetachedTab?(tab.id) } else {
                 activeTabID = tab.id
-                window?.makeKeyAndOrderFront(nil)
+                bringWindowToFront()
             }
             return true
         }

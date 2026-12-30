@@ -472,7 +472,7 @@ public final class WorkspaceViewModel {
             if !isConnecting {
                 (isUnlockingSSHKey, isWaitingForSSHAgent) = (false, false)
                 // The windows were closed while this connected.
-                if isClosed, detachedTabIDs.isEmpty { closeTunnel() }
+                if isWithoutWindow { closeTunnel() }
             }
         }
     }
@@ -648,6 +648,10 @@ public final class WorkspaceViewModel {
     /// Set once the workspace's window closed; its graph work never starts
     /// again.
     @ObservationIgnored private(set) var isClosed = false
+    /// Whether that window has come back since, for something that was opened
+    /// in a window of a tab.
+    @ObservationIgnored private(set) var isShownAgain = false
+    private var isWithoutWindow: Bool { isClosed && !isShownAgain && detachedTabIDs.isEmpty }
     /// Gives memory back when the system reports pressure: the store's page
     /// and statement caches, which GRDB releases on its own only on iOS
     /// (https://github.com/groue/GRDB.swift/blob/v7.11.1/README.md#memory-management), and
@@ -723,7 +727,7 @@ public final class WorkspaceViewModel {
     /// one from opening. Its window then comes to the front.
     func bringsAnnotationSheetToFront() -> Bool {
         guard annotationSheet != nil else { return false }
-        if let annotationSheetPlace { showDetachedTab?(annotationSheetPlace) } else { window?.makeKeyAndOrderFront(nil) }
+        if let annotationSheetPlace { showDetachedTab?(annotationSheetPlace) } else { bringWindowToFront() }
         return true
     }
     /// To be told to the names once the transaction is committed. The page of
@@ -844,11 +848,11 @@ public final class WorkspaceViewModel {
     /// things down before it quits.
     static var quitIsApproved = false
 
-    public init() {
-        (embeddingDrains, passGate) = Self.sharedGraphWork(forStorePath: try? BerryStore.defaultStoreURL().path)
+    public init(upgrade: StoreUpgrade = .shared) {
+        (embeddingDrains, passGate) = Self.sharedGraphWork(forStorePath: try? upgrade.url().path)
         seals = .shared
         do {
-            store = try BerryStore.open()
+            store = try upgrade.open()
             profiles = try store?.allProfiles() ?? []
         } catch let error where store == nil {
             storeOpenFailure = StoreOpenFailureMessage(error)
@@ -1018,9 +1022,14 @@ public final class WorkspaceViewModel {
     /// The tools and screens of the window close with it, so each ends what
     /// it runs as when its tab is closed. A tab in a window of its own can
     /// open more of them, which brings the window back, so they end each time
-    /// it closes.
+    /// it closes, and with them what was run in its other tabs since.
     public func closeWorkspace() {
-        guard !isClosed else { return closeScreensOfWindow() }
+        guard !isClosed else {
+            isShownAgain = false
+            if isWithoutWindow { return endWithLastWindow() }
+            cancelRunningWork(on: session, in: tabsOfFirstClosing.filter { stopsWithWindow($0) })
+            return closeScreensOfWindow()
+        }
         let ending = tabsEnding(with: .closingWindow)
         let showedSSHQuestions = sshPlace == nil
         isClosed = true
@@ -1080,10 +1089,41 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// Ends what runs and the session with the last window, be it that of a tab
+    /// or the main window that came back.
+    private func endWithLastWindow() {
+        cancelSSHQuestion()
+        cancelConnecting()
+        Self.openWorkspaces.remove(self)
+        cancelRunningWork(on: session)
+        // The page of an object can have opened them since the main window
+        // closed.
+        closeScreensOfWindow()
+        startTeardown(endOfSession())
+    }
+
+    /// Shows the main window, also after it closed.
+    func bringWindowToFront() {
+        guard let window else { return }
+        if isClosed, !isShownAgain { dropPlacesOfGoneTabs() }
+        isShownAgain = isClosed
+        window.makeKeyAndOrderFront(nil)
+    }
+
     /// Closes the tools and screens that have no window of their own. The panes
     /// stay as they are: another tab would come to the front in them, and read.
     private func closeScreensOfWindow() {
         for tab in screensOfWindow { disposeTab(tab.id) }
+    }
+
+    /// Takes the tabs that ended while the main window was closed, or went to
+    /// another window, out of its panes.
+    private func dropPlacesOfGoneTabs() {
+        let open = Set(tabs.map(\.id))
+        for gi in groups.indices {
+            for id in groups[gi].tabIDs where !open.contains(id) { removeTab(id, fromGroupAt: gi) }
+        }
+        pruneEmptyGroups()
     }
 
     /// Whether what runs in `tab` stops with the window while a tab in a window
@@ -2863,7 +2903,7 @@ public final class WorkspaceViewModel {
     /// What the person gives to the sign-in that begins now. Without a
     /// window there is nobody to ask.
     func sshAnswers() -> SSHTypedSecrets {
-        guard !isClosed || !detachedTabIDs.isEmpty else { return typedSSHSecrets }
+        guard !isWithoutWindow else { return typedSSHSecrets }
         return sshConversation.attending(typedSSHSecrets)
     }
 
@@ -5465,14 +5505,28 @@ public final class WorkspaceViewModel {
         }) else { return }
         let clause = "\(session.dialect.quoteIdentifier(fk.referencedColumn)) = \(session.dialect.literal(value))"
         let tabID = WorkspaceTab.tableID(of: object)
-        selectedObjectID = object.id
         if let index = tabs.firstIndex(where: { $0.id == tabID }) {
-            if case .table(let state) = tabs[index] {
-                activeTabID = tabID
-                confirmingReread(of: tabs[index]) { state.setFilterAndReload(clause, session: session) }
+            guard case .table(let state) = tabs[index] else { return }
+            // The answer can come later, when nothing is opened from that tab
+            // any more.
+            let origin = openingTabID
+            let show: @MainActor () -> Void = { [self] in
+                selectedObjectID = object.id
+                if let origin { open(from: origin) { activeTabID = tabID } } else { activeTabID = tabID }
+            }
+            // The rows stay as they are during a save.
+            guard !state.isApplying else { return show() }
+            // Not before the answer: behind Cancel, the rows of the other
+            // table would look like those of the jump.
+            confirmingReread(of: tabs[index]) { [self] in
+                // It can have been closed in another window meanwhile.
+                guard case .table(let open)? = tab(for: tabID), open === state else { return }
+                show()
+                state.setFilterAndReload(clause, session: session)
             }
             return
         }
+        selectedObjectID = object.id
         let state = TableTabState(object: object)
         state.filterClause = clause
         state.load(session: session, catalog: catalog)
@@ -5520,11 +5574,11 @@ public final class WorkspaceViewModel {
         guard let openingTabID else { return false }
         let isInMainWindow = groups.contains { $0.tabIDs.contains(id) }
         if tab(for: id)?.staysInMainWindow == true {
-            window?.makeKeyAndOrderFront(nil)
+            bringWindowToFront()
             return false
         }
         guard isClosed || !isInMainWindow else {
-            window?.makeKeyAndOrderFront(nil)
+            bringWindowToFront()
             return false
         }
         let detached = detachTab(id)
@@ -5595,16 +5649,7 @@ public final class WorkspaceViewModel {
         if !groups.contains(where: { $0.tabIDs.contains(tabID) }) {
             disposeTab(tabID)
         }
-        if isClosed, detachedTabIDs.isEmpty {
-            cancelSSHQuestion()
-            cancelConnecting()
-            Self.openWorkspaces.remove(self)
-            cancelRunningWork(on: session)
-            // The page of an object can have opened them since the main window
-            // closed.
-            closeScreensOfWindow()
-            startTeardown(endOfSession())
-        }
+        if isWithoutWindow { endWithLastWindow() }
     }
 
     /// Opens the ALTER designer for a table as a tab, or focuses the open
@@ -6022,9 +6067,26 @@ public final class WorkspaceViewModel {
         return document.fileURL == nil && document.text.utf8.count <= 512 * 1024
     }
 
-    /// Of a closed window only the tabs in windows of their own are left.
+    /// Of a closed window only the tabs in windows of their own are left, until
+    /// it comes back.
     private var openTabIDs: [String] {
-        tabs.map(\.id).filter { !isClosed || detachedTabIDs.contains($0) }
+        tabs.map(\.id).filter { !isClosed || isShownAgain || detachedTabIDs.contains($0) }
+    }
+
+    /// Whether another window can open `text`, which is stored for the editor
+    /// `id` and not in `openTabIDs`. A main window that is closed gives the
+    /// editor up then: it can come back, and would save its text over what was
+    /// typed in the other one. The text stays stored. An editor stays here
+    /// while it runs something, which can hold the open transaction, and when
+    /// its own text is not the stored one, which then exists nowhere else.
+    private func givesUpEditor(_ id: String, storedAs text: String) -> Bool {
+        guard case .editor(let document)? = tab(for: id) else { return true }
+        let isRunning = document.isRunning || document.results.contains { $0.buffer.isStatementRunning }
+        guard !isRunning, document.text == text else { return false }
+        // Its place in the pane stays until the window comes back: another tab
+        // would come to the front there, and read.
+        tabs.removeAll { $0.id == id }
+        return true
     }
 
     /// Whether the store holds the text now. A document whose tab is gone is
@@ -6078,9 +6140,12 @@ public final class WorkspaceViewModel {
         guard let store, let records = try? store.editorSessions(profileID: profileID).filter(isOfThisDatabase),
               !records.isEmpty else { return }
         let savedTexts = Dictionary(loadSavedQueries().map { ($0.id, $0.sql) }) { first, _ in first }
-        let openElsewhere = Set(Self.openWorkspaces.allObjects.filter { $0 !== self }.flatMap(\.openTabIDs))
+        let others = Self.openWorkspaces.allObjects.filter { $0 !== self }
+        let openElsewhere = Set(others.flatMap(\.openTabIDs))
         var notOpened: [UnopenedTexts.Tab] = []
-        for record in records where !openElsewhere.contains("editor:\(record.id.uuidString)") {
+        for record in records {
+            let tabID = "editor:\(record.id.uuidString)"
+            guard !openElsewhere.contains(tabID) else { continue }
             // Guard against oversized sessions from past versions that freeze the UI
             if record.text.utf8.count > 512 * 1024 {
                 try? store.deleteEditorSession(id: record.id)
@@ -6091,6 +6156,7 @@ public final class WorkspaceViewModel {
                 notOpened.append(.init(id: record.id, title: record.title))
                 continue
             }
+            guard others.allSatisfy({ $0.givesUpEditor(tabID, storedAs: text) }) else { continue }
             sealEarlierText(record, in: store)
             let document = EditorDocument(id: record.id, title: record.title, text: text)
             document.savedQueryID = record.savedQueryID
@@ -6565,18 +6631,18 @@ public final class WorkspaceViewModel {
     /// `TableTabState`/`CollectionTabState` already do from stable
     /// name-derived ids.
  /// Opens an artifact by id — resolves it from local storage
-    /// first, since a chat bubble's chip only carries the id/version, not
-    /// the full record.
- /// Entry point for an artifact chip click in the AI panel.
+    /// first, since a mention and a chip in the AI panel only carry the id,
+    /// not the full record. A click on a chip opens the version of its answer
+    /// instead (`openArtifact(id:version:)`).
     ///
-    /// `[AIARTIFACT]` tracing: every failure below is a silent `return`, and
-    /// `try? store?.artifact(id:)` collapses three distinct causes into one —
-    /// no store, a throwing query, or no such row. A chip that does nothing on
-    /// click is indistinguishable between them from the UI, so log which.
-    public func openArtifact(id: UUID) {
+    /// `[AIARTIFACT]` tracing: the caller of a mention shows nothing of a
+    /// failure, and the result does not tell no store from a throwing query,
+    /// so log which.
+    @discardableResult
+    func openArtifact(id: UUID) -> OpenedResult {
         guard let store else {
             DiagnosticLog.default.event("artifact open failed", detail: "no store id=\(id.uuidString)")
-            return
+            return .notFound
         }
         let found: Artifact?
         do {
@@ -6585,17 +6651,17 @@ public final class WorkspaceViewModel {
             DiagnosticLog.default.event(
                 "artifact open failed", detail: "store threw id=\(id.uuidString) error=\(error)"
             )
-            return
+            return .notFound
         }
         guard let artifact = found else {
             DiagnosticLog.default.event("artifact open failed", detail: "no row id=\(id.uuidString)")
-            return
+            return .noLongerKept
         }
         DiagnosticLog.default.event(
             "artifact open",
             detail: "kind=\(artifact.kind) title=\(artifact.title) objectRef=\(artifact.objectRef ?? "nil")"
         )
-        openArtifact(artifact)
+        return openNewest(of: artifact)
     }
 
  /// Opens a table/view by its `SchemaObject.id` — a user's own
@@ -6607,16 +6673,17 @@ public final class WorkspaceViewModel {
         select(object)
     }
 
-    public func openArtifact(_ artifact: Artifact) {
+    public func openArtifact(_ artifact: Artifact) { _ = openNewest(of: artifact) }
+
+    private func openNewest(of artifact: Artifact) -> OpenedResult {
         switch artifact.kind {
         case .table, .view, .trigger, .function:
-            _ = selectObject(of: artifact)
-            return
+            return selectObject(of: artifact) ? .opened : .notFound
         case .other:
             DiagnosticLog.default.event(
                 "artifact open failed", detail: "kind=.other not openable title=\(artifact.title)"
             )
-            return
+            return .notFound
         case .unknown(let raw):
             // The buttons that open it are disabled; this covers any other
             // caller. A tab for it could write a version the newer build
@@ -6624,7 +6691,7 @@ public final class WorkspaceViewModel {
             DiagnosticLog.default.event(
                 "artifact open failed", detail: "kind=\(raw) is from a newer version title=\(artifact.title)"
             )
-            return
+            return .notFound
         case .editorTab, .mongoShell, .qdrantQuery, .elasticsearchQuery:
             break
         }
@@ -6639,7 +6706,7 @@ public final class WorkspaceViewModel {
                 "artifact refocus result",
                 detail: "activeTabID=\(activeTabID ?? "nil") groups=\(groups.count)"
             )
-            return
+            return .opened
         }
         DiagnosticLog.default.event(
             "artifact has no open tab yet",
@@ -6654,22 +6721,23 @@ public final class WorkspaceViewModel {
             DiagnosticLog.default.event(
                 "artifact open failed", detail: "no store for new tab title=\(artifact.title)"
             )
-            return
+            return .notFound
         }
         guard let version = try? store.latestArtifactVersion(artifactID: artifact.id) else {
             DiagnosticLog.default.event(
                 "artifact open failed",
                 detail: "no version rows id=\(artifact.id.uuidString) title=\(artifact.title)"
             )
-            return
+            return .noLongerKept
         }
 
         openTab(for: version, of: artifact, isLinked: true)
+        return .opened
     }
 
     /// Opens an artifact as it was at one version, which can be older than
     /// what its tab holds now. Text and results of an open tab are never
-    /// replaced: when the linked tab shows something else, the version gets a
+    /// replaced: when the linked tab holds something else, the version gets a
     /// tab of its own. That one is not linked, so what the assistant runs
     /// there later is not added to this artifact.
     @discardableResult
@@ -6698,7 +6766,7 @@ public final class WorkspaceViewModel {
             let linked = linkedTab(of: artifact)
             if let tab = tabOpened(for: version) {
                 activeTabID = tab.id
-            } else if isNewest, let linked, show(version, in: linked) {
+            } else if let linked, show(version, in: linked) {
                 activeTabID = linked.id
             } else {
                 openTab(for: version, of: artifact, isLinked: isNewest && linked == nil)
@@ -6739,11 +6807,13 @@ public final class WorkspaceViewModel {
         return true
     }
 
-    /// The assistant joins the statements it ran without the last semicolon,
-    /// which the text in the tab can have.
+    /// The version of a statement with a password is kept with a mask in its
+    /// place, and the tab has the statement that runs.
     private func holdsText(of version: ArtifactVersion, in tab: WorkspaceTab) -> Bool {
-        let ends = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";"))
-        return artifactPayload(of: tab)?.trimmingCharacters(in: ends) == version.payload.trimmingCharacters(in: ends)
+        guard let text = artifactPayload(of: tab) else { return false }
+        if version.isOf(text) { return true }
+        guard case .editor = tab else { return false }
+        return version.isOf(SQLSecretRedactor.redact(text, driver: session?.config.driver))
     }
 
     private func resultIDs(in tab: WorkspaceTab) -> [EditorResult.ID] {

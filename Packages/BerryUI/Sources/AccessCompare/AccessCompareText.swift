@@ -296,7 +296,7 @@ enum AccessCompareText {
         var databases: [String] = [], more: AccessGap.Cause?
         var last: [(title: String, text: String)] = []
         for gap in reading.held.gaps {
-            let title = self.title(gap.subject, product)
+            let title = AccessReviewText.title(gap.subject, on: product)
             // What neither kind of server has hides nothing.
             if gap.cause == .reason(.engineHasNone) {
                 if !other.held.gaps.contains(gap) { last.append((title, AccessReviewText.text(.engineHasNone))) }
@@ -323,13 +323,6 @@ enum AccessCompareText {
             lines.append((AccessReviewText.title(.otherDatabases), AccessReviewText.notChecked(more)))
         }
         return lines + last
-    }
-
-    /// PostgreSQL lists every role, and its words for this gap are about what
-    /// they lead to. The others keep accounts back.
-    private static func title(_ subject: AccessGap.Subject, _ product: AccessScope.Product) -> String {
-        guard subject == .accounts else { return AccessReviewText.title(subject) }
-        return if case .postgres = product { AccessReviewText.title(subject) } else { L("Some accounts") }
     }
 
     private static func title(_ question: AccessComparison.Question) -> String {
@@ -450,7 +443,7 @@ enum AccessCompareText {
         case .notCompared where changes(entry).isEmpty:
             var titles: [String] = []
             for gap in entry.gaps {
-                let title = self.title(gap.gap.subject, comparison.source.listing.scope.product)
+                let title = AccessReviewText.title(gap.gap.subject, on: comparison.source.listing.scope.product)
                 if !titles.contains(title) { titles.append(title) }
             }
             lines.append(Line(title: L("No difference was found, and not everything could be compared."), details: [

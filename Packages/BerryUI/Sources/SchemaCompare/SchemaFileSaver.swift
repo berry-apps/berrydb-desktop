@@ -14,14 +14,27 @@ final class SchemaFileSaver {
 
     enum Phase: Equatable {
         case idle, reading
+        /// The person has not said yet what becomes of the defaults in `found`.
+        case asking
         case saved(name: String, unread: Int)
         case failed(String)
+    }
+
+    /// A schema with defaults that can hold a password by the names of their
+    /// columns. It is written once the person has said what becomes of them.
+    struct Found {
+        fileprivate let side: Side
+        fileprivate let place: URL
+        fileprivate let schema: SchemaSnapshot
+        fileprivate let masked: SchemaSnapshot
+        let columns: [String]
     }
 
     /// The side for which the person is being told what the file holds. Only
     /// what they answer there saves it.
     private(set) var asked: Side?
     private(set) var phase: Phase = .idle
+    private(set) var found: Found?
 
     @ObservationIgnored private let read: @MainActor (Side) async throws -> SchemaSnapshot
     @ObservationIgnored private let choosePlace: @MainActor (String) async -> URL?
@@ -36,11 +49,17 @@ final class SchemaFileSaver {
     }
 
     func ask(_ side: Side) {
-        guard side.writable != nil, phase != .reading else { return }
+        guard side.writable != nil, phase != .reading, found == nil else { return }
         asked = side
     }
 
     func dismiss() { asked = nil }
+
+    /// Nothing is written then.
+    func dismissFound() {
+        found = nil
+        if phase == .asking { phase = .idle }
+    }
 
     func save(_ side: Side) {
         guard phase != .reading, let profile = side.writable else { return }
@@ -50,22 +69,49 @@ final class SchemaFileSaver {
             guard let place = await choosePlace(name), !Task.isCancelled else { return }
             phase = .reading
             do {
-                let snapshot = try await read(side)
+                let schema = try await read(side)
+                let (masked, columns) = try await offMainActor { schema.keepingBackSecrets() }
                 try Task.checkCancellation()
-                try await offMainActor {
-                    let data = try SchemaFile.data(of: snapshot)
-                    // A large schema takes a while to encode.
-                    try Task.checkCancellation()
-                    try data.write(to: place, options: .atomic)
+                guard columns.isEmpty else {
+                    phase = .asking
+                    found = Found(side: side, place: place, schema: schema, masked: masked, columns: columns)
+                    return
                 }
-                guard !Task.isCancelled else { return }
-                phase = .saved(name: place.lastPathComponent, unread: snapshot.objects.filter { $0.unread != nil }.count)
+                try await write(schema, to: place)
             } catch {
-                // Cancelled, another one may have begun.
-                guard !Task.isCancelled else { return }
-                phase = error is CancellationError ? .idle : .failed(SchemaCompareText.failure(error, side.name, side.name))
+                fail(error, side)
             }
         }
+    }
+
+    func save(_ found: Found, masksDefaults: Bool) {
+        guard phase != .reading else { return }
+        self.found = nil
+        phase = .reading
+        task = Task {
+            do {
+                try await write(masksDefaults ? found.masked : found.schema, to: found.place)
+            } catch {
+                fail(error, found.side)
+            }
+        }
+    }
+
+    private func write(_ schema: SchemaSnapshot, to place: URL) async throws {
+        try await offMainActor {
+            let data = try SchemaFile.data(of: schema)
+            // A large schema takes a while to encode.
+            try Task.checkCancellation()
+            try data.write(to: place, options: .atomic)
+        }
+        guard !Task.isCancelled else { return }
+        phase = .saved(name: place.lastPathComponent, unread: schema.objects.filter { $0.unread != nil }.count)
+    }
+
+    private func fail(_ error: any Error, _ side: Side) {
+        // Cancelled, another one may have begun.
+        guard !Task.isCancelled else { return }
+        phase = error is CancellationError ? .idle : .failed(SchemaCompareText.failure(error, side.name, side.name))
     }
 
     func cancel() {

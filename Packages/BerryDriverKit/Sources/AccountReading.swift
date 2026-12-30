@@ -126,6 +126,16 @@ public struct RoleMembership: Sendable, Hashable {
     /// membership does not say, which is every engine but PostgreSQL 16 and
     /// later.
     public var allowsSetRole: Bool?
+    /// Who gave it. PostgreSQL 16 and later keep a membership once for each
+    /// giver, and a REVOKE takes that of one alone
+    /// (https://www.postgresql.org/docs/current/sql-revoke.html#SQL-REVOKE-NOTES).
+    /// Nil where the server does not tell.
+    package var giver: Giver?
+
+    package enum Giver: Sendable, Hashable {
+        case one(AccountName)
+        case several
+    }
 
     public init(
         _ member: AccountName, in role: AccountName, isActive: Bool = true, isGrantable: Bool = false, isDefault: Bool = false,
@@ -192,7 +202,7 @@ public struct AccessGrant: Sendable, Hashable {
     public var isGrantable: Bool
     /// Who gave them, on an engine that keeps the same privilege once for
     /// each giver: PostgreSQL and SQL Server. Nil for the owner of the object,
-    /// or `dbo`, in whose name an administrator grants.
+    /// in whose name an administrator grants.
     public var grantor: AccountName?
 
     public init(

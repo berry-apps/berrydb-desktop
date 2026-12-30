@@ -980,6 +980,21 @@ extension ValueMask {
         return hasSecret(text, isMessage) || parts.count > 1 && hasSecret(bare, isMessage)
     }
 
+    /// At the end of the name of a column, these say that it holds a fact about
+    /// a password, a key or a token and not the thing itself.
+    private static let facts: Set<String> = [
+        "algorithm", "attempts", "count", "days", "hours", "kind", "length", "method", "minutes", "mode", "order", "provider", "seconds",
+        "status", "type", "version",
+    ]
+
+    /// Whether the column `name` can hold a password, a key or a token.
+    /// `token_type` and `failed_password_attempts` only speak of one, which is
+    /// enough for `isAboutSecrets`. Any other word at the end, as in
+    /// `api_key_prod`, says nothing about that.
+    package static func namesSecret(_ name: String) -> Bool {
+        isAboutSecrets(name) && !facts.contains(SecretNames.parts(of: name[...].unicodeScalars).last ?? "")
+    }
+
     /// In SQL the passwords are found and covered. Nothing finds them in a
     /// script of another store, so one that could have some is not given.
     package static func withoutSecrets(_ text: String, _ language: Language) -> String {

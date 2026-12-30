@@ -628,10 +628,10 @@ public final class AIPanelController {
     /// `WorkspaceViewModel.artifactID(forTab:)`/`setArtifactID(_:forTab:)`.
     public var resolveArtifactID: ((String) -> UUID?)?
     public var linkArtifact: ((String, UUID) -> Void)?
- /// opens the artifact a chip in the transcript links to
-    /// `WorkspaceViewModel.openArtifact(id:)`.
-    public var openArtifact: ((UUID) -> Void)?
-    /// Opens the result that belongs to an answer, by artifact and version:
+    /// Opens an artifact as it is now, for a mention and for the menu of a
+    /// chip: `WorkspaceViewModel.openArtifact(id:)`.
+    var openArtifact: ((UUID) -> OpenedResult)?
+    /// Opens what belongs to an answer, by artifact and version:
     /// `WorkspaceViewModel.openArtifact(id:version:)`.
     var openResult: ((UUID, Int) -> OpenedResult)?
  /// opens the table/view a linkified `@{Name}` mention in a user's
@@ -941,7 +941,7 @@ public final class AIPanelController {
     public convenience init(license: LicenseManager, backendURL: URL?, windowStore: BerryStore?) {
         self.init(
             license: license, backendURL: backendURL,
-            store: (try? BerryStore.open()) ?? windowStore ?? (try! BerryStore(path: ":memory:"))
+            store: (try? StoreUpgrade.shared.open()) ?? windowStore ?? (try! BerryStore(path: ":memory:"))
         )
     }
 

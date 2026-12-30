@@ -148,6 +148,14 @@ public struct ArtifactVersion: Identifiable, Codable, Sendable {
         self.resultSnapshotJSON = resultSnapshotJSON
         self.createdAt = createdAt
     }
+
+    /// Whether `text` is what was run or written at this version. The
+    /// assistant joins the statements it ran without the last semicolon, which
+    /// the text of a tab can have.
+    package func isOf(_ text: String) -> Bool {
+        let ends = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";"))
+        return payload.trimmingCharacters(in: ends) == text.trimmingCharacters(in: ends)
+    }
 }
 
 extension ArtifactVersion: FetchableRecord, PersistableRecord {

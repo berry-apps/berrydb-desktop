@@ -375,6 +375,7 @@ struct AccessReviewTests {
         let few = review(20).risks.filter { $0.kind == .changesAccounts }, many = review(21).risks.filter { $0.kind == .changesAccounts }
         #expect(few.count == 20 && few.filter { $0.account == Self.boss }.isEmpty)
         #expect(many.map(\.account) == [Self.staff] && many.map(\.holder) == [.role(members: 21)])
+        #expect(many.map(\.members.count) == [21])
     }
 
     /// Somebody signs in as this one, and has at once what its members have

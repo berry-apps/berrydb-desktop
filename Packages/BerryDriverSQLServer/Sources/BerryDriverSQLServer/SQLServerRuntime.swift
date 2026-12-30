@@ -20,6 +20,11 @@ actor SQLServerRuntime {
     /// What FreeTDS converts character data to and from on the client side.
     static let clientCharset = "UTF-8"
 
+    /// `dbopen()` blocks its thread for up to 15 seconds at each encryption
+    /// level, so it does not run on the threads that all tasks share.
+    private nonisolated let queue = DispatchSerialQueue(label: "dev.berrydb.sqlserver.sign-in")
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
     private static let log = Logger(subsystem: "dev.berrydb", category: "sqlserver")
     private var initialized = false
 
@@ -91,6 +96,8 @@ actor SQLServerRuntime {
 
         var failure: SQLServerErrorBox.LoginFailure?
         for level in target.encryptionLevels {
+            // Cancelled while others signed in, or during the level before.
+            try Task.checkCancellation()
             guard cfreetds_dbsetlencryption(login, level) == SUCCEED else {
                 throw DriverError.connectionFailed("FreeTDS could not set the encryption level \(level)")
             }

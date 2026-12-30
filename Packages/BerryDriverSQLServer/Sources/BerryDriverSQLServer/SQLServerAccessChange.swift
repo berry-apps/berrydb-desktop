@@ -119,7 +119,7 @@ extension SQLServerDialect: AccessChanging {
                 guard isMember != isWanted, allow(Self.owning, on: database, "db_owner") else { continue }
                 proposal.edits.append(isWanted
                     ? AccessEdit("ALTER ROLE \(quoteIdentifier(role)) ADD MEMBER \(name)", joins: [membership])
-                    : AccessEdit("ALTER ROLE \(quoteIdentifier(role)) DROP MEMBER \(name)", leaves: [membership]))
+                    : AccessEdit(leave(membership), leaves: [membership]))
             }
         }
         if request.preset != .readWrite {
@@ -143,15 +143,15 @@ extension SQLServerDialect: AccessChanging {
                     return !Set(other.privileges).isDisjoint(with: part.privileges)
                 }
                 let cascade = isPassedOn ? " CASCADE" : ""
-                // The permission is kept once for each grantor. What `dbo`
-                // granted, `dbo` takes back. For another grantor the
-                // documentation gives two rules for the AS clause: any
-                // grantor (see above), or the owner of the object alone
+                // The permission is kept once for each grantor. What is
+                // recorded under the owner of the object, `dbo` takes back.
+                // For another grantor the documentation gives two rules for
+                // the AS clause: any grantor (see above), or that owner alone
                 // (https://learn.microsoft.com/en-us/sql/t-sql/statements/revoke-object-permissions-transact-sql#permissions).
                 // So the clause is not used, and the outcome is open.
                 let isCertain = grant.grantor == nil && basis.facts.ownedPlaces.contains(database)
                 if !isCertain { proposal.doubtful.append(part) }
-                let sql = "REVOKE \(part.privileges.joined(separator: ", "))\(clause(on: grant.object)) FROM \(name)\(cascade)"
+                let sql = revoke(part) + cascade
                 if let index = proposal.edits.firstIndex(where: { $0.sql == sql }) {
                     if isCertain { proposal.edits[index].takes.append(part) }
                 } else {

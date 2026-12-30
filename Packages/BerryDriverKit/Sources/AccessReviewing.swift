@@ -144,6 +144,10 @@ public struct HeldAccess: Sendable, Equatable {
     public static let mostRows = 50_000
 
     public var grants: [HeldGrant]
+    /// Those of `grants` that somebody else gave than the owner of the object,
+    /// each with its grantor, as far as the server was asked.
+    /// `grants` has them without one. A REVOKE by an administrator leaves them.
+    package var givenByOthers: [AccessGrant] = []
     public var signIn: [SignInFacts]
     /// The right to grant a role, to oneself as well, from a grant that gives
     /// nothing else: ADMIN without INHERIT and SET on PostgreSQL 16 and later

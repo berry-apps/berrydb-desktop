@@ -270,15 +270,36 @@ extension SQLServerDialect: AccountReading {
         return AccessGrant.gathered(found) + Self.fixedRoles(roles, scope: scope)
     }
 
+    /// Who gave the permission `p`, where it was not the owner of its object.
+    /// What an administrator grants is recorded under the owner, and the plain
+    /// REVOKE of an administrator takes that one back and leaves the one of
+    /// anybody else (observed on SQL Server 2022 and 2025).
+    ///
+    /// The name `r` is missing where the reader is not shown that principal,
+    /// and its number then says that it was somebody else. So does an owner
+    /// that is not known.
+    /// - Parameter owner: the principal that owns the object. The server and a
+    ///   database belong to the principal 1, `sa` and `dbo`, and a login or a
+    ///   user to itself.
+    private static func grantor(unless owner: String) -> String {
+        "CASE WHEN p.grantor_principal_id = \(owner) THEN NULL ELSE COALESCE(r.name, CONCAT('#', p.grantor_principal_id)) END AS grantor"
+    }
+
+    /// The owner of the login, user or role `t`.
+    private static let ownerOfPrincipal = "CASE WHEN t.type IN ('R', 'A') THEN t.owning_principal_id ELSE t.principal_id END"
+
     /// Permissions on the server and on its logins and server roles, the
     /// classes 100 and 101
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-server-permissions-transact-sql).
-    /// IMPERSONATE on a login gives all that the login has.
+    /// IMPERSONATE on a login gives all that the login has. The same permission
+    /// from two grantors is two rows.
     static func serverPermissions(where isHolder: String) -> String {
         """
         SELECT g.name AS holder, p.permission_name AS privilege, RTRIM(p.state) AS state, t.name AS target,
-               CASE WHEN t.type = 'R' THEN 'SERVER ROLE' ELSE 'LOGIN' END AS word
+               CASE WHEN t.type = 'R' THEN 'SERVER ROLE' ELSE 'LOGIN' END AS word,
+               \(grantor(unless: "CASE WHEN p.class = 100 THEN 1 ELSE \(ownerOfPrincipal) END"))
         FROM sys.server_permissions p JOIN sys.server_principals g ON g.principal_id = p.grantee_principal_id
+        LEFT JOIN sys.server_principals r ON r.principal_id = p.grantor_principal_id
         LEFT JOIN sys.server_principals t ON p.class = 101 AND t.principal_id = p.major_id
         WHERE (p.class = 100 OR t.principal_id IS NOT NULL) AND p.state <> 'R' AND \(isHolder)
         """
@@ -310,8 +331,10 @@ extension SQLServerDialect: AccountReading {
         let sys = catalog(scope)
         return """
             SELECT g.name AS holder, p.permission_name AS privilege, RTRIM(p.state) AS state, t.name AS target,
-                   CASE t.type WHEN 'R' THEN 'ROLE' WHEN 'A' THEN 'APPLICATION ROLE' ELSE 'USER' END AS word
+                   CASE t.type WHEN 'R' THEN 'ROLE' WHEN 'A' THEN 'APPLICATION ROLE' ELSE 'USER' END AS word,
+                   \(Self.grantor(unless: Self.ownerOfPrincipal))
             FROM \(sys).database_permissions p JOIN \(sys).database_principals g ON g.principal_id = p.grantee_principal_id
+            LEFT JOIN \(sys).database_principals r ON r.principal_id = p.grantor_principal_id
             JOIN \(sys).database_principals t ON t.principal_id = p.major_id
             WHERE p.class = 4 AND p.state <> 'R' AND \(isHolder)
             """
@@ -333,15 +356,14 @@ extension SQLServerDialect: AccountReading {
     /// Permissions on the database, its schemas and its objects, and who owns
     /// a schema or an object. An object without an owner of its own belongs
     /// to the owner of its schema. The same permission from two grantors is
-    /// two rows; the principal 1 is `dbo`. Schemas with an id from 16384 on are those
-    /// of the fixed roles.
+    /// two rows. Schemas with an id from 16384 on are those of the fixed roles.
     func databasePermissions(_ scope: AccessScope, where isHolder: String, schema: String = "", object: String = "") -> String {
         let sys = catalog(scope)
         return """
             SELECT CASE WHEN p.class = 0 THEN 'database' WHEN p.class = 3 THEN 'schema' WHEN p.minor_id > 0 THEN 'column'
                         WHEN o.type IN (\(Self.routineTypes)) THEN 'routine' ELSE 'table' END AS level,
                    s.name AS [schema], o.name AS name, c.name AS col, g.name AS holder, p.permission_name AS privilege, RTRIM(p.state) AS state,
-                   CASE WHEN r.principal_id <> 1 THEN r.name END AS grantor
+                   \(Self.grantor(unless: "CASE WHEN p.class = 0 THEN 1 ELSE COALESCE(o.principal_id, s.principal_id) END"))
             FROM \(sys).database_permissions p JOIN \(sys).database_principals g ON g.principal_id = p.grantee_principal_id
             LEFT JOIN \(sys).database_principals r ON r.principal_id = p.grantor_principal_id
             LEFT JOIN \(sys).objects o ON p.class = 1 AND o.object_id = p.major_id
@@ -465,14 +487,16 @@ extension SQLServerDialect: AccountReading {
             default: return nil
             }
         }
-        // A fixed role holds its rights without a statement.
-        let isFixed = grant.holder.database == nil
-            ? Self.fixedServerRoles[grant.holder.name] != nil : Self.fixedDatabaseRoles[grant.holder.name] != nil
-        guard !grant.privileges.isEmpty, !isFixed else { return nil }
+        guard !grant.privileges.isEmpty, !Self.isFixed(grant.holder) else { return nil }
         let place = clause(on: object)
         let option = grant.isGrantable ? " WITH GRANT OPTION" : ""
         let verb = grant.kind == .denied ? "DENY" : "GRANT"
         return "\(verb) \(grant.privileges.joined(separator: ", "))\(place) TO \(holder)\(option)"
+    }
+
+    /// A fixed role holds its rights without a statement.
+    private static func isFixed(_ holder: AccountName) -> Bool {
+        holder.database == nil ? fixedServerRoles[holder.name] != nil : fixedDatabaseRoles[holder.name] != nil
     }
 
     /// ` ON …`, empty for the server and the database.
@@ -507,5 +531,26 @@ extension SQLServerDialect: AccountReading {
         guard !account.isPermanent, account.name.database == nil else { return nil }
         if account.kind == .role { return "DROP SERVER ROLE \(quoteIdentifier(account.name.name))" }
         return dropUserSQL(username: account.name.name, host: nil)
+    }
+}
+
+extension SQLServerDialect: AccessRevoking {
+    package func revokeStatement(for grant: AccessGrant, scope: AccessScope) -> String? {
+        let isOwner = grant.holder.database != nil && grant.holder.name == "dbo"
+        guard grant.kind == .granted, !grant.privileges.isEmpty, !isOwner, !Self.isFixed(grant.holder) else { return nil }
+        return revoke(grant)
+    }
+
+    /// REVOKE removes a DENY of the same permission as well
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/revoke-transact-sql).
+    func revoke(_ grant: AccessGrant) -> String {
+        "REVOKE \(grant.privileges.joined(separator: ", "))\(clause(on: grant.object)) FROM \(quoteIdentifier(grant.holder.name))"
+    }
+
+    package func revokeStatement(for membership: RoleMembership) -> String? { leave(membership) }
+
+    func leave(_ membership: RoleMembership) -> String {
+        let word = membership.role.database == nil ? "SERVER ROLE" : "ROLE"
+        return "ALTER \(word) \(quoteIdentifier(membership.role.name)) DROP MEMBER \(quoteIdentifier(membership.member.name))"
     }
 }

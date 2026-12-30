@@ -96,15 +96,16 @@ extension SchemaSnapshot.Object {
         return (one.without(missing, keyNames: !isUnnamed), other.without(missing, keyNames: !isUnnamed))
     }
 
+    /// Of PostgreSQL, which alone leaves out what the search path finds.
     private func named(like one: Self) -> Self {
         guard let own = definition, let model = one.definition, own != model else { return self }
         let columns = Dictionary(model.columns.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         let named = own.columns.map { column -> SchemaDefinition.Column in
             guard let match = columns[column.name] else { return column }
             var value = column.defaultValue
-            if let written = value, let known = match.defaultValue, SearchPath.isSame(written, known) { value = known }
+            if let written = value, let known = match.defaultValue, SearchPath.isSame(written, known, on: .postgres) { value = known }
             return SchemaDefinition.Column(
-                name: column.name, type: SearchPath.isSame(column.type, match.type) ? match.type : column.type,
+                name: column.name, type: SearchPath.isSame(column.type, match.type, on: .postgres) ? match.type : column.type,
                 nullable: column.nullable, defaultValue: value, primaryKey: column.primaryKey
             )
         }
@@ -169,9 +170,9 @@ extension SchemaSnapshot.Object {
 enum SearchPath {
     /// Whether two texts differ in nothing but schemas that one of them leaves
     /// out. Two schemas that are both written are a difference.
-    static func isSame(_ one: String, _ other: String) -> Bool {
+    static func isSame(_ one: String, _ other: String, on engine: SchemaSnapshot.Engine) -> Bool {
         guard one != other else { return true }
-        let (first, second) = (CatalogToken.all(in: one), CatalogToken.all(in: other))
+        let (first, second) = (engine.tokens(in: one), engine.tokens(in: other))
         var (left, right) = (0, 0)
         while left < first.count, right < second.count {
             if first[left].text == second[right].text || isSameObject(first, left, second, right) {

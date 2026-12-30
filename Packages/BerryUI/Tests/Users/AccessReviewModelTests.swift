@@ -1,6 +1,7 @@
 import BerryAI
 import BerryDriverKit
 import BerryDriverPostgres
+import BerryDriverSQLServer
 import BerryDriverTestKit
 import Foundation
 import SwiftUI
@@ -131,23 +132,24 @@ struct AccessReviewModelTests {
         #expect(summary.found.isEmpty)
         let all = AccessReviewText.csv(summary, of: "shop-prod")
         #expect(!all.localizedCaseInsensitiveContains("no risk"))
+        // It is named once, before the rest.
+        let line = try #require(summary.unchecked.first)
+        #expect(line.title == "Missing right: VIEW ANY DEFINITION" && line.text.contains("Can become an administrator"))
+        #expect(all.components(separatedBy: "VIEW ANY DEFINITION").count == 2)
         if case .postgres = product {
             // Every role is there. What it leads to is not.
             #expect(AccessReviewText.hidden(review) == nil)
-            let line = try #require(summary.unchecked.first { $0.title == "Which roles an account can give itself" })
-            #expect(line.text.hasPrefix("Not checked. This account lacks VIEW ANY DEFINITION. Not looked for because of this: "))
-            #expect(line.text.contains("Can become an administrator"))
+            #expect(line.text.hasPrefix("Not read because of this: Which roles an account can give itself. Not looked for because of this: "))
             #expect(Set(summary.nothingFound.map(\.kind)) == [.emptyPassword, .neverExpires])
             #expect(summary.absent == [.orphaned] && all.contains("Does not apply to this server."))
         } else {
             #expect(summary.nothingFound.isEmpty)
             let hidden = try #require(AccessReviewText.hidden(review))
-            #expect(hidden.contains("VIEW ANY DEFINITION"))
+            #expect(hidden.hasPrefix("This account does not see every account or role. Accounts in this review: 1."))
             #expect(AccessReviewText.nothing(review) == "Too little could be read to say anything about this server.")
+            #expect(line.text.hasPrefix("Not read because of this: Some accounts. "))
             // The names of the rules alone would read like what was found.
-            let line = try #require(summary.unchecked.first { $0.title == "Missing right: VIEW ANY DEFINITION" })
-            #expect(line.text.hasPrefix("Rules: ") && line.text.contains("Can become an administrator"))
-            #expect(line.text.hasSuffix(". Not checked for all accounts, because this account lacks VIEW ANY DEFINITION. Nothing found among those that were read: 1."))
+            #expect(line.text.contains(" Rules: ") && line.text.hasSuffix(". Nothing found among those that were read: 1."))
             #expect(!all.contains("Nothing found among all accounts."))
         }
     }
@@ -170,6 +172,7 @@ struct AccessReviewModelTests {
         #expect(AccessReviewText.text(.nothingFound) == "Nothing found among all accounts.")
         #expect(AccessReviewText.text(.nothingFoundIn(database: "shop")).contains("“shop”"))
         let some = AccessReviewText.text(.nothingFoundAmong(2, missing: nil, database: "shop"))
+        #expect(AccessReviewText.text(.nothingFoundAmong(2, missing: "X", database: "shop")) == some)
         #expect(some == "Not checked for all accounts. Nothing found among those that were read: 2. Only the database “shop” was read.")
     }
 
@@ -185,9 +188,40 @@ struct AccessReviewModelTests {
         ))
         #expect(summary.unchecked.count == 1)
         let line = try #require(summary.unchecked.first)
-        #expect(line.title == "Privileges to start programs, Databases whose code the server trusts")
-        #expect(line.text.contains("This account lacks VIEW SERVER STATE"))
-        #expect(line.text.hasSuffix("Not looked for because of this: Can become an administrator, Can start programs on the server."))
+        #expect(line.title == "Missing right: VIEW SERVER STATE")
+        #expect(line.text == "Not read because of this: Privileges to start programs, Databases whose code the server trusts. "
+            + "Not looked for because of this: Can become an administrator, Can start programs on the server.")
+    }
+
+    /// Two rights are two lines, each with what it hides, and nothing else
+    /// names them.
+    @Test func eachMissingRightIsSaidOnce() {
+        let rights = ["VIEW ANY DEFINITION", "VIEW SERVER STATE"]
+        let causes = rights.map { AccessGap.Cause.reason(.missingRight($0)) }
+        let summary = AccessReviewSummary(Self.review(
+            held: HeldAccess(gaps: [
+                AccessGap(.accounts, causes[0]), AccessGap(.programs, causes[1]), AccessGap(.trustedDatabases, causes[0]),
+                AccessGap(.database("crm"), .notChosen), AccessGap(.otherDatabases, causes[0]), AccessGap(.files, .reason(.tookTooLong)),
+            ]),
+            rules: Rules(found: [RiskFinding(kind: .changesAccounts, holder: Self.app, privilege: "ALTER ANY LOGIN")])
+        ))
+        #expect(summary.unchecked.prefix(2).map(\.title) == rights.map { "Missing right: " + $0 })
+        let hidden = "Not read because of this: Some accounts, Databases whose code the server trusts, Other databases. "
+        #expect(summary.unchecked[0].text.hasPrefix(hidden))
+        #expect(summary.unchecked[0].text.contains("There can be more of these: Can change other accounts."))
+        #expect(summary.unchecked[1].text.hasPrefix("Not read because of this: Privileges to start programs. "))
+        let all = AccessReviewText.csv(summary, of: "shop-prod")
+        for right in rights { #expect(all.components(separatedBy: right).count == 2, "\(right)") }
+        #expect(summary.unchecked.contains { $0.title == "Functions that open files of the server" })
+    }
+
+    /// Whoever grants the right has to know what comes with it.
+    @Test func theRightOfMySQLShowsHashes() throws {
+        for (product, says) in [(AccessScope.Product.mariadb, true), (.mysql(matchesWildcards: true), true), (.postgres(version: 170_000), false)] {
+            let review = Self.review(scope: Self.scope(product, missing: "SELECT ON mysql.*"))
+            let line = try #require(AccessReviewSummary(review).unchecked.first)
+            #expect(line.text.hasSuffix("This right also shows the hashes of all passwords.") == says, "\(product)")
+        }
     }
 
     /// A rule that found something can still have missed more.
@@ -212,10 +246,9 @@ struct AccessReviewModelTests {
         let summary = AccessReviewSummary(Self.review(held: HeldAccess(gaps: [
             AccessGap(.accounts, lacks), AccessGap(.programs, lacks), AccessGap(.signIn, .notRead),
         ])))
-        let programs = try #require(summary.unchecked.first { $0.title == "Privileges to start programs" })
-        #expect(programs.text.hasSuffix("Not looked for because of this: Can start programs on the server."))
-        let rules = try #require(summary.unchecked.first { $0.title == "Rules that could not be checked" })
-        #expect(rules.text.hasPrefix("Rules: Users whose login is gone."))
+        let right = try #require(summary.unchecked.first { $0.title == "Missing right: VIEW ANY DEFINITION" })
+        #expect(right.text.contains("Not looked for because of this: Can start programs on the server, Users whose login is gone."))
+        #expect(!right.text.contains("Empty passwords"))
         let signIn = try #require(summary.unchecked.first { $0.title == "How accounts sign in" })
         #expect(signIn.text.hasSuffix("Not looked for because of this: Empty passwords, Passwords that never expire."))
         #expect(!summary.unchecked.contains { $0.title.contains("Empty passwords") })
@@ -239,9 +272,14 @@ struct AccessReviewModelTests {
         let hidden = AccessGap(.otherDatabases, .reason(.missingRight("VIEW ANY DATABASE")))
         let some = AccessReviewSummary(Self.review(held: HeldAccess(gaps: [AccessGap(.database("crm"), .notChosen), hidden])))
         let line = try #require(some.unchecked.first { $0.title == "Other databases" })
-        #expect(line.text == "Not checked: crm. There can be more. This account lacks VIEW ANY DATABASE." && line.offersDatabases)
+        #expect(line.text == "Not checked: crm. There can be more." && line.offersDatabases)
+        #expect(AccessReviewText.otherDatabases(["crm"], hidden: hidden.cause, canChoose: true).hasSuffix("This account lacks VIEW ANY DATABASE."))
         let none = AccessReviewSummary(Self.review(held: HeldAccess(gaps: [hidden])))
-        #expect(none.unchecked.contains { $0.title == "Other databases" && $0.text == "Not checked. This account lacks VIEW ANY DATABASE." })
+        #expect(!none.unchecked.contains { $0.title == "Other databases" })
+        for summary in [some, none] {
+            let right = try #require(summary.unchecked.first)
+            #expect(right.title == "Missing right: VIEW ANY DATABASE" && right.text == "Not read because of this: Other databases.")
+        }
     }
 
     /// Code that runs with the rights of its owner opens more than any grant
@@ -286,16 +324,14 @@ struct AccessReviewModelTests {
         #expect(summary.unchecked.map(\.text) == ["Rules: Empty passwords. Not checked: what this needs was not read."])
     }
 
-    /// Two reasons are two sentences below one title.
+    /// Before the others come the rights that are missing.
     @Test func eachTitleIsSaidOnce() throws {
         let summary = AccessReviewSummary(Self.fewRights())
         let titles = summary.unchecked.map(\.title)
         #expect(Set(titles).count == titles.count)
         let line = try #require(summary.unchecked.first { $0.title == "Rules that could not be checked" })
-        #expect(line.text == """
-            Rules: Empty passwords, Passwords that never expire. Not checked: what this needs was not read.
-            Rules: Users whose login is gone. Not checked. This account lacks VIEW ANY DEFINITION.
-            """)
+        #expect(line.text == "Rules: Empty passwords, Passwords that never expire. Not checked: what this needs was not read.")
+        #expect(titles.prefix(2) == ["Missing right: VIEW ANY DEFINITION", "Missing right: VIEW SERVER STATE"])
     }
 
     /// The most urgent first, and last what can be said of every account. The
@@ -417,6 +453,71 @@ struct AccessReviewModelTests {
         ]
         for (risk, product, sentence) in cases { #expect(AccessReviewText.sentence(risk, scope: Self.scope(product)) == sentence) }
         #expect(AccessReviewText.account(Self.risk(.openToEveryone, Self.everyone, holder: .everyone)) == "Every account (public)")
+    }
+
+    // MARK: Taking it away
+
+    /// Copied as it is, with what to know before somebody runs it.
+    @Test func theStatementSaysWhoElseLosesIt() {
+        let statements = ["USE [master]", "REVOKE ALTER ANY LOGIN FROM [ops_team]"]
+        let start = "-- BerryDB did not run this. It is for an administrator of the server.\n-- From the review of \(ReadTime.withDay(Self.day)).\n"
+        let end = "USE [master];\nREVOKE ALTER ANY LOGIN FROM [ops_team];\n"
+        #expect(AccessReviewText.sql(.statements(statements, losing: .nobodyElse), readAt: Self.day) == start + end)
+        #expect(AccessReviewText.note(.statements(statements, losing: .nobodyElse)) == nil)
+        let ofRole = AccessRemedy.statements(statements, losing: .members(of: Self.team))
+        #expect(AccessReviewText.sql(ofRole, readAt: Self.day) == start + "-- Every account in “ops_team” loses this too.\n" + end)
+        #expect(AccessReviewText.note(ofRole) == "Every account in “ops_team” loses this too.")
+        let ofAll = AccessRemedy.statements(statements, losing: .everyone)
+        #expect(AccessReviewText.sql(ofAll, readAt: Self.day) == start + "-- Every account loses this.\n" + end)
+        let later = AccessReviewText.note(.statements(statements, losing: .everyoneOnNewTables))
+        #expect(later == "Every account loses this on new tables. Tables that are there already keep it.")
+    }
+
+    /// Run in another database it could succeed on a schema of the same name.
+    /// A line break in a name does not end the comment.
+    @Test func theStatementSaysWhereItRunsAndWhatElseEnds() throws {
+        let remedy = AccessRemedy.statements(
+            ["ALTER ROLE [db_owner] DROP MEMBER [app]"], losing: .nobodyElse, database: "shop\nDROP TABLE bills; --",
+            leaving: AccountName("db_owner", database: "shop")
+        )
+        let text = try #require(AccessReviewText.sql(remedy, readAt: Self.day))
+        #expect(text.components(separatedBy: "\n").suffix(4) == [
+            "-- Everything else that the role “db_owner” gives ends too.", "-- Run it in the database “shop DROP TABLE bills; --”.",
+            "ALTER ROLE [db_owner] DROP MEMBER [app];", "",
+        ])
+        #expect(AccessReviewText.note(remedy)?.hasSuffix("gives ends too. Run it in the database “shop\nDROP TABLE bills; --”.") == true)
+    }
+
+    @Test func eachReasonForNoStatementIsASentenceOfItsOwn() {
+        let reasons = AccessRemedy.Refusal.allCases.map(AccessReviewText.why)
+        #expect(Set(reasons).count == reasons.count)
+        #expect(reasons.allSatisfy { $0.hasPrefix("No statement: ") && $0.hasSuffix(".") })
+        #expect(AccessReviewText.sql(.refused(.ownAccount), readAt: Self.day) == nil)
+    }
+
+    /// The dialect of the connection writes it. Without one the menu says
+    /// nothing.
+    @Test func theModelAsksTheDialectOfTheConnection() async throws {
+        @MainActor func remedy(_ dialect: (any AccessRevoking)?) async throws -> AccessRemedy? {
+            var source = Self.source { _ in Self.shop() }
+            source.dialect = dialect
+            let model = AccessReviewModel()
+            model.use(source, isSamePlace: true)
+            model.read()
+            await model.check.task?.value
+            let risk = try #require(model.summary?.review.risks.first { $0.kind == .canBecomeAdministrator })
+            let remedy = model.remedy(for: risk)
+            // An account that was changed can have another way to it now.
+            model.accountsWereChanged()
+            let later: AccessRemedy? = remedy == nil ? nil : .refused(.outdated)
+            #expect(model.remedy(for: risk) == later)
+            return remedy
+        }
+        let without = try await remedy(nil), with = try await remedy(SQLServerDialect())
+        #expect(without == nil)
+        #expect(with == .statements(
+            ["USE [master]", "ALTER SERVER ROLE [securityadmin] DROP MEMBER [ops_team]"], losing: .members(of: Self.team), leaving: Self.security
+        ))
     }
 
     // MARK: Findings of the rules themselves
@@ -915,6 +1016,89 @@ struct AccessReviewModelTests {
         #expect(model.selection == .kind(.neverExpires))
     }
 
+    @Test func aLongListIsFilteredByName() async throws {
+        let model = AccessReviewModel()
+        model.use(Self.source { _ in Self.shop(loaders: 1_000) }, isSamePlace: false)
+        model.read()
+        await model.check.task?.value
+        let summary = try #require(model.summary), all = model.rows
+        #expect(model.canFilter && !model.isFiltering && model.found.count == summary.found.count)
+
+        // Beyond the rows that are cut, and in a group that is closed.
+        model.setOpen(.kind(.neverExpires), false)
+        model.selection = .kind(.canBecomeAdministrator)
+        model.typed = "WORKER 77"
+        let shown = model.found.flatMap(\.risks), names = shown.filter { $0.holder != .everyone }.map(\.account.name)
+        #expect(names.count == 11 && names.allSatisfy { $0.hasPrefix("worker_77") })
+        // What every account can do, this one can do too.
+        #expect(shown.count == 12 && shown.last?.kind == .neverExpires && shown.contains { $0.kind == .openToEveryone })
+        #expect(model.isOpen(.kind(.neverExpires)) && model.selection == nil)
+        #expect(AccessReviewText.filtered(model.found, of: summary)
+            == "Findings shown: 12 of \(summary.review.risks.count.formatted()). Those about every account stay in the list.")
+        // A heading says how much of its group is left, if not all.
+        for found in model.found {
+            let whole = try #require(summary.found.first { $0.kind == found.kind }), isWhole = whole.risks.count == found.risks.count
+            let note = AccessReviewText.count(found, of: whole, on: .sqlServer)
+            #expect(note == (isWhole ? AccessReviewText.count(found, on: .sqlServer) : "\(found.risks.count.formatted()) of \(whole.risks.count.formatted())"))
+            #expect(isWhole == (found.kind == .openToEveryone))
+        }
+        // What was not checked holds for every account.
+        #expect(model.rows.suffix(summary.unchecked.count + 1) == all.suffix(summary.unchecked.count + 1))
+        // The record is of the whole.
+        #expect(AccessReviewText.csv(summary, of: "shop-prod").contains("worker_500"))
+
+        model.typed = "nobody"
+        #expect(model.found.map(\.kind) == [.openToEveryone])
+        #expect(AccessReviewText.filtered(model.found, of: summary)
+            == "Only findings about every account are left. They hold for this name too.")
+        #expect(AccessReviewText.filtered([], of: summary) == "No finding is about this name.")
+        // What was asked for in the short list does not stay for the long one.
+        model.typed = "worker"
+        model.showAll(.neverExpires)
+        model.typed = "  "
+        #expect(!model.isFiltering && model.found.count == summary.found.count && !model.isOpen(.kind(.neverExpires)))
+        let long = try #require(model.found.first { $0.kind == .neverExpires })
+        #expect(model.shown(long).count == AccessReviewModel.firstRows)
+        model.typed = "worker"
+        model.forget()
+        #expect(model.typed.isEmpty && model.found.isEmpty && !model.canFilter)
+    }
+
+    /// The line above the list says that it stays, so it is not among the rows
+    /// that are cut.
+    @Test func whatIsAboutEveryAccountIsNotCut() async throws {
+        let workers = (0..<AccessReviewModel.firstRows + 5).map { AccountName("worker_\($0)") }
+        let review = Self.review(workers.map { AccountInfo($0) }, rules: Rules(found: (workers + [Self.everyone]).map {
+            RiskFinding(kind: .changesAccounts, holder: $0, privilege: "ALTER ANY LOGIN", object: .server)
+        }))
+        let model = AccessReviewModel()
+        model.use(Self.source { _ in review }, isSamePlace: false)
+        model.read()
+        await model.check.task?.value
+        model.typed = "worker"
+        let found = try #require(model.found.first { $0.kind == .changesAccounts })
+        #expect(found.risks.count == workers.count + 1 && model.shown(found).count == AccessReviewModel.firstRows)
+        #expect(model.shown(found).first?.account == Self.everyone)
+    }
+
+    /// Who looks for an account also sees what comes to it by a role.
+    @Test func theFilterFindsTheWayAndTheMembers() async throws {
+        let byRole = AccessReviewModel(), large = AccessReviewModel()
+        byRole.use(Self.source { _ in Self.shop() }, isSamePlace: false)
+        large.use(Self.source { _ in Self.largeRole() }, isSamePlace: false)
+        for model in [byRole, large] {
+            model.read()
+            await model.check.task?.value
+        }
+        #expect(!byRole.canFilter)
+        byRole.typed = "securityadmin"
+        #expect(byRole.found.flatMap(\.risks).map(\.account) == [Self.loader, Self.everyone])
+        large.typed = "report_31"
+        #expect(large.found.flatMap(\.risks).map(\.account) == [Self.team])
+        let summary = try #require(large.summary)
+        #expect(AccessReviewText.filtered(large.found, of: summary).hasSuffix("A role with many accounts is listed when one of them matches."))
+    }
+
     // MARK: What leaves the screen
 
     @Test func theRecordBeginsWithWhatWasNotChecked() throws {
@@ -922,11 +1106,12 @@ struct AccessReviewModelTests {
             [AccountInfo(AccountName("=cmd()"), isAdministrator: true)], scope: Self.scope(missing: "VIEW ANY DEFINITION")
         )
         let lines = AccessReviewText.csv(AccessReviewSummary(review), of: "shop-prod").split(whereSeparator: \.isNewline)
-        try #require(lines.count > 3)
+        try #require(lines.count > 4)
         #expect(lines[0].hasPrefix("Rule,User,Result,Note,Database,Read at"))
         #expect(lines[1].hasPrefix("Connection,app,shop-prod,Read with this account"))
-        #expect(lines[2].hasPrefix("Not checked,") && lines[2].contains("VIEW ANY DEFINITION"))
+        #expect(lines[2].hasPrefix("Not checked,") && lines[2].contains("does not see every account"))
         #expect(lines[3].contains("not for every one"))
+        #expect(lines[4].hasPrefix("Missing right: VIEW ANY DEFINITION,"))
         #expect(lines.contains { $0.contains("'=cmd()") && $0.contains("Has every right on the server.") })
     }
 
@@ -1023,6 +1208,8 @@ struct AccessReviewModelTests {
         let many = await shown(Self.source { _ in Self.shop(loaders: 1_000) })
         many.review.showAll(.neverExpires)
         try await ViewSnapshot.write("users-review-many", size: wide, looks: [.light], view(many))
+        many.review.typed = "worker_77"
+        try await ViewSnapshot.write("users-review-filtered", size: wide, looks: [.light], view(many))
         let production = await shown(Self.source(isProduction: true) { _ in Self.shop() })
         try await ViewSnapshot.write("users-review-production", size: CGSize(width: 980, height: 520), view(production))
         let failed = await shown(Self.source { _ in throw Refused() })

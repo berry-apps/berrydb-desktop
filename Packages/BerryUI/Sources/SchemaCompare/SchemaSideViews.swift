@@ -154,6 +154,17 @@ struct SchemaFileMenu: View {
         } message: { side in
             Text(SchemaCompareText.fileContents(side.profile?.driver))
         }
+        .alert(
+            L("Mask default values that can hold a password?"), isPresented: Binding(
+                get: { saver.found != nil }, set: { if !$0 { saver.dismissFound() } }
+            ), presenting: saver.found
+        ) { found in
+            Button(L("Mask Values")) { saver.save(found, masksDefaults: true) }
+            Button(L("Keep Values")) { saver.save(found, masksDefaults: false) }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: { found in
+            Text(SchemaCompareText.defaultsInFile(found.columns))
+        }
     }
 
     private func item(_ title: String, _ choice: SchemaCompareModel.Choice) -> some View {
@@ -175,6 +186,9 @@ struct SchemaFileStatus: View {
                     ProgressView().controlSize(.small)
                     text(L("Reading the schema for the file…"))
                     Button(L("Cancel")) { saver.cancel() }
+                case .asking:
+                    text(L("The file is not saved yet."))
+                    Button(L("Cancel")) { saver.dismissFound() }
                 case let .saved(name, unread):
                     Label { text(Self.saved(name, unread)) } icon: { Image(systemName: "checkmark.circle").accessibilityHidden(true) }
                     done

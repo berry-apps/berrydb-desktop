@@ -381,6 +381,19 @@ struct ValueMaskTests {
     func anotherStatementIsNotRefused(statement: String) { #expect(!ValueMask.isAboutSecrets(statement)) }
 
     @Test(arguments: [
+        "smtp_password", "old_password", "api_token", "clientSecret", "api key", "mật_khẩu", "pin", "DB_PASS_2", "api_key_prod", "secret_value",
+        "password_old", "password_prod", "access_token_old", "token_value", "jwt_prod", "otp_seed", "private_key_pem", "secret_key_base",
+        "encryption_key_v2", "api_keys", "refresh_tokens", "password_hash", "salt", "auth_string", "mat_khau_cu",
+    ])
+    func aColumnThatCanHoldASecretIsNamed(name: String) { #expect(ValueMask.namesSecret(name)) }
+
+    @Test(arguments: [
+        "auth_provider", "token_type", "tokenType", "failed_password_attempts", "password_days", "pin_order", "password_length", "token_count",
+        "token_version", "auth_method", "auth_status", "grant_type", "max_tokens", "total_tokens", "name",
+    ])
+    func aColumnWithAFactAboutASecretIsNot(name: String) { #expect(!ValueMask.namesSecret(name)) }
+
+    @Test(arguments: [
         ("role \"ann_lee\" does not exist", true), ("Access denied for user 'ann'@'%'", true), ("Login failed for user 'ann'.", true),
         ("password authentication failed", true), ("User: arn:aws:iam::1:user/ann is not authorized", true),
         ("unable to open database: /Users/ann.lee/clients.db", true), ("invalid access token", true),

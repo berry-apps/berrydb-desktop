@@ -28,6 +28,10 @@ struct AccessReviewView<ActionMenu: View, ActionItems: View>: View {
                 } else if model.isOutdated {
                     TabNotice(L("Accounts were changed after this was read. Read it again to see how it is now.")) { readAgain }
                 }
+                if model.canFilter {
+                    filter(summary)
+                    Divider()
+                }
                 list(summary)
             }
         } else if model.check.isReading {
@@ -129,6 +133,23 @@ struct AccessReviewView<ActionMenu: View, ActionItems: View>: View {
         .controlSize(.small)
     }
 
+    private func filter(_ summary: AccessReviewSummary) -> some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+            FilterField(prompt: L("Filter by account or role"), text: $model.typed)
+            if model.isFiltering {
+                let count = AccessReviewText.filtered(model.found, of: summary)
+                AnnotationCaption(count)
+                    // Said once typing pauses, and not at each key.
+                    .task(id: model.typed) {
+                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                        NSAccessibility.announce(count)
+                    }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, BerryTheme.Space.sm)
+    }
+
     private func list(_ summary: AccessReviewSummary) -> some View {
         ScrollViewReader { proxy in
             rows(summary)
@@ -140,7 +161,7 @@ struct AccessReviewView<ActionMenu: View, ActionItems: View>: View {
     private func rows(_ summary: AccessReviewSummary) -> some View {
         List(selection: $model.selection) {
             if summary.found.isEmpty { Text(verbatim: AccessReviewText.nothing(summary.review)).selectionDisabled() }
-            ForEach(summary.found) { risks($0, in: summary) }
+            ForEach(model.found) { risks($0, in: summary) }
             if !summary.unchecked.isEmpty {
                 Section {
                     ForEach(summary.unchecked) { line in
@@ -165,9 +186,13 @@ struct AccessReviewView<ActionMenu: View, ActionItems: View>: View {
         .accessibilityLabel(L("Review"))
         // The keys of the list do not go on to the buttons in a row.
         .contextMenu(forSelectionType: AccessReviewModel.RowID.self) { rows in
-            if let risk = rows.first.flatMap({ model.risk($0) }) { menu(of: risk, summary.review.listing.scope) }
-            if case .unchecked(let id) = rows.first, summary.unchecked.contains(where: { $0.id == id && $0.offersDatabases }) {
-                databaseMenu(L("Choose another database"), without: summary.review.listing.scope.database)
+            if let risk = rows.first.flatMap({ model.risk($0) }) { menu(of: risk, in: summary.review) }
+            if case .unchecked(let id) = rows.first, let line = summary.unchecked.first(where: { $0.id == id }) {
+                // For the person who can grant the right.
+                Button(L("Copy")) { NSPasteboard.general.copyText(line.title + "\n" + line.text) }
+                if line.offersDatabases {
+                    databaseMenu(L("Choose another database"), without: summary.review.listing.scope.database)
+                }
             }
         }
         .onKeyPress(.return) { activate() }
@@ -177,7 +202,9 @@ struct AccessReviewView<ActionMenu: View, ActionItems: View>: View {
 
     @ViewBuilder private func risks(_ found: AccessReviewSummary.Found, in summary: AccessReviewSummary) -> some View {
         let row = AccessReviewModel.RowID.kind(found.kind), isOpen = model.isOpen(row), shown = model.shown(found)
-        FindingDisclosure(title: AccessReviewText.title(found.kind), note: AccessReviewText.count(found, on: summary.review.listing.scope.product), isOpen: isOpen) {
+        let whole = summary.found.first { $0.kind == found.kind }
+        let note = AccessReviewText.count(found, of: whole, on: summary.review.listing.scope.product)
+        FindingDisclosure(title: AccessReviewText.title(found.kind), note: note, isOpen: isOpen) {
             model.setOpen(row, !isOpen)
         }
         .fontWeight(.medium)
@@ -211,7 +238,8 @@ struct AccessReviewView<ActionMenu: View, ActionItems: View>: View {
         }
     }
 
-    @ViewBuilder private func menu(of risk: AccessRisk, _ scope: AccessScope) -> some View {
+    @ViewBuilder private func menu(of risk: AccessRisk, in review: AccessReview) -> some View {
+        let scope = review.listing.scope
         if canOpen(risk.account) { Button(L("Show \(risk.account.text)")) { open(risk) } }
         if let why = risk.why(in: scope), let page = why.page {
             Link(L("Documentation of \(why.subject)"), destination: page)
@@ -219,6 +247,7 @@ struct AccessReviewView<ActionMenu: View, ActionItems: View>: View {
         Button(L("Copy")) {
             NSPasteboard.general.copyText(AccessReviewText.account(risk) + ": " + AccessReviewText.sentence(risk, scope: scope))
         }
+        AccessRemedyItems(remedy: model.remedy(for: risk), readAt: review.readAt)
         actionItems(risk)
     }
 
@@ -317,6 +346,26 @@ struct AccessRiskRow<ActionMenu: View>: View {
             if !isSaidByTitle { Text(databaseText: sentence).fixedSize(horizontal: false, vertical: true) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The items of a menu about how to take away what a finding is about.
+/// BerryDB copies the statement and never runs it.
+struct AccessRemedyItems: View {
+    let remedy: AccessRemedy?
+    /// When the review was read.
+    let readAt: Date?
+
+    var body: some View {
+        if let remedy, let readAt {
+            let text = AccessReviewText.sql(remedy, readAt: readAt)
+            Button(L("Copy Statement That Takes It Away")) {
+                if let text { NSPasteboard.general.copyText(text) }
+            }
+            .disabled(text == nil)
+            // A line of a menu is always visible, where a tooltip is not.
+            if let note = AccessReviewText.note(remedy) { Text(databaseText: note) }
+        }
     }
 }
 

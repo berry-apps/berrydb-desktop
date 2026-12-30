@@ -66,6 +66,70 @@ struct RulesHistoryTests {
         #expect(try harvest.reader.changeMarks(profileID: profile, of: other).count == 1)
     }
 
+    /// Read as on another engine, the bracket in the first string would end
+    /// the array, and the spaces in the second one would not count.
+    @Test func aStringBehindABracketInAStringIsAnEntry() async throws {
+        let harvest = try await make(tables: 1)
+        try harvest.store.save(ConnectionProfile(id: profile, driverID: "postgres", name: "Shop"))
+        let (old, new) = (" SELECT ARRAY['a]'::text, 'b  c'::text] AS x;", " SELECT ARRAY['a]'::text, 'b c'::text] AS x;")
+        harvest.fake.rules = [table: TableRules(viewText: old)]
+        try await read(harvest, landing: 1)
+        harvest.fake.rules = [table: TableRules(viewText: new)]
+        try await read(harvest, landing: 2)
+        let marks = try harvest.reader.changeMarks(profileID: profile)
+        #expect(marks.map(\.rulesChanged) == [1, 0])
+        let id = try #require(marks.first?.id)
+        let changes = try harvest.reader.changes(profileID: profile, of: id, from: nil, limit: 10).entries.first?.rules
+        #expect(changes?.map(\.part) == [.viewQuery])
+        let fact = changes?.first?.facts.first
+        #expect(fact?.before == old && fact?.after == new)
+    }
+
+    private func view(_ query: String, _ release: String) -> TableRules {
+        var rules = TableRules(viewText: query)
+        rules.viewRelease = release
+        return rules
+    }
+
+    /// PostgreSQL 16 leaves out the relation that 15 writes in front of each
+    /// column of a view on one table. Another column is a change all the same.
+    @Test func anUpgradeOfTheServerIsNoChangeOfAView() async throws {
+        let old = view(" SELECT t.id\n   FROM public.t;", "14")
+        for (query, counts) in [(" SELECT id\n   FROM public.t;", [0]), (" SELECT code\n   FROM public.t;", [1, 0])] {
+            let harvest = try await make(tables: 1)
+            try harvest.store.save(ConnectionProfile(id: profile, driverID: "postgres", name: "Shop"))
+            harvest.fake.rules = [table: old]
+            try await read(harvest, landing: 1)
+            let new = view(query, "16")
+            harvest.fake.rules = [table: new]
+            try await read(harvest, landing: 2)
+            #expect(try harvest.reader.rules(profileID: profile, of: table) == new)
+            let marks = try harvest.reader.changeMarks(profileID: profile)
+            #expect(marks.map(\.rulesChanged) == counts, "\(query)")
+            let id = try #require(marks.first?.id)
+            let entries = try harvest.reader.changes(profileID: profile, of: id, from: nil, limit: 10).entries
+            let queries = entries.flatMap { $0.rules ?? [] }.flatMap(\.facts).map(\.after)
+            #expect(queries == (counts.count == 1 ? [] : [query]))
+        }
+    }
+
+    /// Recorded where the engine is not known, and read where it is.
+    @Test func aCountedEntryHasALineAlsoWhereItsEngineReadsBothAlike() async throws {
+        let (old, new) = (view(" SELECT t.id\n   FROM public.t;", "14"), view(" SELECT id\n   FROM public.t;", "16"))
+        let harvest = try await make(tables: 1)
+        harvest.fake.rules = [table: old]
+        try await read(harvest, landing: 1)
+        harvest.fake.rules = [table: new]
+        try await read(harvest, landing: 2)
+        try harvest.store.save(ConnectionProfile(id: profile, driverID: "postgres", name: "Shop"))
+        let marks = try harvest.reader.changeMarks(profileID: profile)
+        #expect(marks.map(\.rulesChanged) == [1, 0])
+        let id = try #require(marks.first?.id)
+        let changes = try harvest.reader.changes(profileID: profile, of: id, from: nil, limit: 10).entries.first?.rules
+        let fact = changes?.first?.facts.first
+        #expect(changes?.map(\.part) == [.viewQuery] && fact?.before == old.viewText && fact?.after == new.viewText)
+    }
+
     @Test func aPageEndsBetweenRulesAndGoesOnThere() async throws {
         let harvest = try await make(tables: 5)
         let refs = (0..<5).map { TableRef(database: "shop", name: "t\($0)") }

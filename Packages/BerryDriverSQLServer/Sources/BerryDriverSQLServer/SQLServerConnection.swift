@@ -99,6 +99,11 @@ public actor SQLServerConnection: TransactionStateReporting, TransactionLosingOn
     DatabaseSwitching, AffectedRowCounting, PlanCapturing, CurrentDatabaseAnnouncing, ParameterBinding {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
+    /// DB-Library blocks the thread that sent a statement until the server
+    /// answers. The cooperative pool that all tasks share has one thread per
+    /// core, so the actor runs on a queue of its own.
+    private nonisolated let queue = DispatchSerialQueue(label: "dev.berrydb.sqlserver.connection")
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     private nonisolated let sessionBox = SQLServerSessionBox()
     /// What the server can do, read once at the start:
     /// `SQLServerVersionGate.featureVersion`. Nil when it was not read.
@@ -169,21 +174,46 @@ public actor SQLServerConnection: TransactionStateReporting, TransactionLosingOn
             appName: config.applicationName ?? "BerryDB"
         )
         self.handle = handle
-        let dbproc = handle.dbproc
+        // The init itself runs on the queue only once every property is set.
+        let start = try await queue.answer {
+            try SQLServerConnection.setUp(handle, database: config.database, settings: sessionSettings, textSize: textSize)
+        }
+        version = start.version
+        mayAbortTransaction = start.mayAbortTransaction
+        mayCutValues = start.mayCutValues
+        sessionBox.id = start.sessionID
+        sessionBox.database = start.database
+    }
 
-        // An init that throws never reaches `close()`, so every failure after
-        // login, a refused server version or a database that cannot be
-        // selected, frees the handle here. The error is built from the
-        // handle's messages before `dbclose` runs.
+    /// What is known of a session once it is set up.
+    private struct SessionStart: Sendable {
+        let version: Int64?
+        let sessionID: Int32?
+        let mayAbortTransaction: Bool
+        let mayCutValues: Bool
+        let database: String?
+    }
+
+    /// An init that throws never reaches `close()`, so every failure after
+    /// login, a refused server version or a database that cannot be
+    /// selected, frees the handle here. The error is built from the
+    /// handle's messages before `dbclose` runs.
+    private static func setUp(
+        _ handle: SQLServerHandle, database: String?, settings: [String], textSize: SQLServerTextSize
+    ) throws -> SessionStart {
+        let dbproc = handle.dbproc
         do {
-            version = try Self.checkServerVersion(dbproc)
-            try Self.turnOn(sessionSettings, dbproc)
-            if let database = config.database, !database.isEmpty {
-                try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
+            let version = try checkServerVersion(dbproc)
+            try turnOn(settings, dbproc)
+            if let database, !database.isEmpty {
+                try runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
             }
-            (sessionBox.id, mayAbortTransaction) = try Self.readSession(dbproc)
-            mayCutValues = try !Self.askForWholeValues(dbproc, textSize)
-            sessionBox.database = Self.announcedDatabase(dbproc).flatMap { Self.isWhole($0) ? $0 : nil }
+            let session = try readSession(dbproc)
+            return SessionStart(
+                version: version, sessionID: session.id, mayAbortTransaction: session.mayAbortTransaction,
+                mayCutValues: try !askForWholeValues(dbproc, textSize),
+                database: announcedDatabase(dbproc).flatMap { isWhole($0) ? $0 : nil }
+            )
         } catch {
             SQLServerErrorBox.shared.forget(dbproc: dbproc)
             dbclose(dbproc)

@@ -34,6 +34,25 @@ struct BerryStoreReadOnlyTests {
         #expect(throws: BerryStore.ReadOnlyOpenError.self) { try BerryStore.openReadOnly(path: path) }
     }
 
+    @Test func onlyAStoreThatLacksAStepNeedsAnUpgrade() throws {
+        let path = tempPath()
+        #expect(!BerryStore.needsUpgrade(path: path))
+        #expect(!FileManager.default.fileExists(atPath: path))
+        let queue = try DatabaseQueue(path: path, configuration: BerryStoreMigrationRecoveryTests.configuration)
+        try BerryStore.migrator.migrate(queue, upTo: LastReleaseStore.version)
+        #expect(BerryStore.needsUpgrade(path: path))
+        // It answers at once while another process holds the file.
+        try queue.inDatabase { db in
+            try db.execute(sql: "BEGIN EXCLUSIVE")
+            #expect(!BerryStore.needsUpgrade(path: path))
+            try db.execute(sql: "COMMIT")
+        }
+        try BerryStore.migrator.migrate(queue)
+        #expect(!BerryStore.needsUpgrade(path: path))
+        try queue.write { try $0.execute(sql: "INSERT INTO grdb_migrations VALUES ('v9999-later')") }
+        #expect(!BerryStore.needsUpgrade(path: path))
+    }
+
     /// A lock taken on a store file from a second connection, standing in for
     /// the other process (app or helper).
     ///

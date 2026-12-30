@@ -36,6 +36,15 @@ public struct SchemaSnapshot: Sendable, Equatable {
         /// as in the texts of these servers: `'it\'s'`.
         var readsBackslashes: Bool { self == .mysql || self == .mariadb }
 
+        /// Whether brackets quote no names. They are then a subscript or the
+        /// elements of an array, whose pieces count like all others.
+        var readsArrays: Bool { self != .sqlserver && self != .sqlite }
+
+        /// The pieces of a text as a server of this engine wrote it.
+        func tokens(in sql: String) -> [CatalogToken] {
+            CatalogToken.all(in: sql, readsBackslashes: readsBackslashes, readsArrays: readsArrays)
+        }
+
         /// A name as this engine compares it where it takes two that differ in
         /// upper and lower case for one. SQLite does so for ASCII alone
         /// (https://www.sqlite.org/c3ref/stricmp.html). Accents stay, also
@@ -145,5 +154,14 @@ public struct SchemaSnapshot: Sendable, Equatable {
         self.schemas = schemas
         self.objects = objects
         self.facts = facts
+    }
+}
+
+extension BerryStore {
+    /// The engine of a connection as far as its driver tells it. Nil for a
+    /// connection that is not saved and for a driver whose rules cannot be
+    /// read.
+    func engine(ofProfile id: UUID) throws -> SchemaSnapshot.Engine? {
+        try driverID(ofProfile: id).flatMap(DriverID.init(rawValue:)).flatMap { SchemaSnapshot.Engine(driver: $0) }
     }
 }

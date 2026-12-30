@@ -10,7 +10,7 @@ import Testing
 /// `WorkspaceViewModel.openArtifact(id:version:)`: an answer opens the result
 /// it is about, whatever ran in the tab since.
 ///
-/// Serialized: three tests register the SQLite driver in the process-wide
+/// Serialized: the tests with a connection register the SQLite driver in the process-wide
 /// registry, like the other suites that open a database.
 @MainActor
 @Suite("Opening one version of an artifact", .serialized)
@@ -191,6 +191,28 @@ struct OpenArtifactVersionTests {
         #expect(kept.workspace.tabs.count == 1)
     }
 
+    /// The assistant wrote the statement and then ran another one.
+    @Test func theLinkedTabIsTheOneOfAnOlderVersionThatItHolds() async throws {
+        let kept = try Kept()
+        defer { kept.file.remove() }
+        try kept.add("SELECT 1")
+        try kept.add("SELECT 2", gave: "2")
+        kept.workspace.newEditorTab(text: "SELECT 1")
+        let linked = try kept.editor()
+        kept.workspace.setArtifactID(kept.artifact.id, forTab: try #require(kept.workspace.activeTabID))
+        kept.workspace.newEditorTab()
+
+        #expect(kept.open(1) == .opened)
+        #expect(try kept.editor() === linked)
+        #expect(linked.results.isEmpty && kept.workspace.tabs.count == 2)
+
+        // The other one is not in the tab, so it gets its own.
+        #expect(kept.open(2) == .opened)
+        let other = try kept.editor()
+        #expect(other !== linked && other.text == "SELECT 2" && linked.text == "SELECT 1")
+        #expect(try await rows(of: other) == [[.text("2")]])
+    }
+
     @Test func otherResultsInTheLinkedTabStay() async throws {
         let kept = try Kept()
         defer { kept.file.remove() }
@@ -303,6 +325,36 @@ struct OpenArtifactVersionTests {
 
             #expect(workspace.openArtifact(id: artifact.id, version: 1) == .notFound)
             #expect(workspace.tabs.isEmpty)
+        }
+    }
+
+    /// A version is kept without the passwords that the tab has.
+    @Test func theTabWithThePasswordIsTheOneOfTheMaskedVersion() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let store = try #require(workspace.store)
+            let typed = "ALTER ROLE a PASSWORD 'hunter2';\n"
+            let document = try fixture.newEditor(typing: typed)
+            let tabID = try #require(workspace.activeTabID), count = workspace.tabs.count
+            let artifact = Artifact(profileID: try #require(workspace.activeProfileID), kind: .editorTab, title: "Role")
+            try store.saveArtifact(artifact)
+            let kept = "ALTER ROLE a PASSWORD '\(SQLSecretRedactor.mask)'"
+            try store.appendArtifactVersion(artifactID: artifact.id, payload: kept)
+            workspace.setArtifactID(artifact.id, forTab: tabID)
+            workspace.newEditorTab()
+
+            #expect(workspace.openArtifact(id: artifact.id, version: 1) == .opened)
+            #expect(workspace.activeTabID == tabID && workspace.tabs.count == count + 1)
+            #expect(document.text == typed)
+
+            // Another statement is another one with its password masked too.
+            document.text = "ALTER ROLE b PASSWORD 'hunter2'"
+            #expect(workspace.openArtifact(id: artifact.id, version: 1) == .opened)
+            let opened = workspace.activeTabID
+            #expect(opened != tabID && workspace.activeArtifactPayload == kept)
+            #expect(workspace.openArtifact(id: artifact.id, version: 1) == .opened)
+            #expect(workspace.activeTabID == opened && workspace.tabs.count == count + 2)
         }
     }
 

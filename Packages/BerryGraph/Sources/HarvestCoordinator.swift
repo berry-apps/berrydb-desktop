@@ -644,6 +644,7 @@ struct HarvestPass: Sendable {
             let objects = try store.schemaObjectsByRules(profileID: profileID)
                 .filter { !(onlyMissing && $0.hasRules) }.map(\.object)
             let looks = TableLooks()
+            let engine = try store.engine(ofProfile: profileID)
             for start in stride(from: 0, to: objects.count, by: chunkSize) {
                 try Task.checkCancellation()
                 let chunk = objects[start..<min(start + chunkSize, objects.count)]
@@ -656,7 +657,7 @@ struct HarvestPass: Sendable {
                 // still finds was there until the end of the first. The second
                 // can lose a part in the same way, so only its names are used,
                 // and it takes nothing from `looks`.
-                let changed = try changedObjects(in: read)
+                let changed = try changedObjects(in: read, on: engine)
                 if !changed.isEmpty {
                     let present = try await withCatalogReads(on: reader) {
                         try await reader.rulesWithoutKeys(of: Array(changed), looks: TableLooks(0))
@@ -668,7 +669,10 @@ struct HarvestPass: Sendable {
                     }
                 }
                 let history = result.checkedAt.map {
-                    BerryStore.RulesHistory(now: $0, readAt: now(), openSince: rulesOpenSince, difference: Self.difference)
+                    BerryStore.RulesHistory(
+                        now: $0, readAt: now(), openSince: rulesOpenSince,
+                        difference: { before, after in Self.difference(before, after, on: engine) }
+                    )
                 }
                 if try store.applySchemaRules(profileID: profileID, rules: read, scope: scope, history: history) { reading.isChanged = true }
             }
@@ -737,9 +741,11 @@ struct HarvestPass: Sendable {
 
     /// Rules an earlier version of the app wrote in another shape cannot be
     /// compared, so the next reading starts over.
-    @Sendable private static func difference(_ before: String, _ after: String) -> BerryStore.RulesDifference {
+    private static func difference(
+        _ before: String, _ after: String, on engine: SchemaSnapshot.Engine?
+    ) -> BerryStore.RulesDifference {
         guard let old = TableRules(json: before), let new = TableRules(json: after) else { return .none }
-        let changes = TableRuleChange.all(from: old, to: new)
+        let changes = TableRuleChange.all(from: old, to: new, on: engine)
         if changes.isEmpty { return .none }
         return changes.allSatisfy(\.isAnotherKey) ? .onlyKeys : .rules
     }
@@ -748,7 +754,7 @@ struct HarvestPass: Sendable {
 
     /// The objects whose rules would be recorded as a change of those that are
     /// stored. The first reading of an object is none.
-    private func changedObjects(in rules: [SchemaRulesRecord]) throws -> Set<TableRef> {
+    private func changedObjects(in rules: [SchemaRulesRecord], on engine: SchemaSnapshot.Engine?) throws -> Set<TableRef> {
         func key(_ record: SchemaRulesRecord) -> SchemaObjectKey {
             SchemaObjectKey(database: record.database, name: record.name, kind: record.kind)
         }
@@ -756,7 +762,7 @@ struct HarvestPass: Sendable {
         let texts = Dictionary(stored.map { (key($0), $0.rules) }, uniquingKeysWith: { first, _ in first })
         let changed = rules.filter { record in
             guard let before = texts[key(record)], before != record.rules else { return false }
-            return Self.difference(before, record.rules) != .none
+            return Self.difference(before, record.rules, on: engine) != .none
         }
         return Set(changed.map(Self.ref))
     }

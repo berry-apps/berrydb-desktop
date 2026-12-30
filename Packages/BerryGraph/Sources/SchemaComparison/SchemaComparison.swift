@@ -433,10 +433,17 @@ private struct Matching {
         // alone. In a query the word can be a table, an alias or a text, so a
         // view that names such a column counts as different.
         let ambiguous = paired.isEmpty ? [] : Self.spelledTwice(in: one).union(Self.spelledTwice(in: snapshot))
+        // A word in a query that is called like a renamed table can also be a
+        // column, and `status` would then read as `state`. Where a column of
+        // either side has one of the two names, the texts keep theirs, so a
+        // view on the table counts as different.
+        let confirmed = Set(renames.filter { $0.column == nil })
+        let columns = confirmed.isEmpty ? [] : Self.columnNames(in: one).union(Self.columnNames(in: snapshot))
         // The name of each renamed table in the target, for its columns.
         var moved: [ComparableSpelling.Table: String] = [:]
         for rename in renames + paired where rename.column == nil {
-            let isAmbiguous = ambiguous.contains(one.engine.folded(rename.target))
+            let names = [rename.table, rename.target].map(one.engine.folded)
+            let isAmbiguous = ambiguous.contains(names[1]) || (confirmed.contains(rename) && !columns.isDisjoint(with: names))
             target.rename(.init(schema: schema(rename), name: rename.target), to: rename.table, inTexts: !isAmbiguous)
             moved[.init(schema: rename.schema, name: rename.table)] = rename.target
         }
@@ -496,6 +503,11 @@ private struct Matching {
             spellings[name, default: []].insert(object.key.name)
         }
         return Set(spellings.filter { $0.value.count > 1 }.keys.map(\.folded))
+    }
+
+    /// Those of all tables and views, folded.
+    private static func columnNames(in side: SchemaSnapshot) -> Set<String> {
+        Set(side.objects.flatMap { $0.definition?.columns ?? [] }.map { side.engine.folded($0.name) })
     }
 
     /// The names without an exact partner that have one in another case. MySQL
@@ -618,9 +630,8 @@ private struct Matching {
             var nameCase = TableRuleChange.NameCase.counts
             if takesCasesForOne { nameCase = ignoresCase ? .ignored : .listed }
             let all = TableRuleChange.all(
-                from: oldRules, to: newRules, names: !settings.ignored.contains(.names), comments: !settings.ignored.contains(.comments),
-                validity: true, options: true, made: (source.serverNames(of: one), target.serverNames(of: other)),
-                readsBackslashes: source.engine.readsBackslashes,
+                from: oldRules, to: newRules, on: source.engine, names: !settings.ignored.contains(.names),
+                comments: !settings.ignored.contains(.comments), validity: true, options: true, made: (source.serverNames(of: one), target.serverNames(of: other)),
                 nameCase: nameCase, folded: source.engine.folded
             )
             let oneSided = Set((definition?.columnsAdded ?? []) + (definition?.columnsRemoved ?? []))

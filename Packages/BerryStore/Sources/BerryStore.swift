@@ -80,11 +80,6 @@ public final class BerryStore: Sendable {
         return dir.appendingPathComponent("store.sqlite")
     }
 
-    /// The default store, in `DataDirectory.current()`.
-    public static func open() throws -> BerryStore {
-        try BerryStore(path: defaultStoreURL().path)
-    }
-
     /// How long a connection waits for another connection's lock on the
     /// store file before failing with "database is locked". The app and the
     /// MCP helper open the same file from separate processes. In WAL mode a
@@ -653,6 +648,17 @@ public final class BerryStore: Sendable {
             return BerryStore(reader: try DatabasePool(path: path, configuration: configuration))
         }
         return BerryStore(reader: probe)
+    }
+
+    /// Whether `init(path:)` applies steps to what the file holds, which can
+    /// take seconds. It does not wait for a lock. False for a file that is not
+    /// there or cannot be read now, and for one of a newer version, which has
+    /// every step of this one.
+    public static func needsUpgrade(path: String) -> Bool {
+        var configuration = Configuration()
+        configuration.readonly = true
+        let isComplete = try? DatabaseQueue(path: path, configuration: configuration).read { try migrator.hasCompletedMigrations($0) }
+        return isComplete == false
     }
 
     /// Moves as many committed pages as possible from the WAL into the store

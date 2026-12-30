@@ -124,8 +124,8 @@ struct ArtifactsViewModelTests {
         #expect(vm.tabs.isEmpty)
     }
 
- /// The chat bubble chip only carries the artifact's `id` (`AIPanelController
-    /// .openArtifact: ((UUID) -> Void)?` wired to `openArtifact(id:)` in
+    /// A mention and the menu of a chip carry only the artifact's `id`
+    /// (`AIPanelController.openArtifact` wired to `openArtifact(id:)` in
     /// `WorkspaceView`) — every other test in this suite calls `openArtifact(_:)`
     /// directly with an already-resolved `Artifact`, which never exercises the
     /// `store?.artifact(id:)` lookup that the actual click path depends on.
@@ -156,7 +156,7 @@ struct ArtifactsViewModelTests {
         vm.newEditorTab() // something else becomes active in between, as if the user kept working
         #expect(vm.activeTabID != firstTabID)
 
-        vm.openArtifact(id: artifact.id)
+        #expect(vm.openArtifact(id: artifact.id) == .opened)
 
         #expect(vm.activeTabID == firstTabID)
         #expect(vm.tabs.count == 2)
@@ -176,7 +176,7 @@ struct ArtifactsViewModelTests {
         #expect(Artifact.Kind.editorTab.listLabel == "editorTab")
 
         vm.openArtifact(artifact)
-        vm.openArtifact(id: artifact.id)
+        #expect(vm.openArtifact(id: artifact.id) == .notFound)
 
         #expect(vm.tabs.isEmpty)
     }
@@ -184,7 +184,7 @@ struct ArtifactsViewModelTests {
     @Test func openingAnUnknownArtifactIDDoesNothing() throws {
         let (vm, _) = try makeViewModelAndStore("artifacts")
 
-        vm.openArtifact(id: UUID())
+        #expect(vm.openArtifact(id: UUID()) == .noLongerKept)
 
         #expect(vm.tabs.isEmpty)
     }
@@ -234,7 +234,7 @@ struct ArtifactsViewModelTests {
         )
         try store.saveArtifact(artifact)
 
-        vm.openArtifact(id: artifact.id)
+        #expect(vm.openArtifact(id: artifact.id) == .notFound)
 
         #expect(vm.tabs.isEmpty)
     }

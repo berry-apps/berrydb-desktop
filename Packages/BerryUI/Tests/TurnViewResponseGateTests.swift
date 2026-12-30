@@ -130,28 +130,56 @@ struct ResponseStreamingTests {
 /// not open a preview tab". The action badge was inert `Label` text and
 /// `AIWorkStep` carried no artifact identity, so there was nothing for a tap to
 /// open. The step now carries refs and the row renders a real button per ref —
-/// this pins that the callback reaches the workspace with the right id.
+/// this pins that the callback reaches the workspace with the right version.
 @MainActor
 @Suite("Working block artifact opening")
 struct WorkStepArtifactTests {
     private let ref = ArtifactRef(
-        artifactID: UUID(), versionNumber: 1, title: "Ad-hoc run", kind: .editorTab
+        artifactID: UUID(), versionNumber: 3, title: "Ad-hoc run", kind: .editorTab
     )
 
-    @Test func tappingAStepsArtifactForwardsItsID() throws {
-        var opened: [UUID] = []
+    private struct Opened: Equatable {
+        let id: UUID, version: Int
+    }
+
+    @Test func aStepsArtifactOpensAtItsVersion() {
+        var opened: [Opened] = []
         let row = WorkStepRow(
             step: AIWorkStep(
                 narration: "Creating a debug tab.",
                 actions: [AIToolAction(name: "create_debug_tab", status: .completed)],
                 artifactRefs: [ref]
             ),
-            onOpenArtifact: { opened.append($0) }
+            onOpenResult: { id, version in
+                opened.append(Opened(id: id, version: version))
+                return .noLongerKept
+            }
         )
 
-        row.openArtifact(ref.artifactID)
+        #expect(row.open(ref) == .noLongerKept)
 
-        #expect(opened == [ref.artifactID])
+        #expect(opened == [Opened(id: ref.artifactID, version: 3)])
+    }
+
+    /// Later answers can have added versions, and what the chip shows belongs
+    /// to this one.
+    @Test func theChipOfAnAnswerOpensTheVersionOfTheAnswer() {
+        var opened: [Opened] = [], newest: [UUID] = []
+        let view = TurnView(
+            turn: AITurn(role: .assistant, text: "Done.", artifactRefs: [ref]),
+            onOpenArtifact: { id in
+                newest.append(id)
+                return .opened
+            },
+            onOpenResult: { id, version in
+                opened.append(Opened(id: id, version: version))
+                return .opened
+            }
+        )
+
+        #expect(view.open(ref) == .opened)
+
+        #expect(opened == [Opened(id: ref.artifactID, version: 3)] && newest.isEmpty)
     }
 
     /// A round that produced nothing durable must not offer a dead affordance.

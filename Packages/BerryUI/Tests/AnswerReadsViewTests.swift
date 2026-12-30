@@ -77,6 +77,66 @@ struct AnswerReadsViewTests {
         #expect(running.settledText == nil && running.autoExpanded)
     }
 
+    @Test func anAnswerCanBeCopiedWithWhatIsKnownOfIt() throws {
+        let listed = try #require(view(twoReads).textWithStatements)
+        #expect(listed.hasPrefix("42 orders.\n\n**Read: at least 142 rows from 2 statements**\n"))
+        // Steps that are not listed, or that are listed with the question.
+        var others = AnswerReads()
+        others.hasUnlistedCalls = true
+        #expect(view(others).textWithStatements == "42 orders.\n\nOther steps ran and are not listed.\n")
+        #expect(view(Samples.afterAQuestion).textWithStatements?.contains("steps before the question") == true)
+        // There were none.
+        #expect(view(AnswerReads()).textWithStatements == nil)
+        // Nothing is known, or not all of it yet.
+        #expect(view(nil).textWithStatements == nil)
+        #expect(view(twoReads, isStreaming: true).textWithStatements == nil)
+        #expect(view(twoReads, text: "").textWithStatements == nil)
+        // A question, without steps and with some.
+        var asked = AnswerReads(isNoAnswer: true)
+        #expect(view(asked).textWithStatements == nil)
+        asked.add("run_sql", Samples.rows(1), text: "SELECT 1", began: Samples.day, driver: .postgres)
+        #expect(view(asked).textWithStatements?.contains("SELECT 1") == true)
+        // What the button is shown by, which does not make the text.
+        #expect(view(asked).hasStatementsToCopy && view(others).hasStatementsToCopy)
+        #expect(!view(AnswerReads()).hasStatementsToCopy && !view(twoReads, isStreaming: true).hasStatementsToCopy)
+    }
+
+    /// Both copies: the error is on screen only.
+    @Test func aCopyOfAnAnswerThatBrokeOffSaysSo() throws {
+        var broken = twoReads
+        broken.isUnfinished = true
+        let stopped = TurnView(turn: AITurn(role: .assistant, text: "42 or", isStopped: true, reads: twoReads))
+        for view in [view(broken, text: "42 or"), stopped] {
+            let texts = [view.copiedText, try #require(view.textWithStatements)]
+            for text in texts { #expect(text.hasPrefix("42 or\n\nThe answer was stopped before it was complete.\n")) }
+        }
+        #expect(view(twoReads).copiedText == "42 orders." && view(nil).copiedText == "42 orders.")
+    }
+
+    /// It has a button from its first words on. A request that is sent again
+    /// has the mark of the first one until it ends.
+    @Test func aCopyOfAnAnswerThatIsStillWrittenSaysSo() {
+        var again = twoReads
+        again.isUnfinished = true
+        for reads in [twoReads, again, nil] {
+            #expect(view(reads, text: "42 or", isStreaming: true).copiedText == "42 or\n\nThe assistant is still answering.\n")
+        }
+    }
+
+    /// The steps of a turn on screen hold the whole argument of the tool.
+    @Test func theStepsOnScreenAreNotCopied() throws {
+        let secret = "CREATE USER ann PASSWORD 'hunter2'"
+        var reads = AnswerReads()
+        let calls = reads.add("run_sql", .failed("role ann exists"), text: secret, began: Samples.day, driver: .postgres)
+        let action = AIToolAction(
+            name: "run_sql", status: .failed, inputs: ["tab: \(secret)"], outputs: ["error: role ann exists"], payload: secret, calls: calls
+        )
+        let turn = AITurn(role: .assistant, text: "It failed.", workSteps: [AIWorkStep(narration: "Adding.", actions: [action])], reads: reads)
+        let text = try #require(TurnView(turn: turn).textWithStatements)
+        #expect(text.contains("CREATE USER ann PASSWORD '"))
+        for part in ["hunter2", "role ann exists", "Adding."] { #expect(!text.contains(part)) }
+    }
+
     // MARK: - A row
 
     @Test func aToolThatRanSeveralStatementsHasARowForEach() {
@@ -106,6 +166,27 @@ struct AnswerReadsViewTests {
         // Of today too, below a row of the day before.
         #expect(shown(day, after: night, now: day) == ReadTime.text(day, now: night))
         #expect(shown(day, after: nil, now: day) == time)
+    }
+
+    @Test func onlyAFailureLooksLikeOne() {
+        let failed: (AnswerReads.Call.Outcome) -> Bool = { ActionRow(action: AIToolAction(Samples.call("run_sql", $0))).didFail }
+        #expect([.done, .denied, .stopped, .failed].map(failed) == [false, false, false, true])
+        // Without a record of the call, as while it runs.
+        let shown: (AIToolAction.Status) -> Bool = { ActionRow(action: AIToolAction(name: "run_sql", status: $0)).didFail }
+        #expect([.running, .completed, .denied, .stopped, .failed].map(shown) == [false, false, false, false, true])
+        // One of the statements that a tool ran.
+        let several = AIToolAction(name: "run_tab_statements", status: .completed, calls: [Samples.call("run_tab_statements", .failed)])
+        #expect(ActionRow(action: several).didFail)
+    }
+
+    @Test func theTimeSaysWhatItIs() {
+        let row = ActionRow(action: AIToolAction(Samples.call(rows: 1)))
+        #expect(row.timeHelp == "The time is when the assistant asked. A statement that needs approval runs later.")
+        // Nothing that could wait for an approval.
+        let schema = Samples.call("get_schema", tables: 2)
+        #expect(ActionRow(action: AIToolAction(schema)).timeHelp == nil)
+        // A row without a time.
+        #expect(ActionRow(action: AIToolAction(name: "run_sql", status: .running)).timeHelp == nil)
     }
 
     @Test func theResultCanBeOpenedWhereItIsKept() {
@@ -178,6 +259,24 @@ struct AnswerReadsPictures {
         var part = AnswerReads()
         part.add("run_sql", Samples.rows(100), isCut: true, text: "SELECT id FROM orders", began: Samples.day, driver: .postgres)
         try await write("part", list(part))
+        try await write("documents", list(Samples.ofDocuments([Samples.documents(10, of: 25), Samples.documents(1), .failed("no")])))
+    }
+
+    @Test func chips() async throws {
+        let refs = ["Open orders", "Ad-hoc run"].map {
+            ArtifactRef(artifactID: UUID(), versionNumber: 1, title: $0, kind: .editorTab)
+        }
+        try await write("chips", TurnView(turn: AITurn(role: .assistant, text: "Both are in tabs.", artifactRefs: refs)))
+        let problem = AnswerReadsText.problem(.noLongerKept)
+        try await write("not-opened", ResultOpener(problem: problem) { show in
+            Button("Ad-hoc run") { show(.noLongerKept) }
+        })
+        // The first has its reason, at the smallest width of the panel.
+        let chips = ArtifactChips(refs: refs, open: { _ in .opened }, openNewest: { _ in .opened }, problems: [0: problem ?? ""])
+        try await ViewSnapshot.write(
+            "answer-reads-chip-not-opened", size: CGSize(width: 300, height: 160),
+            chips.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        )
     }
 
     private func list(_ reads: AnswerReads) -> TurnWorkSummary {

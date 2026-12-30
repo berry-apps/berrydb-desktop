@@ -13,6 +13,8 @@ struct AccessReviewSource: Sendable {
     var isProduction: @MainActor @Sendable () -> Bool
     /// It reads the same in whichever database the connection is.
     var isOfWholeServer = false
+    /// Writes the statements to copy. Nil for an engine that has none.
+    var dialect: (any AccessRevoking)?
     /// Reads what is held in the given database besides what is held on the
     /// server. Nil for the database of the connection.
     var review: @Sendable (_ database: String?) async throws -> AccessReview
@@ -106,13 +108,16 @@ struct AccessReviewSummary {
         withHiddenLogin = Set(review.listing.accounts.filter(\.hasHiddenLogin).map(\.name))
         otherDatabases = canChoose ? databases.sorted { $0.localizedStandardCompare($1) == .orderedAscending } : []
 
-        let weighed = gaps.filter { Self.isWeighed($0.subject, on: product) }
+        // A right that is missing is said once, with all that it hides.
+        let lacking = gaps.filter { $0.cause.missingRight != nil }
+        let weighed = gaps.filter { $0.cause.missingRight == nil && Self.isWeighed($0.subject, on: product) }
         let limited = weighed.map { (gap: $0, kinds: review.kinds(limitedBy: $0)) }
-        var lines = Self.kinds(outcomes, apartFrom: Set(limited.flatMap(\.kinds))) + Self.weighed(limited, found: Set(risks.keys))
+        var lines = Self.rights(lacking, of: review)
+            + Self.kinds(outcomes, apartFrom: Set(limited.flatMap(\.kinds))) + Self.weighed(limited, found: Set(risks.keys))
         let hidden = gaps.first { $0.subject == .otherDatabases }?.cause
         if !databases.isEmpty {
-            lines.append((AccessReviewText.title(.otherDatabases), AccessReviewText.otherDatabases(databases, hidden: hidden, canChoose: canChoose)))
-        } else if let hidden {
+            lines.append((AccessReviewText.title(.otherDatabases), AccessReviewText.otherDatabases(databases, hidden: hidden, saysRight: false, canChoose: canChoose)))
+        } else if let hidden, hidden.missingRight == nil {
             lines.append((AccessReviewText.title(.otherDatabases), AccessReviewText.notChecked(hidden)))
         }
         if gaps.contains(where: { $0.subject == .signInRules }), let text = AccessReviewText.signInRules(product) {
@@ -144,16 +149,61 @@ struct AccessReviewSummary {
     private typealias Line = (title: String, text: String)
     private typealias Outcomes = [(kind: AccessRisk.Kind, outcome: AccessReview.Outcome)]
 
+    /// One line for each right that is missing: what the server hides without
+    /// it, and what the rules then came to.
+    private static func rights(_ gaps: [AccessGap], of review: AccessReview) -> [Line] {
+        let product = review.listing.scope.product
+        var rights: [String] = []
+        for case let right? in gaps.map(\.cause.missingRight) where !rights.contains(right) { rights.append(right) }
+        return rights.map { right in
+            let own = gaps.filter { $0.cause.missingRight == right }
+            var hidden: [String] = [], missed: Set<AccessRisk.Kind> = [], partly: Set<AccessRisk.Kind> = []
+            var among: [Int: [AccessRisk.Kind]] = [:]
+            for gap in own {
+                let title = AccessReviewText.title(gap.subject, on: product)
+                if !hidden.contains(title) { hidden.append(title) }
+                for kind in review.kinds(limitedBy: gap) {
+                    switch review.outcomes[kind] {
+                    case .found?: partly.insert(kind)
+                    // Where accounts are hidden, a rule can still have stopped
+                    // for want of something else.
+                    case .notChecked(let cause)? where cause == gap.cause || isWeighed(gap.subject, on: product): missed.insert(kind)
+                    case .nothingFoundAmong(let count, right?, _)? where among[count]?.contains(kind) != true:
+                        among[count, default: []].append(kind)
+                    // What was looked at has a line of its own.
+                    case .nothingFoundIn?, .nothingFound?, .notChecked?, .nothingFoundAmong?, .engineHasNone?, nil: break
+                    }
+                }
+            }
+            var sentences = [L("Not read because of this: \(hidden.joined(separator: ", ")).")] + followed(by: missed, partly)
+            sentences += among.sorted { $0.key < $1.key }.map { count, kinds in
+                L("Rules: \(AccessReviewText.names(kinds)).") + " " + AccessReviewText.among(count)
+            }
+            if let care = AccessReviewText.care(right, on: product) { sentences.append(care) }
+            return (L("Missing right: \(right)"), sentences.joined(separator: " "))
+        }
+    }
+
+    /// What a gap means for the rules that weigh what was not read.
+    private static func followed(by missed: Set<AccessRisk.Kind>, _ partly: Set<AccessRisk.Kind>) -> [String] {
+        var sentences: [String] = []
+        if !missed.isEmpty { sentences.append(L("Not looked for because of this: \(AccessReviewText.names(missed.sorted())).")) }
+        if !partly.isEmpty { sentences.append(L("There can be more of these: \(AccessReviewText.names(partly.sorted())).")) }
+        return sentences
+    }
+
     /// The rules that looked at a part or at nothing, one line for those that
     /// came to the same. Those with one title share a line, each with its own
     /// reason.
-    /// - Parameter limited: those said with what was not read.
+    /// - Parameter limited: those said with what was not read. Those that lack
+    ///   a right are said with the right.
     private static func kinds(_ outcomes: Outcomes, apartFrom limited: Set<AccessRisk.Kind>) -> [Line] {
         var groups: [(outcome: AccessReview.Outcome, kinds: [AccessRisk.Kind])] = []
         for (kind, outcome) in outcomes {
             switch outcome {
             case .found, .nothingFound, .nothingFoundIn, .engineHasNone: continue
-            case .notChecked where limited.contains(kind): continue
+            case .notChecked(let cause) where limited.contains(kind) || cause.missingRight != nil: continue
+            case .nothingFoundAmong(_, _?, _): continue
             case .notChecked, .nothingFoundAmong: break
             }
             if let index = groups.firstIndex(where: { $0.outcome == outcome }) {
@@ -190,10 +240,7 @@ struct AccessReviewSummary {
             groups[index].kinds.formUnion(kinds)
         }
         return groups.map { cause, titles, kinds in
-            let missed = kinds.subtracting(found).sorted(), partly = kinds.intersection(found).sorted()
-            var sentences = [AccessReviewText.notChecked(cause)]
-            if !missed.isEmpty { sentences.append(L("Not looked for because of this: \(AccessReviewText.names(missed)).")) }
-            if !partly.isEmpty { sentences.append(L("There can be more of these: \(AccessReviewText.names(partly)).")) }
+            let sentences = [AccessReviewText.notChecked(cause)] + followed(by: kinds.subtracting(found), kinds.intersection(found))
             return (titles.joined(separator: ", "), sentences.joined(separator: " "))
         }
     }
@@ -241,7 +288,15 @@ final class AccessReviewModel {
     private var changes = 0
     private var changesRead = 0
     var selection: RowID?
+    /// Part of the name of an account or a role. It narrows the findings
+    /// alone: what was not checked holds for every account.
+    var typed = "" { didSet { narrow(isFirst: Self.isBlank(oldValue)) } }
+    /// Those of the summary that match what is typed.
+    private(set) var found: [AccessReviewSummary.Found] = []
+    @ObservationIgnored private var names: [AccountName: SearchText] = [:]
     private(set) var open = AccessReviewModel.openAtFirst
+    /// What was open, and listed as a whole, before somebody typed.
+    @ObservationIgnored private var before: (open: Set<RowID>, whole: Set<AccessRisk.Kind>)?
     private var whole: Set<AccessRisk.Kind> = []
     @ObservationIgnored private var wasStopped = false
     /// What starts, stops and ends a reading.
@@ -311,6 +366,7 @@ final class AccessReviewModel {
     private func drop() {
         check.forget()
         (summary, selection, wasStopped) = (nil, nil, false)
+        (names, typed) = ([:], "")
         (open, whole) = (Self.openAtFirst, [])
     }
 
@@ -334,11 +390,60 @@ final class AccessReviewModel {
 
     private func show(_ summary: AccessReviewSummary) {
         self.summary = summary
+        names = [:]
+        found = matching()
         // The one that was read is a choice too, once another is open.
         let read = summary.review.listing.scope.database
         databases = summary.otherDatabases.isEmpty ? [] : (summary.otherDatabases + [read].compactMap(\.self))
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        dropHiddenSelection()
+    }
+
+    private func dropHiddenSelection() {
         if let selection, !rows.contains(selection) { self.selection = nil }
+    }
+
+    // MARK: The filter
+
+    var isFiltering: Bool { !Self.isBlank(typed) }
+
+    /// A short list is read faster than a name is typed.
+    var canFilter: Bool { isFiltering || (summary?.review.risks.count ?? 0) > Self.firstRows }
+
+    private static func isBlank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
+
+    /// A match in a closed group would not be seen, so all are open while
+    /// something is typed, and as they were after it.
+    private func narrow(isFirst: Bool) {
+        if isFiltering, isFirst {
+            before = (open, whole)
+            open.formUnion(Self.openAtFirst)
+        } else if !isFiltering, let before {
+            (open, whole, self.before) = (before.open, before.whole, nil)
+        }
+        found = matching()
+        dropHiddenSelection()
+    }
+
+    /// The findings about an account that matches, those that it comes to
+    /// through a role that matches, and those of a large role with such an
+    /// account in it. One about every account holds for the one that is looked
+    /// for, whatever its name, and stays. It comes first, where a long list is
+    /// not cut.
+    private func matching() -> [AccessReviewSummary.Found] {
+        guard let summary, isFiltering else { return summary?.found ?? [] }
+        if names.isEmpty {
+            let all = Set(summary.review.risks.flatMap { [$0.account] + $0.path + $0.members })
+            names = Dictionary(uniqueKeysWithValues: all.map { ($0, SearchText($0.text)) })
+        }
+        let folded = names
+        return summary.found.compactMap { found in
+            let ofEveryone = found.risks.filter { $0.holder == .everyone }
+            let risks = ofEveryone + found.risks.filter { $0.holder != .everyone }.found(by: typed) { risk in
+                ([risk.account] + risk.path + risk.members).compactMap { folded[$0] }
+            }
+            return risks.isEmpty ? nil : AccessReviewSummary.Found(kind: found.kind, risks: risks, ofProvider: risks.count(where: \.isProviders))
+        }
     }
 
     // MARK: What the list shows
@@ -355,7 +460,7 @@ final class AccessReviewModel {
     }
 
     func showAll(_ kind: AccessRisk.Kind) {
-        guard let found = summary?.found.first(where: { $0.kind == kind }) else { return }
+        guard let found = self.found.first(where: { $0.kind == kind }) else { return }
         let next = found.risks.dropFirst(Self.firstRows).first
         whole.insert(kind)
         // The row that was pressed is gone.
@@ -365,7 +470,7 @@ final class AccessReviewModel {
     /// The heading that a row is under.
     func heading(of row: RowID) -> RowID? {
         switch row {
-        case .risk(let id): summary?.found.first { $0.risks.contains { $0.id == id } }.map { .kind($0.kind) }
+        case .risk(let id): found.first { $0.risks.contains { $0.id == id } }.map { .kind($0.kind) }
         case .all(let kind): .kind(kind)
         case .kind, .unchecked, .nothingFound: nil
         }
@@ -376,14 +481,26 @@ final class AccessReviewModel {
         return summary?.review.risks.first { $0.id == id }
     }
 
+    /// How to take away what `risk` is about. Nil where there is nothing to
+    /// say of it.
+    func remedy(for risk: AccessRisk) -> AccessRemedy? {
+        guard let dialect = source?.dialect, let remedy = summary?.review.remedy(for: risk, dialect: dialect) else { return nil }
+        return isOutdated ? .refused(.outdated) : remedy
+    }
+
     /// Those that can be selected, from top to bottom.
     var rows: [RowID] {
         guard let summary else { return [] }
-        let found = summary.found.flatMap { found -> [RowID] in
+        let found = self.found.flatMap { found -> [RowID] in
             guard isOpen(.kind(found.kind)) else { return [.kind(found.kind)] }
             let shown = self.shown(found)
             return [.kind(found.kind)] + shown.map { .risk($0.id) } + (shown.count < found.risks.count ? [.all(found.kind)] : [])
         }
         return found + summary.unchecked.map { .unchecked($0.id) } + (summary.nothingFound.isEmpty ? [] : [.nothingFound])
     }
+}
+
+extension AccessGap.Cause {
+    /// The right that an administrator can grant to end the gap.
+    var missingRight: String? { if case .reason(.missingRight(let right)) = self { right } else { nil } }
 }

@@ -18,7 +18,7 @@ extension WorkspaceViewModel {
         guard let assistant else { return nil }
         showAssistant?()
         // The tab can be in a window of its own.
-        window?.makeKeyAndOrderFront(nil)
+        bringWindowToFront()
         return assistant.destination()
     }
 

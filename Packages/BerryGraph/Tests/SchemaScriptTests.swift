@@ -123,6 +123,19 @@ struct SchemaScriptTests {
         #expect(builder.watched(by: builder.usual).map(\.name).sorted() == ["big", "bigger", "orders"])
     }
 
+    /// By name `all_big` would be the first.
+    @Test("Case 2: a view that another one names only inside an array is made first") func aViewNamedInsideAnArray() throws {
+        let views = [
+            Compared.view("all_big", "SELECT ARRAY[( SELECT max(big.total) AS max FROM public.big)] AS most;"),
+            Compared.view("big", "SELECT orders.total FROM public.orders;"),
+        ]
+        let target = [Compared.table("orders", [Compared.column("total")])]
+        let builder = try compare(target + views, target)
+        let script = try #require(builder.script(for: builder.usual, read: read(target)))
+        let starts = script.statements.map { String($0.sql.prefix(28)) }
+        #expect(starts == [#"CREATE VIEW "public"."big" A"#, #"CREATE VIEW "public"."all_bi"#], "\(sqls(script))")
+    }
+
     @Test("Case 2: a materialized view in the way keeps the change out") func aMaterializedViewInTheWay() throws {
         func objects(_ type: String) -> [SchemaSnapshot.Object] {
             var rules = Rules(viewText: "SELECT orders.total FROM public.orders;")
@@ -299,6 +312,7 @@ struct SchemaScriptTests {
         ("new_id()", ["new_id"]), ("app.new_id()", []), ("now()", []), ("'a'::character varying(20)", []), ("(1.5)::numeric(10,2)", []),
         (#"("NewId"())::text"#, ["NewId"]), ("'new_id()'::text", []),
         ("COALESCE(new_id(), 'a'::text)", ["new_id"]), ("(CURRENT_TIMESTAMP(3))::text", []),
+        ("(ARRAY[new_id(), 'other_id()'::text])[1]", ["new_id"]),
     ]
 
     @Test("Case 4: a function of a recorded default is named when its schema is not recorded", arguments: defaultsOfPostgres)
@@ -874,6 +888,16 @@ struct SchemaScriptTests {
         #expect(script.wayBack.isEmpty && script.isWayBackPartial)
     }
 
+    /// Two closing brackets end two arrays on PostgreSQL. The text of a value
+    /// is no mark, whatever it says.
+    @Test("Case 5: a mark behind an array or a backslash is found") func aMarkBehindAnArray() {
+        let mark = TableRules.keptBack
+        #expect(TableRules.hasKeptBack(in: "CREATE TABLE t (a int[] DEFAULT ARRAY[ARRAY[1, 2], ARRAY[3, 4]], b int DEFAULT \(mark))", on: .postgres))
+        #expect(!TableRules.hasKeptBack(in: "CREATE TABLE t (a text[] DEFAULT ARRAY['a]'::text, '\(mark)'::text])", on: .postgres))
+        #expect(TableRules.hasKeptBack(in: #"CREATE TABLE t (a text DEFAULT 'it\'s', b int DEFAULT "# + mark + ")", on: .mysql))
+        #expect(TableRules.hasKeptBack(in: "CREATE TABLE t ([it's] int, b int DEFAULT \(mark))", on: .sqlserver))
+    }
+
     /// The check of the finished statements also catches a mark in a text
     /// without a check of its own.
     @Test("Case 5: a mark in any other text is stopped at the statement", arguments: [TableRules.keptBack, SQLSecretRedactor.mask])
@@ -1192,6 +1216,23 @@ struct SchemaScriptTests {
     }
 
     // MARK: - Names and files
+
+    @Test("Case 13: a check of PostgreSQL on an array is written as the server gave it", arguments: [
+        "CHECK ((mood = ANY (ARRAY[':]'::text, ':)))'::text])))", "CHECK ((mood <> ALL (ARRAY['a]'::text, 'b'::text])))",
+        "CHECK ((ARRAY[mood] <> ARRAY[ARRAY['a'::text], ARRAY['b'::text]]))", "CHECK ((mood <> ALL (ARRAY['a]'::text, ')'::text]))) NOT VALID",
+    ])
+    func aCheckOnAnArray(definition: String) throws {
+        let known = Rules(constraints: [.init(name: "known", kind: .check, definition: definition)])
+        let one = [Compared.table("feelings", [Compared.column("mood", "text")], rules: known)]
+        let without = [Compared.table("feelings", [Compared.column("mood", "text")], rules: Rules())]
+        for (other, isNew) in [([], true), (without, false)] as [([SchemaSnapshot.Object], Bool)] {
+            let builder = try compare(one, other)
+            let script = try #require(builder.script(for: builder.usual, read: read(other)))
+            #expect(script.left.isEmpty && script.statements.count == 1, "\(script.left)")
+            let sql = try #require(script.statements.first?.sql)
+            #expect(sql.hasPrefix(isNew ? "CREATE TABLE" : "ALTER TABLE") && sql.contains("CONSTRAINT \"known\" \(definition)"), "\(sql)")
+        }
+    }
 
     @Test("Case 14: the script names the schema of the target") func schemasOfDifferentNames() throws {
         var rules = Rules()

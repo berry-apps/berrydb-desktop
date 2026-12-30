@@ -21,7 +21,8 @@ public struct SettingsWindowView: View {
                 .tabItem { Label(L("Shortcuts"), systemImage: "keyboard") }
             SSHServersSettingsView()
                 .tabItem { Label(L("SSH"), systemImage: "lock.shield") }
-            MCPProjectsSettingsView()
+            StoreGate { MCPProjectsSettingsView() }
+                .frame(width: SettingsPaneLayout.width, height: SettingsPaneLayout.height)
                 .tabItem { Label(L("AI Agents"), systemImage: "terminal") }
         }
     }
@@ -115,6 +116,7 @@ struct LocalDataSection: View {
             }
             LabeledContent {
                 Button(L("Reset Local Data…"), role: .destructive) { asksForReset = true }
+                    .disabled(StoreUpgrade.shared.isRunning)
             } label: {
                 SettingsNote(L("Deletes what BerryDB saved on this Mac, such as connections, saved queries and history. BerryDB then quits."))
             }
@@ -122,7 +124,11 @@ struct LocalDataSection: View {
                 Text(failure).font(.caption).foregroundStyle(.red)
             }
         }
-        .task { await leftover.find(in: storeURL) }
+        .task {
+            // Counting opens the store on a connection of its own.
+            guard (try? await StoreUpgrade.shared.finish()) != nil else { return }
+            await leftover.find(in: storeURL)
+        }
         .confirmationDialog(L("Reset local data?"), isPresented: $asksForReset, titleVisibility: .visible) {
             Button(L("Reset & Quit"), role: .destructive) { reset() }
             Button(L("Cancel"), role: .cancel) {}
@@ -152,7 +158,7 @@ struct LocalDataSection: View {
     /// process's already-open connections keep working against the now-
     /// unlinked file until they close as part of quitting; a fresh
     /// `store.sqlite` is created the next time the app launches
-    /// (`BerryStore.open()`). Does not touch `known_hosts`, `license.blob`,
+    /// (`StoreUpgrade.open()`). Does not touch `known_hosts`, `license.blob`,
     /// `backups/`, or Keychain secrets — those are separate concerns.
     ///
     /// Asked about unsaved work first: after a Cancel the app would go on

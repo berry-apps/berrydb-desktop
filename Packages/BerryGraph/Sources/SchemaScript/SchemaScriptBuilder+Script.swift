@@ -101,7 +101,7 @@ extension SchemaScriptBuilder {
         let covered = steps.reduce(into: Set<Item.ID>()) { $0.formUnion($1.items) }
         for item in wanted.subtracting(covered) { refused[item] = .noStatement }
         // Whatever text it came from, no mark gets into a script.
-        for step in steps where step.hasKeptBack {
+        for step in steps where step.hasKeptBack(on: engine) {
             let own = step.items.intersection(wanted)
             for item in own.isEmpty ? wanted : own { refused[item] = .markInStatement }
         }
@@ -245,7 +245,7 @@ extension SchemaScriptBuilder {
         }
         steps += designs.adjustments.compactMap(\.restoring)
         steps += views.back().last
-        let whole = steps.filter { !$0.hasKeptBack }
+        let whole = steps.filter { !$0.hasKeptBack(on: engine) }
         return (whole, isPartial || whole.count < steps.count)
     }
 
@@ -272,22 +272,22 @@ extension SchemaScriptBuilder {
     /// Columns and whole tables have none that is kept back, as
     /// `SchemaScriptSpelling` leaves it out, and SQLite copies a table by its
     /// own text.
-    private static func writesKeptBack(_ change: SchemaChange) -> Bool {
+    private func writesKeptBack(_ change: SchemaChange) -> Bool {
         let text: String? = switch change {
         case .createIndex(_, let index): index.wording?.definition
         case .addKey(_, let key): key.wording
         case .addCheck(_, let check): "(\(check.condition))"
         default: nil
         }
-        return text.map(TableRules.hasKeptBack) ?? false
+        return text.map { TableRules.hasKeptBack(in: $0, on: engine) } ?? false
     }
 
     /// Why `change` cannot be written. It is looked at alone, so that the other
     /// changes of its table stay where one statement has them all.
     private func keptBack(in change: SchemaChange) -> SchemaScriptObstacle? {
-        if Self.writesKeptBack(change) { return .password }
+        if writesKeptBack(change) { return .password }
         let alone = try? driver.schemaChangeEmitter?.statements(for: SchemaChangePlan(changes: [change]), dialect: dialect)
-        return alone?.contains { TableRules.hasKeptBack(in: $0.sql) } == true ? .markInStatement : nil
+        return alone?.contains { TableRules.hasKeptBack(in: $0.sql, on: engine) } == true ? .markInStatement : nil
     }
 
     private static func retyped(_ changes: [SchemaChange]) -> Set<String> {
@@ -362,18 +362,18 @@ extension SchemaScriptBuilder {
                 let part = Item.Part.column(column.name)
                 let isAdded = written.contains(Item.ID(object: entry.id, part: part, action: .create))
                 let isChanged = changed.contains(column.name) && written.contains(Item.ID(object: entry.id, part: part, action: .change))
-                if isNew || isAdded || isChanged { names.formUnion(Self.unqualifiedCalls(in: column.givenDefault ?? "")) }
+                if isNew || isAdded || isChanged { names.formUnion(unqualifiedCalls(in: column.givenDefault ?? "")) }
             }
         }
         return names.sorted()
     }
 
-    private static func unqualifiedCalls(in expression: String) -> [String] {
+    private func unqualifiedCalls(in expression: String) -> [String] {
         let known: Set<String> = [
             "now", "nextval", "gen_random_uuid", "uuidv4", "uuidv7", "random", "md5", "timezone", "date_trunc", "to_char", "lower", "upper",
             "clock_timestamp", "statement_timestamp", "transaction_timestamp", "jsonb_build_object", "json_build_object",
         ]
-        let tokens = CatalogToken.all(in: expression)
+        let tokens = engine.tokens(in: expression)
         return tokens.indices.dropLast().compactMap { place -> String? in
             let token = tokens[place]
             // The server puts a name with capitals in quotes and writes its own

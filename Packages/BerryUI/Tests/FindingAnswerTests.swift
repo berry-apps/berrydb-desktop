@@ -280,6 +280,12 @@ struct FindingAnswerTests {
             list.scrollRowToVisible(item.id == items[0].id ? list.numberOfRows - 1 : 0)
             try await screen.pressReturnInTheList()
             try await screen.waitForTheKeyboard()
+            // A window that another test opens meanwhile can take the keyboard.
+            for _ in 0..<5 where !screen.fieldHasKeyboard {
+                model.answers.drop()
+                try await screen.pressReturnInTheList()
+                try await screen.waitForTheKeyboard()
+            }
             #expect(model.answers.draft?.row == row && screen.fieldHasKeyboard, "\(name), \(screen.keyboard)")
             // With what is below the field, "Save" too.
             let line = list.row(for: try #require(screen.window.firstResponder as? NSView))

@@ -110,16 +110,19 @@ final class PageScroller {
     /// Waits until the page is laid out after a step and has come to rest.
     /// The looks are counted and not the time, since a busy machine comes to a
     /// layout later. They also end where none comes: a scroll to where the
-    /// page stands already moves nothing.
+    /// page stands already moves nothing. The view has to be in sight in two
+    /// looks in a row, since rows above it that become higher can still push
+    /// it away after the first.
     private func isInSight(after step: Int, from start: Extent) async -> Bool {
-        var last = start, isLaidOut = false
+        var last = start, isLaidOut = false, wasInSight = false
         for _ in 0..<30 {
             try? await Task.sleep(for: .milliseconds(16))
             guard !Task.isCancelled, goal != nil, steps == step else { return false }
             if extent != last {
-                (last, isLaidOut) = (extent, true)
+                (last, isLaidOut, wasInSight) = (extent, true, false)
             } else if isWholeInSight(after: step) {
-                return true
+                if wasInSight { return true }
+                wasInSight = true
             } else if isLaidOut {
                 return false
             }

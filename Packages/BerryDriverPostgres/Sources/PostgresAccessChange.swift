@@ -123,7 +123,7 @@ extension PostgresDialect: AccessChanging {
     /// What the account has already is looked up in `basis`, the state before
     /// the REVOKE. That holds because no REVOKE names a word the preset wants.
     public func proposal(for request: AccessRequest, basis: AccessChangeBasis, scope: AccessScope) -> AccessProposal {
-        var plan = PostgresAccessPlan(request: request, basis: basis, quote: quoteIdentifier)
+        var plan = PostgresAccessPlan(request: request, basis: basis, dialect: self)
         plan.takeBack()
         if request.preset != .noAccess {
             plan.openTheWay()
@@ -145,15 +145,17 @@ private struct PostgresAccessPlan {
 
     let request: AccessRequest
     let basis: AccessChangeBasis
-    let quote: (String) -> String
+    let dialect: PostgresDialect
     private var proposal = AccessProposal()
     private var skipped: Set<AccessChangeFacts.Relation> = []
 
-    init(request: AccessRequest, basis: AccessChangeBasis, quote: @escaping (String) -> String) {
+    init(request: AccessRequest, basis: AccessChangeBasis, dialect: PostgresDialect) {
         self.request = request
         self.basis = basis
-        self.quote = quote
+        self.dialect = dialect
     }
+
+    private func quote(_ name: String) -> String { dialect.quoteIdentifier(name) }
 
     var finished: AccessProposal {
         var proposal = self.proposal
@@ -369,10 +371,9 @@ private struct PostgresAccessPlan {
                 kept.append(grant)
                 continue
             }
-            let words = taken.joined(separator: ", "), kind = grant.isForSequences ? "SEQUENCES" : "TABLES"
-            proposal.edits.append(AccessEdit("\(defaults(of: grant.maker, in: grant.schema.map { [$0] })) REVOKE \(words) ON \(kind) FROM \(holder)"))
             var rest = grant
             rest.privileges = taken
+            if let sql = dialect.revokeStatement(for: rest) { proposal.edits.append(AccessEdit(sql)) }
             proposal.takenLater.append(rest)
             rest.privileges = grant.privileges.filter { !taken.contains($0) }
             if !rest.privileges.isEmpty { kept.append(rest) }
@@ -388,17 +389,12 @@ private struct PostgresAccessPlan {
         // Default privileges name schemas that exist, so one made later is
         // not covered: the statement without a schema would hold for all.
         for maker in makers where !schemas.isEmpty {
-            let start = defaults(of: maker, in: schemas)
+            let start = dialect.defaults(of: maker, in: schemas)
             proposal.edits.append(AccessEdit("\(start) GRANT \(tables.joined(separator: ", ")) ON TABLES TO \(holder)"))
             if !sequences.isEmpty {
                 proposal.edits.append(AccessEdit("\(start) GRANT \(sequences.joined(separator: ", ")) ON SEQUENCES TO \(holder)"))
             }
         }
         proposal.coveredMakers = makers
-    }
-
-    private func defaults(of maker: AccountName, in schemas: [String]?) -> String {
-        let place = schemas.map { " IN SCHEMA " + $0.map(quote).joined(separator: ", ") } ?? ""
-        return "ALTER DEFAULT PRIVILEGES FOR ROLE \(quote(maker.name))\(place)"
     }
 }

@@ -66,6 +66,44 @@ struct TableRuleChangeTests {
         #expect(changes(old, view(nil)).isEmpty && changes(view(nil), old).isEmpty)
     }
 
+    /// The spaces in a string count, and those between two words do not. The
+    /// engine decides where a string ends. On SQL Server brackets hold a name,
+    /// whose spaces count as well.
+    @Test func theQueryOfAViewIsReadAsItsEngineWritesIt() {
+        func isSame(_ one: String, _ other: String, _ engine: SchemaSnapshot.Engine) -> Bool {
+            TableRuleChange.all(from: TableRules(viewText: one), to: TableRules(viewText: other), on: engine).isEmpty
+        }
+        #expect(!isSame("SELECT ARRAY['a]', 'b  c'] AS x", "SELECT ARRAY['a]', 'b c'] AS x", .postgres))
+        #expect(isSame("SELECT ARRAY['a]', 'b  c'] AS x", "SELECT ARRAY['a]',\n  'b  c'] AS x", .postgres))
+        #expect(!isSame(#"select 'it\'s' AS `a`,'b  c' AS `b`"#, #"select 'it\'s' AS `a`,'b c' AS `b`"#, .mysql))
+        #expect(!isSame("CREATE VIEW v AS SELECT [a  b] FROM t", "CREATE VIEW v AS SELECT [a b] FROM t", .sqlserver))
+    }
+
+    /// Only between a release that writes the relation in front of a column
+    /// and one that does not, and only on PostgreSQL.
+    @Test func theQueryThatAnUpgradedServerWritesIsNoChange() {
+        func view(_ query: String, _ release: String?) -> TableRules {
+            var rules = TableRules(viewText: query)
+            rules.viewRelease = release
+            return rules
+        }
+        func isSame(_ one: TableRules, _ other: TableRules, _ engine: SchemaSnapshot.Engine? = .postgres) -> Bool {
+            TableRuleChange.all(from: one, to: other, on: engine).isEmpty
+        }
+        let (long, short) = (" SELECT t.id\n   FROM public.t;", " SELECT id\n   FROM public.t;")
+        #expect(isSame(view(long, "14"), view(short, "16")) && isSame(view(short, "17"), view(long, "15")))
+        #expect(!isSame(view(long, "14"), view(" SELECT code\n   FROM public.t;", "16")))
+        #expect(!isSame(view(long, "14"), view(" SELECT id\n   FROM public.u;", "16")))
+        for (before, after) in [("16", "17"), ("14", "15"), (nil, "16"), ("14", nil)] as [(String?, String?)] {
+            #expect(!isSame(view(long, before), view(short, after)), "\(before ?? "-") \(after ?? "-")")
+        }
+        #expect(!isSame(view(long, "14"), view(short, "16"), .mysql) && !isSame(view(long, "14"), view(short, "16"), nil))
+        // What else changed is listed alone.
+        var secured = view(short, "16")
+        secured.constraints = [.init(name: "positive", kind: .check, definition: "total > 0")]
+        #expect(TableRuleChange.all(from: view(long, "14"), to: secured, on: .postgres).map(\.part) == [.check])
+    }
+
     /// SQL Server keeps the statement that made a view, and
     /// `CREATE OR ALTER VIEW` leaves another head than `CREATE VIEW`.
     @Test func howAViewWasMadeIsNoChangeOfIt() {

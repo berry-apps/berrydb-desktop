@@ -11,11 +11,12 @@ enum AnswerReadsSamples {
 
     static func call(
         _ tool: String = "run_sql", _ outcome: AnswerReads.Call.Outcome = .done, at time: Date = day,
-        rows: Int? = nil, hasMore: Bool = false, isPart: Bool = false, rowsAffected: Int64? = nil, changedData: Bool? = nil,
+        rows: Int? = nil, hasMore: Bool = false, areDocuments: Bool? = nil, isPart: Bool = false, rowsAffected: Int64? = nil, changedData: Bool? = nil,
         planRan: Bool? = nil, tables: Int? = nil, text: String? = "SELECT id FROM orders", isTextCut: Bool = false, artifact: UUID? = nil
     ) -> AnswerReads.Call {
         AnswerReads.Call(
-            tool: tool, startedAt: time, outcome: outcome, rows: rows, hasMore: hasMore, isPart: isPart,
+            tool: tool, startedAt: time, outcome: outcome, rows: rows, hasMore: hasMore,
+            areDocuments: areDocuments, isPart: isPart,
             rowsAffected: rowsAffected, changedData: changedData, planRanStatement: planRan,
             tables: tables, text: text, isTextCut: isTextCut, artifactID: artifact, artifactVersion: artifact == nil ? nil : 2
         )
@@ -28,6 +29,18 @@ enum AnswerReadsSamples {
             reads.add(tool, outcome, text: tool == "get_schema" ? nil : "SELECT id FROM orders", began: day, driver: .postgres)
         }
         return reads
+    }
+
+    /// Of a store without SQL.
+    static func ofDocuments(_ outcomes: [ToolOutcome?]) -> AnswerReads {
+        var reads = AnswerReads()
+        for outcome in outcomes { reads.add("run_sql", outcome, text: "db.orders.find()", began: day, driver: nil) }
+        return reads
+    }
+
+    static func documents(_ count: Int, of found: Int? = nil) -> ToolOutcome {
+        let sample = Array(repeating: #"{"document":"x"}"#, count: count).joined(separator: ",")
+        return .ok(#"{"executed":true,"result_count":\#(found ?? count),"sample":[\#(sample)]}"#)
     }
 
     static func rows(_ count: Int, hasMore: Bool = false, artifact: UUID? = nil) -> ToolOutcome {
@@ -71,6 +84,19 @@ struct AnswerReadsTextTests {
             summary([("run_sql", Samples.rows(100, hasMore: true)), ("run_sql", Samples.rows(42))])
                 == "Read: at least 142 rows from 2 statements"
         )
+    }
+
+    @Test func aStoreWithoutSQLGivesDocuments() {
+        func summary(_ outcomes: ToolOutcome?...) -> String? { AnswerReadsText.summary(Samples.ofDocuments(outcomes)) }
+        #expect(summary(Samples.documents(0)) == "Read: 0 documents from 1 statement")
+        #expect(summary(Samples.documents(1)) == "Read: 1 document from 1 statement")
+        #expect(summary(Samples.documents(2), Samples.documents(3)) == "Read: 5 documents from 2 statements")
+        #expect(summary(Samples.documents(1, of: 2)) == "Read: at least 1 document from 1 statement")
+        #expect(
+            summary(Samples.documents(10, of: 25), Samples.documents(2), nil)
+                == "Read: at least 12 documents from 2 statements · 1 statement did not complete"
+        )
+        #expect(summary(.failed("no")) == "No statement gave a result.")
     }
 
     /// The answer can rest on what is missing.
@@ -246,6 +272,15 @@ struct AnswerReadsTextTests {
         #expect(AnswerReadsText.result(Samples.call("explain_query")) == "Completed")
     }
 
+    @Test func aCallOfAStoreWithoutSQLSaysDocuments() {
+        let words = [0, 1, 7].map { AnswerReadsText.result(Samples.call(rows: $0, areDocuments: true)) }
+        #expect(words == ["0 documents", "1 document", "7 documents"])
+        let more = [1, 10].map { AnswerReadsText.result(Samples.call(rows: $0, hasMore: true, areDocuments: true)) }
+        #expect(more == ["first document, there are more", "first 10 documents, there are more"])
+        #expect(AnswerReadsText.result(Samples.call(areDocuments: true, isPart: true)) == "only a part was read")
+        #expect(AnswerReadsText.spoken(Samples.call(rows: 7, areDocuments: true), time: "14:32") == "Running SQL, 14:32, 7 documents")
+    }
+
     /// Otherwise the rows of an UPDATE with RETURNING look like those of a
     /// query. The count of an UPDATE says it already.
     @Test func aCallThatChangedDataSaysSo() {
@@ -276,7 +311,7 @@ struct AnswerReadsTextTests {
 
     @Test func aResultThatDoesNotOpenSaysWhy() {
         #expect(AnswerReadsText.problem(.opened) == nil)
-        #expect(AnswerReadsText.problem(.noLongerKept) == "This result is no longer kept on this Mac.")
+        #expect(AnswerReadsText.problem(.noLongerKept) == "This version is no longer kept on this Mac.")
         #expect(AnswerReadsText.problem(.notFound) == "This result could not be opened.")
     }
 
@@ -296,7 +331,7 @@ struct AnswerReadsTextTests {
             Samples.call("run_sql", .failed), Samples.call("run_sql", .denied),
             Samples.call("run_sql", .stopped), Samples.call("explain_query"), Samples.call("get_schema", tables: 2),
             Samples.call("get_sample_rows", rows: 2, text: "orders"),
-        ].map(AnswerReadsText.result)
+        ].map { AnswerReadsText.result($0) }
         let notes = AnswerReadsText.notes(AnswerReads(), hasList: false) + AnswerReadsText.notes(others, hasList: false)
         let problems = [OpenedResult.noLongerKept, .notFound].compactMap(AnswerReadsText.problem)
         for text in summaries + calls + notes + problems {

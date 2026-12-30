@@ -9,7 +9,8 @@ struct ProblemLabel: View {
     var body: some View {
         Label { Text(databaseText: text) } icon: { Image(systemName: "exclamationmark.triangle") }
             .font(.caption)
-            .foregroundStyle(.orange)
+            // The system's orange is too light for text on white.
+            .foregroundStyle(StatusMark.uncertain.color)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
     }

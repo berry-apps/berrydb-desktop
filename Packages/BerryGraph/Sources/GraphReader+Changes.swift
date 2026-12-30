@@ -110,13 +110,13 @@ extension GraphReader {
             }
             if batch.count < Self.maximumPageSize { break }
         }
-        return try page(of: slots, pageSize: pageSize, checkedAt: checkedAt)
+        return try page(of: slots, profileID: profileID, pageSize: pageSize, checkedAt: checkedAt)
     }
 
     /// The first `pageSize` of `slots`, or fewer that hold no more than
     /// `maximumRulesBytes` of rules, but at least one.
-    private func page(of slots: [Slot], pageSize: Int, checkedAt: Date) throws -> ChangePage {
-        var entries = try entries(for: slots.prefix(pageSize))
+    private func page(of slots: [Slot], profileID: UUID, pageSize: Int, checkedAt: Date) throws -> ChangePage {
+        var entries = try entries(for: slots.prefix(pageSize), profileID: profileID)
         var bytes = 0
         let end = entries.firstIndex { entry in
             for fact in (entry.rules ?? []).flatMap(\.facts) {
@@ -160,7 +160,7 @@ extension GraphReader {
         ).first
         guard let change, change.id == changeID else { return ChangePage(entries: [], nextSince: nil, checkedAt: checkedAt) }
         let found = try slots(of: change, id: changeID, profileID: profileID, only: object, from: place, limit: pageSize + 1)
-        return try page(of: found, pageSize: pageSize, checkedAt: checkedAt)
+        return try page(of: found, profileID: profileID, pageSize: pageSize, checkedAt: checkedAt)
     }
 
     /// The change rows of the profile, newest first, under the same gate as
@@ -322,18 +322,22 @@ extension GraphReader {
     /// slots' versions are read with their definitions, in one statement.
     /// Retention can delete the earlier version; the change is then reported
     /// without a diff.
-    private func entries(for slots: ArraySlice<Slot>) throws -> [ChangeEntry] {
+    private func entries(for slots: ArraySlice<Slot>, profileID: UUID) throws -> [ChangeEntry] {
         let ids = slots.flatMap { slot in slot.versions.map { [$0.current, $0.previous] } ?? [] }
         var definitions: [Int64: SchemaDefinition] = [:]
         for (id, json) in try store.schemaObjectDefinitions(ids: ids) {
             if let definition = try? SchemaDefinition.decode(json) { definitions[id] = definition }
         }
         let rules = try store.schemaRulesTexts(ids: slots.compactMap(\.rulesID))
+        let engine = rules.isEmpty ? nil : try store.engine(ofProfile: profileID)
         return slots.map { slot in
             if let texts = slot.rulesID.flatMap({ rules[$0] }) {
                 var entry = slot.entry
                 if let before = TableRules(json: texts.before), let after = TableRules(json: texts.after) {
-                    entry.rules = TableRuleChange.all(from: before, to: after)
+                    let changes = TableRuleChange.all(from: before, to: after, on: engine)
+                    // The change counts this entry, so it has a line also
+                    // where the engine reads both texts alike.
+                    entry.rules = changes.isEmpty ? TableRuleChange.all(from: before, to: after) : changes
                 }
                 return entry
             }

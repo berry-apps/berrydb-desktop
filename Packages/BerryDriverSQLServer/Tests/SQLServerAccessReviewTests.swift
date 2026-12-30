@@ -178,7 +178,7 @@ struct SQLServerAccessReviewTests {
             ORDER BY r.name
             """)
         #expect(SQLServerDialect().roleOwners(Self.scope()) == """
-            SELECT g.name AS holder, NULL AS privilege, 'O' AS state, t.name AS target, 'ROLE' AS word
+            SELECT g.name AS holder, NULL AS privilege, 'O' AS state, t.name AS target, 'ROLE' AS word, NULL AS grantor
             FROM [shop].sys.database_principals t JOIN [shop].sys.database_principals g ON g.principal_id = t.owning_principal_id
             WHERE t.type = 'R' AND g.principal_id <> 1 AND g.type NOT IN ('C', 'K')
             """)
@@ -281,6 +281,9 @@ struct SQLServerAccessReviewTests {
         ]))
         let staff = AccountName("staff", database: "shop")
         #expect(held.gaps == Self.never)
+        // What `boss` gave stays when `dbo` takes its own back.
+        let place = AccessObject(.schema, database: "shop", schema: "sales")
+        #expect(held.givenByOthers == [AccessGrant(staff, ["SELECT"], on: place, grantor: AccountName("boss", database: "shop"))])
         #expect(Self.given(held) == [
             HeldGrant(AccessGrant(Self.ann, ["ALTER ANY LOGIN"], on: .server, isGrantable: true)),
             HeldGrant(AccessGrant(Self.ann, ["IMPERSONATE"], on: AccessObject(.principal, name: "sa", classWord: "LOGIN"))),
@@ -291,6 +294,34 @@ struct SQLServerAccessReviewTests {
             HeldGrant(AccessGrant(staff, [], on: AccessObject(.schema, database: "shop", schema: "bills"), kind: .owned)),
             HeldGrant(AccessGrant(staff, ["ALTER"], on: AccessObject(.principal, database: "shop", name: "writers", classWord: "ROLE"))),
         ])
+    }
+
+    /// On the server and on users as well as in a database.
+    @Test func whoGaveAPermissionIsRead() async throws {
+        let columns = ["holder", "privilege", "state", "target", "word", "grantor"]
+        let onServer = Self.table(columns, [.text("ann"), .text("ALTER ANY LOGIN"), .text("G"), .null, .text("LOGIN"), .text("boss")])
+        let onUsers = Self.table(columns, [.text("staff"), .text("ALTER"), .text("G"), .text("writers"), .text("ROLE"), .text("boss")])
+        let held = try await Self.read(Self.open([(Self.onServer, onServer), (Self.principals, onUsers)]))
+        #expect(held.givenByOthers.map(\.grantor) == [AccountName("boss"), AccountName("boss", database: "shop")])
+        #expect(Self.given(held).allSatisfy { $0.grant.grantor == nil } && Self.given(held).count == 2)
+    }
+
+    /// The server records what an administrator grants under the owner of the
+    /// object. An owner that is not known, and a grantor that the reader is not
+    /// shown, are somebody else.
+    @Test func onlyAnotherThanTheOwnerIsAGrantor() {
+        let dialect = SQLServerDialect(), all = "1 = 1"
+        let ofPrincipal = "CASE WHEN t.type IN ('R', 'A') THEN t.owning_principal_id ELSE t.principal_id END"
+        let statements = [
+            (SQLServerDialect.serverPermissions(where: all), "CASE WHEN p.class = 100 THEN 1 ELSE \(ofPrincipal) END"),
+            (dialect.principalPermissions(Self.scope(), where: all), ofPrincipal),
+            (dialect.databasePermissions(Self.scope(), where: all), "CASE WHEN p.class = 0 THEN 1 ELSE COALESCE(o.principal_id, s.principal_id) END"),
+        ]
+        for (sql, owner) in statements {
+            #expect(sql.contains("""
+                CASE WHEN p.grantor_principal_id = \(owner) THEN NULL ELSE COALESCE(r.name, CONCAT('#', p.grantor_principal_id)) END AS grantor
+                """), "\(sql)")
+        }
     }
 
     /// The name of the object is missing where it was counted, so that it

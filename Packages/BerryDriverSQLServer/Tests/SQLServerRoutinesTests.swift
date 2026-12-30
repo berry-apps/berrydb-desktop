@@ -21,11 +21,8 @@ func withStubIntrospector(
 ) async throws {
     let stub = try TDSStubServer(script: script)
     defer { stub.stop() }
-    let port = stub.port
     try await within {
-        let connection = try await SQLServerConnection(config: ConnectionConfig(
-            driver: .sqlserver, name: "stub", host: "127.0.0.1", port: port, username: "sa", password: "not-a-password", tlsMode: .disable
-        ))
+        let connection = try await stub.connect()
         try await body(SQLServerIntrospector(connection: connection))
         await connection.close()
     }

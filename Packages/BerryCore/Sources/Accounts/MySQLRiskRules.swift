@@ -20,6 +20,18 @@ struct MySQLRiskRules: RiskRules {
         return (object.level == .server || isOnMySQL) && !ofAdministrator.isDisjoint(with: denial.privileges)
     }
 
+    /// Whether a grant on `object` also reaches other accounts than its
+    /// holder: one to an empty name every account, and one to a name at `%`
+    /// the same name at another host. The server looks up what is granted
+    /// below the whole server by name and host
+    /// (https://dev.mysql.com/doc/refman/8.4/en/request-access.html).
+    static func isSharedByName(_ object: AccessObject, on product: AccessScope.Product) -> Bool {
+        switch product {
+        case .mysql, .mariadb: object.level != .server
+        case .postgres, .sqlServer, .azureSQLDatabase: false
+        }
+    }
+
     func findings(_ facts: RiskFacts) -> [RiskFinding] {
         let weighing = MySQLWeighing(facts)
         let granted = facts.held.grants.filter { $0.grant.kind == .granted }
@@ -165,13 +177,12 @@ private struct MySQLWeighing {
     /// Without what is denied to everybody, and of a grant on the server what
     /// is denied to its holder. Nil when nothing is left.
     ///
-    /// Further down a grant also reaches other accounts: one to an empty name
-    /// every account, and one to a name at `%` the same name at another host.
-    /// A denial to the holder does not hold for those (observed on 13.1.2), so
-    /// the grant stays. A member of a role can be denied what the role has:
-    /// that is still found for it, which is too much and not too little.
+    /// A denial to the holder does not hold for the other accounts that the
+    /// grant reaches (observed on 13.1.2), so the grant stays. A member of a
+    /// role can be denied what the role has: that is still found for it, which
+    /// is too much and not too little.
     func withoutDenied(_ given: HeldGrant) -> HeldGrant? {
-        let own = given.grant.object.level == .server ? [given.grant.holder] : []
+        let own = MySQLRiskRules.isSharedByName(given.grant.object, on: facts.scope.product) ? [] : [given.grant.holder]
         let denied = (own + facts.scope.everyone).reduce(into: Set<String>()) { $0.formUnion(deniedOnServer[$1] ?? []) }
         guard !denied.isDisjoint(with: given.grant.privileges) else { return given }
         var held = given

@@ -15,8 +15,78 @@ final class SQLiteHandle: @unchecked Sendable {
     /// from any thread while the connection closes on its actor. So the
     /// close and every interrupt hold this lock, and none is sent after it.
     private let closed = Mutex(false)
+    /// The statement that is compiled or stepped. Only the thread that does so
+    /// uses it, and `longestWait`.
+    var statement: StatementTurn?
+    /// How long a statement waits for a lock, in milliseconds.
+    private(set) var longestWait: Int32 = 3000
 
-    init(db: OpaquePointer) { self.db = db }
+    init(db: OpaquePointer) {
+        self.db = db
+        handleWaits()
+    }
+
+    // MARK: Waiting for a lock
+
+    /// In place of the handler of `sqlite3_busy_timeout`, which goes on when
+    /// the statement was stopped. Not retained: the connection holds this
+    /// object as long as it calls SQLite, and only such a call calls back.
+    private func handleWaits() {
+        sqlite3_busy_handler(db, { context, tries in
+            guard let context else { return 0 }
+            return Unmanaged<SQLiteHandle>.fromOpaque(context).takeUnretainedValue().waitForLock(after: tries) ? 1 : 0
+        }, Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    /// Whether SQLite is to try again. A statement that was stopped during the
+    /// pause does not get the lock any more.
+    func waitForLock(after tries: Int32) -> Bool {
+        guard !isStopped, let pause = Self.pause(after: tries, of: longestWait) else { return false }
+        sqlite3_sleep(pause)
+        return !isStopped
+    }
+
+    /// The pauses of SQLite's own handler, in milliseconds, of which the last
+    /// one repeats (`sqliteDefaultBusyCallback` in `src/main.c`, the same in
+    /// 3.43.2 and 3.54.0). Nil once they add up to `longest`.
+    static func pause(after tries: Int32, of longest: Int32) -> Int32? {
+        let pauses: [Int32] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100]
+        func step(_ number: Int32) -> Int32 { pauses[min(Int(number), pauses.count - 1)] }
+        let left = longest - (0..<tries).reduce(0) { $0 + step($1) }
+        return left > 0 ? min(step(tries), left) : nil
+    }
+
+    /// Whether the statement was cancelled, or everything on the connection
+    /// interrupted. The interrupt alone does not tell: SQLite clears it as a
+    /// statement starts, and `interrupt(_:)` leaves it out beside another one.
+    var isStopped: Bool { statement?.isCancelled == true || sqlite3_is_interrupted(db) != 0 }
+
+    /// Compiles with `body`. SQLite sets `PRAGMA busy_timeout`, and answers
+    /// it, while it compiles (`sqlite3Pragma` in `src/pragma.c`), and knows a
+    /// time only with its own handler
+    /// (https://www.sqlite.org/c3ref/busy_handler.html). So a text that names
+    /// the pragma is compiled with that one, and the time it leaves counts
+    /// from then on. When that cannot be read, SQLite's handler stays.
+    func compile(namingTheWait: Bool, _ body: () -> Int32) -> Int32 {
+        guard namingTheWait else { return body() }
+        sqlite3_busy_timeout(db, longestWait)
+        let status = body()
+        // Another statement would replace the error.
+        guard status == SQLITE_OK else {
+            handleWaits()
+            return status
+        }
+        var pragma: OpaquePointer?
+        defer { sqlite3_finalize(pragma) }
+        guard sqlite3_prepare_v2(db, "PRAGMA busy_timeout", -1, &pragma, nil) == SQLITE_OK,
+              sqlite3_step(pragma) == SQLITE_ROW
+        else { return status }
+        longestWait = sqlite3_column_int(pragma, 0)
+        handleWaits()
+        return status
+    }
+
+    // MARK: Stopping
 
     /// Interrupts what the connection runs. False once it has closed.
     @discardableResult
@@ -57,6 +127,7 @@ final class SQLiteHandle: @unchecked Sendable {
     /// (https://www.sqlite.org/lang_returning.html), and SQLite undoes it
     /// only when it ends the statement itself.
     func hold(_ statement: StatementTurn, stepping stmt: OpaquePointer) -> Bool {
+        self.statement = statement
         var other = sqlite3_next_stmt(db, nil)
         while let next = other, next == stmt || sqlite3_stmt_busy(next) == 0 { other = sqlite3_next_stmt(db, next) }
         if other == nil { alone.withLock { $0 = statement } }
@@ -71,6 +142,7 @@ final class SQLiteHandle: @unchecked Sendable {
     }
 
     func release() {
+        statement = nil
         alone.withLock { $0 = nil }
         sqlite3_progress_handler(db, 0, nil, nil)
     }
@@ -85,6 +157,13 @@ private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.sel
 public actor SQLiteConnection: DriverConnection, TransactionStateReporting, ParameterBinding {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLiteHandle
+    /// SQLite works on the thread that calls it, and sleeps there while it
+    /// waits for a lock (https://www.sqlite.org/c3ref/busy_timeout.html). The
+    /// cooperative pool that all tasks share has one thread per core, and what
+    /// ends a statement is a task as well. So the actor runs on a queue of its
+    /// own, which has a thread only while there is something to do.
+    private nonisolated let queue = DispatchSerialQueue(label: "dev.berrydb.sqlite.connection")
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     /// Registered before the database opens, removed once it is closed.
     private nonisolated let relatedItems: SQLiteRelatedItems?
     private var isClosed = false
@@ -124,7 +203,7 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
             relatedItems?.remove()
             throw DriverError.connectionFailed(message)
         }
-        sqlite3_busy_timeout(db, 3000)
+        self.handle = SQLiteHandle(db: db)
         // Finds a damaged page when it is read, before anything follows its
         // contents (https://www.sqlite.org/security.html). Reading a table of
         // 2,000,000 rows took about 3% longer with SQLite 3.54.0. Two other
@@ -135,8 +214,17 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
         // and where it is not, query_only refuses the same writes on a
         // read-only connection.
         sqlite3_exec(db, "PRAGMA cell_size_check = ON", nil, nil, nil)
-        self.handle = SQLiteHandle(db: db)
         self.relatedItems = relatedItems
+    }
+
+    /// As the init, for a task. In the sandbox that can block its thread until
+    /// the deadline of `registrar` has passed.
+    static func open(
+        path: String, registrar: SQLiteRelatedItems.Registrar? = .sandboxed, isReadOnly: Bool = false
+    ) async throws -> SQLiteConnection {
+        try await DispatchQueue(label: "dev.berrydb.sqlite.open").answer {
+            try SQLiteConnection(path: path, registrar: registrar, isReadOnly: isReadOnly)
+        }
     }
 
     /// A connection dropped without `close()` still unregisters its
@@ -185,8 +273,10 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
 
         let text = (sql as NSString).utf8String
         var remaining = text
+        let namesWait = strcasestr(sql, "busy_timeout") != nil
         // Run each statement in the SQL string in turn (split via the tail pointer).
         defer { statement.end() }
+        defer { handle.statement = nil }
         while let cursor = remaining, cursor.pointee != 0 {
             guard statement.begin() else {
                 continuation.finish(throwing: DriverError.cancelled)
@@ -194,7 +284,10 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
             }
             var stmt: OpaquePointer?
             var tail: UnsafePointer<CChar>?
-            let rc = sqlite3_prepare_v2(db, cursor, -1, &stmt, &tail)
+            // It can wait for a lock while it is compiled too: SQLite reads
+            // the schema then.
+            handle.statement = statement
+            let rc = handle.compile(namingTheWait: namesWait) { sqlite3_prepare_v2(db, cursor, -1, &stmt, &tail) }
             remaining = tail
 
             guard rc == SQLITE_OK else {
@@ -339,11 +432,12 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting, Para
     }
 
     /// SQLITE_INTERRUPT → `.cancelled` so the conformance suite can classify it.
+    /// A wait for a lock that was stopped ends as one that ran out does.
     /// `length` bytes did not compile, `offset` bytes into the text given.
     private func currentError(_ db: OpaquePointer, compiling length: Int? = nil, at offset: Int = 0) -> DriverError {
         let code = sqlite3_errcode(db)
         let message = String(cString: sqlite3_errmsg(db))
-        if code == SQLITE_INTERRUPT { return .cancelled }
+        if code == SQLITE_INTERRUPT || code == SQLITE_BUSY && handle.isStopped { return .cancelled }
         var fields = ServerErrorFields()
         fields.code = SQLiteErrorName.name(ofExtendedCode: sqlite3_extended_errcode(db))
         fields.isStop = fields.isSQLiteLock
@@ -543,6 +637,8 @@ extension SQLiteConnection: ReadOnlyExecuting {
             let isSetting = action == SQLITE_PRAGMA && argument != nil && !SQLiteConnection.namesWhatToRead(pragma: name)
             return isSetting || action == SQLITE_ATTACH || action == SQLITE_DETACH ? SQLITE_DENY : SQLITE_OK
         }, nil)
+        handle.statement = statement
+        defer { handle.statement = nil }
         let (stmt, hasMore, rc) = Self.compileWithCurrentSchema(sql, in: db)
         sqlite3_set_authorizer(db, nil, nil)
         defer { sqlite3_finalize(stmt) }
