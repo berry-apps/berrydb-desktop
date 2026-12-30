@@ -13,17 +13,16 @@
 # the test process died. With TEST_CRASH_REPORTS_COPY set to a directory,
 # the reports are also copied there, for the workflow to upload whole.
 #
-# The tests run in several processes, one after the other. Swift Testing
-# before 6.3 starts all tests of a process at once; 6.3 and later run twice as
-# many as there are cores
-# (https://github.com/swiftlang/swift-testing/blob/release/6.3/Sources/Testing/Running/Configuration.swift).
-# With 3,600 to 7,000 of them on the 3-core runner a task waited more than 60 s
-# for a thread of the cooperative pool. Tests with a time limit of their own
-# then failed, another one in each run, with nothing wrong in what they test.
-# So no process gets more than about 900 tests; the list `parts` below divides
-# them, and a part that grows past that should be divided again. The first
-# process has every test that the filters leave out, so a new test target needs
-# no change here.
+# The tests run in several processes, one after the other, so that tests that
+# keep the processors busy do not hold up those with a time limit in another
+# part. A few heavy tests are enough for that on the 3-core runner. Measured
+# with one thread, beside a test that takes 230 s by itself: one with a limit
+# of 5 s ended after 224 s. More parts do not make the suite faster. When a
+# time limit is passed, run the part with --no-parallel first and look for the
+# tests that take long by themselves.
+# The list `parts` below has at most about 900 tests in each. The first process
+# has every test that the filters leave out, so a new test target needs no
+# change here.
 #
 # BerryUITests has several processes of its own, which
 # scripts/ui-test-parts.sh divides and explains.
