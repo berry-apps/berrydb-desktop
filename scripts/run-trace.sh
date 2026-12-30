@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 CONFIG="${1:-debug}"
 
 echo "▸ Building ($CONFIG)…"
-swift build -c "$CONFIG"
+scripts/build-products.sh "$CONFIG"
 
 pkill -x BerryApp 2>/dev/null || true
 pkill -x BerryDB 2>/dev/null || true

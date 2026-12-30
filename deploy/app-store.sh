@@ -105,7 +105,9 @@ echo "▸ Checking the package pins…"
 bash scripts/check-resolved-pins.sh --scratch-path "$BERRYDB_BUILD_DIR" --allow-removed sparkle
 
 echo "▸ Building the App Store variant (release)…"
-swift build -c release --scratch-path "$BERRYDB_BUILD_DIR"
+# The compiler options are those of scripts/build-products.sh, which has the
+# reason.
+swift build -c release --scratch-path "$BERRYDB_BUILD_DIR" -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects
 
 echo "▸ Collecting the debug symbols…"
 make_symbols "$BERRYDB_BUILD_DIR/release/BerryApp" "$SYMBOLS"

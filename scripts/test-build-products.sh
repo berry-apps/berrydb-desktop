@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/build-products.sh. Each case runs the real script with a
 # stub swift in front of PATH that records its arguments, one call per line and
-# each argument in brackets. Nothing here builds.
+# each argument in brackets. Only the last check compiles, one small file.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -35,13 +35,16 @@ run() {
   CALLED="$(cat "$TMP/calls.log")"
 }
 
+OPTIMIZER="-Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects"
+
 # expect_calls <name> <config> <arguments between the configuration and
-# --product> <app product>
+# --product, without the compiler options of a release> <app product>
 expect_calls() {
-  local expected
-  expected="swift [build] [-c] [$2] $3 [--product] [$4]
-swift [build] [-c] [$2] $3 [--product] [berrydb-mcp]
-swift [build] [-c] [$2] $3 [--product] [berrydb-ssh-supervisor]"
+  local expected arguments="$3"
+  [ "$2" != release ] || arguments="$arguments [${OPTIMIZER// /] [}]"
+  expected="swift [build] [-c] [$2] $arguments [--product] [$4]
+swift [build] [-c] [$2] $arguments [--product] [berrydb-mcp]
+swift [build] [-c] [$2] $arguments [--product] [berrydb-ssh-supervisor]"
   [ "$CODE" -eq 0 ] && [ "$CALLED" = "$expected" ] && pass "$1" || fail "$1" "exit=$CODE calls: $CALLED $OUT"
 }
 
@@ -118,6 +121,87 @@ looks_for .build/debug/BerryApp
 looks_for .build/debug/BerryApp BERRYDB_PACKAGE_PATH=./
 looks_for ../.build/debug/Other BERRYDB_PACKAGE_PATH=.. BERRYDB_APP_PRODUCT=Other
 looks_for scratch/debug/BerryApp BERRYDB_PACKAGE_PATH=.. BERRYDB_BUILD_DIR=scratch
+
+# Every command that builds a release has the options too. A line that only asks
+# for a path builds nothing, and the tests of scripts name commands they expect.
+builds="$(cd "$ROOT" && grep -rnE --exclude='test-*' --exclude='*.md' \
+  '(swift (build|test|run)|run-test-suite\.sh) .*(-c|--configuration)[ =]*release' Makefile scripts deploy .github \
+  | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|--show-bin-path' || true)"
+missing="$(grep -vF -- "$OPTIMIZER" <<<"$builds" || true)"
+[ -n "$builds" ] && [ -z "$missing" ] \
+  && pass "every release build has the compiler options of a release" \
+  || fail "every release build has the compiler options of a release" "$missing"
+# A configuration in a variable can be release, so only the script that adds
+# the options for it takes one.
+others="$(cd "$ROOT" && grep -rlE --exclude='test-*' 'swift build .*(-c|--configuration)[ =]*"?\$' Makefile scripts deploy .github || true)"
+[ "$others" = scripts/build-products.sh ] \
+  && pass "only build-products.sh takes the configuration from a variable" \
+  || fail "only build-products.sh takes the configuration from a variable" "$others"
+
+# Code that is compiled wrongly without the options: a read after a call, reads
+# in a loop, and a copy made before a call. Each goes wrong in another pass of
+# the optimizer, so all three have to be right.
+cat > "$TMP/change.swift" <<'SWIFT'
+import Foundation
+
+struct Holder {
+    let id: UUID
+    let change: () -> Void
+    @inline(never) func run() { change() }
+}
+
+struct Value {
+    var id: any Sendable = 0
+    var count = 0
+}
+
+@inline(never) func show(_ name: String, _ numbers: Int...) { print(name, numbers) }
+
+@inline(never) func readAfterCall() {
+    var count = 0
+    let holder = Holder(id: UUID(), change: { count += 1 })
+    holder.run()
+    show("read", count)
+}
+
+@inline(never) func readsInLoop(_ rounds: Int) {
+    var count = 0
+    var sum = 0
+    let holder = Holder(id: UUID(), change: { count += 1 })
+    for _ in 0..<rounds {
+        holder.run()
+        sum += count
+    }
+    show("loop", sum)
+}
+
+@inline(never) func copyBeforeCall() {
+    var value = Value()
+    let holder = Holder(id: UUID(), change: { value.count = 7 })
+    let before = value
+    holder.run()
+    show("copy", before.count, value.count)
+}
+
+@main struct Main {
+    static func main() {
+        readAfterCall()
+        readsInLoop(CommandLine.arguments.count + 2)
+        copyBeforeCall()
+    }
+}
+SWIFT
+RIGHT="read [1]
+loop [6]
+copy [0, 7]"
+# printed [compiler option ...]
+printed() { swiftc -parse-as-library -O "$@" "$TMP/change.swift" -o "$TMP/change" 2>"$TMP/change.log" && "$TMP/change"; }
+OUT="$(printed ${OPTIMIZER//-Xswiftc /})" || true
+[ "$OUT" = "$RIGHT" ] \
+  && pass "the options keep a value that a call has changed" \
+  || fail "the options keep a value that a call has changed" "$OUT $(cat "$TMP/change.log")"
+[ "$(printed)" != "$RIGHT" ] \
+  || echo "note: $(swiftc --version 2>/dev/null | head -1) does not need the options for this code; check the compiler of a release before removing them"
 
 echo
 if [ "$FAILURES" -eq 0 ]; then

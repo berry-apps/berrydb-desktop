@@ -89,6 +89,11 @@ jobs:
       - name: Check Swift toolchain
         run: swift --version
 
+      - name: Check the compiler options of a release
+        # ci.yml runs this script with an older compiler. This one is the
+        # compiler of a release.
+        run: scripts/test-build-products.sh
+
       - name: Setup CI Keychain
         # The same keychain ci.yml sets up for the suite.
         run: |
@@ -109,7 +114,9 @@ jobs:
         # is told by TEST_SUITE_IS_BUILT to build nothing.
         # BERRYDB_RELEASE_TESTS keeps the helper's option for a socket of the
         # tests, which a release does not have.
-        run: swift build --build-tests -c release -Xswiftc -enable-testing -Xswiftc -DBERRYDB_RELEASE_TESTS
+        # The last options are those a release is built with
+        # (scripts/build-products.sh).
+        run: swift build --build-tests -c release -Xswiftc -enable-testing -Xswiftc -DBERRYDB_RELEASE_TESTS -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects
 
       - name: Run the test suite in release configuration
         # The script's header says why the tests run in several
@@ -119,7 +126,7 @@ jobs:
         env:
           TEST_CRASH_REPORTS_COPY: crash-reports
           TEST_SUITE_IS_BUILT: 1
-        run: scripts/run-test-suite.sh test-output.log -c release -Xswiftc -enable-testing -Xswiftc -DBERRYDB_RELEASE_TESTS
+        run: scripts/run-test-suite.sh test-output.log -c release -Xswiftc -enable-testing -Xswiftc -DBERRYDB_RELEASE_TESTS -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects
 
       - name: Upload the crash reports of a failed run
         # The step log prints only the faulting thread of each report; the
@@ -185,7 +192,7 @@ jobs:
         run: |
           export BERRYDB_APP_STORE=1 BERRYDB_BUILD_DIR=.build-app-store
           scripts/check-resolved-pins.sh --scratch-path "$BERRYDB_BUILD_DIR" --allow-removed sparkle
-          swift build -c release --scratch-path "$BERRYDB_BUILD_DIR"
+          swift build -c release --scratch-path "$BERRYDB_BUILD_DIR" -Xswiftc -Xllvm -Xswiftc -sil-disable-pass=compute-escape-effects
           sh scripts/make_app.sh release
           sh scripts/check-app-store-bundle.sh dist/BerryDB.app
 
