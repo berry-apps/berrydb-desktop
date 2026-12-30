@@ -59,7 +59,7 @@ dev-sign-setup:
 
 app:
 	swift build -c release
-	scripts/make_app.sh release
+	BERRYDB_KEEP_LOCAL_SYMBOLS=1 scripts/make_app.sh release
 
 # Signed + notarized release zip (needs .env — see deploy/README.md).
 # Usage: make release 0.2.0 (VERSION=0.2.0 still works too).

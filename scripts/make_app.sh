@@ -598,6 +598,21 @@ for tool in psql pg_restore; do
     fi
 done
 
+# The names of local symbols are about half of the app's binary (measured on
+# 1.4.0). The app does not read them. The release scripts have made the dSYM
+# from the build before this, and the UUID stays, so crash reports can be
+# resolved with it (deploy/symbols.sh). A debug bundle keeps them, and so does
+# `make app`: scripts/measure-performance.sh finds the app's own leaks by them.
+# This comes after the last change to the load commands and before the
+# signature.
+if [ "$CONFIG" = release ] && [ "${BERRYDB_KEEP_LOCAL_SYMBOLS:-}" != 1 ]; then
+    if ! strip_output="$(strip -x "$APP/Contents/MacOS/BerryDB" 2>&1)"; then
+        printf '%s\n' "$strip_output" >&2
+        echo "FAIL: could not remove the local symbols of the app" >&2
+        exit 1
+    fi
+fi
+
 # Re-sign the app bundle ad-hoc so code signature remains valid for local dev
 codesign --force --deep -s - "$APP" 2>/dev/null || true
 

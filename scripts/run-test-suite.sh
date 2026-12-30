@@ -90,7 +90,7 @@
 # within 13 minutes of its last output, plus the time to read the crash
 # reports, and a hung call of WindowFitTests within 28. The CI job, the
 # shortest of the jobs that run this script, is cancelled after 75 minutes,
-# and its test step ends about 50 minutes in.
+# and its test step ends about 55 minutes in.
 #
 # Usage: scripts/run-test-suite.sh [log file [swift test options...]]
 #   The log file defaults to test-output.log. The options go to every
