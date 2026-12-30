@@ -10,9 +10,12 @@ struct PostgresRiskRules: RiskRules {
     ]
 
     func findings(_ facts: RiskFacts) -> [RiskFinding] {
-        Self.roles.filter { facts.joined.contains($0.role) }.flatMap { role, kinds in kinds.map { RiskFinding($0, membersOf: role) } }
-            + facts.held.grants.filter { $0.grant.kind == .granted }.flatMap { findings(in: $0.grant) }
-            + Self.openTables(facts.held.grants) + facts.held.later.compactMap { Self.finding(in: $0, scope: facts.scope) }
+        var found: [RiskFinding] = []
+        for (role, kinds) in Self.roles where facts.joined.contains(role) { found += kinds.map { RiskFinding($0, membersOf: role) } }
+        for held in facts.held.grants where held.grant.kind == .granted { found += findings(in: held.grant) }
+        found += Self.openTables(facts.held.grants)
+        found += facts.held.later.compactMap { Self.finding(in: $0, scope: facts.scope) }
+        return found
     }
 
     /// The system users of Cloud SQL

@@ -96,19 +96,15 @@ private struct MySQLWeighing {
     init(_ facts: RiskFacts) {
         self.facts = facts
         let scope = facts.scope
-        let takenBack = facts.grants.mapValues { grants in
-            let denied = grants.map(\.grant).filter { $0.kind == .denied && $0.object.level == .database && $0.object.database == "mysql" }
-            return Set(denied.flatMap(\.privileges))
-        }
+        let takenBack = facts.grants.mapValues { Self.denied($0) { $0.level == .database && $0.database == "mysql" } }
         self.takenBack = takenBack
         deniedToAll = scope.product == .mariadb ? Set(scope.everyone.flatMap { takenBack[$0] ?? [] }) : []
-        deniedOnServer = facts.grants.mapValues { grants in
-            Set(grants.map(\.grant).filter { $0.kind == .denied && $0.object.level == .server }.flatMap(\.privileges))
-        }
+        deniedOnServer = facts.grants.mapValues { Self.denied($0) { $0.level == .server } }
 
-        administrators = facts.listing.accounts.filter(\.isAdministrator).map { account in
-            let names = Set([account.name] + facts.resolver.members(of: account.name).map(\.name))
-            return (names: names, isUnprotected: names.contains { !Self.holds(Self.systemUser, facts.grants[$0] ?? []) })
+        administrators = facts.listing.accounts.filter(\.isAdministrator).map { account -> (names: Set<AccountName>, isUnprotected: Bool) in
+            let members: [AccountName] = facts.resolver.members(of: account.name).map(\.name)
+            let names = Set([account.name] + members)
+            return (names, names.contains { !Self.holds(Self.systemUser, facts.grants[$0] ?? []) })
         }
 
         let superPowers = Self.superPowers(facts)
@@ -145,6 +141,13 @@ private struct MySQLWeighing {
         let major = release.flatMap { Int($0.prefix { $0 != "." }) }
         if facts.scope.product == .mariadb { return (major.map { $0 < 11 } ?? true, false) }
         return (true, major.map { $0 >= 8 } ?? true)
+    }
+
+    /// The privileges that are denied on the objects of `isMeant`.
+    private static func denied(_ grants: [HeldGrant], on isMeant: (AccessObject) -> Bool) -> Set<String> {
+        var privileges: Set<String> = []
+        for held in grants where held.grant.kind == .denied && isMeant(held.grant.object) { privileges.formUnion(held.grant.privileges) }
+        return privileges
     }
 
     private static func holds(_ privilege: String, _ grants: [HeldGrant]) -> Bool {

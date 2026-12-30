@@ -29,10 +29,13 @@ struct SQLServerRiskRules: RiskRules {
         // the wider reach.
         let takeovers = Takeovers(grants, facts), roles = Self.roles(facts)
         func leading(to reach: AccessObject) -> [AccountName] { roles.filter { $0.reach == reach }.map(\.holder) }
-        return found + roles + Self.trusted(facts, administrators: ofDatabase)
-            + takeovers.findings(from: Array(facts.administrators) + ofServer + leading(to: .server), reach: .server)
-            + takeovers.findings(from: ofDatabase + leading(to: database), reach: database)
-            + Self.openToAll(held, facts)
+        let ofWholeServer: [AccountName] = Array(facts.administrators) + ofServer + leading(to: .server)
+        var all: [RiskFinding] = found + roles
+        all += Self.trusted(facts, administrators: ofDatabase)
+        all += takeovers.findings(from: ofWholeServer, reach: .server)
+        all += takeovers.findings(from: ofDatabase + leading(to: database), reach: database)
+        all += Self.openToAll(held, facts)
+        return all
     }
 
     /// A user without a login that `msdb` comes with, in `dc_admin` (observed

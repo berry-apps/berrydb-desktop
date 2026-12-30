@@ -371,10 +371,12 @@ enum AccessCompareText {
         if let others {
             parts.append(L("Opened on “\(names.source)” by \(others.source), on “\(names.target)” by \(others.target)"))
         }
-        let changes = ([entry] + users).flatMap(self.changes)
+        let entries: [Entry] = [entry] + users
+        let changes = entries.flatMap(self.changes)
         let openCount = changes.count(where: isOpen)
         // Two parts of one privilege are one line, and so one difference.
-        let sureCount = (others == nil ? 0 : 1) + changes.count - openCount - ([entry] + users).reduce(0) { $0 + partners(in: $1.grants).count }
+        let doubled: Int = entries.reduce(0) { $0 + partners(in: $1.grants).count }
+        let sureCount: Int = changes.count - openCount - doubled + (others == nil ? 0 : 1)
         if sureCount > 0 { parts.append(L("Differences: \(sureCount)")) }
         if openCount > 0 { parts.append(L("Not certain: \(openCount)")) }
         return parts.joined(separator: " · ")
