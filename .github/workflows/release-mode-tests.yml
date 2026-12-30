@@ -47,10 +47,11 @@ jobs:
   test:
     name: "Release-mode tests (${{ matrix.toolchain }})"
     runs-on: macos-15
-    # A debug build and test took about 12 of ci.yml's 21 minutes. A release
-    # build optimizes each module as a whole and takes longer; the limit
-    # leaves room for that and still stops a hang the watchdog misses.
-    timeout-minutes: 120
+    # A release build optimizes each module as a whole: with Xcode 26 it took
+    # 62 to 115 minutes in the last week of 2026, and the tests about 15 more.
+    # The limit leaves room for that and still stops a hang the watchdog
+    # misses.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
