@@ -1451,7 +1451,7 @@ struct StatsHarvesterPostgresKeyTests {
             try await rows("SET ROLE bd_keys_reader", on: connection)
             reader = await keys(on: connection)
         } catch {
-            for sql in drops { try? await rows(sql, on: connection) }
+            for sql in drops { _ = try? await rows(sql, on: connection) }
             throw error
         }
         for sql in drops { try await rows(sql, on: connection) }
@@ -1504,7 +1504,7 @@ struct StatsHarvesterPartitionTests {
             all = await harvest(["bd_parts", "bd_parts_old"])
             old = await harvest(["bd_parts_old"])
         } catch {
-            for sql in drops { try? await rows(sql, on: connection) }
+            for sql in drops { _ = try? await rows(sql, on: connection) }
             throw error
         }
         for sql in drops { try await rows(sql, on: connection) }

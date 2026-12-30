@@ -158,6 +158,9 @@ public protocol TransactionLosingOnStop: DriverConnection {
     /// server does not say. Asked before the app stops a statement by itself,
     /// as for a limit in time; such a statement is waited for instead.
     func losesTransactionOnStop() async -> Bool
+    /// Whether an open transaction may be lost, told without a round trip and
+    /// also while a statement runs, for a question that a person waits for.
+    nonisolated var mayLoseTransactionOnStop: Bool { get }
 }
 
 /// How the values of a statement reach the server on a connection.

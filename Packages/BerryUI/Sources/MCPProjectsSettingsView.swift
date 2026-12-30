@@ -48,7 +48,7 @@ public struct MCPProjectsSettingsView: View {
             return
         }
         do {
-            model = MCPProjectsSettingsModel(store: try BerryStore.open())
+            model = MCPProjectsSettingsModel(store: try StoreUpgrade.shared.open())
         } catch {
             openError = L("The BerryDB store could not be opened: \(error.localizedDescription)")
         }

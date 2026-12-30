@@ -199,20 +199,20 @@ public struct ReadingPanel<Result: View>: View {
     private func outcome(_ found: ReadingResult) -> some View {
         result(found)
         if !model.isRunning {
-            if let end = ReadingText.end(of: found, isPaused: model.canGoOn) {
+            if let end = ReadingText.end(of: found, isPaused: model.isPaused) {
                 Text(databaseText: end).fixedSize(horizontal: false, vertical: true)
             }
-            if model.canGoOn {
+            if model.isPaused {
                 note(ReadingText.progress(found, percent: model.percent))
                 if onClose != nil { note(L("Once this is closed, the reading cannot go on from here.")) }
             }
             // That the numbers of a whole table stay goes without saying.
             if model.isKept == false {
                 note(L("The numbers are not kept."))
-            } else if model.isKept == true, model.canGoOn {
+            } else if model.isKept == true, model.isPaused {
                 note(L("The numbers are kept."))
             }
-            if model.canGoOn {
+            if model.isPaused {
                 extent(of: .parts)
                 foldedLimits(of: .parts)
             }
@@ -235,16 +235,18 @@ public struct ReadingPanel<Result: View>: View {
                 }
             } else {
                 if let onClose { Button(model.result == nil ? L("Cancel") : L("Done"), action: onClose) }
-                if model.canTryAgain { Button(L("Try Again")) { model.load() } }
+                if model.canTryAgain { Button(L("Try Again")) { model.load() }.disabled(!model.mayBegin()) }
                 if let open = model.openStatement { Button(L("Open in a Query Tab"), action: open).buttonStyle(.borderedProminent) }
                 if model.isChoosing {
                     Button(ReadingText.action(model.reading)) { model.start() }
                         .buttonStyle(.borderedProminent)
                         .disabled(!model.canStart)
                 } else if model.result != nil {
-                    Button(ReadingText.again(model.reading)) { model.startOver() }
-                    if model.canGoOn {
-                        Button(L("Continue")) { model.goOn() }.buttonStyle(.borderedProminent)
+                    Button(ReadingText.again(model.reading)) { model.startOver() }.disabled(!model.mayBegin())
+                    if model.isPaused {
+                        Button(L("Continue")) { model.goOn() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!model.canGoOn)
                     }
                 }
             }

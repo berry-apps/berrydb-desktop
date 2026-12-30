@@ -75,6 +75,20 @@ struct StateMarkTests {
         }
     }
 
+    /// As it is drawn: the color of the strokes against the window behind them.
+    @Test(arguments: ViewSnapshot.Look.allCases)
+    func aProblemIsReadable(look: ViewSnapshot.Look) async throws {
+        let label = ProblemLabel("The server is not there.").frame(maxWidth: .infinity, maxHeight: .infinity)
+        let picture = try await ViewSnapshot.picture(of: label, size: CGSize(width: 220, height: 24), look: look)
+        let name = try #require(look.appearance?.name), ground = try #require(picture.colorAt(x: 0, y: 0))
+        var colors: Set<NSColor> = []
+        for x in 0..<picture.pixelsWide {
+            for y in 0..<picture.pixelsHigh { if let color = picture.colorAt(x: x, y: y) { colors.insert(color) } }
+        }
+        let strongest = try colors.map { try contrast($0, ground, name) }.max() ?? 0
+        #expect(strongest >= 4.5, "\(look.rawValue): \(strongest)")
+    }
+
     // MARK: Grid
 
     private static let setup = [
@@ -216,5 +230,10 @@ struct StateMarkPictures {
             }
         }
         try await ViewSnapshot.write("symbols", size: CGSize(width: 220, height: 150), list)
+    }
+
+    @Test func problem() async throws {
+        let label = ProblemLabel("The database could not be checked. The connection was closed before the server had answered.").padding()
+        try await ViewSnapshot.write("problem-label", size: CGSize(width: 320, height: 80), label)
     }
 }

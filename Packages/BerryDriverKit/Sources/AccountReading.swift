@@ -33,8 +33,12 @@ public struct AccountName: Sendable, Hashable {
         return one.utf8.elementsEqual(other.utf8)
     }
 
+    /// With the host: on MySQL thousands of accounts can share one name.
     public func hash(into hasher: inout Hasher) {
         for byte in name.utf8 { hasher.combine(byte) }
+        // No byte of UTF-8 has this value.
+        hasher.combine(UInt8.max)
+        for byte in (host ?? "").utf8 { hasher.combine(byte) }
     }
 
     /// How a list shows it: `app@10.0.0.%`, or the bare name.
@@ -56,24 +60,32 @@ public struct AccountInfo: Sendable, Hashable, Identifiable {
         case external(String)
         case role
         /// A SQL Server user of one database without a login. `orphaned` when
-        /// it had one that is gone, which leaves nobody who can use it.
+        /// it had one that is gone, which leaves nobody who can use it. With
+        /// `hasHiddenLogin` it is the login that was not seen.
         case databaseUser(orphaned: Bool)
     }
 
     public var name: AccountName
     public var kind: Kind
     public var isAdministrator: Bool
+    /// True as well where `hasHiddenLogin` leaves it open.
     public var canSignIn: Bool
     /// Made by the server for its own work.
     public var isSystem: Bool
     /// The server does not let anybody drop it.
     public var isPermanent: Bool
+    /// A user of a SQL Server database that signs in by the server and not by
+    /// the database, where the reader could not see by which login. Nobody can
+    /// tell then whether that login is disabled or gone. A user of Windows can
+    /// also come in through the login of a group, or without one where the
+    /// database is contained.
+    public var hasHiddenLogin: Bool
 
     public var id: AccountName { name }
 
     public init(
         _ name: AccountName, kind: Kind = .password, isAdministrator: Bool = false, canSignIn: Bool = true,
-        isSystem: Bool = false, isPermanent: Bool = false
+        isSystem: Bool = false, isPermanent: Bool = false, hasHiddenLogin: Bool = false
     ) {
         self.name = name
         self.kind = kind
@@ -81,6 +93,7 @@ public struct AccountInfo: Sendable, Hashable, Identifiable {
         self.canSignIn = canSignIn
         self.isSystem = isSystem
         self.isPermanent = isPermanent
+        self.hasHiddenLogin = hasHiddenLogin
     }
 }
 
@@ -113,6 +126,16 @@ public struct RoleMembership: Sendable, Hashable {
     /// membership does not say, which is every engine but PostgreSQL 16 and
     /// later.
     public var allowsSetRole: Bool?
+    /// Who gave it. PostgreSQL 16 and later keep a membership once for each
+    /// giver, and a REVOKE takes that of one alone
+    /// (https://www.postgresql.org/docs/current/sql-revoke.html#SQL-REVOKE-NOTES).
+    /// Nil where the server does not tell.
+    package var giver: Giver?
+
+    package enum Giver: Sendable, Hashable {
+        case one(AccountName)
+        case several
+    }
 
     public init(
         _ member: AccountName, in role: AccountName, isActive: Bool = true, isGrantable: Bool = false, isDefault: Bool = false,
@@ -179,7 +202,7 @@ public struct AccessGrant: Sendable, Hashable {
     public var isGrantable: Bool
     /// Who gave them, on an engine that keeps the same privilege once for
     /// each giver: PostgreSQL and SQL Server. Nil for the owner of the object,
-    /// or `dbo`, in whose name an administrator grants.
+    /// in whose name an administrator grants.
     public var grantor: AccountName?
 
     public init(
@@ -276,6 +299,26 @@ public struct AccessScope: Sendable, Equatable {
     /// The connection signed in with `account`, or acts as it.
     public func isReader(_ account: AccountName) -> Bool { account == reader || account == signIn }
 
+    private var matchesWildcards: Bool {
+        switch product {
+        case .mysql(let matches): matches
+        case .mariadb: true
+        case .postgres, .sqlServer, .azureSQLDatabase: false
+        }
+    }
+
+    /// Whether a grant on the database `name` can hold in others too, since
+    /// it has a wildcard that is not escaped. See `covers`.
+    public func isPattern(_ name: String) -> Bool {
+        guard matchesWildcards else { return false }
+        var isEscaped = false
+        for scalar in name.unicodeScalars {
+            if !isEscaped, scalar == "_" || scalar == "%" { return true }
+            isEscaped = scalar == "\\" && !isEscaped
+        }
+        return false
+    }
+
     /// Whether a grant on the database `pattern` holds in `database`. On
     /// MySQL and MariaDB `%` and `_` are wildcards there, and `\` makes one
     /// an ordinary character
@@ -283,11 +326,6 @@ public struct AccessScope: Sendable, Equatable {
     /// Compared here, since the server's `LIKE` reads the backslash by the
     /// `sql_mode`.
     public func covers(_ pattern: String, database: String) -> Bool {
-        let matchesWildcards = switch product {
-        case .mysql(let matches): matches
-        case .mariadb: true
-        case .postgres, .sqlServer, .azureSQLDatabase: false
-        }
         guard matchesWildcards, pattern.utf8.contains(where: { $0 == UInt8(ascii: "%") || $0 == UInt8(ascii: "_") }) else {
             return pattern == database
         }
@@ -337,6 +375,10 @@ public struct AccessRules: Sendable {
         /// an administrator too: MySQL's partial revokes. What a role or a
         /// grant on the database gives is not touched
         /// (https://dev.mysql.com/doc/refman/8.4/en/partial-revokes.html).
+        ///
+        /// DENY of MariaDB is another thing: it beats every grant of its
+        /// holder, and one to PUBLIC those of all. `AccountReading` does not
+        /// read it, and a resolver that got it would leave too much standing.
         case ownServerGrant
     }
 
@@ -393,9 +435,12 @@ public protocol AccountReading: SQLDialect {
 
 extension AccountReading {
     public func rows(_ sql: String, _ server: any ActivityQuerying) async throws -> [AccountRow] {
-        let answer = try await server.rows(sql)
-        let positions = Dictionary(answer.columns.enumerated().map { ($1.lowercased(), $0) }) { first, _ in first }
-        return answer.rows.map { AccountRow(positions: positions, values: $0) }
+        AccountRow.all(of: try await server.rows(sql))
+    }
+
+    /// Nil when `limit` passes before the answer is there.
+    package func rows(_ sql: String, _ server: any ActivityQuerying, within limit: Duration) async throws -> [AccountRow]? {
+        try await server.rows(sql, within: limit).map { AccountRow.all(of: $0) }
     }
 }
 
@@ -403,6 +448,11 @@ extension AccountReading {
 public struct AccountRow: Sendable {
     let positions: [String: Int]
     let values: [BerryValue]
+
+    static func all(of answer: ActivityRows) -> [AccountRow] {
+        let positions = Dictionary(answer.columns.enumerated().map { ($1.lowercased(), $0) }) { first, _ in first }
+        return answer.rows.map { AccountRow(positions: positions, values: $0) }
+    }
 
     private func value(_ column: String) -> BerryValue? {
         guard let position = positions[column], position < values.count else { return nil }

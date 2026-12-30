@@ -1581,7 +1581,8 @@ struct AIPanelView: View {
                 sessionIsStreaming: controller.aiSession?.isStreaming == true,
                 isLastTurn: turn.id == currentTranscript.last?.id
             ),
-            onOpenArtifact: { artifactID in controller.openArtifact?(artifactID) },
+            onOpenArtifact: { artifactID in controller.openArtifact?(artifactID) ?? .notFound },
+            onOpenResult: { artifactID, version in controller.openResult?(artifactID, version) ?? .notFound },
             onOpenObject: { objectID in controller.openObject?(objectID) },
             links: controller.links(in: turn.id),
             onOpenLink: { link, origin in controller.openScreenItem?(link, origin) },
@@ -1727,9 +1728,12 @@ struct TurnView: View {
     /// This turn is the live one and no token has landed yet → show the
     /// "thinking" indicator instead of an empty bubble (which read as a dark box).
     var isStreaming = false
- /// opens the artifact a chip below the bubble
-    /// links to — `WorkspaceViewModel.openArtifact(id:)` via `AIPanelController`.
-    var onOpenArtifact: (UUID) -> Void = { _ in }
+    /// Opens an artifact as it is now: the one a mention names, or the newest
+    /// version of the one a chip links to.
+    var onOpenArtifact: (UUID) -> OpenedResult = { _ in .notFound }
+    /// Opens the artifact at the version that was written for the answer, for
+    /// a chip and for a statement alike.
+    var onOpenResult: (UUID, Int) -> OpenedResult = { _, _ in .notFound }
  /// opens the table/view a linkified `@{Name}` mention in the
     /// user's own bubble resolved to — `WorkspaceViewModel.selectObject(id:)`.
     var onOpenObject: (String) -> Void = { _ in }
@@ -1777,8 +1781,36 @@ struct TurnView: View {
 
     /// Whether this turn has a working block at all.
     var hasWorkingBlock: Bool {
-        turn.hadToolCall || turn.hadReasoning || !turn.workSteps.isEmpty
+        turn.hadToolCall || turn.hadReasoning || !turn.workSteps.isEmpty || listsReads
     }
+
+    /// An answer that was opened again, or one of the model on this Mac, has
+    /// no steps, only the list of what ran for it. Not while it is written:
+    /// the list grows then.
+    private var listsReads: Bool {
+        !isStreaming && turn.work.reads?.calls.isEmpty == false
+    }
+
+    /// What is said about the reading once the answer is there.
+    var readNotes: [String] {
+        guard !isStreaming, showsResponseText, let reads = turn.work.reads else { return [] }
+        return AnswerReadsText.notes(reads, hasList: !turn.workSteps.isEmpty || !reads.calls.isEmpty)
+    }
+
+    /// Whether the answer can be copied with what ran for it. Not while it is
+    /// written, nor where no step is known: the answer alone says the same
+    /// then.
+    var hasStatementsToCopy: Bool { !isStreaming && showsResponseText && turn.work.reads?.hasSteps == true }
+
+    /// The answer with what ran for it, to copy. Nil without any of that.
+    var textWithStatements: String? {
+        guard hasStatementsToCopy, let reads = turn.work.reads else { return nil }
+        return AnswerReadsText.markdown(turn.text, isComplete: turn.isComplete, reads: reads)
+    }
+
+    /// The answer alone, to copy.
+    var copiedText: String { AnswerReadsText.message(turn.text, isComplete: turn.isComplete, isStreaming: isStreaming) }
+
  /// resolves an `@{Name}` mention's exact name against the same
     /// candidate list the composer's autocomplete used, so an already-sent
     /// bubble can re-derive which artifact/object (if any) it points to.
@@ -1847,7 +1879,7 @@ struct TurnView: View {
                         switch host {
                         case "artifact":
                             guard let uuid = UUID(uuidString: id) else { return .discarded }
-                            onOpenArtifact(uuid)
+                            _ = onOpenArtifact(uuid)
                         case "object":
                             onOpenObject(id)
                         default:
@@ -1868,8 +1900,13 @@ struct TurnView: View {
                         .foregroundStyle(.secondary)
                     if !turn.text.isEmpty {
                         Spacer()
+                        if hasStatementsToCopy {
+                            CopyButton(
+                                text: textWithStatements ?? copiedText, help: L("Copy message with statements"), symbol: "list.clipboard"
+                            )
+                        }
                         // Copy the whole reply (raw markdown), next to the per-block copies.
-                        CopyButton(text: turn.text, help: L("Copy message"))
+                        CopyButton(text: copiedText, help: L("Copy message"))
                     }
                 }
                 .padding(.horizontal, 4)
@@ -1921,7 +1958,8 @@ struct TurnView: View {
                             steps: turn.workSteps,
                             duration: turn.workDuration,
                             workStartedAt: turn.workStartedAt,
-                            onOpenArtifact: onOpenArtifact,
+                            reads: turn.work.reads,
+                            onOpenResult: onOpenResult,
                             onOpenTextInTab: onOpenTextInTab,
                             onOpenMermaidInTab: onOpenMermaidInTab,
                             onLayoutChange: onLayoutChange
@@ -1941,10 +1979,17 @@ struct TurnView: View {
                             .padding(.horizontal, 4)
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        if !isStreaming, turn.text.contains(/(VALUE|NAME)_[0-9]/) {
-                            Text(L("Words such as VALUE_1 and NAME_1 stand for what was not sent."))
+                        if !isStreaming, AnswerReadsText.hasPlaceholders(turn.text) {
+                            Text(verbatim: AnswerReadsText.placeholderNote)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                        }
+                        ForEach(readNotes, id: \.self) { note in
+                            Text(verbatim: note)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 4)
                         }
                         // No pulse beside text that is already arriving.
@@ -1961,16 +2006,28 @@ struct TurnView: View {
                 }
                 .animation(.easeInOut(duration: 0.15), value: hasWorkingBlock)
                 .animation(.easeInOut(duration: 0.15), value: showsResponseText)
+                // The list and the notes come once the last text is there.
+                .onChange(of: isStreaming) { _, _ in
+                    if turn.work.reads != nil { onLayoutChange() }
+                }
 
                 if turn.isStopped {
                     Label(L("Stopped"), systemImage: "stop.circle")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
+                } else if !isStreaming, !turn.isComplete {
+                    // As in a copy of the answer.
+                    Label(L("The answer was stopped before it was complete."), systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
                 }
 
                 if !turn.artifactRefs.isEmpty {
-                    artifactChips
+                    ArtifactChips(refs: turn.artifactRefs, open: { self.open($0) }, openNewest: { onOpenArtifact($0) })
+                        .padding(.horizontal, 4)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1985,37 +2042,17 @@ struct TurnView: View {
         }
     }
 
- /// One chip per artifact this turn's tool calls touched — a
-    /// sibling of the bubble, not a `ChatBlock` case: unlike mermaid/table,
-    /// which are parsed out of the model's own markdown text, an artifact ref
-    /// is structured data already known at tool-call time (`AISession`'s
-    /// `recordArtifactRef`), so it doesn't belong in that text parser.
-    private var artifactChips: some View {
-        HStack(spacing: 6) {
-            ForEach(Array(turn.artifactRefs.enumerated()), id: \.offset) { _, ref in
-                Button {
-                    // Logged at the click site too, so "no artifact entry at
-                    // all" in the log distinguishes a chip whose action never
-                    // fires from one whose lookup failed downstream.
-                    DiagnosticLog.default.event(
-                        "artifact chip clicked",
-                        detail: "id=\(ref.artifactID.uuidString) kind=\(ref.kind) title=\(ref.title)"
-                    )
-                    onOpenArtifact(ref.artifactID)
-                } label: {
-                    Label(ref.title, systemImage: ref.kind.systemImage)
-                        .font(.caption2)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.borderless)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 6).fill(BerryTheme.bento.opacity(0.5)))
-                .help(ref.kind.openHelp(ref.title))
-                .disabled(!ref.kind.isKnown)
-            }
-        }
-        .padding(.horizontal, 4)
+    /// Opens what a chip links to as the answer has it: later answers can have
+    /// added versions to the same artifact.
+    func open(_ ref: ArtifactRef) -> OpenedResult {
+        // Logged at the click site too, so "no artifact entry at all" in the
+        // log distinguishes a chip whose action never fires from one whose
+        // lookup failed downstream.
+        DiagnosticLog.default.event(
+            "artifact chip clicked",
+            detail: "id=\(ref.artifactID.uuidString) version=\(ref.versionNumber) kind=\(ref.kind) title=\(ref.title)"
+        )
+        return onOpenResult(ref.artifactID, ref.versionNumber)
     }
 
     /// Matches `AIPanelView.acceptMention`'s insertion format exactly
@@ -2204,7 +2241,8 @@ struct TurnWorkSummary: View {
     let steps: [AIWorkStep]
     let duration: TimeInterval?
     let workStartedAt: Date?
-    var onOpenArtifact: (UUID) -> Void = { _ in }
+    let reads: AnswerReads?
+    var onOpenResult: (UUID, Int) -> OpenedResult = { _, _ in .notFound }
     var onOpenTextInTab: (String) -> Void = { _ in }
     var onOpenMermaidInTab: (String) -> Void = { _ in }
     /// Called when this block expands or collapses, so the transcript can
@@ -2214,24 +2252,39 @@ struct TurnWorkSummary: View {
     @State private var isExpanded: Bool
 
     init(
-        steps: [AIWorkStep], duration: TimeInterval?, workStartedAt: Date?,
-        onOpenArtifact: @escaping (UUID) -> Void = { _ in },
+        steps: [AIWorkStep], duration: TimeInterval?, workStartedAt: Date?, reads: AnswerReads? = nil,
+        onOpenResult: @escaping (UUID, Int) -> OpenedResult = { _, _ in .notFound },
         onOpenTextInTab: @escaping (String) -> Void = { _ in },
         onOpenMermaidInTab: @escaping (String) -> Void = { _ in },
-        onLayoutChange: @escaping () -> Void = {}
+        onLayoutChange: @escaping () -> Void = {}, isExpanded: Bool? = nil
     ) {
         self.steps = steps
         self.duration = duration
         self.workStartedAt = workStartedAt
-        self.onOpenArtifact = onOpenArtifact
+        self.reads = reads
+        self.onOpenResult = onOpenResult
         self.onOpenTextInTab = onOpenTextInTab
         self.onOpenMermaidInTab = onOpenMermaidInTab
         self.onLayoutChange = onLayoutChange
-        _isExpanded = State(initialValue: duration == nil)
+        _isExpanded = State(initialValue: isExpanded ?? (duration == nil && Self.listed(steps, reads).isEmpty))
     }
 
     var autoExpanded: Bool {
-        duration == nil
+        !isSettled
+    }
+
+    /// The calls to list where no steps are left, as for an answer that was
+    /// opened again.
+    var listedCalls: [AnswerReads.Call] { Self.listed(steps, reads) }
+
+    /// What the list leaves out. Said once nothing is added to it any more.
+    var listNotes: [String] {
+        guard isSettled, let reads else { return [] }
+        return AnswerReadsText.listNotes(reads, hasEveryCall: !steps.isEmpty)
+    }
+
+    private static func listed(_ steps: [AIWorkStep], _ reads: AnswerReads?) -> [AnswerReads.Call] {
+        steps.isEmpty ? reads?.calls ?? [] : []
     }
 
     /// Whether this block's own turn has finished working. Drives the header's
@@ -2239,11 +2292,11 @@ struct TurnWorkSummary: View {
     /// testable per turn — a new turn showing the previous turn's settled label
     /// was reported, and the header alone gives nothing to assert on.
     var isSettled: Bool {
-        duration != nil
+        duration != nil || !listedCalls.isEmpty
     }
 
     var hasBody: Bool {
-        !steps.isEmpty
+        !steps.isEmpty || !listedCalls.isEmpty
     }
 
     var body: some View {
@@ -2273,10 +2326,26 @@ struct TurnWorkSummary: View {
                                 // value, which can therefore only ever
                                 // settle once, never flip back.
                                 isStreaming: !isSettled,
-                                onOpenArtifact: onOpenArtifact,
+                                onOpenResult: onOpenResult,
                                 onOpenTextInTab: onOpenTextInTab,
                                 onOpenMermaidInTab: onOpenMermaidInTab
                             )
+                        }
+                        // The list does not change any more, so its order is
+                        // identity enough.
+                        ForEach(Array(listedCalls.enumerated()), id: \.offset) { index, call in
+                            // Open, since nothing else tells one call from
+                            // the next here.
+                            ActionRow(
+                                action: AIToolAction(call), onOpenInTab: onOpenTextInTab, onOpenResult: onOpenResult,
+                                previousTime: index > 0 ? listedCalls[index - 1].startedAt : nil, isExpanded: true
+                            )
+                        }
+                        ForEach(listNotes, id: \.self) { note in
+                            Text(verbatim: note)
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(.top, 3)
@@ -2307,12 +2376,19 @@ struct TurnWorkSummary: View {
         .onChange(of: isExpanded) { _, _ in onLayoutChange() }
     }
 
+    /// How long the work took and what was read in it. Nil while it goes on.
+    var settledText: String? {
+        guard isSettled else { return nil }
+        return [duration.map { settledLabel($0) }, reads.flatMap { AnswerReadsText.summary($0) }].compactMap(\.self).joined(separator: " · ")
+    }
+
     @ViewBuilder
     private var header: some View {
-        if let duration {
-            Text(settledLabel(duration))
+        if let settledText {
+            Text(verbatim: settledText)
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         } else if let workStartedAt {
             // Pure string formatting off `context.date` each tick — no
             // Task/MainActor work, so this can't feed the app's known
@@ -2372,14 +2448,14 @@ struct WorkStepRow: View {
     /// reparse throttle engages for a still-open step's narration the same
     /// way it does for the main answer bubble.
     var isStreaming = false
-    var onOpenArtifact: (UUID) -> Void = { _ in }
+    var onOpenResult: (UUID, Int) -> OpenedResult = { _, _ in .notFound }
     var onOpenTextInTab: (String) -> Void = { _ in }
     var onOpenMermaidInTab: (String) -> Void = { _ in }
 
     /// The button's action, named so a test can exercise the wiring without
     /// driving SwiftUI. `body` calls exactly this.
-    func openArtifact(_ id: UUID) {
-        onOpenArtifact(id)
+    func open(_ ref: ArtifactRef) -> OpenedResult {
+        onOpenResult(ref.artifactID, ref.versionNumber)
     }
 
     var body: some View {
@@ -2404,7 +2480,9 @@ struct WorkStepRow: View {
             // only from a bare `progress.note` with nothing following it,
             // which correctly renders narration alone, nothing here.
             ForEach(Array(step.actions.enumerated()), id: \.offset) { _, action in
-                ActionRow(action: action, onOpenInTab: onOpenTextInTab)
+                ForEach(Array(action.statements.enumerated()), id: \.offset) { _, statement in
+                    ActionRow(action: statement, onOpenInTab: onOpenTextInTab, onOpenResult: onOpenResult)
+                }
             }
             // What this step actually produced, openable. Previously the row
             // ended at the action badge above — inert `Label` text — so a user
@@ -2412,17 +2490,74 @@ struct WorkStepRow: View {
  // A step with no artifact renders nothing here
             // rather than a dead affordance.
             ForEach(Array(step.artifactRefs.enumerated()), id: \.offset) { _, ref in
-                Button {
-                    openArtifact(ref.artifactID)
-                } label: {
-                    Label(ref.title, systemImage: ref.kind.systemImage)
-                        .font(.system(size: 9, weight: .semibold))
-                        .lineLimit(1)
+                ResultOpener { show in
+                    Button { show(self.open(ref)) } label: {
+                        Label(ref.title, systemImage: ref.kind.systemImage)
+                            .font(.system(size: 9, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.link)
+                    .help(ref.kind.openHelp(ref.title))
+                    .disabled(!ref.kind.isKnown)
                 }
-                .buttonStyle(.link)
-                .help(ref.kind.openHelp(ref.title))
-                .disabled(!ref.kind.isKnown)
             }
+        }
+    }
+}
+
+/// One chip per artifact that the tools of a turn touched. A sibling of the
+/// answer, not a `ChatBlock` case: unlike mermaid/table, which are parsed out
+/// of the model's own markdown text, an artifact ref is structured data already
+/// known at tool-call time (`AISession`'s `recordArtifactRef`).
+struct ArtifactChips: View {
+    let refs: [ArtifactRef]
+    let open: (ArtifactRef) -> OpenedResult
+    let openNewest: (UUID) -> OpenedResult
+    /// The reasons it starts with can be given, by the place of the chip.
+    var problems: [Int: String] = [:]
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            ForEach(Array(refs.enumerated()), id: \.offset) { index, ref in
+                ResultOpener(problem: problems[index]) { show in
+                    Button { show(self.open(ref)) } label: {
+                        Label(ref.title, systemImage: ref.kind.systemImage)
+                            .font(.caption2)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(BerryTheme.bento.opacity(0.5)))
+                    .help(ref.kind.openHelp(ref.title))
+                    .disabled(!ref.kind.isKnown)
+                    .contextMenu {
+                        if ref.kind.isKnown {
+                            Button(L("Open the newest version")) { show(openNewest(ref.artifactID)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A button that opens what was written for an answer, with the reason below
+/// it where that did not open.
+struct ResultOpener<Content: View>: View {
+    /// The value it starts with can be given.
+    @State var problem: String? = nil
+    /// The button. It hands on what came of its action.
+    @ViewBuilder let content: (@escaping (OpenedResult) -> Void) -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            content { opened in
+                let reason = AnswerReadsText.problem(opened)
+                problem = reason
+                if let reason { AccessibilityNotification.Announcement(reason).post() }
+            }
+            if let problem { ProblemLabel(problem) }
         }
     }
 }
@@ -2438,8 +2573,22 @@ struct ActionRow: View {
     /// Cmd-click target: hands the action's full argument to the workspace to
     /// open as a tab.
     var onOpenInTab: (String) -> Void = { _ in }
-    @State private var isExpanded = false
+    var onOpenResult: (UUID, Int) -> OpenedResult = { _, _ in .notFound }
+    /// When the call in the row above began, in a list where the day is shown
+    /// only where it changes.
+    var previousTime: Date? = nil
+    /// The value it starts with can be given.
+    @State var isExpanded = false
     @State private var isInspecting = false
+
+    private var call: AnswerReads.Call? { action.calls.first }
+
+    /// Where the rows that the assistant was given, or a part of, are kept.
+    var keptResult: (id: UUID, version: Int)? {
+        guard let call, call.outcome == .done, call.gaveRows, let id = call.artifactID, let version = call.artifactVersion
+        else { return nil }
+        return (id, version)
+    }
 
     /// What a click should do, as a value. `@State` has no storage outside a
     /// rendered view tree, so a method that flipped `isInspecting` could not be
@@ -2449,13 +2598,15 @@ struct ActionRow: View {
     /// branch was written last.
     enum Gesture: Equatable { case none, inspect, openInTab(String) }
 
+    /// A statement of which only the start is kept can be read, and is not
+    /// opened in a tab.
     func gesture(commandHeld: Bool) -> Gesture {
         guard action.isInspectable, let payload = action.payload else { return .none }
-        return commandHeld ? .openInTab(payload) : .inspect
+        return commandHeld && !action.isPayloadCut ? .openInTab(payload) : .inspect
     }
 
     var body: some View {
-        if action.hasDetail || action.isInspectable {
+        if action.hasDetail || action.isInspectable || keptResult != nil {
             DisclosureGroup(isExpanded: $isExpanded) {
                 VStack(alignment: .leading, spacing: 2) {
                     if action.isInspectable { payloadPreview }
@@ -2467,11 +2618,21 @@ struct ActionRow: View {
                             .padding(.top, 2)
                         detailList(action.outputs)
                     }
+                    if let keptResult {
+                        ResultOpener { show in
+                            Button(L("Open the result")) { show(onOpenResult(keptResult.id, keptResult.version)) }
+                                .buttonStyle(.link)
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                    }
                 }
                 .padding(.top, 2)
             } label: { header }
         } else {
+            // The insets that a DisclosureGroup of macOS 27 gives its label,
+            // so that the rows are in line.
             header
+                .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 4))
         }
     }
 
@@ -2497,7 +2658,7 @@ struct ActionRow: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(BerryTheme.accent)
-        .help(L("Click to view, Cmd-click to open in a tab"))
+        .help(action.isPayloadCut ? L("Click to view") : L("Click to view, Cmd-click to open in a tab"))
         .popover(isPresented: $isInspecting, arrowEdge: .bottom) {
             payloadPopover(payload)
         }
@@ -2509,7 +2670,7 @@ struct ActionRow: View {
                 Text(AIToolDisplay.label(for: action.name))
                     .font(.system(size: 11, weight: .semibold))
                 Spacer()
-                CopyButton(text: payload, help: L("Copy"))
+                if !action.isPayloadCut { CopyButton(text: payload, help: L("Copy")) }
             }
             ScrollView {
                 Text(payload)
@@ -2517,18 +2678,45 @@ struct ActionRow: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button(L("Open in a tab")) {
-                isInspecting = false
-                onOpenInTab(payload)
+            if action.isPayloadCut {
+                Text(L("Only the start of this text is kept."))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            } else {
+                Button(L("Open in a tab")) {
+                    isInspecting = false
+                    onOpenInTab(payload)
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 10))
             }
-            .buttonStyle(.link)
-            .font(.system(size: 10))
         }
         .padding(12)
         .frame(width: 420, height: 260)
     }
 
+    /// The time in the row. VoiceOver keeps the day, as it reads each row alone.
+    func shownTime(of call: AnswerReads.Call, now: Date = Date()) -> String {
+        ReadTime.text(call.startedAt, now: previousTime ?? now)
+    }
+
+    /// The statement can have run later than the time in the row, once it was
+    /// approved. Nil for a row without a time or a statement.
+    var timeHelp: String? { call.flatMap { AnswerReadsText.timeNote(for: $0) } }
+
+    @ViewBuilder
     private var header: some View {
+        if let call {
+            headerLine(Text(verbatim: "\(shownTime(of: call))  \(AnswerReadsText.result(call))").help(timeHelp ?? ""))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(AnswerReadsText.spoken(call, time: ReadTime.text(call.startedAt)))
+                .accessibilityHint(timeHelp ?? "")
+        } else {
+            headerLine(Text(verbatim: statusText))
+        }
+    }
+
+    private func headerLine(_ result: some View) -> some View {
         HStack(spacing: 6) {
             Label(
                 AIToolDisplay.label(for: action.name),
@@ -2537,10 +2725,21 @@ struct ActionRow: View {
             .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(BerryTheme.accent)
             Spacer()
-            Text(statusText)
+            result
                 .font(.system(size: 9))
-                .foregroundStyle([.completed, .stopped].contains(action.status) ? Color.secondary : Color.red)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(didFail ? Color.red : Color.secondary)
         }
+    }
+
+    /// By the call where there is one: a tool that ran several statements is
+    /// completed also when one of them failed. A step that was stopped or
+    /// denied is no failure: a person or a setting decided so. Each of them has
+    /// its word in the row, so the colour is not the only sign.
+    var didFail: Bool {
+        guard let call else { return action.status == .failed }
+        return call.outcome == .failed
     }
 
     /// Localized here rather than in `AIToolAction.statusLabel`, which is in
@@ -2581,7 +2780,7 @@ struct ActionRow: View {
 /// tool_registry.rs`'s `builtin_descriptors`; an unmapped/newer tool name
 /// (a client that hasn't shipped a matching entry yet) falls back to the
 /// raw name and a generic gear icon rather than hiding the sub-block.
-private enum AIToolDisplay {
+enum AIToolDisplay {
     private static let byName: [String: (label: String, systemImage: String)] = [
         "get_schema": (L("Reading schema"), "list.bullet.rectangle"),
         "propose_sql": (L("Drafting SQL"), "pencil"),

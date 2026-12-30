@@ -395,6 +395,15 @@ struct AccessChangeTests {
         #expect(none.after.sources.isEmpty)
     }
 
+    @Test func mysqlTakesTheGrantOptionBackOnce() {
+        let place = Self.on("my_shop")
+        let option = AccessGrant(Self.ann.name, ["GRANT OPTION"], on: place, isGrantable: true)
+        let change = Self.mysql([option]).change(.noAccess, in: place)
+        #expect(change.statements == ["REVOKE GRANT OPTION ON `my_shop`.* FROM \(Self.annText)"])
+        #expect(change.canApply)
+        #expect(Self.mysql([option], passable: []).change(.noAccess, in: place).proposal.missing == ["GRANT OPTION ON `my_shop`.*"])
+    }
+
     @Test func mysqlPresetsOfAWriter() {
         let place = Self.on("my_shop"), ann = Self.ann.name
         let planner = Self.mysql([AccessGrant(ann, ["SELECT", "INSERT", "UPDATE", "DELETE", "DROP", "EXECUTE", "SHOW VIEW"], on: place)])
@@ -535,7 +544,7 @@ struct AccessChangeTests {
     private static func inShop(_ name: String) -> AccountName { AccountName(name, database: "shop") }
 
     private static func sqlServer(
-        _ grants: [AccessGrant] = [], memberships: [RoleMembership] = [], accounts: [AccountInfo] = [app],
+        _ grants: [AccessGrant] = [], memberships: [RoleMembership] = [], account: AccountInfo = app, accounts: [AccountInfo] = [app],
         passable: [AccessGrant]? = nil, unknown: Set<String> = [], isOwner: Bool = true
     ) -> AccessChangePlanner {
         let scope = AccessScope(
@@ -552,9 +561,9 @@ struct AccessChangeTests {
             unknown: unknown, ownedPlaces: isOwner ? [shop] : []
         )
         return AccessChangePlanner(
-            account: app, scope: scope,
+            account: account, scope: scope,
             basis: AccessChangeBasis(
-                accounts: accounts, memberships: memberships, grants: fixed + grants, active: [app.name], facts: facts
+                accounts: accounts, memberships: memberships, grants: fixed + grants, active: [account.name], facts: facts
             ), dialect: SQLServerDialect()
         )
     }
@@ -568,6 +577,18 @@ struct AccessChangeTests {
         #expect(change.after.sources.map(\.entry.roles) == [[Self.inShop("db_datareader")]])
         // Without a user it has nothing of its own to lose.
         #expect(Self.sqlServer().change(.noAccess, in: Self.shop).statements.isEmpty)
+    }
+
+    /// What a user without a login has by a role is not its own.
+    @Test func theRightsOfARoleAreNotThoseOfItsMember() {
+        let ann = AccountInfo(Self.inShop("ann")), owners = Self.inShop("db_owner")
+        let grants = [
+            AccessGrant(owners, ["CONTROL"], on: Self.shop, isGrantable: true), AccessGrant(ann.name, ["EXECUTE"], on: Self.shop),
+        ]
+        let change = Self.sqlServer(grants, memberships: [RoleMembership(ann.name, in: owners)], account: ann, accounts: [ann])
+            .change(.readOnly, in: Self.shop)
+        #expect(change.own.map(\.holder) == [ann.name])
+        #expect(change.after.sources(beyond: [.read]).map(\.entry.roles) == [[owners]])
     }
 
     @Test func readOnlyLeavesTheWritersRole() {
@@ -687,15 +708,8 @@ struct AccessChangeTests {
 
     // MARK: What is read
 
-    private struct Catalog: ActivityQuerying {
-        let answers: [(String, ActivityRows)]
-        func rows(_ statement: String) async throws -> ActivityRows {
-            answers.first { statement.contains($0.0) }?.1 ?? ActivityRows(columns: [], rows: [])
-        }
-    }
-
     @Test func postgresFactsAreRead() async throws {
-        let catalog = Catalog(answers: [
+        let catalog = ScriptedCatalog([
             ("has_schema_privilege", ActivityRows(
                 columns: ["schema", "grantable", "revokes_as_owner"],
                 rows: [[.null, .bool(true), .bool(false)], [.text("sales"), .bool(false), .bool(true)]]
@@ -729,7 +743,7 @@ struct AccessChangeTests {
         func row(_ level: String, _ database: BerryValue, _ privilege: String, _ grantable: String) -> [BerryValue] {
             [.text(level), database, .null, .null, .text("'lead'@'%'"), .text(privilege), .text(grantable)]
         }
-        let catalog = Catalog(answers: [
+        let catalog = ScriptedCatalog([
             ("information_schema.SCHEMATA", ActivityRows(columns: ["name"], rows: [[.text("other")], [.text("shop")]])),
             ("USER_PRIVILEGES", ActivityRows(
                 columns: ["level", "db", "name", "col", "grantee", "privilege", "grantable"],
@@ -749,7 +763,7 @@ struct AccessChangeTests {
     }
 
     @Test func sqlServerFactsKeepWhatIsNotKnown() async throws {
-        let catalog = Catalog(answers: [
+        let catalog = ScriptedCatalog([
             ("IS_ROLEMEMBER", ActivityRows(columns: ["owner", "users", "control"], rows: [[.null, .int(1), .int(0)]])),
             (".schemas", ActivityRows(columns: ["name", "control"], rows: [[.text("sales"), .int(1)]])),
         ])

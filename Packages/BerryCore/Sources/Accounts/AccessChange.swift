@@ -35,7 +35,7 @@ public struct AccessChangePlanner: Sendable {
         let resolved = resolver(after)
         let result = resolved.access(to: place, of: account, grants: after.grants)
         // The database user of a login is the login itself.
-        let users = resolved.roles(of: account.name).filter { AccessEntry.shownRoles($0.path).isEmpty }.map(\.name)
+        let users = resolved.roles(of: account.name).filter { AccessEntry.shownRoles($0.path, of: account.name).isEmpty }.map(\.name)
         let replaced = Set(proposal.replaced.map(GrantKey.init))
         let own = after.grants.filter { grant in
             guard grant.kind == .granted, grant.holder == account.name || users.contains(grant.holder) else { return false }

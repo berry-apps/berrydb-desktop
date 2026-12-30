@@ -91,11 +91,11 @@ extension SQLServerDialect: LoginMapping {
     }
 
     public func statements(opening database: String, for login: AccountName, user: DatabaseUser?, roles: Set<String>) -> [String] {
-        let name = quoteIdentifier(user?.name ?? login.name), held = Set(user?.roles ?? [])
+        let member = AccountName(user?.name ?? login.name, database: database), held = Set(user?.roles ?? [])
         var found: [String] = []
-        if user == nil { found.append(createUser(AccountName(login.name, database: database), for: login).sql) }
-        found += roles.subtracting(held).sorted().map { "ALTER ROLE \(quoteIdentifier($0)) ADD MEMBER \(name)" }
-        found += held.subtracting(roles).sorted().map { "ALTER ROLE \(quoteIdentifier($0)) DROP MEMBER \(name)" }
+        if user == nil { found.append(createUser(member, for: login).sql) }
+        found += roles.subtracting(held).sorted().map { "ALTER ROLE \(quoteIdentifier($0)) ADD MEMBER \(quoteIdentifier(member.name))" }
+        found += held.subtracting(roles).sorted().map { leave(RoleMembership(member, in: AccountName($0, database: database))) }
         return found.map { run($0, in: database) }
     }
 

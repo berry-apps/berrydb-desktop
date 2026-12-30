@@ -12,19 +12,6 @@ import Testing
 /// may see of it, and what is said when no answer comes.
 @Suite("Password change")
 struct PasswordChangeTests {
-    /// Answers with prepared rows and keeps what it was asked.
-    private actor Catalog: ActivityQuerying {
-        private(set) var statements: [String] = []
-        private let answers: [(String, ActivityRows)]
-
-        init(_ answers: [(String, ActivityRows)]) { self.answers = answers }
-
-        func rows(_ statement: String) async throws -> ActivityRows {
-            statements.append(statement)
-            return answers.first { statement.contains($0.0) }?.1 ?? ActivityRows(columns: [], rows: [])
-        }
-    }
-
     struct Case: Sendable, CustomTestStringConvertible {
         let testDescription: String
         let dialect: any PasswordChanging
@@ -135,7 +122,7 @@ struct PasswordChangeTests {
         let account = AccountInfo(AccountName("app"))
         func method(_ version: Int, _ encryption: String, _ iterations: BerryValue) async throws -> (PasswordMethod, [String]) {
             let answer = ActivityRows(columns: ["encryption", "iterations"], rows: [[.text(encryption), iterations]])
-            let catalog = Catalog([("password_encryption", answer)])
+            let catalog = ScriptedCatalog([("password_encryption", answer)])
             let scope = AccessScope(reader: AccountName("me"), product: .postgres(version: version))
             let found = try await PostgresDialect().passwordMethod(for: account, isOwn: false, catalog, scope: scope)
             return (found, await catalog.statements)
@@ -165,7 +152,7 @@ struct PasswordChangeTests {
         func statement(plugin: String, needsCurrent: BerryValue, isOwn: Bool, setting: String = "OFF") async throws -> String? {
             let row = ActivityRows(columns: ["plugin", "needs_current"], rows: [[.text(plugin), needsCurrent]])
             let variable = ActivityRows(columns: ["Variable_name", "Value"], rows: [[.text("password_require_current"), .text(setting)]])
-            let catalog = Catalog([("FROM mysql.user", row), ("password_require_current", variable)])
+            let catalog = ScriptedCatalog([("FROM mysql.user", row), ("password_require_current", variable)])
             let account = AccountInfo(AccountName("app", host: "10.%"))
             let scope = AccessScope(reader: AccountName("me", host: "%"), product: .mysql(matchesWildcards: true))
             let method = try await MySQLDialect().passwordMethod(for: account, isOwn: isOwn, catalog, scope: scope)
@@ -188,7 +175,7 @@ struct PasswordChangeTests {
         func statement(plugin: String, validates: Bool) async throws -> String? {
             let row = ActivityRows(columns: ["plugin", "needs_current"], rows: [[.text(plugin), .null]])
             let found = ActivityRows(columns: ["found"], rows: [[.int(validates ? 1 : 0)]])
-            let catalog = Catalog([("FROM mysql.user", row), ("PASSWORD VALIDATION", found)])
+            let catalog = ScriptedCatalog([("FROM mysql.user", row), ("PASSWORD VALIDATION", found)])
             let account = AccountInfo(AccountName("app", host: "10.%"))
             let scope = AccessScope(reader: AccountName("me", host: "%"), product: .mariadb)
             let method = try await MySQLDialect().passwordMethod(for: account, isOwn: true, catalog, scope: scope)
@@ -218,7 +205,7 @@ struct PasswordChangeTests {
 
     @Test func sqlServerNamesTheOldPasswordOnlyWhereItHasTo() async throws {
         func statement(_ name: AccountName, isOwn: Bool, isFree: Bool) async throws -> (String?, [String]) {
-            let catalog = Catalog([("HAS_PERMS_BY_NAME", ActivityRows(columns: ["allowed"], rows: [[.int(isFree ? 1 : 0)]]))])
+            let catalog = ScriptedCatalog([("HAS_PERMS_BY_NAME", ActivityRows(columns: ["allowed"], rows: [[.int(isFree ? 1 : 0)]]))])
             let account = AccountInfo(name), scope = AccessScope(reader: AccountName("me"), product: .sqlServer)
             let method = try await SQLServerDialect().passwordMethod(for: account, isOwn: isOwn, catalog, scope: scope)
             let sql = SQLServerDialect().passwordStatement(for: account, password: "n'", current: "c", method: method, scope: scope)
@@ -275,7 +262,7 @@ struct PasswordChangeTests {
         let row = ActivityRows(
             columns: ["reader", "sign_in", "database", "version"], rows: [[.text("owner"), .text("app"), .text("shop"), .text("170000")]]
         )
-        let scope = try await PostgresDialect().accessScope(Catalog([("AS reader", row)]), database: nil)
+        let scope = try await PostgresDialect().accessScope(ScriptedCatalog([("AS reader", row)]), database: nil)
         #expect(scope.reader == AccountName("owner") && scope.signIn == AccountName("app"))
         let method = PasswordMethod(.scramSHA256(iterations: 2))
         func change(_ name: String) throws -> PasswordChange {
@@ -297,7 +284,7 @@ struct PasswordChangeTests {
                 columns: ["reader", "edition", "db", "own_db", "db_user", "authentication", "sees_server", "sees_db"],
                 rows: [[.text("app"), .int(3), .text("shop"), .text("shop"), .text("app"), .int(authentication), .int(1), .int(1)]]
             )
-            return try await SQLServerDialect().accessScope(Catalog([("AS reader", row)]), database: "shop")
+            return try await SQLServerDialect().accessScope(ScriptedCatalog([("AS reader", row)]), database: "shop")
         }
         #expect(try await scope(authentication: 2).signIn == AccountName("app", database: "shop"))
         #expect(try await scope(authentication: 1).signIn == AccountName("app"))

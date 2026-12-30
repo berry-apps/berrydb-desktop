@@ -231,7 +231,7 @@ struct ObjectTabStateTests {
             let row = try await markedRow(of: state, in: view), height = view.bounds.height
             let isWhole = row.map { $0.lowerBound > 0 && $0.upperBound < height } ?? false
             let place = row.map { "\($0.lowerBound) to \($0.upperBound)" } ?? "nowhere"
-            #expect(isWhole, "\(time): \(place) in a pane of \(height), after \(scroller.steps) steps")
+            #expect(isWhole, "\(time): \(place) in a pane of \(height), after \(scroller.steps) steps, at \(scroller.extent)")
         }
         _ = try await ViewSnapshot.picture(of: page(state, scroller), size: CGSize(width: 900, height: 500)) { view in
             try await ViewSnapshot.wait(for: view) { scroller.steps > 0 && scroller.goal == nil }

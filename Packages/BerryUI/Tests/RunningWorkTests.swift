@@ -3,8 +3,10 @@ import BerryDataSourceKit
 import BerryDriverKit
 import BerryDriverMySQL
 import BerryDriverPostgres
+import BerryDriverSQLServer
 import BerryDriverSQLite
 import BerryDriverTestKit
+import BerryGraph
 import Foundation
 import SwiftUI
 import Testing
@@ -70,6 +72,57 @@ private struct StuckDriver: DatabaseDriver {
     static let dialect: any SQLDialect = SQLiteDialect()
 
     func connect(_ config: ConnectionConfig) async throws -> any DriverConnection { StuckConnection() }
+}
+
+/// A server that never answers a sign-in.
+private struct SilentDriver: DatabaseDriver {
+    static let id = DriverID.postgres
+    static let displayName = "Silent"
+    static let capabilities = Capabilities()
+    static let dialect: any SQLDialect = PostgresDialect()
+
+    func connect(_ config: ConnectionConfig) async throws -> any DriverConnection {
+        try await Task.sleep(for: .seconds(3_600))
+        throw DriverError.notConnected
+    }
+}
+
+/// A registered screen whose work is of no use without its tab. The tab is
+/// open, and the work runs until it is stopped.
+@MainActor
+private final class WorkingScreen {
+    let tab: String
+    let work: Task<Void, Never>
+    private weak var workspace: WorkspaceViewModel?
+
+    init(_ title: String, in workspace: WorkspaceViewModel) {
+        let id = UUID().uuidString
+        WorkspaceScreens.register(WorkspaceScreen(
+            id: id, title: title, systemImage: "star", menu: .database, isEnabled: { _ in false }, onOpen: { _ in }, facts: { _ in [] },
+            content: { _, _, _ in AnyView(EmptyView()) }
+        ))
+        workspace.openScreen(id)
+        tab = WorkspaceTab.screen(id).id
+        work = workspace.startWork(title) { await untilCancelled() }
+        self.workspace = workspace
+        watch()
+    }
+
+    private func watch() {
+        guard let workspace else { return }
+        guard workspace.tab(for: tab) != nil else { return work.cancel() }
+        withObservationTracking {
+            _ = workspace.tabs
+        } onChange: { [weak self] in
+            // Told before the change.
+            Task { @MainActor [weak self] in self?.watch() }
+        }
+    }
+}
+
+@MainActor
+private func untilCancelled() async {
+    while !Task.isCancelled { try? await Task.sleep(nanoseconds: 1_000_000) }
 }
 
 /// Backups, restores, imports and scripts that run when the app is quit or
@@ -161,6 +214,44 @@ struct RunningWorkTests {
         }
     }
 
+    /// The other window goes on with the connection, but not with what the
+    /// transaction had changed.
+    @Test func aStoppedScriptNamesTheTransactionOfTheOtherWindow() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let session = try #require(workspace.session)
+            let hasBegun = await workspace.transaction.begin(session: session)
+            #expect(hasBegun)
+            let other = try fixture.newEditor(typing: "INSERT INTO t (name) VALUES ('other');")
+            let tab = try #require(workspace.activeTabID)
+            other.run(.all, on: session, presenter: nil)
+            try await until { await !other.isRunning }
+            #expect(other.results.first?.buffer.state == .complete)
+            workspace.detachTab(tab)
+            #expect(workspace.unsavedWork(before: .closingWindow).items.isEmpty)
+
+            let document = try fixture.newEditor(typing: Self.slowInsert)
+            document.run(.all, on: session, presenter: nil)
+            try await until { await document.results.count == 1 }
+            let both = [UnsavedWork.Item.runningScript(in: document.title), .transactionAtRisk]
+            #expect(workspace.unsavedWork(before: .closingWindow).items == both)
+            // The text of a closed tab goes too.
+            let script = try #require(workspace.activeTab)
+            #expect(workspace.unsavedWork(in: [script], before: .closingTabs).items == [.text(of: document.title)] + both)
+
+            workspace.closeWorkspace()
+            try await until { await !document.isRunning }
+            // Asked behind the statement. SQLite has rolled back by then,
+            // unless the stop came before the first step of the write.
+            let left = await session.serverTransactionState()
+            try await until { await workspace.transaction.isActive == (left == .open) }
+            #expect(workspace.session?.id == session.id)
+            workspace.closeDetachedTab(tab)
+            await workspace.closingGraphWork?.value
+        }
+    }
+
     @Test func aRunningReadAsksNothing() async throws {
         try await UnsavedWorkFixture.with { fixture in
             try await fixture.connect(try await fixture.profile("shop"))
@@ -174,6 +265,26 @@ struct RunningWorkTests {
             document.cancel()
             try await until { await !document.isRunning }
         }
+    }
+
+    /// Only SQLite has the statistics in tables of the file.
+    @Test(arguments: [(DriverID.sqlite, true), (.libsql, true), (.postgres, false)])
+    func analyzeIsAChangeWhereItWritesTheFile(driver: DriverID, isChange: Bool) async throws {
+        let dialect: any SQLDialect = driver == .postgres ? PostgresDialect() : SQLiteDialect()
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "scripted"),
+            connection: RecordedConnection(matching: .contains, hold: HeldStatement("ANALYZE").hold),
+            capabilities: Capabilities(transactions: true), dialect: dialect, driverDisplayName: "Scripted", tunnel: nil,
+            recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "query 1", text: "SELECT 1; ANALYZE;")
+        document.run(.all, on: session, presenter: nil)
+        try await until { await document.results.dropFirst().first?.buffer.isStatementRunning == true }
+        #expect(document.isChangingData == isChange)
+        document.cancel()
+        try await until { await !document.isRunning }
+        #expect(!document.isChangingData)
     }
 
     /// It has no sheet of its own, so its tab and its window can go first. A
@@ -396,6 +507,424 @@ struct RunningWorkTests {
         }
     }
 
+    /// A tab in a window of its own goes on, and so does what runs in it.
+    @Test func theWorkOfAScreenEndsWithTheWindowOfItsTab() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            let inside = WorkingScreen("Inside", in: workspace), apart = WorkingScreen("Apart", in: workspace)
+            // As a backup does, this goes on without the tab it began in.
+            let report = workspace.startWork("Report") { await untilCancelled() }
+            workspace.detachTab(apart.tab)
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+            try await end(of: inside.work)
+            #expect(workspace.tabs.map(\.id) == [apart.tab])
+            #expect(!apart.work.isCancelled && !report.isCancelled)
+            #expect(question(workspace)?.items == [.runningWork("Apart"), .runningWork("Report")])
+
+            workspace.closeDetachedTab(apart.tab)
+            try await end(of: apart.work)
+            try await end(of: report)
+            #expect(workspace.runningWork.works.isEmpty)
+        }
+    }
+
+    @Test func theWorkOfAScreenEndsWithItsTabAlone() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            let closed = WorkingScreen("Closed", in: workspace), open = WorkingScreen("Open", in: workspace)
+            workspace.closeTab(id: closed.tab)
+            try await end(of: closed.work)
+            #expect(!open.work.isCancelled)
+            #expect(question(workspace)?.items == [.runningWork("Open")])
+            workspace.closeTab(id: open.tab)
+            try await end(of: open.work)
+        }
+    }
+
+    enum Place: CaseIterable { case onlyWindow, besideAnotherWindow, windowOfItsOwn }
+
+    /// It reads on connections of its own, which do not close with that of the
+    /// window.
+    @Test(arguments: Place.allCases)
+    func aComparisonOfAccountsEndsWithTheWindowOfItsTab(place: Place) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            workspace.connectionManager = ConnectionManager(driverType: { _ in SilentDriver.self })
+            _ = try fixture.newEditor(typing: "")
+            let editor = try #require(workspace.activeTabID)
+            workspace.openScreen(WorkspaceScreen.accessCompareID)
+            let tab = try #require(workspace.activeTabID), model = try #require(workspace.accessCompare)
+            let reading = try compare(in: model)
+            switch place {
+            case .onlyWindow: break
+            case .besideAnotherWindow: workspace.detachTab(editor)
+            case .windowOfItsOwn: workspace.detachTab(tab)
+            }
+
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+            // No command gives this screen a window of its own. The case is
+            // there for screens that can have one.
+            if place == .windowOfItsOwn {
+                #expect(!reading.isCancelled && workspace.accessCompare === model && model.isRunning)
+                workspace.closeDetachedTab(tab)
+            }
+            #expect(reading.isCancelled && workspace.accessCompare == nil && !model.isRunning)
+            try await end(of: reading)
+            if place == .besideAnotherWindow { workspace.closeDetachedTab(editor) }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aComparisonOfSchemasEndsWithTheWindowOfItsTab(besideAnotherWindow: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            workspace.connectionManager = ConnectionManager(driverType: { _ in SilentDriver.self })
+            let dev = try await fixture.profile("dev"), live = try await fixture.profile("live")
+            _ = try fixture.newEditor(typing: "")
+            let editor = try #require(workspace.activeTabID)
+            if besideAnotherWindow { workspace.detachTab(editor) }
+            workspace.openTool(.compareSchemas)
+            let model = try #require(workspace.schemaCompare)
+            model.choose(dev.id, for: .source)
+            model.choose(live.id, for: .target)
+            model.compare()
+            #expect(model.phase == .reading)
+            let reading = try #require(model.task)
+
+            workspace.closeWorkspace()
+            #expect(model.phase == .idle && workspace.schemaCompare == nil)
+            try await end(of: reading)
+            if besideAnotherWindow { workspace.closeDetachedTab(editor) }
+            await workspace.closingGraphWork?.value
+        }
+    }
+
+    /// As the page of an object does, which can show the routines. The main
+    /// window comes back for them and can be closed again before the page.
+    @Test(arguments: [false, true])
+    func aScreenOpenedBesideAClosedWindowEndsWithIt(mainWindowClosesAgain: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            workspace.connectionManager = ConnectionManager(driverType: { _ in SilentDriver.self })
+            _ = try fixture.newEditor(typing: "")
+            let editor = try #require(workspace.activeTabID)
+            workspace.detachTab(editor)
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+
+            workspace.open(from: editor) { workspace.openScreen(WorkspaceScreen.accessCompareID) }
+            let model = try #require(workspace.accessCompare), reading = try compare(in: model)
+            #expect(workspace.detachedTabIDs == [editor])
+            #expect(workspace.tabs.count == 2)
+            if mainWindowClosesAgain { workspace.closeWorkspace() } else { workspace.closeDetachedTab(editor) }
+            #expect(workspace.tabs.map(\.id) == (mainWindowClosesAgain ? [editor] : []))
+            #expect(workspace.accessCompare == nil && reading.isCancelled && !model.isRunning)
+            try await end(of: reading)
+            workspace.closeDetachedTab(editor)
+            await workspace.closingGraphWork?.value
+        }
+    }
+
+    /// The main window that comes back has its panes, in which a text can be
+    /// run again.
+    @Test(arguments: [false, true])
+    func aScriptOfAMainWindowShownAgainIsNamedAndStops(mainWindowClosesAgain: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let session = try #require(workspace.session)
+            let document = try fixture.newEditor(typing: Self.slowInsert)
+            _ = try fixture.newEditor(typing: "")
+            let other = try #require(workspace.activeTab)
+            workspace.detachTab(other.id)
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+            #expect(workspace.unsavedWork(before: .closingWindow).items.isEmpty)
+
+            document.run(.all, on: session, presenter: nil)
+            try await until { await document.results.count == 1 }
+            let item = UnsavedWork.Item.runningScript(in: document.title)
+            #expect(workspace.unsavedWork(before: .closingWindow).items == [item])
+            #expect(workspace.unsavedWork(in: [other], before: .closingTabs).items == [item])
+            #expect(question(workspace)?.items == [item])
+
+            if mainWindowClosesAgain { workspace.closeWorkspace() } else { workspace.closeDetachedTab(other.id) }
+            try await until { await !document.isRunning }
+            #expect(document.results.first?.buffer.state == .cancelled)
+            if mainWindowClosesAgain {
+                #expect(workspace.session?.id == session.id && workspace.detachedTabIDs == [other.id])
+                workspace.closeDetachedTab(other.id)
+            }
+            await workspace.closingGraphWork?.value
+        }
+    }
+
+    /// A main window that came back can be the last one, and a text can still
+    /// be run in it.
+    @Test func aMainWindowShownAgainIsAskedAboutOnQuittingWhenItIsTheLast() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let session = try #require(workspace.session)
+            let document = try fixture.newEditor(typing: Self.slowInsert)
+            _ = try fixture.newEditor(typing: "")
+            let other = try #require(workspace.activeTabID)
+            workspace.detachTab(other)
+            let window = await fixture.mainWindowShownAgain()
+            defer { window.close() }
+            workspace.closeDetachedTab(other)
+            await workspace.closingGraphWork?.value
+            #expect(WorkspaceViewModel.openWorkspaces.contains(workspace))
+
+            document.run(.all, on: session, presenter: nil)
+            try await until { await document.results.count == 1 }
+            let item = UnsavedWork.Item.runningScript(in: document.title)
+            #expect(question(workspace)?.items == [item])
+            #expect(workspace.unsavedWork(before: .closingWindow).items == [item])
+
+            workspace.closeWorkspace()
+            #expect(!WorkspaceViewModel.openWorkspaces.contains(workspace))
+            try await until { await !document.isRunning }
+            #expect(document.results.first?.buffer.state == .cancelled)
+            await workspace.closingGraphWork?.value
+        }
+    }
+
+    /// It goes on with the connection when the last tab in a window of its own
+    /// closes, and ends the session when it closes itself.
+    @Test func aMainWindowShownAgainKeepsItsConnection() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let session = try #require(workspace.session)
+            _ = try fixture.newEditor(typing: "")
+            let other = try #require(workspace.activeTab)
+            workspace.detachTab(other.id)
+            let window = await fixture.mainWindowShownAgain()
+            defer { window.close() }
+            let hasBegun = await workspace.transaction.begin(session: session)
+            #expect(hasBegun)
+            #expect(workspace.unsavedWork(in: [other], before: .closingTabs).items.isEmpty)
+
+            workspace.closeDetachedTab(other.id)
+            await workspace.closingGraphWork?.value
+            // What would close the connection at the next BEGIN.
+            #expect(workspace.transaction.isActive && workspace.transaction.onOpen == nil)
+            let answers = await session.connection.ping()
+            #expect(answers && WorkspaceViewModel.openWorkspaces.contains(workspace))
+            #expect(workspace.unsavedWork(before: .closingWindow).items == [.openTransaction])
+
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+            #expect(!WorkspaceViewModel.openWorkspaces.contains(workspace))
+            try await until { await !session.connection.ping() }
+        }
+    }
+
+    /// The transaction goes on with the window of the other tab.
+    @Test func aPaneOfAMainWindowShownAgainClosesWithoutTheTransaction() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let session = try #require(workspace.session)
+            _ = try fixture.newEditor(typing: "")
+            let pane = try #require(workspace.activeTab)
+            _ = try fixture.newEditor(typing: "")
+            let other = try #require(workspace.activeTab)
+            workspace.detachTab(other.id)
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+            let hasBegun = await workspace.transaction.begin(session: session)
+            #expect(hasBegun)
+
+            #expect(workspace.unsavedWork(in: [pane], before: .closingTabs).items.isEmpty)
+            #expect(workspace.unsavedWork(in: [other], before: .closingTabs).items == [.openTransaction])
+            #expect(workspace.unsavedWork(in: [pane, other], before: .closingTabs).items == [.openTransaction])
+            workspace.closeDetachedTab(other.id)
+            await workspace.closingGraphWork?.value
+        }
+    }
+
+    /// The reading of two accounts, which goes on until it is stopped.
+    private func compare(in model: AccessCompareModel) throws -> Task<Void, Never> {
+        model.confirm(AccessCompareModel.Question(
+            sides: [.source: ComparedShops.profile("Shop dev"), .target: ComparedShops.profile("Shop live")], names: []
+        ))
+        return try #require(model.task)
+    }
+
+    /// SQLite keeps the transaction, with which the other window goes on.
+    @Test(arguments: [false, true])
+    func aReadOfSQLiteStopsWithItsWindow(isInTransaction: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let session = try #require(workspace.session)
+            _ = try fixture.newEditor(typing: "")
+            let other = try #require(workspace.activeTabID)
+            workspace.detachTab(other)
+            if isInTransaction {
+                let hasBegun = await workspace.transaction.begin(session: session)
+                #expect(hasBegun)
+            }
+            let document = try fixture.newEditor(typing: """
+                WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 20000000) SELECT count(*) FROM c;
+                """)
+            document.run(.all, on: session, presenter: nil)
+            try await until { await document.results.count == 1 }
+
+            workspace.closeWorkspace()
+            try await until { await !document.isRunning }
+            let result = try #require(document.results.first)
+            #expect(result.buffer.state == .cancelled)
+            #expect(workspace.transaction.isActive == isInTransaction)
+            workspace.closeDetachedTab(other)
+            await workspace.closingGraphWork?.value
+        }
+    }
+
+    /// A workspace on a scripted server, on which a read of the table `big`
+    /// goes on until it is stopped, with an editor that runs nothing yet and
+    /// the tab of that table.
+    private func withReads(
+        on driver: DriverID, isInTransaction: Bool = true, losesTransactionOnStop: Bool = false,
+        _ body: @MainActor (WorkspaceViewModel, Session, EditorDocument, TableTabState) async throws -> Void
+    ) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            let connection = RecordedConnection(matching: .contains, hold: HeldStatement("big").hold)
+            await connection.reportTransactionLossOnStop(losesTransactionOnStop)
+            let session = Session(
+                id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "scripted"),
+                connection: connection, capabilities: Capabilities(transactions: true),
+                dialect: driver == .mysql ? MySQLDialect() : PostgresDialect(), driverDisplayName: "Scripted", tunnel: nil,
+                recordHistory: false
+            )
+            defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+            workspace.session = session
+            if isInTransaction {
+                let hasBegun = await workspace.transaction.begin(session: session)
+                #expect(hasBegun && workspace.transaction.isActive)
+            }
+            workspace.newEditorTab(text: "SELECT * FROM big;")
+            guard case .editor(let document)? = workspace.activeTab else { throw DriverError.unsupported("no editor opened") }
+            workspace.select(SchemaObject(kind: .table, name: "big"))
+            guard case .table(let table)? = workspace.activeTab else { throw DriverError.unsupported("no table opened") }
+            try await until { await table.buffer.isStatementRunning }
+            try await body(workspace, session, document, table)
+        }
+    }
+
+    /// PostgreSQL gives the transaction up with any statement that is stopped,
+    /// MySQL with none.
+    @Test(arguments: [DriverID.postgres, .mysql])
+    func aReadThatStopsWithItsTabNamesTheTransaction(driver: DriverID) async throws {
+        try await withReads(on: driver) { workspace, session, document, table in
+            let named: [UnsavedWork.Item] = driver == .postgres ? [.transactionAtRisk] : []
+            let tableTab = WorkspaceTab.table(table), editor = WorkspaceTab.editor(document)
+            #expect(workspace.unsavedWork(in: [tableTab], before: .closingTabs).items == named)
+            #expect(!workspace.hasUnsavedChanges(tableTab))
+            // Nothing runs in this one.
+            #expect(workspace.unsavedWork(in: [editor], before: .closingTabs).items.isEmpty)
+            workspace.closeTab(id: tableTab.id)
+            #expect(!table.buffer.isStatementRunning)
+
+            document.run(.all, on: session, presenter: nil)
+            try await until { await document.results.first?.buffer.isStatementRunning == true }
+            #expect(workspace.unsavedWork(in: [editor], before: .closingTabs).items == named)
+            document.cancel()
+            try await until { await !document.isRunning }
+            #expect(workspace.unsavedWork(in: [editor], before: .closingTabs).items.isEmpty)
+        }
+    }
+
+    @Test func aReadOutsideATransactionStopsWithItsTabUnasked() async throws {
+        try await withReads(on: .postgres, isInTransaction: false) { workspace, _, _, table in
+            #expect(workspace.unsavedWork(in: [.table(table)], before: .closingTabs).items.isEmpty)
+            #expect(workspace.unsavedWork(in: [.table(table)], before: .rereading).items.isEmpty)
+        }
+    }
+
+    /// Reload, sort and filter stop the read that runs. Cancel waits for it.
+    @Test(arguments: [DriverID.postgres, .mysql])
+    func readingATableAgainNamesTheTransactionOfItsRead(driver: DriverID) async throws {
+        try await withReads(on: driver) { workspace, session, document, table in
+            let asked = UnsavedWorkQuestionTests.Asked()
+            workspace.askAboutUnsavedWork = asked.ask
+            let named: [UnsavedWork.Item] = driver == .postgres ? [.transactionAtRisk] : []
+            let questions = named.isEmpty ? [] : [named]
+            let sort: @MainActor () -> Void = {
+                workspace.confirmingReread(of: .table(table)) { table.sort(by: "id", ascending: false, session: session) }
+            }
+            sort()
+            #expect(asked.works.map(\.items) == questions)
+            #expect((table.loadedSort == nil) == (driver == .postgres))
+            asked.answer = .discard
+            sort()
+            #expect(table.loadedSort?.column == "id")
+            table.buffer.cancel()
+
+            document.run(.all, on: session, presenter: nil)
+            try await until { await document.results.first?.buffer.isStatementRunning == true }
+            let editor = WorkspaceTab.editor(document)
+            #expect(workspace.unsavedWork(in: [editor], before: .replacingResults).items == named)
+            // Nothing is run again meanwhile, so nothing is asked.
+            let count = asked.works.count
+            workspace.confirmingReread(of: editor) { document.title = "run again" }
+            #expect(asked.works.count == count && document.title != "run again")
+            document.cancel()
+            try await until { await !document.isRunning }
+        }
+    }
+
+    /// Nobody asked for the read after an import, so it waits for the one that
+    /// runs where stopping that can end the transaction.
+    @Test func theRowsOfAnImportWaitForTheReadThatRuns() async throws {
+        try await withReads(on: .mysql, losesTransactionOnStop: true) { _, session, _, table in
+            let connection = try #require(session.connection as? RecordedConnection)
+            let count: @Sendable () -> Int = { connection.statements.filter { $0.contains("big") }.count }
+            let before = count()
+            table.readOnceNothingIsStaged(session: session)
+            for _ in 0..<20 { await Task.yield() }
+            #expect(table.buffer.isStatementRunning && count() == before)
+            table.buffer.cancel()
+            try await until { count() > before }
+            table.buffer.cancel()
+        }
+    }
+
+    /// The other window goes on with the transaction, so the read does too
+    /// where stopping it can end that. Nobody is asked then.
+    @Test(arguments: [DriverID.postgres, .mysql], [false, true])
+    func aReadGoesOnWithoutItsWindowWhereItsStopCostsTheTransaction(driver: DriverID, isInTransaction: Bool) async throws {
+        try await withReads(on: driver, isInTransaction: isInTransaction) { workspace, session, document, table in
+            workspace.newEditorTab()
+            let other = try #require(workspace.activeTabID)
+            workspace.detachTab(other)
+            document.run(.all, on: session, presenter: nil)
+            try await until { await document.results.first?.buffer.isStatementRunning == true }
+            #expect(workspace.unsavedWork(before: .closingWindow).items.isEmpty)
+
+            workspace.closeWorkspace()
+            let goesOn = driver == .postgres && isInTransaction
+            #expect(table.buffer.isStatementRunning == goesOn)
+            // Read again in the window that came back, which then closes.
+            if !goesOn {
+                table.reload(session: session)
+                try await until { await table.buffer.isStatementRunning }
+            }
+            workspace.closeWorkspace()
+            #expect(table.buffer.isStatementRunning == goesOn)
+            #expect(document.results.first?.buffer.isStatementRunning == goesOn)
+            workspace.closeDetachedTab(other)
+            try await until { await !document.isRunning }
+            #expect(!table.buffer.isStatementRunning)
+            await workspace.closingGraphWork?.value
+        }
+    }
+
     @Test func workOfAScreenDoesNotKeepAClosedWorkspace() async throws {
         @MainActor final class Closed { weak var workspace: WorkspaceViewModel? }
         let closed = Closed()
@@ -413,24 +942,46 @@ struct RunningWorkTests {
         await work.value
     }
 
+    /// Fails when `work` is still running after the limit, which nothing else
+    /// would end.
+    private func end(of work: Task<Void, Never>) async throws {
+        try await within { await work.value }
+    }
+
     /// Goes on when the task is cancelled.
     private static func wait(for released: AsyncStream<Void>) async {
         await Task.detached { for await _ in released {} }.value
     }
 
+    private func session(
+        _ dialect: any SQLDialect, on connection: RecordedConnection = RecordedConnection(), transactions: Bool = true
+    ) -> Session {
+        Session(
+            id: UUID(), profileID: nil, isProduction: false, config: .sqlite(path: ":memory:"),
+            connection: connection, capabilities: Capabilities(transactions: transactions),
+            dialect: dialect, driverDisplayName: "Test", tunnel: nil, recordHistory: false
+        )
+    }
+
     /// MySQL commits at a schema change and has tables that keep their rows.
     @Test func onlySomeServersTakeEverythingBack() {
-        func session(_ dialect: any SQLDialect, transactions: Bool = true) -> Session {
-            Session(
-                id: UUID(), profileID: nil, isProduction: false, config: .sqlite(path: ":memory:"),
-                connection: RecordedConnection(), capabilities: Capabilities(transactions: transactions),
-                dialect: dialect, driverDisplayName: "Test", tunnel: nil, recordHistory: false
-            )
-        }
         #expect(session(PostgresDialect()).undoesAll)
         #expect(session(SQLiteDialect()).undoesAll)
         #expect(!session(MySQLDialect()).undoesAll)
         #expect(!session(SQLiteDialect(), transactions: false).undoesAll)
+    }
+
+    /// The transaction of MySQL outlives a statement that is stopped, that of
+    /// SQLite a read. For SQL Server and libSQL the connection says whether
+    /// theirs may be lost.
+    @Test func onlySomeTransactionsMayBeLostWithAStatement() async {
+        #expect(session(PostgresDialect()).mayLoseTransactionOnStop && session(PostgresDialect()).mayLoseTransactionWithRead)
+        #expect(session(SQLiteDialect()).mayLoseTransactionOnStop && !session(SQLiteDialect()).mayLoseTransactionWithRead)
+        #expect(!session(MySQLDialect()).mayLoseTransactionOnStop)
+        let connection = RecordedConnection(), server = session(SQLServerDialect(), on: connection)
+        #expect(!server.mayLoseTransactionOnStop)
+        await connection.reportTransactionLossOnStop(true)
+        #expect(server.mayLoseTransactionOnStop && server.mayLoseTransactionWithRead)
     }
 
     @Test func aConnectionThatDoesNotCloseHoldsUpNoQuit() async throws {
@@ -496,5 +1047,26 @@ struct RunningWorkTests {
 
             The server may still finish what it is working on now.
             """)
+    }
+
+    /// Nothing is said to be lost: only the stop shows whether it is.
+    @Test func theQuestionSaysThatATransactionMayBeRolledBack() throws {
+        let english = try ExternalToolFixture.english()
+        let line = "• Open transaction: it may be rolled back when its running statement stops"
+        let script = UnsavedWork(step: .closingTabs, items: [.runningScript(in: "query 1"), .transactionAtRisk])
+        let alert = UnsavedWorkAlert.make(for: script, bundle: english)
+        #expect(alert.messageText == "Close while work is running?")
+        #expect(alert.informativeText == """
+            Still running:
+            • Statements in “query 1”: they stop, and what is already committed stays
+            \(line)
+            """)
+        #expect(alert.buttons.map(\.title) == ["Close Anyway", "Cancel"])
+
+        let read = UnsavedWork(step: .closingTabs, items: [.transactionAtRisk])
+        #expect(UnsavedWorkAlert.make(for: read, bundle: english).informativeText == "Still running:\n" + line)
+        let again = UnsavedWorkAlert.make(for: UnsavedWork(step: .rereading, items: [.transactionAtRisk]), bundle: english)
+        #expect(again.messageText == "Reload the rows while a statement is running?")
+        #expect(again.informativeText == "Still running:\n" + line && again.buttons.map(\.title) == ["Reload Anyway", "Cancel"])
     }
 }

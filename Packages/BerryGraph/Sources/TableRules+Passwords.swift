@@ -60,10 +60,10 @@ extension TableRules {
     }
 
     /// The same as `isKeptBack` of SQL that was put together from such texts.
-    static func hasKeptBack(in sql: String) -> Bool {
+    static func hasKeptBack(in sql: String, on engine: SchemaSnapshot.Engine) -> Bool {
         if isKeptBack(sql) { return true }
         guard sql.contains("kept back") else { return false }
-        let words = CatalogToken.all(in: sql).map(\.text)
+        let words = engine.tokens(in: sql).map(\.text)
         return words.indices.dropLast(3).contains { words[$0..<($0 + 4)].elementsEqual(["(", "kept", "back", ")"]) }
     }
 

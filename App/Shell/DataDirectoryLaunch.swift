@@ -11,8 +11,9 @@ import os
 enum DataDirectoryLaunch {
     private static let log = Logger(subsystem: "dev.berrydb", category: "data-directory")
 
-    /// Runs synchronously at the start of `BerryDBApp.init()`: the workspace
-    /// opens the store when the scene body is first evaluated, and the relay
+    /// Runs synchronously at the start of `BerryDBApp.init()`: `StoreUpgrade`
+    /// looks at the store right after it, the workspace opens the store when
+    /// the scene body is first evaluated at the earliest, and the relay
     /// and the settings panes open it later still. Once the migration is
     /// done, the cost of a launch is two entitlement checks and three file
     /// lookups: the migration marker, and the import request and plan of a

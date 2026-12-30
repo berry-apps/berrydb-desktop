@@ -221,6 +221,18 @@ struct AIWorkBlockTests {
         #expect(block.steps[location.stepIndex].artifactRefs.count == 1, "the same artifact touched twice must not double the affordance")
     }
 
+    /// The link of the step opens that version.
+    @Test func anArtifactWrittenAgainInTheSameStepHasItsLaterVersion() {
+        var block = AIWorkBlock()
+        let location = block.toolCallStarted(name: "run_sql", inputs: [], payload: nil, now: t0)
+        let artifact = UUID(), other = ArtifactRef(artifactID: UUID(), versionNumber: 7, title: "other", kind: .editorTab)
+        func ref(_ version: Int) -> ArtifactRef {
+            ArtifactRef(artifactID: artifact, versionNumber: version, title: "run", kind: .editorTab)
+        }
+        for written in [ref(1), other, ref(2)] { block.attachArtifact(written, stepIndex: location.stepIndex) }
+        #expect(block.steps[location.stepIndex].artifactRefs == [ref(2), other])
+    }
+
     // MARK: - Turn end
 
     @Test func finishIsIdempotentAndDoesNotRestampDuration() {

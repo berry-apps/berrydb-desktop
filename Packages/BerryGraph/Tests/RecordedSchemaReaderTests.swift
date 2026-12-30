@@ -287,6 +287,25 @@ struct RecordedSchemaReaderTests {
         #expect(try SchemaComparison(source: Compared.snapshot(.postgres, [one]), target: Compared.snapshot(.postgres, [other])).differences == 1)
     }
 
+    /// The bracket in the first string does not end the array, so the spaces
+    /// in the second one are part of the value.
+    @Test("Case 7: an array in a default is compared element by element beside the past")
+    func anArrayInADefault() throws {
+        func orders(_ value: String) -> SchemaSnapshot.Object {
+            Compared.table("orders", in: "app", [Compared.column("tags", "app.tag[]", default: value)])
+        }
+        for (before, value, changed) in [
+            ("ARRAY['a]'::tag, 'b  c'::tag]", "ARRAY['a]'::app.tag, 'b  c'::app.tag]", []),
+            ("ARRAY['a]'::text, 'b  c'::text]", "ARRAY['a]'::text, 'b c'::text]", ["tags"]),
+        ] as [(String, String, [String])] {
+            let store = try BerryStore(path: ":memory:")
+            try pass([orders(before)], at: day(1), in: store)
+            let now = Compared.snapshot(.postgres, [orders(value)])
+            let result = try SchemaComparison(source: past(store, day(1)), target: now)
+            #expect((result.entries.first?.definition?.columnsChanged ?? []).map(\.name) == changed, "\(value)")
+        }
+    }
+
     @Test("Case 7: the history table that SQL Server named for a temporal table is on neither side")
     func aHistoryTableOfTheServerIsNoDifference() throws {
         let store = try BerryStore(path: ":memory:")

@@ -82,7 +82,7 @@ enum AccessChangeText {
         if change.canApply, !change.members.isEmpty {
             lines.append(Line(L("It is also a role for others, and the change reaches them: \(firstNames(Set(change.members.map(\.text)).sorted()))"), .warning))
         }
-        lines += changes(change)
+        lines += changes(change, scope: scope)
         lines += afterwards(change)
         lines += beside(change)
         lines += later(change, scope: scope)
@@ -103,7 +103,7 @@ enum AccessChangeText {
     }
 
     /// What the statements themselves add and take.
-    private static func changes(_ change: AccessChange) -> [Line] {
+    private static func changes(_ change: AccessChange, scope: AccessScope) -> [Line] {
         let edits = change.proposal.edits
         guard !edits.isEmpty else {
             // Named below, with who can take it away.
@@ -116,6 +116,16 @@ enum AccessChangeText {
         let taken = edits.flatMap(\.takes)
         let words = Set(taken.filter { $0.kind == .granted }.flatMap(\.privileges)).sorted()
         if !words.isEmpty { lines.append(Line(L("Takes away what it holds itself: \(words.joined(separator: ", "))"))) }
+        let grants = given(change)
+        if !grants.isEmpty { lines.append(Line(L("Gives: \(grants.joined(separator: "; "))"))) }
+        // A grant that is there is used again by its own text, and not every
+        // one has the wildcards of the name escaped.
+        let changed: [AccessGrant] = edits.flatMap(\.gives) + taken
+        let onDatabases = changed.filter { $0.kind == .granted && $0.object.level == .database }
+        let names: Set<String> = Set(onDatabases.compactMap { $0.object.database })
+        for pattern in names.filter({ scope.isPattern($0) }).sorted() {
+            lines.append(Line(L("This also holds in other databases whose name fits “\(pattern)”, because the server reads it as a pattern."), .warning))
+        }
         for left in edits.flatMap(\.leaves) { lines.append(Line(L("Takes it out of the role \(left.role.text)"))) }
         for joined in edits.flatMap(\.joins) where !joined.role.isEveryone {
             lines.append(Line(joined.member.database == nil && joined.role.database != nil
@@ -139,6 +149,39 @@ enum AccessChangeText {
             lines.append(Line(L("\(count) tables or sequences of “\(owner.text)” stay as they are, because you have no right to grant on them."), .warning))
         }
         return lines
+    }
+
+    /// What the statements grant, with the objects of a kind as a number: a
+    /// schema can have thousands.
+    private static func given(_ change: AccessChange) -> [String] {
+        struct Part: Hashable {
+            var privileges: [String]
+            var level: AccessObject.Level
+        }
+        var order: [Part] = []
+        var objects: [Part: [AccessObject]] = [:]
+        for grant in change.proposal.edits.flatMap(\.gives) where grant.kind == .granted {
+            let part = Part(privileges: grant.privileges, level: grant.object.level)
+            if objects[part] == nil { order.append(part) }
+            objects[part, default: []].append(grant.object)
+        }
+        let place = change.request.place
+        return order.map { part in
+            let held = objects[part] ?? []
+            // A sequence is read as a table, and no table has USAGE
+            // (https://www.postgresql.org/docs/current/ddl-priv.html).
+            let isSequence = part.level == .table && part.privileges.contains("USAGE")
+            let target = switch (part.level, held.count) {
+            // MySQL writes the name of the database as a pattern.
+            case (place.level, 1): UserAccessText.place(place)
+            case (_, 1): isSequence ? L("the sequence “\(UserAccessText.name(held[0]))”") : UserAccessText.place(held[0])
+            case (.schema, _): L("\(held.count) schemas")
+            default:
+                isSequence ? L("\(held.count) sequences in \(UserAccessText.place(place))")
+                    : L("\(held.count) tables or views in \(UserAccessText.place(place))")
+            }
+            return L("\(part.privileges.joined(separator: ", ")) on \(target)")
+        }
     }
 
     /// What the account can do in the end, which is not what was asked for

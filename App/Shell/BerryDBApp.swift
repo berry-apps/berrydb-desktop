@@ -23,6 +23,7 @@ public struct BerryDBApp: App {
 
     public init() {
         DataDirectoryLaunch.migrate()
+        StoreUpgrade.shared.begin()
         BerryDBAppComposition.registerDrivers()
         BerryDBAppComposition.installWritePrompter()
         SSHKnownHostsAccess.install()
@@ -32,14 +33,18 @@ public struct BerryDBApp: App {
 
     public var body: some Scene {
         WindowGroup(id: WorkspaceView.windowID, for: DatabaseWorkspaceTarget.self) { $target in
-            WorkspaceView(databaseTarget: $target, checkForUpdates: appStoreAwareCheckForUpdates)
-                .frame(minWidth: WorkspaceView.minimumSize.width, minHeight: WorkspaceView.minimumSize.height)
-                .onOpenURL { url in
-                    if url.pathExtension.lowercased() == "sql" {
-                        WorkspaceViewModel.pendingOpenURLs.append(url)
-                        NotificationCenter.default.post(name: .berryDBOpenSQLFile, object: url)
-                    }
+            StoreGate {
+                WorkspaceView(databaseTarget: $target, checkForUpdates: appStoreAwareCheckForUpdates)
+            }
+            .frame(minWidth: WorkspaceView.minimumSize.width, minHeight: WorkspaceView.minimumSize.height)
+            // Outside the gate: a file that comes before the workspace is there
+            // stays in `pendingOpenURLs`, which the workspace opens as it appears.
+            .onOpenURL { url in
+                if url.pathExtension.lowercased() == "sql" {
+                    WorkspaceViewModel.pendingOpenURLs.append(url)
+                    NotificationCenter.default.post(name: .berryDBOpenSQLFile, object: url)
                 }
+            }
         }
         .handlesExternalEvents(matching: ["*"])
         // A launch for an agent opens no workspace window. Activating the
@@ -73,7 +78,7 @@ public struct BerryDBApp: App {
 
         // Opens from the Query menu, never by itself.
         Window(L("Saved Plans"), id: SavedPlansView.windowID) {
-            SavedPlansView()
+            StoreGate { SavedPlansView() }
         }
         .defaultSize(width: 1_100, height: 640)
         .defaultLaunchBehavior(.suppressed)

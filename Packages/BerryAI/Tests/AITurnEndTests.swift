@@ -613,6 +613,8 @@ final class OpenStreamTransport: AITransport, @unchecked Sendable {
     private var _stops: [String] = []
     private var closings: [CheckedContinuation<Void, Never>] = []
     private var _toolResults: [String] = []
+    private var _toolAnswers: [String] = []
+    private var _otherTexts: [String] = []
     /// Whether a stopped stream stays open until `closeStopped`, like one
     /// whose server has not answered the cancel request yet.
     var holdsStops = false
@@ -626,6 +628,10 @@ final class OpenStreamTransport: AITransport, @unchecked Sendable {
     /// The threads whose turn the session asked to stop, in order.
     var stops: [String] { lock.withLock { _stops } }
     var toolResults: [String] { lock.withLock { _toolResults } }
+    /// What the tools answered, status and JSON.
+    var toolAnswers: [String] { lock.withLock { _toolAnswers } }
+    /// The texts sent to be embedded or summarized.
+    var otherTexts: [String] { lock.withLock { _otherTexts } }
     /// Streams neither closed by the test nor given up by the session.
     var openStreams: Int { lock.withLock { streams.count - ended } }
 
@@ -685,7 +691,20 @@ final class OpenStreamTransport: AITransport, @unchecked Sendable {
         threadID: String, callID: String, dispatchNonce: String, capabilitySetDigest: String, status: String,
         resultJSON: String?
     ) async throws {
-        lock.withLock { _toolResults.append(callID) }
+        lock.withLock {
+            _toolResults.append(callID)
+            _toolAnswers.append("\(status) \(resultJSON ?? "")")
+        }
+    }
+
+    func embed(text: String) async -> [Float] {
+        lock.withLock { _otherTexts.append(text) }
+        return []
+    }
+
+    func summarize(previous: String, messages: [AIContextMessage]) async -> String {
+        lock.withLock { _otherTexts += messages.map(\.content) }
+        return ""
     }
 
     func stopTurn(threadID: String) -> Task<Void, Never>? {

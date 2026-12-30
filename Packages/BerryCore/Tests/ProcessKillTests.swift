@@ -580,6 +580,23 @@ struct ProcessKillTests {
         #expect(listing.sessions.map(\.waitsForLock) == [true])
     }
 
+    /// The next statement goes over the same connection, so the late one is
+    /// given up and not left behind.
+    @Test func aStatementWithALimitOfItsOwnHasNoAnswerWhenItIsLate() async throws {
+        let fixture = await Self.fixture(lists: [])
+        defer { Task { await fixture.pool.closeAll() } }
+        await fixture.script.answer("SELECT 1", with: .success(.int(1)))
+        await fixture.script.hold("SELECT 2")
+        let connection = try await fixture.pool.connection(for: fixture.session)
+        let querying = MonitorQuerying(session: fixture.session, connection: connection)
+
+        let late = try await querying.rows("SELECT 2", within: .milliseconds(50))
+        let inTime = try await querying.rows("SELECT 1", within: .seconds(600))
+
+        #expect(late == nil)
+        #expect(inTime?.rows == [[.int(1)]])
+    }
+
     /// A connection can break without either end being told.
     @Test func aServerThatNeverAnswersIsNotWaitedForForever() async throws {
         let fixture = await Self.fixture(lists: [[Self.row()]])

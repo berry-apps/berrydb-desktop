@@ -314,6 +314,7 @@ struct WindowFitTests {
             // SQLite has no sessions and no users.
             for kind in WorkspaceToolKind.allCases where kind != .processes && kind != .users { vm.openTool(kind) }
             vm.openScreen("schemaBaseline")
+            vm.openScreen("access-compare")
             for tab in vm.tabs {
                 switch tab {
                 case .table: names[tab.id] = "table"

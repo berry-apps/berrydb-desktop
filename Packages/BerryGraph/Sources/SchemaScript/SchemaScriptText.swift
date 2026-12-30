@@ -42,7 +42,7 @@ extension SchemaScript {
 
     /// A semicolon behind a comment would belong to it.
     private func ended(_ sql: String) -> String {
-        let last = CatalogToken.all(in: sql, readsBackslashes: engine.readsBackslashes).last
+        let last = engine.tokens(in: sql).last
         return sql + (last?.kind == .comment ? "\n;" : ";")
     }
 

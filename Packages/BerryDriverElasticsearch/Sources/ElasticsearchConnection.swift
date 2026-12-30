@@ -306,8 +306,8 @@ extension ElasticsearchConnection: SearchNaming {
 }
 
 extension ElasticsearchConnection: RowQueryConnection {
-    /// Not in `cancelBox`: Stop in another tab of the connection would end
-    /// this query.
+    /// Not in `cancelBox`: only its own reader ends this query, not
+    /// `cancelCurrentQuery()`.
     public nonisolated func rows(of query: String) -> AsyncThrowingStream<ResultEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task { await self.sendRows(of: query, to: continuation) }

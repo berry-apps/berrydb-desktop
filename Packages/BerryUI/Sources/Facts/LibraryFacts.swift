@@ -94,7 +94,7 @@ extension TabFacts {
                 var parts = ["\(account.kind == .role ? "Role" : "User") \(Self.name(account.name.name))"]
                 if let database = account.name.database { parts.append("in the database \(Self.name(database))") }
                 parts.append("superuser: \(account.isAdministrator ? "yes" : "no")")
-                parts.append("can log in: \(account.canSignIn ? "yes" : "no")")
+                parts.append("can log in: \(account.hasHiddenLogin ? "not checked" : account.canSignIn ? "yes" : "no")")
                 return parts.joined(separator: ", ")
             }
         })

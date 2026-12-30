@@ -227,11 +227,10 @@ concurrency:
   cancel-in-progress: true
 
 # The checks run in two macOS jobs that need nothing from each other, and
-# `result` reports for both. In a single job, one step after the other, they
-# took 26 to 31 minutes. By those step times each of the two jobs needs about
-# half, and `test` is the longer one, so a third macOS job for the guard
-# scripts would not bring the result forward. It would use another of the five
-# macOS jobs GitHub runs at once for an account
+# `result` reports for both. `test` is the longer one, about 50 minutes to 20,
+# so a third macOS job for the guard scripts would not bring the result
+# forward. It would use another of the five macOS jobs GitHub runs at once for
+# an account
 # (https://docs.github.com/en/actions/reference/limits).
 #
 # SwiftPM's downloads and the builds are not cached. No key covers what is in
@@ -241,10 +240,10 @@ jobs:
   test:
     name: Build and test suite
     runs-on: macos-15
-    # The steps need about 30 minutes. scripts/run-test-suite.sh ends a hung
-    # test run within 20 minutes of its last output, and the limit leaves room
-    # for that, for its log and for a slow runner.
-    timeout-minutes: 60
+    # The steps need about 50 minutes: 20 for the build and 27 for the tests.
+    # scripts/run-test-suite.sh ends a hung test run within 13 minutes of its
+    # last output, and the limit leaves room for that and for a slow runner.
+    timeout-minutes: 75
 
     steps:
       - name: Checkout repository
@@ -302,12 +301,16 @@ jobs:
             --resolved "$RUNNER_TEMP/Package.resolved" --checkouts .build/checkouts \
             --allow-missing swift-configuration
 
-      - name: Build BerryDB
+      - name: Build BerryDB and its tests
+        # One build for the steps below, of every target: the app, its helpers
+        # and the tests. `swift test` has build settings of its own, so after
+        # `swift build -c debug` it compiled every module a second time, 15 to
+        # 18 minutes on this runner; the test step is told to build nothing.
         # bash, so that a failed build fails the step through the pipe.
         shell: bash
         run: |
           {
-            swift build -c debug
+            swift build -c debug --build-tests
           } 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Sandboxed ssh check tests
@@ -335,11 +338,13 @@ jobs:
         # and how a hang is sampled and fails the step instead of
         # ending silently at the job timeout.
         shell: bash
+        env:
+          TEST_SUITE_IS_BUILT: 1
         run: scripts/run-test-suite.sh
 
       - name: List the compiler warnings
         # Also after a failed test. The build above holds the warnings of the
-        # app, the log of the test suite those of the tests.
+        # app and of the tests.
         if: ${{ !cancelled() && hashFiles('test-output.log') != '' }}
         run: |
           python3 -I scripts/test_list_warnings.py

@@ -74,6 +74,13 @@ extension SchemaCompareText {
         return contents + " " + L("It also names the database, because definitions on SQL Server can contain that name.")
     }
 
+    /// Asked before a file is written with the defaults of `columns`.
+    static func defaultsInFile(_ columns: [String]) -> String {
+        let list = [L("The names of these columns say that their default can hold a password, a key or a token:")] + UnsavedWorkAlert.list(columns)
+        return list.joined(separator: "\n") + "\n\n"
+            + L("Only these defaults are masked. Checks, comments and view queries stay as they are. Later comparisons and scripts leave masked defaults out. Everyone who reads the file can see kept values.")
+    }
+
     // MARK: Result
 
     static func unknownRights(_ side: String) -> String {

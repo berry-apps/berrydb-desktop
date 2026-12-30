@@ -80,11 +80,6 @@ public final class BerryStore: Sendable {
         return dir.appendingPathComponent("store.sqlite")
     }
 
-    /// The default store, in `DataDirectory.current()`.
-    public static func open() throws -> BerryStore {
-        try BerryStore(path: defaultStoreURL().path)
-    }
-
     /// How long a connection waits for another connection's lock on the
     /// store file before failing with "database is locked". The app and the
     /// MCP helper open the same file from separate processes. In WAL mode a
@@ -105,9 +100,14 @@ public final class BerryStore: Sendable {
     static let busyTimeout: TimeInterval = 5
 
     /// Store at an arbitrary path — used for tests (`:memory:`).
-    public init(path: String) throws {
+    public convenience init(path: String) throws {
+        try self.init(path: path, lockWait: Self.busyTimeout)
+    }
+
+    /// `lockWait` is there for a test that does not wait for `busyTimeout`.
+    init(path: String, lockWait: TimeInterval) throws {
         let writer = try Self.openWriter(
-            path: path, configuration: Self.configuration(busyMode: .callback(Self.waitForLock(on: path)))
+            path: path, configuration: Self.configuration(busyMode: .callback(Self.waitForLock(on: path, timeout: lockWait)))
         )
         self.path = path
         self.writer = writer
@@ -648,6 +648,17 @@ public final class BerryStore: Sendable {
             return BerryStore(reader: try DatabasePool(path: path, configuration: configuration))
         }
         return BerryStore(reader: probe)
+    }
+
+    /// Whether `init(path:)` applies steps to what the file holds, which can
+    /// take seconds. It does not wait for a lock. False for a file that is not
+    /// there or cannot be read now, and for one of a newer version, which has
+    /// every step of this one.
+    public static func needsUpgrade(path: String) -> Bool {
+        var configuration = Configuration()
+        configuration.readonly = true
+        let isComplete = try? DatabaseQueue(path: path, configuration: configuration).read { try migrator.hasCompletedMigrations($0) }
+        return isComplete == false
     }
 
     /// Moves as many committed pages as possible from the WAL into the store
@@ -1732,6 +1743,11 @@ public final class BerryStore: Sendable {
         migrator.registerMigration("v255-read-history-again") { db in
             if try HistoryPasswordMigration.maskPasswords(db, by: .statements) { try ArtifactPasswordMigration.orderRewrite(db) }
             try ArtifactPasswordMigration.maskPasswords(db, by: .statements)
+        }
+        migrator.registerMigration("v256-answer-reads") { db in
+            // Nil in the answers that are there: which statements they had is
+            // not known, and that is not the same as none.
+            try db.alter(table: "ai_message") { t in t.add(column: "readsJSON", .text) }
         }
         return migrator
     }

@@ -102,5 +102,5 @@ struct SchemaScriptStep {
     }
 
     /// Whether a text that is kept back is in the statement.
-    var hasKeptBack: Bool { TableRules.hasKeptBack(in: planned.sql) }
+    func hasKeptBack(on engine: SchemaSnapshot.Engine) -> Bool { TableRules.hasKeptBack(in: planned.sql, on: engine) }
 }

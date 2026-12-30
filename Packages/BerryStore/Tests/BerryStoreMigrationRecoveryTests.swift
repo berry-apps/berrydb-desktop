@@ -85,9 +85,9 @@ struct BerryStoreMigrationRecoveryTests {
     }
 
     /// The error `BerryStore(path:)` throws, or nil when the open succeeds.
-    func openError(at path: String) -> (any Error)? {
+    func openError(at path: String, lockWait: TimeInterval = BerryStore.busyTimeout) -> (any Error)? {
         do {
-            _ = try BerryStore(path: path)
+            _ = try BerryStore(path: path, lockWait: lockWait)
             return nil
         } catch {
             return error
@@ -212,6 +212,33 @@ struct BerryStoreMigrationRecoveryTests {
         #expect(applied.contains("v28-ai-thread-connection-key"))
         #expect(!applied.contains("v29-ai-message-tree"))
         #expect(!applied.contains("v30-mcp-project"))
+    }
+
+    /// Another copy of the app upgrades the file, for longer than an opening
+    /// waits. The opening says that the file is locked, names no step as
+    /// failed and changes nothing, and the next one is as any other.
+    @Test func anOpeningThatWaitedTooLongChangesNothing() throws {
+        let path = tempPath()
+        defer { removeStore(at: path) }
+        let release = LastReleaseStore()
+        let (tables, contents) = try release.write(to: path)
+        let applied = try appliedIdentifiers(at: path)
+        let other = try DatabasePool(path: path, configuration: Self.configuration)
+
+        let error = try other.write { db in
+            try db.execute(sql: "UPDATE connection_profile SET sortOrder = sortOrder")
+            return openError(at: path, lockWait: 0.1)
+        }
+
+        #expect((error as? DatabaseError)?.resultCode == .SQLITE_BUSY)
+        #expect(try appliedIdentifiers(at: path) == applied)
+        #expect(try other.read { try LastReleaseStore.contents(of: tables, $0) } == contents)
+        try other.close()
+
+        let store = try BerryStore(path: path)
+
+        try release.expectEverything(in: store)
+        #expect(try appliedIdentifiers(at: path) == Set(BerryStore.migrator.migrations))
     }
 
     @Test func openFailureOutsideAMigrationKeepsItsOwnError() throws {

@@ -511,8 +511,8 @@ actor MongoWireClient {
     ///
     /// The turn passes straight to the oldest waiter, so a caller arriving
     /// in between cannot take it. A cancelled caller keeps its place and
-    /// runs its command as it would without a wait: neither the send nor
-    /// the reads observe cancellation.
+    /// runs its command as it would without a wait, unless it asked not to:
+    /// neither the send nor the reads observe cancellation.
     private func beginRoundTrip() async {
         guard roundTripInFlight else {
             roundTripInFlight = true
@@ -529,8 +529,10 @@ actor MongoWireClient {
         }
     }
 
-    func runCommand(_ body: BerryDocument, database: String) async throws -> BerryDocument {
-        let answer = try await reply(to: body, database: database)
+    /// - Parameter skipsWhenCancelled: whether the command is left unsent when
+    ///   the caller was cancelled by its turn.
+    func runCommand(_ body: BerryDocument, database: String, skipsWhenCancelled: Bool = false) async throws -> BerryDocument {
+        let answer = try await reply(to: body, database: database, skipsWhenCancelled: skipsWhenCancelled)
         if let reason = Self.refusal(in: answer) {
             // Unauthorized
             // (https://www.mongodb.com/docs/manual/reference/error-codes/).
@@ -540,12 +542,13 @@ actor MongoWireClient {
     }
 
     /// What the server answered, be it a refusal.
-    func reply(to body: BerryDocument, database: String) async throws -> BerryDocument {
+    func reply(to body: BerryDocument, database: String, skipsWhenCancelled: Bool = false) async throws -> BerryDocument {
         guard case .object(let fields) = body else {
             throw DataSourceError.queryFailed("Command body must be a document")
         }
         await beginRoundTrip()
         defer { endRoundTrip() }
+        if skipsWhenCancelled, Task.isCancelled { throw DataSourceError.cancelled }
         requestIDCounter += 1
         let requestID = requestIDCounter
         let requestData = MongoOpMsg.encodeRequest(requestID: requestID, body: .object(fields + [("$db", .string(database))]))
@@ -653,7 +656,7 @@ actor MongoWireClient {
         let command = Self.findCommand(
             collection: collection, filter: filter, projection: projection, sort: sort, limit: limit, batchSize: batchSize
         )
-        return try Self.cursorPage(from: await runCommand(command, database: database))
+        return try Self.cursorPage(from: await runCommand(command, database: database, skipsWhenCancelled: true))
     }
 
     static func findCommand(
@@ -667,9 +670,11 @@ actor MongoWireClient {
         return .object(fields)
     }
 
+    /// A `$out` or `$merge` stage writes as soon as the command is sent, so one
+    /// that was stopped while it waited for another command is not.
     func aggregate(database: String, collection: String, pipeline: [BerryDocument], batchSize: Int) async throws -> CursorPage {
         let command = Self.aggregateCommand(collection: collection, pipeline: pipeline, batchSize: batchSize)
-        return try Self.cursorPage(from: await runCommand(command, database: database))
+        return try Self.cursorPage(from: await runCommand(command, database: database, skipsWhenCancelled: true))
     }
 
     static func aggregateCommand(collection: String, pipeline: [BerryDocument], batchSize: Int? = nil) -> BerryDocument {

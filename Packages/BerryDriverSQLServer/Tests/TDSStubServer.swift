@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverSQLServer
 import BerryDriverTestKit
 import Darwin
 import Foundation
@@ -136,6 +137,13 @@ final class TDSStubServer: @unchecked Sendable {
     }
 
     func stop() { lock.withLock { isStopped = true } }
+
+    /// A connection of the driver, for a server without encryption.
+    func connect() async throws -> SQLServerConnection {
+        try await SQLServerConnection(config: ConnectionConfig(
+            driver: .sqlserver, name: "stub", host: "127.0.0.1", port: port, username: "sa", password: "not-a-password", tlsMode: .disable
+        ))
+    }
 
     /// How often a client connected, with or without a login.
     var connections: Int { lock.withLock { connected } }

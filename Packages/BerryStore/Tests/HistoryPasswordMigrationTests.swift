@@ -627,6 +627,124 @@ struct BerryStoreMigrationTests {
         }
     }
 
+    /// A step that stops at one row changes no row, and the step before it
+    /// stays. The next opening goes on where it stopped.
+    @Test func aStepThatStopsIsDoneAtTheNextOpening() throws {
+        let (path, remove) = temporaryStore()
+        defer { remove() }
+        let routine = Self.routines[0], first = Self.statements[0], last = Self.statements[3]
+        let original: [Row]
+        do {
+            let (queue, profiles) = try queueBeforeMigration(path: path)
+            try BerryStore.migrator.migrate(queue, upTo: LastReleaseStore.version)
+            try queue.write { db in
+                for sql in [routine.sql, first.sql, last.sql] { try insert(entry(sql, profiles["postgres"]), into: db) }
+                try db.execute(sql: """
+                    CREATE TRIGGER stop BEFORE UPDATE ON query_history WHEN OLD.rowid = \(db.lastInsertedRowID)
+                    BEGIN SELECT RAISE(ABORT, 'stopped'); END
+                    """)
+            }
+            original = try rows(queue, "query_history")
+            try queue.close()
+        }
+
+        let error = #expect(throws: BerryStore.OpenError.self) { _ = try BerryStore(path: path) }
+
+        guard case let .migrationFailed(step, reason) = try #require(error) else { return }
+        #expect(step == "v255-read-history-again" && reason.contains("stopped"))
+        do {
+            let queue = try DatabaseQueue(path: path, configuration: configuration())
+            let applied = try queue.read { try String.fetchSet($0, sql: "SELECT identifier FROM grdb_migrations") }
+            #expect(applied.contains(Self.beforeStatements) && !applied.contains(step))
+            let left = try rows(queue, "query_history")
+            #expect(left.first?["sql"] as String? == routine.kept)
+            #expect(Array(left.dropFirst()) == Array(original.dropFirst()))
+            try queue.write { try $0.execute(sql: "DROP TRIGGER stop") }
+            try queue.close()
+        }
+
+        let store = try BerryStore(path: path)
+
+        let kept = try store.fetchForTesting("SELECT sql FROM query_history ORDER BY rowid").map { $0["sql"] as String }
+        #expect(kept == [routine.kept, first.kept, last.kept])
+    }
+
+    /// A NUL, a byte that is no UTF-8 and the start of a character that does not
+    /// go on. A text without a password keeps each of its bytes.
+    @Test(arguments: [[0x00], [0xFF], [0xE2, 0x80]] as [[UInt8]])
+    func readsATextWithOddBytes(odd: [UInt8]) throws {
+        let (path, remove) = temporaryStore()
+        defer { remove() }
+        // The odd bytes stand in the place of `~`.
+        let cases: [(sql: String, hasPassword: Bool)] = [
+            ("SELECT password FROM t WHERE note = 'a~b'", false),
+            ("SELECT 'a~b', password FROM t", false),
+            ("UPDATE t SET password = 'hunter2', note = 'a~b'", true),
+            ("UPDATE t SET note = 'a~b', password = 'hunter2'", true),
+        ]
+        let errors = [nil, "value too long: 'hunter2'"]
+        do {
+            let (queue, profiles) = try queueBeforeMigration(path: path)
+            try BerryStore.migrator.migrate(queue, upTo: LastReleaseStore.version)
+            try queue.write { db in
+                for item in cases {
+                    let bytes = item.sql.utf8.split(separator: UInt8(ascii: "~")).joined(separator: odd)
+                    for error in errors {
+                        try insert(entry("", profiles["postgres"], error: error), into: db)
+                        try db.execute(
+                            sql: "UPDATE query_history SET sql = CAST(? AS TEXT) WHERE rowid = ?",
+                            arguments: [Data(bytes), db.lastInsertedRowID]
+                        )
+                    }
+                }
+            }
+            try queue.close()
+        }
+        func stored() throws -> [(sql: String, error: String?)] {
+            let queue = try DatabaseQueue(path: path, configuration: configuration())
+            return try queue.read { try Row.fetchAll($0, sql: "SELECT hex(sql) AS sql, errorMessage FROM query_history ORDER BY rowid") }
+                .map { ($0["sql"], $0["errorMessage"]) }
+        }
+        let original = try stored()
+
+        _ = try BerryStore(path: path)
+
+        let kept = try stored()
+        func hex(_ text: String) -> String { text.utf8.map { String(format: "%02X", $0) }.joined() }
+        #expect(kept.count == cases.count * errors.count)
+        for (index, (now, before)) in zip(kept, original).enumerated() {
+            let item = cases[index / errors.count]
+            guard item.hasPassword else {
+                #expect(now.sql == before.sql && now.error == before.error, "\(item.sql)")
+                continue
+            }
+            #expect(!now.sql.contains(hex("hunter2")) && now.sql.contains(hex("password = '\(Self.mask)'")), "\(item.sql)")
+            #expect(now.error == before.error.map { _ in "value too long: '\(Self.mask)'" }, "\(item.sql)")
+        }
+    }
+
+    /// The step holds one text at a time, whatever its length.
+    @Test func readsAVeryLongStatement() throws {
+        let (queue, profiles) = try queueBeforeMigration()
+        try BerryStore.migrator.migrate(queue, upTo: LastReleaseStore.version)
+        let note = String(repeating: "a", count: 1 << 20)
+        try queue.write { db in
+            try insert(entry("UPDATE t SET note = '\(note)', password = 'hunter2'", profiles["postgres"]), into: db)
+        }
+        try BerryStore.migrator.migrate(queue)
+        let kept = try queue.read { try String.fetchOne($0, sql: "SELECT sql FROM query_history") }
+        let isMasked = kept == "UPDATE t SET note = '\(note)', password = '\(Self.mask)'"
+        #expect(isMasked)
+    }
+
+    /// Nothing tells what such a result repeats of a statement that changes.
+    @Test func aResultThatIsNoJSONGoesWithThePassword() throws {
+        let update = Self.statements[0], plain = "SELECT password FROM t"
+        let kept = try keptVersions(of: [(update.sql, "no JSON"), (plain, "no JSON")], driver: "postgres")
+        #expect(kept.map(\.payload) == [update.kept, plain])
+        #expect(kept.map(\.result) == [nil, "no JSON"])
+    }
+
     /// Puts the rows into a store and compares them with what the migration
     /// makes of them. A second run changes nothing.
     func expectKept(_ cases: [Stored]) throws {

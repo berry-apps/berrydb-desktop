@@ -175,7 +175,7 @@ struct SchemaComparePictures {
             try await write("compare-past-empty-\(name)", size: size, model(.recorded(at: to), spans: nil), compares: false)
             try await write("compare-file-\(name)", size: size, model(.file(copy: copy), spans: span), selecting: "customers")
             let refused = await model(.now, spans: span)
-            refused.sources.fileFailures[.source] = SchemaCompareText.reason(SchemaFile.Failure.newerVersion(2))
+            refused.sources.fileFailures[.source] = SchemaCompareText.reason(SchemaFile.Failure.newerVersion(3))
             try await write("compare-file-refused-\(name)", size: size, refused, compares: false)
         }
     }

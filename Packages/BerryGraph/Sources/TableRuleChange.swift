@@ -61,14 +61,15 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     /// what the server does not use, enforce or has not validated, also beside
     /// a side that does not know it. `options`
     /// also takes in the type of a column that only the rules have.
-    /// `readsBackslashes` is for the queries of MySQL and MariaDB, as in
-    /// `CatalogToken`, and `nameCase` for names the engine takes for one,
-    /// which are those that `folded` makes equal.
+    /// `engine` is that of the server that wrote the texts, which decides what
+    /// a quote or a bracket is in the query of a view, and nil where it is not
+    /// known. `nameCase` is for names the engine takes for one, which are
+    /// those that `folded` makes equal.
     static func all(
-        from old: TableRules, to new: TableRules, names: Bool = false, comments: Bool = false, validity: Bool = false,
-        options: Bool = false, made: (old: ServerNames, new: ServerNames) = (ServerNames(), ServerNames()),
-        readsBackslashes: Bool = false, nameCase: NameCase = .counts,
-        folded: @escaping (String) -> String = { $0.lowercased() }
+        from old: TableRules, to new: TableRules, on engine: SchemaSnapshot.Engine? = nil, names: Bool = false,
+        comments: Bool = false, validity: Bool = false, options: Bool = false,
+        made: (old: ServerNames, new: ServerNames) = (ServerNames(), ServerNames()),
+        nameCase: NameCase = .counts, folded: @escaping (String) -> String = { $0.lowercased() }
     ) -> [TableRuleChange] {
         let hidden = Set((old.unknown ?? []) + (new.unknown ?? []))
         func constraints(_ rules: TableRules, _ names: ServerNames) -> [Item] {
@@ -90,7 +91,7 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
             changes += compare(indexes(old, made.old), indexes(new, made.new), names: names, nameCase, folded)
         }
         if !hidden.contains("columns") { changes += compareColumns(old.columns, new.columns, comments: comments, declared: options) }
-        changes += compareQueries(old, new, readsBackslashes: readsBackslashes)
+        changes += compareQueries(old, new, on: engine)
         var facts: [Fact] = []
         if options, !hidden.contains("options"), old.options != new.options {
             facts.append(Fact(
@@ -207,15 +208,24 @@ public struct TableRuleChange: Codable, Equatable, Sendable {
     }
 
     /// A query that is written with other spaces or line breaks is the same,
-    /// and so is one whose view was made by another form of the statement.
-    private static func compareQueries(_ old: TableRules, _ new: TableRules, readsBackslashes: Bool) -> [TableRuleChange] {
+    /// and so is one whose view was made by another form of the statement, or
+    /// that an upgraded PostgreSQL writes in another way.
+    private static func compareQueries(_ old: TableRules, _ new: TableRules, on engine: SchemaSnapshot.Engine?) -> [TableRuleChange] {
         func words(_ query: String) -> [String] {
-            let tokens = CatalogToken.all(in: query, readsBackslashes: readsBackslashes)
+            let tokens = engine?.tokens(in: query) ?? CatalogToken.all(in: query)
             return ViewStatement(tokens).map { $0.comments + $0.body.map(\.text) } ?? tokens.map(\.text)
         }
         guard let before = old.viewText else { return [] }
+        /// Between two databases the texts are levelled already, and the
+        /// releases are not among the rules.
+        func isRespelled(_ after: String) -> Bool {
+            guard engine == .postgres else { return false }
+            let spelling = ComparableSpelling(engine: .postgres, ignored: [])
+            let (source, target) = (spelling.spelled(before, isQuery: true), spelling.spelled(after, isQuery: true))
+            return SpelledText.levelled(source: source, target: target, by: (old.viewRelease, new.viewRelease)) != nil
+        }
         if let after = new.viewText {
-            guard words(before) != words(after) else { return [] }
+            guard words(before) != words(after), !isRespelled(after) else { return [] }
         } else if new.unknown?.contains("view_text") != true {
             return []
         }

@@ -23,15 +23,24 @@ package struct MySQLVersion {
         isOther = ["tidb", "vitess"].contains { name.contains($0) }
     }
 
-    /// The first two numbers, by which MySQL and MariaDB count their releases.
-    /// Nil where the text does not say them, and for TiDB and Vitess, whose
-    /// number is that of a MySQL and not their own. MariaDB can put a number
-    /// of MySQL before its own, as in 5.5.5-10.11.6-MariaDB
+    /// All the numbers at the start, as in 8.4.13. Nil where the text does not
+    /// say them, and for TiDB and Vitess, whose number is that of a MySQL and
+    /// not their own. MariaDB can put a number of MySQL before its own, as in
+    /// 5.5.5-10.11.6-MariaDB
     /// (https://mariadb.com/kb/en/server-system-variables/#version).
-    package static func release(_ text: String?) -> String? {
+    package static func number(_ text: String?) -> String? {
         let prefix = "5.5.5-", text = text ?? "", version = MySQLVersion(text)
-        let own = version.isMariaDB && text.hasPrefix(prefix) ? MySQLVersion(String(text.dropFirst(prefix.count))) : version
-        return own.isOther || own.major == 0 ? nil : "\(own.major).\(own.minor)"
+        let own = version.isMariaDB && text.hasPrefix(prefix) ? String(text.dropFirst(prefix.count)) : text
+        return version.isOther || MySQLVersion(own).major == 0 ? nil
+            : own.prefix { $0.isNumber || $0 == "." }.split(separator: ".").joined(separator: ".")
+    }
+
+    /// The first two of them, by which MySQL and MariaDB count their releases.
+    package static func release(_ text: String?) -> String? {
+        number(text).map { number in
+            let version = MySQLVersion(number)
+            return "\(version.major).\(version.minor)"
+        }
     }
 
     /// Whether the server could not open a table, by its row in

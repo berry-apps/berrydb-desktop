@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The accounts of a server and what each can do, with a "New User…" sheet
 /// and the actions for one account. The other way round it lists the tables,
-/// and who can reach the chosen one.
+/// and who can reach the chosen one. A third side reviews all accounts at once.
 struct UserManagementView: View {
     let session: Session?
     let model: DatabaseUsersModel
@@ -73,43 +73,43 @@ struct UserManagementView: View {
                     let error = await onCreate(design)
                     // After an error too: MySQL keeps a user whose GRANT
                     // was refused.
-                    onReload()
+                    reloadAfterChange()
                     return error
                 },
                 onClose: {
                     creating = nil
-                    if account.databases?.hasSent == true { onReload() }
+                    if account.databases?.hasSent == true { reloadAfterChange() }
                 }
             )
         }
         .sheet(item: $changingPassword) { change in
             PasswordChangeSheet(session: session, model: change) {
                 changingPassword = nil
-                if change.hasSent { onReload() }
+                if change.hasSent { reloadAfterChange() }
             }
         }
         .sheet(item: $changingAccess) { change in
             AccessChangeSheet(session: session, model: change) {
                 changingAccess = nil
-                if change.hasSent { onReload() }
+                if change.hasSent { reloadAfterChange() }
             }
         }
         .sheet(item: $openingDatabases) { databases in
             LoginDatabasesSheet(session: session, model: databases) {
                 openingDatabases = nil
-                if databases.hasSent { onReload() }
+                if databases.hasSent { reloadAfterChange() }
             }
         }
         .sheet(item: $droppingLogin) { drop in
             LoginDropSheet(session: session, account: drop.account, model: drop.databases) {
                 droppingLogin = nil
-                if drop.databases.hasSent { onReload() }
+                if drop.databases.hasSent { reloadAfterChange() }
             }
         }
         .sheet(item: $reconnecting) { reconnection in
             UserReconnectSheet(session: session, model: reconnection) {
                 reconnecting = nil
-                if reconnection.hasSent { onReload() }
+                if reconnection.hasSent { reloadAfterChange() }
             }
         }
     }
@@ -131,6 +131,7 @@ struct UserManagementView: View {
             ReloadButton {
                 dropError = nil
                 onReload()
+                if model.subject == .review { model.review.reload() }
             }
         }
         .padding(10)
@@ -144,21 +145,64 @@ struct UserManagementView: View {
         } else if model.listing == nil {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            GeometryReader { area in
-                // Side by side only where the names on both sides stay
-                // readable.
-                if area.size.width >= 620 {
-                    HStack(spacing: 0) {
-                        list.frame(width: min(360, area.size.width * 0.4))
-                        Divider()
-                        detail.frame(maxWidth: .infinity)
+            VStack(spacing: 0) {
+                // Above all sides, so that it keeps the keyboard when another
+                // one is chosen.
+                subjectPicker
+                if model.subject == .review {
+                    AccessReviewView(model: model.review, canOpen: { model.canOpen($0) }, open: { model.open($0) }) { risk in
+                        let account = model.actionable(risk), remedy = model.review.remedy(for: risk)
+                        if account != nil || remedy != nil {
+                            actionMenu(for: risk.account) {
+                                AccessRemedyItems(remedy: remedy, readAt: model.review.summary?.review.readAt)
+                                if let account {
+                                    Divider()
+                                    actions(for: account, ofFinding: true)
+                                }
+                            }
+                        }
+                    } actionItems: { risk in
+                        if let account = model.actionable(risk) {
+                            Divider()
+                            actions(for: account, ofFinding: true)
+                        }
                     }
                 } else {
-                    VStack(spacing: 0) {
-                        list.frame(height: area.size.height * 0.45)
-                        Divider()
-                        detail.frame(maxHeight: .infinity)
-                    }
+                    sides
+                }
+            }
+        }
+    }
+
+    private var subjectPicker: some View {
+        Picker(L("Show"), selection: Binding { model.subject } set: { model.show($0) }) {
+            Text(L("By user")).tag(DatabaseUsersModel.Subject.accounts)
+            Text(L("By table")).tag(DatabaseUsersModel.Subject.tables)
+            if model.review.source != nil { Text(L("Review")).tag(DatabaseUsersModel.Subject.review) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .frame(maxWidth: 360, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+    }
+
+    private var sides: some View {
+        GeometryReader { area in
+            // Side by side only where the names on both sides stay readable.
+            if area.size.width >= 620 {
+                HStack(spacing: 0) {
+                    list.frame(width: min(360, area.size.width * 0.4))
+                    Divider()
+                    detail.frame(maxWidth: .infinity)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    list.frame(height: area.size.height * 0.45)
+                    Divider()
+                    detail.frame(maxHeight: .infinity)
                 }
             }
         }
@@ -168,12 +212,6 @@ struct UserManagementView: View {
         @Bindable var model = model
         return VStack(spacing: 0) {
             VStack(spacing: 6) {
-                Picker(L("Show"), selection: Binding { model.subject } set: { model.show($0) }) {
-                    Text(L("By user")).tag(DatabaseUsersModel.Subject.accounts)
-                    Text(L("By table")).tag(DatabaseUsersModel.Subject.tables)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
                 TextField(model.subject == .accounts ? L("Filter users") : L("Filter tables"), text: $model.filter)
                     .textFieldStyle(.roundedBorder)
                 if let scope = model.listing?.scope, let incomplete = UserAccessText.incomplete(scope), model.selection == nil {
@@ -185,6 +223,7 @@ struct UserManagementView: View {
             switch model.subject {
             case .accounts: accountList
             case .tables: tableList
+            case .review: EmptyView()
             }
         }
     }
@@ -219,33 +258,41 @@ struct UserManagementView: View {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 4)
-            if droppingUser == account.name {
-                ProgressView().controlSize(.mini)
-            } else {
-                Menu {
-                    actions(for: account)
-                } label: {
-                    Image(systemName: "ellipsis.circle").accessibilityLabel(L("Actions for \(account.name.text)"))
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-            }
+            actionMenu(for: account.name) { actions(for: account) }
         }
         .tag(account.name)
         .contextMenu { actions(for: account) }
     }
 
     @ViewBuilder
-    private func actions(for account: AccountInfo) -> some View {
-        if session?.dialect is any AccessChanging {
+    private func actionMenu(for account: AccountName, @ViewBuilder _ items: () -> some View) -> some View {
+        if droppingUser == account {
+            ProgressView().controlSize(.mini)
+        } else {
+            Menu {
+                items()
+            } label: {
+                Image(systemName: "ellipsis.circle").accessibilityLabel(L("Actions for \(account.text)"))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+    }
+
+    /// - Parameter ofFinding: without what no role has, such as a password. In
+    ///   the list of accounts the menu says why it cannot be changed.
+    @ViewBuilder
+    private func actions(for account: AccountInfo, ofFinding: Bool = false) -> some View {
+        let isRole = ofFinding && account.kind == .role
+        if !isRole, session?.dialect is any AccessChanging {
             let accessRefusal = UserAccessText.accessRefusal(account)
             Button(L("Change Access…")) { changeAccess(of: account) }
                 .disabled(accessRefusal != nil)
                 .startsWrite()
             if let accessRefusal { Text(verbatim: accessRefusal) }
         }
-        if session?.dialect is any PasswordChanging {
+        if !isRole, session?.dialect is any PasswordChanging {
             let passwordRefusal = UserAccessText.passwordRefusal(account)
             Button(L("Change Password…")) {
                 guard let listing = model.listing else { return }
@@ -264,7 +311,7 @@ struct UserManagementView: View {
             Button(L("Connect to a Login…")) { reconnecting = model.reconnection(of: account) }
                 .startsWrite()
         }
-        if session?.dialect is any PasswordChanging { Divider() }
+        if !isRole, session?.dialect is any PasswordChanging { Divider() }
         let refusal = UserAccessText.dropRefusal(account, in: model.listing)
         Group {
             if isLogin {
@@ -293,8 +340,13 @@ struct UserManagementView: View {
         Task {
             dropError = await onDrop(account)
             droppingUser = nil
-            if dropError == nil { onReload() }
+            if dropError == nil { reloadAfterChange() }
         }
+    }
+
+    private func reloadAfterChange() {
+        model.review.accountsWereChanged()
+        onReload()
     }
 
     private var tableList: some View {
@@ -333,6 +385,7 @@ struct UserManagementView: View {
                     .id(table)
                 }
             }
+        case .review: EmptyView()
         }
     }
 
@@ -358,10 +411,14 @@ struct UserManagementView: View {
         @Bindable var model = model
         let shown = model.shownAccounts
         return HStack {
-            Text(L("\(shown.server.count + shown.database.count) users")).font(.caption).foregroundStyle(.secondary)
-            Toggle(L("Show system accounts"), isOn: $model.showsSystemAccounts)
-                .toggleStyle(.checkbox).controlSize(.small)
-                .help(L("\(model.hiddenSystemCount) hidden"))
+            // They are of the list, and a review leaves none of them out. A
+            // list that was not read has no number, which is not zero.
+            if model.subject != .review, model.listing != nil {
+                Text(L("\(shown.server.count + shown.database.count) users")).font(.caption).foregroundStyle(.secondary)
+                Toggle(L("Show system accounts"), isOn: $model.showsSystemAccounts)
+                    .toggleStyle(.checkbox).controlSize(.small)
+                    .help(L("\(model.hiddenSystemCount) hidden"))
+            }
             Spacer()
             Button(L("Close")) { onClose() }
                 .keyboardShortcut(.cancelAction)

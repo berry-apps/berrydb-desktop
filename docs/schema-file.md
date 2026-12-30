@@ -25,10 +25,22 @@ definition or a comment are replaced before the file is written. What a server
 said when it refused to show a table is left out. A name that is part of the
 schema itself, such as that of a schema named after a person, stays.
 
+The name of a column can say that its default is a password, a key or a token,
+as with `smtp_password`. BerryDB names such columns before the file is written
+and asks whether to mask their defaults or to keep them. A name that only
+speaks of one, such as `token_type`, is not asked about. Nor are empty texts,
+NULL, yes or no, and defaults that make a new value, such as a UUID or the
+present time.
+
+In a masked file `(kept back)` stands for each of these defaults, and `note`
+says so. Only the defaults are masked: a check, a comment, an expression, the
+condition of an index or a view query that has the same value stays as it is.
+
 Two defaults in which a password was replaced are compared by the rest. Beside
 a default that is known in full, such a one is taken as neither equal nor
 different. Beside a column without a default it is a difference. A script for
-the differences leaves it out and names the column.
+the differences leaves it out and names the column. The same holds for a masked
+default: the result of a comparison names its column as not compared.
 
 ## Order
 
@@ -46,7 +58,8 @@ A key without a value is left out.
 | Key | Value |
 | --- | --- |
 | `format` | always `berrydb-schema` |
-| `format_version` | `1` |
+| `format_version` | `1`, or `2` in a file with masked defaults, whose reader has to know what `(kept back)` stands for |
+| `note` | only in a file with masked defaults: a sentence that says so. Nothing reads it |
 | `written_at` | the time the schema was read, in UTC and whole seconds |
 | `engine` | `postgres`, `mysql`, `mariadb`, `sqlserver` or `sqlite` (also libSQL) |
 | `engine_version` | as the server gives it |
@@ -84,7 +97,7 @@ length. They are used in a comparison with a past state.
 | `indexes` | `name`, `method`, `unique`, `parts` (`text`, `expression`, `options`), `included`, `filter`, `properties`, `valid` |
 | `foreign_keys` | `name`, `columns`, `referenced_database`, `referenced_table`, `referenced_columns`, `on_delete`, `on_update`, `enforced`, `validated` |
 | `view_text` | the query of a view |
-| `view_release` | the release of the server that wrote the query, on PostgreSQL, MySQL and MariaDB, such as `16` or `8.4`. It is not compared |
+| `view_release` | the release of the server that wrote the query, on PostgreSQL, MySQL and MariaDB, such as `16` or `8.4`. It is not compared itself. PostgreSQL writes the relation in front of each column up to 15 and leaves it out from 16 on where one relation is read, and two queries that differ only in that are taken as equal |
 | `table_kind` | on SQL Server what sort of table it is: `ordinary`, `history` (it keeps the earlier rows of another table), `external` or `memory_optimized`. It is not compared |
 | `options` | what the table or view as a whole is declared with |
 | `collation` | the collation of the table, where it has one |

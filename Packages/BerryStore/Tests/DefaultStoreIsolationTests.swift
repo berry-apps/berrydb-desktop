@@ -59,7 +59,8 @@ struct DefaultStoreIsolationTests {
     ]
 
     private static let bannedInTests = [
-        Ban(pattern: #"BerryStore\s*\.\s*open\s*\("#, reason: "opens the default store"),
+        Ban(pattern: #"\bStoreUpgrade\s*\.\s*shared"#, reason: "opens the default store; use init(url:)"),
+        Ban(pattern: construction(of: "StoreUpgrade") + #"\s*\)"#, reason: "opens the default store; use init(url:)"),
         Ban(pattern: #"defaultStoreURL\s*\("#, reason: "is the default store's path"),
         Ban(pattern: #"defaultStorePath\s*\("#, reason: "is the default store's path"),
         Ban(pattern: construction(of: "MCPProjectsSettingsView"), reason: "opens the default store when it appears"),
@@ -80,6 +81,7 @@ struct DefaultStoreIsolationTests {
     /// else does. Each one's entry points are in `bannedInTests`.
     private static let defaultStoreOpeners: Set<String> = [
         "Packages/BerryStore/Sources/BerryStore.swift",
+        "Packages/BerryUI/Sources/StoreUpgrade.swift",
         "Packages/BerryUI/Sources/WorkspaceViewModel.swift",
         "Packages/BerryUI/Sources/AIPanelController.swift",
         "Packages/BerryUI/Sources/MCPProjectsSettingsView.swift",
@@ -88,9 +90,11 @@ struct DefaultStoreIsolationTests {
         // The app's MCP relay opens the default store for agent sessions;
         // its tests start MCPRelayServer on a store they create.
         "App/Shell/MCPRelayLaunch.swift",
+        // Begins the upgrade as the app starts.
+        "App/Shell/BerryDBApp.swift",
     ]
 
-    private static let openerPattern = #"BerryStore\s*\.\s*open\s*\(|defaultStoreURL\s*\(|defaultStorePath\s*\("#
+    private static let openerPattern = #"\bStoreUpgrade(\s*=)?\s*\.\s*shared|defaultStoreURL\s*\(|defaultStorePath\s*\("#
 
     private static let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent() // Tests

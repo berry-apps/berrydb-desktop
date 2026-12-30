@@ -2,7 +2,6 @@ import BerryCore
 import BerryDriverKit
 import BerryGraph
 import BerryStore
-import BerryTunnel
 import Foundation
 
 /// The words of a schema comparison. What only one side has is said with the
@@ -94,10 +93,8 @@ enum SchemaCompareText {
             return L("The connection to “\(name)” was lost, so the comparison was stopped. \(reason)")
         }
         let text = L("The schema of “\(name)” could not be read. \(reason)")
-        // A comparison asks for no password or code, and uses the SSH
-        // connection that a window has open.
-        guard failure.error is SSHSecretNeeded || failure.error is SSHQuestionError else { return text }
-        return text + "\n" + L("Open this connection in a window and keep it open, then compare again.")
+        guard let hint = PairText.hint(for: failure.error) else { return text }
+        return text + "\n" + hint
     }
 
     static func title(_ outcome: Outcome, _ source: String, _ target: String) -> String {

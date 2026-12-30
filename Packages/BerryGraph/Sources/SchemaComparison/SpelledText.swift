@@ -75,7 +75,7 @@ struct SpelledText: Sendable {
 
     /// The places where both name their own schema, or nil when the texts
     /// differ.
-    private static func agreement(
+    static func agreement(
         _ source: SpelledText, _ target: SpelledText
     ) -> (paired: Set<Int>, shared: Set<SchemaComparison.SharedName>)? {
         guard source.pieces.count == target.pieces.count else { return nil }
@@ -144,7 +144,7 @@ struct SpelledText: Sendable {
 
     private func words(without places: Set<Int> = []) -> [String] { kept(without: places).map(\.text) }
 
-    private func written(without places: Set<Int> = []) -> String {
+    func written(without places: Set<Int> = []) -> String {
         let pieces = kept(without: places)
         return isQuery ? pieces.map { $0.space + $0.text }.joined() : Self.joined(pieces)
     }

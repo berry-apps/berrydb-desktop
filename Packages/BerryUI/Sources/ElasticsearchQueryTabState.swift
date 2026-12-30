@@ -42,6 +42,13 @@ public final class ElasticsearchQueryTabState: Identifiable {
     public private(set) var lastError: String?
     /// The text the last run read, which an error is about.
     private(set) var ranText = ""
+    /// Whether the run in progress writes, or is ES|QL that is not known to
+    /// only read, as in `EditorDocument`.
+    var isChangingData: Bool {
+        guard isRunning else { return false }
+        if ranESQL { return ESQL.classify(ranText).effect != .read }
+        return (try? ElasticsearchQueryScript.parse(ranText))?.isWrite == true
+    }
     /// Another one for each run, also of the same text.
     private(set) var runID = UUID()
     /// Why the last run failed, whether or not it was sent.
@@ -54,7 +61,6 @@ public final class ElasticsearchQueryTabState: Identifiable {
  /// Linked artifact, mirrors `EditorDocument.artifactID`.
     public var artifactID: UUID?
 
-    private var lastSession: DataSourceSession?
     /// Cancelled by Stop. The writes ask for that before each document.
     private var writeTask: Task<Void, Never>?
     private var rowsTask: Task<Void, Never>?
@@ -109,7 +115,6 @@ public final class ElasticsearchQueryTabState: Identifiable {
         lastError = nil
         ranText = rawJSON
         runID = UUID()
-        lastSession = session
         // The next answer can have no documents.
         if chosenPart == .documents { chosenPart = nil }
         ranESQL = ESQL.isQuery(rawJSON)
@@ -177,7 +182,8 @@ public final class ElasticsearchQueryTabState: Identifiable {
             return
         }
         writeTask?.cancel()
-        lastSession?.connection.cancelCurrentQuery()
+        // Ends the stream of this tab, and with it the request. The connection
+        // is not asked to stop: other tabs read on it too.
         buffer.cancel()
     }
 

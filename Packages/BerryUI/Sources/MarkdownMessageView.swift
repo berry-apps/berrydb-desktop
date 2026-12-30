@@ -270,18 +270,32 @@ struct MarkdownTableView: View {
 /// One-tap copy with a brief checkmark confirmation. Reused by every block that
 /// carries copyable content (code, table, mermaid) and by the whole message.
 struct CopyButton: View {
-    let text: String
-    var help: String = ""
+    /// Made when the button is pressed: the text of an answer with its steps
+    /// is long, and the button is drawn often.
+    private let text: () -> String
+    private let help: String
     /// The text carries `CSVFormulaProtection`; the clipboard says so, and a
     /// paste into a grid removes it (`GridCopy.pasteText`).
-    var formulaProtected = false
+    private let formulaProtected: Bool
     /// Shown beside the symbol, where the button stands on its own.
-    var title: String?
+    private let title: String?
+    private let symbol: String
     @State private var copied = false
+
+    init(
+        text: @autoclosure @escaping () -> String, help: String = "", formulaProtected: Bool = false,
+        title: String? = nil, symbol: String = "doc.on.doc"
+    ) {
+        self.text = text
+        self.help = help
+        self.formulaProtected = formulaProtected
+        self.title = title
+        self.symbol = symbol
+    }
 
     var body: some View {
         Button {
-            GridCopy.write(text, formulaProtected: formulaProtected)
+            GridCopy.write(text(), formulaProtected: formulaProtected)
             copied = true
             Task {
                 // nanoseconds, not Task.sleep(for:) — see the throttle Task
@@ -292,7 +306,7 @@ struct CopyButton: View {
             }
         } label: {
             HStack(spacing: BerryTheme.Space.xs) {
-                Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 10))
+                Image(systemName: copied ? "checkmark" : symbol).font(.system(size: 10))
                 if let title { Text(title).font(.caption) }
             }
         }

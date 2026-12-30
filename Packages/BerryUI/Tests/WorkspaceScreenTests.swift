@@ -41,7 +41,8 @@ struct WorkspaceScreenTests {
     }
 
     private func makeLicense() throws -> LicenseManager {
-        LicenseManager(client: LicenseClient(baseURL: try #require(URL(string: "https://example.invalid"))))
+        let service = try #require(URL(string: "https://example.invalid"))
+        return LicenseManager(client: LicenseClient(baseURL: service))
     }
 
     private func close(_ window: NSWindow) {
@@ -73,7 +74,7 @@ struct WorkspaceScreenTests {
     /// Their tabs would have one id.
     @Test func theIDOfAToolIsTaken() {
         for kind in WorkspaceToolKind.allCases { #expect(!WorkspaceScreens.register(sample(id: kind.rawValue))) }
-        for id in ["schemaBaseline", "routines"] { #expect(!WorkspaceScreens.register(sample(id: id))) }
+        for id in ["schemaBaseline", "routines", "access-compare"] { #expect(!WorkspaceScreens.register(sample(id: id))) }
     }
 
     @Test func anIDWithOtherCharactersIsRefused() {
@@ -126,6 +127,17 @@ struct WorkspaceScreenTests {
         let entry = try #require(entries.first { $0.action == "routines" })
         #expect(entry.title == "Routines…" && entry.subtitle == "Functions, procedures and triggers, and the tables they use")
         #expect(!entry.isEnabled, "There is no connection.")
+    }
+
+    /// It opens its own connections, so none has to be open.
+    @Test func usersAreComparedWithoutAConnection() throws {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        let (workspace, window) = try WorkspacePanes.open(vm)
+        defer { close(window) }
+        let entries = CommandPaletteEntries.build(from: workspace.menuActions)
+        let entry = try #require(entries.first { $0.action == "compare_users" })
+        #expect(entry.title == "Compare Users and Privileges…" && entry.subtitle == "What the accounts of two servers may do")
+        #expect(entry.isEnabled)
     }
 
     @Test func closingTheRoutinesForgetsTheFilter() throws {

@@ -51,12 +51,14 @@ struct SQLServerSecondConnectionTests {
         }
     }
 
-    /// Runs `body` a second after a connection began to wait for five, and
+    /// Runs `body` a second after a connection began to wait for fifteen, and
     /// expects its plan before that wait is over. Both times are read here:
     /// how long the wait took by this clock is not checked, because the server
     /// measures it with its own. Observed with SQL Server 2022 in a virtual
-    /// machine whose clock was being set forward: the five seconds were over
-    /// after 3.5 to 4.0. A wait that ends before `body` starts still fails.
+    /// machine whose clock was being set forward: five seconds were over after
+    /// 3.5 to 4.0. Four connections can take more than four seconds on a
+    /// machine with much to do. A wait that ends before `body` starts still
+    /// fails.
     private func whileAStatementBlocks(
         _ body: @escaping @Sendable () async throws -> String
     ) async throws {
@@ -64,7 +66,7 @@ struct SQLServerSecondConnectionTests {
         let clock = ContinuousClock()
         let started = clock.now
         let blocking = Task { () -> Duration in
-            _ = try await SQLServerRepro.run(first, "WAITFOR DELAY '00:00:05'")
+            _ = try await SQLServerRepro.run(first, "WAITFOR DELAY '00:00:15'")
             return clock.now - started
         }
         try await Task.sleep(for: .seconds(1))

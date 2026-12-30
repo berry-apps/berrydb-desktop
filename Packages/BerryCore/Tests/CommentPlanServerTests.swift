@@ -156,7 +156,8 @@ struct MySQLCommentPlanTests {
         _ server: TestServer, _ body: (AlterationFixture, TableRef) async throws -> Void
     ) async throws {
         DriverRegistry.register(MySQLDriver.self)
-        let table = TableRef(database: try #require(server.database), name: AlterationFixture.uniqueName("berry_comments"))
+        let database = try #require(server.database)
+        let table = TableRef(database: database, name: AlterationFixture.uniqueName("berry_comments"))
         try await AlterationFixture.run(AlterationFixture.config(.mysql, server), setup: ["""
             CREATE TABLE `\(table.name)` (
                 id int unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Key',
@@ -307,7 +308,8 @@ struct MySQLCommentPlanTests {
     /// The column `n` of a table made of `text`, before and after a comment.
     private func comments(on server: TestServer, _ text: String) async throws -> (before: String, after: String) {
         DriverRegistry.register(MySQLDriver.self)
-        let table = TableRef(database: try #require(server.database), name: AlterationFixture.uniqueName("berry_comments"))
+        let database = try #require(server.database)
+        let table = TableRef(database: database, name: AlterationFixture.uniqueName("berry_comments"))
         var texts = (before: "", after: "")
         try await AlterationFixture.run(
             AlterationFixture.config(.mysql, server), setup: ["CREATE TABLE `\(table.name)` \(text)"],
@@ -352,7 +354,8 @@ struct MySQLCommentPlanTests {
     @Test(arguments: TestServer.mysqlFamily.filter { $0.label.contains("MARIADB") })
     func aTableWithItsHistory(server: TestServer) async throws {
         DriverRegistry.register(MySQLDriver.self)
-        let table = TableRef(database: try #require(server.database), name: AlterationFixture.uniqueName("berry_comments"))
+        let database = try #require(server.database)
+        let table = TableRef(database: database, name: AlterationFixture.uniqueName("berry_comments"))
         try await AlterationFixture.run(
             AlterationFixture.config(.mysql, server),
             setup: ["CREATE TABLE `\(table.name)` (n int, m int WITHOUT SYSTEM VERSIONING) WITH SYSTEM VERSIONING"],

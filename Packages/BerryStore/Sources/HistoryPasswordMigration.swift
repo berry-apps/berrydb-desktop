@@ -25,6 +25,11 @@ enum HistoryPasswordMigration {
         let words: [String]
         /// One of these as well, when there are any.
         var heads: [String] = []
+        /// Whether each statement with a NUL is read as well. `LIKE` compares
+        /// up to the first NUL alone (`patternCompare` in
+        /// https://github.com/sqlite/sqlite/blob/version-3.51.0/src/func.c),
+        /// and `instr` goes on behind it.
+        var readsBehindNUL = false
         /// Whether a replay with a mask in its statement loses its plan, which
         /// can repeat what the mask stands for. One that is nothing but a plan
         /// goes as a whole, unless a person wrote a note on it.
@@ -37,9 +42,10 @@ enum HistoryPasswordMigration {
         var readInResult: (@Sendable (_ sql: String, _ driver: String?) -> Masked)?
 
         func candidate(_ column: String) -> String {
-            [words, heads].filter { !$0.isEmpty }
+            let hints = [words, heads].filter { !$0.isEmpty }
                 .map { "(" + $0.map { "\(column) LIKE '%\($0)%'" }.joined(separator: " OR ") + ")" }
                 .joined(separator: " AND ")
+            return readsBehindNUL ? "(\(hints) OR instr(\(column), char(0)) > 0)" : hints
         }
 
         static let accounts = Rule(words: ["password", "identified"]) { sql, driver in

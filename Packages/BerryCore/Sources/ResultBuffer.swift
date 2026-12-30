@@ -51,6 +51,12 @@ public final class ResultBuffer {
     /// is shown is a finished result, and the grid, the edits staged on it
     /// and the row inspector go on working.
     public private(set) var isAppending = false
+    /// Whether a statement of `consume`, `append` or `refresh` runs, so that
+    /// `cancel` stops it on the server. False while one that has a
+    /// `StatementRun` waits for the connection, since a stop keeps it from
+    /// being sent. A plan has no run and does not count: in a transaction it
+    /// is made behind a savepoint.
+    package var isStatementRunning: Bool { isAppending || state == .running && run?.isUnsent == false }
     /// Why the last `append` or `refresh` changed nothing; cleared by the
     /// next one.
     public private(set) var appendError: String?

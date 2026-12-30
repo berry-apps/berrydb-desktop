@@ -22,6 +22,9 @@ public final class AIExecutionLease {
 public struct ToolOutcome: Sendable, Equatable {
     public let status: String // "ok" | "denied" | "error"
     public let resultJSON: String?
+    /// Whether the statement of a plan ran to measure it. Nil where that is
+    /// not known, and for every other tool. Kept with the answer, never sent.
+    var planRanStatement: Bool?
 
     public init(status: String, resultJSON: String?) {
         self.status = status

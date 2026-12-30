@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -44,5 +45,21 @@ struct StreamingPerfTests {
         // far above what the virtualized grid needs per frame.
         #expect(elapsed < .seconds(5), "1M rows took \(elapsed)")
         await conn.close()
+    }
+
+    /// Prints the time of statements whose work is less than the way to the
+    /// thread of the connection and back. A reading of a schema sends many.
+    @Test func runsManySmallStatements() async throws {
+        let connection = try SQLiteConnection(path: ":memory:")
+        let clock = ContinuousClock()
+        let count = 100_000
+        let streamed = try await clock.measure {
+            for _ in 0..<count { try await rows("SELECT 1", on: connection) }
+        }
+        let direct = try await clock.measure {
+            for _ in 0..<count { _ = try await connection.queryAll("SELECT 1") }
+        }
+        print("\(count) small statements: \(streamed) by execute, \(direct) by queryAll")
+        await connection.close()
     }
 }

@@ -323,7 +323,7 @@ extension SchemaServer {
     /// kept in the catalog. Nil for a call that is not known to be either,
     /// and for a type that can be a domain with a check.
     private static func postgresWork(adding column: ColumnSpec) -> StatementCost.Work? {
-        let words = CatalogToken.all(in: column.type).map { $0.name.uppercased() }
+        let words = CatalogToken.all(in: column.type, readsArrays: true).map { $0.name.uppercased() }
         if ColumnTypeRules.isSerial(column.type) || words.contains("STORED") || words.contains("IDENTITY") { return .writesRows }
         guard ColumnTypeRules.isBuiltIn(column.type) else { return nil }
         guard let value = column.defaultValue, value.contains("(") else { return .definition }

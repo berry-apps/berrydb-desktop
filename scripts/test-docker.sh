@@ -350,6 +350,7 @@ User access on real servers
 User access on SQL Server
 User grants on real servers
 User passwords in history on real servers
+Views on two servers of PostgreSQL
 Whole foreign keys on libSQL
 Whole foreign keys on MySQL and MariaDB
 Whole foreign keys on Postgres

@@ -221,19 +221,19 @@ private actor RelayStore {
         }
     }
 
-    /// The store as it is on disk. The read-only open refuses one that is
-    /// missing or needs a migration, which the read-write open then does.
+    /// The store as it is on disk, once it is up to date. The read-only open
+    /// refuses one that is missing, which the read-write open then makes.
     static func openReadOnly() async throws -> (store: BerryStore, path: String) {
+        try await StoreUpgrade.shared.finish()
         let path = try BerryStore.defaultStoreURL().path
         if let store = try? BerryStore.openReadOnly(path: path) { return (store, path) }
-        // The read-write open applies any pending migration, which the
-        // read-only open refuses to run; sessions then read through a
-        // separate read-only handle, as the helper did when it opened the
-        // store itself. The workspace opens the store read-write on the main
-        // actor, and two read-write opens at once race in the migrator:
-        // paired opens of a fresh store from two threads failed with "table
-        // already exists" or "duplicate column name" in 20 of 60 trials.
-        // Running this open on the main actor too orders the two.
+        // The read-write open makes the file, and applies the steps of one that
+        // was locked when `StoreUpgrade` looked at it. Sessions read through a
+        // separate read-only handle in either case. The workspace opens the
+        // store read-write on the main actor, and two read-write opens at once
+        // race in the migrator: paired opens of a fresh store from two threads
+        // failed with "table already exists" or "duplicate column name" in 20
+        // of 60 trials. Running this open on the main actor too orders the two.
         try await MainActor.run { _ = try BerryStore(path: path) }
         return (try BerryStore.openReadOnly(path: path), path)
     }

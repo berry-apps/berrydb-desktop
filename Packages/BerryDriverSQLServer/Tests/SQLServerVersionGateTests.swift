@@ -87,4 +87,13 @@ struct SQLServerVersionGateTests {
     func theVersionSaysWhatTheServerCanDo(version: String?, edition: String?, expected: Int64?) {
         #expect(SQLServerVersionGate.featureVersion(productVersion: version, engineEdition: edition) == expected)
     }
+
+    @Test(arguments: [
+        ("16.0.4135.4", "3", "16.0.4135.4"), (" 15.0.4430.1 ", " 2 ", "15.0.4430.1"), ("16.0.4135.4", "1", "16.0.4135.4"),
+        ("16.0.4135.4", "4", "16.0.4135.4"), ("12.0.2000.8", "5", nil), ("12.0.2000.8", "8", nil), ("15.0.2000.1", "9", nil),
+        ("12.0.2000.8", "12", nil), ("x.1", "3", nil), ("16.0.4135.4", nil, nil), (nil, "3", nil),
+    ] as [(String?, String?, String?)])
+    func onlyTheVersionOfAnOwnServerNamesARelease(version: String?, edition: String?, expected: String?) {
+        #expect(SQLServerVersionGate.onPremisesVersion(productVersion: version, engineEdition: edition) == expected)
+    }
 }

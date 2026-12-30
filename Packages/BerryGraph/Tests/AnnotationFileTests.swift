@@ -417,7 +417,7 @@ struct AnnotationFileTests {
     }
 
     @Test func twoTextsForOnePlaceAreBothLeftOut() throws {
-        let entries = try [Annotated.entry("Orders"), Annotated.entry("Sales"), Annotated.entry("Bills", at: Annotated.place("invoices"))]
+        let entries = [Annotated.entry("Orders"), Annotated.entry("Sales"), Annotated.entry("Bills", at: Annotated.place("invoices"))]
         let contents = try read(text(entries))
         #expect(contents.annotations.map(\.value) == ["Bills"] && contents.leftOut.names == ["public.orders: display_name"])
     }

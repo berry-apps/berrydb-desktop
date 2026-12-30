@@ -325,7 +325,7 @@ public enum BackupService {
 
     /// A name on the line of a comment. A line break in it would end the
     /// comment, and the restore would run the rest of the name.
-    static func commentText(_ name: String) -> String {
+    package static func commentText(_ name: String) -> String {
         name.split(whereSeparator: \.isNewline).joined(separator: " ")
     }
 

@@ -192,4 +192,49 @@ struct MongoWireClientRoundTripTests {
         _ = try? await cancelled.value
         #expect(transport.overlappingSends == 0)
     }
+
+    /// The `$out` stage would write although nobody waits for it any more.
+    @Test func anAggregationCancelledWhileWaitingIsNotSent() async throws {
+        let transport = MongoQueuedReplyTransport(handler: Self.echo)
+        let client = try await connectedClient(transport)
+
+        let inFlight = Task { try await ping(client, 1) }
+        await waitForRequests(2, on: transport)
+        let cancelled = Task {
+            try await client.aggregate(
+                database: "shop", collection: "orders", pipeline: [.object([("$out", .string("copy"))])], batchSize: 10
+            )
+        }
+        cancelled.cancel()
+        let behind = Task { try await ping(client, 3) }
+
+        #expect(try await inFlight.value["echo"] == .int(1))
+        #expect(try await behind.value["echo"] == .int(3))
+        await #expect(throws: DataSourceError.self) { _ = try await cancelled.value }
+        let sent = transport.requests.filter { $0["aggregate"] != nil }
+        #expect(sent.isEmpty)
+    }
+
+    /// A page is stopped on the server by its tag, which finds nothing while
+    /// the page still waits here.
+    @Test func aPageCancelledWhileWaitingIsNotSent() async throws {
+        // Long enough for the reader to go before the turn of the page.
+        let transport = MongoQueuedReplyTransport(replyDelay: .milliseconds(500), handler: Self.echo)
+        let config = ConnectionConfig(driver: .mongodb, name: "test", host: "stub-host", port: 27017)
+        let connection = try MongoConnection(config: config, transport: transport)
+        try await connection.open()
+
+        let inFlight = Task { try await ping(connection.client, 1) }
+        await waitForRequests(2, on: transport)
+        let page = connection.page(DocumentPageRequest(collection: "orders", size: 10))
+        let cancelled = Task { for try await _ in page {} }
+        cancelled.cancel()
+        _ = await cancelled.result
+        let behind = Task { try await ping(connection.client, 3) }
+
+        #expect(try await inFlight.value["echo"] == .int(1))
+        #expect(try await behind.value["echo"] == .int(3))
+        let sent = transport.requests.filter { $0["find"] != nil }
+        #expect(sent.isEmpty)
+    }
 }

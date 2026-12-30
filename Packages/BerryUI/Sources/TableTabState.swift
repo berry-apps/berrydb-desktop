@@ -233,7 +233,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
             readOwedOn = session
             return
         }
-        guard session.dialect.transactions.failedStatementBlocksTransaction else {
+        guard session.dialect.transactions.failedStatementBlocksTransaction || stopCostsTransaction(on: session) else {
             return readAgain(session: session)
         }
         guard !isWaitingToRead else { return }
@@ -243,15 +243,21 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
 
     private var isWaitingToRead = false
 
+    /// Whether a read runs here whose stop can end the open transaction.
+    private func stopCostsTransaction(on session: Session) -> Bool {
+        (buffer.state == .running || buffer.isAppending) && session.mayLoseTransactionWithRead
+            && SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
+    }
+
     /// Reads the table again in a way that does not fail because of what was
     /// rolled back. The user did not ask for this read, and where a failure
     /// blocks the transaction it would cost the work that a ROLLBACK TO
     /// SAVEPOINT kept. So it waits for the read in progress, which it would
-    /// otherwise cancel, and asks the catalog first, whose queries do not
-    /// fail for a table that is not there. Nothing else runs on the
-    /// connection between the question and the read. A savepoint around the
-    /// read would not do: a ROLLBACK TO an older one, sent by the editor
-    /// meanwhile, removes it
+    /// otherwise cancel. Only where a failure blocks the transaction it then
+    /// asks the catalog first, whose queries do not fail for a table that is
+    /// not there. Nothing else runs on the connection between the question and
+    /// the read. A savepoint around the read would not do: a ROLLBACK TO an
+    /// older one, sent by the editor meanwhile, removes it
     /// (https://www.postgresql.org/docs/current/sql-rollback-to.html),
     /// and releasing it then fails.
     private func readAgainWithoutFailing(session: Session) async {
@@ -261,6 +267,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
             readOwedOn = session
             return
         }
+        guard session.dialect.transactions.failedStatementBlocksTransaction else { return readAgain(session: session) }
         let table = TableRef(database: object.database, name: object.name)
         let needed = columnsNeeded
         readAgain(session: session) {

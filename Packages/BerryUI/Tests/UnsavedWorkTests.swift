@@ -56,10 +56,15 @@ struct UnsavedWorkFixture {
         // As the connection window does: the bookmark opens the first file.
         (edited.filePath, edited.fileBookmark) = (try await file("edited", sql), nil)
         workspace.save(profile: edited, secrets: ConnectionSecrets())
+        return try await window(on: edited)
+    }
+
+    /// A second window on `profile`, which the caller disconnects.
+    func window(on profile: ConnectionProfile) async throws -> WorkspaceViewModel {
         let window = try WorkspaceViewModel(storePath: folder.appendingPathComponent("store.sqlite").path)
         window.secretReader = { _, _ in nil }
         window.annotationQuestions = workspace.annotationQuestions
-        await window.connect(profile: edited)
+        await window.connect(profile: profile)
         try #require(window.session != nil, "\(window.errorMessage ?? "no session")")
         return window
     }
@@ -89,9 +94,31 @@ struct UnsavedWorkFixture {
         return document
     }
 
-    var openTexts: [String] {
-        workspace.tabs.compactMap { tab in
-            if case .editor(let document) = tab { document.text } else { nil }
+    /// Closes the main window and brings it back. The workspace does not hold
+    /// on to it, so the caller does, and closes it.
+    func mainWindowShownAgain() async -> NSWindow {
+        let window = await closedMainWindow()
+        workspace.bringWindowToFront()
+        return window
+    }
+
+    /// Closes the main window, which the caller holds on to and closes.
+    func closedMainWindow() async -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: true
+        )
+        window.isReleasedWhenClosed = false
+        workspace.window = window
+        workspace.closeWorkspace()
+        await workspace.closingGraphWork?.value
+        return window
+    }
+
+    var openTexts: [String] { editors(in: workspace).map { $0.text } }
+
+    func editors(in window: WorkspaceViewModel) -> [EditorDocument] {
+        window.tabs.compactMap { tab in
+            if case .editor(let document) = tab { document } else { nil }
         }
     }
 }
@@ -152,6 +179,98 @@ struct EditorTextAcrossConnectionsTests {
             fixture.workspace.persistEditor(document)
             try await fixture.connect(shop)
             #expect(fixture.openTexts.isEmpty)
+        }
+    }
+
+    // MARK: - A main window that comes back
+
+    /// Both windows would save it over each other.
+    @Test func aTextOfAMainWindowShownAgainIsNotOpenedInAnotherWindow() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace, shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            _ = try fixture.newEditor(typing: "SELECT 1;")
+            _ = try fixture.newEditor(typing: "SELECT 2;")
+            workspace.detachTab(try #require(workspace.activeTabID))
+            let window = await fixture.mainWindowShownAgain()
+            defer { window.close() }
+
+            let second = try await fixture.window(on: shop)
+            #expect(second.tabs.isEmpty)
+            #expect(fixture.openTexts == ["SELECT 1;", "SELECT 2;"])
+
+            // Once that window is closed again, its text can open elsewhere.
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+            let third = try await fixture.window(on: shop)
+            let opened = fixture.editors(in: third).map { $0.text }
+            #expect(opened == ["SELECT 1;"])
+            second.disconnect()
+            third.disconnect()
+        }
+    }
+
+    /// A text that another window opened meanwhile belongs to that one, also
+    /// after it closed.
+    @Test(arguments: [true, false])
+    func aMainWindowComesBackWithoutATextThatAnotherWindowOpened(isStillOpen: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace, shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            workspace.select(try #require(workspace.objects.first { $0.name == "t" }))
+            let table = try #require(workspace.activeTabID)
+            let before = try fixture.newEditor(typing: "SELECT 1;"), id = try #require(workspace.activeTabID)
+            _ = try fixture.newEditor(typing: "SELECT 2;")
+            let apart = try #require(workspace.activeTabID)
+            workspace.detachTab(apart)
+            workspace.activeTabID = id
+            let window = await fixture.closedMainWindow()
+            defer { window.close() }
+
+            let second = try await fixture.window(on: shop)
+            let taken = try #require(fixture.editors(in: second).first)
+            #expect(taken.id == before.id && second.tabs.count == 1)
+            taken.text = "SELECT 10;"
+            #expect(second.persistEditor(taken))
+            if !isStillOpen {
+                second.closeWorkspace()
+                await second.closingGraphWork?.value
+            }
+
+            workspace.bringWindowToFront()
+            #expect(workspace.tabs.map(\.id) == [table, apart])
+            #expect(workspace.groups.map(\.tabIDs) == [[table]] && workspace.activeTabID == table)
+            // Its view leaves the screen and saves once more.
+            #expect(!workspace.persistEditor(before))
+            let stored = try #require(workspace.store).editorSessions(profileID: shop.id).first { $0.id == before.id }
+            #expect(stored?.text == "SELECT 10;")
+            second.disconnect()
+        }
+    }
+
+    /// Another window would open the older text, or leave a statement that
+    /// nobody can stop.
+    @Test(arguments: [true, false])
+    func aClosedMainWindowKeepsAnEditorThatTheStoreCannotReplace(isRunning: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace, shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let slow = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 50000000) SELECT count(*) FROM c;"
+            let document = try fixture.newEditor(typing: slow)
+            #expect(workspace.persistEditor(document))
+            _ = try fixture.newEditor(typing: "SELECT 2;")
+            workspace.detachTab(try #require(workspace.activeTabID))
+            // Too long for the store.
+            if !isRunning { document.text = String(repeating: "-", count: 600 * 1024) }
+            let window = await fixture.closedMainWindow()
+            defer { window.close() }
+            if isRunning { document.run(.all, on: try #require(workspace.session), presenter: nil) }
+
+            let second = try await fixture.window(on: shop)
+            #expect(second.tabs.isEmpty)
+            #expect(fixture.editors(in: workspace).contains { $0 === document })
+            document.cancel()
+            second.disconnect()
         }
     }
 }
@@ -512,6 +631,72 @@ struct UnsavedWorkQuestionTests {
             rereads[1]()
             #expect(state.pendingCount == 0)
             #expect(state.loadedSort?.column == "name")
+        }
+    }
+
+    /// Its table comes to the front once its rows may be read again.
+    @Test func aJumpThatIsCancelledStaysInItsTab() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let table = try #require(workspace.objects.first { $0.name == "t" })
+            workspace.select(table)
+            guard case .table(let state) = workspace.activeTab else {
+                Issue.record("no table tab opened")
+                return
+            }
+            try await until { await state.canInsert }
+            state.pasteRows("2\tb")
+            _ = try fixture.newEditor(typing: "")
+            let origin = workspace.activeTabID
+            workspace.selectedObjectID = nil
+            let asked = listening(to: workspace)
+            let key = ForeignKeyInfo(column: "t_id", referencedTable: "t", referencedColumn: "id")
+
+            workspace.jumpToReference(key, value: .int(1), from: table)
+            #expect(asked.works.count == 1)
+            #expect(workspace.activeTabID == origin && workspace.selectedObjectID == nil && state.filterClause.isEmpty)
+
+            asked.answer = .discard
+            workspace.jumpToReference(key, value: .int(1), from: table)
+            #expect(workspace.activeTabID == WorkspaceTab.table(state).id && workspace.selectedObjectID == table.id)
+            #expect(state.pendingCount == 0 && !state.filterClause.isEmpty)
+            await state.buffer.waitUntilFinished()
+        }
+    }
+
+    /// The question stands in one window, and the table can close in another.
+    /// One that is still there comes to the window of the jump.
+    @Test(arguments: [true, false])
+    func aJumpAnsweredLateShowsOnlyATableThatIsThere(isTableClosed: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let table = try #require(workspace.objects.first { $0.name == "t" })
+            workspace.select(table)
+            let target = try #require(workspace.activeTab)
+            guard case .table(let state) = target else { throw DriverError.unsupported("no table tab opened") }
+            try await until { await state.canInsert }
+            state.pasteRows("2\tb")
+            _ = try fixture.newEditor(typing: "")
+            let origin = try #require(workspace.activeTabID)
+            workspace.detachTab(origin)
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+            var answer: (@MainActor (UnsavedWork.Answer) -> Void)?
+            workspace.askAboutUnsavedWork = { _, _, reply in answer = reply }
+            let key = ForeignKeyInfo(column: "t_id", referencedTable: "t", referencedColumn: "id")
+            workspace.open(from: origin) { workspace.jumpToReference(key, value: .int(1), from: table) }
+            let reply = try #require(answer)
+
+            if isTableClosed { workspace.closeTab(id: target.id) }
+            reply(.discard)
+            #expect(workspace.detachedTabIDs == (isTableClosed ? [origin] : [origin, target.id]))
+            #expect(!workspace.groups.contains { $0.tabIDs.contains(target.id) })
+            #expect(state.filterClause.isEmpty == isTableClosed)
+            await state.buffer.waitUntilFinished()
+            for id in workspace.detachedTabIDs { workspace.closeDetachedTab(id) }
+            await workspace.closingGraphWork?.value
         }
     }
 
@@ -1378,7 +1563,8 @@ struct UnsavedWorkQuestionTests {
     func theCloseOfAScreenAsks(inItsOwnWindow: Bool) async throws {
         try await UnsavedWorkFixture.with { fixture in
             let workspace = fixture.workspace, screen = TypingScreen(["one"], in: workspace)
-            let license = LicenseManager(client: LicenseClient(baseURL: try #require(URL(string: "https://example.invalid"))))
+            let service = try #require(URL(string: "https://example.invalid"))
+            let license = LicenseManager(client: LicenseClient(baseURL: service))
             if inItsOwnWindow { workspace.detachTab("tool:\(screen.id)") }
             _ = try #require(WorkspaceScreens.screen(screen.id)).view(in: workspace, license)
             let asked = listening(to: workspace)
@@ -1434,6 +1620,129 @@ struct UnsavedWorkQuestionTests {
             #expect(asked.works.last?.items == [.annotation("one")] && first.texts.isEmpty && second.texts == ["two"])
             #expect(await goesOn(workspace, before: .closingWindow))
             #expect(asked.works.last?.items == [.annotation("two")] && second.texts.isEmpty)
+        }
+    }
+
+    /// The page of an object can open a screen while the main window is
+    /// closed. The last tab in a window of its own takes it along, and no other
+    /// tab does.
+    @Test(arguments: [UnsavedWork.Step.closingTabs, .quitting], [UnsavedWork.Answer.save, .discard, .cancel])
+    func theLastWindowAsksAboutTheScreensOfTheMainOne(step: UnsavedWork.Step, answer: UnsavedWork.Answer) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            _ = try fixture.newEditor(typing: "")
+            let last = try #require(workspace.activeTab)
+            _ = try fixture.newEditor(typing: "")
+            let other = try #require(workspace.activeTab)
+            for tab in [last, other] { workspace.detachTab(tab.id) }
+            _ = TypingScreen(["before"], in: workspace)
+            #expect(workspace.unsavedWork(in: [last], before: .closingTabs).items.isEmpty)
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+
+            // The question of the main window was about that one.
+            #expect(workspace.unsavedWork(before: .quitting).items.isEmpty)
+            let screen = TypingScreen(["after"], in: workspace)
+            let asked = listening(to: workspace)
+            asked.answer = answer
+            #expect(await goesOn(workspace, before: .closingTabs, in: [other]) { workspace.closeDetachedTab(other.id) })
+            #expect(asked.works.isEmpty && screen.texts == ["after"])
+
+            if step == .quitting {
+                // Saving a screen takes longer than quitting can wait.
+                #expect(WorkspaceViewModel.mayQuit([workspace], ask: asked.ask) == (answer == .discard))
+            } else {
+                let isTaken = await goesOn(workspace, before: step, in: [last]) { workspace.closeDetachedTab(last.id) }
+                #expect(isTaken == (answer != .cancel))
+                #expect((workspace.tab(for: "tool:\(screen.id)") == nil) == isTaken)
+                #expect(screen.hadSession == (answer == .save ? [true] : []))
+            }
+            #expect(asked.works.map(\.items) == [[.annotation("after")]])
+            #expect((asked.works.first?.save != nil) == (step == .closingTabs))
+            #expect(screen.texts.isEmpty == (answer == .discard || step == .closingTabs && answer == .save))
+            if workspace.detachedTabIDs.contains(last.id) { workspace.closeDetachedTab(last.id) }
+            await workspace.closingGraphWork?.value
+        }
+    }
+
+    /// The screen brings the window back. What the window held before was
+    /// named when it closed first.
+    @Test func aMainWindowShownAgainAsksOnlyAboutItsScreens() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            _ = try fixture.newEditor(typing: "")
+            let last = try #require(workspace.activeTabID)
+            workspace.detachTab(last)
+            workspace.newMongoShellTab(title: "shell")
+            guard case .mongoShell(let shell)? = workspace.activeTab else { throw DriverError.unsupported("no shell opened") }
+            shell.text = "db.t.find({});"
+            #expect(workspace.unsavedWork(before: .closingWindow).items == [.text(of: "shell")])
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+            #expect(workspace.unsavedWork(before: .closingWindow).items.isEmpty)
+
+            let screen = TypingScreen(["after"], in: workspace), asked = listening(to: workspace)
+            asked.answer = .discard
+            #expect(await goesOn(workspace, before: .closingWindow) { workspace.closeWorkspace() })
+            #expect(asked.works.map(\.items) == [[.annotation("after")]])
+            #expect(workspace.tab(for: "tool:\(screen.id)") == nil && workspace.detachedTabIDs == [last])
+            workspace.closeDetachedTab(last)
+            await workspace.closingGraphWork?.value
+        }
+    }
+
+    /// A person goes on working in its panes.
+    @Test func rowsStagedInAMainWindowShownAgainAreNamed() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            workspace.select(try #require(workspace.objects.first { $0.name == "t" }))
+            guard case .table(let state)? = workspace.activeTab else { throw DriverError.unsupported("no table tab opened") }
+            try await until { await state.canInsert }
+            state.discard()
+            _ = try fixture.newEditor(typing: "")
+            let other = try #require(workspace.activeTab)
+            workspace.detachTab(other.id)
+            let window = await fixture.mainWindowShownAgain()
+            defer { window.close() }
+            #expect(workspace.unsavedWork(before: .quitting).items.isEmpty)
+
+            state.pasteRows("2\tb")
+            let rows = [UnsavedWork.Item.rowChanges(count: 1, in: "t")]
+            for step in [UnsavedWork.Step.quitting, .closingWindow] { #expect(workspace.unsavedWork(before: step).items == rows, "\(step)") }
+            // The main window stays then.
+            #expect(workspace.unsavedWork(in: [other], before: .closingTabs).items.isEmpty)
+            // Asked once, as when it closed first.
+            workspace.closeWorkspace()
+            #expect(workspace.unsavedWork(before: .quitting).items.isEmpty)
+            workspace.closeDetachedTab(other.id)
+            await workspace.closingGraphWork?.value
+        }
+    }
+
+    /// As what is typed for a new table, which has no place to be saved.
+    @Test func theLastWindowAsksAboutANewTableOnce() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            _ = try fixture.newEditor(typing: "")
+            let last = try #require(workspace.activeTab)
+            workspace.detachTab(last.id)
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+
+            workspace.open(from: last.id) { workspace.openTool(.newTable) }
+            let draft = try #require(workspace.newTableDraft)
+            draft.design.name = "customers"
+            let asked = listening(to: workspace)
+            #expect(await !goesOn(workspace, before: .closingTabs, in: [last]))
+            #expect(await !goesOn(workspace, before: .closingTabs, in: workspace.tabs))
+            #expect(asked.works.map(\.items) == [[.newTable], [.newTable]])
+            #expect(workspace.newTableDraft === draft)
+            workspace.closeDetachedTab(last.id)
+            #expect(workspace.newTableDraft == nil)
+            await workspace.closingGraphWork?.value
         }
     }
 
@@ -1528,7 +1837,7 @@ struct UnsavedWorkQuestionTests {
             #expect(lines[0].count == lines[1].count)
             for (english, vietnamese) in zip(lines[0], lines[1]) { #expect(english != vietnamese) }
         }
-        for step in [UnsavedWork.Step.closingTabs, .closingWindow, .disconnecting, .connecting, .quitting] {
+        for step in [UnsavedWork.Step.closingTabs, .closingWindow, .disconnecting, .connecting, .rereading, .replacingResults, .quitting] {
             let work = UnsavedWork(step: step, items: [.runningBackup(of: "x")])
             let alerts = bundles.map { UnsavedWorkAlert.make(for: work, bundle: $0) }
             #expect(alerts[0].messageText != alerts[1].messageText)
@@ -1536,7 +1845,7 @@ struct UnsavedWorkQuestionTests {
         }
         let items: [UnsavedWork.Item] = [
             .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .plannedChanges(count: 2, in: "x"), .document(in: "x"),
-            .cellText, .openTransaction, .runningBackup(of: "x"), .runningClient("psql", file: "x"), .runningScript(in: "x"),
+            .cellText, .openTransaction, .transactionAtRisk, .runningBackup(of: "x"), .runningClient("psql", file: "x"), .runningScript(in: "x"),
             .runningReplace(of: "x"), .runningWork("x"),
             .runningReading(of: "x", keepsNumbers: true), .runningReading(of: "x", keepsNumbers: false),
         ] + [true, false].flatMap { isUndone -> [UnsavedWork.Item] in

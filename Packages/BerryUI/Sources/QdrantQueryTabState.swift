@@ -58,6 +58,8 @@ public final class QdrantQueryTabState: Identifiable {
     public private(set) var lastError: String?
     /// The text the last run read, which an error is about.
     private(set) var ranText = ""
+    /// Whether the run in progress writes, as in `EditorDocument`.
+    var isChangingData: Bool { isRunning && (try? QdrantQueryScript.parse(ranText))?.isWrite == true }
     /// Another one for each run, also of the same text.
     private(set) var runID = UUID()
     /// Why the last run failed, whether or not it was sent.
@@ -70,7 +72,6 @@ public final class QdrantQueryTabState: Identifiable {
  /// Linked artifact, mirrors `EditorDocument.artifactID`.
     public var artifactID: UUID?
 
-    private var lastSession: DataSourceSession?
     /// Cancelled by Stop. The writes ask for that before each document.
     private var writeTask: Task<Void, Never>?
 
@@ -235,7 +236,6 @@ public final class QdrantQueryTabState: Identifiable {
         copyError = nil
         ranText = rawJSON
         runID = UUID()
-        lastSession = session
 
         let query: QdrantQuery
         do {
@@ -290,7 +290,8 @@ public final class QdrantQueryTabState: Identifiable {
 
     public func cancel() {
         writeTask?.cancel()
-        lastSession?.connection.cancelCurrentQuery()
+        // Ends the stream of this tab, and with it the request. The connection
+        // is not asked to stop: other tabs read on it too.
         buffer.cancel()
     }
 

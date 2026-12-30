@@ -154,6 +154,8 @@ public actor LibSQLConnection: TransactionStateReporting, TransactionLosingOnSto
     /// transaction are gone. One that is lost already is not counted.
     public func losesTransactionOnStop() -> Bool { activeBaton != nil }
 
+    public nonisolated var mayLoseTransactionOnStop: Bool { true }
+
     // MARK: - Internal query helpers for introspection
 
     func queryAll(_ sql: String, binds: [SQLParameter] = []) async throws -> [[BerryValue]] {

@@ -175,6 +175,9 @@ struct SchemaComparisonTests {
         // Inside the brackets of an array.
         (.postgres, "SELECT ARRAY[dev.total(id)] FROM dev.orders", "SELECT ARRAY[staging.total(id)] FROM staging.orders", true),
         (.postgres, "SELECT ARRAY[dev.total(id)] FROM dev.orders", "SELECT ARRAY[dev.sum(id)] FROM staging.orders", false),
+        // Also behind a bracket that a text in it holds.
+        (.postgres, "SELECT ARRAY['a]', dev.total(id)] FROM dev.orders", "SELECT ARRAY['a]', staging.total(id)] FROM staging.orders", true),
+        (.postgres, "SELECT ARRAY['a]', 'b  c'] FROM dev.orders", "SELECT ARRAY['a]', 'b c'] FROM staging.orders", false),
         // An operator of the own schema, also beside an alias of its name.
         (.postgres, "SELECT a OPERATOR(dev.<->) b FROM dev.orders", "SELECT a OPERATOR(staging.<->) b FROM staging.orders", true),
         (.postgres, "SELECT a OPERATOR(dev.<->) b FROM dev.orders", "SELECT a OPERATOR(staging.<#>) b FROM staging.orders", false),
@@ -966,6 +969,35 @@ struct SchemaComparisonTests {
         let confirmed = try compare(shop("customers"), shop("clients"), .init(renames: [rename]))
         #expect(confirmed.differences == 0 && confirmed.entries.count == 3)
         #expect(confirmed.entries.first { $0.id.name == "customers" }?.targetName == "clients")
+    }
+
+    /// The table `status` with a column of its name became `state` and got a
+    /// column of the new name. A view that reads the one column is not the
+    /// view that reads the other, in whatever form a server writes them.
+    @Test func aColumnThatIsCalledLikeARenamedTableIsNotTheTable() throws {
+        let cases: [(engine: SchemaSnapshot.Engine, old: (text: String, release: String), new: (text: String, release: String))] = [
+            (.postgres, (" SELECT status.status AS code FROM public.status;", "15"), (" SELECT state AS code FROM public.state;", "16")),
+            (.postgres, (" SELECT status AS code FROM public.status;", "16"), (" SELECT state.state AS code FROM public.state;", "15")),
+            (.postgres, (" SELECT status AS code FROM public.status;", "16"), (" SELECT state AS code FROM public.state;", "16")),
+            (.mysql, ("select `status`.`status` AS `code` from `status`", "8.4"), ("select `state`.`state` AS `code` from `state`", "8.4")),
+        ]
+        for (engine, old, new) in cases {
+            let status = [
+                Compared.table("status", [Compared.column("id"), Compared.column("status", "text")]),
+                Compared.view("v", old.text, release: old.release),
+            ]
+            let state = [
+                Compared.table("state", [Compared.column("id"), Compared.column("status", "text"), Compared.column("state", "text")]),
+                Compared.view("v", new.text, release: new.release),
+            ]
+            let there = try compare(engine, status, state, .init(renames: [Rename(schema: "public", table: "status", target: "state")]))
+            let back = try compare(engine, state, status, .init(renames: [Rename(schema: "public", table: "state", target: "status")]))
+            for result in [there, back] {
+                #expect(result.entries.count == 2, "\(old.text)")
+                let view = try #require(result.entries.first { $0.id.name == "v" })
+                #expect(view.outcome == .different && view.rules.map(\.part) == [.viewQuery], "\(old.text)")
+            }
+        }
     }
 
     // MARK: Upper and lower case

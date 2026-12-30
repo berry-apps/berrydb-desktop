@@ -229,6 +229,65 @@ struct UserAccessResolverTests {
         #expect(access.objects.first { $0.object == table }?.effective == ["INSERT", "SELECT"])
     }
 
+    /// Under partial revokes a wildcard is an ordinary character.
+    @Test func aNameWithAWildcardIsAPatternUnlessItIsEscaped() {
+        func isPattern(_ name: String, _ product: AccessScope.Product) -> Bool {
+            AccessScope(reader: AccountName("root"), product: product).isPattern(name)
+        }
+        for product in [AccessScope.Product.mysql(matchesWildcards: true), .mariadb] {
+            for name in ["my_shop", "shop%", #"my\_shop_1"#, #"my\\_shop"#] { #expect(isPattern(name, product), "\(name)") }
+            for name in ["shop", #"my\_shop"#, #"shop\%"#] { #expect(!isPattern(name, product), "\(name)") }
+        }
+        for product in [AccessScope.Product.mysql(matchesWildcards: false), .sqlServer, .postgres(version: 170_000)] {
+            #expect(!isPattern("my_shop", product))
+        }
+    }
+
+    /// A user of Azure SQL Database, or a contained one, has no login. The
+    /// first step of its way is a role and not its own user.
+    @Test(arguments: [AccessScope.Product.sqlServer, .azureSQLDatabase])
+    func aUserOfADatabaseHasItsRightsByARole(product: AccessScope.Product) throws {
+        let ann = AccountInfo(AccountName("ann", database: "shop")), everyone = AccountName("public", database: "shop", isEveryone: true)
+        let owners = AccountInfo(AccountName("db_owner", database: "shop"), kind: .role, canSignIn: false)
+        let resolver = AccessResolver(
+            scope: AccessScope(reader: ann.name, database: "shop", product: product), rules: AccessRules(owningCovers: [.database, .schema, .table]),
+            accounts: [ann, owners], memberships: [RoleMembership(ann.name, in: owners.name), RoleMembership(ann.name, in: everyone)]
+        )
+        let access = resolver.access(of: ann, grants: [
+            AccessGrant(owners.name, ["CONTROL"], on: shop), AccessGrant(ann.name, ["CONNECT"], on: shop),
+        ])
+        #expect(access.roles.map(\.name) == [owners.name] && access.databaseUser == nil)
+        let entries = try #require(access.objects.first { $0.object == shop }).entries
+        #expect(entries.first { $0.grant.holder == owners.name }?.roles == [owners.name])
+        #expect(entries.first { $0.grant.holder == ann.name }?.roles == [])
+        // The role lists it by its name.
+        let members = resolver.access(of: owners, grants: []).members
+        #expect(members.map { AccessEntry.shownRoles($0.path, of: owners.name) } == [[ann.name]])
+    }
+
+    /// A login and its user are one line. A user without a login, and `guest`,
+    /// which many logins share, are lines of their own.
+    @Test func aRoleOfADatabaseListsEachPersonOnce() {
+        func inShop(_ name: String) -> AccountName { AccountName(name, database: "shop") }
+        let ann = AccountName("ann"), ben = AccountName("ben"), cat = AccountName("cat")
+        let readers = AccountInfo(inShop("db_datareader"), kind: .role, canSignIn: false)
+        let staff = AccountInfo(inShop("staff"), kind: .role, canSignIn: false)
+        let resolver = AccessResolver(
+            scope: AccessScope(reader: ann, database: "shop", product: .sqlServer), rules: AccessRules(owningCovers: [.database, .schema, .table]),
+            accounts: [AccountInfo(ann), AccountInfo(ben), AccountInfo(cat), readers, staff], memberships: [
+                RoleMembership(ann, in: inShop("ann_user")), RoleMembership(inShop("ann_user"), in: readers.name),
+                RoleMembership(staff.name, in: readers.name), RoleMembership(ben, in: inShop("ben")), RoleMembership(inShop("ben"), in: staff.name),
+                RoleMembership(inShop("kiosk"), in: readers.name),
+                RoleMembership(cat, in: inShop("guest")), RoleMembership(inShop("guest"), in: readers.name),
+            ]
+        )
+        let members = resolver.access(of: readers, grants: []).members
+        #expect(Set(members.map(\.path)) == [
+            [ann], [staff.name], [staff.name, ben], [inShop("kiosk")], [inShop("guest")], [inShop("guest"), cat],
+        ])
+        #expect(members.count == 6)
+    }
+
     /// An account that can sign in is a role for those it was granted to.
     @Test func membersAreListedWhateverTheKind() {
         let group = AccountInfo(AccountName("group"))
@@ -250,6 +309,25 @@ struct UserAccessResolverTests {
         #expect(resolver(nil, nil).access(of: app, grants: []).administrator == .possible([staff.name, admins.name]))
         #expect(resolver(true, false).access(of: app, grants: []).administrator == nil)
         #expect(resolver(false, true).access(of: app, grants: []).administrator == nil)
+    }
+
+    /// Nothing counts before `SET ROLE`, and afterwards only what the role
+    /// has: an open schema of the account's own is no help to it.
+    @Test func aTableThatOpensWithSetRoleIsMarked() throws {
+        let staff = role("staff"), readers = role("readers"), admins = role("admins", isAdministrator: true)
+        let connect = AccessGrant(Self.everyone, ["CONNECT"], on: shop), select = AccessGrant(readers.name, ["SELECT"], on: orders)
+        func reach(_ isActive: Bool, _ usage: AccountName) throws -> TableAccess {
+            let resolver = postgres([app, staff, readers], [
+                RoleMembership(app.name, in: staff.name, isActive: isActive), RoleMembership(staff.name, in: readers.name),
+            ])
+            return try #require(resolver.access(to: orders, grants: [connect, select, AccessGrant(usage, ["USAGE"], on: sales)]).first)
+        }
+        let later = try reach(false, readers.name), now = try reach(true, readers.name), kept = try reach(false, app.name)
+        #expect(later.verbs.isEmpty && later.needsSetRole)
+        #expect(now.verbs == [.read] && !now.needsSetRole)
+        #expect(kept.verbs.isEmpty && !kept.needsSetRole)
+        let possible = postgres([app, admins], [RoleMembership(app.name, in: admins.name)]).access(to: orders, grants: [])
+        #expect(possible.map(\.needsSetRole) == [true])
     }
 
     @Test func anOwnerIsNotDenied() throws {

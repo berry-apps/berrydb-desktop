@@ -191,6 +191,77 @@ struct ReadingModelTests {
         #expect(stand.questions.count == questions)
     }
 
+    // MARK: When none may begin
+
+    @Test func withoutLeaveNothingBegins() async throws {
+        let stand = Stand(), model = await loaded(stand)
+        model.mayBegin = { false }
+        #expect(model.isChoosing && !model.canStart)
+        model.start()
+        await model.settle()
+        #expect(stand.runs.isEmpty && !model.isRunning)
+        model.mayBegin = { true }
+        #expect(model.canStart)
+        model.start()
+        try await until { await stand.runs.count == 1 }
+    }
+
+    @Test func anAnswerThatComesTooLateBeginsNothing() async throws {
+        let stand = Stand()
+        stand.isProduction = true
+        let model = await loaded(stand)
+        model.way = .parts
+        // It changes while the question is open.
+        model.mayBegin = { stand.questions.isEmpty }
+        model.start()
+        await model.settle()
+        #expect(stand.questions.count == 1 && stand.runs.isEmpty && !model.isRunning && !model.canStart)
+    }
+
+    /// The reading that somebody agreed to did not begin.
+    @Test func aLateAnswerDoesNotCountForTheNextReading() async throws {
+        let stand = Stand(), model = await loaded(stand)
+        model.start()
+        try await until { await stand.runs.count == 1 }
+        stand.give(Stand.result(rows: 400_000, .early(.stopped), canGoOn: true))
+        await model.settle()
+        // The mark of production has come since.
+        stand.isProduction = true
+        model.mayBegin = { stand.questions.isEmpty }
+        model.goOn()
+        await model.settle()
+        #expect(stand.questions.count == 1 && stand.runs.count == 1)
+        model.mayBegin = { true }
+        model.goOn()
+        try await until { await stand.runs.count == 2 }
+        #expect(stand.questions.count == 2)
+    }
+
+    @Test func aReadingThatBeganGoesOnAndKeepsItsResult() async throws {
+        let stand = Stand()
+        stand.whenPaused = Stand.result(rows: 400_000, .early(.stopped), canGoOn: true)
+        let model = await loaded(stand)
+        model.start()
+        model.mayBegin = { false }
+        stand.give(Stand.result(rows: 100_000))
+        try await until { await model.result?.rowsRead == 100_000 }
+        #expect(model.isRunning && model.canPause && stand.pauses == 0)
+        model.pause()
+        await model.settle()
+        #expect(!model.isRunning && model.isPaused && !model.canGoOn && stand.kept.count == 1)
+        model.goOn()
+        model.startOver()
+        await model.settle()
+        #expect(model.result?.rowsRead == 400_000 && model.cost != nil && stand.runs.count == 1)
+
+        // The place to go on from is still there.
+        model.mayBegin = { true }
+        #expect(model.canGoOn)
+        model.goOn()
+        try await until { await stand.runs.count == 2 }
+        #expect(stand.runs.last?.mark != nil)
+    }
+
     // MARK: Meanwhile
 
     @Test func aPausedCountSaysAtLeast() async throws {

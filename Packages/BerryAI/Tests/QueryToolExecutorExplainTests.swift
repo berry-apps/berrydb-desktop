@@ -186,6 +186,7 @@ struct QueryToolExecutorExplainTests {
 
         #expect(outcome.status == "ok")
         #expect(try refusal(outcome) == "writes are not executed for a plan; estimated plan returned")
+        #expect(outcome.planRanStatement == false)
         #expect(explains(side) == ["EXPLAIN \(sql)"])
         #expect(connection.statements.isEmpty)
     }
@@ -234,7 +235,7 @@ struct QueryToolExecutorExplainTests {
 
         let outcome = await explain("SELECT * FROM t", analyze: true, on: session, readOnly: readOnly)
 
-        #expect(try refusal(outcome) == nil)
+        #expect(try refusal(outcome) == nil && outcome.planRanStatement == true)
         #expect(readOnly.connection.statements == ["\(Self.postgresAnalyze) SELECT * FROM t"])
         #expect(readOnly.connection.log.calls.map(\.entryPoint) == [.executeReadOnly])
         #expect(connection.statements.isEmpty)
@@ -248,7 +249,7 @@ struct QueryToolExecutorExplainTests {
 
         let outcome = await explain("SELECT * FROM t", analyze: true, on: session, readOnly: readOnly)
 
-        #expect(outcome.status == "error")
+        #expect(outcome.status == "error" && outcome.planRanStatement == nil)
         try await until { await readOnly.handedBack == [true] }
     }
 
@@ -267,6 +268,8 @@ struct QueryToolExecutorExplainTests {
         let reason = try #require(try refusal(outcome))
         #expect(reason.contains("none is available"))
         #expect(explains(side) == ["EXPLAIN SELECT * FROM t"])
+        // It can have begun on the connection that is gone.
+        #expect(outcome.planRanStatement == nil)
         try await until { await readOnly.handedBack == [true] }
     }
 
@@ -429,7 +432,7 @@ struct QueryToolExecutorExplainTests {
         let outcome = await explain("UPDATE t SET a = 1 WHERE id = 1", analyze: analyze, on: session, gate: gate)
 
         #expect(outcome.status == "ok")
-        #expect(outcome.resultJSON?.contains("ShowPlanXML") == true)
+        #expect(outcome.resultJSON?.contains("ShowPlanXML") == true && outcome.planRanStatement == false)
         #expect(gate.asked.map(\.planOnly) == [true])
         #expect(connection.batches == [
             "SET SHOWPLAN_XML ON", "UPDATE t SET a = 1 WHERE id = 1", "SET SHOWPLAN_XML OFF",

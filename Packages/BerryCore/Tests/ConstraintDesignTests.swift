@@ -333,6 +333,20 @@ struct ConstraintDesignTests {
         #expect(!CheckDesign(condition: #"a <> '\');'"#).isOneCondition(on: .postgres))
     }
 
+    /// On PostgreSQL brackets hold the elements of an array, and what is in
+    /// their strings ends neither the array nor the condition.
+    @Test func anArrayOfPostgreSQLIsReadElementByElement() {
+        for condition in [
+            "(mood = ANY (ARRAY[':]'::text, ':)))'::text]))", "(tag <> ALL (ARRAY['a]'::text, 'b'::text]))",
+            "(pair <> ARRAY[ARRAY['a'::text], ARRAY['b'::text]])",
+        ] {
+            #expect(CheckDesign(condition: condition).isOneCondition(on: .postgres), "\(condition)")
+        }
+        #expect(!CheckDesign(condition: "(tag = ARRAY['a]'::text])) OR (true").isOneCondition(on: .postgres))
+        #expect(CheckDesign(condition: "[a)b] > 0").isOneCondition(on: .sqlserver))
+        #expect(CheckDesign(condition: "[a)b] > 0").isOneCondition(on: .sqlite))
+    }
+
     /// What goes with a removed column is named, but for what the plan
     /// removes itself.
     @Test func aCheckOrKeyThatIsRemovedIsNotNamedAgain() {

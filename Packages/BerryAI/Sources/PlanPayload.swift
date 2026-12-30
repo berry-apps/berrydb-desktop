@@ -72,7 +72,7 @@ enum PlanPayload {
 
     /// The longest start of `text` in `bytes` that splits no character, and
     /// no tag of an XML text.
-    private static func prefix(of text: String, bytes: Int, isXML: Bool) -> String {
+    static func prefix(of text: String, bytes: Int, isXML: Bool = false) -> String {
         guard text.utf8.count > bytes else { return text }
         var length = bytes
         var start = ""

@@ -26,10 +26,21 @@ extension AccountAccess {
         }
         func part(of name: String, _ memberships: [RoleMembership], _ grants: [AccessGrant]) -> [String] {
             let statements = dialect.statements(for: memberships) + grants.compactMap { dialect.statement(for: $0, scope: scope) }
-            return statements.isEmpty ? [] : ["USE \(dialect.quoteIdentifier(name))"] + statements
+            return scope.placed(statements, in: name, dialect)
         }
         let grants = ownGrants
         return part(of: "master", ownMemberships.filter { $0.role.database == nil }, grants.filter { $0.holder.database == nil })
             + part(of: database, ownMemberships.filter { $0.role.database != nil }, grants.filter { $0.holder.database != nil })
+    }
+}
+
+extension AccessScope {
+    /// `statements` after the `USE` that a person needs who runs them from
+    /// another database of SQL Server. Azure SQL Database has none to another
+    /// database
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/use-transact-sql).
+    func placed(_ statements: [String], in database: String, _ dialect: any AccountReading) -> [String] {
+        guard product == .sqlServer, !statements.isEmpty else { return statements }
+        return ["USE \(dialect.quoteIdentifier(database))"] + statements
     }
 }

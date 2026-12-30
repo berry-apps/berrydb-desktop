@@ -33,7 +33,8 @@ struct ConnectionSheetKeyTests {
         let content = try #require(window.contentView)
         // A window that another test opens meanwhile can take the keyboard.
         for _ in 0..<20 where !(window.firstResponder is NSTextView) {
-            window.makeFirstResponder(try #require(Self.textFields(in: content).first { $0.stringValue == profile.name }))
+            let field = try #require(Self.textFields(in: content).first { $0.stringValue == profile.name })
+            window.makeFirstResponder(field)
             try await settle()
         }
         var texts: [String] = []
@@ -52,7 +53,10 @@ struct ConnectionSheetKeyTests {
             driverID: "postgres", name: "Shop", host: "db.example", port: 5433, username: "app", database: "orders"
         )
         profile.groupName = "Staging"
-        let texts = try await fields(of: profile, tab: .general)
-        #expect(texts == ["Shop", "Staging", "db.example", "5433", "app", "", "orders"])
+        let expected = ["Shop", "Staging", "db.example", "5433", "app", "", "orders"]
+        var texts: [String] = []
+        // A window that another test opens on the way can take the keyboard.
+        for _ in 0..<5 where texts != expected { texts = try await fields(of: profile, tab: .general) }
+        #expect(texts == expected)
     }
 }

@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import BerryStore
 import Foundation
@@ -24,13 +25,18 @@ public enum SchemaFile {
     }
 
     public static let format = "berrydb-schema"
-    /// Raised when an earlier version of the app would misread the file, so
-    /// that it refuses it instead.
-    public static let version = 1
+    /// The highest that can be read. Raised when an earlier version of the app
+    /// would misread the file, so that it refuses it instead.
+    public static let version = 2
     public static let fileExtension = "berryschema.json"
     /// Enough for thousands of tables with dozens of columns. A file is held
     /// in memory as a whole and as what it says.
     public static let largest = 64 << 20
+
+    /// JSON has no comments, so a file with defaults that are kept back says so
+    /// in a value of its own. Nothing reads it.
+    static let note = "Default values that can hold a password were masked before this was saved, and \(TableRules.keptBack) stands for each. "
+        + "A comparison does not compare them and names their columns."
 
     /// - Parameter snapshot: read from a server. What a server said when it
     ///   refused to show something is left out, since it can name accounts and
@@ -86,6 +92,41 @@ public enum SchemaFile {
     }
 }
 
+extension SchemaSnapshot {
+    /// The schema as a file for others gets it when a person chooses so: with
+    /// `TableRules.keptBack` for each default that
+    /// `SchemaDefinition.Column.withoutSecrets` keeps back as a whole, where
+    /// the column has the name of a secret and does not only speak of one. A
+    /// person is asked here, and what is masked is missing in every comparison.
+    ///
+    /// - Returns: also those columns, with their tables. None when there is
+    ///   nothing to choose.
+    package func keepingBackSecrets() -> (schema: SchemaSnapshot, columns: [String]) {
+        var columns: [String] = []
+        let objects = objects.map { object -> Object in
+            let defined: [SchemaDefinition.Column] = object.definition?.columns ?? []
+            let names = defined.filter { column in
+                column.defaultValue != TableRules.keptBack && ValueMask.namesSecret(column.name)
+                    && column.withoutSecrets().defaultValue == TableRules.keptBack
+            }.map(\.name)
+            guard !names.isEmpty else { return object }
+            columns += names.map(object.key.path)
+            func masked(_ definition: SchemaDefinition) -> SchemaDefinition {
+                let given = definition.columns.map { column in
+                    names.contains(column.name) ? column.replacingDefault { _ in TableRules.keptBack } : column
+                }
+                return SchemaDefinition(columns: given, indexes: definition.indexes)
+            }
+            var given = Object(key: object.key, definition: object.definition.map(masked), rules: object.rules, unread: object.unread)
+            // The file has the default in both forms where they differ.
+            given.listed = object.listed.map(masked)
+            given.unrecorded = object.unrecorded
+            return given
+        }
+        return (with(objects), columns.sorted())
+    }
+}
+
 /// What every version of the format has.
 private struct Header: Decodable {
     let format: String?
@@ -101,6 +142,7 @@ private struct Header: Decodable {
 private struct Document: Codable {
     let format: String
     let formatVersion: Int
+    let note: String?
     let writtenAt: String
     let engine: String
     let engineVersion: String
@@ -113,14 +155,19 @@ private struct Document: Codable {
     let objects: [Entry]
 
     enum CodingKeys: String, CodingKey {
-        case format, engine, database, collation, schemas, objects
+        case format, note, engine, database, collation, schemas, objects
         case formatVersion = "format_version", writtenAt = "written_at", engineVersion = "engine_version"
         case seesEverything = "sees_everything", isWholeDatabase = "whole_database"
     }
 
     init(_ snapshot: SchemaSnapshot) {
         format = SchemaFile.format
-        formatVersion = SchemaFile.version
+        let hasKeptBack = snapshot.objects.contains { object in
+            object.definition?.columns.contains { $0.defaultValue == TableRules.keptBack } == true
+        }
+        // The reader of 2 knows what the mark stands for.
+        formatVersion = hasKeptBack ? 2 : 1
+        note = hasKeptBack ? SchemaFile.note : nil
         writtenAt = snapshot.readAt.formatted(.iso8601)
         engine = snapshot.engine.rawValue
         engineVersion = snapshot.version

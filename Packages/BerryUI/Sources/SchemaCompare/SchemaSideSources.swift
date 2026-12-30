@@ -144,7 +144,7 @@ extension SchemaCompareModel {
     /// As far as it is known before a server is asked.
     func engine(of choice: Choice) -> SchemaSnapshot.Engine? {
         if let file = choice.origin.file { return file.snapshot.engine }
-        return profile(choice.profileID)?.driver.flatMap { SchemaSnapshot.Engine(driver: $0) }
+        return offered.engine(of: choice.profileID)
     }
 
     func schemas(on side: SchemaComparison.Side) -> [String] {

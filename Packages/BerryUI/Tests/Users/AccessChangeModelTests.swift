@@ -35,7 +35,7 @@ struct AccessChangeModelTests {
     /// role.
     private static func planner(
         reader: String = "admin", isGrantable: Bool = true, own: [String] = ["INSERT", "SELECT"], ownGrantor: AccountName? = nil,
-        extra: [AccessGrant] = [], later: [LaterGrant] = [], isOwner: Bool = true, members: [AccountName] = []
+        extra: [AccessGrant] = [], later: [LaterGrant] = [], isOwner: Bool = true, members: [AccountName] = [], sequences: [String] = []
     ) -> AccessChangePlanner {
         let scope = AccessScope(reader: AccountName(reader), database: "shop", everyone: [everyone], product: .postgres(version: 170_000))
         let usage = [schema("public"), schema("sales")].map { AccessGrant(scope.reader, ["USAGE"], on: $0, isGrantable: true) }
@@ -50,7 +50,7 @@ struct AccessChangeModelTests {
                 AccessChangeFacts.Relation(
                     schema: "sales", name: "customers", owner: owner, isReadGrantable: isGrantable, isWriteGrantable: isGrantable
                 ),
-            ], later: later, ownedPlaces: isOwner ? [shop, schema("finance"), schema("public"), schema("sales")] : []
+            ] + sequences.map { AccessChangeFacts.Relation(schema: "sales", name: $0, isSequence: true, owner: owner) }, later: later, ownedPlaces: isOwner ? [shop, schema("finance"), schema("public"), schema("sales")] : []
         )
         let grants = [
             AccessGrant(everyone, ["CONNECT", "TEMPORARY"], on: shop), AccessGrant(app.name, own, on: table("sales", "orders"), grantor: ownGrantor),
@@ -179,6 +179,26 @@ struct AccessChangeModelTests {
         #expect(!said.contains(L("Afterwards nothing gives it access to these rows.")))
     }
 
+    /// What is given is what the statements grant, thousands of tables as a
+    /// number.
+    @Test func whatIsGivenIsSaid() async throws {
+        let model = await prepared(Record(), Self.planner(sequences: ["orders_id_seq"]))
+        let schema = L("the schema “\("sales")”"), usage = L("\("USAGE") on \(schema)")
+        func tables(_ words: String) -> String { L("\(words) on \(L("\(2) tables or views in \(schema)"))") }
+        model.choose(Self.schema("sales"))
+        #expect(try texts(model).contains(L("Gives: \([usage, tables("SELECT")].joined(separator: "; "))")))
+        model.choose(.readWrite)
+        let sequence = L("\("USAGE, SELECT") on \(L("the sequence “\("sales.orders_id_seq")”"))")
+        let parts = [usage, tables("SELECT, INSERT, UPDATE, DELETE"), sequence]
+        #expect(try texts(model).contains(L("Gives: \(parts.joined(separator: "; "))")))
+        model.choose(.noAccess)
+        let start = L("Gives: \("")")
+        #expect(try texts(model).filter { $0.hasPrefix(start) }.isEmpty)
+        // The grant itself names the database as a pattern.
+        let given = L("\("SELECT, SHOW VIEW, INSERT, UPDATE, DELETE") on \(L("the database “\("my_shop")”"))")
+        #expect(textsOnMySQL([#"my\_shop"#: ["SELECT"]], .readWrite).contains(L("Gives: \(given)")))
+    }
+
     /// What stays and is no access by itself is said, and so is who else the
     /// change reaches.
     @Test func whatLeadsToTheRowsIsNamed() async throws {
@@ -225,8 +245,10 @@ struct AccessChangeModelTests {
     }
 
     /// What the sheet says on MySQL about an account that has `grants`.
-    private func textsOnMySQL(_ grants: [String: [String]], _ preset: AccessPreset, reader: String = "root") -> [String] {
-        let scope = AccessScope(reader: AccountName(reader, host: "%"), product: .mysql(matchesWildcards: true))
+    private func textsOnMySQL(
+        _ grants: [String: [String]], _ preset: AccessPreset, reader: String = "root", _ product: AccessScope.Product = .mysql(matchesWildcards: true)
+    ) -> [String] {
+        let scope = AccessScope(reader: AccountName(reader, host: "%"), product: product)
         let place = AccessObject(.database, database: "my_shop"), account = AccountInfo(AccountName("app", host: "%"))
         let words = ["SELECT", "SHOW VIEW", "INSERT", "UPDATE", "DELETE"]
         let facts = AccessChangeFacts(places: [place], passable: [AccessGrant(scope.reader, words, on: place, isGrantable: true)])
@@ -237,6 +259,22 @@ struct AccessChangeModelTests {
         let planner = AccessChangePlanner(account: account, scope: scope, basis: basis, dialect: MySQLDialect())
         let change = planner.change(preset, in: place)
         return AccessChangeText.effects(change, scope: scope, concernsReader: planner.concernsReader).map(\.text)
+    }
+
+    /// The text of a grant that is there is used again, and with `_` as it is
+    /// it stands for other databases too.
+    @Test func aGrantThatIsAPatternIsSaidToHoldElsewhere() {
+        let elsewhere = L("This also holds in other databases whose name fits “\("my_shop")”, because the server reads it as a pattern.")
+        for preset in AccessPreset.allCases {
+            let held = preset == .readWrite ? ["SELECT"] : ["SELECT", "INSERT"]
+            for product in [AccessScope.Product.mysql(matchesWildcards: true), .mariadb] {
+                #expect(textsOnMySQL(["my_shop": held], preset, product).contains(elsewhere), "\(preset)")
+                #expect(!textsOnMySQL([#"my\_shop"#: held], preset, product).contains(elsewhere), "\(preset)")
+            }
+            #expect(!textsOnMySQL(["my_shop": held], preset, .mysql(matchesWildcards: false)).contains(elsewhere), "\(preset)")
+        }
+        // The grant that is made new is for this database alone.
+        #expect(!textsOnMySQL([:], .readWrite).contains(elsewhere))
     }
 
     /// Access that the change itself opens is not listed as access that

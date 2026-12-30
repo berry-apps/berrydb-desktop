@@ -198,7 +198,9 @@ struct SchemaScriptSpelling: Sendable {
     /// Nil when the text is not that of a check.
     func check(_ constraint: TableRules.Constraint, made: Set<String>? = nil) -> CheckDesign? {
         guard let definition = constraint.definition.map(text) else { return nil }
-        let whole = TableCheck(name: constraint.name, clause: definition, readsBackslashes: engine.readsBackslashes)
+        let whole = TableCheck(
+            name: constraint.name, clause: definition, readsBackslashes: engine.readsBackslashes, readsArrays: engine.readsArrays
+        )
         var check = CheckDesign(name: Self.chosen(constraint.name, made) ?? "", condition: whole?.condition ?? Self.unwrapped(definition, engine))
         check.attributes = whole?.extras.first
         if engine == .mysql, constraint.isEnforced == false { check.attributes = "NOT ENFORCED" }
@@ -207,7 +209,7 @@ struct SchemaScriptSpelling: Sendable {
 
     /// MySQL and SQL Server give the condition in parentheses.
     private static func unwrapped(_ condition: String, _ engine: SchemaSnapshot.Engine) -> String {
-        CatalogToken.all(in: condition, readsBackslashes: engine.readsBackslashes).insideParentheses?.sourceText ?? condition
+        engine.tokens(in: condition).insideParentheses?.sourceText ?? condition
     }
 
     func foreignKey(_ key: TableRules.ForeignKey, made: Set<String>? = nil) -> ForeignKeyDesign {

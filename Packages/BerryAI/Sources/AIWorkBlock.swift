@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 
 /// One step of an AI turn's "working" activity — one
@@ -89,6 +90,17 @@ public struct AIWorkBlock: Sendable, Equatable {
     public private(set) var hadToolCall = false
     public private(set) var hadReasoning = false
     public private(set) var toolCallCount = 0
+    /// What ran for the answer, kept with it. Nil for what is no answer, and
+    /// for an answer of a version that did not keep it.
+    public internal(set) var reads: AnswerReads?
+    private var runningCall: RunningCall?
+
+    private struct RunningCall: Sendable, Equatable {
+        let tool: String
+        let text: String?
+        let driver: DriverID?
+        let began: Date
+    }
 
     public init() {}
 
@@ -200,14 +212,14 @@ public struct AIWorkBlock: Sendable, Equatable {
     ///
     /// Returns the location to update once the tool resolves.
     public mutating func toolCallStarted(
-        name: String, inputs: [String], payload: String?, now: Date
+        name: String, inputs: [String], payload: String?, isPayloadCut: Bool = false, now: Date
     ) -> (stepIndex: Int, actionIndex: Int) {
         startClock(now: now)
         hadToolCall = true
         toolCallCount += 1
         let stepIndex = openStepIndex ?? openStep(narration: "", now: now)
         steps[stepIndex].actions.append(
-            AIToolAction(name: name, status: .running, inputs: inputs, payload: payload)
+            AIToolAction(name: name, status: .running, inputs: inputs, payload: payload, isPayloadCut: isPayloadCut)
         )
         return (stepIndex, steps[stepIndex].actions.count - 1)
     }
@@ -232,20 +244,37 @@ public struct AIWorkBlock: Sendable, Equatable {
     /// sequential await between start and finish on one MainActor loop, but
     /// cheap to guard rather than assume).
     public mutating func toolCallFinished(
-        stepIndex: Int, actionIndex: Int, status: AIToolAction.Status, outputs: [String]
+        stepIndex: Int, actionIndex: Int, status: AIToolAction.Status, outputs: [String],
+        calls: [AnswerReads.Call] = []
     ) {
         guard steps.indices.contains(stepIndex), steps[stepIndex].actions.indices.contains(actionIndex) else { return }
+        steps[stepIndex].actions[actionIndex].calls = calls
         steps[stepIndex].actions[actionIndex].status = status
         steps[stepIndex].actions[actionIndex].outputs = outputs
     }
 
-    /// Attaches an artifact ref to the step that produced it, de-duplicated
-    /// by artifact id — the same step re-touching one artifact twice (a run
-    /// then a self-correcting re-run) must not double the affordance.
-    public mutating func attachArtifact(_ ref: ArtifactRef, stepIndex: Int) {
+    /// The executor is about to run a tool. Noted before the result, since a
+    /// turn that is stopped is saved without waiting for it.
+    mutating func callStarted(_ tool: String, text: String?, driver: DriverID?, now: Date) {
+        runningCall = RunningCall(tool: tool, text: text, driver: driver, began: now)
+    }
+
+    /// Adds the running call to `reads` and returns what was noted of it.
+    /// - Parameters:
+    ///   - outcome: nil when the turn was stopped.
+    ///   - isCut: whether the model gets only the start of the result.
+    @discardableResult
+    mutating func callEnded(_ outcome: ToolOutcome?, isCut: Bool = false) -> [AnswerReads.Call] {
+        guard let call = runningCall else { return [] }
+        runningCall = nil
+        return reads?.add(call.tool, outcome, isCut: isCut, text: call.text, began: call.began, driver: call.driver) ?? []
+    }
+
+    /// Attaches an artifact ref to the step that produced it, by the rule for
+    /// the chips of the turn (`Array.add(_:keeping:)`).
+    public mutating func attachArtifact(_ ref: ArtifactRef, stepIndex: Int, keeping written: Int? = nil) {
         guard steps.indices.contains(stepIndex) else { return }
-        guard !steps[stepIndex].artifactRefs.contains(where: { $0.artifactID == ref.artifactID }) else { return }
-        steps[stepIndex].artifactRefs.append(ref)
+        steps[stepIndex].artifactRefs.add(ref, keeping: written)
     }
 
     /// `.reasoning` — starts the same clock a note or tool call would;
@@ -278,9 +307,11 @@ public struct AIWorkBlock: Sendable, Equatable {
     /// Marks the actions still in progress as cut short, for a turn that was
     /// stopped: no result of theirs is shown any more.
     public mutating func stopRunningActions() {
+        let calls = callEnded(nil)
         for step in steps.indices {
             for action in steps[step].actions.indices where steps[step].actions[action].status == .running {
                 steps[step].actions[action].status = .stopped
+                steps[step].actions[action].calls = calls
             }
         }
     }

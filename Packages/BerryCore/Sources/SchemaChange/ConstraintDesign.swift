@@ -108,7 +108,7 @@ public struct CheckDesign: Sendable, Equatable, Identifiable {
     /// else of the statement.
     func isOneCondition(on driver: DriverID) -> Bool {
         var depth = 0
-        for token in CatalogToken.all(in: condition, readsBackslashes: driver == .mysql) {
+        for token in CatalogToken.all(in: condition, readsBackslashes: driver == .mysql, readsArrays: driver == .postgres) {
             if token.kind == .comment || token.text == ";" { return false }
             if token.text == "(" { depth += 1 }
             if token.text == ")" { depth -= 1 }

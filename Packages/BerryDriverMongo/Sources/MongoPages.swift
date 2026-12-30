@@ -25,7 +25,7 @@ extension MongoConnection: DocumentPaging {
         let started = clock.now
         do {
             guard !isClosed else { throw DataSourceError.notConnected }
-            let reply = try await client.runCommand(Self.findCommand(for: request), database: database)
+            let reply = try await client.runCommand(Self.findCommand(for: request), database: database, skipsWhenCancelled: true)
             let cursor = reply["cursor"]
             guard case .array(let documents)? = cursor?["firstBatch"] else {
                 throw DataSourceError.queryFailed("Reply had no cursor field")

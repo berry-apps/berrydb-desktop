@@ -125,12 +125,18 @@ public final class EditorDocument: Identifiable {
     @ObservationIgnored private var running: (statements: [String], driver: DriverID)?
     /// Whether the run in progress has a statement that changes something
     /// beside the session. Read from the text on each call.
+    ///
+    /// SQLite writes what ANALYZE finds into tables of the file
+    /// (https://www.sqlite.org/lang_analyze.html), so there it counts as a
+    /// change. Whether to ask before it runs is decided elsewhere, from its
+    /// effect alone.
     var isChangingData: Bool {
         guard isRunning, let running else { return false }
         return running.statements.contains { sql in
             DangerGuard.classify(sql, driver: running.driver).contains {
                 switch $0.effect {
-                case .read, .statistics, .lockingRead, .sessionState, .transactionControl: false
+                case .statistics: running.driver == .sqlite || running.driver == .libsql
+                case .read, .lockingRead, .sessionState, .transactionControl: false
                 default: true
                 }
             }

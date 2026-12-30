@@ -135,11 +135,11 @@ final class SavedPlansModel {
         didSet { if selectedID != oldValue { open() } }
     }
     @ObservationIgnored private var store: BerryStore?
-    @ObservationIgnored private let openStore: () throws -> BerryStore
+    @ObservationIgnored private let openStore: @MainActor () throws -> BerryStore
     @ObservationIgnored private var connections: [UUID: ConnectionProfile] = [:]
     @ObservationIgnored private(set) var reading: Task<Void, Never>?
 
-    init(openStore: @escaping () throws -> BerryStore = { try BerryStore.open() }) { self.openStore = openStore }
+    init(openStore: @escaping @MainActor () throws -> BerryStore = { try StoreUpgrade.shared.open() }) { self.openStore = openStore }
 
     func load() {
         do {

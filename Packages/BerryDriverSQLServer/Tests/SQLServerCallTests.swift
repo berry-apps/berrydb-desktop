@@ -27,12 +27,8 @@ struct SQLServerCallTests {
     @Test func aStatementWithANullCharacterIsNotSent() async throws {
         let stub = try TDSStubServer()
         defer { stub.stop() }
-        let port = stub.port
         try await within {
-            let connection = try await SQLServerConnection(config: ConnectionConfig(
-                driver: .sqlserver, name: "stub", host: "127.0.0.1", port: port, username: "sa", password: "not-a-password",
-                tlsMode: .disable
-            ))
+            let connection = try await stub.connect()
             let refused = await #expect(throws: DriverError.self) {
                 for try await _ in connection.execute("DELETE FROM t\u{0} WHERE id = 1") {}
             }

@@ -200,7 +200,7 @@ struct SchemaScriptLookup: Sendable {
 
     func words(_ text: String?) -> Set<String> {
         guard let text else { return [] }
-        return Set(CatalogToken.all(in: text, readsBackslashes: engine.readsBackslashes).compactMap { token in
+        return Set(engine.tokens(in: text).compactMap { token in
             token.kind == .word || token.kind == .quotedName ? folded(token.name) : nil
         })
     }

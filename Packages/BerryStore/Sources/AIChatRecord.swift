@@ -67,6 +67,10 @@ public struct AIMessageRecord: Codable, Sendable, Equatable, FetchableRecord, Pe
     /// deleted; `seq` stays a thread-wide counter that's never reused, so
     /// this never collides with the pre-existing `UNIQUE(threadID, seq)`.
     public var parentID: UUID?
+    /// What the assistant ran for this answer, as JSON. Shown beside the
+    /// answer and never sent. Nil for a question, and for an answer of a
+    /// version that did not keep it.
+    public var readsJSON: String?
 
     public static let databaseTableName = "ai_message"
 
@@ -100,7 +104,7 @@ public struct AIMessageRecord: Codable, Sendable, Equatable, FetchableRecord, Pe
     public init(
         id: UUID = UUID(), threadID: UUID, seq: Int, role: String, content: String,
         toolCalls: String? = nil, toolCallID: String? = nil, createdAt: Date, artifactsJSON: String? = nil,
-        parentID: UUID? = nil
+        parentID: UUID? = nil, readsJSON: String? = nil
     ) {
         self.id = id
         self.threadID = threadID
@@ -112,6 +116,7 @@ public struct AIMessageRecord: Codable, Sendable, Equatable, FetchableRecord, Pe
         self.createdAt = createdAt
         self.artifactsJSON = artifactsJSON
         self.parentID = parentID
+        self.readsJSON = readsJSON
     }
 }
 
