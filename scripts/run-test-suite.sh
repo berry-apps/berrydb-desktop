@@ -14,11 +14,16 @@
 # the reports are also copied there, for the workflow to upload whole.
 #
 # The tests run in several processes, one after the other. Swift Testing
-# starts all tests of a process at once, and with nearly 7,000 of them on the
-# 3-core runner a task waited more than 60 s for a thread of the cooperative
-# pool. Tests with a time limit of their own then failed, another one in each
-# run, with nothing wrong in what they test. The first process has every test
-# that the filters below leave out, so a new test target needs no change here.
+# before 6.3 starts all tests of a process at once; 6.3 and later run twice as
+# many as there are cores
+# (https://github.com/swiftlang/swift-testing/blob/release/6.3/Sources/Testing/Running/Configuration.swift).
+# With 3,600 to 7,000 of them on the 3-core runner a task waited more than 60 s
+# for a thread of the cooperative pool. Tests with a time limit of their own
+# then failed, another one in each run, with nothing wrong in what they test.
+# So no process gets more than about 900 tests; the list `parts` below divides
+# them, and a part that grows past that should be divided again. The first
+# process has every test that the filters leave out, so a new test target needs
+# no change here.
 #
 # BerryUITests has several processes of its own, which
 # scripts/ui-test-parts.sh divides and explains.
@@ -85,8 +90,8 @@
 # With the 300 s of silence and one poll of 20 s before them, a hung run ends
 # within 13 minutes of its last output, plus the time to read the crash
 # reports, and a hung call of WindowFitTests within 28. The CI job, the
-# shortest of the jobs that run this script, is cancelled after 60 minutes,
-# and its test step ends about 30 minutes in.
+# shortest of the jobs that run this script, is cancelled after 75 minutes,
+# and its test step ends about 50 minutes in.
 #
 # Usage: scripts/run-test-suite.sh [log file [swift test options...]]
 #   The log file defaults to test-output.log. The options go to every
@@ -244,11 +249,21 @@ set -m
     }
     first=()
     [ "${TEST_SUITE_IS_BUILT:-}" = 1 ] && first=(--skip-build)
-    stdio='BerryMCPStdioTests' core='BerryCoreTests\.' ai='Berry(AI|DBMCP|MCP[A-Za-z]*)Tests\.'
-    part ${first[@]+"${first[@]}"} --skip "$stdio" --skip "$ui_tests" --skip "$core" --skip "$ai" "$@"
+    stdio='BerryMCPStdioTests'
+    parts=(
+        'BerryCoreTests\.[A-C]' 'BerryCoreTests\.[D-O]' 'BerryCoreTests\.[PQ]' 'BerryCoreTests\.R'
+        'BerryCoreTests\.S' 'BerryCoreTests\.[T-Z]'
+        'BerryGraphTests\.[A-R]' 'BerryGraphTests\.[S-Z]'
+        'BerryDriver(Kit|MySQL)Tests\.' 'BerryDriver(Mongo|Postgres|SQLServer)Tests\.'
+        'BerryDriver(DynamoDB|Elasticsearch|LibSQL|Qdrant|Redis|SQLite)Tests\.'
+        'Berry(Store|Credentials)Tests\.' 'BerryTunnelTests\.'
+        'BerryAITests\.' 'Berry(DBMCP|MCP[A-Za-z]*)Tests\.'
+    )
+    left_out=()
+    for filter in "${parts[@]}"; do left_out+=(--skip "$filter"); done
+    part ${first[@]+"${first[@]}"} --skip "$stdio" --skip "$ui_tests" "${left_out[@]}" "$@"
     each_ui_part ui_part
-    part --skip-build --filter "$core" "$@"
-    part --skip-build --filter "$ai" --skip "$stdio" "$@"
+    for filter in "${parts[@]}"; do part --skip-build --filter "$filter" --skip "$stdio" "$@"; done
     part --skip-build --filter "$stdio" "$@"
     # The later calls gave ReportCrash more time for a report of the earlier.
     if [ "$failed" -ne 0 ]; then

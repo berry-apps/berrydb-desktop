@@ -235,7 +235,7 @@ signing_tests = ci_steps.find { |s| s["run"].to_s.include?("scripts/test-appcast
 signing_place = place.(->(run) { run.include?("scripts/test-appcast-signing.sh") })
 # The build into .build, with Sparkle. The App Store variant is built without
 # sign_update and into another directory, where these tests do not look.
-debug_build = place.(line.("swift build -c debug"))
+debug_build = place.(line.("swift build -c debug --build-tests"))
 check("ci.yml requires the real sign_update in the signing tests",
       signing_tests && signing_tests.fetch("env", {})["REQUIRE_REAL_SIGN_UPDATE"].to_s == "1",
       signing_tests.inspect)
