@@ -81,12 +81,17 @@ extension MySQLIntrospector: ViewColumnReading {
     /// that table too. MariaDB 11.8.10 and 10.6.28 name the derived table. So
     /// the name of the table in the query has to stand for that very table in
     /// the outermost FROM.
+    ///
+    /// For a column of a view in that FROM, MySQL 8.4.13 names the view, and
+    /// MariaDB 11.8.10 repeats the name that the query gives it. A table is
+    /// named by both. That name stands for one table or view there, so the
+    /// column is one of its own.
     /// - Parameter tables: those of `MySQLViewText.outermostTables(of:)`.
     static func origin(_ column: MySQLProtocol.ColumnDefinition41, among tables: [String: TableRef]?) -> ViewColumns.Origin {
         // An expression has no table at all. MariaDB names the column of a
         // UNION, and no table for it.
         if column.orgTable.isEmpty, column.table.isEmpty || tables == nil { return .noSingleColumn }
-        guard let table = tables?[column.table.lowercased()], table.name == column.orgTable, !column.orgName.isEmpty else {
+        guard let table = tables?[column.table.lowercased()], [table.name, column.table].contains(column.orgTable), !column.orgName.isEmpty else {
             return .notKnown(.columnsNotResolved)
         }
         return .column(ViewColumnStep(table: table, column: column.orgName))

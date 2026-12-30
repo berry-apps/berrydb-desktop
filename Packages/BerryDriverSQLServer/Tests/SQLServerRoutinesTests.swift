@@ -612,7 +612,10 @@ struct SQLServerRoutinesServerTests {
             #expect(try await introspector.references(of: ofDatabase).uses.contains(use("t2", column: "a", .writes)))
             // An empty answer says nothing.
             #expect(try await introspector.references(of: procedure("p_text")) == RoutineUses(uses: [], gaps: [.notGiven]))
-            #expect(try await introspector.references(of: procedure("p_num")).gaps == [.notGiven])
+            // Only what the first of the two uses.
+            let numbered = try await introspector.references(of: procedure("p_num"))
+            #expect(numbered.gaps == [.notGiven] && numbered.uses.contains(use("t1", column: "id", .reads)), "\(numbered)")
+            #expect(!numbered.uses.contains { $0.target == .object(TableRef(database: "dbo", name: "t2")) })
 
             let named = try #require(try await introspector.namedReferences(in: .allUserSchemas))
             #expect(named[procedure("p_read")] == RoutineUses(uses: [use("t1", .uses)], gaps: []))

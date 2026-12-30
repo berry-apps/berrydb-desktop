@@ -99,7 +99,7 @@ extension SQLServerIntrospector: RoutineReading {
             try keep(numbered: [])
             let procedures = part.filter { $0.routine.kind == .procedure }.map(\.serverID)
             guard !procedures.isEmpty else { return }
-            let numbered = try await numberedProcedures(among: procedures, waits)
+            let numbered = try await numberedProcedures(where: Self.isOne(of: procedures), waits)
             if !numbered.isEmpty { try keep(numbered: numbered) }
         }
         for (gap, routines) in [(RoutineGap.locked, left.locked), (.notReadYet, left.unread)] {
@@ -269,13 +269,13 @@ extension SQLServerIntrospector: RoutineReading {
     /// texts are in `sys.numbered_procedures`, which is documented for
     /// all but Azure SQL Database
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-numbered-procedures-transact-sql).
-    private func numberedProcedures(among ids: [Int64], _ waits: LockWaits) async throws -> Set<Int64> {
+    func numberedProcedures(where condition: String, _ waits: LockWaits) async throws -> Set<Int64> {
         // The version of every service of Azure, and one that is not known.
         if (connection.version ?? .max) == .max {
             let view = try await read("SELECT OBJECT_ID('sys.numbered_procedures')", waits)
             guard view.first?.integer(0) != nil else { return [] }
         }
-        let rows = try await read("SELECT object_id FROM sys.numbered_procedures WHERE \(Self.isOne(of: ids))", waits)
+        let rows = try await read("SELECT object_id FROM sys.numbered_procedures WHERE \(condition)", waits)
         return Set(rows.compactMap { $0.integer(0) })
     }
 

@@ -47,14 +47,30 @@ extension SQLServerIntrospector: RoutineReferenceReading, RoutineDetailReading {
         var found = Self.uses(from: rows, names: names)
         if let gap = answer.gap { found.add(gap) }
         if isLocked { found.add(.locked) }
-        if rows.isEmpty, answer.gap == nil { found.add(try await reasonForNothing(routine, isOfDatabase: isOfDatabase, waits)) }
+        if answer.gap == nil {
+            if rows.isEmpty {
+                found.add(try await reasonForNothing(routine, isOfDatabase: isOfDatabase, waits))
+            } else if routine.kind == .procedure, let gap = try await gapOfNumbers(routine, waits) {
+                found.add(gap)
+            }
+        }
         return found.uses
     }
 
+    /// The server names what the first of several procedures `p;1`, `p;2`
+    /// uses, and says nothing about the others (SQL Server 2022 and 2025).
+    private func gapOfNumbers(_ routine: RoutineID, _ waits: LockWaits) async throws -> RoutineGap? {
+        do {
+            return try await numberedProcedures(where: "object_id = OBJECT_ID(\(Self.quotedName(routine)))", waits).isEmpty ? nil : .notGiven
+        } catch where Self.isBehindLock(error) {
+            return .locked
+        }
+    }
+
     /// The server gives the same empty answer for a module that uses nothing,
-    /// for one that builds its statement while it runs, for a procedure with
-    /// others of its name and a number, and, without an error, to an account
-    /// that may not see the definition (SQL Server 2022 and 2025).
+    /// for one that builds its statement while it runs, and, without an error,
+    /// to an account that may not see the definition (SQL Server 2022 and
+    /// 2025).
     private func reasonForNothing(_ routine: RoutineID, isOfDatabase: Bool, _ waits: LockWaits) async throws -> RoutineGap {
         do {
             let mayView = if isOfDatabase {

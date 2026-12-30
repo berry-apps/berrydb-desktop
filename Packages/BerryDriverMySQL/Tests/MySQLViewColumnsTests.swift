@@ -85,6 +85,15 @@ struct MySQLViewColumnTests {
             == .column(ViewColumnStep(table: Self.orders, column: "total")))
     }
 
+    /// The first answer is that of MySQL and the second that of MariaDB.
+    @Test func aColumnOfAViewIsNamedWithTheView() throws {
+        let view = TableRef(database: "app", name: "v1")
+        for orgTable in ["v1", "o"] {
+            #expect(MySQLIntrospector.origin(try Self.definition("o", orgTable, "amount"), among: ["o": view])
+                == .column(ViewColumnStep(table: view, column: "amount")), "\(orgTable)")
+        }
+    }
+
     @Test func anExpressionAndAUnionHaveNoSingleColumn() throws {
         #expect(MySQLIntrospector.origin(try Self.definition("", "", ""), among: ["o": Self.orders]) == .noSingleColumn)
         #expect(MySQLIntrospector.origin(try Self.definition("", "", "id"), among: nil) == .noSingleColumn)
@@ -315,9 +324,9 @@ struct MySQLViewColumnsServerTests {
     /// The server gave the text, and BerryDB does not send it.
     @Test(arguments: TestServer.mysqlFamily)
     func aTextThatTheSessionReadsInAnotherWayIsNotSupported(server: TestServer) async throws {
-        try await withDatabase(server, [#"CREATE VIEW escaped AS SELECT id, 'a\\b' AS x FROM orders"#]) { connection in
+        try await withDatabase(server, [#"CREATE VIEW with_backslash AS SELECT id, 'a\\b' AS x FROM orders"#]) { connection in
             _ = try await connection.queryAll("SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'")
-            #expect(try await columns(of: "escaped", on: connection) == ViewColumns(gap: .notSupported))
+            #expect(try await columns(of: "with_backslash", on: connection) == ViewColumns(gap: .notSupported))
         }
     }
 

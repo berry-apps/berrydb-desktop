@@ -230,6 +230,19 @@ struct SQLServerRoutineReferencesTests {
         }
     }
 
+    /// The server answers for `p;1` alone.
+    @Test(arguments: [true, false])
+    func othersOfTheSameNameAreAGap(areThere: Bool) async throws {
+        let procedure = self.procedure, rows = [row("t", ["updated"])]
+        try await withStubIntrospector(script: { sql in
+            if sql.contains("dm_sql_referenced_entities") { return .rows(rows) }
+            return sql.contains("OBJECT_ID('sys.numbered_procedures')") || (areThere && sql.contains("FROM sys.numbered_procedures"))
+                ? .rows([[.int(7)]]) : nil
+        }) { introspector in
+            #expect(try await introspector.references(of: procedure).gaps == (areThere ? [.notGiven] : []))
+        }
+    }
+
     // MARK: - Names
 
     @Test func aSynonymNamesItsTable() {
